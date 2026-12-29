@@ -8409,9 +8409,9 @@ def _search_notice(envelope: Mapping[str, Any]) -> str | None:
     # report either, though time ran out, and retrying is the remedy.
     if envelope.get("budget"):
         return _SEARCH_NOTICE_BUDGET
-    if components:
+    # A parser pass and a skipped picture search, warming or failed, each have their own notice.
+    if any(component != "clip" for component in components or ()):
         return _SEARCH_NOTICE_WARMING
-    # A parser pass and a skipped picture search each have their own notice.
     if any(lane != PARSER_PASS_LANE and lane != "clip" for lane in envelope.get("degraded") or ()):
         return _SEARCH_NOTICE_DEGRADED
     partial = envelope.get("partial_coverage") or ()

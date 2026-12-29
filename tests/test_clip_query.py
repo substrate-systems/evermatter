@@ -158,7 +158,7 @@ def test_low_memory_skips_picture_search_and_keeps_saves_and_text_search(vault, 
     from evermatter import commands, preserve
 
     monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
-    monkeypatch.setattr(runtime_resources, "cgroup_memory_headroom", lambda: 64 * 1024**2)
+    monkeypatch.setattr(runtime_resources, "cgroup_memory_headroom", lambda **_: 32 * 1024**2)
     allocations = []
 
     def allocate():
@@ -192,3 +192,43 @@ def test_low_memory_skips_picture_search_and_keeps_saves_and_text_search(vault, 
     assert reply["retrieval_profile"]["lanes"]["clip"]["reason"] == "insufficient_memory"
     assert marker in reply["notice"]
     assert allocations == []
+
+
+@pytest.mark.parametrize(("shared", "free_mib", "loads"), [
+    ("0", 160, False), ("0", 260, True), ("1", 32, False), ("1", 100, True),
+])
+def test_the_encoder_loads_where_its_private_memory_fits(tmp_path, monkeypatch, shared, free_mib, loads) -> None:
+    """Defect: the check counted the mapped weights and the file cache as used, and refused picture search on a
+    machine where it works. The weights' own cache then kept it refused after an unload."""
+    group = tmp_path / "service"
+    group.mkdir()
+    cap, cache = 1200 * 1024**2, 600 * 1024**2
+    (group / "memory.max").write_text(str(cap))
+    (group / "memory.current").write_text(str(cap - free_mib * 1024**2))
+    (group / "memory.stat").write_text(f"active_file {cache}\ninactive_file 0\n")
+    (tmp_path / "cgroup").write_text("0::/service\n")
+    monkeypatch.setattr(runtime_resources, "_PROC_CGROUP", tmp_path / "cgroup")
+    monkeypatch.setattr(runtime_resources, "_CGROUP_ROOT", tmp_path)
+    monkeypatch.setattr(runtime_resources, "available_memory", lambda: 40 * 1024**3)
+    monkeypatch.setenv(runtime_resources.ONNX_SHARE_WEIGHTS_ENV, shared)
+    encoder = object()
+    monkeypatch.setattr(clip_query, "OnnxClipQueryEncoder", lambda: encoder)
+    monkeypatch.setattr(embeddings, "_CLIP_QUERY_MODEL", None)
+    # A full cache leaves room for the load, because the kernel drops it.
+    assert embeddings.get_clip_query_model() is encoder
+
+    monkeypatch.setattr(embeddings, "_CLIP_QUERY_MODEL", None)
+    (group / "memory.stat").write_text("active_file 0\ninactive_file 0\n")
+    if loads:
+        assert embeddings.get_clip_query_model() is encoder
+    else:
+        with pytest.raises(MemoryError):
+            embeddings.get_clip_query_model()
+
+
+def test_a_picture_search_that_still_warms_does_not_say_that_the_rest_warms() -> None:
+    from evermatter import commands
+
+    assert commands._search_notice({"warming": {"components": ["clip"]}}) is None
+    both = {"warming": {"components": ["clip", "embeddings"]}}
+    assert commands._search_notice(both) == commands._SEARCH_NOTICE_WARMING

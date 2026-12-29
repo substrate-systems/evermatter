@@ -91,9 +91,11 @@ MAX_WORDS_PER_CHUNK = 350
 # by visual content. An EMBEDDER (measurement) like bge — not a captioning VLM —
 # so it stays in-bounds for the pure-substrate server. ViT-B/32 → 512-dim.
 CLIP_MODEL_NAME = "clip-ViT-B-32"
-# The pinned query graph has 518 MiB of weights. Leave space for the runtime,
-# tokenizer and inference allocations even if the whole graph is faulted in.
-_CLIP_QUERY_LOAD_HEADROOM = 672 * 1024**2
+# The private memory that loading the query encoder and one question need, with a margin. The weights are a
+# mapped file, which the kernel can drop, so they do not count. Without shared weights ONNX Runtime also keeps
+# its own prepacked copies. `scripts/measure-picture-search.py --stage query` measures it as `anon_mib`.
+_CLIP_QUERY_LOAD_HEADROOM = 224 * 1024**2
+_CLIP_QUERY_SHARED_LOAD_HEADROOM = 64 * 1024**2
 #: The activation index's own encoder (close-memory-loop, step 4). Unset, or naming
 #: `MODEL_NAME`, is the shared topology: activation uses the recall singleton on the
 #: process-wide model gate, exactly as before. Any other model is a second guarded
@@ -518,7 +520,9 @@ def get_clip_query_model():
             if _CLIP_QUERY_MODEL is None:
                 from .clip_query import OnnxClipQueryEncoder
 
-                if runtime_resources.memory_short(_CLIP_QUERY_LOAD_HEADROOM):
+                shared = runtime_resources.onnx_share_weights_enabled()
+                headroom = _CLIP_QUERY_SHARED_LOAD_HEADROOM if shared else _CLIP_QUERY_LOAD_HEADROOM
+                if runtime_resources.memory_short(headroom, cache_in_use=False):
                     raise MemoryError("not enough memory to load the picture query encoder")
                 log.info("loading the multilingual CLIP query encoder on CPU")
                 _CLIP_QUERY_MODEL = OnnxClipQueryEncoder()
