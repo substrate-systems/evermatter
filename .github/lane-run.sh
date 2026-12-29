@@ -1,0 +1,28 @@
+set -u
+B="$RUNNER_TEMP/rel"; mkdir -p "$B"; cd "$B"
+one() { local T; T=$(mktemp -d "$B/run.XXXX"); mkdir -p "$T"/{home,cfg,state,cache,ev,lease,work,vault,coord}
+  local E=(env -i PATH="$V/bin:/usr/bin:/bin" LANG=C.UTF-8 HOME="$T/home" XDG_CONFIG_HOME="$T/cfg" XDG_STATE_HOME="$T/state" XDG_CACHE_HOME="$T/cache" EVERMATTER_STATE_DIR="$T/ev" EVERMATTER_WRITER_LEASE_STATE_DIR="$T/lease" EVERMATTER_VAULT_PATH="$T/vault" EVERMATTER_DISABLE_EMBEDDINGS=1 T="$T")
+  cd "$T/work"; echo "=== $1"
+  "${E[@]}" evermatter init --vault "$T/vault" > "$T/init.log" 2>&1 || tail -5 "$T/init.log"
+  "$PY" -I "$W/.github/pages.py" "$T/vault" 300
+  if [ "$1" = store ]; then
+    local w o; w=$(openssl rand -hex 16); o=$(openssl rand -hex 16)
+    "${E[@]}" EVERMATTER_LEASE_COORDINATOR_DB="$T/coord/lease.db" EVERMATTER_LEASE_COORDINATOR_TOKEN="$w" EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN="$o" "$PY" -m evermatter.lease_coordinator --host 127.0.0.1 --port 8770 > "$T/coord.log" 2>&1 &
+    CO=$!; for n in $(seq 1 60); do (echo > /dev/tcp/127.0.0.1/8770) 2>/dev/null && break; sleep 1; done
+    E+=(EVERMATTER_WRITER_LEASE_URL=http://127.0.0.1:8770 EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host EVERMATTER_WRITER_LEASE_VAULT_ID=main EVERMATTER_WRITER_LEASE_REPLICA_ID=local EVERMATTER_WRITER_LEASE_TOKEN="$w" EVERMATTER_WRITER_LEASE_PREFERRED=1)
+    "$PY" - "$W/benchmarks/membench/outcome/incidents/store.py" > "$T/work/loans.md" <<'P'
+import re, sys
+print(re.search(r'ENROLMENT_MANIFEST = """(.*?)"""', open(sys.argv[1]).read(), re.S)[1], end="")
+P
+    "${E[@]}" EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN="$o" evermatter collections create --vault "$T/vault" --manifest-path "Records/Library loans/_collection.md" --manifest-file "$T/work/loans.md" --why "enrol the test store" 2>&1 | tail -2 | cut -c1-500
+    "${E[@]}" EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN="$o" evermatter store-mode migrate --vault "$T/vault" --apply --why "throwaway test vault" > "$T/mig.log" 2>&1; local rc=$?
+    echo "migrate exit $rc"; tail -2 "$T/mig.log" | cut -c1-600
+    grep -rl "vault-store-v1" "$T/ev" "$T/state" 2>/dev/null | head -2 | sed "s#$T##"
+    [ $rc = 0 ] || { kill $CO; tail -3 "$T/coord.log"; cd "$B"; return; }
+  fi
+  "${E[@]}" timeout 2300 "$PY" -I "$W/.github/cases.py" 2>&1; echo "exit $?"; tail -3 "$T/server.log" | cut -c1-300; [ "$1" = files ] || kill $CO; cd "$B"; }
+for v in 0.264.0 0.265.0; do
+  V="$B/venv-$v"; PY="$V/bin/python"; uv venv -q --python 3.13 "$V"; uv pip install -q --python "$PY" "evermatter[embeddings]==$v" || exit 3
+  "$PY" -c 'import importlib.metadata as m; print("installed", m.version("evermatter"))'
+  one store; sleep 3
+done
