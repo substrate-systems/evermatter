@@ -886,7 +886,7 @@ class CallTraceMiddleware(Middleware):
         self.traffic_monitor = traffic_monitor
 
     async def on_call_tool(self, context: MiddlewareContext, call_next):
-        from . import call_ledger, request_budget, write_intake
+        from . import call_ledger, read_door, request_budget, write_intake
         from .command_surface import (
             _emit_tool_diagnostics,
             current_activation_result,
@@ -899,8 +899,9 @@ class CallTraceMiddleware(Middleware):
         exact_reference = write_intake.preparing_reference()
 
         async def trace(record, /, *args, **kwargs) -> None:
-            if exact_reference:
-                # These trace functions enqueue after collecting the request facts.
+            if exact_reference or read_door.ATTEMPT.get() is not None:
+                # These trace functions enqueue after collecting the request facts. The read door only notes them for
+                # its worker, and on a busy machine each hand-over to another thread waits for its turn.
                 record(*args, **kwargs)
                 return
             if write_intake.receipt_diagnostics_deferred():
@@ -927,6 +928,7 @@ class CallTraceMiddleware(Middleware):
         # outside it. The ledger carries both, and the gap between them is
         # itself the diagnostic.
         call_started = time.perf_counter()
+        read_door.lap("sign_in")
         tool_name = _extract_tool_name(context.message)
         request_id = mcp_request_id()
         receipt_trace = _EXACT_RECEIPT_TRACE.get()
@@ -1043,6 +1045,7 @@ class CallTraceMiddleware(Middleware):
             # ledger records the call that was actually made.
             ledger_args = _extract_tool_args(context.message)
             check = request_budget.current_checkpoint()
+            read_door.lap("trace")
             try:
                 try:
                     result = await call_next(context)
@@ -1061,6 +1064,7 @@ class CallTraceMiddleware(Middleware):
                     )
                     result = await mcp_preview_warming(context, ledger_args, self.surface_descriptor)
                 dur = round((time.perf_counter() - t0) * 1000, 2)
+                read_door.lap("back")
                 # A ContextVar set inside the synchronous tool wrapper (which
                 # runs in FastMCP's anyio threadpool) does not propagate back
                 # here, so the wrapper leaves this bounded, locked breadcrumb

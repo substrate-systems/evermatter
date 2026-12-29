@@ -156,6 +156,15 @@ def test_judge_binds_search_hits_to_their_own_log_rows(search):
     assert search(reply=shown, hits=[OTHER])[0] == "served"
 
 
+def test_the_numbers_of_the_categories_leave_without_a_hit(search):
+    """Catches a door that asks the numbers of the categories for the page that Python counted them by. No reply names it, so
+    each such reply would go to the worker."""
+    counted = {"user_summary": "Found 1 category in use: fact (2).", "categories_in_use": [{"category": "fact", "count": 2}],
+               "categories_beyond_pool": 0, "categories_not_counted": 0}
+    assert search(reply=counted, hits=[PAGE], records=[])[:2] == ("served", counted)
+    assert search(reply={**counted, "hits": [{"path": OTHER}]}, hits=[PAGE], records=[])[0] == "unrecorded", "control"
+
+
 def test_a_replaced_source_that_a_hit_names_keeps_no_search_back(search, vault):
     """Catches a search that always goes to the worker because a page beside a hit was replaced. The engine leaves such a
     Source out by itself, and shows a link to it as it is stored."""
@@ -211,7 +220,7 @@ def test_a_search_that_the_engine_never_answers_does_not_wait(ask, search, monke
     monkeypatch.setattr(read_door_serve, "_slot", lambda *_: pytest.fail("it took a slot"))
     answered = lambda **more: ask("ask_memory", {**QUERY, **more}, served[1])[0]  # noqa: E731
     assert answered(deep=True, graph_enrich=True) == "graph_enrich_unported" and answered(rerank=True) == "reranker"
-    assert answered(projects=["harbor"]) == "projects_unported"
+    assert answered(projects=["harbor"], deep=True) == "projects_unported"
     monkeypatch.setattr(find, "auto_rerank_allowed_by_policy", lambda: True)
     monkeypatch.delenv("EVERMATTER_DISABLE_RANKING", raising=False)
     monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
@@ -262,19 +271,22 @@ def test_a_deep_search_never_gets_the_pages_of_a_plain_one(ask, vault, search, f
     assert search(reply={**plain, **fields})[0] == "served", "control: the plain search pages"
 
 
-def test_a_search_leaves_a_slot_to_the_page_reads(ask, search, vault):  # noqa: F811
-    """Catches two slow searches that send every page read to the worker."""
+def test_the_searches_leave_a_place_to_the_page_reads(ask, search, vault, monkeypatch):  # noqa: F811
+    """Catches slow searches that send every page read to the worker."""
+    monkeypatch.setattr(read_door_serve, "PLACE_MS", 0)
     seen = []
 
-    def meanwhile():
-        if not seen:
-            seen.append(None)
-            seen.append(search()[0])
-            seen.append(ask("read_memory", {"path": PAGE}, lambda command: command.leaf(vault, path=PAGE), [{"path": PAGE}])[0])
+    def searches(left):
+        if left:
+            seen.append(search(meanwhile=lambda: searches(left - 1))[0])
+            return
+        seen.append(search()[0])
+        seen.append(ask("read_memory", {"path": PAGE}, lambda command: command.leaf(vault, path=PAGE), [{"path": PAGE}])[0])
 
-    assert search(meanwhile=meanwhile)[0] == "served"
-    assert seen[1:] == ["slots", "served"]
-    assert search()[0] == "served", "both slots are free again"
+    for _ in range(2):  # the second time every place is free again
+        seen.clear()
+        searches(read_door.SLOTS - 1)
+        assert seen == ["slots", "served", *["served"] * (read_door.SLOTS - 1)]
 
 
 @pytest.mark.parametrize(("command", "caller", "copy"), [
@@ -312,24 +324,24 @@ def test_the_status_says_what_a_caller_would_wait_with_the_door_on(shadow):  # n
 
 
 def test_a_copy_without_a_place_says_nothing_of_a_caller_who_has_one(shadow):  # noqa: F811
-    """Catches a page read that looks slow with the door on because its copy came while a search's copy ran. The caller of
-    a search shares that place, so there it counts."""
+    """Catches a command that looks slow with the door on because its copy came while another one's copy ran."""
     for name in ("read_memory", "ask_memory"):
         shadow.keep([Read(name, compared=read_door_shadow.Compared("same"), input="a", worker_ms=1000, door_ms=100),
                      Read(name, reason="slots", input="b", worker_ms=1000, door_ms=10)], [])
     found = shadow.summary()
     assert found["read_memory"]["if_on_ms"]["budget_1000"]["p95"] == 100
-    assert found["ask_memory"]["if_on_ms"]["budget_2000"]["p95"] == 1010
+    assert found["ask_memory"]["if_on_ms"]["budget_2000"]["p95"] == 100
 
 
 def test_a_copy_counts_as_served_only_within_the_time_that_a_live_engine_gets(shadow):  # noqa: F811
     """Catches a budget that looks long enough because a copy's engine may answer in the time that a live read keeps for
-    the release and the receipt, and a budget in the list that leaves a live engine nothing."""
+    the release and the receipt, or because nobody counts the time before the engine is asked, and a budget in the list
+    that leaves a live engine nothing."""
     kept = read_door_serve.RELEASE_MS + read_door.ENGINE_LATE_MS
     waited = {}
     for late, name in enumerate(("read_memory", "ask_memory")):
         shadow.keep([Read(name, compared=read_door_shadow.Compared("same"), input="a", worker_ms=3000, door_ms=700,
-                          timings={"frame": 20, "engine": 1000 - kept - 20 + late})], [])
+                          timings={"sign_in": 30, "frame": 20, "engine": 1000 - kept - 50 + late, "filter": 200})], [])
         waited[name] = shadow.summary()[name]["if_on_ms"]
     assert waited["read_memory"]["budget_1000"]["p50"] == 700
     assert waited["ask_memory"]["budget_1000"]["p50"] == 700 + 3000, "the engine was one millisecond late"

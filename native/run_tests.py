@@ -36,8 +36,8 @@ PARTS = {
         "read_engine_store_swap", "recheck_H1", "review_H1",
     )),
 }
-#: `test_recall_day_time.py` measures time on an idle computer, and no workflow runs it.
-IN_NO_PART = ("recall_day_time",)
+#: These measure time, the first on an idle computer and the second on a busy one, and no workflow runs them.
+IN_NO_PART = ("recall_day_time", "read_door_time")
 
 #: This module has its own fixtures and runs without those of the service tests.
 ALONE = "native/test_read_engine.py"

@@ -44,7 +44,10 @@ log = logging.getLogger(__name__)
 WAIT_SECONDS = 0.25
 #: A door that no read reached for this long rehearses once more (``read_door_serve.rehearse_again``).
 IDLE_SECONDS = 60.0
-_SAMPLES = 256
+#: How many reads of each command and end the times in the status come from.
+_SAMPLES = 128
+#: The end of a read whose reply left.
+_LEFT = read_door.SERVED.decode("ascii")
 #: The pass of a read whose command this door leaves to the worker.
 WITHDRAWN = "withdrawn"
 #: The pass of every read that an ingress offers which compares no served reply (``read_door.COMPARES_HEADER``), and what
@@ -55,8 +58,8 @@ REFRESH = ("the launcher is older than this door and compares no served reply, s
 #: What a door waits for that cannot read which commands those are. It serves none of them meanwhile.
 UNREADABLE = "withdrawals_unreadable"
 #: How long the reads that run may go on once the door is told to end. The ingress waits no longer for one with the
-#: ordinary budget. A search or a recall that takes longer is cut off, as by a door that died, and the worker answers it:
-#: the manager does not wait for their whole budget.
+#: ordinary budget. A search, a recall or a read with a longer limit, while the worker is slow, is cut off after that, as
+#: by a door that died, and the worker answers it: the manager does not wait for their whole budget.
 FINISH_SECONDS = (read_door.BUDGET_MS + read_door.SILENCE_MS) / 1000
 #: How long the whole end may take, which is less than the manager waits before it kills the door.
 LEAVE_SECONDS = STOP_SECONDS - 0.3
@@ -72,6 +75,13 @@ _ERROR = re.compile(rb'"isError"\s*:\s*true|"error"\s*:')  # nosemgrep: ep-word-
 #: How many replies wait for the worker's second answer at most: the copies of recalls and those of the other commands
 #: that the ingress sends at a time, and one sample.
 HELD_REPLIES = 17
+#: How long a copy waits before it is read, and again before it is compared, for a moment in which the door serves no
+#: caller. Both take the interpreter that a caller's read needs at each step, and nobody waits for them.
+QUIET_SECONDS = 1.0
+#: What the status counts of the comparisons and of the times stands for this many times as long as the count took of a
+#: processor. While a thread counts, no read in this process goes on. The manager asks once a second, so a count that would
+#: stand for less than that is made anew for every status.
+COUNTED_FOR = 50
 
 
 @dataclass(frozen=True)
@@ -121,10 +131,14 @@ class Door:
         #: then (``rehearse_again``).
         self.listing: str | None = None
         self._lock = threading.Lock()
+        self._ended = threading.Condition(self._lock)
         self._windows: list[float] = []
         self._passes: Counter[str] = Counter()
         self._served = 0
-        self._timings: dict[str, deque[float]] = {}
+        #: The last count for the status: of which store, how long it stands, and what it found (``_count``).
+        self._counted: tuple[Shadow | None, float, dict[str, Any]] | None = None
+        #: How long the parts of the last reads took, by command and end: ``served``, or why the door passed.
+        self._spent: dict[tuple[str, str], deque[dict[str, float]]] = {}
 
     # -- readiness ----------------------------------------------------------------------------------------------
 
@@ -302,6 +316,13 @@ class Door:
         with self._lock:
             return self._running == 0
 
+    def quiet(self) -> float:
+        """Wait until the door serves no caller, or for ``QUIET_SECONDS``. How long that took, in seconds."""
+        began = time.monotonic()
+        with self._ended:
+            self._ended.wait_for(lambda: self._running == 0, QUIET_SECONDS)
+        return time.monotonic() - began
+
     # -- what the served flow and the gate report -----------------------------------------------------------------
 
     def oldest_window(self) -> float | None:
@@ -332,24 +353,49 @@ class Door:
     def finished(self, attempt: read_door.Attempt, *, taken: bool) -> None:
         with self._lock:
             self._running -= taken
+            self._ended.notify_all()
             if attempt.served:
                 self._served += 1
-                for phase, ms in {**attempt.timings, "wall": attempt.elapsed_ms()}.items():
-                    self._timings.setdefault(phase, deque(maxlen=_SAMPLES)).append(ms)
             else:
                 self._passes[attempt.reason] += 1
+            if attempt.command is not None:
+                end = _LEFT if attempt.served else attempt.reason
+                self._spent.setdefault((attempt.command, end), deque(maxlen=_SAMPLES)).append(
+                    {**attempt.timings, "wall": sum(attempt.timings.values())})
+
+    def _count(self) -> dict[str, Any]:
+        """What the status says of the comparisons and of the times: counted now, or a while ago (``COUNTED_FOR``)."""
+        shadow, now = self.shadow, time.monotonic()
+        if self._counted is not None:
+            of, until, found = self._counted
+            if of is shadow and now < until:
+                return found
+        began = time.thread_time()
+        if shadow is not None:
+            self._prove()
+        with self._lock:
+            spent = {ended: list(reads) for ended, reads in sorted(self._spent.items())}
+        found = {
+            "shadow": {} if shadow is None else shadow.summary(),
+            "handed_back": [] if shadow is None else shadow.handed_back(),
+            "unproven": {} if shadow is None else _unproven(shadow),
+            "returning": {} if shadow is None else {
+                command: shadow.against_return(command) for command in read_door.commands_in("on")},
+            # Of the replies that left, whatever their command, and then of every end of each command.
+            "timings_ms": _parts([read for (_, end), reads in spent.items() if end == _LEFT for read in reads]),
+            "spent_ms": [{"command": command, "end": end, "reads": len(reads), "parts": _parts(reads)}
+                         for (command, end), reads in spent.items()],
+        }
+        stands = COUNTED_FOR * (time.thread_time() - began)
+        self._counted = shadow, now + (stands if stands >= 1 else 0.0), found
+        return found
 
     def status(self) -> dict[str, Any]:
         if self._unkept:
             with contextlib.suppress(Exception):  # the log has the first failure
                 self._keep_withdrawn()
-        if self.shadow is not None:
-            self._prove()
-        counted = {} if self.shadow is None else self.shadow.summary()
-        handed_back = [] if self.shadow is None else self.shadow.handed_back()
-        unproven = {} if self.shadow is None else _unproven(self.shadow)
-        returning = {} if self.shadow is None else {
-            command: self.shadow.against_return(command) for command in read_door.commands_in("on")}
+        counted = self._count()
+        returning, unproven = counted["returning"], counted["unproven"]
         with self._lock:
             # The reasons of a command that runs in the shadow until they are gone stand beside what gave it back.
             withdrawn = {command: {**gone, "blocks_a_switch": returning.get(command, [])} if "release" in gone else gone
@@ -363,8 +409,8 @@ class Door:
                 "waiting": self.waiting,
                 "routes": None if self.routes is None else self.routes.as_json(),
                 "shadowed": None if self.shadowed is None else self.shadowed.as_json(),
-                "shadow": counted,
-                "handed_back": handed_back,
+                "shadow": counted["shadow"],
+                "handed_back": counted["handed_back"],
                 "on_unproven": unproven,
                 # The ingress of a newer launcher offers nothing to a door that does not say this.
                 "keeps_samples": True,
@@ -377,10 +423,8 @@ class Door:
                 "served": self._served,
                 "passes": dict(sorted(self._passes.items())),
                 "records_dropped": 0 if self.link is None else self.link.dropped,
-                "timings_ms": {
-                    phase: {"p50": _share(values, 0.5), "p95": _share(values, 0.95), "max": round(max(values), 2)}
-                    for phase, values in sorted(self._timings.items())
-                },
+                "timings_ms": counted["timings_ms"],
+                "spent_ms": counted["spent_ms"],
             }
 
 
@@ -390,12 +434,23 @@ def _held_over(withdrawn: dict[str, dict[str, Any]]) -> list[str]:
 
 
 def _unproven(shadow: Shadow) -> dict[str, list[str]]:
-    """The commands that are on although the comparisons in this release forbid that, and why."""
+    """The commands that are on although the comparisons in this release name something against that, and what."""
     against = {command: shadow.against(command) for command in read_door.commands_in("on")}
     return {command: reasons for command, reasons in against.items() if reasons}
 
 
-def _share(values: deque[float], share: float) -> float:
+def _parts(reads: list[dict[str, float]]) -> dict[str, dict[str, float]]:
+    """How long each part of these reads took. A part that a read did not have took it no time, so the means of the parts
+    add up to the mean of the ``wall``. Their medians do not."""
+    found = {}
+    for part in dict.fromkeys(part for read in reads for part in read):
+        values = [read.get(part, 0.0) for read in reads]
+        found[part] = {"p50": _share(values, 0.5), "p95": _share(values, 0.95), "max": round(max(values), 2),
+                       "mean": round(sum(values) / len(values), 2)}
+    return found
+
+
+def _share(values: list[float], share: float) -> float:
     ordered = sorted(values)
     return round(ordered[min(len(ordered) - 1, int(len(ordered) * share))], 2)
 
@@ -472,6 +527,7 @@ class Gate:
                     *(intent for intent in attempt.intents if intent["kind"] != "receipt"),
                     *([] if attempt.transit is None else [{"kind": "transit", "credential": attempt.transit}])])
         finally:
+            attempt.lap("send")
             DOOR.finished(attempt, taken=taken)
 
     @staticmethod
@@ -512,6 +568,7 @@ class Gate:
         async def collect(message: dict[str, Any]) -> None:
             reply.append(message)
 
+        attempt.lap("arrive")
         token = read_door.ATTEMPT.set(attempt)
         try:
             await self.app(scope, replay, collect)
@@ -520,6 +577,7 @@ class Gate:
             attempt.served, attempt.reason = False, "error"
         finally:
             read_door.ATTEMPT.reset(token)
+        answered = attempt.served
         if attempt.served and (not reply or reply[0].get("status") != 200
                                or self._refusal(self._body(reply), rest=scope["path"] != "/mcp")):
             attempt.served, attempt.reason = False, "reply_failed"
@@ -531,6 +589,7 @@ class Gate:
             attempt.served, attempt.reason = False, "late"
         if not attempt.served:
             attempt.take_back()
+        attempt.lap("reply" if answered else "pass")
         return reply
 
     async def _shadow(self, scope: Any, receive: Any, send: Any, copy: str, length: str, *more: str) -> None:
@@ -597,6 +656,8 @@ class Gate:
             elif scope["path"] != "/mcp" and command not in read_door.REST_COMMANDS:
                 later.reason = read_door_serve.unserved_surface(command, arguments)
             else:
+                if not DOOR.idle():
+                    later.started += await asyncio.to_thread(DOOR.quiet)
                 # The application may listen for the caller's end while it answers. A copy has no caller.
                 newer = await self._attempt(later, scope, body, asyncio.Event().wait)
         reply, took = newer, later.elapsed_ms()
@@ -609,6 +670,7 @@ class Gate:
 
         def settle() -> bool:
             """Keep the result. True when both are to read once more."""
+            DOOR.quiet()
             compared, marks, canary, behind, uneven = None, None, read_door.is_canary(body), False, False
             refused = worker is not None and worker.status in read_door.NOT_LET_IN
             let_in = worker is not None and worker.status is not None and not refused

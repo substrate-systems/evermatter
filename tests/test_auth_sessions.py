@@ -9,7 +9,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
+from key_value.aio.errors import DeserializationError, PathSecurityError
 
 from evermatter.auth_sessions import (
     ACCESS_TOKEN_TTL_SECONDS,
@@ -19,7 +21,9 @@ from evermatter.auth_sessions import (
     SessionIdentity,
     SessionStoreUnavailable,
     SessionTokenCodec,
+    UnreadableRecord,
     _InterprocessFileLock,
+    _LocalFileBackend,
     derive_session_keys,
 )
 
@@ -804,6 +808,54 @@ async def test_local_authority_encrypts_and_persists_sessions(tmp_path: Path) ->
     disk_text = "".join(path.read_text(encoding="utf-8") for path in tmp_path.rglob("*.json"))
     assert bearer not in disk_text
     assert "person" not in disk_text
+
+
+@pytest.mark.anyio
+async def test_a_login_on_this_machine_is_checked_without_a_turn_on_another_thread(tmp_path: Path, monkeypatch) -> None:
+    """Catches a check that waits for many turns on a busy machine, and one that takes a stale record for speed."""
+    authority = SessionAuthority.local(
+        directory=tmp_path, signing_root="stable-root", issuer="https://memory.example",
+        audience="https://memory.example/mcp",
+    )
+    offline, record, _ = await authority.issue_offline(
+        client_id="chatgpt", scopes=("offline_access",), identity=_identity())
+    turns = []
+    monkeypatch.setattr(anyio.to_thread, "run_sync", lambda *args, **_: turns.append(args))
+    with monkeypatch.context() as here:
+        here.setattr(asyncio.get_running_loop(), "run_in_executor", lambda *args: turns.append(args), raising=False)
+        assert await authority.validate(offline) == record
+    assert not turns
+    monkeypatch.undo()
+    await authority.tombstone(record.session_id, reason="operator")
+    assert await authority.validate(offline) is None
+
+
+@pytest.mark.anyio
+async def test_a_record_file_reads_as_the_store_reads_it(tmp_path: Path) -> None:
+    """Catches a record that only one of the two reads finds, or takes for damaged, expired or out of bounds."""
+    backend = _LocalFileBackend(tmp_path / "sessions")
+    await backend.put("kept", {"n": 1}, collection="records")
+    await backend.put("default", {"n": 2})
+    await backend.put("over", {"n": 3}, collection="records", ttl=0.001)
+    await backend.put("damaged", {"n": 4}, collection="records")
+    records = backend.directory / "records"
+    (records / "damaged.json").write_text("{", encoding="utf-8")
+    outside = tmp_path / "outside.json"
+    outside.write_bytes((records / "kept.json").read_bytes())
+    (records / "linked.json").symlink_to(outside)
+    await asyncio.sleep(0.01)
+
+    for key, collection, found in (
+            ("kept", "records", {"n": 1}), ("default", None, {"n": 2}), ("over", "records", None), ("none", "records", None),
+            ("none", "nowhere", None)):
+        assert await backend.get(key, collection=collection) == found == await backend.store.get(key, collection=collection)
+    for key, why, ours in (
+            ("damaged", DeserializationError, UnreadableRecord), ("linked", PathSecurityError, SessionStoreUnavailable),
+            ("../../outside", PathSecurityError, SessionStoreUnavailable)):
+        with pytest.raises(why):
+            await backend.store.get(key, collection="records")
+        with pytest.raises(ours):
+            await backend.get(key, collection="records")
 
 
 @pytest.mark.anyio

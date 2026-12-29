@@ -172,6 +172,12 @@ pub fn vote(weight: f64, at: usize, config: &Config) -> f64 {
     weight * (1.0 / (config.rrf_k + at as i64 + 1) as f64)
 }
 
+/// What a unit without a vector gets for the lane by meaning, from its place by words, from 0: a missing measurement is
+/// no zero (`borrowed` in `find._find_semantic_units`).
+pub fn borrowed(weight: f64, at: usize, config: &Config) -> f64 {
+    weight / (config.rrf_k + at as i64 + 1) as f64
+}
+
 /// `reciprocal_rank_fusion_weighted` over the lanes that hold a page.
 pub fn fuse(lanes: &[&[String]], weights: &[f64], config: &Config) -> Scored {
     let mut fused: HashMap<&str, f64> = HashMap::new();

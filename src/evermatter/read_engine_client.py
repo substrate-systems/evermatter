@@ -250,6 +250,9 @@ class _Connection:
                 raise EngineFailure("engine_timeout") from error
             except OSError as error:
                 raise EngineFailure("engine_exit") from error
+            except UnicodeEncodeError as error:
+                # Half of a surrogate pair in a text: JSON can name it and UTF-8 cannot carry it. Nothing was sent.
+                raise EngineFailure("bad_frame") from error
             reply = _receive(self.sock, deadline)
             if reply.get("id") is None and reply.get("reason") == "bad_frame":
                 raise EngineFailure("bad_frame")
@@ -472,8 +475,8 @@ class ReadEngineClient:
         except EngineFailure as failure:
             if connection is None or failure.reason != "bad_frame":
                 return self._fail(connection, failure.reason)
-            # This one request is not JSON to the engine, such as one with a number past the largest float. The engine
-            # is well, so the other requests keep it.
+            # This one request is not JSON to the engine, such as one with a number past the largest float, or a text
+            # that UTF-8 does not carry. The engine is well, so the other requests keep it.
             connection.close()
             with self._lock:
                 self._counts[failure.reason] += 1
@@ -1053,13 +1056,14 @@ def records_frame_state(
     collections, a lookup of a title or an aggregate. Each value comes from the function or constant that Python's own
     query uses, and ``native/read-engine/src/records.rs`` names what it does with each. ``flat`` is
     `command_surface.serves_no_rendered` for the call: the public `query_records` tool gets a flat page, and a call over
-    REST gets the whole query and the rows once more as a text. ``pending_saves`` counts the saves of the caller's login
-    that were still queued when the caller stopped waiting (`StoreServer._await_own_writes`): the engine does not wait,
-    and refuses while there are any (``saves_pending``). ``unreflected`` is, for a list, the `unreflected_counts`: the
+    REST, or one that names an output format, gets the whole query and the rows once more as a text. ``pending_saves``
+    counts the saves of the caller's login that were still queued when the caller stopped waiting
+    (`StoreServer._await_own_writes`): the engine does not wait, and refuses while there are any (``saves_pending``). ``unreflected`` is, for a list, the `unreflected_counts`: the
     engine refuses a list without them (``deadline``).
     """
     from . import (
         collection_profiles,
+        collection_refs,
         kbdir,
         measurement_units,
         memory_refs,
@@ -1075,21 +1079,27 @@ def records_frame_state(
     )
     from . import structured_collections as collections
     from .collection_store import ownership, title_lookup
-    from .governance import artifact_census, lifecycle
+    from .governance import artifact_census, egress, lifecycle, principal
     from .query_engine import ir
     from .vault_store import mode
 
+    # A named output format gets Python's whole reply on every surface (`record_page.flat_request`).
+    flat = flat and args.get("output_format") is None
     root = Path(vault_root)
     tombstones = lifecycle.tombstoned_paths(root)
     owned = ownership.current(root)
-    listing, unreadable = artifact_census.vault_listing(root), []
-    with record_governance.authorization_pass(root):
-        files = collections.discover_file_manifests(
-            root, owned, lambda path: record_governance._authorize(root, path),  # noqa: SLF001
-            unreadable, listing=listing)
-        # The engine lists the store's collections and refuses while one of them is not admitted yet.
-        listed = args.get("action") == "inspect" and not files
-        members = _list_members(root, listing, unreadable) if listed else None
+    named, files, members = args.get("collection"), [], None
+    # A manifest that somebody put in a folder counts at once, so the files are looked for in every folder of the vault
+    # and in each call. A path, a reference or an id names a collection of the store without them, as Python reads it.
+    if args.get("action") == "inspect" or not isinstance(named, str) or collection_refs.names_a_title(named):
+        listing, unreadable = artifact_census.vault_listing(root), []
+        with record_governance.authorization_pass(root):
+            files = collections.discover_file_manifests(
+                root, owned, lambda path: record_governance._authorize(root, path),  # noqa: SLF001
+                unreadable, listing=listing)
+            # The engine lists the store's collections and refuses while one of them is not admitted yet.
+            if args.get("action") == "inspect" and not files:
+                members = _list_members(root, listing, unreadable)
     day = record_currency.owner_day(root)
     return {
         "flat": flat,
@@ -1097,6 +1107,8 @@ def records_frame_state(
         "store_mode": mode.store_mode_active(root),
         "admitted": sorted(owned.admitted),
         "released": _released_whole(root),
+        # As `record_governance.LinkText.allowed` decides it: what a filter on a link reads of a dead one.
+        "link_text": not egress.caller_restricted(root, principal=principal.effective_principal()),
         "tombstones": None if lifecycle.FAIL_CLOSED_TOMBSTONE in tombstones
         else sorted(value.casefold() for value in tombstones),
         "file_titles": sorted(vault.title_key(manifest.title) for manifest in files

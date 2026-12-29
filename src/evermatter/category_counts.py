@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from . import request_budget
+from . import read_door, request_budget
 from .structured_filters import MAX_LIST_VALUES
 
 #: A category search with fewer matches than this names near categories.
@@ -199,6 +199,8 @@ def near(pool: Sequence[Candidate], counts: Mapping[str, int]) -> list[dict[str,
     ]
 
 
+#: How the first-line clause on the near categories begins.
+NEAR_CLAUSE = "Categories in use near "
 #: The first-line sentence of a reply whose near categories include one that a tie adds.
 WIDEN_LINE = "To include the tied categories, search again with widen_categories."
 
@@ -212,7 +214,7 @@ def near_line(asked: Sequence[str], entries: Sequence[Mapping[str, Any]], *, tie
         entry["category"] if entry["count"] is None else f"{entry['category']} ({entry['count']})"
         for entry in entries
     )
-    line = f"Categories in use near {' or '.join(asked)}: {named}."
+    line = f"{NEAR_CLAUSE}{' or '.join(asked)}: {named}."
     if all(entry["count"] is None for entry in entries):
         line = f"{line} They were not counted in this search."
     elif any(entry["count"] is None for entry in entries):
@@ -310,6 +312,12 @@ class InUse:
 
 def in_use(vault_root: Any, snapshot: Any, scope: str) -> InUse:
     """The categories that the statements of the search's `scope` carry, read on the counts' `clock`."""
+    found = _in_use(vault_root, snapshot, scope)
+    _tell_cut(found.missing)
+    return found
+
+
+def _in_use(vault_root: Any, snapshot: Any, scope: str) -> InUse:
     from .find import SearchDeadlineReached
     from .vocabulary import usage
 
@@ -328,9 +336,34 @@ def in_use(vault_root: Any, snapshot: Any, scope: str) -> InUse:
 def count(store: Store | None, wanted: Sequence[str]) -> Outcome:
     """One store count per key of `wanted`, at most `POOL_CAP`, on the counts' `clock`.
 
-    A count stopped by the clock keeps the keys it counted and names the rest missing: it marks no part of
-    the search as cut. Without a `store` nothing is counted.
+    A count stopped by the clock keeps the keys it counted and names the rest missing. The reply calls no part of
+    the search cut, and only a shadow hears that the counts are no measure. Without a `store` nothing is counted.
     """
+    outcome = _count(store, wanted)
+    _tell_cut(outcome.missing)
+    return outcome
+
+
+def _tell_cut(missing: str | None) -> None:
+    """Mark a search whose counts the clock stopped: beside a reader without that clock they are no measure."""
+    if missing == SKIPPED_FOR_TIME:
+        read_door.left_to_record(read_door.CUT_COUNTS)
+
+
+def without_counts(reply: Mapping[str, Any]) -> dict[str, Any]:
+    """The reply of a search without what the counts gave it. The whole first line of a list is about them."""
+    listing = "categories_in_use" in reply
+    left = {name: value for name, value in reply.items()
+            if name != "near_categories" and not name.startswith("categories_") and not (listing and name == "user_summary")}
+    if isinstance(said := left.get("user_summary"), str):
+        left["user_summary"] = said.rpartition(f" {NEAR_CLAUSE}")[0] or said
+    if isinstance(told := left.pop("diagnostics", None), list):
+        others = [line for line in told if not str(line).startswith(("near_categories_", "categories_in_use_"))]
+        left.update({"diagnostics": others} if others else {})
+    return left
+
+
+def _count(store: Store | None, wanted: Sequence[str]) -> Outcome:
     from .find import RetrievalIndexWarming, SearchDeadlineReached
 
     if store is None:

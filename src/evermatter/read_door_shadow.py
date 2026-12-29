@@ -72,7 +72,7 @@ _TIMED_ROWS = 1000
 #: Each leaves the engine some time beside what the door keeps for itself.
 _BUDGETS_MS = (500, 1000, 2000, 4000)
 
-#: What a switch needs: this many comparisons, of this many different requests, and so many equal replies among a
+#: What firm evidence has: this many comparisons, of this many different requests, and so many equal replies among a
 #: thousand of them.
 ENOUGH_READS = 1000
 ENOUGH_REQUESTS = 100
@@ -157,7 +157,8 @@ _NOT_COMPARED = "not_compared:"
 #: The marks that say what a release or a cut took out of a reply, and nothing of what the read leaves to record.
 _NO_RECORD = tuple(f"{kind}:" for kind in (
     read_door.WITHHELD, read_door.FILTERED, read_door.FILTERED_LINE, read_door.CUT_OUT,
-    read_door.VOCABULARY_WON, read_door.VOCABULARY_UNREAD, "upkeep_due", "episode_due", read_door.FIT_CUT, read_door.CUT_SEARCH)) + (
+    read_door.VOCABULARY_WON, read_door.VOCABULARY_UNREAD, "upkeep_due", "episode_due", read_door.FIT_CUT, read_door.CUT_SEARCH,
+    read_door.CUT_COUNTS)) + (
         read_door.VOCABULARY_BASIS, read_door.FIT_BASIS, read_door.FIT_RESULT, read_door.CONTEXT_RECEIPT, read_door.WAITED)
 #: The block of a recall that tells of new vocabulary, and the marks that it leaves.
 _VOCABULARY = "vocabulary_delta"
@@ -678,6 +679,12 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     if not recall and (uncounted := _without_counts(mine, its)) is not None:
         warming.append("$.reply.hits[].cited_by")
         mine, its = uncounted
+    if both and not recall and read_door.mark({"kind": read_door.CUT_COUNTS}) in (known or ()):
+        from .category_counts import without_counts
+
+        # Only the counts went short of time. The hits are whole, so they are judged.
+        excused[WORKER_CUT] = ["$.reply:category_counts"]
+        mine, its = map(without_counts, (mine, its))
     if unnamed and not recall and "referents" not in mine and "referents" in its:
         warming.append("$.reply.referents")
         its = {name: value for name, value in its.items() if name != "referents"}
@@ -1232,11 +1239,11 @@ class Shadow:
         undecided = sum(seen[reply_judge.GOVERNANCE] for verdict, seen in classes.items() if verdict not in JUDGED)
         more = []
         if verdicts["same"] * 1000 < told * EQUAL_IN_A_THOUSAND:
-            more.append(f"equal replies: {verdicts['same']} of {told}, and a switch needs {EQUAL_IN_A_THOUSAND / 10}%")
+            more.append(f"equal replies: {verdicts['same']} of {told}, below {EQUAL_IN_A_THOUSAND / 10}%")
         if judged < ENOUGH_READS:
-            more.append(f"not known yet: {judged} of the {ENOUGH_READS} comparisons that a switch needs")
+            more.append(f"not known yet: {judged} of the {ENOUGH_READS} comparisons that firm evidence has")
         if inputs < ENOUGH_REQUESTS:
-            more.append(f"not known yet: {inputs} of the {ENOUGH_REQUESTS} different requests that a switch needs")
+            more.append(f"not known yet: {inputs} of the {ENOUGH_REQUESTS} different requests that firm evidence has")
         if uncompared.total() * 100 > answers * NOT_COMPARED_IN_A_HUNDRED:
             more.append(f"too_many_not_compared: {uncompared.total()} of the {answers} answers of the engine ({why})")
         said = [*(f"{kind} differences" for kind in kinds),
@@ -1245,11 +1252,10 @@ class Shadow:
         if sampled:
             read.append(f"the door selected {sampled} served reads for comparison")
         # A sample holds only replies that the door served, so its reads would show the waits too short.
-        # Copies share one place in the door. The caller of a page read or a records query never waits for that one.
+        # Copies have one place in the door for themselves, so one that found it taken says nothing of a caller.
         timed = rows("reason IS NULL, worker_ms, door_ms, timings",
                      f"AND worker_ms IS NOT NULL AND door_ms IS NOT NULL AND reason IS NOT '{SAMPLED}'"
-                     + ("" if values[0] in read_door.BUDGETS_MS else " AND reason IS NOT 'slots'")
-                     + f" ORDER BY id DESC LIMIT {_TIMED_ROWS}")
+                     f" AND reason IS NOT 'slots' ORDER BY id DESC LIMIT {_TIMED_ROWS}")
         return {
             "summary": (
                 f"{'; '.join(read)}; "
@@ -1258,7 +1264,7 @@ class Shadow:
                 + (f"; in {undecided} of them the engine may have sent what the caller may not see"
                    f" ({reply_judge.GOVERNANCE}), and no second read confirmed it: look at them before a switch"
                    if undecided else "")
-                + (f"; what forbids a switch: {'; '.join(said)}" if said else "; nothing here forbids a switch")),
+                + (f"; to weigh before a switch: {'; '.join(said)}" if said else "; nothing here forbids a switch")),
             "since": None if since is None else datetime.fromtimestamp(since, UTC).isoformat(timespec="seconds"),
             "reads": reads,
             "answered": _part(answered, reads),
@@ -1280,9 +1286,9 @@ class Shadow:
             # In how many of the compared recalls nobody compared this part.
             "parts_not_compared": {part: count for part, count in parts.most_common() if count},
             "classes": {verdict: dict(seen.most_common()) for verdict, seen in sorted(classes.items()) if seen},
-            # Every reason that forbids a switch: the blocking classes, each class that nobody has explained, too small a
-            # share of equal replies, too few comparisons or different requests to say, and too many reads that could not
-            # be compared.
+            # What forbids a switch: the blocking classes and each class that nobody has explained. Then what warns that the
+            # evidence is small or partial: the share of equal replies, too few comparisons or different requests, and too
+            # many reads that could not be compared.
             "blocks_a_switch": [*kinds, *others, *more],
             # The reads with a ``governance`` difference that no second read confirmed: a person looks at them.
             "undecided": undecided,
@@ -1321,8 +1327,10 @@ class Shadow:
             return {}
         reads, own = _timed(command, rows), read_door.budget_ms(command)
         silence = read_door.silence_ms(command) + read_door.SEND_MS
+        longer = "" if command in read_door.REST_COMMANDS else (
+            f", or as long as the worker takes on average while that is longer, up to {max(own, read_door.MOST_MS)} ms")
         means = ("the most that a caller would wait with the command on, for each time limit, but for the time to write the "
-                 f"receipt, because a copy writes none. The limit of this command in this release is {own} ms. The engine "
+                 f"receipt, because a copy writes none. The limit of this command in this release is {own} ms{longer}. The engine "
                  f"gets {kept_ms(command)} ms less than the limit, and a read that is late for it also waits for the worker")
         return {"means": means, "worker": _shares([worker_ms for _, worker_ms, _, _ in reads])} | {
             f"budget_{budget}": _shares([
@@ -1330,15 +1338,21 @@ class Shadow:
                 for served, worker_ms, door_ms, least in reads]) for budget in sorted({*_BUDGETS_MS, own})}
 
 
+#: The parts of a read's time in the door that come after its engine answered (``read_door.Attempt.lap``).
+_AFTER_THE_ENGINE = ("filter", "receipt", "back", "reply", "send")  # nosemgrep: ep-word-set -- the door's own names
+
+
 def _timed(command: str, rows: list[tuple[Any, ...]]) -> list[tuple[bool, float, float, float]]:
     """Each read as whether the door served it, the worker's time, the door's, and the smallest budget that it needed. One
-    that was served needs what the door keeps from the engine as well (``read_door_serve._ask``)."""
+    that was served needs what the door keeps from the engine as well (``read_door_serve._ask``), from the moment when the
+    engine had answered."""
     from .read_door_serve import kept_ms
 
     kept, reads = kept_ms(command), []
     for served, worker_ms, door_ms, timings in rows:
         spent = json.loads(timings or "{}")
-        least = max(door_ms, spent.get("frame", 0) + spent.get("engine", 0) + kept) if served else door_ms
+        until_answered = sum(ms for part, ms in spent.items() if part not in _AFTER_THE_ENGINE)
+        least = max(door_ms, until_answered + kept) if served else door_ms
         reads.append((bool(served), worker_ms, door_ms, least))
     return reads
 

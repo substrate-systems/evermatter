@@ -447,7 +447,7 @@ def test_a_shadowed_read_runs_the_whole_flow_and_leaves_no_receipt(ask, door, va
     attempt = ask.attempts[-1]
     (noted,) = (intent for intent in attempt.intents if intent["kind"] == "receipt")
     assert noted["event"] == kept["event_type"] and noted["payload"].items() <= kept.items()
-    assert {"frame", "engine", "filter", "receipt"} <= attempt.timings.keys()
+    assert list(attempt.timings) == ["call", "place", "frame", "engine", "filter", "receipt"]
     assert door()[0] == "not_a_read"
 
 
@@ -568,17 +568,99 @@ def test_a_page_with_links_is_decided_over_one_opened_store(ask, vault, monkeypa
     assert way([PAGE], lambda: _deny_unrelated_folder_to_owner(vault))[0] == "withheld"
 
 
-def test_copies_leave_a_slot_to_a_caller(door):
-    """Catches two slow copies, for which nobody waits, that send a caller to the worker."""
+def test_a_copy_takes_no_place_of_a_caller(door):
+    """Catches a slow copy, for which nobody waits, that sends a caller to the worker."""
     seen = []
 
+    def callers(left):
+        if left:
+            seen.append(door(meanwhile=lambda: callers(left - 1))[0])
+
     def meanwhile():
-        if not seen:
-            seen.append(None)
-            seen.extend((door(shadow=True)[0], door()[0]))
+        seen.append(door(shadow=True)[0])
+        callers(read_door.SLOTS)
 
     assert door(shadow=True, meanwhile=meanwhile)[0] == "served"
-    assert seen[1:] == ["slots", "served"]
+    assert seen == ["slots", *["served"] * read_door.SLOTS]
+
+
+def test_a_read_that_finds_every_place_taken_gets_the_next_one(door, monkeypatch):
+    """Catches a read that goes to the worker, which needs seconds, because it came some milliseconds too early."""
+    monkeypatch.setattr(read_door_serve, "_places", places := read_door_serve._Places(1))
+    monkeypatch.setattr(read_door_serve, "PLACE_MS", 30_000)
+    ways = []
+    waits = threading.Thread(target=lambda: ways.append(door()[0]))
+
+    def meanwhile():
+        if waits.ident is None:
+            waits.start()
+            until = time.monotonic() + 10
+            while not places._waiting and not ways and time.monotonic() < until:
+                time.sleep(0.01)
+
+    assert door(meanwhile=meanwhile)[0] == "served"
+    waits.join(30)
+    assert ways == ["served"]
+    monkeypatch.setattr(read_door_serve, "PLACE_MS", 20)
+    assert door(meanwhile=lambda: ways.append(door()[0]))[0] == "served"
+    assert ways[1:] == ["slots"], "and it waits no longer than that for a read that hangs"
+
+
+def test_a_wait_for_a_place_leaves_the_engine_its_time():
+    """Catches a read that waits for a place until nothing is left to ask the engine with, so that its caller waits for
+    both, and a hook that waits although it has less than half a second in all."""
+    def waits(command, copy=False, **how):
+        attempt = read_door.Attempt(command=command, **how)
+        return round(read_door_serve._place_ms(attempt, copy=copy), -2)
+
+    now = time.monotonic()
+    assert waits("read_memory") == read_door.BUDGET_MS - read_door_serve.kept_ms("read_memory") - read_door_serve.ENGINE_MS
+    assert waits("ask_memory") == read_door_serve.PLACE_MS
+    assert waits("read_memory", started=now - 0.5) < 0 and waits(read_door.RECALL_REST) < 0
+    assert waits("read_memory", copy=True, shadow=True) == 0
+    assert waits("read_memory", copy=True, shadow=True, confirms=True) == read_door.COPY_MS
+
+
+def test_the_place_goes_to_the_one_that_waited_longest_and_can_take_it():
+    """Catches a search that holds up the page reads behind it, a read that a later one overtakes, and a free place that
+    nobody is told of."""
+    places = read_door_serve._Places(2)
+    order, all_wait = [], threading.Event()
+
+    def wait(name, long):
+        order.append((name, places.take(long=long, copy=False, wait_s=30)))
+
+    assert places.take(long=True, copy=False) and places.take(long=False, copy=False)
+    assert not places.take(long=False, copy=False)
+    threads = []
+    for number, (name, long) in enumerate((("search", True), ("page", False), ("later page", False)), start=1):
+        threads.append(threading.Thread(target=wait, args=(name, long)))
+        threads[-1].start()
+        until = time.monotonic() + 10
+        while len(places._waiting) < number and time.monotonic() < until:
+            all_wait.wait(0.005)
+    for gave_back, got in ((False, "page"), (False, "later page"), (True, "search")):
+        places.give_back(long=gave_back, copy=False)
+        until = time.monotonic() + 10
+        while (not order or order[-1][0] != got) and time.monotonic() < until:
+            all_wait.wait(0.005)
+        assert order[-1] == (got, True)
+    for thread in threads:
+        thread.join(30)
+    # Both at once: the first one that wakes tells the second one of the other place.
+    order.clear()
+    threads = [threading.Thread(target=wait, args=(name, False)) for name in ("one", "other")]
+    for number, thread in enumerate(threads, start=1):
+        thread.start()
+        until = time.monotonic() + 10
+        while len(places._waiting) < number and time.monotonic() < until:
+            all_wait.wait(0.005)
+    with places._changed:
+        places.give_back(long=True, copy=False)
+        places.give_back(long=False, copy=False)
+    for thread in threads:
+        thread.join(30)
+    assert sorted(order) == [("one", True), ("other", True)]
 
 
 def test_the_second_look_at_a_wrong_reply_waits_for_a_place_that_no_copy_takes(door):

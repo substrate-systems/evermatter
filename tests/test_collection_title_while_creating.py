@@ -25,7 +25,7 @@ from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import CID, manifest_path, manifest_text
 from test_governance_egress import write_rule, write_scope
 
-from evermatter import cli_ops, commands, read_engine_client, writer_lease
+from evermatter import cli_ops, commands, memory_refs, read_engine_client, writer_lease
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import (
     admission,
@@ -37,7 +37,7 @@ from evermatter.collection_store import (
     writer,
 )
 from evermatter.collection_store.connection import CollectionStoreError
-from evermatter.governance import egress
+from evermatter.governance import artifact_census, egress
 from evermatter.governance.principal import request_scope
 from evermatter.structured_collections import CollectionError
 
@@ -201,6 +201,28 @@ def test_a_list_during_a_pending_create_still_goes_to_the_engine_as_a_list(pendi
         state = read_engine_client.records_frame_state(pending, {"action": "inspect"}, flat=True, pending_saves=0)
     unfinished = {entry["collection_id"] for entry in ownership.current(pending).entries} - set(state["admitted"])
     assert len(unfinished) == 1 and state["list"] is not None
+
+
+def test_only_a_title_or_a_list_has_the_vault_searched_for_collections_in_files(pending, monkeypatch):
+    """Catches a walk through every folder of the vault for a query that names its collection, which costs time and
+    changes no reply."""
+    walks, walk = [], artifact_census.vault_listing
+    monkeypatch.setattr(artifact_census, "vault_listing", lambda *args: walks.append(args) or walk(*args))
+    _retitle(pending, A_PATH, "Ledger")
+
+    def frame(**arguments):
+        walks.clear()
+        with request_scope(OWNER):
+            state = read_engine_client.records_frame_state(pending, arguments, flat=True, pending_saves=0)
+        return len(walks), state["file_titles"]
+
+    for named in (A_PATH, CID, f"{memory_refs.REF_PREFIX}{CID}", f" {A_PATH} "):
+        assert frame(action="query", collection=named) == (0, []), named
+        assert frame(action="find_title", title="x", collection=named) == (0, []), named
+    for arguments in ({"action": "query", "collection": "Ledger"}, {"action": "find_title", "title": "x"},
+                      {"action": "inspect"}, {"action": "query"}):
+        walked, titles = frame(**arguments)
+        assert walked == 1 and "ledger" in titles, arguments
 
 
 @pytest.mark.parametrize("state", ["held", "not-routine"])
