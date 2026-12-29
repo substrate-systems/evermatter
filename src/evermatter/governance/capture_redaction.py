@@ -153,8 +153,7 @@ def warning(field: str, removed: tuple[str, ...]) -> str:
     names = {"payment_card": "a card number", "credential": "a password or key"}
     what = " and ".join(names[kind] for kind in removed)
     said = f"Removed {what} from the {field} before saving. Tell the person; the kept text shows where it was."
-    if field != "text":
-        return said
-    from .kept_secrets import ROUTE
+    from . import kept_secrets
 
-    return f"{said} {ROUTE}"
+    # ChatGPT may not keep one, so it is not sent there.
+    return said if field != "text" or kept_secrets.chatgpt_calls() else f"{said} {kept_secrets.ROUTE}"

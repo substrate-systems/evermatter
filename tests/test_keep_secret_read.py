@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import io
 import json
 import logging
 import re
@@ -139,10 +140,12 @@ def test_no_page_holds_a_digest_of_a_kept_text(vault, source_schema):
                 source_identity={"system": "ledger", "record_id": "r1", "revision": "1"})
 
 
-@pytest.mark.parametrize("line", ["kept_on_request: true", '"kept_on_reques\\u0074": true'])
-def test_a_text_kept_as_evidence_cannot_bring_the_mark_along(vault, mcp, line):
+@pytest.mark.parametrize("line, ending", [
+    ("kept_on_request: true", "\n"), ('"kept_on_reques\\u0074": true', "\n"), ("kept_on_request: true", "\r"),
+])
+def test_a_text_kept_as_evidence_cannot_bring_the_mark_along(vault, mcp, line, ending):
     # Failure caught: a Markdown original is a page, so its own front matter switched the reply filter off for it.
-    text = f"---\n{line}\ntitle: Pier\n---\nThe key is {KEY}.\n"
+    text = f"---\n{line}\ntitle: Pier\n---\nThe key is {KEY}.\n".replace("\n", ending)
     save = {"scope": "harbour", "category": "notes", "name": "pier.md"}
 
     refused = call(mcp, "save_evidence", {**save, "text": text})
@@ -150,6 +153,15 @@ def test_a_text_kept_as_evidence_cannot_bring_the_mark_along(vault, mcp, line):
 
     assert "save_source with options.keep_secret" in json.dumps(refused["error"])
     assert "error" not in kept and "The pier is closed." in next(vault.rglob("pier.md")).read_text(encoding="utf-8")
+
+
+def test_a_mark_past_the_bound_of_the_check_is_refused(monkeypatch):
+    # Failure caught: front matter longer than the check reads hid the mark, and the page reader still found it.
+    monkeypatch.setattr("evermatter.runtime_resources.SEMANTIC_SOURCE_MAX_BYTES", 64)
+    text = f"---\nnote: {'x' * 80}\nkept_on_request: true\n---\nPier.\n"
+
+    assert "does not end" in (kept_secrets.refuse_mark_in_evidence(io.BytesIO(text.encode())) or "")
+    assert kept_secrets.refuse_mark_in_evidence(io.BytesIO(f"---\ntitle: Pier\n---\n{'x' * 80}".encode())) is None
 
 
 def test_the_sweep_finds_the_commands_that_take_text_from_a_page(vault, source_schema):

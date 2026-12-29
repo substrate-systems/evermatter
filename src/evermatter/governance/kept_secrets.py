@@ -55,19 +55,21 @@ def mark_line() -> str:
 
 
 def refuse_mark_in_evidence(stream: BinaryIO) -> str | None:
-    """Why a Markdown file may not be stored as Evidence, or None. It reads the front matter alone.
+    """Why a Markdown file may not be stored as Evidence, or None.
 
     A Markdown original is a page of its own, so a text that brings the mark along would switch the reply filter off for
-    itself and leave every search. Only a `save_source` call with the option makes a marked page.
+    itself and leave every search. Only a `save_source` call with the option makes a marked page. The text is parsed as
+    the page readers parse it, with every line ending turned into LF first.
+    Front matter that does not end within the bound is refused, because a reader may still find the mark in it.
     """
     from .. import runtime_resources, vault
 
-    try:
-        header = vault.read_frontmatter_header(stream, runtime_resources.SEMANTIC_SOURCE_MAX_BYTES)
-        frontmatter = vault.parse_frontmatter(vault.markdown_lf(header.decode("utf-8")))[0]
-    except (vault.FrontmatterError, UnicodeDecodeError):
-        return None  # no reader takes a mark from front matter that it cannot read
-    if not holds_mark(frontmatter):
+    limit = runtime_resources.SEMANTIC_SOURCE_MAX_BYTES
+    start = stream.read(limit)
+    text = vault.markdown_lf(start.decode("utf-8", errors="replace"))
+    if len(start) == limit and vault.frontmatter_match(text) is None and vault.opens_frontmatter_fence(text):
+        return f"its front matter does not end within {limit // 2**20} MiB. Shorten it"
+    if not holds_mark(vault.parse_frontmatter(text)[0]):
         return None
     return (f"the text starts with front matter that sets `{FIELD}`, which only save_source with options.keep_secret "
             "may set. Remove that line")

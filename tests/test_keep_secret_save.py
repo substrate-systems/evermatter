@@ -219,8 +219,10 @@ SAVE = {"title": "Harbour locker", "source_kind": "note", "content": TEXT, "opti
 def test_another_way_to_keep_the_text_names_the_call_that_does(vault, mcp, arguments):
     # Failure caught: assistants tried the option on save_evidence, and then kept the text with its number cut out.
     reply = call(mcp, "save_evidence", arguments)
+    in_chatgpt = call(mcp, "save_evidence", {**arguments, "options": {}}, app="ChatGPT")
 
     assert "save_source with options.keep_secret: true" in json.dumps(reply)
+    assert "keep_secret" not in json.dumps(in_chatgpt)
 
 
 def test_an_app_keeps_the_text_and_the_summary_carries_the_line(vault, mcp):
