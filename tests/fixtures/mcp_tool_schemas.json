@@ -1587,7 +1587,7 @@
         },
         "upload": {
           "additionalProperties": false,
-          "description": "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes it, so you do not. Send it with the upload block and the reply's `send` values; it saves on arrival. Excludes files, text and the options passages, adoption, archive and transcriptions.",
+          "description": "One file on your disk to keep with this save: {path[, filename]}. Send it with the upload block and the reply's `send` values; it saves on arrival. Excludes files, text and the options passages, adoption, archive and transcriptions.",
           "properties": {
             "path": {
               "description": "Absolute path, starting with /.",
@@ -1645,7 +1645,7 @@
     }
   },
   "save_source": {
-    "description": "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document); never a repository file you work on. A kept voucher, ticket or booking stays whole, code too; repeat the code only if asked. First add its plan item, dated the day to act by: title what it is, from whom and its last day, body its value. A password, secret key, payment card or login code stays out until the user asks to keep it: then keep it, and say in your answer that every app signed in to this memory as its owner can read it. Codex and other apps follow that request. Only ChatGPT, or an app whose plugin says so, keeps none: OpenAI forbids it, so say another app can. To hide a code, send a copy with it covered or save the facts alone: a kept file cannot be taken back. No file to attach? Save the facts and say the picture was not kept. Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. To fetch a web page, document or audio file, or to save a video's captions and comments, send only title and its https url. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document); never a repository file you work on. A kept voucher, ticket or booking stays whole, code too; repeat the code only if asked. First add its plan item, dated the day to act by: title what it is, from whom and its last day, body its value. A password, secret key, payment card or login code stays out until the user asks to keep it: then keep it, typed content with options.keep_secret: true, and say in your answer that every app signed in to this memory as its owner can read it. Codex and other apps follow that request. Only ChatGPT, or an app whose plugin says so, keeps none: OpenAI forbids it, so say another app can. To hide a code, send a copy with it covered or save the facts alone: a kept file cannot be taken back. No file to attach? Save the facts and say the picture was not kept. Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. To fetch a web page, document or audio file, or to save a video's captions and comments, send only title and its https url. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "title": {
@@ -1705,7 +1705,7 @@
         },
         "upload": {
           "additionalProperties": false,
-          "description": "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes it, so you do not. Send it with the upload block and the reply's `send` values; it saves on arrival. Excludes files, content and the options passages, adoption, archive and transcriptions.",
+          "description": "One file on your disk to keep with this save: {path[, filename]}. Send it with the upload block and the reply's `send` values; it saves on arrival. Excludes files, content and the options passages, adoption, archive and transcriptions.",
           "properties": {
             "path": {
               "description": "Absolute path, starting with /.",
