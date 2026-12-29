@@ -23,19 +23,28 @@ from test_save_audit_moves import (  # noqa: F401 - a fixture among them
     _put,
     buoy,
     harbour,
+    identity,
     made,
     made_wrong,
     note,
     unjudged,
+    without_names,
 )
 from test_vault_store_default_migration import vault_root  # noqa: F401 - a fixture
 from test_vault_store_read_write import rows
 
-from evermatter import kbdir, save_audit, save_audit_bin, save_audit_moves
+from evermatter import (
+    context_refs,
+    kbdir,
+    memory_refs,
+    save_audit,
+    save_audit_bin,
+    save_audit_moves,
+)
 from evermatter.save_audit import JUDGED
 from evermatter.save_audit_names import OTHER_FOLDER, OTHER_NAME, OTHER_TARGET, TAKEN_NAME
 from evermatter.save_audit_others import OTHER_PAGE, SECOND_PAGE
-from evermatter.vault_store import sensitivity_lineage, write
+from evermatter.vault_store import write
 
 pytestmark = pytest.mark.timeout(900)
 
@@ -66,7 +75,7 @@ def test_a_right_deletion_has_no_difference(harbour):  # noqa: F811
         keel: note("Keel", "It is long.", 4), at("Quay/Keel"): note("Another keel", "It is short.", 5),
         at("Keel log"): note("Keel log", "Somebody saw the [[Keel]].", 6),
         bell: note("Fog bell", "It rings.", 7), at("Fog log"): note("Fog log", f"It rang as [[{harbour.notes}FOG BELL]].", 8),
-        old: note("Old chart", "It has no buoys.", 9, front='superseded_by: "[[Rope]]"\n'),
+        old: note("Old chart", "It has no buoys.", 9, front='superseded_by: "[[Ledger]]"\n'),
         at("Plain"): "# Plain\n\nThis page has no header.\n", at("Skiff"): note("Skiff", "It is green.", 10),
     })
     log = f" /{kbdir.managed_relative(at('Pier log')).removesuffix('.md')} "
@@ -221,7 +230,7 @@ def test_a_deletion_whose_side_file_is_gone_is_judged_by_the_links_of_today(harb
 
 
 @pytest.mark.parametrize(("found", "statement"), [
-    (save_audit_moves.ROWS_LEFT, "UPDATE store_unit_ids SET parent_path = :old WHERE parent_path = :new"),
+    (save_audit_moves.ROWS_LEFT, "INSERT INTO store_unit_ids(id, parent_path, parent_ref, anchor) VALUES ('an address', :old, :ref, 'finding')"),
     # A trail that says that another page had this place in the bin before.
     (TAKEN_NAME, "INSERT INTO store_audit(revision, path, operation, origin, sha256, reason, at) "
                  "SELECT min(revision), :new, 'write', origin, sha256, reason, at FROM store_audit WHERE path = :old"),
@@ -232,7 +241,8 @@ def test_what_a_deletion_left_behind_is_found(harbour, found, statement):  # noq
     old = harbour.at("Buoy A")
     token = made(harbour, DELETE, deleting(old, force_orphan=True))
     assert judged(audited(harbour.root)) == ({}, {}, 1)
-    spoil(harbour.writer, (statement, {"old": old, "new": entry_of(harbour, old)}))
+    ref = context_refs.stored(memory_refs.memory_ref(identity(100)))
+    spoil(harbour.writer, (statement, {"old": old, "new": entry_of(harbour, old), "ref": ref}))
     assert judged(audited(harbour.root))[0] == {token: [found]}
 
 
@@ -243,7 +253,7 @@ def test_a_deleted_page_keeps_its_earlier_name_in_the_access_rows(harbour):  # n
     made(harbour, DELETE, deleting(old, force_orphan=True))
     sound = audited(harbour.root)["commands"][COMMAND]["rows"]
     assert sound["checked"] and not sound["different"], sound
-    spoil(harbour.writer, ("DELETE FROM sensitivity_names WHERE lookup_key = ?", (sensitivity_lineage.PATH_KEY + old,)))
+    spoil(harbour.writer, *without_names(old))
     assert audited(harbour.root)["commands"][COMMAND]["rows"]["different"] == 1
 
 

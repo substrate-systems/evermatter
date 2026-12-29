@@ -51,6 +51,7 @@ from evermatter import (
     held_uploads,
     media_previews,
     memory_refs,
+    page_lineage,
     public_surface,
     public_tools,
     save_audit,
@@ -462,14 +463,19 @@ def _read(root: Path, writer, page: str) -> None:
     commit(writer, "media", page, f"{text.rstrip()}\n\n## Extracted text\n\nThe horn sounds twice.\n")
 
 
-def _moved(root: Path, writer, page: str) -> None:
+def _moved(root: Path, writer, page: str, body: bytes | None = None) -> None:
     """The file and its page under other names."""
     file = page.removesuffix(".md")
     (sha256, size), = rows(root, "SELECT sha256, size FROM store_binaries WHERE path = ?", file)
     folder, _, name = file.rpartition("/")
     write.commit(writer, write.StoreChange(
-        write.Origin.GOVERNED, "an invented tidying", moves=(write.PageMove(page, f"{folder}/moved/old {name}.md"),),
+        write.Origin.GOVERNED, "an invented tidying", moves=(write.PageMove(page, f"{folder}/moved/old {name}.md", body),),
         binary_moves=(write.BinaryMove(file, f"{folder}/moved/old {name}", sha256, size),)))
+
+
+def _moved_by_a_tool(root: Path, writer, page: str) -> None:
+    """As `_moved`, by a move that notes on the page where it was. No new page then takes the name that it left."""
+    _moved(root, writer, page, page_lineage.append_entry(_text_at(root, page), page).encode())
 
 
 def _taken_back(_root: Path, writer, page: str) -> None:
@@ -587,7 +593,8 @@ def test_a_name_that_another_page_had_is_no_fault(served, writer):
     assert judged(audited(served)) == ({}, {"changed_since": 2}, 4)
 
 
-@pytest.mark.parametrize("change", [_without_its_file, _moved], ids=["a page without its file", "a page that moved with its file"])
+@pytest.mark.parametrize("change", [_without_its_file, _moved_by_a_tool],
+                         ids=["a page without its file", "a page that moved with its file"])
 def test_a_file_whose_name_ends_in_two_numbers_is_right(served, writer, change):
     """Catches a rule that knows one number at the end of a name. Where the name beside a file has a page and no file, Python
     numbers the title, and it numbers the next file of that title behind the first number."""
@@ -597,6 +604,7 @@ def test_a_file_whose_name_ends_in_two_numbers_is_right(served, writer, change):
         if not number:
             page = _page_of(served, tokens[0])
             change(served, writer, page)
+            derivation.drain(served, writer)
             projector.drain(served, writer)  # moves the file, as the service does
             (served / page.removesuffix(".md")).unlink(missing_ok=True)
     assert [_page_of(served, token).partition("-the-bell")[2] for token in tokens] == [".wav.md", "-2.wav.md", "-2-2.wav.md"]

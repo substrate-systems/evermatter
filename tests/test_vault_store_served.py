@@ -2243,7 +2243,11 @@ def test_a_due_item_stands_where_its_page_stands_after_a_move_and_after_the_bin(
 
     with store_thread(stored):
         # A draft waits for its author, so nothing on it is due.
-        page = call(stored, "remember", **{**QUOKKA, "status": "active", "content": QUOKKA["content"] + forecast})["path"]
+        # A page that leads to no other page cannot move, so this one leads to the page of the river.
+        call(stored, "remember", title="River bank", status="active", summary="Where the census is taken.",
+             content="## Observations\n\n- [finding] The bank is sandy.\n")
+        seen = "\n\nThe count is from the [[River bank]].\n"
+        page = call(stored, "remember", **{**QUOKKA, "status": "active", "content": QUOKKA["content"] + seen + forecast})["path"]
         with request_scope(owner_principal(surface="mcp")):
             runtime._SERVERS[stored.resolve()].call(lambda: due_state.reconcile(stored))
         _until(lambda: due_state.load(stored) is not None and due() == {page})

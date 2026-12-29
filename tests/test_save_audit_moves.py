@@ -105,9 +105,10 @@ def harbour(request, vault_root, monkeypatch) -> Iterator[Harbour]:  # noqa: F81
 
 
 def note(title: str, text: str, number: int, *, front: str = "", kind: str = "insight") -> str:
-    """A note with an identity of its own by ``number``."""
+    """A note with an identity of its own by ``number``. It leads to the ledger, for a note that leads nowhere cannot come back
+    from the bin."""
     return (f"---\ntitle: {title}\ntype: {kind}\nstatus: active\ncreated: 2026-03-02\nupdated: 2026-03-02\n{front}"
-            f"exomem_id: {identity(number)}\n---\n\n# {title}\n\n{text}\n\n## Observations\n\n- [finding] {title} holds #harbor\n")
+            f"exomem_id: {identity(number)}\n---\n\n# {title}\n\n{text}\n\nThe [[Ledger]] has it.\n\n## Observations\n\n- [finding] {title} holds #harbor\n")
 
 
 def identity(number: int) -> str:
@@ -387,6 +388,12 @@ def test_a_row_that_a_move_left_behind_is_found(harbour, found):
     assert judged(audited(harbour.root))[0] == {token: [found]}
 
 
+def without_names(path: str) -> list[tuple[str, tuple[str]]]:
+    """What takes from the access rows each name by which a rule or a link can mean the page that had ``path``."""
+    names = sorted(sensitivity_lineage.page_names(path, None, None, ()))
+    return [("DELETE FROM sensitivity_names WHERE lookup_key = ?", (name,)) for name in names]
+
+
 def test_a_page_keeps_its_earlier_name_in_the_access_rows_after_a_move(harbour):
     """Catches a move after which a rule for the old name no longer reaches the page: its class is then lost."""
     harbour.write(buoy(harbour, "A", 100))
@@ -394,7 +401,7 @@ def test_a_page_keeps_its_earlier_name_in_the_access_rows_after_a_move(harbour):
     made(harbour, "files.move", moving(old, harbour.at("Mark A")))
     sound = audited(harbour.root)["commands"][COMMAND]["rows"]
     assert sound["checked"] and not sound["different"], sound
-    spoil(harbour.writer, ("DELETE FROM sensitivity_names WHERE lookup_key = ? AND prior = 1", (sensitivity_lineage.PATH_KEY + old,)))
+    spoil(harbour.writer, *without_names(old))
     assert audited(harbour.root)["commands"][COMMAND]["rows"]["different"] == 1
 
 

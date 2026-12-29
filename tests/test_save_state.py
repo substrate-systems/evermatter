@@ -693,6 +693,9 @@ def test_a_move_states_only_the_ends_at_which_a_page_may_stand(stored):  # noqa:
     assert ends(ALPHA, "../Boat.md") == []
     assert save_state_move.ends(stored, {}) == []
 
+    rules = "Knowledge Base/Notes/Rules.md"
+    (stored / rules).write_text("excluded: []\n", encoding="utf-8")
     access.access_config_path(stored).unlink(missing_ok=True)
-    access.access_config_path(stored).symlink_to(stored / ALPHA)
-    assert ends(ALPHA, free) == [free]
+    access.access_config_path(stored).symlink_to(stored / rules)
+    assert ends(rules, free) == [free]
+    assert ends(ALPHA, free) == [ALPHA, free]
