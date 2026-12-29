@@ -46,14 +46,14 @@ _HEADING = "\n## Observations\n"
 _DECK: dict[str, int] = {
     "crowd": 10, "remark": 1, "linked_remark": 2, "repeat": 1,
     "recap": 2, "later_recap": 5,
-    "note": 1, "linked_note": 1, "cited_note": 2, "taken_note": 1, "freed_note": 1, "replaced_page": 2,
+    "note": 3, "linked_note": 1, "cited_note": 2, "taken_note": 1, "freed_note": 1, "replaced_page": 2,
     "replace_text": 1, "tags_or_section": 1, "claim": 1, "replaced_claim": 1, "removed_claim": 1, "revert": 1,
     "appended_text": 1,
     "row": 2, "corrected_row": 1, "row_again": 1, "retracted_row": 1,
     "plan": 1, "replan": 1,
     "registry_entry": 1, "pack_export": 1, "entity": 1,
     "source": 2, "evidence": 1, "removal_or_move": 1,
-    "refusal": 2,
+    "refusal": 3,
 }
 #: The command that a kind counts for where its call goes through the write door. Every other kind counts for the tool it calls.
 _AT_THE_DOOR = {
