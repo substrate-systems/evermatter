@@ -22,6 +22,7 @@ from evermatter import (
     file_watcher,
     find,
     lexstore,
+    privacy_log,
     semantic_contract,
 )
 from evermatter import vault as vault_module
@@ -291,6 +292,8 @@ def test_the_import_sweep_names_a_page_whose_commit_refuses_a_value_and_goes_on(
 ):
     if private:
         monkeypatch.setenv("EVERMATTER_HOSTED_CELL", "1")
+    # The sweep itself must leave the name out. An earlier test can have installed the log filter, which hides the line.
+    monkeypatch.setattr(privacy_log, "_redact_for_hosted_cell", lambda record: record)
     odd = _write(stored, NESTED_REL, FINE)
     later = f"{KB}/Notes/zz-later.md"
     _write(stored, later, FINE)

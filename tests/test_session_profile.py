@@ -61,6 +61,7 @@ GOALS = [f"Goal {number:02d} keeps every braise slow and warm." for number in ra
 def _roomy_replacement_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     # What the path serves is under test here, not how fast: see `test_domain_profiles`.
     monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 30.0)
+    monkeypatch.setattr(domain_profiles, "SESSION_REPLACEMENT_SECONDS", 30.0)
 
 
 def _lines(texts: list[str], prefix: str = "g") -> str:
@@ -240,6 +241,18 @@ def test_a_vault_without_a_project_registry_has_no_product(bound) -> None:
     (bound / REGISTRY).unlink()
 
     assert _ask(bound, ATLAS)["state"] == "none"
+
+
+def test_a_start_during_a_save_shows_the_lines_and_says_that_they_were_not_checked(bound, monkeypatch) -> None:
+    checked = _ask(bound, ATLAS)
+    # What the lookup answers while a save has moved the graph, or when its time is up.
+    monkeypatch.setattr(unit_corrections, "discover", lambda *_args, **_kwargs: {"status": "unavailable", "replaced": None})
+
+    reply = _ask(bound, ATLAS)
+
+    assert reply["state"] == "ready"
+    assert _texts(_entry(reply, "cooking")) == _texts(_entry(checked, "cooking"))
+    assert reply["about"] == checked["about"] + domain_profiles.SESSION_UNPROVEN
 
 
 def test_an_unreadable_domain_registry_is_unavailable(bound) -> None:
