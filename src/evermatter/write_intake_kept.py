@@ -1694,23 +1694,15 @@ def record_call(conn: sqlite3.Connection, arguments: Mapping[str, Any], intake_i
     )
 
 
-def failure_target(vault_root: Path, name: str, arguments: Mapping[str, Any], principal: Mapping[str, Any], *,
-                   page_keys: Mapping[str, str | None] | None = None) -> tuple[str, str, str] | None:
+def failure_target(vault_root: Path, name: str, arguments: Mapping[str, Any],
+                   principal: Mapping[str, Any]) -> tuple[str, str, str] | None:
     """The scope and exact target key of a queued save that failed, for a later save of its target to name it.
 
     Read when the failure is written, never at acceptance: the key may read a Records collection, and acceptance
     runs inside the caller's answer budget. None where the save names no target, its login has no scope, or the
-    key cannot be read in time. None too where a name no longer leads to the page in `page_keys`, because the key is
-    the name: it would tell a later save of the page that took the name of this failure. Never raises.
+    key cannot be read in time. Never raises.
     """
-    from . import (
-        commands,
-        request_budget,
-        write_intake,
-        write_intake_access,
-        write_intake_bound_target,
-        write_intake_target,
-    )
+    from . import commands, request_budget, write_intake, write_intake_access, write_intake_target
     from .governance.principal import request_scope
 
     if not write_intake_access.scopes(principal):
@@ -1727,8 +1719,6 @@ def failure_target(vault_root: Path, name: str, arguments: Mapping[str, Any], pr
         if custody is None or custody.effect == "append":
             return None
         with request_scope(write_intake.restore_principal(principal)), request_budget.checking(check):
-            if not write_intake_bound_target.still_named(vault_root, command, arguments, page_keys):
-                return None
             key = write_intake_target.key(vault_root, custody, arguments, for_resend=True)
     except request_budget.ReadBudgetExhausted:
         return None
