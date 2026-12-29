@@ -93,7 +93,29 @@ def test_an_instant_counts_by_the_owners_day_and_dates_of_both_kinds_rank_togeth
     assert sorted(raised(agenda.prepare(root, 40000))) == ["Also two ahead", "By day", "Yesterday"]
 
 
-def test_the_marks_and_the_rule_cost_no_dated_row_and_leave_with_the_last_marked_one(vault):  # noqa: F811
+def test_two_marked_items_leave_three_agreed_ones_their_room_at_the_default_size(vault):  # noqa: F811
+    """A rule paid out of the agreed items' room left one of them, or none, in every reply that marked something."""
+    from evermatter._hooks import evermatter_retrieve_nudge as hook
+
+    root, writer = vault
+    follow_work(writer)
+    agreed = [f"Agreed errand {number}" for number in range(1, 4)]
+    for number, title in enumerate(agreed, 1):
+        item(writer, CID, number, title, who="me", **AGREED)
+    for marked, title in enumerate((None, VOUCHER, "Return the drill", "Renew the pass")):
+        if title:
+            plan(writer, 3 + marked, title, window_end=f"2026-12-{13 + marked}")
+        packet = recall(root, turn="How do I make a lentil soup?", max_chars=6000)
+        assert packet["budget"]["used_chars"] <= 6000
+        block = packet["agenda"]
+        assert len(raised(block)) == marked and ("raise_rule" in block) == bool(marked)
+        assert sorted(titles(block[agenda.AGREED_UNDATED], "rows")) == agreed
+        shown = hook._agenda_in_room({"agenda": block}, 6000, 6000)
+        assert all(title in shown for title in agreed) and shown.count("raise)") == marked
+        assert (agenda.RAISE_RULE in shown) == bool(marked) and agenda.MOVE in shown
+
+
+def test_the_marks_and_the_rule_cost_no_row_and_leave_with_the_last_marked_one(vault):  # noqa: F811
     from test_agenda_follow_ups import reading
 
     root, writer = vault
@@ -117,13 +139,18 @@ def test_the_marks_and_the_rule_cost_no_dated_row_and_leave_with_the_last_marked
         assert len(raised(block)) == min(shown, agenda.RAISED_ROWS), cap
         found = block[agenda.AGREED_UNDATED]
         assert found.get("more", 0) == 3 - len(found.get("rows", ())), cap
+        if [row["id"] for row in block.get("next_days", ())] == [row["id"] for row in plain.get("next_days", ())]:
+            assert found == plain[agenda.AGREED_UNDATED], cap  # the part keeps the room that it has without a mark
 
 
 def test_a_reply_with_marked_items_stays_within_its_own_limit(vault):  # noqa: F811
     root, writer = vault
+    follow_work(writer)
     for number in range(1, 8):
         plan(writer, number, f"Errand {number}", window_end="2026-12-13")
-    for max_chars in (500, 700, 1000, 1200, 1500, 2000, 3000):
+    for number in range(8, 11):
+        item(writer, CID, number, f"Agreed errand {number}", who="me", **AGREED)
+    for max_chars in (500, 700, 1000, 1200, 1500, 2000, 2500, 3000, 4000, 6000):
         packet = recall(root, turn="How do I make a lentil soup?", max_chars=max_chars)
         assert packet["budget"]["used_chars"] <= max_chars, (max_chars, packet["budget"])
 
@@ -159,10 +186,10 @@ def test_the_hook_shows_the_marks_with_their_rule_and_cuts_the_marked_lines_last
     assert VOUCHER in lines[1] and "raise)" in lines[1]
     assert lines[2] == f"- agenda raise rule: {agenda.RAISE_RULE}" and not any("raise)" in line for line in lines[3:])
 
-    for extra in (0, 600, 1050):
+    for extra, marks in ((0, 0), (600, 0), (1050, 0), (1050, 300), (1050, 1500)):
         for cap in range(2600, 0, -20):
-            text = hook._format_agenda_block(block, cap, extra)
-            assert len(text) <= cap + extra
+            text = hook._format_agenda_block(block, cap, extra, marks)
+            assert len(text) <= cap + extra + marks
             assert "Old task" not in text or VOUCHER in text, (cap, text)
             assert agenda.RAISE_RULE not in text or VOUCHER in text, (cap, text)
             assert (agenda.MOVE in text) == ("Agreed errand" in text), (cap, text)

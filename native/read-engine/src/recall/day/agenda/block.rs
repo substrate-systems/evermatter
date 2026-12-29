@@ -169,7 +169,9 @@ struct Fit<'a> {
     day: bool,
     plans: bool,
     cut_names: bool,
-    /// The same for the part `agreed_undated`, which is added with the marks and their rule when the rest fits.
+    /// The marks and their rule, which are added when the dated rows fit.
+    marks: bool,
+    /// The same for the part `agreed_undated`, which is added last.
     part: bool,
     part_names: bool,
     read: bool,
@@ -194,6 +196,7 @@ pub fn fitted(reading: &Reading, texts: &Texts, cap: i64) -> Result<J, Reason> {
         day: true,
         plans: true,
         cut_names: true,
+        marks: false,
         part: false,
         part_names: true,
         read: true,
@@ -229,7 +232,11 @@ pub fn fitted(reading: &Reading, texts: &Texts, cap: i64) -> Result<J, Reason> {
         block = builder.block(&fit)?;
     }
     // The part takes the room that the dated rows leave, and at least its own share.
-    let limit = cap.max(size(&block) + cap * texts.follow_up_tenths / 10);
+    let unmarked = size(&block);
+    let limit = cap.max(unmarked + cap * texts.follow_up_tenths / 10);
+    // The marks and their rule add their own size to the limit, so they take none of the part's room.
+    fit.marks = true;
+    let limit = limit + size(&builder.block(&fit)?) - unmarked;
     fit.part = true;
     block = builder.block(&fit)?;
     if size(&block) > limit {
@@ -281,11 +288,11 @@ impl Builder<'_> {
         if reading.closed != 0 {
             block.push(("closed_left_out", J::Int(reading.closed)));
         }
-        if fit.part && live.iter().any(|row| row.raised) {
+        if fit.marks && live.iter().any(|row| row.raised) {
             block.push(("raise_rule", J::str(&self.texts.raise_rule)));
         }
         for (part, name) in PARTS.into_iter().enumerate().take(ENDED) {
-            let rows: Vec<J> = live.iter().filter(|row| row.part == part).map(|row| dated(row, fit.part)).collect();
+            let rows: Vec<J> = live.iter().filter(|row| row.part == part).map(|row| dated(row, fit.marks)).collect();
             if !rows.is_empty() {
                 block.push((name, J::Arr(rows)));
             }

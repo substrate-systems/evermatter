@@ -36,7 +36,8 @@ An agenda with a marked item SHALL carry one rule in `raise_rule`. It SHALL ask 
 
 #### Scenario: Marked items and agreed ones
 - **WHEN** the agenda carries two marked items and three agreed ones with no date
-- **THEN** the agent names at most three items in all, the marked ones first
+- **THEN** a reply of the default size lists all five, and the hook shows all five
+- **AND** the agent names at most three items in all, the marked ones first
 
 #### Scenario: Nothing is marked
 - **WHEN** no listed item qualifies
@@ -47,7 +48,7 @@ An agenda with a marked item SHALL carry one rule in `raise_rule`. It SHALL ask 
 - **THEN** the marks and the rule go with the rows, and the counts stay
 
 ### Requirement: Marked rows are cut last
-When the dated rows are cut, by their number or by room, a marked row SHALL go after every row without a mark. `raise_rule` SHALL take the room of `agreed_undated`, and SHALL NOT cost a dated row.
+When the dated rows are cut, by their number or by room, a marked row SHALL go after every row without a mark. The marks and `raise_rule` SHALL add their own size to the agenda's room, and SHALL NOT take room from a dated row or from `agreed_undated`.
 
 #### Scenario: Old tasks and one voucher
 - **WHEN** twelve tasks are overdue and a voucher's day to act by is in five days
@@ -58,7 +59,8 @@ When the dated rows are cut, by their number or by room, a marked row SHALL go a
 ### Requirement: The agenda takes reserved, bounded room
 Recall SHALL reserve the agenda's serialized size before building the reply, and the dated parts SHALL fit a quarter
 of `limit_chars`. `agreed_undated` SHALL NOT cost a dated row: it takes the room they leave, and at least seven tenths
-of that quarter. In short room it SHALL cut its names, its rows 3 and 2, `read`, `declare`, then its first row.
+of that quarter. The marks and `raise_rule` SHALL come on top of both. In short room `agreed_undated` SHALL cut its
+names, its rows 3 and 2, `read`, `declare`, then its first row.
 The agenda SHALL report its cut rows and their collections. Only counts, `more`, `put_off`, the rules and unchecked
 coverage MAY exceed the cap.
 

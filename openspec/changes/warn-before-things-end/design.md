@@ -29,7 +29,7 @@ Every state comes from the `planning-values` registry, from a date or from the d
 6. **A put-off is a deferral, not a new date.** One date cannot be the day to act by and also "Friday". The deferral exists, is indexed, and is what agreed items use. A plan without the field falls back to moving the date. There the item may come up in the week before that day, and the reference says so.
 7. **The item is saved before the picture.** It is the part that warns. When the picture fails after it, the answer and the item's text say so, and any app can read that. When the item fails, the agent corrects and sends it again in the same conversation. A later conversation cannot be trusted with it: a failed save is named for a short time and is then only counted.
 8. **An edit of the text reads it first.** An update replaces the whole text of an item. The agent reads the item, and sends the old text with the new line.
-9. **The marks cost no row.** The rule takes the room that agreed items have beside the dated rows. A marked row is the last that the agenda cuts. A person with many old tasks would otherwise never see the voucher in its warning week.
+9. **The marks cost no row.** The marks and the rule add their own size to the agenda, so the dated rows and the agreed items keep the room that they have without them. The rest of the reply gets that much less. A marked row is the last that the agenda cuts. A person with many old tasks would otherwise never see the voucher in its warning week.
 10. **One text for chat apps.** The planning cue in `prominence.py` is the text that an app without the skill reads each time. It names the day to act by, the true last day in the title and the plan's `due` field, and it still sends a booked event to Records.
 
 ## Rejected

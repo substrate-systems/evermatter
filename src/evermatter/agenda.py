@@ -927,7 +927,7 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
 
     The dated parts fit ``cap`` serialized characters first, as if the plans held no follow-up. `agreed_undated` then
     takes the room they leave, and at least its own share (`FOLLOW_UP_TENTHS`), so neither costs the other a row.
-    The marks and `raise_rule` come out of that second room, and go only with the rows that they are for.
+    The marks and `raise_rule` ride on top of both, and go only with the rows that they are for.
     """
     def named(reason: str) -> list[str]:
         return [gap.phrase() for gap in reading.gaps if gap.reason == reason]
@@ -938,7 +938,7 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
     rows = [row for row in reading.rows if row.part < _ENDED_PART]
     agreed = [row for row in reading.rows if row.part == _AGREED_PART]
     cut: dict[str, Any] = {}
-    shown = dict.fromkeys(("names", "zeros", "flag", "day", "plans", "cut_names"), True)
+    shown = {**dict.fromkeys(("names", "zeros", "flag", "day", "plans", "cut_names"), True), "marks": False}
     part_shown = {"part": False, "names": True, "read": True, "declare": True}
 
     def agreed_part() -> dict[str, Any]:
@@ -1012,7 +1012,7 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
             block["plans"] = sorted(reading.plans) if shown["names"] else len(reading.plans)
         if reading.closed:
             block["closed_left_out"] = reading.closed
-        marked = [row for row in rows if row.raised and part_shown["part"]]
+        marked = [row for row in rows if row.raised and shown["marks"]]
         if marked:
             block["raise_rule"] = RAISE_RULE
         for part in PARTS:
@@ -1061,7 +1061,11 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
         block = build()
     # The part's turn. Its first row goes last: no other surface brings an agreed item up unasked. The counts, `more`,
     # `put_off` and `move` ride past the cap, since a missing block or part reads as nothing to do.
-    limit = max(cap, size(block) + cap * FOLLOW_UP_TENTHS // 10)
+    # The marks and their rule add their own size to the limit, so they take none of the part's room.
+    unmarked = size(block)
+    limit = max(cap, unmarked + cap * FOLLOW_UP_TENTHS // 10)
+    shown["marks"] = True
+    limit += size(build()) - unmarked
     part_shown["part"] = True
     block = build()
     if size(block) > limit:
