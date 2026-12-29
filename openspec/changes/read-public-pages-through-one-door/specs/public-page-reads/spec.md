@@ -30,6 +30,11 @@ The system SHALL offer one tool that finds reads of public pages from plain word
 - **WHEN** a personal server has no supplier key
 - **THEN** the tool is not listed, and no reply names it
 
+#### Scenario: The person asks what people write online, without a link
+
+- **WHEN** a client shows an assistant only the opening instructions and the names of the tools
+- **THEN** the instructions name this tool as a place for what people say online, on the condition that it is listed
+
 ### Requirement: A reviewed file decides which reads are open
 
 A read or option SHALL be open only when the packaged file says so. A new read and an entry whose original pricing inputs changed SHALL stay closed until review. A read that costs more than one credit SHALL be closed. An option that costs more or has no upper limit SHALL be closed, while its read stays open without it.

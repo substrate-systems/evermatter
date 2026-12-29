@@ -5,11 +5,12 @@
 - [x] 1.3 Add the renderer (D4) with its three tests, on trimmed, invented replies of several shapes: nested replies, large items, one very long text, a token under another name. Before the merge, run the tests outside the repository on every real reply that we hold.
 - [x] 1.4 Bring transport and credit ledger over from the unmerged change with their tests. Add the count of each day for the warning about the balance, the closing of one read, the brake and the hourly balance.
 - [x] 1.5 Add `read_public_page` with parts, items, handles and kept replies, its access class and its text. It counts as a call that leaves the server.
-- [x] 1.6 Let the reply of `save_source` for a link without text add this tool to its next step, when the tool is listed and an open read covers the link's host. The opening instructions stay unchanged.
+- [x] 1.6 Let the reply of `save_source` for a link without text add this tool to its next step, when the tool is listed and an open read covers the link's host. The sentence of the opening instructions about saving a link stays unchanged.
 
 - [x] 1.7 Add `words`, which returns the passages of a reply that hold them (D4). Test it on a transcript with times, one without, a single long text, a list, a text beside a list, words behind the cut, a whole question, one word of two that does not stand there, words that do not stand there at all, and `words` without `read` or beside `item`. Show a transcript with times in stretches of about half a minute.
 - [x] 1.8 Add the setting for the monthly allowance of a personal server (D6), with its documentation.
 - [x] 1.9 Close the option for a trimmed reply on every read that does not always send it (D2). Take out the daily limit that all accounts shared (D6).
+- [x] 1.10 Name the tool in the opening instructions and in the media skill, within the limit of 900 characters (D3).
 
 ## 2. Cloud
 
@@ -26,3 +27,4 @@
 - [ ] 3.3 Do each open read once. Close each read whose text, next page or further value does not arrive as the file says, and name it in the pull request. This costs at most one credit for each read.
 - [ ] 3.4 On a test cell: plain questions in a real chat, a second page, replies to a comment, and the undo. Then the deciding run of D8. When it passes, for everyone.
 - [ ] 3.5 Rewrite `transcribe-youtube-links-on-cloud` to save the words of a video through this change's broker, before this change is archived.
+- [ ] 3.6 On a released server, ask three fresh assistants what people write about a subject, without a link: each uses the tool. One question about the person's own life spends no read (D3).
