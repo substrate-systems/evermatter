@@ -77,7 +77,7 @@ fn identity(name: &str) -> Result<Option<String>, Reason> {
 
 /// `raw_protection.marked` for one name, which can hold quoted characters (`%5F`). No letter outside ASCII folds to one
 /// of `prefix`.
-fn marked(name: &str, prefix: &str) -> bool {
+pub(crate) fn marked(name: &str, prefix: &str) -> bool {
     let (bytes, prefix) = (name.as_bytes(), prefix.as_bytes());
     let digit = |at: usize| (*bytes.get(at)? as char).to_digit(16);
     let (mut plain, mut at) = (Vec::with_capacity(bytes.len()), 0);
@@ -131,6 +131,11 @@ impl Silence {
             folders.insert(format!("{above}{bare}{}", sources.frames));
         }
         Silence { identities, pages, folders }
+    }
+
+    /// Whether the vault has no replaced Source.
+    pub fn is_empty(&self) -> bool {
+        self.identities.is_empty()
     }
 
     /// Whether the page at `path` is a replaced Source, or a part or a frame of one.

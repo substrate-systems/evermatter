@@ -369,18 +369,36 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
                 "options": {"correction": {
                     "supersedes": oracle["ref"], "expected_hash": oracle["content_hash"], "reason": "the wrong quay"}},
             })
-            # At once, while the save's rows are still to be derived: a refusal, whatever its name.
+            assert corrected["path"] != path, corrected
+            # At once, while the save's rows are still to be derived: a refusal, or the corrected page as Python shows it.
             for name in names:
                 for extra in ({}, HEADER):
-                    early = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": name, **extra})
-                    assert (early.status, early.reply) == ("not_served", None), (name, extra)
-            assert corrected["path"] != path, corrected
+                    oracle, early = await both(name, **extra)
+                    if early.status == "served":
+                        for key in ("path", "content_hash", "source_resolution"):
+                            assert early.reply.get(key) == oracle.get(key), (name, extra, key)
+                    else:
+                        assert (early.status, early.reply) == ("not_served", None), (name, extra)
             await derived(vault_root, corrected["path"])
+            # A committed row alone cannot prove the guarded file that Python uses to follow the receipt.
+            projected = vault_root / corrected["path"]
+            parked = projected.with_suffix(".parked")
+            projected.rename(parked)
+            try:
+                for name in names:
+                    for extra in ({}, HEADER):
+                        early = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": name, **extra})
+                        assert (early.status, early.reply) == ("not_served", None), (name, extra)
+            finally:
+                parked.rename(projected)
             assert await asyncio.to_thread(stored, vault_root, path) == before, "the replaced page is as it was"
             for name in names:
                 for extra in ({}, HEADER):
-                    oracle = await refused(name, "replaced", **extra)
+                    oracle, served = await both(name, **extra)
+                    same_reply(oracle, served, name)
                     assert oracle["source_resolution"]["selected_path"] == corrected["path"], (name, extra)
+                    assert [record["path"] for record in served.records] == [corrected["path"], path]
+            await refused(path, "replaced", part="history")
             same_reply(*await both(corrected["path"]), "the corrected source")
 
             # A page that links the old one shows the link as stored, for the old title can hold what was taken back. A

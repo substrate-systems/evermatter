@@ -738,7 +738,7 @@ RECORDS = CommandOperations(
         ),
     ),
     entries=(
-        _entry("describe", READ_RECORDS, (), effect="read"),
+        _entry("describe", READ_RECORDS, ("collection",), effect="read"),
         _entry("inspect", READ_RECORDS, ("collection",), effect="read"),
         _entry(
             "validate", READ_RECORDS,

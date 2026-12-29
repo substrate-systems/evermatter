@@ -576,6 +576,33 @@ def test_a_marker_that_the_page_holds_or_that_lost_its_quotes_pays_for_no_refere
     assert page_bytes(vault, PROBE).decode() == page
 
 
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_a_visible_page_with_a_hidden_path_as_its_title_does_not_answer_for_that_path(tmp_path: Path, audience: str) -> None:
+    """Catches a link in `.md` that shows because a visible page has the path that it spells as its title.
+
+    The path stays hidden in each read, and no read tells whether a page is there.
+    """
+    hidden = f"Notes/Withheld/{NAME}.md"
+    decoy = f"{NOTES}/decoy.md"
+    link = f"[[{hidden}]]"
+    pages = {
+        decoy: _page("Decoy", "Decoy text.", type="insight", title=f'"{hidden}"'),
+        PROBE: _page("Probe", f"Probe cites {link} here.\n\n- [decision] probe cites {link}\n\n## Relations\n\n- supports {link}",
+                     type="insight", title="Probe", sources=json.dumps([link])),
+    }
+    vaults = _twins(tmp_path, {**_filler(), **pages}, {f"{WITHHELD_DIR}/{NAME}.md": _SECRET}, audience)
+    reads = _READS | {
+        "read-decoy": ("read_memory", {"path": decoy, "links": True, "units": True, "include_raw": True}),
+        "find-decoy": ("find", {"query": "decoy text", "limit": 5, "pack": True}),
+        "inbound-decoy": ("connect_memory", {"operation": "inbound-links", "path": decoy}),
+        "graph-decoy": ("connect_memory", {"operation": "graph-context", "path": decoy, "depth": 2}),
+    }
+    _ask(vaults, audience, "activate_context", turn="What does the probe page cite?")  # Builds the index of names.
+    wrong = {label: error for label, (command, kwargs) in reads.items()
+             if (error := _wrong_read(vaults, audience, label, command, kwargs))}
+    assert wrong == {}
+
+
 @pytest.mark.parametrize("caller", [_principal, _writer])
 def test_a_withheld_page_with_the_name_of_a_visible_one_changes_no_answer(
     tmp_path: Path, caller: Callable[[str], Any], request: pytest.FixtureRequest,

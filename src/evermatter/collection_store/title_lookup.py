@@ -816,6 +816,10 @@ def lookup(writer, values, *, private, until=None):
             refs += tuple((("shared", i, "collection", "ref"), item["collection"]["ref"])
                           for i, item in enumerate(payload.get("shared", ())))
             evidence = operation._inspection_proof(writer.handle, (), refs, title_lookup=request)
+            # `revalidate` proves the whole scope once more before the release. On what the search left of one CPU budget,
+            # a finished answer over many collections was refused as a timeout.
+            session.check()
+            query_deadline.renew_cpu()
             return governance._seal_metadata_projection(payload, evidence)
     except (QueryError, typed_storage.TypedStorageError, collections.CollectionError, OpError) as error:
         if error.code in ("QUERY_CURSOR_INVALID", "QUERY_CURSOR_STALE", "AMBIGUOUS_COLLECTION", "COLLECTION_NOT_FOUND"):

@@ -10,8 +10,8 @@ Three sources, one work list (the store's `pending` table):
    size)` do not depend on the process, so the diff is exact and a restart
    costs O(pages) dict comparisons and not one filesystem call.
 3. **First enable, or a lost sidecar.** `seen` is empty, so the same diff marks
-   every live page changed: the reseed. It drains through the same table in
-   sorted path order, so it is deterministic and resumable.
+   every live page changed: the reseed. This backlog drains through the same table
+   in sorted path order, behind the pages that changed since, so it is resumable.
 
 The freshness checkpoint captured before a diff (or the delta's target) is
 held as `pending_checkpoint` and committed only once `pending` is empty, so the
@@ -25,8 +25,8 @@ hash of its stored bytes. It is not the modification time, which the projector
 rewrites without an audit row. When the log cannot name the changes, the diff
 runs over the metadata of every stored page.
 
-A page that is held (`dreamer_families.Deferred`) does not stop discovery: once
-only held pages remain, new changes are queued from `pending_checkpoint`.
+Neither a backlog nor a held page (`dreamer_families.Deferred`) stops discovery: each
+tick first queues what changed after `pending_checkpoint`, ahead of the backlog.
 
 Nothing here needs a consistent vault-wide snapshot. Each page's contribution
 is recomputed from that page alone and keyed by its signature, so a write that
@@ -317,10 +317,8 @@ def next_paths(
         store.set_meta(conn, "reseeding", None)
     # What the queue already covers. Past `checkpoint` while pages are held.
     covered = _decode_checkpoint(store.get_meta(conn, "pending_checkpoint")) or checkpoint(store, conn)
-    # Pages queued from another source would be processed twice, so the new source is read first.
-    if not store.pending_ready(conn) or (
-        covered is not None and _source(covered) != _source(current)
-    ):
+    # Read what changed also while a backlog drains, so a changed page does not wait for its end.
+    if covered is None or covered[:2] != current[:2]:
         _queue_changes(store, conn, vault_root, covered)
     remaining = store.pending_count(conn)
     return Work(
@@ -400,7 +398,7 @@ def _queue_named(
         for rel in sorted(rels)
         if (rel not in live or eligible(vault_root, rel))
         and live.get(rel) != store.seen_get(conn, rel)
-    ])
+    ], changed=True)
     _cover(store, conn, to)
 
 
@@ -425,9 +423,21 @@ def _queue_diff(
     )
     # Another source: what was recorded describes another vault state, so every page runs once.
     changed = [rel for rel, sig in live.items() if moved or seen.get(rel) != sig]
-    if changed and (moved or not seen):
+    first = moved or covered is None or not seen
+    if changed and first:
         store.set_meta(conn, "reseeding", True)
-    store.pending_add(conn, sorted({*changed, *(rel for rel in seen if rel not in live)}))
+    gone = [rel for rel in seen if rel not in live]
+    # What a reseed owes: every page at first, later the pages it queued and has not read. A page
+    # that is neither recorded nor queued was made since.
+    queued = store.pending_paths(conn)
+    backlog = {
+        rel
+        for rel in changed
+        if moved
+        or ((first or rel in queued) and (rel not in seen or seen[rel].startswith(_STORE_SIG) != stored))
+    }
+    store.pending_add(conn, sorted(backlog))
+    store.pending_add(conn, sorted({*changed, *gone} - backlog), changed=True)
     _cover(store, conn, to)
 
 

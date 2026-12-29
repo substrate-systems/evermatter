@@ -21,6 +21,7 @@ def books(store, monkeypatch):  # noqa: F811
     monkeypatch.setattr(runtime, "admitted", lambda _: True)
     settings = records_digest.settings_for
     monkeypatch.setattr(records_digest, "settings_for", lambda root: replace(settings(root), deadline_s=60.0))
+    monkeypatch.setattr(row_name_recall, "SECONDS", 60.0)
     create(store, CID, "Shelf", title_lookup=False, indexed=False)
     create(store, TWIN, "Volumes")
     return store

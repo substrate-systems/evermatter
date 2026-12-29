@@ -5023,12 +5023,14 @@ def _bound_operation_decides_as(root: Path, policy: Policy, who: RequestPrincipa
 def _release_admission_identity(
     root: Path, policy: Policy, who: RequestPrincipal, purpose: str | None,
     grants_hash: str, tombstones: frozenset[str], *, within_request: bool = False,
+    lineage: tuple | None = None,
 ) -> tuple | None:
     """Name every non-page dependency of a publishable release verdict.
 
     `within_request` names the classes of one set that a request decides for itself and publishes nowhere,
     so a bound writer and an empty policy, whose live collection state a publication cannot name, may have
     them: a page that the class route serves is not collection-relevant (`page_admission.simple_page`).
+    `lineage` is what the caller knows of the inherited classes; without it they are read here.
     """
     # Sessions read time; writers and empty policies can read live collection ownership.
     if (policy.blocked or not who.resolved
@@ -5044,7 +5046,7 @@ def _release_admission_identity(
         boundary = connector_boundary.admission_identity(root, who)
     except connector_boundary.BoundaryUnavailable:
         return None
-    if (lineage := _lineage_identity(root, policy)) is None:
+    if lineage is None and (lineage := _lineage_identity(root, policy)) is None:
         return None
     return ("release", str(root), policy.fingerprint, grants_hash, who.audience_id,
             purpose, boundary, tombstones, *lineage, *_access_identity(root, who))
@@ -10357,6 +10359,21 @@ def release_among(
         vault_root, wanted, False, policy=policy, who=who, purpose=purpose,
         tombstones=tombstones, identity=identity, scalar=scalar, minimum_level=level,
     ).items() if allowed)
+
+
+def release_identity(vault_root: Path) -> tuple | None:
+    """What decides `release_among` for this caller besides the snapshot, or None when it cannot be named.
+
+    An answer of `release_among` may stay under it in the memo of the snapshot that it was read from. That
+    snapshot fixes the pages and the classes they inherit, so neither is named. Without an identity, as in an
+    authorization session, whose rights can end at any moment, the caller asks again.
+    """
+    policy = policy_module.load(vault_root)
+    who = effective_principal()
+    return _release_admission_identity(
+        vault_root, policy, who, _declared_purpose(vault_root, who, None), _grants_hash(policy),
+        lifecycle.tombstoned_paths(vault_root), within_request=True, lineage=(),
+    )
 
 
 def release_strip_resolver(

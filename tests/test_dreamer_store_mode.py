@@ -267,6 +267,24 @@ def test_a_pending_derivation_holds_its_page(
     assert seen_pages == [NEW]
 
 
+def test_a_change_during_a_reseed_goes_first_also_when_it_waited_for_its_derivation(
+    stored, writer, seen_pages, monkeypatch  # noqa: F811
+):
+    """Fails when a changed page is processed only after the backlog, or falls behind it while its rows are due."""
+    one = dreamer.Budget(pages=1, cpu=600.0, wall=600.0)
+    assert len(dreamer.run_once(stored, budget=one).processed) == 1
+    store = dreamer_store.DreamerStore(stored)
+    with closing(store.connect()) as conn:
+        assert store.pending_count(conn) > 1 and store.get_meta(conn, "reseeding")
+    with monkeypatch.context() as busy:
+        busy.setattr(derivation, "drain", lambda *_args, **_kwargs: derivation.Drained(cut=True))
+        commit(writer, puts=(write.PagePut(NEW, body("New.")),))
+    held = dreamer.run_once(stored, budget=one)
+    assert (held.processed, held.waiting) == ((), "derivation_pending")
+    derivation.drain(stored, writer)
+    assert dreamer.run_once(stored, budget=one).processed == (NEW,)
+
+
 def test_a_failed_derivation_holds_only_its_own_page(
     stored, writer, seen_pages, monkeypatch  # noqa: F811
 ):
@@ -444,6 +462,57 @@ def test_a_page_with_an_id_gets_its_link_proposal(stored, writer, monkeypatch): 
         stored, links[0]["ref"], source_path=links[0]["subject_path"]
     )
     assert resolved.fingerprint == links[0]["fingerprint"]
+
+
+def test_the_link_resolver_is_kept_until_a_name_or_a_title_changes(stored, writer, sidecar):  # noqa: F811
+    """Fails when each page builds the maps of the whole vault again, or when a new title is not found."""
+    store, conn = sidecar
+    shared: dict = {}
+
+    def resolver():
+        ctx = dreamer_families.Context(vault_root=stored, store=store, conn=conn, now=time.time(), shared=shared)
+        try:
+            return ctx.resolver()
+        finally:
+            ctx.close()
+
+    def titled(title: str) -> bytes:
+        return body("Text.").replace(b"title: Page", f"title: {title}".encode())
+
+    commit(writer, puts=(write.PagePut(NEW, titled("First name")),))
+    derivation.drain(stored, writer)
+    first = resolver()
+    first.folder_memo["a read of the vault"] = object()
+    commit(writer, puts=(write.PagePut(NEW, titled("First name") + b"\nMore text.\n"),))
+    derivation.drain(stored, writer)
+    assert resolver() is first, "a page's text changes no name"
+    assert first.folder_memo == {}, "what it read beside the names is read again"
+
+    commit(writer, puts=(write.PagePut(NEW, titled("Second name")),))
+    derivation.drain(stored, writer)
+    second = resolver()
+    assert second is not first
+    assert "second name" in second.titles and "first name" not in second.titles
+
+
+
+def test_ticks_share_the_link_resolver_and_an_idle_worker_drops_it(
+    stored, writer, monkeypatch  # noqa: F811
+):
+    """Fails when a tick does not hand the resolver to the next one, or when it is kept with nothing left to do."""
+    used = []
+
+    def on_page(ctx, _rel) -> None:
+        used.append(ctx.resolver())
+
+    monkeypatch.setattr(dreamer_families, "REGISTRY", [dreamer_families.Family(
+        name="recorder", kinds=(), on_page=on_page, on_delete=on_page, revalidate=lambda *_args: None,
+    )])
+    one = dreamer.Budget(pages=1, cpu=600.0, wall=600.0)
+    while dreamer.run_once(stored, budget=one).processed:
+        pass
+    assert len(used) > 1 and all(item is used[0] for item in used)
+    assert dreamer._RESOLVER == {}
 
 
 def test_one_page_is_processed_at_one_revision(stored, writer, monkeypatch):  # noqa: F811
