@@ -523,6 +523,13 @@ def test_python_refuses_a_page_while_the_corpus_is_not_read_yet(
     assert [before_the_page(command) for command in GATED] == ["corpus_warming"] + ["the core is asked"] * 4
     assert built == [1]
 
+    def torn(*_given: object, **_more: object) -> None:
+        raise activation_manifest.ActivationManifestError(activation_manifest.MANIFEST_PAGE_UNREADABLE, "an invented page")
+
+    # A page that nobody can read refuses every note of Python's, and is no fault of the route.
+    monkeypatch.setattr(semantic_contract, "build_corpus_context", torn)
+    assert [before_the_page(command) for command in GATED] == ["page_unported"] + ["the core is asked"] * 4
+
 
 def test_the_status_says_what_the_serving_process_counted(
     state_dir: Path, sound_sqlite: None, all_open: None, monkeypatch: pytest.MonkeyPatch,

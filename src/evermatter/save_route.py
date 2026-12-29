@@ -893,6 +893,8 @@ def _python_refuses(root: Path, owners: tuple[str, ...]) -> str | None:
             if error.code != "MUTATION_WARMING":
                 raise
             return "corpus_warming"
+        except activation_manifest.ActivationManifestError:  # the text of a page that nobody can read
+            return "page_unported"
     return None
 
 

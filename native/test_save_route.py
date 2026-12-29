@@ -639,7 +639,9 @@ def test_what_a_caller_says_of_the_version_it_read_is_checked(service: Service) 
     shown = service.mcp("create_note", {**note, "content": text.format("green"), "preview": True}, service.owner)
     review = shown["review_token"]
     before = _made(service, "create_note")
-    changed = service.mcp("create_note", {**note, "content": text.format("red"), "review": review}, service.owner)
+    unread = {**note, "content": text.format("red").partition("\n## Relations")[0],
+              "unlinked_reason": "An invented remark stands alone.", "review": review}
+    changed = service.mcp("create_note", unread, service.owner)
     assert _error(changed) == "DRAFT_HASH_MISMATCH", changed
     assert _error(service.mcp("create_note", {**note, "content": text.format("green"), "review": review}, service.owner)) is None
     assert _made(service, "create_note") - before == {"args_unported": 2}
