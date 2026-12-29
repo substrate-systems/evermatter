@@ -3,7 +3,7 @@
 
 use serde::Deserialize;
 
-use super::{bounded_json, reply_of, units_of, Collection, Place, Query, Spec};
+use super::{bounded_json, records_of, reply_of, units_of, whole, Collection, Place, Query, Refused, Spec};
 use crate::filters::{self, Filter, Totalled};
 use crate::fold;
 use crate::json::J;
@@ -13,11 +13,8 @@ use crate::protocol::{Reason, Record};
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Reduction {
-    /// The call's filters as JSON text. This reply repeats them, and the frame's `args` lose the order of their keys.
-    pub filters: String,
-    /// `query_data.PROFILE_MAX_DISTINCT` and `MAX_RESPONSE_BYTES`.
+    /// `query_data.PROFILE_MAX_DISTINCT`.
     max_distinct: usize,
-    response_bytes: usize,
     /// Whether this Python's `sum` carries the low part that a float addition loses, as it does since 3.12.
     compensated: bool,
 }
@@ -44,9 +41,10 @@ fn reduce(function: &str, numbers: &[f64], compensated: bool) -> f64 {
     if function == "avg" { total / numbers.len() as f64 } else { total }
 }
 
-/// `query`: the call as Python repeats it.
+/// `repeated`: the call as Python repeats it. `refused`: the refusal that is due when Python knows no such function.
 pub(super) fn serve(
     query: &Query, collection: &Collection, reduction: &Reduction, aggregate: &str, filters: &[Filter], repeated: J,
+    refused: Option<&Refused>,
 ) -> Result<(J, Vec<Record>), Reason> {
     let strip = |text: &str| text.trim_matches(fold::is_space).to_owned();
     let asked = strip(aggregate);
@@ -59,7 +57,16 @@ pub(super) fn serve(
         ("min" | "max" | "sum" | "avg" | "distinct" | "group", Some(name)) => {
             Some(collection.field(name).filter(|spec| spec.selects()).ok_or(Reason::ArgsUnported)?)
         }
-        _ => return Err(Reason::ArgsUnported),
+        ("latest" | "profile", _) => return Err(Reason::ArgsUnported),
+        (_, column) => {
+            let refused = refused.ok_or(Reason::ArgsUnported)?;
+            if column.as_ref().is_some_and(|name| !collection.field(name).is_some_and(Spec::selects)) {
+                return Err(Reason::ArgsUnported);
+            }
+            // Python knows the function only after it chose the rows.
+            query.scan(collection, filters, None, true, |_, _, _| Ok(()))?;
+            return Ok((refused.reply(), Vec::new()));
+        }
     };
     // Python can add a note when a text in the reply is one that a link of the collection shows.
     if matches!(function.as_str(), "distinct" | "group") && collection.fields.iter().any(|(_, spec)| spec.links()) {
@@ -147,21 +154,19 @@ pub(super) fn serve(
         matches!(function.as_str(), "min" | "max" | "sum" | "avg")
     });
     let units = units_of(unit.map(|key| (function.as_str(), key)), &query.state.units);
+    let rendered = if query.state.flat {
+        None
+    } else {
+        Some(("rendered", J::Str(whole::rendered(collection, &repeated, &[], Vec::new(), answer.clone())?)))
+    };
     let (rows, sources) = (Vec::new(), Vec::new());
     let reply = reply_of(collection, &collection.snapshot, rows, sources, matched, J::Null, answer, repeated);
-    let reply = J::obj(reply.into_iter().chain(units));
+    let reply = J::obj(reply.into_iter().chain(units).chain(rendered));
     // Python cuts or refuses an answer near its cap, which it measures on another rendering.
-    if reply.canonical().len() > reduction.response_bytes / 4 {
+    if reply.canonical().len() > query.state.limits.response_bytes / 4 {
         return Err(Reason::PageUnported);
     }
-    let record = Record {
-        path: collection.path.clone(),
-        unit: collection.id.clone(),
-        revision: collection.revision,
-        fragment: String::new(),
-        whole: false,
-    };
-    Ok((reply, vec![record]))
+    Ok((reply, records_of(collection, &[])))
 }
 
 #[cfg(test)]

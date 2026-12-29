@@ -37,6 +37,7 @@ from evermatter import (
     __version__,
     activation_conventions,
     call_ledger,
+    capabilities,
     cli_ops,
     command_surface,
     commands,
@@ -381,6 +382,40 @@ def test_a_recall_that_the_engine_never_answers_does_not_wait(ask, recall, monke
     assert len(ask.frames) == 1
 
 
+def over(surface: str):
+    """The scope of a call that arrived at this surface."""
+    return capabilities.active_surface(capabilities.ActiveSurfaceDescriptor(surface, "full", True, ("activate_context",)))
+
+
+@pytest.mark.parametrize(("surface", "more", "way"), [
+    ("mcp", {"include_timings": True}, "served"),
+    ("mcp", {"include_timings": True, "response_detail": "compact"}, "served"),
+    ("mcp", {"include_timings": True, "response_detail": "full"}, "args_unported"),
+    ("mcp", {"include_timings": 1}, "args_unported"),
+    ("mcp", {"include_timings": "yes"}, "args_unported"),
+    ("mcp", {"include_timings": ""}, "args_unported"),
+    ("rest", {"include_timings": True}, "args_unported"),
+])
+def test_a_recall_with_times_is_the_engines_only_where_the_reply_drops_them(ask, recall, surface, more, way):  # noqa: F811
+    """Catches a reply that lacks the times that its caller asked for and would see, and an engine that is asked for them
+    although it has none."""
+    with over(surface):
+        assert read_door_recall.known_refusal({"turn": TURN, **more}) == (None if way == "served" else way)
+        if surface == "mcp":
+            assert recall(arguments=more)[0] == way
+    assert [frame["args"].get("include_timings") for frame in ask.frames] == ([None] if way == "served" else [])
+
+
+def test_a_recall_with_times_leaves_the_fit_that_one_without_them_leaves(monkeypatch):
+    """Catches a comparison of two cut replies that calls them different in their input only because one reader timed it."""
+    monkeypatch.setattr(read_door, "marking", lambda: True)
+    plain = packet()
+    timed = packet(timings={"total_ms": 12.5}, budget={**plain["budget"], "serialized_chars": 900})
+    other = packet(user_summary="Memory found two leads for this message.")
+    bases = [read_door.fit_basis(one, {}, 6000) for one in (plain, timed, other)]
+    assert bases[0] == bases[1] != bases[2]
+
+
 def test_a_closed_page_behind_a_line_of_the_map_keeps_the_packet_back(recall, vault):
     """Catches a map that shows the title and the summary of a page that the reader may not see."""
     def whole(*lines):
@@ -558,6 +593,8 @@ def test_a_line_that_both_releases_took_out_is_no_leak_of_a_cut_recall():
     ({"generation": {"semantic_evidence": "warming"}}, True),
     ({"turn_slice": {"state": "ready", "items": [], "semantic_evidence": "busy"}}, True), ({"generation": {"semantic_evidence": "unavailable"}}, False),
     (context_views.unavailable_map_packet(summary_packet()), True), ({"abstained": True, "abstention": {"reason": "unresolved"}}, False),
+    ({"generation": {"record_words": "incomplete"}}, True), ({"generation": {"row_names": "incomplete"}}, True),
+    ({"generation": {"record_words": "uncovered", "row_names": "complete"}}, False),
     ({}, False),
 ])
 def test_the_worker_marks_a_recall_that_it_cut_short(said, cut):
@@ -839,20 +876,25 @@ def test_a_hooks_fetch_is_served_under_a_name_of_its_own(over_rest, recall, monk
     assert recall()[0] == "served" and over_rest(**HOOK)[0] == read_door.NOT_A_READ
 
 
-@pytest.mark.parametrize(("mcp_mode", "rest_mode", "tools", "paths", "copied_tools", "copied_paths"), [
-    ("on", "off", 1, 0, 0, 0), ("off", "on", 0, 2, 0, 0), ("shadow", "off", 0, 0, 1, 0), ("off", "shadow", 0, 0, 0, 2),
-    ("on", "shadow", 1, 0, 0, 2), ("shadow", "on", 0, 2, 1, 0),
+@pytest.mark.parametrize(("command", "tool", "named"), [
+    (read_door.RECALL, "recall_context", ("activate_context", "recall_context")),
+    (read_door.RECORDS, "query_records", ("record_memory",)),
 ])
-def test_the_two_paths_of_a_recall_belong_to_the_name_for_rest(
-    monkeypatch, mcp_mode, rest_mode, tools, paths, copied_tools, copied_paths,
+@pytest.mark.parametrize(("mcp_mode", "rest_mode", "tools", "paths", "copied_tools", "copied_paths"), [
+    ("on", "off", 1, 0, 0, 0), ("off", "on", 0, 1, 0, 0), ("shadow", "off", 0, 0, 1, 0), ("off", "shadow", 0, 0, 0, 1),
+    ("on", "shadow", 1, 0, 0, 1), ("shadow", "on", 0, 1, 1, 0),
+])
+def test_the_paths_of_a_recall_and_of_a_records_query_belong_to_the_name_for_rest(
+    monkeypatch, command, tool, named, mcp_mode, rest_mode, tools, paths, copied_tools, copied_paths,
 ):
-    """Catches a REST recall that counts for the MCP command, and with it for that command's switch."""
-    monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT", mcp_mode)
-    monkeypatch.setenv(OVER_REST, rest_mode)
-    both = {"/api/recall_context": read_door.RECALL_REST, "/api/activate_context": read_door.RECALL_REST}
-    one = {"recall_context": read_door.RECALL}
-    assert read_door_serve.routes() == read_door.Routes(one if tools else {}, both if paths else {})
-    assert read_door_serve.shadowed() == read_door.Routes(one if copied_tools else {}, both if copied_paths else {})
+    """Catches a REST read that counts for the MCP command, and with it for that command's switch."""
+    monkeypatch.setenv(read_door._SWITCH_PREFIX + command.upper(), mcp_mode)  # noqa: SLF001
+    monkeypatch.setenv(f"{read_door._SWITCH_PREFIX}{command.upper()}_REST", rest_mode)  # noqa: SLF001
+    assert read_door.name_of(command, rest=True) == f"{command}_rest" and read_door.command_of(f"{command}_rest") == command
+    over_rest = {f"/api/{name}": f"{command}_rest" for name in named}
+    one = {tool: command}
+    assert read_door_serve.routes() == read_door.Routes(one if tools else {}, over_rest if paths else {})
+    assert read_door_serve.shadowed() == read_door.Routes(one if copied_tools else {}, over_rest if copied_paths else {})
 
 
 def test_a_recall_that_an_earlier_release_gave_back_runs_in_the_shadow_on_its_own_surface(monkeypatch):

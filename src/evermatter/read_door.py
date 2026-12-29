@@ -27,14 +27,16 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
-#: The commands a door can serve, each with its own switch (``switch``).
-COMMANDS = (  # nosemgrep: ep-word-set -- the commands this protocol ports
-    "read_memory", "record_memory", "ask_memory", "activate_context", "activate_context_rest")
-#: The command that a recall is. It needs what the worker sends ahead of it (``read_door_state``).
+#: The reads over REST have their own switches, counts and withdrawals. Logs and receipts use the command itself.
 RECALL = "activate_context"
-#: The door's own name for a recall over REST, as the hook of a coding agent asks for one. Its switch, its counts, its
-#: rest and its withdrawal are its own. The command stays ``RECALL``, also in every row and receipt (``command_of``).
 RECALL_REST = "activate_context_rest"
+SEARCH = "ask_memory"
+SEARCH_REST = "ask_memory_rest"
+RECORDS = "record_memory"
+RECORDS_REST = "record_memory_rest"
+REST_COMMANDS = {RECALL_REST: RECALL, SEARCH_REST: SEARCH, RECORDS_REST: RECORDS}
+#: The commands a door can serve, each with its own switch (``switch``).
+COMMANDS = ("read_memory", RECORDS, SEARCH, RECALL, *REST_COMMANDS)
 #: The pass of a hook's fetch that asks for its person's saved level alone. Python answers it before it reads anything.
 LEVEL_ALONE = "level_alone"
 _SWITCH_PREFIX = "EVERMATTER_READ_DOOR_"
@@ -94,7 +96,7 @@ COPY_MS = 5000
 #: The commands with a budget of their own for a caller. A late engine costs its limit and the worker's time, so a search
 #: and a recall get a limit well past the engine's own slow tail. The hook's recall gets the little that its caller can
 #: wait for.
-BUDGETS_MS = {"ask_memory": 2000, RECALL: 2000, RECALL_REST: 300}
+BUDGETS_MS = {SEARCH: 2000, SEARCH_REST: 1000, RECALL: 2000, RECALL_REST: 300}
 SILENCE_MS = 200
 #: The names with a shorter one. The hook of a coding agent waits 800 ms in all for its context
 #: (``SESSION_CONTEXT_BUDGET_SECONDS``), so a door that passes its recall leaves the worker half of that,
@@ -139,12 +141,12 @@ def switch(command: str) -> str:
 
 def command_of(name: str | None) -> str | None:
     """The command that runs for one of ``COMMANDS``."""
-    return RECALL if name == RECALL_REST else name
+    return REST_COMMANDS.get(name, name)
 
 
 def name_of(command: str, *, rest: bool) -> str:
     """The door's name for a command that is asked for over MCP, or over ``rest``."""
-    return RECALL_REST if rest and command == RECALL else command
+    return f"{command}_rest" if rest and f"{command}_rest" in REST_COMMANDS else command
 
 
 def asks_level_alone(command: str | None, headers: Iterable[tuple[bytes, bytes]], body: bytes) -> bool:
@@ -160,6 +162,19 @@ def asks_level_alone(command: str | None, headers: Iterable[tuple[bytes, bytes]]
     except (ValueError, RecursionError):
         return False
     return isinstance(asked, dict) and not str(asked.get("turn") or "").strip()
+
+
+def asks_records(body: bytes) -> bool:
+    """Whether a request to the path of ``record_memory`` over REST asks for a read that the door can answer. The same path
+    takes the saves of records, and the worker alone gets those, with every other action."""
+    from .read_door_records import ACTIONS
+
+    try:
+        asked = json.loads(body)
+    except (ValueError, RecursionError):
+        return False
+    action = asked.get("action") if isinstance(asked, dict) else None
+    return isinstance(action, str) and action in ACTIONS
 
 
 def commands_in(*modes: str) -> tuple[str, ...]:
@@ -194,7 +209,8 @@ class Routes:
         if not self.may_take(scope):
             return None
         if scope["path"] in self.paths:
-            return self.paths[scope["path"]]
+            command = self.paths[scope["path"]]
+            return command if command != RECORDS_REST or asks_records(body) else None
         try:
             call = json.loads(body)
         except (ValueError, RecursionError):
@@ -474,6 +490,11 @@ def fit_basis(packet: dict[str, Any], appended: dict[str, Any], limit: int) -> s
     now = time.time()
     began = _BEGAN.get() if attempt is None else now - attempt.elapsed_ms() / 1000
     inputs = served_context.without_receipt(vocabulary_delta.without_block(packet))
+    # Times that a caller asked for are measured anew by each reader, and only one of the two may hold them
+    # (`read_door_recall._drops_timings`). The size only counts the rest, which is digested already.
+    inputs = {name: value for name, value in inputs.items() if name != "timings"}
+    if isinstance(budget := inputs.get("budget"), dict):
+        inputs["budget"] = {name: value for name, value in budget.items() if name != "serialized_chars"}
     inputs = reply_volatile.normalise({"reply": inputs}, observed=None if began is None else (began, now))["reply"]
     return FIT_BASIS + ":".join(map(_value_digest, ([inputs, appended, limit], packet.get(vocabulary_delta.SCOPE))))
 

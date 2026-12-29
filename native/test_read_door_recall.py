@@ -151,7 +151,7 @@ def recalls(service) -> dict:
         "an anchor": ("args_unported", recall(service, "And the wait?", anchor=service.page["id"])),
         "a purpose": ("args_unported", recall(service, "And the wait?", purpose="planning")),
         "the links of a draft": ("args_unported", recall(service, "And the wait?", pending_write_refs=[service.page["id"]])),
-        "the times of its parts": ("args_unported", recall(service, "And the wait?", include_timings=True)),
+        "times that the reply drops": ("served", recall(service, "What is our retry policy?", include_timings=True)),
         "a conversation alone": ("args_unported", recall(service, "", conversation={"focus": SAID})),
         "a new subject alone": ("args_unported", recall(service, "", trigger="task_refresh")),
         "a token that names a method": ("args_unported", recall(service, "And the wait?", continuity=service.held_method)),

@@ -573,3 +573,10 @@ def test_a_file_number_above_the_sqlite_range_is_stored_and_matched_again(tmp_pa
 
     assert cold["pages_reextracted"] > 0
     assert warm["pages_reextracted"] == 0
+
+
+def test_a_stored_copy_with_a_long_number_is_read_back():
+    fields = {"measure": 16 ** 1000}  # shorter in the hexadecimal digits of a page than in a stored copy
+    page = entity_evidence.PageEvidence(path="Notes/Tide.md", title="Tide", status=None, registry_facts=None, frontmatter=fields)
+    head, _facts = entity_evidence._encode(page)
+    assert entity_evidence._decode_head("Notes/Tide.md", head).frontmatter == fields

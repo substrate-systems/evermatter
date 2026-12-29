@@ -44,6 +44,8 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import yaml
 
+from .. import bounded_yaml
+
 if TYPE_CHECKING:
     from ..vault import PathGuard
     from ..vault_store.read import PageMeta
@@ -100,6 +102,23 @@ def dependency_unavailable(dependency: Sequence[str]) -> bool:
 
 class RegistryError(ValueError):
     """A refused registry operation; the message starts with a stable code."""
+
+
+def require_readable(filename: str, text: str | None, *, versions_kept: bool = True) -> None:
+    """Refuse a write that would build on an overlay which does not load. Its readers go on with the shipped entries,
+    so such a write would drop or double what the file holds."""
+    if text is None:
+        return
+    try:
+        bounded_yaml.safe_load(text)
+    except yaml.YAMLError as error:
+        reason = bounded_yaml.fault(error)
+    else:
+        return
+    raise RegistryError(
+        f"INVALID_REGISTRY_OVERLAY: {filename} cannot be read: {reason}. Correct the file"
+        f"{' or restore a kept version' if versions_kept else ''}, then try again; nothing was written"
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,7 +293,7 @@ def pack_entries(name: str) -> tuple[Entry, ...]:
     A pack is product data: a malformed one is a build defect, so this raises
     instead of degrading to findings.
     """
-    data = yaml.safe_load(pack_text(name))
+    data = bounded_yaml.safe_load(pack_text(name))
     if (
         not isinstance(data, dict)
         or data.get("schema_version") != PACK_SCHEMA_VERSION
@@ -341,7 +360,7 @@ class FixedPackAdapter:
         if text is None:
             return {"schema_version": 1, "entries": {}}
         try:
-            value = yaml.safe_load(text)
+            value = bounded_yaml.safe_load(text)
         except yaml.YAMLError as error:
             raise RegistryError("INVALID_REGISTRY_OVERLAY: overlay YAML is invalid") from error
         if (

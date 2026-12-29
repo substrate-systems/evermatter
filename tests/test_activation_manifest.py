@@ -70,7 +70,7 @@ def test_unchanged_manifest_is_parsed_once(tmp_path: Path, monkeypatch: pytest.M
     def fail_reparse(*args, **kwargs):
         raise AssertionError("unchanged immutable activation manifest was reparsed")
 
-    monkeypatch.setattr(activation_manifest.yaml, "safe_load", fail_reparse)
+    monkeypatch.setattr(activation_manifest.bounded_yaml, "safe_load", fail_reparse)
     second = activation_manifest.load_manifest(tmp_path)
 
     assert first == expected
