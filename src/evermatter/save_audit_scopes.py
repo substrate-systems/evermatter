@@ -22,15 +22,17 @@ from pathlib import Path
 
 from . import state_migration, state_paths
 from .governance import policy, scope_sets
-from .vault_store import scope_pass
+from .vault_store import derivation, rederive, scope_pass
 
 log = logging.getLogger(__name__)
 
 BASIS_FILE = "scope-basis"
 #: Why no scope set can be judged: the policy or an input of its epoch does not read, or it moved during the audit.
 MISSING, MOVED = "scope_basis_missing", "scope_basis_moved"
-#: The scope pass still owes the page a row for this policy, so its stored row is of an earlier one.
+#: The store has yet to make the page's row anew, or to derive a page that the row comes from.
 WAITS = "scope_set_waits"
+_COLUMNS = ("page_scope_set.epoch", "page_scope_set.sha256", "page_scope_set.state", "page_scope_set.inherit_path",
+            "page_scope_set.inherit_sha256", "scope_set.scope_ids")
 
 
 # --- in the service ---------------------------------------------------------------------------
@@ -99,26 +101,50 @@ class Scopes:
                 self.reason = MOVED
             yield
 
-    def page(self, path: str, body: bytes) -> tuple[list[str], str | None]:
+    def page(self, path: str, body: bytes, *, is_last: bool = False) -> tuple[list[str], str | None]:
         """How the stored scope set of a page differs from the one that its bytes and the policy give, and why it cannot be
-        judged. It writes nothing, so it also works on a store that is only read."""
+        judged. It writes nothing, so it also works on a store that is only read.
+
+        A row that says other than Python's is a difference, also where only one of the two is unresolved: a reader takes a
+        resolved row, and Python leaves it unresolved where it cannot tell who may read the page. Such a difference waits only
+        while the store has yet to derive the page, or the page that the set comes from. With ``is_last`` a row that stands for
+        the present bytes and policy waits for that no longer.
+        """
         if self._basis is None or self.reason is not None:
             return [], self.reason or MISSING
+        if self._is_owed(path):
+            return [], WAITS  # no reader takes the row before the scope pass has made it anew
         stored = self._conn.execute(
-            "SELECT p.epoch, p.state, p.sha256, p.inherit_path, p.inherit_sha256, s.scope_ids "
+            "SELECT p.epoch, p.sha256, p.state, p.inherit_path, p.inherit_sha256, s.scope_ids "
             "FROM page_scope_set AS p LEFT JOIN scope_set AS s USING (scope_set_id) WHERE p.path = ?", (path,)).fetchone()
-        # No reader takes a row of another policy or an unresolved one, and the scope pass makes both anew.
-        if self._is_owed(path) or (stored is not None and stored[:2] != (self._basis.epoch, scope_sets.RESOLVED)):
-            return [], WAITS
-        page = scope_sets.parsed_page(self._vault, path, body)
-        made = scope_sets._derive(self._conn, self._vault, path, body, page, self._basis)
-        if made is not None and made.scope_ids is None:
-            return [], WAITS
+        made = self._made(path, body)
+        if stored is not None and made is not None and stored[2] == made.state == scope_sets.UNRESOLVED:
+            return [], None  # no reader takes the row, and the scope pass tries it again
+        present = self._basis.epoch, hashlib.sha256(body).hexdigest()
         if stored is None or made is None:
-            return [] if stored is made else [f"page_scope_set:{'missing' if stored is None else 'extra'}"], None
-        right = hashlib.sha256(body).hexdigest(), made.inherit_path, made.inherit_sha256, scope_sets._set_id(made.scope_ids)[1]
-        names = "page_scope_set.sha256", "page_scope_set.inherit_path", "page_scope_set.inherit_sha256", "scope_set.scope_ids"
-        return [f"{name}:value" for name, held, due in zip(names, stored[2:], right, strict=True) if held != due], None
+            classes = [] if stored is made else [f"page_scope_set:{'missing' if stored is None else 'extra'}"]
+        else:
+            right = (*present, made.state, made.inherit_path, made.inherit_sha256,
+                     None if made.scope_ids is None else scope_sets._set_id(made.scope_ids)[1])
+            classes = [f"{name}:value" for name, held, due in zip(_COLUMNS, stored, right, strict=True) if held != due]
+        stands = stored is not None and stored[:2] == present
+        if classes and not (is_last and stands):
+            if rederive.read(self._conn).state != rederive.CURRENT:
+                return [], WAITS  # the facts that Python makes a row from are of an earlier release or vocabulary
+            sources = {path, stored and stored[3], made and made.inherit_path} - {None}
+            if derivation.pending_paths(self._conn, [*sources]):
+                return [], WAITS
+        return classes, None
+
+    def _made(self, path: str, body: bytes) -> scope_sets._Row | None:
+        """The row that Python makes of the page now. A derivation that raises leaves an unresolved one, as in the store."""
+        page = scope_sets.parsed_page(self._vault, path, body)
+        try:
+            return scope_sets._derive(self._conn, self._vault, path, body, page, self._basis)
+        except (MemoryError, sqlite3.Error):
+            raise  # of this process, and not of the page
+        except Exception:  # noqa: BLE001 - as `scope_sets._derive_safely`
+            return scope_sets._failed(path)
 
     def split(self, path: str, classes: Iterable[str]) -> tuple[list[str], str | None]:
         """The classes of a page's differences that can be judged, and why those of its scope set cannot."""

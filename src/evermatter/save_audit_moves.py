@@ -29,7 +29,7 @@ from .save_audit_names import (
     with_reasons,
 )
 from .save_audit_others import OTHER_PAGE, OTHER_PAGES, SECOND_PAGE, OtherPages
-from .save_audit_pages import Unsettled, Wrong
+from .save_audit_pages import EARLIER_UNSAID, Unsettled, Wrong
 from .save_audit_saves import Save
 from .vault_store import canonicity, derivation
 
@@ -65,9 +65,9 @@ class Moves:
 
     def __init__(
         self, conn: sqlite3.Connection, names: Names, others: OtherPages, left: Callable[..., str | None],
-        proves: Callable[[str, str, int], bool],
+        proves: Callable[[str, str, int], bool], stood: Callable[[str, str, int], bool],
     ) -> None:
-        self._conn, self._names, self._others, self._left, self.proves = conn, names, others, left, proves
+        self._conn, self._names, self._others, self._left, self.proves, self.stood = conn, names, others, left, proves, stood
 
     def move(
         self, save: Save, args: Mapping[str, Any], left: list[str], earlier: Mapping[str, str], revision: int | None,
@@ -101,8 +101,8 @@ class Moves:
         if revision is None:
             raise Unsettled("changed_since")
         if old not in earlier:
-            raise Unsettled("earlier_text_unknown")
-        if not self.proves(earlier[old], old, revision):
+            raise Wrong(EARLIER_UNSAID)
+        if not self.stood(earlier[old], old, revision):
             raise Unsettled(NO_WITNESS)
         return old, new
 
@@ -151,7 +151,7 @@ class Moves:
                 left.append(OTHER_PAGES)
             else:
                 yield from with_reasons([self._followed(path, earlier[path], now, ends, revision)], left)
-                if not self.proves(earlier[path], path, save.replaced[path][0]):
+                if not self.stood(earlier[path], path, save.replaced[path][0]):
                     left.append(NO_WITNESS)
         if ends is not None:
             yield from with_reasons(self._links_left(ends, revision), left)

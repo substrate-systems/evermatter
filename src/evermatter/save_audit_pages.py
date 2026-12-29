@@ -94,6 +94,11 @@ class Unsettled(Exception):
     """No rule can settle this save, for the reason that it states."""
 
 
+#: What the journal of a save has of a page that the save replaced: no text at all, or one that the page did not have. The
+#: core puts that text on the disk before it commits, so neither is a save that cannot be judged.
+EARLIER_UNSAID, EARLIER_MISSTATED = "journal.earlier:missing", "journal.earlier:value"
+
+
 class Wrong(Exception):
     """The save did what no right one does: the class that it states."""
 

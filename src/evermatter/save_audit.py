@@ -31,12 +31,14 @@ import logging
 import os
 import queue
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import traceback
 from collections import Counter
 from collections.abc import Callable, Mapping
 from contextlib import closing
@@ -79,6 +81,8 @@ PAGES, OWN_PAGES, DERIVE_SECONDS = 600, 20, 360.0
 AUDIT_SECONDS, COPY_SECONDS = 600.0, 900.0
 #: The most time that the check of saves right after their commit may take, and its process to start and to end.
 CHECK_SECONDS, START_SECONDS = 60.0, 60.0
+#: The signals by which a process ends for a fault of its own. Any other one comes from outside.
+CRASHES = (signal.SIGABRT, getattr(signal, "SIGBUS", signal.SIGSEGV), signal.SIGFPE, signal.SIGILL, signal.SIGSEGV)
 #: An audit that the service ended starts again after an hour, at most this often in one day.
 RETRY_SECONDS, ATTEMPTS = 3600.0, 3
 #: A save whose token is younger may still commit, so it belongs to the next audit.
@@ -105,6 +109,8 @@ REQUESTS_UNJUDGED = "checked_pages_equal_requests_unjudged"
 TELLING_SAVES, JUDGED_SHARE = 10, 0.5
 #: Why a save is not judged that an earlier release made: the audit has only the writers of this one.
 ANOTHER_RELEASE = "another_release"
+#: Why a part of a save is not judged where a rule raised. The check of each save tries such a save again (`save_check`).
+JUDGE_FAILED = "judge_failed"
 #: The states of an audit that did its work and found no difference.
 SOUND = (EQUAL, REQUESTS_UNJUDGED)
 #: The receipts of a store that was put back or rewritten since the last audit, and of one that is damaged.
@@ -199,7 +205,8 @@ JUDGED: dict[str, Judged] = {  # nosemgrep: ep-word-dict -- the commands, operat
 #: `store_path_keys` that is gone stays unseen too: a store fills it in when it opens, the copy of the audit as well.
 #: `files_on_the_disk` stands for the bytes of each file that is no page: the store has only their hash, and the audit opens none.
 #: `asked.index_pages`, `asked.log`, `asked.log_archive`, `asked.history_entries` and `asked.review_records` are the pages that the
-#: service writes with any save: no check asks whether they are what the request makes of them. A full log gives its older entries
+#: service writes with any save: no check asks whether they are what the request makes of them. Of an entry of the history only the
+#: text that it keeps is judged, by the text that the save replaced. A full log gives its older entries
 #: to the archive, and every save changes the log, so what one save left of it is rarely known. `asked.pages_beside_a_row` is a
 #: page that the save of a row or of an exported pack wrote and did not name: its later saves state the same revision, and the
 #: store says which operation wrote a page, not which save. Of the identity that a save gives a page only the
@@ -271,6 +278,11 @@ class Order:
     release_ms: int = 0
     #: Whether to judge the saves of ``first_saves`` alone, on the live store (`save_audit_child.check`).
     is_check: bool = False
+    #: The saves that a check does not even read, because one ended at each of them.
+    without: tuple[str, ...] = ()
+    #: A check judges the scope set of a page as it stands, whatever may still change it, when the save is from this moment or
+    #: before.
+    let_go_ms: int = 0
 
 
 @dataclass(frozen=True)
@@ -290,8 +302,8 @@ class Past:
 class Report:
     """What the lines of one audit's process add up to."""
 
-    def __init__(self, since_ms: int, until_ms: int, past: Past = Past()) -> None:  # noqa: B008 - it is frozen
-        self.since_ms, self.until_ms, self.past = since_ms, until_ms, past
+    def __init__(self, since_ms: int, until_ms: int, past: Past = Past(), *, most: int = KEPT_EXAMPLES) -> None:  # noqa: B008 - it is frozen
+        self.since_ms, self.until_ms, self.past, self.most = since_ms, until_ms, past, most
         #: What the last look at the store's age said, and the kept pages and rows that were looked at again.
         self.store: dict[str, Any] | None = None
         self.kept: Counter[str] = Counter()
@@ -300,6 +312,12 @@ class Report:
         #: The saves, and the pages with their command, that this audit took on and has not judged. None before it took any.
         self.saves_wait: dict[str, None] | None = None
         self.pages_wait: dict[tuple[str, str], str] = {(token, page): command for command, token, page in past.first_pages}
+        #: Those that a check looked at and whose scope set has yet to be made.
+        self.pages_unmade: set[tuple[str, str]] = set()
+        #: The save whose page a check looked at last.
+        self.at: str | None = None
+        #: Each save at which a rule of a check raised, with every line on it. None of these lines is counted.
+        self.failed: dict[str, list[dict[str, Any]]] = {}
         self.saves: Counter[str] = Counter()
         self.saves_by_python = 0
         self.unread: Counter[str] = Counter()
@@ -323,6 +341,11 @@ class Report:
 
     def take(self, line: dict[str, Any]) -> None:
         """Add one line of the process to the report."""
+        if (token := line.get("failed")) is not None:
+            self.failed.setdefault(token, []).append(line["line"])
+            if self.saves_wait is not None:
+                self.saves_wait.pop(token, None)  # the process has done with it, and `save_check` says what follows
+            return
         for check in _Counts._fields:
             if (command := line.get(check)) is None:
                 continue
@@ -346,6 +369,9 @@ class Report:
             self.saves_wait = dict.fromkeys(line["waits"])
         if self.saves_wait is not None:
             self.saves_wait.pop(line.get("read"), None)
+        if (token := line.get("unmade")) is not None:
+            self.pages_unmade.add((token, line["page"]))
+        self.at = line.get("at", self.at)
         if (reason := line.get("unread_save")) is not None:
             self.unread[reason] += 1
             self._example(None, reason, line["token"], None, [])
@@ -378,7 +404,7 @@ class Report:
                           **({"beside": line["beside"]} if line.get("beside") else {}))
 
     def _example(self, command: str | None, check: str, token: str, page: str | None, classes: list[str], **more: Any) -> None:
-        if len(self.examples) < KEPT_EXAMPLES:
+        if len(self.examples) < self.most:
             self.examples.append({"command": command, "check": check, "token": token, "page": page, "classes": classes, **more})
 
     def _carry(self) -> dict[str, Any] | None:
@@ -454,6 +480,12 @@ def _by_request(checks: dict[str, Any], *without: str) -> dict[str, int]:
     figures = checks.get("asked") or {"checked": 0, "unchecked": {}}
     left = sum(number for reason, number in figures["unchecked"].items() if reason not in without)
     return {"saves": figures["checked"] + left, "judged": figures["checked"], "partly": figures.get("partly", 0)}
+
+
+def raised_at(error: BaseException) -> str:
+    """The kind and the place of an error in a rule. Its text may quote a page, and so nothing tells it."""
+    place = traceback.extract_tb(error.__traceback__)[-1]
+    return f"{type(error).__name__} at {Path(place.filename).name}:{place.lineno}"
 
 
 class _Stopped(Exception):
@@ -572,10 +604,12 @@ def _judge(order: Order, scratch: Path, report: Report, stop: threading.Event) -
                 continue
             if line is None:
                 break
-            report.take(json.loads(line))
+            if line.endswith("\n"):  # a process that was killed can leave half a line
+                report.take(json.loads(line))
         if not report.ended and report.stopped is None:
-            log.warning("the save audit's process ended early: %s", errors.read_text("utf-8", "replace")[-2000:])
-            raise _Stopped("failed")
+            code = child.wait(timeout=10)
+            log.warning("the save audit's process ended early (%s): %s", code, errors.read_text("utf-8", "replace")[-2000:])
+            raise _Stopped("failed" if code >= 0 or -code in CRASHES else "killed")
     finally:
         child.kill()
         with contextlib.suppress(subprocess.TimeoutExpired):

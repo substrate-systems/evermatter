@@ -102,7 +102,7 @@ class RecallNotices:
             return self._add(reply, level, released=True)
         delivery.recall_block = self._block(level)
         named = self.wrong.lines != self.wrong.without_names or (self.counts is not None and bool(self.counts.named))
-        delivery.notice_without_names = self._notice(level, released=False) if named else None
+        delivery.notice_without_names = (self._notice(level, released=False) or "") if named else None
         return write_intake_notice.with_save_notice(reply, self._notice(level))
 
 

@@ -199,6 +199,22 @@ mod tests {
         assert_eq!(left(None, [&made(edge - 1, "ff"), &made(edge, "00")]), [false, true]);
     }
 
+    /// The service keeps the journal of a save with an open finding there, and it can be the only copy of a lost text.
+    #[test]
+    fn pruning_leaves_the_journal_that_a_finding_holds() {
+        let folder = std::env::temp_dir().join(format!("evermatter-journal-held-{}", std::process::id()));
+        let held = folder.join("held");
+        fs::create_dir_all(&held).unwrap();
+        let journals = [&folder, &held].map(|each| each.join(format!("{:012x}7abc8def012345678901.jsonl", 1)));
+        journals.iter().for_each(|journal| fs::write(journal, "").unwrap());
+        let store = Connection::open_in_memory().unwrap();
+        store.execute_batch("CREATE TABLE store_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT").unwrap();
+        prune(&folder, &store, 1_800_000_000_000);
+        let left = journals.map(|journal| journal.exists());
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(left, [false, true]);
+    }
+
     /// The folder is gone here, so the name of the journal cannot get to the disk any more, while its lines still can.
     #[cfg(target_os = "linux")]
     #[test]
