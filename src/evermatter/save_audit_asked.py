@@ -60,7 +60,7 @@ from . import (
     vault,
 )
 from .collection_store import timeline
-from .save_audit import ANOTHER_RELEASE, JUDGED, NO_JOURNAL, Order
+from .save_audit import ANOTHER_RELEASE, JUDGE_FAILED, JUDGED, NO_JOURNAL, Order, raised_at
 from .save_audit_bin import Bin
 from .save_audit_classes import Classes
 from .save_audit_files import FILE_UNASKED, NO_ARGUMENT_RULE, UNPACKED, KeptFiles
@@ -198,6 +198,13 @@ class Asked:
             left.append(str(why))  # what was found before that stands
         except Wrong as why:
             classes.append(str(why))
+        except MemoryError:
+            raise
+        except Exception as error:  # noqa: BLE001 - what was found before the error is a difference all the same
+            if not classes:
+                raise
+            left.append(JUDGE_FAILED)
+            return {"classes": list(dict.fromkeys(classes)), "unjudged": sorted(set(left)), "error": raised_at(error)}
         return {"classes": list(dict.fromkeys(classes)), "unjudged": sorted(set(left))}
 
     def _request(self, save: Save) -> tuple[str, dict[str, Any], dict[str, str]]:

@@ -46,6 +46,8 @@ CORE_HOLD_SECONDS = 2.0
 #: How long a claim is settled from its token. The core drops an outcome row seven days after its commit, and a
 #: dropped row would read as a save that never landed, so a claim stops one day earlier.
 CLAIM_SECONDS = 6 * 86_400.0
+#: How old a token may be when the core commits its save (`FRESH_MS` in the core's `save/token.rs`; a test compares the two).
+FRESH_MS = 3_600_000
 _INSERT = "INSERT INTO store_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING"
 _TURN = _INSERT.replace("NOTHING", f"UPDATE SET value = excluded.value WHERE value = '{CANCELLED}'")
 

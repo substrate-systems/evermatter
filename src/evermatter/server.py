@@ -414,20 +414,20 @@ class SaveNoticeMiddleware(Middleware):
         if write_intake.recall_settled():
             # The recall already holds its notice, in the form that its size left room for.
             return result
+        tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
+        if not _takes_another_key(tool.output_schema):
+            return result
+
+        def with_notice(notice: str) -> Any:
+            return _rewrite_payload(result, lambda payload: write_intake_notice.with_save_notice(payload, notice))
+
         # The tool bound its surface for its own call only, and the notice names a tool: bind the surface that this
         # server lists, or the notice names a command that the agent does not have.
         with capabilities.active_surface(self.surface_descriptor):
             notice = await to_thread.run_sync(
-                write_intake_notice.save_notice, self.vault_root, effective_principal(),
+                write_intake_notice.save_notice, self.vault_root, effective_principal(), lambda: with_notice("") is not result,
             )
-        if notice is None:
-            return result
-        tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
-        if not _takes_another_key(tool.output_schema):
-            return result
-        return _rewrite_payload(
-            result, lambda payload: write_intake_notice.with_save_notice(payload, notice),
-        )
+        return result if notice is None else with_notice(notice)
 
 
 class ReportingDetailMiddleware(Middleware):
