@@ -47,9 +47,9 @@ _CATEGORY_SEPARATORS_RE = re.compile(r"[\s_-]+")
 _ANCHOR_ID = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?"
 _ANCHOR_RE = re.compile(rf"(?:^|[ \t])\^(?P<anchor>{_ANCHOR_ID})$")
 _UNIT_IDENTITY_RE = re.compile(r"unit-[0-9a-f]{64}")
-_TRAILING_TAG_RE = re.compile(r"(?:^|[ \t])#(?P<tag>[^\s#]+)$")
 _RICH_METADATA_RE = re.compile(
-    r"^\s*[-*+]\s+(?P<key>[A-Za-z0-9 _-]+)\s*:", re.IGNORECASE
+    # As `semantic_blocks._METADATA_RE` reads a key, and other white space may stand before the colon.
+    r"^\s*[-*+]\s+(?P<key>(?! )[A-Za-z0-9 _-]++| (?=[^\S ]*+:))\s*+:", re.IGNORECASE
 )
 _TASK_LABELS = frozenset({"", " ", "x", "X", "-"})
 # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
@@ -2149,9 +2149,9 @@ def _take_context(value: str) -> tuple[str, str | None]:
 
     depth = 0
     for index in range(len(stripped) - 1, -1, -1):
-        if _is_escaped(stripped, index):
-            continue
         char = stripped[index]
+        if char not in "()" or _is_escaped(stripped, index):
+            continue
         if char == ")":
             depth += 1
         elif char == "(":
@@ -2166,16 +2166,19 @@ def _take_context(value: str) -> tuple[str, str | None]:
 
 
 def _take_tags(value: str) -> tuple[str, tuple[str, ...]]:
-    remaining = value.rstrip()
+    """The text before the tags that end `value`, and those tags, read from the end in one pass."""
+    end = len(value.rstrip())
     reversed_tags: list[str] = []
-    while match := _TRAILING_TAG_RE.search(remaining):
-        tag = match.group("tag")
-        if not _is_valid_tag(tag):
+    while (mark := value.rfind("#", 0, end)) >= 0:
+        tag = value[mark + 1 : end]
+        if not _is_valid_tag(tag) or mark and value[mark - 1] not in " \t":
             break
         reversed_tags.append(tag)
-        remaining = remaining[: match.start()].rstrip()
+        end = mark
+        while end and value[end - 1].isspace():
+            end -= 1
     reversed_tags.reverse()
-    return remaining, tuple(reversed_tags)
+    return value[:end], tuple(reversed_tags)
 
 
 #: The most code points of a category label.
