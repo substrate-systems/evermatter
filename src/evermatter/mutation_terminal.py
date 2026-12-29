@@ -24,6 +24,7 @@ from . import (
     write_advice,
 )
 from . import curation as curation_module
+from .governance.kept_secrets import FIELD as KEPT_ON_REQUEST
 from .kbdir import managed_join, managed_split
 from .operation_entries import OutcomeVerb
 from .readings_schema import ATTACH_READINGS_OPERATION
@@ -3115,8 +3116,9 @@ def project_terminal(
         )
         # An update that dropped relations, a compact observation whose source link went to the page,
         # a dated observation, an entity saved without a refused edge or with an affiliation kept as
-        # text, a kind-changing move that kept fields or left links in debt, a line that replaced another, or an
-        # observation whose text ends like tags reports its effect where the person reads the reply.
+        # text, a kind-changing move that kept fields or left links in debt, a line that replaced another, an
+        # observation whose text ends like tags, or a Source that keeps a secret on request (or no longer does)
+        # reports its effect where the person reads the reply.
         if (
             isinstance(leaf, Mapping)
             and (
@@ -3132,6 +3134,7 @@ def project_terminal(
                 or leaf.get("suffix_read")
                 or leaf.get("links_broken")
                 or leaf.get("links_unchecked")
+                or isinstance(leaf.get(KEPT_ON_REQUEST), bool)
             )
             and isinstance(leaf.get("outcome"), str)
         ):

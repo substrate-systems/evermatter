@@ -1,0 +1,199 @@
+"""The page that keeps a typed secret whole, because the person asked for it.
+
+A save with `keep_secret` stores the typed text as it came and marks its Source page with
+`kept_on_request: true`. The mark is what a reader goes by: a card number has no shape that the reply
+filter knows, and a short password or a login code has none at all. So the two readers that turn a
+page's bytes into text for a reply or an index (`find_corpus.parse_page` and the semantic parse) give
+a marked page no body, and one read gives it back: `read_page`, to a caller without any restriction
+(`egress`). The Rust read engine refuses a page that holds the mark's key, so Python answers for it.
+
+ChatGPT neither keeps nor reads such a text, because OpenAI's rules for apps do not allow it.
+`chatgpt_calls` is the one place that knows this; delete it and its callers when the rule goes.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from ..cli_ops import OpError
+from . import capture_redaction
+
+#: The front-matter key of the mark. It counts on a Source page only, whoever wrote it there.
+FIELD = "kept_on_request"
+
+#: What a reader gets in place of the text, from every door but the owner's `read_page`.
+WITHHELD_NOTE = (
+    "This page keeps a text that the person asked to keep whole. This reply does not show the text: "
+    "only read_page does, to an app that signs in as the owner of this memory, and never in ChatGPT."
+)
+
+_CHATGPT_REFUSAL = (
+    "OpenAI does not allow an app in ChatGPT to keep a password, a card number or another secret, so nothing "
+    "was saved. Another app that is connected to this memory can keep it."
+)
+
+
+def holds_mark(frontmatter: object) -> bool:
+    """Whether a page's front matter carries the mark, before its folder is known."""
+    return isinstance(frontmatter, Mapping) and frontmatter.get(FIELD) is True
+
+
+def marked(rel_path: str | Path, frontmatter: object) -> bool:
+    """Whether the page at this vault-relative path is a Source that keeps its text on request."""
+    if not holds_mark(frontmatter):
+        return False
+    from .. import vault
+
+    return vault.in_append_only_tree(Path(rel_path).as_posix()) == "Sources"
+
+
+def marked_text(rel_path: str | Path, markdown: str) -> bool:
+    """`marked`, from a page's own Markdown."""
+    if FIELD not in markdown:
+        return False
+    from .. import vault
+
+    return marked(rel_path, vault.parse_frontmatter(vault.markdown_lf(markdown))[0])
+
+
+# --------------------------------------------------------------------------- the save
+
+
+def checked_option(value: object) -> bool | None:
+    """The option as sent, or None when it was left out."""
+    if value is None or isinstance(value, bool):
+        return value
+    raise ValueError("INVALID_KEEP_SECRET: options.keep_secret must be true or false")
+
+
+def require_typed_text(*, content: object, others: Mapping[str, object]) -> None:
+    """Refuse the option on a call whose text is not typed `content`: a file or a passage keeps the ordinary rule."""
+    sent = [name for name, value in others.items() if value not in (None, (), [], False)]
+    if sent:
+        raise ValueError(
+            f"INVALID_KEEP_SECRET: keep_secret keeps the typed `content` of one save; remove {', '.join(sent)}, "
+            "or remove keep_secret"
+        )
+    if not (isinstance(content, str) and content.strip()):
+        raise ValueError("INVALID_KEEP_SECRET: keep_secret needs the text to keep in `content`")
+
+
+def cut_field(value: Any, field: str, warnings: list[str]) -> Any:
+    """A field beside the kept text (a title, a reason, a list of tags) with the known shapes cut."""
+    if isinstance(value, list):
+        return [cut_field(item, field, warnings) for item in value]
+    if not isinstance(value, str) or not value:
+        return value
+    redaction = capture_redaction.redact(value)
+    if redaction.removed:
+        warning = capture_redaction.warning(field, redaction.removed)
+        if warning not in warnings:
+            warnings.append(warning)
+    return redaction.text
+
+
+def may_keep_text(arguments: Mapping[str, Any]) -> bool:
+    """Whether a call's own arguments, in either form that the intake holds, may ask to keep its text whole.
+
+    A correction that leaves the option out is one only when its page is marked, which the arguments do not say.
+    """
+    options = arguments.get("options")
+    sent = {**(options if isinstance(options, Mapping) else {}), **arguments}
+    option = sent.get("keep_secret")
+    return option is True or option is None and sent.get("correction") is not None
+
+
+def receipt_title(arguments: Mapping[str, Any], title: str) -> str:
+    """The title that a waiting or a failed save is listed by, cut as the page's own title is."""
+    return capture_redaction.redact(title).text if may_keep_text(arguments) else title
+
+
+def _counted(count: int, one: str, many: str) -> str:
+    return one if count == 1 else f"{count} {many}"
+
+
+def _readers() -> str:
+    """Which apps can read the kept text, for the sentence at the save."""
+    from .. import cloud_cell
+    from .principal import remote_owner_binding_state
+
+    if cloud_cell.cloud_mode_enabled() or remote_owner_binding_state() == "active":
+        return "Every app that is signed in to this memory can read it, except ChatGPT"
+    return (
+        "Every app on the computer that runs this memory can read it; an app that signs in from outside "
+        "sees only the title"
+    )
+
+
+def kept_sentence(kept: capture_redaction.Kept) -> str:
+    """What the save kept whole and who can read it, in the words the agent repeats."""
+    kinds = []
+    if kept.cards:
+        kinds.append(_counted(kept.cards, "one card number", "card numbers"))
+    if kept.credentials:
+        kinds.append(_counted(kept.credentials, "one password or key", "passwords or keys"))
+    what = " and ".join(kinds) or "the text"
+    return f"Kept whole on request: {what}. {_readers()}"
+
+
+#: The reply of the correction that drops the mark: what the server cuts, and what it cannot know.
+MARK_DROPPED = (
+    "This page is an ordinary page again, so a search shows its text. Card numbers and long keys are cut from it; "
+    "a short password or a login code is not, because nothing tells it apart from other text"
+)
+
+
+# --------------------------------------------------------------------------- the one read
+
+
+def bearer_free(text: str) -> str:
+    """The kept text with only a sign-in token of Evermatter hidden, which no reply shows."""
+    return capture_redaction.keep(text).text
+
+
+# --------------------------------------------------------------------------- ChatGPT
+
+
+def chatgpt_calls() -> bool:
+    """Whether the calling app names itself as ChatGPT. An app that names itself otherwise is not caught."""
+    from .. import command_surface, privacy_log
+
+    return privacy_log.client_family(command_surface.mcp_caller_identity()["client_name"]) == "chatgpt"
+
+
+def chatgpt_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
+    """The refusal of a keep-secret save that ChatGPT sends, or None.
+
+    It runs when the call arrives, so a busy save is refused before it can wait: the queue replays a save without the
+    app that sent it. A correction names its page, so the page's own mark decides, and a correction of a page that
+    cannot be read gets that refusal now. Neither refusal keeps the input of the call.
+    """
+    from .. import write_intake
+
+    option = arguments.get("keep_secret")
+    correction = arguments.get("correction")
+    if option is False or option is None and correction is None or write_intake.intake_replay_running() or not chatgpt_calls():
+        return None
+    refusal: Exception = OpError(
+        "KEEP_SECRET_NOT_ALLOWED",
+        _CHATGPT_REFUSAL,
+        "Tell the person why in one line. Do not send the text again from ChatGPT.",
+        details={"status": "terminal", "committed": False},
+    )
+    if option is None:
+        from .. import source_corrections
+
+        try:
+            if not source_corrections.names_kept_secret(vault_root, correction):
+                return None
+        except Exception:  # noqa: BLE001 - whatever the reason, the correction's own refusal answers
+            try:
+                source_corrections.prepare_correction(vault_root, correction)
+            except Exception as error:  # noqa: BLE001 - as above
+                refusal = error
+            else:
+                return None
+    refusal.nothing_to_keep = True  # type: ignore[attr-defined]
+    return refusal

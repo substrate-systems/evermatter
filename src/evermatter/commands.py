@@ -4687,6 +4687,7 @@ def _add_source(
     document_form: str | None = None,
     custody_only: bool | None = None,
     sensitivity: Sequence[str] | None = None,
+    kept_on_request: bool = False,
 ) -> dict:
     """Capture text as a source under an already-resolved kind.
 
@@ -4723,6 +4724,7 @@ def _add_source(
                 document_form=document_form,
                 custody_only=custody_only,
                 sensitivity=sensitivity,
+                kept_on_request=kept_on_request,
             )
     except add_module.AddError as e:
         # FastMCP serializes raised exceptions; we want a structured shape.
@@ -11932,6 +11934,7 @@ def op_capture_source(
     transcriptions: _OptionalClientTranscriptions = (),  # noqa: B006 - read-only
     upload: dict | None = None,
     fetch_link: bool = False,
+    keep_secret: bool | None = None,
 ) -> dict:
     """Save Source text or original files.
 
@@ -11976,8 +11979,20 @@ def op_capture_source(
             go to the skill's upload block, which moves it once; the file is saved with these arguments as it arrives. Excludes files, content,
             passages, adoption and transcriptions.
         fetch_link: Derived: url with no content, files or options. Evermatter fetches the link and saves what it finds.
+        keep_secret: true keeps the typed `content` whole, with its card numbers and passwords, only when the person
+            asks to keep it. A correction of such a page keeps it so; false cuts the text again.
     """
     from . import link_record, source_imports
+    from .governance import capture_redaction, kept_secrets
+
+    keep_secret = kept_secrets.checked_option(keep_secret)
+    # The arrival check answered already where the call could wait; this one covers the calls that run at once.
+    if (refusal := kept_secrets.chatgpt_refusal(vault_root, {"keep_secret": keep_secret, "correction": correction})) is not None:
+        raise refusal
+    if keep_secret:
+        kept_secrets.require_typed_text(content=content, others={
+            "files": files, "upload": upload, "passages": passages, "adoption": adoption, "raw_protection": raw_protection,
+        })
 
     if derivative is not None:
         from . import image_lineage
@@ -12012,8 +12027,6 @@ def op_capture_source(
             raise ValueError("INVALID_LINK_RECORD: remove `url`, or make it the link's own `url`")
         url = link["url"]
         if "description" in link:
-            from .governance import capture_redaction
-
             redaction = capture_redaction.redact(link["description"])
             link = {**link, "description": redaction.text}
             if redaction.removed:
@@ -12064,7 +12077,28 @@ def op_capture_source(
     # Source text never holds a card number or a labelled credential. Passages are redacted one by one so
     # their keys still name whole passages.
     source_redaction_warnings: list[str] = []
-    if passages is not None:
+    # Prepared before the text is cut: the mark of the page that this corrects decides whether it is.
+    predecessor = None if correction is None else source_corrections.prepare_correction(vault_root, correction)
+    was_kept = predecessor is not None and kept_secrets.marked_text(predecessor.old_path, predecessor.old_source)
+    # A keep-secret save: the option, or a correction of a marked page that does not send `false`.
+    keeping = bool(keep_secret) or was_kept and keep_secret is None
+    kept_text: capture_redaction.Kept | None = None
+    if keeping:
+        if passages is not None:
+            raise ValueError(
+                "INVALID_KEEP_SECRET: this corrects a page that keeps its text on request, and passages cannot keep "
+                "one; send the text as `content`, or send options.keep_secret: false to cut it"
+            )
+        kept_text = capture_redaction.keep(content)
+        content = kept_text.text
+        if kept_text.bearers:
+            source_redaction_warnings.append(capture_redaction.warning("text", ("credential",)))
+            if expected_sha256 is not None and not files:
+                raise ValueError(
+                    "SECRET_IN_SOURCE_TEXT: the text holds a sign-in token of Evermatter, which no save keeps; "
+                    "remove it and send the text again without expected_sha256"
+                )
+    elif passages is not None:
         kept_passages = []
         for passage in passages:
             kept, _caption, _text, warned = _preserve_module().redact_capture_text(content=passage["text"])
@@ -12088,10 +12122,10 @@ def op_capture_source(
         source_capture.require_authority(vault_root)
     carried: dict[str, Any] = {}
     plan: source_corrections.CorrectionPlan | None = None
-    if correction is not None and not metadata_only:
+    if predecessor is not None and not metadata_only:
         # Prepared once, so a correction with a new file or new text keeps every field it omits, as a
         # metadata-only one does (`client_artifacts.capture_source_correction`), and `add` reuses the plan.
-        plan = source_corrections.prepare_correction(vault_root, correction)
+        plan = predecessor
         carried = add_module.correction_carry(plan.old_source)
         url = url if url is not None else carried.get("url")
         tags = tags if tags is not None else carried.get("tags")
@@ -12104,6 +12138,18 @@ def op_capture_source(
 
         # A successor is never less protected than its predecessor, as in the metadata-only route.
         raw_protection = raw_protection or raw_guard.marked(plan.old_path)
+    if keeping:
+        if raw_protection and content:
+            raise ValueError(
+                "INVALID_KEEP_SECRET: the page that this corrects keeps its text in a protected original of its own; "
+                "correct it with the file, or send options.keep_secret: false"
+            )
+        # A search shows these fields, so the known shapes are cut from each of them also here.
+        title = kept_secrets.cut_field(title, "title", source_redaction_warnings)
+        slug = kept_secrets.cut_field(slug, "title", source_redaction_warnings)
+        suggested_title = kept_secrets.cut_field(suggested_title, "title", source_redaction_warnings)
+        why_captured = kept_secrets.cut_field(why_captured, "reason", source_redaction_warnings)
+        tags = kept_secrets.cut_field(tags, "tags", source_redaction_warnings)
     named_kind = bool((source_type or "").strip() or (source_kind or "").strip())
     # Resolved before any byte is fetched or written, for files and text alike. A correction that names no
     # kind keeps its predecessor's.
@@ -12136,7 +12182,7 @@ def op_capture_source(
             "raw_protection": raw_protection, "expected_sha256": expected_sha256,
             "document_form": document_form, "custody_only": custody_only,
             "sensitivity": sensitivity, "link": link, "correction": correction,
-            "import_identity": import_identity,
+            "import_identity": import_identity, "keep_secret": keep_secret,
         }
         return upload_handoff.prepare_upload(
             vault_root, lane="source", expected_sha256=expected_sha256,
@@ -12158,6 +12204,7 @@ def op_capture_source(
             **({"link": link} if link else {}),
             **({"discussion": discussion_page} if discussion_page else {}),
             **({"derivative": derivative} if derivative is not None else {}),
+            **({kept_secrets.FIELD: keeping} if correction is not None else {}),
         }
         if metadata_only:
             captured = client_artifacts.capture_source_correction(
@@ -12202,11 +12249,13 @@ def op_capture_source(
             document_form=document_form,
             custody_only=custody_only,
             sensitivity=sensitivity,
+            kept_on_request=keeping,
         )
         if source_redaction_warnings:
             source["warnings"] = [*source_redaction_warnings, *(source.get("warnings") or [])]
         out = {"source": source, "text_only": True}
-        if isinstance(content, str) and source.get("capture_outcome") != "reused" and custody_only is not True:
+        if (isinstance(content, str) and source.get("capture_outcome") != "reused" and custody_only is not True
+                and not keeping):
             from . import table_calls
 
             if (tables := table_calls.text_reply(vault_root, content)) is not None:
@@ -12235,6 +12284,14 @@ def op_capture_source(
     from . import write_intake
 
     write_intake.refuse_redeem_without_a_file(files, out)
+    if keeping:
+        out[kept_secrets.FIELD] = True
+        out["outcome"] = kept_secrets.kept_sentence(kept_text or capture_redaction.keep(""))
+    elif was_kept:
+        out[kept_secrets.FIELD] = False
+        out["outcome"] = kept_secrets.MARK_DROPPED
+    if stores_original:
+        link_warnings += source_redaction_warnings
     if link_warnings:
         out["warnings"] = [*link_warnings, *(out.get("warnings") or [])]
     out["semantic_compilation"] = source_coverage_module.compilation_guidance(vault_root, source_paths, source_refs=source_refs)
@@ -20495,6 +20552,13 @@ def _connect_required_refusal(vault_root: Path, arguments: Mapping[str, Any]) ->
     return _entity_required_refusal(vault_root, arguments) or _connection_missing_required(vault_root, arguments)
 
 
+def _source_capture_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
+    """The refusal of a keep-secret save from ChatGPT, which must never wait in the queue, then of its kind."""
+    from .governance import kept_secrets
+
+    return kept_secrets.chatgpt_refusal(vault_root, arguments) or _source_kind_refusal(vault_root, arguments)
+
+
 #: The request-only check of each command whose own arguments can condemn a save before it waits. The keys
 #: are the registry's own command names. A check decides from the arguments alone, except the one cached read of
 #: an insert's vault mode; a refusal may read the vault only to list the caller's choices.
@@ -20505,7 +20569,7 @@ _ARGUMENT_REFUSALS: Mapping[str, Callable[[Path, Mapping[str, Any]], Exception |
     operation_entries.RECORDS.command: lambda _vault, arguments: record_memory_module.reference_refusal(arguments),
     operation_entries.PLANS.command: lambda _vault, arguments: plan_memory_module.reference_refusal(arguments),
     "replace_memory": lambda _vault, arguments: _replacement_shape_refusal(arguments),
-    "capture_source": _source_kind_refusal,
+    "capture_source": _source_capture_refusal,
     "add": _source_kind_refusal,
     "connect_memory": _connect_required_refusal,  # nosemgrep: ep-word-dict -- a registered command name.
 })

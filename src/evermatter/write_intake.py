@@ -663,7 +663,9 @@ def _stored_title(arguments: Mapping[str, Any], command: Any) -> str | None:
     """
     title = arguments.get("title")
     if isinstance(title, str) and title.strip():
-        return title.strip()[:_TITLE_CHARS]
+        from .governance import kept_secrets
+
+        return kept_secrets.receipt_title(arguments, title.strip())[:_TITLE_CHARS]
     from . import commands
 
     try:

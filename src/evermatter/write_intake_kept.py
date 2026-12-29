@@ -200,6 +200,8 @@ class Keeping:
     created: bool = False
     attach_again: tuple[str, ...] = ()
     placed: tuple[Pin, ...] = ()
+    #: The refused redeem sent a text that the person asked to keep whole, so no reply shows its overrides again.
+    withhold_overrides: bool = False
 
 
 #: Each input not kept, by its `NotKept` cause, and the time of the last one (`/metrics.json`).
@@ -1075,9 +1077,13 @@ def redeem_call(ref: str, fill: str | None = None, overrides: Mapping[str, Any] 
 OVERRIDES_NOT_KEPT = "overrides_not_kept"
 
 
-def _retry(ref: str, fill: str | None, overrides: Mapping[str, Any] | None) -> dict[str, Any]:
+def _retry(ref: str, fill: str | None, overrides: Mapping[str, Any] | None, *, withhold: bool = False) -> dict[str, Any]:
     from .governance import scrubber
 
+    if withhold:
+        return {"ref": ref, OVERRIDES_NOT_KEPT: True,
+                "next_step": "Send the overrides again with this reference. A reply never shows the text that the person "
+                             "asked to keep."}
     retry = redeem_call(ref, fill, overrides)
     cleaned, hit = scrubber.scrub_value(retry)
     if hit:
@@ -2510,8 +2516,10 @@ def keep_abandoned(vault_root: Any, captured: Capture, error: BaseException, *, 
 
 def titled(leaf: Mapping[str, Any]) -> str | None:
     """The title the sender gave, never the note or collection a save targets (`Capture.title` falls back to it)."""
+    from .governance import kept_secrets
+
     title = leaf.get("title")
-    return title if isinstance(title, str) and title.strip() else None
+    return kept_secrets.receipt_title(leaf, title) if isinstance(title, str) and title.strip() else None
 
 
 def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = None, inferred: bool = False,
@@ -2559,7 +2567,7 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
         diagnostics = {"files_saved": partly[0], "files": partly[1]}
         if keeping.intake_id is not None:
             ref = write_intake.ref_for(keeping.intake_id)
-            error.kept = _retry(ref, fill, overrides)  # type: ignore[attr-defined]
+            error.kept = _retry(ref, fill, overrides, withhold=keeping.withhold_overrides)  # type: ignore[attr-defined]
             error.kept_fate = _kept_is("The other files are")  # type: ignore[attr-defined]
             error.kept_diagnostics = {**diagnostics, "kept_state": KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]
         else:
@@ -2611,7 +2619,8 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
         from .write_intake_redeem import merge
 
         ref = write_intake.ref_for(keeping.intake_id)
-        error.kept = _retry(ref, fill, merge(overrides or {}, places or {}))  # type: ignore[attr-defined]
+        error.kept = _retry(  # type: ignore[attr-defined]
+            ref, fill, merge(overrides or {}, places or {}), withhold=keeping.withhold_overrides)
         error.kept_fate = f"{_place_sentence(places)} {INPUT_KEPT}" if places else INPUT_KEPT  # type: ignore[attr-defined]
         if fill is not None and fill not in (overrides or {}):
             error.kept_fate += f" {fill_sentence(fill)}"  # type: ignore[attr-defined]
@@ -2642,7 +2651,7 @@ def _mark_busy(
 
     if keeping.intake_id is not None:
         ref = write_intake.ref_for(keeping.intake_id)
-        error.kept = _retry(ref, fill, overrides)  # type: ignore[attr-defined]
+        error.kept = _retry(ref, fill, overrides, withhold=keeping.withhold_overrides)  # type: ignore[attr-defined]
         error.kept_fate = "Your input is kept."  # type: ignore[attr-defined]
         error.kept_diagnostics = {"kept_state": KEPT, "attempts": keeping.attempts}  # type: ignore[attr-defined]
     elif keeping.not_kept == "unavailable":

@@ -154,7 +154,7 @@ def require_authority(root: Path) -> None:
 def capture_digest(root: Path, *, content: str, title: str, source_type: str, url: str | None,
                    tags: list[str] | None, why_captured: str | None, domain: str | None,
                    projects: list[str] | None, slug: str | None, raw_protection: bool,
-                   passages: list[DeclaredPassage] | None = None) -> str:
+                   passages: list[DeclaredPassage] | None = None, kept_on_request: bool = False) -> str:
     from .add import _clean_tags
 
     taxonomy = source_taxonomy.load_taxonomy(root)
@@ -173,6 +173,9 @@ def capture_digest(root: Path, *, content: str, title: str, source_type: str, ur
     }
     if passages is not None:
         original["passages"] = passages
+    if kept_on_request:
+        # A repeat of an ordinary capture's identity must not answer with a page that shows the text in search.
+        original["kept_on_request"] = True
     return hashlib.sha256(json.dumps(original, ensure_ascii=False, sort_keys=True,
                                      separators=(",", ":")).encode("utf-8")).hexdigest()
 

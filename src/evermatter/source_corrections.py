@@ -924,6 +924,15 @@ class CorrectionPlan:
         )
 
 
+def names_kept_secret(root: Path, value: object) -> bool:
+    """Whether the page that a correction names keeps its text on request. It raises where the caller cannot read it."""
+    from .governance import kept_secrets
+
+    path = _named_path(root, validate_correction(value)["supersedes"])
+    text, *_ = _read_page(root, path, _authorizer(root))
+    return kept_secrets.marked_text(path, text)
+
+
 def prepare_correction(root: Path, value: SourceCorrection) -> CorrectionPlan:
     correction = validate_correction(value)
     try:

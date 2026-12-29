@@ -54,6 +54,7 @@ from . import (
     vocabulary_auxiliaries,
     vocabulary_resolution,
 )
+from .governance import kept_secrets
 from .kbdir import managed_join, managed_relative
 from .source_coverage import CAPTURE_HEADING
 
@@ -582,6 +583,7 @@ def add(
     _prepare: Callable[[dict], None] | None = None,
     _validate_inputs: Callable[[], None] | None = None,
     import_capture: source_imports.ImportCapture | None = None,
+    kept_on_request: bool = False,
     _import_resume: tuple[source_imports.Receipt, PathGuard] | None = None,
     _derivative_declared_only: bool = False,
 ) -> AddResult:
@@ -633,6 +635,9 @@ def add(
     (`link_record.discussion_link`); the page records it as its `discussion` pointer in the same write.
     `transcript` is a text the client supplied for the artifact; the page records it as `client-transcription`.
 
+    `kept_on_request` marks the page as one whose text the person asked to keep whole (`governance.kept_secrets`).
+    Such a capture always makes a page of its own, and no advisory compares its text with other pages.
+
     `today` is dependency-injectable for tests; defaults to dt.date.today().
     """
     from .governance import raw_protection as raw_guard
@@ -675,7 +680,7 @@ def add(
             capture_input_digest = source_capture.capture_digest(
                 vault_root, content=content, title=title, source_type=source_type or "", url=url,
                 tags=tags, why_captured=why_captured, domain=domain, projects=projects,
-                slug=slug, raw_protection=raw_protection, passages=passages,
+                slug=slug, raw_protection=raw_protection, passages=passages, kept_on_request=kept_on_request,
             )
     if raw_protection and artifact is None:
         def prepare_raw(value: dict) -> None:
@@ -698,7 +703,7 @@ def add(
                 expected_sha256=expected_sha256,
                 correction=correction_plan,
                 document_form=document_form, identity_check=identity_check, ingested_into=ingested_into,
-                custody_only=custody_only, sensitivity=sensitivity,
+                custody_only=custody_only, sensitivity=sensitivity, kept_on_request=kept_on_request,
                 _allocation=_allocation,
                 _prepare=prepare_raw if _prepare is not None else None,
                 _validate_inputs=_validate_inputs,
@@ -758,7 +763,7 @@ def add(
     contradiction_candidates: list[corpus_aware.DupCandidate] = []
     # A recap revision near-duplicates the revision it supersedes by
     # construction, so the embedding pass could only ever report that.
-    if (corpus_advisories and _prepare is None and _allocation is None
+    if (corpus_advisories and not kept_on_request and _prepare is None and _allocation is None
             and not os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS") and episode_lines is None):
         try:
             # One embedding pass: dups (vs other sources) + contradictions (vs
@@ -825,7 +830,8 @@ def add(
     # Identity decides an identity-bearing capture alone; an artifact, a correction, an adoption, an
     # episode revision and a protected capture each have a lane of their own.
     checks_duplicates = (
-        reuse_payload and passages is None and artifact is None and source_identity is None and correction is None
+        reuse_payload and not kept_on_request
+        and passages is None and artifact is None and source_identity is None and correction is None
         and adoption_seed is None and not supersede and extra_frontmatter is None
         and not raw_protection and _prepare is None and _allocation is None
     )
@@ -1015,6 +1021,7 @@ def add(
         ingested_into=ingested_into,
         custody_only=custody_only,
         sensitivity=classification.classes,
+        kept_on_request=kept_on_request,
     )
     supersede_writes = _supersede_writes(
         vault_root, supersede_targets, new_path=source_path, stamp_iso=stamp_iso
@@ -1486,6 +1493,7 @@ def correction_carry(old_source: str) -> dict[str, object]:
         **{name: metadata[name] for name in ("source_type", "url", "domain", "document_form")
            if isinstance(metadata.get(name), str) and metadata[name]},
         **({"custody_only": True} if metadata.get("custody_only") is True else {}),
+        **({kept_secrets.FIELD: True} if kept_secrets.holds_mark(metadata) else {}),
         **{name: [str(item) for item in metadata[name]] for name in ("tags", "projects")
            if isinstance(metadata.get(name), list) and metadata[name]},
     }
@@ -2142,6 +2150,7 @@ def _render_source(
     ingested_into: Sequence[str] = (),
     custody_only: bool | None = None,
     sensitivity: Sequence[str] = (),
+    kept_on_request: bool = False,
 ) -> str:
     """Emit the source page markdown matching the source page shape that page-types.md describes.
 
@@ -2177,6 +2186,8 @@ def _render_source(
         lines.append(f"document_form: {document_form}")
     if custody_only:
         lines.append("custody_only: true")
+    if kept_on_request:
+        lines.append(f"{kept_secrets.FIELD}: true")
     if sensitivity:
         lines.append(f"{sensitivity_classes.FIELD}: " + yaml_flow_list(sensitivity))
     if artifact_rel:
