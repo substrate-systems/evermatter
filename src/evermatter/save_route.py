@@ -5,7 +5,9 @@ Each command has a switch of its own, and only ``on`` sends its saves. The envir
 save reads that file, so ``evermatter save-core off`` holds from the next save on, and also over a restart. The core is
 the read engine's process, so it needs that switch as well. Only a command in `_OPEN` has a switch that turns, and no
 release turns it itself. The other ported commands stay off, whatever a setting says. Of a command that is on, the core gets
-only the operations that the daily audit judges by their requests; Python goes on making the others.
+only the operations that the daily audit judges by their requests; Python goes on making the others. A check right after each
+commit turns the switch off for the command of a wrong save, and Python makes every save while these checks are behind
+(`save_check`).
 
 A save stays one call of `writer_lease.LeaseManager.invoke`: its claim, its receipt and its reply are made there for
 both writers, so the caller cannot tell which of them saved.
@@ -41,6 +43,7 @@ from . import (
     public_tools,
     read_engine_client,
     save_audit,
+    save_check,
     save_door,
     save_place,
     save_protocol,
@@ -312,14 +315,19 @@ def switch(chosen: Iterable[str], value: str) -> Path:
 
 
 def main(argv: list[str]) -> int:
-    """`evermatter save-core on|off [COMMAND ...]`: 0 when the switch is as asked, 1 when nothing was changed.
+    """`evermatter save-core on|off [COMMAND ...]` and `evermatter save-core request|seen SAVE ...`: 0 when it is as asked, 1 when
+    nothing was changed.
 
     A command that is on may leave some of its saves with the service. That is how it is meant, so the switch names them and
     ends with 0."""
+    if argv and argv[0] in ("request", "seen"):
+        return _finding(*argv)
     parser = argparse.ArgumentParser(
         prog="evermatter save-core",
         description="Send the saves of a command to the save core, or keep them in the service. A running service "
-        "follows from its next save on, without a restart. `evermatter status` shows who made the saves.")
+        "follows from its next save on, without a restart. `evermatter status` shows who made the saves, and names each save that "
+        "its check found wrong: `evermatter save-core request SAVE` prints what that save was asked for and the earlier text of its "
+        "pages, and `evermatter save-core seen SAVE` closes the finding.")
     parser.add_argument("value", choices=("on", "off"))
     parser.add_argument("command", nargs="*", help=f"{', '.join(commands())}; without one, `off` means every command")
     args = parser.parse_args(argv)
@@ -353,6 +361,29 @@ def main(argv: list[str]) -> int:
         if command in chosen:
             print(f"{command}: the service goes on making all its saves, because the daily audits could judge fewer than half of "
                   "them by their requests")
+    return 0
+
+
+def _finding(action: str, *tokens: str) -> int:
+    """Print the requests of the saves ``tokens``, or keep that the owner has seen what their checks found."""
+    from . import save_findings, vault
+    from .save_audit_saves import is_token
+
+    if not tokens or not all(map(is_token, tokens)):
+        print(f"save-core {action}: name the saves as `evermatter status` does", file=sys.stderr)
+        return 2
+    try:
+        root = vault.resolve_local_vault()
+        if root is None:
+            raise RuntimeError("name the vault in EVERMATTER_VAULT_PATH")
+        if action == "seen":
+            save_findings.close(root, tokens)
+            print(f"{', '.join(tokens)}: closed")
+        else:
+            print(json.dumps([save_findings.request(root, token) for token in tokens], ensure_ascii=False, indent=1))
+    except (RuntimeError, OpError, OSError) as error:
+        print(f"save-core {action}: nothing was done: {error}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -642,6 +673,8 @@ def _pass_unproven(root: Path, public: str, wire: Mapping[str, Any]) -> None:
         raise _Passed("argument_unproven")
     if public in save_audit.mostly_unjudged(root):
         raise _Passed("audit_unjudged")
+    if save_check.holds(root):  # no save by the core without a check behind it
+        raise _Passed("checks_behind")
 
 
 def _count_passed(public: str, passed: _Passed, began: float) -> None:

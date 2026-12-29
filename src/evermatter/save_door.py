@@ -269,9 +269,10 @@ def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
     the core's too, and is not repeated here. The caches and queues that follow the store itself follow the commit
     without it (`vault_store.foreign_commits`).
     """
-    from . import save_protocol, writer_lease
+    from . import save_check, save_protocol, writer_lease
 
     writer_lease.mark_active_mutation_committed()
+    save_check.wake()  # a thread of its own checks the save. Nothing here waits for it
     try:
         return _follow(vault_root, reply)
     except save_protocol.FAILED as error:

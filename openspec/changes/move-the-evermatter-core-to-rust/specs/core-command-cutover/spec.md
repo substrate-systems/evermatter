@@ -301,7 +301,7 @@ A release SHALL ship a save `off` until the maintainers record a decision that n
 
 ### Requirement: A save command switches on after a proof of its own
 
-Before a save command switches to `on`, both programs SHALL make the same invented saves of that command and SHALL store the same text, history and rows. Saves of another command, and saves that the core handed back, SHALL NOT count. The withdrawal drill and the audit's rule for the text SHALL cover the command, two blind reviews SHALL approve it, and a backup of the vault and its state SHALL exist. A check of each save right after its commit SHALL run for the command.
+Before a save command switches to `on`, both programs SHALL make the same invented saves of that command and SHALL store the same text, history and rows. Saves of another command, and saves that the core handed back, SHALL NOT count. The withdrawal drill and the audit's rule for the text SHALL cover the command, two blind reviews SHALL approve it, and a backup of the vault and its state SHALL exist. A check of each save SHALL run for the command.
 
 #### Scenario: Only another command was compared
 
@@ -321,6 +321,25 @@ The check SHALL compare the text or the row that a save by the core stored with 
 
 - **WHEN** the core stored an edit that lost a line which the request did not name
 - **THEN** the check reports a difference with the save and its page
+
+### Requirement: The core gets a call whole or not at all
+
+The core reads a save in the words of a public tool. A call with a value that these words do not carry SHALL stay with Python, which checks that value. Such values are the version of the page that the caller read and the draft that somebody reviewed. A page id in the call SHALL count as the version.
+
+#### Scenario: A grouped command names an older version
+
+- **WHEN** a grouped command edits a page with the hash of an older version
+- **THEN** Python refuses the edit as stale, and the core stores nothing
+
+#### Scenario: A reviewed text was changed
+
+- **WHEN** a new note is saved with the review of another text
+- **THEN** Python refuses the save, and the core stores nothing
+
+#### Scenario: A kept edit is sent again
+
+- **WHEN** a kept edit is sent again and holds the version of the page that it was kept on
+- **THEN** Python makes the save and checks that version
 
 ### Requirement: The core takes only operations that a comparison proved
 
@@ -1107,7 +1126,7 @@ A file that the media store took away SHALL count as standing while its row has 
 
 ### Requirement: Python audits what the core wrote
 
-While the core serves a write command on an owner's machine, the service SHALL be able to audit the core's saves once a day, outside every request. The audit SHALL compare each saved page's stored bytes with the ones that its save committed, derive the rows of a sample of those pages again with Python, and verify the receipt chain since the last audit. It SHALL work on a private copy of the store and change nothing.
+While the core serves a write command on an owner's machine, the service SHALL be able to audit the core's saves once a day, outside every request. The audit SHALL compare each saved page's stored bytes with the ones that its save committed, derive the rows of a sample of those pages again with Python, and verify the receipt chain since the last audit. It SHALL work on a private copy of the store and change nothing. The check of each save SHALL NOT take its place.
 
 #### Scenario: The core planned a text that Python would not
 
@@ -1119,6 +1138,123 @@ While the core serves a write command on an owner's machine, the service SHALL b
 - **WHEN** a page that the core saved has a derived row that differs from the one Python derives from the same bytes
 - **THEN** the status reports a difference for the command that saved the page, with the class of the row
 - **AND** the store and the vault stay as they were
+
+### Requirement: Each save by the core is checked soon after its commit
+
+While a write command can go to the core, the service SHALL check every save that the core commits, in the background and without a wait for its caller. The check SHALL apply the audit's own rules for one save, and it SHALL NOT be able to write to the store. A save that seems wrong SHALL be looked at again at once, in a transaction of its own, and only that second look SHALL count.
+
+#### Scenario: The save is right
+
+- **WHEN** the check finds the save as Python would have made it
+- **THEN** the switch stays as it is, and the status counts the save as judged
+
+#### Scenario: Another save changes the store during the check
+
+- **WHEN** a save looks wrong because another commit had not ended, and the second look finds nothing wrong
+- **THEN** the save counts as equal, and the switch stays as it is
+
+#### Scenario: The machine is short of memory
+
+- **WHEN** a save by the core commits while the machine cannot give a check the most memory that it may take
+- **THEN** the service starts no process for it, and the status counts the save as waiting
+- **AND** the service checks the save when the machine has the memory again
+
+#### Scenario: The service ends between a save and its check
+
+- **WHEN** the service starts and the store has a save by the core that no check has accounted for
+- **THEN** the service checks that save, and until then the status counts it as waiting
+
+### Requirement: The core makes no save without a check behind it
+
+When the oldest save by the core that waits for its check is older than 10 minutes, or more than 50 wait, Python SHALL make the next saves of every core command until none waits. This SHALL hold for every cause, and it SHALL NOT move a switch. A check that failed SHALL leave its saves waiting. The status SHALL give the cause. A save that can never be judged, because its outcome was removed or another release made it, SHALL be counted by that reason.
+
+#### Scenario: The machine stays short of memory
+
+- **WHEN** a save by the core has waited for its check for more than 10 minutes, because the machine is short of memory
+- **THEN** Python makes the next save, also one of another command, and the status names the memory as the cause
+
+#### Scenario: The checks catch up
+
+- **GIVEN** saves that go to Python because checks were behind
+- **WHEN** every waiting save is checked and none was wrong
+- **THEN** the core makes the next save, and nobody had to turn a switch
+
+#### Scenario: One save ends every check
+
+- **WHEN** the check of one save fails each time
+- **THEN** the other saves are judged, and that save goes on waiting and is tried again
+
+### Requirement: The check judges who may read a saved page
+
+The check SHALL compare the scope set of each page that the core saved with the one that Python makes, as soon as the store has made it. A difference SHALL withdraw the command. A page whose scope set is not made ten minutes after its save SHALL be counted as unjudged and left to the daily audit.
+
+#### Scenario: A page got too wide a scope set
+
+- **WHEN** the core saved a page, and its scope set lets a reader see it whom the policy keeps out
+- **THEN** the service turns that command's switch off, and the status names the page
+
+### Requirement: A wrong save withdraws its command
+
+A difference that the check of a save finds SHALL turn the switch of the save's command off, with the effects of a withdrawal by the owner. The status SHALL name the command, the save, its pages or its row and the kind of the difference, and how to put the earlier text back. It MUST NOT show text of a page. A save that could not be judged SHALL be counted by its reason, MUST NOT count as equal and SHALL NOT withdraw a command.
+
+#### Scenario: The core saved a wrong text
+
+- **WHEN** a save by the core left another text on its page than the request asked for or than the save committed
+- **THEN** the service turns that command's switch off within the time of one check, and Python makes the next save
+- **AND** the status names the save and the page
+
+#### Scenario: The core wrote another page wrongly
+
+- **WHEN** a save by the core changed a page that it did not name, or gave another page of the save a text that the request does not give
+- **THEN** the service turns that command's switch off, and that page is among the ones that the status names with the save
+
+#### Scenario: A row's entry does not follow
+
+- **WHEN** the entry that the core just wrote for a row does not follow from the entry before it
+- **THEN** the service turns that command's switch off, and the status names the save and the row
+
+#### Scenario: The history was damaged before the save
+
+- **WHEN** the core saves a row to a collection whose history was damaged at an older entry
+- **THEN** the status names that entry as damage of the store, and the switch stays as it is
+
+#### Scenario: The check does not come to its end
+
+- **WHEN** the process of a check fails, runs out of time or comes to the bound of its own memory
+- **THEN** the saves that it did not judge go on waiting, the status gives that reason, and the switch stays as it is
+
+#### Scenario: The checks can judge few saves of a command
+
+- **WHEN** the checks judged fewer than half of at least ten saves of a command
+- **THEN** the status names the command, and the switch stays as it is
+
+#### Scenario: The switch cannot be written
+
+- **WHEN** a check found a difference, and the config file is locked or damaged
+- **THEN** the service tries again until the switch is off, also after a restart, and the status names the command meanwhile
+
+### Requirement: The person hears of a wrong save and how to put it right
+
+The next reply of the assistant SHALL tell of a save that the check found wrong. It SHALL name the page or the row, what was asked, and how the assistant puts it right. A caller who may not see stored details SHALL get no name. The service MUST NOT rewrite a page by itself.
+
+#### Scenario: An edited page was saved wrong
+
+- **WHEN** the check found that an edit by the core lost a line
+- **THEN** the next reply names the page, what was asked, and the way back to the earlier text
+
+#### Scenario: A new page or a row was saved wrong
+
+- **WHEN** the check found that a new page or a row by the core differs from its request
+- **THEN** the next reply asks the assistant to correct that page, or to edit the row so that it has the asked values
+
+### Requirement: A finding on a wrong save ends when it is settled
+
+A finding SHALL leave the status and the notice when its page or row was put right, when the owner closed it, or when its command was turned on again.
+
+#### Scenario: Somebody put the page right
+
+- **WHEN** the earlier text of the page was put back after the finding
+- **THEN** the finding leaves the status, and no later reply tells of it
 
 ### Requirement: The audit judges a save's text
 
@@ -1327,7 +1463,7 @@ The audit SHALL be off by default until a release ships a save `on`, and SHALL N
 
 ### Requirement: The audit says what it could not check
 
-The service's status SHALL report the pages checked, the differences by class and the pages that could not be checked, by reason. A page that could not be checked MUST NOT count as equal. A difference SHALL name the command that made the save, and the status MUST NOT name a page or show its text. The audit SHALL compare every column of a page's stored rows that Python can make again from the page's bytes and the store's trail, and the status SHALL name each other column as not compared.
+The service's status SHALL report the pages checked, the differences by class and the pages that could not be checked, by reason. A page that could not be checked MUST NOT count as equal. A difference SHALL name the command that made the save, and the audit's status MUST NOT name a page or show its text. The audit SHALL compare every column of a page's stored rows that Python can make again from the page's bytes and the store's trail, and the status SHALL name each other column as not compared.
 
 #### Scenario: A page changed after the core saved it
 
@@ -1450,7 +1586,7 @@ Before the core can first save, the service SHALL durably record the latest stor
 
 ### Requirement: Python rebuilds the interval of a withdrawn save command
 
-When the owner or a release withdraws a command, or a setting keeps the service's engine off, Python SHALL serve the next save and rebuild all derived rows for pages and collection rows saved during that opening by either writer. An engine that is only down SHALL NOT end the opening. A difference that a check finds SHALL be reported and SHALL NOT withdraw a command by itself. The service SHALL resume the rebuild after restart and show its completion in status.
+When the owner or a release withdraws a command, or a setting keeps the service's engine off, Python SHALL serve the next save and rebuild all derived rows for pages and collection rows saved during that opening by either writer. An engine that is only down SHALL NOT end the opening. A difference that only the daily audit finds SHALL be reported and SHALL NOT withdraw a command by itself. The service SHALL resume the rebuild after restart and show its completion in status.
 
 #### Scenario: A worker stops half way through a withdrawal
 

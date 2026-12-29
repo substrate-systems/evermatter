@@ -19,7 +19,7 @@ Every save of the core is to run in Rust. A command that does not yet run there 
 
 | Command | State | Harm that holds it | Date |
 |---|---|---|---|
-| Observations, new, edited and replaced notes, recaps, new and edited rows, plan items | A switch for each, shipped `off` | A new user's store would get a writer whose faults only its own audit shows, up to a day later. The check of each save is not built yet | 8 January 2027 |
+| Observations, new, edited and replaced notes, recaps, new and edited rows, plan items | A switch for each, shipped `off` | A new user's store would get a writer whose faults only its own checks show: a wrong text or row soon after the save, a wrong derived row up to a day later, and some faults never (design D12) | 8 January 2027 |
 | `capture_source`, `preserve_evidence`, `preserve_artifacts`, appending to a file | Python, port written | After a crash in the middle of a save, its file can stay without its page, or without its reading (tasks 2.12, 2.13, 2.15) | 31 December 2026 |
 | `reserve_source_capture`, `settle_source_capture`, `erase_captured_source` | Python, no port | An erasure must also reach the core's own copies of earlier text (task 2.11) | 31 January 2027 |
 | Creating or changing a collection or a plan by its manifest | Python | The way back is not rehearsed for a changed manifest. A row that starts a collection of its own goes to the core with `add_record` | 15 January 2027 |

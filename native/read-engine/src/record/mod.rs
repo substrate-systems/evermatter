@@ -20,7 +20,7 @@ mod linked;
 mod links;
 mod plan;
 #[cfg(test)]
-mod proof;
+pub(crate) mod proof;
 mod revise;
 mod row;
 mod spans;

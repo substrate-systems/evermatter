@@ -201,6 +201,17 @@ def named(vault: Path, reply: dict[str, Any]) -> dict[str, Any]:
     return reply
 
 
+def row_state(vault: Path, arguments: dict[str, Any]) -> dict[str, Any]:
+    """What the worker states of the vault with a save of a row."""
+    from evermatter import capabilities, save_state_records
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    surface = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product", tier2_enabled=True, product_commands=(), tool_shape="public")
+    with request_scope(owner_principal(surface="mcp")), capabilities.active_surface(surface):
+        return save_state_records.state(vault, plans=False, call=arguments)
+
+
 def files_before_advice(vault: Path) -> None:
     """Hold a save's advice until its page's file is written, which a busy machine may do only after the reply.
 
@@ -516,6 +527,8 @@ async def serve(root: Path, build: bool) -> None:
                 answer(await asyncio.to_thread(settled, vault, SETTLE_SECONDS))
             elif kind == "rows":
                 answer(rows(vault, *step[1:]))
+            elif kind == "row state":
+                answer(await asyncio.to_thread(row_state, vault, step[1]))
             elif kind == "claims":
                 answer(str(writer_lease.get_manager().idempotency.path))
             elif kind == "swept":

@@ -309,6 +309,46 @@ def test_a_save_with_links_reaches_the_core_in_the_words_of_its_tool(tool: str, 
     assert public_surface.spelled(grouped, leaf) == (tool, wire)
 
 
+_HASH, _PAGE_ID = "0" * 64, "b3k7q2x.7mna"
+_CREATED = {"title": "Tide log", "content": "The gauge stuck.", "note_type": "insight"}
+
+
+@pytest.mark.parametrize(("name", "leaf", "is_carried"), [
+    ("edit_memory", {"path": "Tide log", "operation": {"kind": "replace_string", "old_string": "a", "new_string": "b"}}, True),
+    ("edit_memory", {"path": "Tide log", "operation": {
+        "kind": "replace_string", "old_string": "a", "new_string": "b", "expected_hash": _HASH}}, False),
+    ("edit_memory", {"path": "Tide log", "operation": {"kind": "replace_tags", "tags": ["tide"], "expected_hash": _HASH}}, False),
+    ("edit_memory", {"path": _PAGE_ID, "operation": {"kind": "replace_tags", "tags": ["tide"], "expected_hash": _PAGE_ID}}, True),
+    ("edit_memory", {"path": "Tide log", "operation": {"kind": "replace_tags", "tags": ["tide"], "expected_hash": _PAGE_ID}}, False),
+    ("observe_memory", {"operation": "update", "path": "Tide log", "unit": "gauge", "content": "It stuck"}, True),
+    ("observe_memory", {"operation": "update", "path": "Tide log", "unit": "gauge", "content": "It stuck", "expected_hash": _HASH}, False),
+    ("observe_memory", {"operation": "supersede", "path": "Tide log", "unit": "gauge", "content": "It stuck", "expected_hash": _HASH}, False),
+    ("observe_memory", {"operation": "update", "path": "Tide log", "unit": "gauge", "unit_ref": "rope", "content": "It stuck"}, False),
+    ("remember", _CREATED, True),
+    ("remember", {**_CREATED, "draft_id": "one", "draft_hash": _HASH, "draft_token": "two"}, False),
+    ("remember", {**_CREATED, "relation_disposition": "reviewed_none", "relation_review_reason": "It stands alone"}, True),
+    ("remember", {**_CREATED, "relation_disposition": "reviewed_none", "relation_review_reason": "It stands alone",
+                  "relation_review_hash": _HASH}, False),
+    ("remember", {**_CREATED, "relation_disposition": "accepted"}, False),
+])
+def test_a_call_that_says_more_than_its_tool_can_is_pythons(
+    sound_sqlite: None, monkeypatch: pytest.MonkeyPatch, name: str, leaf: dict[str, Any], is_carried: bool,
+) -> None:
+    """Catches a guard that is dropped on the way to the core: a stale edit is then saved over a newer page, and a text
+    that nobody reviewed is saved as a reviewed one."""
+    grouped = next(entry for entry in commands.PRODUCT_COMMANDS if entry.name == name)
+    assert (public_surface.spelled(grouped, leaf)[0] is not None) is is_carried
+
+    monkeypatch.setattr(save_route, "is_on", lambda _command: True)
+    monkeypatch.setattr(save_route, "not_ready", dict)
+    monkeypatch.setattr(save_route, "_save", lambda *_, **__: {"leaf_result": "core"})
+    counted: list[str] = []
+    monkeypatch.setattr(save_route.metrics, "inc_counter", lambda _name, labels: counted.append(labels["reason"]))
+    command = SimpleNamespace(name=name, leaf=functools.wraps(grouped.leaf)(lambda *_, **__: "python"))
+    made, _ = save_route.run(SimpleNamespace(), command, (Path(),), leaf, key=None, public_key=None)
+    assert (made, counted) == (("core", []) if is_carried else ("python", ["args_unported"]))
+
+
 def test_the_core_is_told_the_policy_that_stands_now_and_whether_python_would_still_write(tmp_path: Path) -> None:
     """Catches a save that lands under a policy that was withdrawn after its request began, one beside a machine that
     took the lease over, and one into a store that this process may not write any more."""

@@ -324,6 +324,7 @@ class Served(Python):
         from evermatter import (
             find,
             read_engine_client,
+            save_check,
             save_door,
             save_protocol,
             save_route,
@@ -419,6 +420,7 @@ class Served(Python):
         save_settle._journal = lambda _root, token: core.private / "journal" / f"{token}.jsonl"
         save_settle.serving = handed_back
         # Neither twin keeps the pages in memory (`environment.isolate`), and Python's saves read them for their advice.
+        save_check.holds = lambda _vault: False  # no thread checks the saves here, and the comparison judges each one
         save_door._corpus_at_hand = semantic_contract.build_corpus_context
         save_protocol.new_token = _real_token(save_protocol.new_token)
         save_route._route, save_route.BUDGET_MS = lambda _root: route, _BUDGET_MS

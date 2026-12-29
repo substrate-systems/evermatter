@@ -289,6 +289,7 @@ class LocalRuntimeActivation:
         self.vault_backup: threading.Thread | None = None
         self.receipt_warmup: threading.Thread | None = None
         self.save_audit: threading.Thread | None = None
+        self.save_check: threading.Thread | None = None
         self.upload_session_sweeper: threading.Thread | None = None
         self.claim_sweeper: threading.Thread | None = None
         self.latency_judge: threading.Thread | None = None
@@ -673,6 +674,10 @@ class LocalRuntimeActivation:
             from . import save_audit
 
             save_audit.stop(worker=self.save_audit)
+        if self.save_check is not None:
+            from . import save_check
+
+            save_check.stop(worker=self.save_check)
         if self.media_discovery is not None:  # `_shutdown` ends its walks between two files
             self.media_discovery.join(timeout=MEDIA_DISCOVERY_JOIN_SECONDS)
             if self.media_discovery.is_alive():
@@ -741,7 +746,7 @@ class LocalRuntimeActivation:
         return producers_stopped and all(
             worker is None or (isinstance(worker, threading.Thread) and not worker.is_alive())
             for worker in (self.original_fixity, self.media_replicas, self.review_pass,
-                           self.vault_backup, self.save_audit, self.vocabulary_recovery, self.dreamer,
+                           self.vault_backup, self.save_audit, self.save_check, self.vocabulary_recovery, self.dreamer,
                            self.receipt_warmup)
         )
 
@@ -836,12 +841,14 @@ class LocalRuntimeActivation:
         self.vault_backup = vault_backup.start(vault_root)
 
     def _start_save_audit(self, vault_root: Path) -> None:
-        """Check the save core's saves once a day when the owner asks for it, in the serving HTTP runtime only."""
+        """Check the save core's saves, each one right after its commit and all of them once a day, when the owner asks for
+        it, in the serving HTTP runtime only."""
         if not self.serves_upload_sessions:
             return
-        from . import save_audit
+        from . import save_audit, save_check
 
         self.save_audit = save_audit.start(vault_root)
+        self.save_check = save_check.start(vault_root)
 
     def _start_media_replicas(self, vault_root: Path) -> None:
         """Its own thread: copying to a replica store is long bulk work that fixity and extraction must not wait on."""

@@ -1220,7 +1220,8 @@ jobs:
         if: matrix.part == 'served'
         run: |
           .venv/bin/python -m pytest -q -p conftest -n 4 --dist worksteal native/test_served_saves.py \
-              native/test_note_append.py native/test_observation_twins.py native/test_observation_save_audit.py
+              native/test_note_append.py native/test_observation_twins.py native/test_observation_save_audit.py \
+              native/test_saves_right_after.py
       # Many saves in a row on one vault, and the saves of a run on a copy of a store of any size. A history cannot be
       # split, so the layouts stand side by side.
       - name: Compare long histories, and saves on a copy of a store

@@ -159,7 +159,15 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] Remove outcomes and journals that are older than 30 days in the audit's daily run, also after a withdrawal.
 - [ ] Hand an operation back to Python that no compared save proved, by a list beside `_OPEN` that names the operations of each command.
 - [ ] Name for each operation that the core accepts the case that compares it, and turn the run red when one has none.
-- [ ] Design and build a check of each save by the core right after its commit. Decide there whether a wrong save gives its command back to Python by itself, which D12 and the spec exclude today. No save command is to be switched on before this runs.
+- [ ] Check each save by the core soon after its commit, and withdraw its command over a difference (D12). No save command is switched on before this runs.
+  - Proof: `tests/test_save_check.py`: a right save leaves the switches, a wrong one turns its command off, and a save that seemed wrong during another commit does not.
+- [ ] Hand the saves of every core command to Python while checks are behind, and let the core go on by itself.
+  - Proof: `tests/test_save_check.py`: little memory, a failed check, a dead thread and an unreadable record each lead there, and no switch moves.
+- [ ] Judge the scope set of a saved page in the check, and report damage from before a save without blame.
+- [ ] Tell the person of a wrong save in the next reply, with what was asked and how to put it right.
+  - Proof: `tests/test_save_findings.py`: the notice for an edited page, a new page and a row, and a finding that ends after the repair.
+- [ ] Let the real engine save each kind on a live store, and judge it before its derived rows are made.
+  - Proof: `native/test_saves_right_after.py`: no difference for a right save of each kind, and one for the same save with one other value in its request.
 - [ ] Run drawn, invented saves through both programs on a copy of a large vault, once for each command, with a bounded time. Explain every difference before the command is switched on.
 - [ ] Change the shared config file under one lock, and read the switch back.
 - [ ] Show the switches, the saves of each program, the reasons, the added time and what a rebuild left out in the plain `evermatter status`.

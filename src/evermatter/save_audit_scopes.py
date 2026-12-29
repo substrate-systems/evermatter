@@ -12,6 +12,7 @@ Without that policy no scope set can be judged. The audit then names the reason 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import logging
 import pickle
 import shutil
@@ -97,6 +98,27 @@ class Scopes:
                 # An input of the epoch that lies in the vault is another one now.
                 self.reason = MOVED
             yield
+
+    def page(self, path: str, body: bytes) -> tuple[list[str], str | None]:
+        """How the stored scope set of a page differs from the one that its bytes and the policy give, and why it cannot be
+        judged. It writes nothing, so it also works on a store that is only read."""
+        if self._basis is None or self.reason is not None:
+            return [], self.reason or MISSING
+        stored = self._conn.execute(
+            "SELECT p.epoch, p.state, p.sha256, p.inherit_path, p.inherit_sha256, s.scope_ids "
+            "FROM page_scope_set AS p LEFT JOIN scope_set AS s USING (scope_set_id) WHERE p.path = ?", (path,)).fetchone()
+        # No reader takes a row of another policy or an unresolved one, and the scope pass makes both anew.
+        if self._is_owed(path) or (stored is not None and stored[:2] != (self._basis.epoch, scope_sets.RESOLVED)):
+            return [], WAITS
+        page = scope_sets.parsed_page(self._vault, path, body)
+        made = scope_sets._derive(self._conn, self._vault, path, body, page, self._basis)
+        if made is not None and made.scope_ids is None:
+            return [], WAITS
+        if stored is None or made is None:
+            return [] if stored is made else [f"page_scope_set:{'missing' if stored is None else 'extra'}"], None
+        right = hashlib.sha256(body).hexdigest(), made.inherit_path, made.inherit_sha256, scope_sets._set_id(made.scope_ids)[1]
+        names = "page_scope_set.sha256", "page_scope_set.inherit_path", "page_scope_set.inherit_sha256", "scope_set.scope_ids"
+        return [f"{name}:value" for name, held, due in zip(names, stored[2:], right, strict=True) if held != due], None
 
     def split(self, path: str, classes: Iterable[str]) -> tuple[list[str], str | None]:
         """The classes of a page's differences that can be judged, and why those of its scope set cannot."""

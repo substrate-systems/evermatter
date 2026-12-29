@@ -33,6 +33,7 @@ from . import (
     vault,
 )
 from .save_audit_pages import FRESH_SECONDS, LINK_ELSEWHERE, Clock, names_path
+from .vault_store import derivation
 from .vault_store.write import BEGINS_A_LIFE, ENDS_A_LIFE, RESETS_EVERY_LIFE, Origin
 
 #: A new page in another folder, under another file name, or under one that another page of the folder has.
@@ -196,7 +197,9 @@ class Names:
         rows = self._conn.execute(
             "SELECT path, s.revision FROM wikilink_keys JOIN pages AS p USING (path) LEFT JOIN store_pages AS s USING (path) "
             "WHERE title_key = ? AND p.in_vault = 1 AND path != ?", (key, but)).fetchall()
-        found = {path: (stands and held is not None and held < revision) or None
+        # A page that waits for its rows may have lost the title that they still give it.
+        waiting = derivation.pending_paths(self._conn, [path for path, _held in rows])
+        found = {path: (path not in waiting and stands and held is not None and held < revision) or None
                  for path, held in rows if (stands := self.stood(path, revision)) is not False}
         found |= {path: None for path, held in self.loose.items() if path != but and held and vault.title_key(held) == key}
         return [*found.values()]

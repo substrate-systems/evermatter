@@ -115,7 +115,14 @@ class _Door:
     """The service's door, with the engine behind `save_route`, and what one save took on each side."""
 
     def __init__(self, door: Any, vault: Path, store: Path, log: Path) -> None:
-        from evermatter import mutation_lock, save_door, save_protocol, save_route, writer_lease
+        from evermatter import (
+            mutation_lock,
+            save_check,
+            save_door,
+            save_protocol,
+            save_route,
+            writer_lease,
+        )
         from evermatter.collection_store import connection
 
         from .served import Core
@@ -166,6 +173,7 @@ class _Door:
 
         connection.WriterConnection.transaction = timed
         save_route._OPEN = tuple(save_route.commands())  # the commands that a release still keeps in the service too
+        save_check.holds = lambda _vault: False  # no thread checks the saves here
         save_route.not_ready = dict  # and the operations that the daily audit has no rule for
         save_route._ACCEPTED.pop("manage_memory_file", None)  # and the kinds of change to a file that it still leaves to Python
         os.environ["EVERMATTER_SAVE_AUDIT"] = "on"

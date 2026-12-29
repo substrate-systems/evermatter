@@ -14,7 +14,8 @@ use crate::save::{Decision, Refusal, Request};
 /// The folder of the captures, `<name>.json` beside `<name>.sqlite`.
 const CAPTURES: &str = "EVERMATTER_RECORD_CAPTURES";
 
-fn request(call: &Value) -> Request {
+/// The request of a capture, or of the row that `save::proof` commits.
+pub(crate) fn request(call: &Value) -> Request {
     let digests = json!({"due_state": null, "governance": "g", "access": null, "registry": null, "connector_boundary": null});
     let mut given = call["given"].clone();
     given["turn_ns"] = Value::Null;

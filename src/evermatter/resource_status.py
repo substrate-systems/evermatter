@@ -230,6 +230,7 @@ def collect(vault_root: Path | None = None) -> dict[str, Any]:
         read_engine_client,
         runtime_resources,
         save_audit,
+        save_check,
         save_rebuild,
         save_route,
         vault_backup,
@@ -260,6 +261,7 @@ def collect(vault_root: Path | None = None) -> dict[str, Any]:
         "originals": original_fixity.status(vault_root),
         "vault_backup": vault_backup.status(vault_root),
         "save_audit": save_audit.status(vault_root),
+        "save_check": save_check.status(vault_root),
     }
 
 

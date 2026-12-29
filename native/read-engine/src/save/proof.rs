@@ -18,7 +18,7 @@ use super::permission::{Admitted, MAY_WRITE};
 use super::plan::{Base, Bytes, Plan, Write};
 use super::token::Token;
 use super::txn::{self, Order, Point};
-use super::{Command, Refusal, Timings};
+use super::{Command, Decision, Refusal, Timings};
 use crate::derive::inputs::Inputs;
 use crate::edge::text::history::{Affected, Change, HistoryEntry};
 use crate::edge::text::prepared::Prepared;
@@ -38,7 +38,8 @@ struct Proof {
     args: Value,
     turn_ns: Option<i64>,
     /// Where the process dies, or stops until the next line of its input: `late` before the boundary, `held` after
-    /// the outcome row. Any other name lets the save end.
+    /// the outcome row. It sleeps past the turn's time at `underived`, before the derived rows, and at `overrun`, once
+    /// the files have their names. Any other name lets the save end.
     point: String,
     operation: String,
     entities: String,
@@ -58,6 +59,9 @@ struct Proof {
     /// The same save as another plan, which the turn makes because the store moved after the first one.
     #[serde(default)]
     anew: Option<Value>,
+    /// A save of a row, which the core plans itself. Nothing else of the plan then counts.
+    #[serde(default)]
+    row: Option<Value>,
 }
 
 /// A change of one page as Python planned it, its text as Python wrote it.
@@ -176,7 +180,7 @@ pub fn reached(point: &'static str) {
         answer(&json!(asked));
         let _ = std::io::stdin().read_line(&mut String::new());
     }
-    if (asked.as_str(), point) == ("overrun", "placed") {
+    if matches!((asked.as_str(), point), ("overrun", "placed") | ("underived", "pages")) {
         std::thread::sleep(super::txn::HOLD + std::time::Duration::from_millis(20));
     }
 }
@@ -198,7 +202,8 @@ fn placed(question: &Value, until: Instant) -> Option<Map<String, Value>> {
             return None;
         }
         let mut reply = question.as_object()?.clone();
-        reply.insert("holds".into(), Value::Bool(true));
+        // A save that ran out of time before its rows were derived has no question left.
+        reply.insert("holds".into(), Value::Bool(POINT.get().is_none_or(|point| point != "underived")));
         return Some(reply);
     }
     answer(question);
@@ -327,9 +332,16 @@ fn write(written: Written) -> Write {
     }
 }
 
-fn plan(proof: Proof) -> Plan {
+/// The plan of Python, or the core's own one for a row, made from what `store` holds.
+fn plan(proof: Proof, store: &Connection) -> Result<Plan, Refusal> {
+    if let Some(row) = &proof.row {
+        let request = crate::record::proof::request(row);
+        let decide = super::decider(request.command).expect("a command of the core");
+        let Decision::Commit(plan) = decide(&request, store)? else { panic!("a save of a row commits") };
+        return Ok(*plan);
+    }
     let terminal = j(&proof.terminal);
-    Plan {
+    Ok(Plan {
         operation: proof.operation,
         writes: proof.writes.into_iter().map(write).collect(),
         reads: proof.reads.into_iter().map(|(path, revision, sha256)| (page(path), base((revision, sha256)))).collect(),
@@ -343,7 +355,7 @@ fn plan(proof: Proof) -> Plan {
         governed: None,
         intents: Vec::new(),
         finish: Box::new(move |_| terminal),
-    }
+    })
 }
 
 /// Commit the plan in the file that `EVERMATTER_SAVE_PLAN` names, and say how it ended.
@@ -381,15 +393,15 @@ fn commit_a_plan() {
         turn_ns,
         // The plan is Python's, and it holds as long as no page that it read has changed.
         planned_at: Point::of(&held).expect("its point"),
-        again: &|_| match &anew {
-            Some(anew) => Ok(plan(serde_json::from_value(anew.clone()).expect("a plan"))),
+        again: &|store| match &anew {
+            Some(anew) => plan(serde_json::from_value(anew.clone()).expect("a plan"), store),
             None => Err(Refusal::Conflict),
         },
         governance: Some("proof"),
         ask: &placed,
     };
     let mut timings = Timings::default();
-    let admitted = Admitted::ask(&order, plan(proof), Instant::now() + txn::HOLD);
+    let admitted = plan(proof, &held).and_then(|plan| Admitted::ask(&order, plan, Instant::now() + txn::HOLD));
     match admitted.and_then(|plan| txn::commit(&order, plan, &mut timings)) {
         Ok(saved) => answer(&json!({"revision": saved.revision, "timings": timings})),
         Err(refusal) => answer(&json!({"refused": refusal.as_str()})),

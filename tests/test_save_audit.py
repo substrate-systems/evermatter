@@ -536,8 +536,8 @@ def test_the_time_of_a_page_is_counted_and_blamed_on_no_writer(stored, writer, l
 
 
 def test_a_saved_row_is_judged_by_its_receipt_and_its_reply(stored, writer):  # noqa: F811
-    """Catches a core that leaves a history that Python cannot verify, one whose reply names another version, so that the
-    caller's next edit is refused as stale, and an audit that calls every saved row unproved."""
+    """Catches a core whose reply names another version, so that the caller's next edit is refused as stale, an audit that
+    calls every saved row unproved, and one that blames the core for an entry that somebody else damaged."""
     def judged(records: dict[str, int], plans: dict[str, int]) -> None:
         # Neither wrote a page whose text could be judged.
         assert follows(audited(stored)) == {
@@ -558,7 +558,8 @@ def test_a_saved_row_is_judged_by_its_receipt_and_its_reply(stored, writer):  # 
     spoil(writer, (f"DROP TRIGGER {guard}", ()),
           ("UPDATE audit_effects SET hash_after = ? WHERE txn_id = (SELECT min(txn_id) FROM audit_effects JOIN txns USING (txn_id) "
            "WHERE collection_id = ?)", ("0" * 64, MOORINGS_ID)), (guarded, ()))
-    judged({"unproved": 1}, {"unproved": 1})
+    judged({}, {"unproved": 1})
+    assert audited(stored)["damaged_at"]
 
 
 def test_a_saved_row_is_judged_by_what_lists_read_of_it(stored, writer):  # noqa: F811

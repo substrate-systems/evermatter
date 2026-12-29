@@ -2228,6 +2228,8 @@ def _status_main(argv: list[str]) -> int:
             print(f"  vault_backup: {vault_backup_cli.summary_line(status['vault_backup'])}")
         if status["save_audit"]["state"] != "off":
             print(f"  save_audit: {status['save_audit']['summary']}")
+        if status["save_check"]["state"] != "off":
+            print(f"  save_check: {status['save_check']['summary']}")
         for line in save_route.lines(status["save_core"]):
             print(f"  save_core {line}")
         for command, rebuild in status.get("save_rebuild", {}).items():

@@ -175,7 +175,7 @@ fn turn(
     // The journal is behind when the plan is another one, or when a page that every save shares has moved.
     let mut moved = Point::of(&tx)? != order.planned_at;
     if moved {
-        let next = anew(order.again, &tx, &stop, began + HOLD)?;
+        let next = within(&stop, began + HOLD, || (order.again)(&tx))?;
         plan = Admitted::ask(order, next, began + HOLD)?.take();
         known = plan.derived.take().map(Known::of);
         journal.anew()?;
@@ -210,11 +210,14 @@ fn turn(
         if let Some(known) = known {
             let derives = Instant::now();
             let moved = super::moved::paths(&images);
-            derived::write(&tx, known, turn.revision, moved, super::bin::placed(&plan).is_some())?;
-            if let Some(moved) = moved {
-                super::bin::derived(&tx, &plan, moved)?;
-                super::moved::reproject(&tx, moved, &stamp)?;
-            }
+            within(&stop, began + HOLD, || {
+                derived::write(&tx, known, turn.revision, moved, super::bin::placed(&plan).is_some())?;
+                if let Some(moved) = moved {
+                    super::bin::derived(&tx, &plan, moved)?;
+                    super::moved::reproject(&tx, moved, &stamp)?;
+                }
+                Ok(())
+            })?;
             timings.derive_ms = since(derives);
         }
     }
@@ -283,18 +286,19 @@ fn turn(
     Ok(Saved { revision: turn.revision, terminal, intents: plan.intents })
 }
 
-/// The plan of the store as this turn finds it, or a refusal once the turn has taken its time.
-fn anew(again: Again, tx: &Connection, stop: &Stop, at: Instant) -> Result<Plan, Refusal> {
+/// The outcome of a `work` that the turn does until `at`, or a refusal once the turn has taken its time. SQLite may have
+/// taken the transaction back by then, so nothing may follow that refusal. A work of short statements is not stopped on
+/// its way, and what it ends with too late is refused all the same, before the worker places a file.
+fn within<T>(stop: &Stop, at: Instant, work: impl FnOnce() -> Result<T, Refusal>) -> Result<T, Refusal> {
     let set = |at| *stop.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = at;
     set(Some(at));
-    let plan = again(tx);
-    let refusal = |refusal| if passed(stop) { Reason::Deadline.into() } else { refusal };
-    let plan = plan.map_err(refusal);
+    let done = work();
+    let is_late = passed(stop);
     set(None);
-    plan
+    if is_late { Err(Reason::Deadline.into()) } else { done }
 }
 
-/// When the turn's connection stops the statement that it runs. None while no plan is made.
+/// When the turn's connection stops the statement that it runs. None outside `within`, so that no COMMIT is stopped.
 type Stop = Arc<Mutex<Option<Instant>>>;
 
 fn watched(store: &mut Connection) -> Result<Stop, Refusal> {
@@ -596,18 +600,34 @@ mod tests {
         assert_eq!((rows, journals, generation.as_str()), (4, 0, "1"), "a refused save left something");
     }
 
-    /// A second plan that reads on keeps every other writer out, and a limit that outlives it stops the commit.
+    /// A second plan that reads on, or rows that take long to derive, keep every other writer out. A limit that outlives
+    /// them stops the commit. A work in time keeps what it ended with.
     #[test]
-    fn a_second_plan_ends_with_the_time_of_the_turn() {
+    fn a_work_in_the_turn_ends_with_the_time_of_the_turn() {
         let mut store = Connection::open_in_memory().unwrap();
+        store.execute_batch("CREATE TABLE t(x)").unwrap();
         let stop = watched(&mut store).unwrap();
-        let endless = |store: &Connection| {
-            let count = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT max(i) FROM n";
-            Err(store.query_row(count, [], |row| row.get::<_, i64>(0)).unwrap_err().into())
-        };
-        let ended = anew(&endless, &store, &stop, Instant::now() + Duration::from_millis(5));
-        assert!(ended.is_err_and(|refusal| refusal == Reason::Deadline.into()));
+        let soon = || Instant::now() + Duration::from_millis(5);
+        let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n)";
+        let late = Refusal::from(Reason::Deadline);
+        let number = |sql: &str| store.query_row(sql, [], |row| row.get::<_, i64>(0));
+
+        let read = format!("{endless} SELECT max(i) FROM n");
+        assert_eq!(within::<i64>(&stop, soon(), || Ok(number(&read)?)), Err(late));
+        let (tx, insert) = (store.unchecked_transaction().unwrap(), format!("{endless} INSERT INTO t SELECT i FROM n"));
+        assert_eq!(within::<usize>(&stop, soon(), || Ok(tx.execute(&insert, [])?)), Err(late));
+        drop(tx);
+        assert_eq!(number("SELECT count(*) FROM t").unwrap(), 0);
+        let unstopped = within::<()>(&stop, soon(), || {
+            std::thread::sleep(Duration::from_millis(10));
+            Ok(())
+        });
+        assert_eq!(unstopped, Err(late));
+
         assert!(!passed(&stop));
+        let ends = Instant::now() + Duration::from_secs(60);
+        assert_eq!(within::<i64>(&stop, ends, || Ok(1)), Ok(1));
+        assert_eq!(within::<i64>(&stop, ends, || Err(Refusal::Conflict)), Err(Refusal::Conflict));
     }
 
     /// A store that was put back from a copy has every row of the granted one, its names too. A save that lands in the

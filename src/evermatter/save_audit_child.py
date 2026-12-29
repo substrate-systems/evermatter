@@ -1,7 +1,9 @@
 """The save audit's process: judge what the save core wrote, on a private copy of the store.
 
 The service copies the store and starts this process with a scratch state root that holds only that copy, so nothing
-here can reach the live store. It reads one JSON order from standard input and writes one JSON object per line:
+here can reach the live store. For the check of saves right after their commit (`check`) the state root has a link to the
+live store instead, and this process then opens no database for writing (`_refuse_writers`). It reads one JSON order from
+standard input and writes one JSON object per line:
 
 - `store`: whether the store is the one that the last audit saw, or grew from it, and how many journals beside it have no
   outcome in it (`save_audit_kept.age`, `save_audit_saves.unanswered`). `lost_save` names some of them.
@@ -20,10 +22,15 @@ here can reach the live store. It reads one JSON order from standard input and w
 - `rows`: how a page's stored rows differ from the ones that Python derives now from the same bytes, and which of their
   columns this could not judge. `save_audit.NOT_COMPARED` names the ones that no audit can. Each page is derived in a
   transaction of its own that rolls back, so it is judged alone. For a save of a collection's row, which
-  writes no page: whether Python's own verifier proves the whole history of its collection, whether the reply names the
-  version that is stored, and whether the current row, its dates, its natural key and its access marks are the ones that
-  Python makes of its newest version.
+  writes no page: whether the entry that it made follows from the one before it, by Python's own rules, whether the reply
+  names the version that is stored, and whether the current row, its dates, its natural key and its access marks are the
+  ones that Python makes of its newest version. A save after a damaged entry is not judged (`history_damaged_before`).
+- `damaged_at`: the place in the store's chain of an entry that does not hold and that no judged save made. It is damage of
+  the store, and no command is blamed for it.
 - `stopped`: the time ran out, or the memory. `end`: the audit reached its end.
+
+A check says only `waits`, `read`, `unread_save`, `text`, `rows`, `asked`, `stopped` and `end`. Its `rows` of a page speak of the
+scope set alone, and it says nothing of a page whose scope set has yet to be made.
 
 A page that could not be judged says why, and never counts as equal. No line carries text of a page.
 """
@@ -40,6 +47,7 @@ import sys
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import closing
 from itertools import chain as joined
 from itertools import islice, zip_longest
 from pathlib import Path
@@ -69,11 +77,26 @@ from .collection_store import (
 from .governance.principal import library_scope
 from .planning_values import PlanningValues
 from .reply_judge import Diff
-from .save_audit import AGE_PUT_BACK, LOST_NAMED, MEMORY_BYTES, NO_JOURNAL, PYTHON, Order
+from .save_audit import (
+    AGE_PUT_BACK,
+    ANOTHER_RELEASE,
+    LOST_NAMED,
+    MEMORY_BYTES,
+    NO_JOURNAL,
+    PYTHON,
+    Order,
+)
 from .save_audit_saves import Save
 from .stored_rows import DECLARED, STORE, Address, Declared, Field, Twin, Verdict
 from .vault_store import canonicity, derivation, derive, path_keys, read, sensitivity_lineage, write
 from .vault_store.write import BEGINS_A_LIFE, ENDS_A_LIFE
+
+#: How long after its first look a check looks again at a save that seemed wrong. A save in between has ended by then.
+LOOK_AGAIN_SECONDS = 2.0
+#: Why a save of a row is not judged: the history of its collection, or the store's chain, was damaged before it.
+DAMAGED_BEFORE = "history_damaged_before"
+#: How many other pages of a wrong save a check names.
+BESIDE_NAMED = 20
 
 # --- which pages ------------------------------------------------------------------------------
 
@@ -346,30 +369,54 @@ class Rows:
     """Judges the saves of collection rows, which write no page."""
 
     def __init__(self, conn: sqlite3.Connection, root: Path) -> None:
-        self._conn, self._root, self._proofs = conn, root, history.PrefixProofs()
-        self._proved = functools.cache(self._collection)
+        self._conn, self._root = conn, root
         self.manifest = functools.cache(self._parsed)
+        #: The collections of the judged saves, and the entries of the store's chain that a judged save is blamed for.
+        self._collections: dict[str, None] = {}
+        self._blamed: set[int] = set()
 
-    def _collection(self, collection_id: str) -> bool:
+    def _history(self, txn: dict[str, Any]) -> dict[str, Any] | None:
+        """What is wrong with the entry ``txn`` that a save made, or None. An entry that does not follow from the one before it
+        is the save's own fault only where every older entry holds."""
         try:
-            history.verify(self._conn, collection_id, proofs=self._proofs)
+            history.verify_link(self._conn, txn)
         except chain.StoreChainError:
-            return False
-        return True
+            try:
+                history.verify_before(self._conn, txn)
+            except chain.StoreChainError as older:
+                return {"unchecked": DAMAGED_BEFORE, "damaged_at": older.commit_seq}
+            self._blamed.add(txn["commit_seq"])
+            return {"classes": [stored_rows.UNPROVED]}
+        return None
+
+    def damaged(self) -> Iterator[dict[str, Any]]:
+        """The collections of the judged saves whose history does not hold as a whole, at an entry that no judged save made."""
+        proofs = history.PrefixProofs()
+        for collection_id in self._collections:
+            try:
+                history.verify(self._conn, collection_id, proofs=proofs)
+            except chain.StoreChainError as error:
+                if error.commit_seq not in self._blamed:
+                    yield {"damaged_at": error.commit_seq}
 
     def _parsed(self, path: str, text: str) -> Any:
         return collections.parse_manifest_bytes(
             self._root, path, text.encode(), planning_values=PlanningValues(self._root, server_side=True))
 
-    def save(self, save: Save) -> dict[str, list[str]]:
-        """How the stored history, version and row differ from the receipt and the reply of ``save``, and what of the row is
-        not judged."""
+    def save(self, save: Save) -> dict[str, Any]:
+        """How the entry, the version and the row that ``save`` made differ from its receipt and its reply, and what of the
+        row is not judged."""
         leaf = save.leaf
-        stored = self._conn.execute(
-            "SELECT e.row_id, t.collection_id, e.item_key, e.version_before, e.hash_before, e.version_after, e.hash_after "
-            "FROM txns AS t JOIN audit_effects AS e USING (txn_id) WHERE t.transition_id = ?", (leaf.get("audit_correlation"),)).fetchone()
-        if stored is None or not self._proved(stored[1]):
+        entry = self._conn.execute("SELECT * FROM txns WHERE transition_id = ?", (leaf.get("audit_correlation"),))
+        txn = next((dict(zip((column[0] for column in entry.description), row, strict=True)) for row in entry), None)
+        stored = None if txn is None else self._conn.execute(
+            "SELECT row_id, ?, item_key, version_before, hash_before, version_after, hash_after FROM audit_effects WHERE txn_id = ?",
+            (txn["collection_id"], txn["txn_id"])).fetchone()
+        if stored is None:
             return {"classes": [stored_rows.UNPROVED]}
+        self._collections[txn["collection_id"]] = None
+        if (wrong := self._history(txn)) is not None:
+            return wrong
         row, *named, before, hash_before, after, hash_after = stored
         # A row that was taken back has no version after the save, and the reply names the one that it ended.
         said, version = ("before", (before, hash_before)) if after is None else ("after", (after, hash_after))
@@ -419,16 +466,17 @@ class Rows:
         except typed_storage.TypedStorageError:
             current = None
 
-        def dates() -> list[tuple[Any, ...]]:
-            return [tuple(entry) for entry in self._conn.execute("SELECT * FROM item_dates WHERE row_id = ?", (row,))]
+        def dates(schema: str) -> list[tuple[Any, ...]]:
+            return [tuple(entry) for entry in self._conn.execute(
+                f"SELECT * FROM {schema}.item_dates WHERE row_id = ?", (row,))]  # noqa: S608 - one of two fixed names
 
-        self._conn.execute("BEGIN IMMEDIATE")
+        # Python makes the dates in a temporary table, which hides the stored one. So this works on a store that is only read.
+        self._conn.execute("CREATE TEMP TABLE item_dates AS SELECT * FROM main.item_dates WHERE row_id = ?", (row,))
         try:
-            held = dates()
             date_index.maintain(self._conn, manifest, row, values)
-            made = dates()
+            held, made = dates("main"), dates("temp")
         finally:
-            self._conn.execute("ROLLBACK")
+            self._conn.execute("DROP TABLE temp.item_dates")
         is_right = {
             "items": current == typed_storage.canonical_json(values), "item_dates": held == made,
             # The key by which Python finds the row again. No revision changes it.
@@ -492,6 +540,122 @@ def _save(
             yield {"rows": save.command, "token": save.token, "page": found["page"], "unchecked": "changed_since"}
 
 
+def _judged(
+    conn: sqlite3.Connection, order: Order, window: list[Save], due: Iterable[str], rows: Rows, late: Callable[[], bool],
+) -> Iterator[tuple[Save, list[dict[str, Any]]]]:
+    """Each save of the ``window`` whose token is ``due``, in that order, with the lines on its text or its row and on its
+    request. The others of the window say what a due one had left before they replaced it."""
+    bodies = {(path, revision): sha256 for save in window for path, (revision, sha256) in save.replaced.items()}
+    trail = _trail(conn, window)
+    asked = save_audit_asked.Asked(conn, order, window, rows.manifest, trail)
+    saves = {save.token: save for save in window}
+    for save in (saves[token] for token in due if token in saves):
+        if late():
+            return
+        yield save, [*_save(conn, save, rows, bodies, trail), _guarded(
+            {"asked": save.command, "token": save.token, "page": save.path},
+            lambda save=save: asked.save(save, _revision(conn, save)))]
+
+
+def _row_of(save: Save) -> str | None:
+    """The reference of the collection's row that ``save`` names, by which its owner finds it."""
+    collection, plan, key = (save.leaf.get(name) for name in ("collection_id", "plan_id", "item_key"))
+    if not isinstance(collection, str) or not isinstance(plan or key, str):
+        return None
+    return collections.plan_ref(collection, plan) if plan else collections.record_ref(collection, key)
+
+
+def check(order: Order, *, clock: Any = time.monotonic) -> Iterator[dict[str, Any]]:
+    """Judge the saves of `Order.first_saves` on the live store, right after their commit.
+
+    One read transaction shows the store as it stands at one moment. What the rules read beside it, such as a file of the
+    vault, can be newer, and a save that follows can change it just then. So a save that looks wrong is looked at once more a
+    moment later, before any other save and in a new transaction, and only what that finds counts. The scope sets of the saved
+    pages come last, with those of `Order.first_pages`: they decide who may read a page, and are made after the commit.
+    """
+    ends = clock() + order.seconds
+
+    def late() -> bool:
+        return clock() >= ends
+
+    left, suspect, is_first, pages = [*order.first_saves], None, True, [*order.first_pages]
+    with closing(connection.open_reader(Path(order.store), governed=False)) as conn:
+        conn.execute("PRAGMA query_only=OFF")  # for the temporary tables of the rules. The store itself is open for reading only
+        while True:
+            conn.execute("BEGIN")
+            found = save_audit_saves.read(conn, order)
+            if is_first:
+                yield {"waits": [save.token for save in found.window if save.token in left]}
+                yield from ({"unread_save": reason, "token": token} for reason, token in found.unread if token in left)
+            is_first, again = False, None
+            with closing(_looked_at(conn, order, found, left, late)) as looked_at:
+                for save, lines in looked_at:
+                    if save.token != suspect and any(line.get("classes") for line in lines):
+                        again = save.token
+                        break
+                    yield from lines
+                    yield {"read": save.token}
+                    left.remove(save.token)
+                    pages += [(save.command, save.token, line["page"]) for line in lines if line.get("stands")]
+            conn.execute("ROLLBACK")
+            if again is None:
+                break
+            suspect = again
+            left = [again, *(token for token in left if token != again)]
+            time.sleep(LOOK_AGAIN_SECONDS)
+        saves = {save.token: save for save in found.window}
+        for command, token, page in pages:
+            if late():
+                break
+            line = {"rows": command, "token": token, "page": page}
+            said = _guarded(line, lambda token=token, page=page: _scope_set(conn, order, saves.get(token), page))
+            if said.get("classes"):
+                time.sleep(LOOK_AGAIN_SECONDS)
+                said = _guarded(line, lambda token=token, page=page: _scope_set(conn, order, saves.get(token), page))
+            if "classes" in said or "unchecked" in said:
+                yield said
+    yield {"stopped": "time"} if late() else {"end": True}
+
+
+def _scope_set(conn: sqlite3.Connection, order: Order, save: Save | None, page: str) -> dict[str, Any]:
+    """How the scope set of a page that ``save`` wrote differs, in a transaction of its own. Nothing while it has yet to be made."""
+    conn.execute("BEGIN")
+    try:
+        stands = conn.execute("SELECT revision, body FROM store_pages WHERE path = ?", (page,)).fetchone()
+        if save is None or stands is None or stands[0] != _revision(conn, save):
+            return {"unchecked": "changed_since"}
+        if derivation.pending_paths(conn, [page]):
+            return {}
+        scopes = save_audit_scopes.Scopes(conn, Path(order.vault), Path(order.store))
+        with scopes.deriving():
+            classes, reason = scopes.page(page, stands[1])
+        return {} if reason else {"classes": classes}
+    finally:
+        conn.execute("ROLLBACK")
+
+
+def _looked_at(
+    conn: sqlite3.Connection, order: Order, found: save_audit_saves.Found, due: Iterable[str], late: Callable[[], bool],
+) -> Iterator[tuple[Save, list[dict[str, Any]]]]:
+    """Each save that is ``due``, with every line that the check says of it."""
+    due = [*due]
+    unnamed: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
+    for line in save_audit_kept.unnamed(conn, order, [save for save in found.window if save.token in due]):
+        unnamed[line["token"]].append(line)
+    for save, lines in _judged(conn, order, found.window, due, Rows(conn, Path(order.vault)), late):
+        lines += unnamed[save.token]
+        if save_audit_saves.made_ms(save.token) < order.release_ms:
+            # Python of this release may make the tables of a row otherwise. The daily audit has pages of Python's to tell by.
+            lines = [{"rows": save.command, "token": save.token, "page": None, "unchecked": ANOTHER_RELEASE}
+                     if "rows" in line else line for line in lines]
+        for line in lines:
+            if save.is_row:
+                line["row"] = _row_of(save)
+            elif "asked" in line and line.get("classes"):  # the fault can stand in any page of the save
+                line["beside"] = sorted(save.wrote - {save.path})[:BESIDE_NAMED]
+        yield save, lines
+
+
 def audit(order: Order, *, clock: Any = time.monotonic) -> Iterator[dict[str, Any]]:
     """Judge the window on the copy of the store, which stands at this state root's own store path."""
     ends = clock() + order.seconds
@@ -515,20 +679,14 @@ def audit(order: Order, *, clock: Any = time.monotonic) -> Iterator[dict[str, An
         yield {"saves": Counter(save.command for save in found.window if save.command != NO_JOURNAL),
                "saves_by_python": found.by_python}
         yield _chain(conn, order)
-        bodies = {(path, revision): sha256 for save in found.window for path, (revision, sha256) in save.replaced.items()}
-        rows, trail = Rows(conn, Path(order.vault)), _trail(conn, found.window)
-        asked = save_audit_asked.Asked(conn, order, found.window, rows.manifest, trail)
+        rows = Rows(conn, Path(order.vault))
         carried = {(token, page): command for command, token, page in order.first_pages}
         due: defaultdict[str, list[tuple[str, str]]] = defaultdict(list)
-        for save in found.window:
-            if late():
-                break
-            for line in _save(conn, save, rows, bodies, trail):
+        for save, lines in _judged(conn, order, found.window, [save.token for save in found.window], rows, late):
+            for line in lines:
                 if line.get("stands") and (save.token, line["page"]) not in carried:
                     due[save.command].append((save.token, line["page"]))
                 yield line
-            yield _guarded({"asked": save.command, "token": save.token, "page": save.path},
-                           lambda save=save: asked.save(save, _revision(conn, save)))
             yield {"read": save.token}
 
         # Every page and row that the kept saves name, by its newest history.
@@ -539,6 +697,8 @@ def audit(order: Order, *, clock: Any = time.monotonic) -> Iterator[dict[str, An
             return _guarded({}, lambda: rows.save(save))
 
         yield from save_audit_kept.again(conn, order, found.kept, judged, row, late)
+        if not late():
+            yield from rows.damaged()
 
         # The pages that an earlier audit did not reach stand first, with Python's own beside them.
         first: defaultdict[str, list[tuple[str, str]]] = defaultdict(list)
@@ -586,8 +746,19 @@ def audit(order: Order, *, clock: Any = time.monotonic) -> Iterator[dict[str, An
     yield {"stopped": "time"} if late() else {"end": True}
 
 
+def _refuse_writers(event: str, arguments: tuple[Any, ...]) -> None:
+    """Let this process open a database only for reading: what it judges can be the live store."""
+    if event != "sqlite3.connect":
+        return
+    name = str(arguments[0])
+    if name not in ("", ":memory:") and name.rpartition("?")[2] not in ("mode=ro", "immutable=1"):
+        raise PermissionError("the check of a save opens no database for writing")
+
+
 def main() -> int:
     order = Order(**json.loads(sys.stdin.readline()))
+    if order.is_check:
+        sys.addaudithook(_refuse_writers)
     # Best effort, Linux only: the kernel then ends this process before the service, whose memory it must never cost.
     with contextlib.suppress(OSError):
         Path("/proc/self/oom_score_adj").write_text("1000", encoding="ascii")
@@ -600,7 +771,7 @@ def main() -> int:
     try:
         # The owner's own process: without a principal, a derivation would read as the most restricted caller does.
         with library_scope():
-            for line in audit(order):
+            for line in (check if order.is_check else audit)(order):
                 print(json.dumps(line), flush=True)
     except MemoryError:
         print(json.dumps({"stopped": "memory"}), flush=True)

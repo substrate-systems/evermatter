@@ -584,9 +584,14 @@ def _read_save_line(line: str, *, whole: bool) -> tuple[str, dict[str, Any]] | N
 def agree(one: str | None, other: str | None) -> bool | None:
     """Whether the notices of two processes tell one caller the same. None when nobody can say: one of them could not
     count the saves, or had no time for the names that the other gives (``Counts.named``). The notices of two compact
-    recalls differ by the room of their replies, too: `write_intake_recall.agree`."""
+    recalls differ by the room of their replies, too: `write_intake_recall.agree`. Of a wrong save only one reply tells."""
+    from . import save_findings
+
     if one == other:
         return True
+    (mine, has_wrong), (its, had_wrong) = save_findings.split(one), save_findings.split(other)
+    if has_wrong or had_wrong:
+        return None if agree(mine, its) is not False else False
     if UNKNOWN_LINE in (one, other):
         return None
     said = [(notice or "").split("\n") for notice in (one, other)]
@@ -1331,14 +1336,17 @@ def save_notice(vault_root: Path, who: Any) -> str | None:
     A signed login's names leave only after the transport's final login check: the delivery keeps the notice
     without them, and `without_names` puts it in their place when that check cannot release them.
     """
-    from . import write_intake, write_intake_access
+    from . import save_findings, write_intake, write_intake_access
 
     counts = caller_counts(vault_root, who)
+    wrong = save_findings.said(vault_root, who)
     delivery = write_intake._RECEIPT_DELIVERY.get()  # noqa: SLF001
-    found = lines(counts) if counts is not None else []
-    if counts is not None and counts.named and who is not None and write_intake_access.needs_authoritative_release(who):
+    found = [*wrong.lines, *(lines(counts) if counts is not None else [])]
+    has_names = wrong.lines != wrong.without_names or (counts is not None and bool(counts.named))
+    if has_names and who is not None and write_intake_access.needs_authoritative_release(who):
         if delivery is not None:
-            delivery.notice_without_names = "\n".join(lines(replace(counts, named=())))
+            delivery.notice_without_names = "\n".join(
+                [*wrong.without_names, *(lines(replace(counts, named=())) if counts is not None else [])])
     return "\n".join(found) if found else None
 
 

@@ -536,14 +536,32 @@ def spelled(command: Any, arguments: Mapping[str, Any]) -> tuple[str | None, dic
 
     An argument at the leaf's default is left out, because a caller of the tool would not have sent it. The one that
     selects the operation stays, because the tool is found by it.
+
+    A tool has no words for some values, such as the version of the page that the caller read or the draft that somebody
+    reviewed. It does not carry a call that has one of these, because who follows its words would leave out what was to be
+    checked. A page id in ``note`` says the version too.
     """
     defaults = {name: field.default for name, field in inspect.signature(command.leaf).parameters.items()}
     defaults.pop(getattr(_ops_of(command.name), "selector", None), None)
     given = {name: value for name, value in arguments.items() if name not in defaults or value != defaults[name]}
+    surface = public_surface()
     try:
-        return public_surface().spell(command.name, given)
-    except ValueError:
+        name, wire = surface.spell(command.name, given)
+        # A tool reads its words without validation: the call has passed its own, and may hold files that are open by now.
+        tool = surface.tools.get(name)
+        said = surface.unspell(name, wire) if tool is None else tool.translate(dict(wire), _CONTEXT)
+        back = {} if said is None else said[1]
+    except Exception:  # noqa: BLE001 - words that a tool cannot read again carry no call
         return None, {}
+    return (name, wire) if _comes_back(given, back) else (None, {})
+
+
+def _comes_back(given: Mapping[str, Any], back: Mapping[str, Any]) -> bool:
+    """Whether the call ``back``, read from the words of a tool, has every value of the ``given`` one."""
+    return all(
+        value is None or (_comes_back(value, back[name]) if isinstance(value, Mapping) and isinstance(back.get(name), Mapping)
+                          else back.get(name) == value)
+        for name, value in given.items())
 
 
 def _ops_of(command: str):

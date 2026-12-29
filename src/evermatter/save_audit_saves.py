@@ -90,6 +90,10 @@ class Found:
     by_python: int = 0
 
 
+def is_token(name: str) -> bool:
+    return _TOKEN.fullmatch(name) is not None
+
+
 def made_ms(token: str) -> int:
     return int(token[:12], 16)
 
@@ -174,7 +178,7 @@ def read(conn: sqlite3.Connection, order: Order) -> Found:
         (len(save_settle.RESULT) + 1, f"{save_settle.RESULT}*"),
     ):
         found.results.add(token)
-        if not _TOKEN.fullmatch(token):
+        if not is_token(token):
             found.unread.append(("result_unreadable", token))
             continue
         made = made_ms(token)
@@ -214,7 +218,7 @@ def unanswered(order: Order, found: Found, revision: int) -> tuple[list[str], li
         with os.scandir(order.journals) as entries:
             for entry in entries:
                 token, suffix = os.path.splitext(entry.name)
-                if suffix != ".jsonl" or not _TOKEN.fullmatch(token):
+                if suffix != ".jsonl" or not is_token(token):
                     continue
                 if not (order.kept_ms <= made_ms(token) < order.until_ms or made_ms(token) >= order.ahead_ms):
                     continue

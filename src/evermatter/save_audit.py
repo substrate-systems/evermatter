@@ -14,6 +14,9 @@ It changes nothing. A difference stands in the service's status with the command
 can then put back to Python. What could not be judged is counted by reason and never reads as equal. The columns that no
 audit can judge stand by name beside the finding (`NOT_COMPARED`).
 
+The same process and the same rules look at each save by itself right after its commit too, and withdraw its command when it
+is wrong (`save_check`). This audit stays for what only a whole store shows.
+
 It is off unless `EVERMATTER_SAVE_AUDIT` is ``on``, and runs only in the process that serves one owner's machine. The
 work is a child process at low priority with a bound on its pages, its time and its memory (`save_audit_child`), which
 holds a copy of the store and no way to the live one. The service ends it when memory runs short.
@@ -74,6 +77,8 @@ KEPT_SECONDS = 7 * 86_400.0
 #: machine. What waits after either stands first in line the next night.
 PAGES, OWN_PAGES, DERIVE_SECONDS = 600, 20, 360.0
 AUDIT_SECONDS, COPY_SECONDS = 600.0, 900.0
+#: The most time that the check of saves right after their commit may take, and its process to start and to end.
+CHECK_SECONDS, START_SECONDS = 60.0, 60.0
 #: An audit that the service ended starts again after an hour, at most this often in one day.
 RETRY_SECONDS, ATTEMPTS = 3600.0, 3
 #: A save whose token is younger may still commit, so it belongs to the next audit.
@@ -264,6 +269,8 @@ class Order:
     derive_seconds: float = DERIVE_SECONDS
     #: The first moment at which this release can have made a save. What Python would write of an older one is not known.
     release_ms: int = 0
+    #: Whether to judge the saves of ``first_saves`` alone, on the live store (`save_audit_child.check`).
+    is_check: bool = False
 
 
 @dataclass(frozen=True)
@@ -303,6 +310,8 @@ class Report:
         #: Why no page's scope set could be judged, or None.
         self.scope_basis: str | None = None
         self.chain: dict[str, Any] | None = None
+        #: The places in the store's chain of entries that do not hold and that no judged save made.
+        self.damaged: dict[int, None] = {}
         #: Why the audit ended before it had judged everything that it took on, or None.
         self.stopped: str | None = None
         self.ended = False
@@ -329,6 +338,8 @@ class Report:
             self.kept["looked_at"] += 1
             self._judged(self.kept, None, line["kept"], line)
         self.kept_due = line.get("kept_due", self.kept_due)
+        if "damaged_at" in line:
+            self.damaged[line["damaged_at"]] = None
         if "store" in line:
             self.store = line
         if "waits" in line:
@@ -363,11 +374,12 @@ class Report:
             count[f"unjudged:{name}"] += 1
         count["partly"] += check == "asked" and bool(line.get("unjudged"))
         if line["classes"]:
-            self._example(command, check, line["token"], line["page"], sorted(set(line["classes"])))
+            self._example(command, check, line["token"], line["page"] or line.get("row"), sorted(set(line["classes"])),
+                          **({"beside": line["beside"]} if line.get("beside") else {}))
 
-    def _example(self, command: str | None, check: str, token: str, page: str | None, classes: list[str]) -> None:
+    def _example(self, command: str | None, check: str, token: str, page: str | None, classes: list[str], **more: Any) -> None:
         if len(self.examples) < KEPT_EXAMPLES:
-            self.examples.append({"command": command, "check": check, "token": token, "page": page, "classes": classes})
+            self.examples.append({"command": command, "check": check, "token": token, "page": page, "classes": classes, **more})
 
     def _carry(self) -> dict[str, Any] | None:
         """What the next audit takes first, by name, or None when it takes on this one's whole window again.
@@ -406,7 +418,8 @@ class Report:
             "judged_by_request": by_request,
             "stopped": None if self.ended else self.stopped, "saves": dict(self.saves), "saves_unread": dict(self.unread),
             "saves_by_python": self.saves_by_python, "commands": commands, "no_journal": nameless, "python": own, "chain": self.chain, "store": self.store,
-            "scope_basis": self.scope_basis, "kept": kept, "is_whole": carry is not None, "is_late": self.past.is_late,
+            "scope_basis": self.scope_basis, "damaged_at": [*self.damaged][:KEPT_EXAMPLES],
+            "kept": kept, "is_whole": carry is not None, "is_late": self.past.is_late,
             "carried": {name: number for name, number in waits.items() if number} if carry else {},
             "carry": carry, "examples": self.examples, "not_compared": list(NOT_COMPARED),
         }
@@ -414,7 +427,7 @@ class Report:
     def _state(self, commands: dict[str, Any], nameless: dict[str, Any] | None, kept: dict[str, Any]) -> str:
         checks = [figures for command in (*commands.values(), *filter(None, [nameless])) for figures in command.values()]
         store = self.store or {}
-        if (any(figures["different"] for figures in (*checks, kept)) or (self.chain or {}).get("chain") in _UNPROVED
+        if (any(figures["different"] for figures in (*checks, kept)) or (self.chain or {}).get("chain") in _UNPROVED or self.damaged
                 or store.get("store") == AGE_PUT_BACK):
             return DIFFERENT
         if (not self.ended or self.unread or self.scope_basis or self.past.is_late or store.get("lost") or store.get("store") == AGE_OTHER
@@ -452,23 +465,34 @@ def run(
     past: Past = Past(),  # noqa: B008 - it is frozen
 ) -> dict[str, Any]:
     """Audit the core's saves of the window, look again at the kept ones, and return the record of it."""
-    from .collection_store import connection
-
     report = Report(since_ms, until_ms, past)
-    folder = private_state.store(vault, STORE_DIRNAME)
-    scratch = Path(tempfile.mkdtemp(prefix="scratch-", dir=folder))
-    try:
-        order = Order(
-            vault=os.fspath(vault), store=os.fspath(_copy(vault, scratch, stop)),
-            journals=os.fspath(connection.store_path(vault).with_name(JOURNAL_DIRNAME)), since_ms=since_ms, until_ms=until_ms,
+
+    def ordered(scratch: Path) -> Order:
+        return Order(
+            vault=os.fspath(vault), store=os.fspath(_copy(vault, scratch, stop)), journals=os.fspath(journals_of(vault)),
+            since_ms=since_ms, until_ms=until_ms,
             base_seq=base[0], base_head=base[1], pages=PAGES, own_pages=OWN_PAGES, seconds=AUDIT_SECONDS,
-            derive_seconds=DERIVE_SECONDS,
-            # Without a record of this release every save may be of another one.
-            release_ms=until_ms + 1 if (first := _release_since(vault)) is None else first,
+            derive_seconds=DERIVE_SECONDS, release_ms=release_ms(vault, until_ms),
             kept_ms=until_ms - int(KEPT_SECONDS * 1000), ahead_ms=until_ms + int(AHEAD_SECONDS * 1000),
             **{name: value for name, value in vars(past).items() if name != "is_late"},
         )
-        _judge(order, scratch, report, stop)
+
+    judge(vault, report, ordered, prefix="scratch-", stop=stop)
+    return report.record()
+
+
+def journals_of(vault: Path) -> Path:
+    from .collection_store import connection
+
+    return connection.store_path(vault).with_name(JOURNAL_DIRNAME)
+
+
+def judge(vault: Path, report: Report, ordered: Callable[[Path], Order], *, prefix: str, stop: threading.Event) -> None:
+    """Have the process do what ``ordered`` makes of a scratch folder of its own, and take what it says into ``report``.
+    The folder goes at the end. Where the process ended early, the report says why."""
+    scratch = Path(tempfile.mkdtemp(prefix=prefix, dir=private_state.store(vault, STORE_DIRNAME)))
+    try:
+        _judge(ordered(scratch), scratch, report, stop)
     except _Stopped as ended:
         report.stopped = str(ended)
     except Exception:  # noqa: BLE001 - an audit that fails is an audit that proved nothing, which its record says
@@ -476,7 +500,6 @@ def run(
         report.stopped = "failed"
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    return report.record()
 
 
 def _hold(stop: threading.Event, ends: float) -> None:
@@ -539,7 +562,8 @@ def _judge(order: Order, scratch: Path, report: Report, stop: threading.Event) -
         child.stdin.write(json.dumps(vars(order)) + "\n")
         child.stdin.close()
         threading.Thread(target=listen, name="exomem-save-audit-lines", daemon=True).start()
-        ends = time.monotonic() + AUDIT_SECONDS + COPY_SECONDS
+        # The process ends itself when its own time is over. This is for one that hangs.
+        ends = time.monotonic() + order.seconds + (START_SECONDS if order.is_check else COPY_SECONDS)
         while True:
             _hold(stop, ends)
             try:
@@ -576,6 +600,11 @@ def _release_since(vault: Path) -> int | None:
         return int(record["since_ms"]) if record["version"] == __version__ else None
     except (OSError, ValueError, TypeError, KeyError):
         return None
+
+
+def release_ms(vault: Path, until_ms: int) -> int:
+    """`Order.release_ms`. Without a record of this release every save up to ``until_ms`` may be of another one."""
+    return until_ms + 1 if (first := _release_since(vault)) is None else first
 
 
 def note_release(vault: Path) -> None:
@@ -773,15 +802,17 @@ def status(vault_root: Path | None) -> dict[str, Any]:
     receipts = day(lambda audit: (audit["chain"] or {}).get("chain") in _UNPROVED)
     put_back = day(lambda audit: (audit.get("store") or {}).get("store") == AGE_PUT_BACK)
     spoiled = day(lambda audit: bool((audit.get("kept") or {}).get("different")))
+    damaged = day(lambda audit: bool(audit.get("damaged_at")))
     return {
         "state": last["state"] if last else NEVER if enabled() else OFF,
-        "summary": _summary(last, differing, unsettled, unjudged, receipts, put_back, spoiled, shares),
+        "summary": _summary(last, differing, unsettled, unjudged, receipts, put_back, spoiled, shares, damaged),
         "differences": differing,
         "unsettled": unsettled,
         "judged_by_request": shares,
         "mostly_unjudged": unjudged,
         "store_put_back": put_back,
         "kept_differing": spoiled,
+        "history_damaged": damaged,
         "last": last,
     }
 
@@ -793,10 +824,11 @@ def _day(audit: dict[str, Any]) -> str:
 def _summary(
     last: dict[str, Any] | None, differing: dict[str, dict[str, Any]], unsettled: dict[str, dict[str, int]],
     unjudged: list[str], receipts: str | None, put_back: str | None, spoiled: str | None,
-    shares: Mapping[str, Mapping[str, int]] | None = None,
+    shares: Mapping[str, Mapping[str, int]] | None = None, damaged: str | None = None,
 ) -> str:
-    """What the owner reads. ``receipts``, ``put_back`` and ``spoiled`` are the last days on which an audit could not follow
-    the records' receipts, found an older store, and found a kept page or row that does not match its history."""
+    """What the owner reads. ``receipts``, ``put_back``, ``spoiled`` and ``damaged`` are the last days on which an audit could
+    not follow the records' receipts, found an older store, found a kept page or row that does not match its history, and found
+    an entry of a collection's history that does not hold."""
     silent = unsettled and "No rule settled these in the kept audits, so they do not speak for a switch: " + "; ".join(
         f"{command} ({', '.join(f'{reason} {count}' for reason, count in sorted(counts.items()))})"
         for command, counts in unsettled.items()) + "."
@@ -805,7 +837,7 @@ def _summary(
     if unjudged:
         silent = (f"The service makes the saves of {', '.join(unjudged)} itself, because the audits could judge fewer than half of "
                   f"them by their requests. {silent or ''}").rstrip()
-    if differing or receipts or put_back or spoiled:
+    if differing or receipts or put_back or spoiled or damaged:
         def named(python_too: bool) -> str:
             return ", ".join(f"{command} (last found {found['last_found'][:10]})" for command, found in sorted(differing.items())
                              if found["python_too"] == python_too and command != NO_JOURNAL)
@@ -824,6 +856,8 @@ def _summary(
                          f"what Python would store (last found {nameless['last_found'][:10]}).",
             spoiled and "Pages or rows that the save core saved in the week before do not match their own history any more "
                         f"(last found {spoiled}). The audit does not know who changed them.",
+            damaged and f"The history of a collection has an entry that does not hold any more (last found {damaged}). No save that "
+                        "the audit judged made that entry, so it is damage of the store and speaks against no command.",
             silent,
         )))
     if last is None:

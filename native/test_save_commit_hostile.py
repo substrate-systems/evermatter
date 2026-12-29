@@ -1,7 +1,7 @@
 """The engine's own transaction against states of the store, ends and disks that no other test gives it.
 
 The engine's own transaction (`save/txn.rs`) commits one saved plan again and again on the same store. Python plans the
-save once, and then each case takes a fraction of a second. A case changes one thing in the store or in the plan, or ends
+save once, or for a row what the engine plans it from, and then each case takes a fraction of a second. A case changes one thing in the store or in the plan, or ends
 the engine at some moment, and looks at every table. Each case notices one deliberate change of the engine's code that
 the unit tests of the engine let pass.
 
@@ -55,7 +55,7 @@ from test_save_route import _switched_back  # noqa: E402
 from test_store_second_writer import coordinator, refusal, serve  # noqa: E402
 
 from evermatter import save_protocol, save_route, save_settle, state_paths  # noqa: E402
-from evermatter.collection_store import connection, schema  # noqa: E402
+from evermatter.collection_store import connection, native_operands, schema  # noqa: E402
 from evermatter.mutation_lock import VaultMutationCoordinator  # noqa: E402
 
 pytestmark = pytest.mark.timeout(600)
@@ -65,14 +65,45 @@ COOPERATIVE = "Entities/Organizations/Marlowe Tide Cooperative.md"
 LONG_AGO = "2020-01-01T00:00:00Z"
 #: The clock of the rows, so that two runs of one save write the same bytes.
 TURN_NS = 1_900_000_000_000_000_000
+#: A register whose rows have a date for the agenda, a link to a page and a total for each day.
+LANDINGS_ID = "00000000-0000-4000-8000-0000000000f7"
+LANDINGS = f"""---
+type: collection
+exomem_id: {LANDINGS_ID}
+title: Kelp landings
+semantic_profile: records
+collection_version: 1
+schema_version: 1
+lifecycle: active
+storage: {{strategy: sqlite, source: Items, format_version: 1}}
+dated: {{starts: day}}
+rollups:
+  by_day: {{bucket: day, timestamp: day, values: {{weight: [count, sum, min, max, latest]}}}}
+item_schema:
+  natural_key: [boat]
+  fields:
+    boat: {{type: string, required: true}}
+    day: {{type: date}}
+    weight: {{type: number}}
+    log: {{type: link}}
+---
+"""
+#: What the service still builds of the register. Until then a row may lack its entry in an index.
+UNBUILT = """SELECT 1 FROM rollup_definitions WHERE collection_id = ?1 AND state <> 'ready'
+UNION ALL SELECT 1 FROM item_reference_state WHERE collection_id = ?1 AND NOT ready
+UNION ALL SELECT 1 FROM item_date_state WHERE collection_id = ?1 AND NOT ready
+UNION ALL SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM item_reference_state WHERE collection_id = ?1)"""
+#: Where a date, a link and a total of a row are found again.
+FOUND_BY = {"item_dates", "item_references", "rollup_buckets"}
 Edit = Callable[[dict[str, Any]], object]
 Statement = tuple[Any, ...]
 
 
 class Planned:
-    """A save that Python planned, which the engine commits on the same store as often as a test asks."""
+    """A save that Python planned, which the engine commits on the same store as often as a test asks. The engine plans a
+    ``row`` itself, each time, and only the grant of the ``call`` counts."""
 
-    def __init__(self, root: Path, url: str, call: tuple, binary: str) -> None:
+    def __init__(self, root: Path, url: str, call: tuple, binary: str, row: dict[str, Any] | None = None) -> None:
         self.binary, self.token = binary, save_protocol.new_token()
         self.store = root / "state" / state_paths.vault_state_key(root / "vault") / connection.STORE_FILENAME
         with closing(sqlite3.connect(self.store)) as before:  # `kept` has to hold a save that is still in the log
@@ -83,6 +114,8 @@ class Planned:
         process.child.wait()
         self.private = root / f"core-{self.token}"
         self.frame = json.loads((self.private / "plan.json").read_text(encoding="utf-8"))
+        if row is not None:
+            self.frame["save"].update(row=row, command=row["tool"], args=row["args"], again=True)
         self.gate, self.journal = self.private / "gate.json", self.private / "journal"
         self.generation = Path(self.frame["grant"]["boundary"]["generation"])
         self.log = Path(f"{self.store}-wal")
@@ -112,6 +145,8 @@ class Planned:
     def tables(self) -> dict[str, list[str]]:
         """Every row of every table, the full-text tables' own ones too."""
         with closing(sqlite3.connect(self.store)) as store:
+            # An index over the rows of a collection calls these functions.
+            native_operands.register_native_operands(store, databases={native_operands.FileRole.STORE: "main"})
             assert store.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
             assert store.execute("PRAGMA foreign_key_check").fetchall() == []
             names = store.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
@@ -156,23 +191,46 @@ class Planned:
 
 @pytest.fixture(scope="module")
 def saves(tmp_path_factory, save_binary) -> Iterator[dict[str, Planned]]:  # noqa: F811
-    """The save of a new note, of an observation that links another page, of an edit and of a recap. The recap has a vault
-    of its own, because the first one of a vault makes more than a plan of this proof can say."""
+    """The save of a new note, of an observation that links another page, of an edit, of a recap and of a row. The recap has
+    a vault of its own, because the first one of a vault makes more than a plan of this proof can say. The row is there."""
     with (pytest.MonkeyPatch.context() as patch, arranged(_built(tmp_path_factory)) as (root, url),
           arranged(_built(tmp_path_factory)) as (second, its_url)):
         with serve(second, its_url) as running:
             assert refusal(reply := running.ask("call", *EARLIER)) is None, reply
-            assert running.ask("settle")
+            row = _row(running)
         patch.setenv(planned.BINARY, save_binary)
         yield {
             **{name: Planned(root, url, call, save_binary) for name, call in (
                 ("note", NOTE), ("unit", OBSERVE), ("edit", CALLS["edit"]))},
             "recap": Planned(second, its_url, CALLS["recap"], save_binary),
+            "row": Planned(second, its_url, NOTE, save_binary, row),
         }
 
 
-#: Each of the four saves of a note.
-EACH = pytest.mark.parametrize("name", ["unit", "note", "edit", "recap"])
+#: Each of the four saves of a note, and one of a row.
+EACH = pytest.mark.parametrize("name", ["unit", "note", "edit", "recap", "row"])
+
+
+def _row(running: Process) -> dict[str, Any]:
+    """What the engine plans a row from, in a new register that has one row for the same day already."""
+    def landed(boat: str, weight: float) -> dict[str, Any]:
+        return {"collection": "Kelp landings", "why": "An invented landing.", "item": {
+            "boat": boat, "day": "2030-03-02", "weight": weight, "log": "[[Lighthouse keeper roster]]"}}
+
+    for call in (("manage_memory", {"operation": "records.create", "arguments": {
+            "manifest_path": "Records/Kelp landings/_collection.md", "manifest_text": LANDINGS, "why": "An invented register."}}),
+                 ("add_record", landed("Heron", 2.5))):
+        assert refusal(reply := running.ask("call", *call)) is None, reply
+    ends = time.monotonic() + 60
+    while running.ask("rows", UNBUILT, LANDINGS_ID):
+        assert time.monotonic() < ends, "the service did not build the indexes of the register"
+        time.sleep(0.1)
+    assert running.ask("settle")
+    given = {"release": "1.0", "audience": "owner", "surface": "mcp", "receipt_id": None, "idempotency_key": None,
+             "request_id": "00000000-0000-4000-8000-0000000000aa", "ids": [f"{number:08x}" * 4 for number in range(1, 9)],
+             "at_ns": TURN_NS, "day": time.strftime("%Y-%m-%d", time.gmtime(TURN_NS // 10**9))}
+    call = landed("Brent", 4.5)
+    return {"tool": "add_record", "args": call, "given": given, "state": running.ask("row state", call)}
 
 
 def _built(folders: pytest.TempPathFactory) -> tuple[Path, Path]:
@@ -313,6 +371,10 @@ def test_a_turn_that_loses_its_right_or_its_time_leaves_no_row(saves: dict[str, 
     finally:
         save.gate.write_text(stood)
     assert save.save("held", lambda: time.sleep(0.4)) == {"refused": "deadline"}
+    assert save.tables() == before
+    # The time ends while the save derives its rows. It asks its worker no more, whose answer here would be `no_lease`. A
+    # row has no page to derive, so its worker is asked.
+    assert save.save("underived") == {"refused": "no_lease" if name == "row" else "deadline"}
     assert save.tables() == before
 
 
@@ -465,6 +527,7 @@ def test_a_save_that_ends_at_any_moment_is_whole_or_not_there(saves: dict[str, P
     began = time.monotonic()
     assert "revision" in save.save(token=token)
     took, whole = time.monotonic() - began, save.tables()
+    assert name != "row" or FOUND_BY <= set(_differ(before, whole)), "the row has no date, no link or no total"
     save.fresh()
     assert save.save("committed", token=token) == {"died": -signal.SIGKILL}
     needed = save.log.stat().st_size  # no close of the store has emptied the log
@@ -476,7 +539,9 @@ def test_a_save_that_ends_at_any_moment_is_whole_or_not_there(saves: dict[str, P
         assert not stands or _differ(after, whole) == [], end
         ends[end, "whole" if stands else "nothing"] += 1
         said = save.save(token=token)
-        assert said == {"refused": "token_used"} if stands else "revision" in said, (end, said)
+        # The engine asks for the request of a row before it plans the row.
+        refused = {"refused": "args_unported" if name == "row" else "token_used"}
+        assert said == refused if stands else "revision" in said, (end, said)
         assert _differ(save.tables(), whole) == [], end
 
     for _moment in range(60):
@@ -578,9 +643,10 @@ with library_scope(), closing(connection.open_reader(connection.store_path(vault
 SOON = """
 import os
 if "EVERMATTER_LOG_DIR" in os.environ:
-    from evermatter import read_engine_supervisor as supervisor, save_route
+    from evermatter import read_engine_supervisor as supervisor, save_check, save_route
     save_route._OPEN = tuple(save_route.commands())  # the commands that a release still keeps in the service too
     save_route.not_ready = dict  # and the operations that the daily audit has no rule for
+    save_check.BEHIND_SAVES = 1 << 30  # four callers send more saves in a moment than a person
     save_route._ACCEPTED.pop("manage_memory_file", None)  # and the kinds of change to a file that it still leaves to Python
     supervisor.ReadEngineSupervisor.__init__.__kwdefaults__.update(backoff_first=0.1, backoff_max=0.1, probe_seconds=0.5)
 """

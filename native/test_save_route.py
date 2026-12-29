@@ -23,7 +23,7 @@ from typing import Any
 
 import pytest
 from read_door_service import Service, result_of
-from test_read_door_service import created, store_mode_service
+from test_read_door_service import created, page_of, store_mode_service
 from test_read_engine import built_engine  # noqa: F401
 
 from evermatter import access, kbdir, record_formats, save_route
@@ -70,11 +70,12 @@ FAULTS = """
 import os, signal, threading
 from pathlib import Path
 from evermatter import activation_manifest, capture_sweep, kbdir, prominence, read_engine_client, save_protocol, save_route
-from evermatter import semantic_contract
+from evermatter import save_check, semantic_contract
 from evermatter.governance import catalog_publication, policy
 
 save_route._OPEN = tuple(save_route.commands())  # the commands that a release still keeps in the service too
 save_route.not_ready = dict  # and the operations that the daily audit has no rule for
+save_check.BEHIND_SAVES = 1 << 30  # a test sends more saves in a moment than a person, and few tests are about the checks
 save_route._ACCEPTED.pop("manage_memory_file", None)  # and the kinds of change to a file that it still leaves to Python
 sent = save_protocol.SaveClient.save
 
@@ -601,6 +602,61 @@ def test_words_that_a_carriage_return_breaks_are_refused_and_kept(service: Servi
     service.until(lambda: on_the_disk().count(b"core was asked") > asked, 60)
     assert b"tar." not in on_the_disk() and b"\r" not in on_the_disk()
     assert service.pid("engine") == engine, service.tail()
+
+
+def _error(reply: dict) -> str | None:
+    return (reply.get("error") or {}).get("code")
+
+
+def test_what_a_caller_says_of_the_version_it_read_is_checked(service: Service) -> None:
+    """Catches a save that the core makes over a newer page, and a text that nobody reviewed, because the words of the
+    public tool do not say which version or draft the caller meant."""
+    page = created(service, "Guarded pier", "The invented pier is green.")["path"]
+    _on_core(service, page)
+    units = service.mcp("read_page", {"page": page, "part": "units"}, service.owner)
+
+    def edit(new: str, seen: str) -> dict:
+        return service.post_rest("edit_memory", {"path": page, "why": "An invented check.", "operation": {
+            "kind": "replace_string", "old_string": "is green", "new_string": new, "expected_hash": seen}}).json()
+
+    def observed(seen: str) -> dict:
+        return service.post_rest("observe_memory", {
+            "operation": "update", "path": page, "unit_ref": units["units"][0]["unit_ref"],
+            "content": "The invented pier is short.", "expected_hash": seen}).json()
+
+    old = "0" * 64
+    before = _made(service, "edit_note")
+    assert _error(edit("is red", old)) == "STALE_EDIT", service.tail()
+    assert _error(observed(old)) == "STALE_PARENT_HASH", service.tail()
+    assert _error(edit("is blue", units["content_hash"])) is None, service.tail()
+    assert "is blue" in page_of(service, page)["body"]
+    assert _made(service, "edit_note") - before == {"args_unported": 3}
+
+    note = {"title": "Reviewed quay", "type": "insight", "unlinked_reason": "An invented remark stands alone."}
+    text = "# Reviewed quay\n\n## Observations\n\n- [operating constraint] The invented quay is {}.\n"
+    shown = service.mcp("create_note", {**note, "content": text.format("green"), "preview": True}, service.owner)
+    review = shown.get("review_token") or shown["semantic"]["review_token"]
+    before = _made(service, "create_note")
+    changed = service.mcp("create_note", {**note, "content": text.format("red"), "review": review}, service.owner)
+    assert _error(changed) == "DRAFT_HASH_MISMATCH", changed
+    assert _error(service.mcp("create_note", {**note, "content": text.format("green"), "review": review}, service.owner)) is None
+    assert _made(service, "create_note") - before == {"args_unported": 2}
+
+
+def test_a_kept_edit_that_is_sent_again_is_held_to_the_page_that_it_was_kept_on(service: Service) -> None:
+    """Catches a redeem whose guard the core never hears of, so it lands over what somebody saved in the meantime."""
+    page = created(service, "Kept berth", "The invented berth is green.")["path"]
+    _on_core(service, page)
+    unit = service.mcp("read_page", {"page": page, "part": "units"}, service.owner)["units"][0]["unit_ref"]
+    kept = service.mcp("edit_note", {
+        "note": page, "action": "edit_observation", "observation": "zzzzzzz.zzzz", "text": "The invented berth is short.",
+        "why": "An invented check."}, service.owner)
+    assert _error(kept) == "UNIT_NOT_FOUND", kept
+    before = _made(service, "edit_note")
+    saved = service.mcp("manage_memory", {"operation": "review.redeem_save", "arguments": {
+        "ref": kept["error"]["kept"]["ref"], "overrides": {"observation": unit}}}, service.owner)
+    assert _error(saved) is None and "The invented berth is short." in page_of(service, page)["body"], saved
+    assert _made(service, "edit_note") - before == {"args_unported": 1}
 
 
 def _save_from_the_queue(service: Service, page: str, text: str, stops: str) -> Counter[str]:
