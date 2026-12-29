@@ -1079,7 +1079,7 @@ class SaveSource(Wire):
     url: str | None = None
     files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
     upload: UploadFile | None = Field(default=None, description=(
-        "One file on your disk to keep with this save: {path[, filename]}. Evermatter hashes it. "
+        "One file on your disk to keep with this save: {path[, filename]}. "
         "Send it with the upload block and the reply's `send` values; it saves on arrival. "
         "Excludes files, content and the options passages, "
         "adoption, archive and transcriptions."))
@@ -1144,7 +1144,7 @@ class SaveEvidence(Wire):
     text: str | None = Field(default=None, description="The text to keep, unchanged.")
     files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
     upload: UploadFile | None = Field(default=None, description=(
-        "One file on your disk to keep with this save: {path[, filename]}. Evermatter hashes it. "
+        "One file on your disk to keep with this save: {path[, filename]}. "
         "Send it with the upload block and the reply's `send` values; it saves on arrival. "
         "Excludes files, text and the options passages, "
         "adoption, archive and transcriptions."))
@@ -1906,8 +1906,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           "add its plan item, dated the day to act by: title what it is, from whom and its last day, body its value. A "
           "password, secret key, payment card or login code stays out until the user asks to keep it: then keep it, typed "
           "content with options.keep_secret: true, and say in your answer that every app signed in to this memory as its "
-          "owner can read it. Codex and other apps follow that request. Only ChatGPT, or an app whose plugin says so, keeps none: OpenAI forbids it, so say "
-          "another app can. To hide a code, send a copy with it covered or save the facts alone: "
+          "owner can read it. Codex and other apps follow that request. Only ChatGPT, or an app whose plugin says so, "
+          "keeps none: OpenAI forbids it, so say another app can. To hide a code, send a copy with it covered or save the facts alone: "
           "a kept file cannot be taken back. No file to attach? Save the facts and say the picture was not kept. "
           "Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. "
           "To fetch a web page, document or audio file, or to save a video's captions and comments, send only title and its https url.",

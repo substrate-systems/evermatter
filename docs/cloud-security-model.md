@@ -421,7 +421,8 @@ region of each bucket is a deployment value. No public policy limits these state
 
 **Check.** No check is independent of the operator.
 
-**Limits.** The backup password is in a Secret on the node, so the operator can decrypt backups.
+**Limits.** The backup password is in a Secret on the node, so the operator can decrypt backups. A password
+or a card number that a person asks to keep is part of its page, so the backups and an export hold it too.
 
 **Changing.** `contain-cloud-controller-compromise` moves the backup password into the cell, with escrow.
 
