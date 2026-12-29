@@ -1,0 +1,145 @@
+"""ChatGPT and Codex get a tool list of their own on Evermatter Cloud, and every other login keeps the full one.
+
+The gateway here is the stand-in of `test_cloud_upload_bridge`, so each request goes through a server's real HTTP app.
+`scripts/dump-tool-schemas.py` writes the fixture of the list.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from test_cloud_upload_bridge import LOGIN_A, TOKEN, _mcp_origin, _run
+from test_cloud_upload_bridge import cell as cell
+
+from evermatter import cloud_address, cloud_cell, openai_tools
+from evermatter.public_surface import DOORS
+
+FIXTURE = Path(__file__).parent / "fixtures" / "mcp_openai_tool_list.json"
+#: What Codex keeps of one plugin's tools, and of one description.
+LIST_BYTES, DESCRIPTION_BYTES, TOOL_BYTES = 62_000, 1_000, 8_000
+CHATGPT = {**LOGIN_A, "client_id": "https://chatgpt.com/oauth/synthetic/client.json"}
+
+_KEPT_BY_CODEX = {"type", "description", "enum", "items", "properties", "required", "additionalProperties", "anyOf",
+                  "oneOf", "allOf", "$ref", "$defs", "definitions", "encrypted", "prefixItems"}
+
+
+def _as_codex_reads(schema):
+    """An input schema as Codex sends it to the model: `const` becomes `enum`, and the keys that it lacks go."""
+    if isinstance(schema, bool):
+        return {"type": "string"}
+    read = {}
+    for key, value in schema.items():
+        if key == "const":
+            read["enum"] = [value]
+        elif key in {"properties", "$defs", "definitions"}:
+            read[key] = {name: _as_codex_reads(part) for name, part in value.items()}
+        elif key in {"anyOf", "oneOf", "allOf", "prefixItems"}:
+            read[key] = [_as_codex_reads(part) for part in value]
+        elif key == "items" or (key == "additionalProperties" and not isinstance(value, bool)):
+            read[key] = _as_codex_reads(value)
+        elif key in _KEPT_BY_CODEX:
+            read[key] = value
+    if read.get("type") == "object":
+        read.setdefault("properties", {})
+    if read.get("type") == "array":
+        read.setdefault("items", {"type": "string"})
+    return read
+
+
+def _bytes_in_codex(instructions, name, tool) -> int:
+    """The bytes that one tool takes of the space that Codex gives a plugin: its server's instructions count again."""
+    function = {"type": "function", "name": name, "description": tool["description"], "strict": False,
+                "parameters": _as_codex_reads(tool["inputSchema"])}
+    space = {"type": "namespace", "name": "mcp__evermatter", "description": instructions, "tools": [function]}
+    return len(json.dumps(space, separators=(",", ":"), ensure_ascii=False).encode())
+
+
+async def _ask(client, method, params=None, headers=None):
+    response = await client.post(
+        "/mcp", headers={"accept": "application/json, text/event-stream", "content-type": "application/json",
+                         "authorization": f"Bearer {TOKEN}", "mcp-protocol-version": "2025-11-25", **(headers or {})},
+        json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def _names(client, headers=None) -> set[str]:
+    return {tool["name"] for tool in (await _ask(client, "tools/list", headers=headers))["result"]["tools"]}
+
+
+def _initialize():
+    return {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "ChatGPT", "version": "1"}}
+
+
+def test_a_chatgpt_login_gets_the_committed_list_and_codex_shows_all_of_it(cell):
+    key, app, _ = cell
+    committed = json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+    async def listed(client):
+        headers = _mcp_origin(key, CHATGPT)
+        start = (await _ask(client, "initialize", _initialize(), headers))["result"]
+        return start["instructions"], (await _ask(client, "tools/list", headers=headers))["result"]["tools"]
+
+    instructions, tools = _run(app, listed)
+    assert instructions == committed["instructions"]
+    assert {tool["name"]: {name: tool[name] for name in committed["tools"].get(tool["name"], {})}
+            for tool in tools} == committed["tools"]
+    sizes = {name: _bytes_in_codex(instructions, name, tool) for name, tool in committed["tools"].items()}
+    assert sum(sizes.values()) <= LIST_BYTES, sum(sizes.values())
+    assert max(sizes.values()) <= TOOL_BYTES
+    assert {name for name, tool in committed["tools"].items()
+            if len(tool["description"].encode()) > DESCRIPTION_BYTES} == set()
+
+
+def test_only_a_login_of_openais_apps_at_todays_address_gets_the_short_list(cell):
+    key, app, _ = cell
+    named = {cloud_cell.GATEWAY_CLIENT_HEADER: "Codex"}
+
+    async def lists(client):
+        return {
+            "signed": await _names(client, _mcp_origin(key, CHATGPT)),
+            "named": await _names(client, _mcp_origin(key, LOGIN_A) | named),
+            "no proof": await _names(client),
+            "another app": await _names(client, _mcp_origin(key, LOGIN_A) | {
+                cloud_cell.GATEWAY_CLIENT_HEADER: "ChatGPT helper", "user-agent": "openai-mcp/1.0.0"}),
+            "a lookalike": await _names(client, _mcp_origin(
+                key, {**LOGIN_A, "client_id": "https://chatgpt.com.example/client.json"})),
+            "the retired address": await _names(client, _mcp_origin(
+                key, {**CHATGPT, "resource": cloud_address.LEGACY_MCP_URL}) | named),
+        }
+
+    seen = _run(app, lists)
+    short = set(json.loads(FIXTURE.read_text(encoding="utf-8"))["tools"])
+    assert seen.pop("signed") == seen.pop("named") == short
+    full = seen["no proof"]
+    assert set(DOORS.values()) <= full and not set(DOORS.values()) & short
+    assert all(names == full for names in seen.values())
+
+
+def test_a_door_call_from_chatgpt_runs_nothing_and_names_the_tool_that_does_it(cell):
+    key, app, vault = cell
+    before = {path: path.stat().st_mtime_ns for path in vault.rglob("*.md")}
+
+    async def call(client, name, arguments, headers):
+        result = (await _ask(client, "tools/call", {"name": name, "arguments": arguments}, headers))["result"]
+        assert json.loads(result["content"][0]["text"])["error"]["code"] == "INVALID_OPERATION"
+        return result["content"][0]["text"]
+
+    async def calls(client):
+        chatgpt = _mcp_origin(key, CHATGPT)
+        carried = await call(client, "manage_memory", {"operation": "connections.create_entity", "arguments": {
+            "entity_type": "person", "canonical_name": "Example Person", "summary": "A synthetic person."}}, chatgpt)
+        left_out = await call(client, "manage_memory", {"operation": "schema.refresh", "arguments": {}}, chatgpt)
+        return carried, left_out
+
+    carried, left_out = _run(app, calls)
+    assert "create_entity" in carried and "refresh" in carried
+    assert "another app" in left_out and "Nothing ran" in left_out
+    assert {path: path.stat().st_mtime_ns for path in vault.rglob("*.md")} == before
+
+
+def test_the_list_names_no_door():
+    committed = json.dumps(json.loads(FIXTURE.read_text(encoding="utf-8")))
+    left = [name for name in DOORS.values() if name in committed]
+    assert not left and len(openai_tools.INSTRUCTIONS.encode()) <= 120
