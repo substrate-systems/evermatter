@@ -17,7 +17,7 @@ No test played the whole life of such a thing, so none of the three was seen.
 - A plan write that puts an item off **adds the field for it** to a plan that names none, and the shipped example of a plan names it. Before, a put-off moved the item's date, and the agenda raised the item again in the same week.
 - The shipped texts say what each answer of the person changes: used, not wanted, extension asked, extended, put off.
 - A save that fails on the way is told and sent again in the same conversation.
-- Journeys play the life of a voucher: near its end, far from its end, extended, and in an app with the connector alone.
+- Journeys play the life of a voucher: near its end, far from its end, extended, put off, and in an app with the connector alone.
 
 ## Not in this change
 

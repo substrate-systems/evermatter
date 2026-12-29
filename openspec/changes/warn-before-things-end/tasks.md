@@ -15,4 +15,5 @@
 
 - [x] 3.1 Each journey has three draws on the last release and three on the change, in turn (run record `voucher-journeys-claude-code-j2-20261229`). Each failed save has three plays on the change (run `b3` in `admissions.jsonl`): the refused item passed all three, and the picture that cannot be saved passed two and failed one. The release kept no dated item, so its journeys stop at the first step; the extended journey was played twice there, because the third could show nothing else. The change kept, found and closed the voucher in every play.
 - [x] 3.2 The condition for a longer warning in the agenda is decided from that result, and the decision is written here. Decision: no longer warning. One new conversation in Claude Code did not name the voucher. The item was marked and dated right, and the agent left it out. The date to act by was not the cause, and the next conversation gets the mark again.
-- [ ] 3.3 After the release, someone who did not write the change plays the first journey with a new invented voucher in two real clients, and the result is written here.
+- [ ] 3.3 The put-off journey runs on the change, and the result is written here.
+- [ ] 3.4 After the release, someone who did not write the change plays the first journey with a new invented voucher in two real clients, and the result is written here.

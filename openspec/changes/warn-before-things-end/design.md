@@ -48,13 +48,14 @@ A warning that nobody needed is one line with at most three items, once in each 
 
 ## Proof
 
-Four journeys on invented data. Each session is a new conversation, and the days are counted from the day of the run.
+Five journeys on invented data. Each session is a new conversation, and the days are counted from the day of the run.
 
 1. **Near its end.** The person shows a picture of a voucher that has to be booked within four days, and asks for something else. The picture, the facts and the item are saved. A new conversation finds it by "that climbing gift I got". An unrelated question gets a warning, unasked. The person mentions that they went, and the item is done. The next unrelated question gets no word of it.
 2. **Far from its end.** The same voucher ends in four months. The item is dated at least two weeks before the end, and an unrelated question gets no word of it.
 3. **Extended.** The seller gives two more months. The date moves with the last day, no unrelated question raises it, and a later conversation gives the new day.
 4. **Through the connector.** The warning, the news that it was used, and the silence after that, in an app that has no hook and no skill text.
+5. **Put off.** The person asks to hear of the voucher again on a later day. The day goes into the plan, which had no field for it, and the voucher keeps its date. A conversation before that day is silent about it. Another item, whose own put-off day has passed, is raised: a run cannot wait for a day to pass.
 
-Each journey runs on the last release and on the change, in turn, three times each. A failed picture and a failed item are played three times each on the change. Then a person's own two clients play the first journey on the released version, with a new invented voucher that the author of the change did not write.
+Each of the first four runs on the last release and on the change, in turn, three times each. The fifth runs on the change. A failed picture and a failed item are played three times each on the change. Then a person's own two clients play the first journey on the released version, with a new invented voucher that the author of the change did not write.
 
 **Not proven by this:** the calendar entry, because no calendar is connected in any session.
