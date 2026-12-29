@@ -55,6 +55,6 @@ Four journeys on invented data. Each session is a new conversation, and the days
 3. **Extended.** The seller gives two more months. The date moves with the last day, no unrelated question raises it, and a later conversation gives the new day.
 4. **Through the connector.** The warning, the news that it was used, and the silence after that, in an app that has no hook and no skill text.
 
-Each journey runs on the last release and on the change, in turn, three times each. A failed picture and a failed item are played once each on the change. Then a person's own two clients play the first journey on the released version, with a new invented voucher that the author of the change did not write.
+Each journey runs on the last release and on the change, in turn, three times each. A failed picture and a failed item are played three times each on the change. Then a person's own two clients play the first journey on the released version, with a new invented voucher that the author of the change did not write.
 
 **Not proven by this:** the calendar entry, because no calendar is connected in any session.
