@@ -1245,11 +1245,10 @@ class Shadow:
         if sampled:
             read.append(f"the door selected {sampled} served reads for comparison")
         # A sample holds only replies that the door served, so its reads would show the waits too short.
-        # Copies share one place in the door. The caller of a page read or a records query never waits for that one.
+        # Copies have one place in the door for themselves, so one that found it taken says nothing of a caller.
         timed = rows("reason IS NULL, worker_ms, door_ms, timings",
                      f"AND worker_ms IS NOT NULL AND door_ms IS NOT NULL AND reason IS NOT '{SAMPLED}'"
-                     + ("" if values[0] in read_door.BUDGETS_MS else " AND reason IS NOT 'slots'")
-                     + f" ORDER BY id DESC LIMIT {_TIMED_ROWS}")
+                     f" AND reason IS NOT 'slots' ORDER BY id DESC LIMIT {_TIMED_ROWS}")
         return {
             "summary": (
                 f"{'; '.join(read)}; "
@@ -1321,8 +1320,10 @@ class Shadow:
             return {}
         reads, own = _timed(command, rows), read_door.budget_ms(command)
         silence = read_door.silence_ms(command) + read_door.SEND_MS
+        longer = "" if command in read_door.REST_COMMANDS else (
+            f", or as long as the worker takes on average while that is longer, up to {max(own, read_door.MOST_MS)} ms")
         means = ("the most that a caller would wait with the command on, for each time limit, but for the time to write the "
-                 f"receipt, because a copy writes none. The limit of this command in this release is {own} ms. The engine "
+                 f"receipt, because a copy writes none. The limit of this command in this release is {own} ms{longer}. The engine "
                  f"gets {kept_ms(command)} ms less than the limit, and a read that is late for it also waits for the worker")
         return {"means": means, "worker": _shares([worker_ms for _, worker_ms, _, _ in reads])} | {
             f"budget_{budget}": _shares([
@@ -1330,15 +1331,21 @@ class Shadow:
                 for served, worker_ms, door_ms, least in reads]) for budget in sorted({*_BUDGETS_MS, own})}
 
 
+#: The parts of a read's time in the door that come after its engine answered (``read_door.Attempt.lap``).
+_AFTER_THE_ENGINE = ("filter", "receipt", "back", "reply", "send")  # nosemgrep: ep-word-set -- the door's own names
+
+
 def _timed(command: str, rows: list[tuple[Any, ...]]) -> list[tuple[bool, float, float, float]]:
     """Each read as whether the door served it, the worker's time, the door's, and the smallest budget that it needed. One
-    that was served needs what the door keeps from the engine as well (``read_door_serve._ask``)."""
+    that was served needs what the door keeps from the engine as well (``read_door_serve._ask``), from the moment when the
+    engine had answered."""
     from .read_door_serve import kept_ms
 
     kept, reads = kept_ms(command), []
     for served, worker_ms, door_ms, timings in rows:
         spent = json.loads(timings or "{}")
-        least = max(door_ms, spent.get("frame", 0) + spent.get("engine", 0) + kept) if served else door_ms
+        until_answered = sum(ms for part, ms in spent.items() if part not in _AFTER_THE_ENGINE)
+        least = max(door_ms, until_answered + kept) if served else door_ms
         reads.append((bool(served), worker_ms, door_ms, least))
     return reads
 

@@ -1054,6 +1054,7 @@ def records_frame_state(
     """
     from . import (
         collection_profiles,
+        collection_refs,
         kbdir,
         measurement_units,
         memory_refs,
@@ -1076,14 +1077,18 @@ def records_frame_state(
     root = Path(vault_root)
     tombstones = lifecycle.tombstoned_paths(root)
     owned = ownership.current(root)
-    listing, unreadable = artifact_census.vault_listing(root), []
-    with record_governance.authorization_pass(root):
-        files = collections.discover_file_manifests(
-            root, owned, lambda path: record_governance._authorize(root, path),  # noqa: SLF001
-            unreadable, listing=listing)
-        # The engine lists the store's collections and refuses while one of them is not admitted yet.
-        listed = args.get("action") == "inspect" and not files
-        members = _list_members(root, listing, unreadable) if listed else None
+    named, files, members = args.get("collection"), [], None
+    # A manifest that somebody put in a folder counts at once, so the files are looked for in every folder of the vault
+    # and in each call. A path, a reference or an id names a collection of the store without them, as Python reads it.
+    if args.get("action") == "inspect" or not isinstance(named, str) or collection_refs.names_a_title(named):
+        listing, unreadable = artifact_census.vault_listing(root), []
+        with record_governance.authorization_pass(root):
+            files = collections.discover_file_manifests(
+                root, owned, lambda path: record_governance._authorize(root, path),  # noqa: SLF001
+                unreadable, listing=listing)
+            # The engine lists the store's collections and refuses while one of them is not admitted yet.
+            if args.get("action") == "inspect" and not files:
+                members = _list_members(root, listing, unreadable)
     day = record_currency.owner_day(root)
     return {
         "flat": flat,

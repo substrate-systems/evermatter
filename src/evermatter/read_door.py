@@ -97,6 +97,10 @@ COPY_MS = 5000
 #: and a recall get a limit well past the engine's own slow tail. The hook's recall gets the little that its caller can
 #: wait for.
 BUDGETS_MS = {SEARCH: 2000, SEARCH_REST: 1000, RECALL: 2000, RECALL_REST: 300}
+#: Those are the least. While the worker itself needs longer for a command over MCP, a read may take as long in the door as
+#: the worker lately took on average (``read_door_ingress.DoorUpstream.limit_ms``): a caller that gives up on the door
+#: sooner only waits longer. This is the most, and so what a hung engine can cost, however slow the worker is.
+MOST_MS = 3000
 SILENCE_MS = 200
 #: The names with a shorter one. The hook of a coding agent waits 800 ms in all for its context
 #: (``SESSION_CONTEXT_BUDGET_SECONDS``), so a door that passes its recall leaves the worker half of that,
@@ -108,8 +112,10 @@ SEND_MS = 10
 ENGINE_LATE_MS = 100
 #: The largest request body the ingress holds back for a door; a larger one goes straight to the worker.
 BODY_BYTES = 64 * 1024
-#: How many requests the door serves at a time: its share of the store's readers.
-SLOTS = 2
+#: How many callers' requests the door serves at a time. Most of that time a read waits for the engine or for a turn on a
+#: processor, so there may be more of them than processors. What they hold in memory sets the bound: each has its reply
+#: here, and a connection with its page cache in the engine.
+SLOTS = 4
 #: The largest reply of the worker's that the ingress copies for a comparison, and so the largest one that a door serves:
 #: it never sends what no shadow could judge.
 REPLY_BYTES = 2 * 1024 * 1024
@@ -183,7 +189,7 @@ def commands_in(*modes: str) -> tuple[str, ...]:
 
 
 def budget_ms(command: str | None, *, copy: bool = False) -> int:
-    """What a request for ``command`` may take in the door, or a copy of one."""
+    """What a request for ``command`` may take in the door at least, or a copy of one at most."""
     return COPY_MS if copy else BUDGETS_MS.get(command or "", BUDGET_MS)
 
 
@@ -273,7 +279,15 @@ class Attempt:
     noted: list[dict[str, Any]] | None = None
     #: How to give back what this reply claimed, when it does not leave after all (``read_door_recall.told_once``).
     taken: list[Callable[[], Any]] = field(default_factory=list)
+    #: How long each part of it took, in milliseconds (``lap``), in this order: ``arrive`` (its body and its route),
+    #: ``sign_in``, ``trace``, ``call`` (to the tool's thread), ``place`` (a reader place and the read gate), ``frame``
+    #: (what the engine is asked with) and in it ``saves`` (the wait for those of the same login), ``engine`` or, when it
+    #: gave no answer, ``no_engine``, ``filter`` (with the release check), ``receipt``, ``back`` (from that thread),
+    #: ``reply`` (the sign-in's second look and the reply's own checks) and ``send``. A read that ends as a pass ends in
+    #: ``pass``, which holds what was left of the part that it ended in.
     timings: dict[str, float] = field(default_factory=dict)
+    #: When the last of those parts ended.
+    lapped: float = 0.0
     #: The owner's fixed credential that came through the tunnel with this request, for the worker to log once the reply
     #: left. No part of what a comparison reads.
     transit: str | None = None
@@ -281,11 +295,19 @@ class Attempt:
     def elapsed_ms(self) -> float:
         return (time.monotonic() - self.started) * 1000
 
+    def lap(self, part: str) -> None:
+        """End one part of the time in the door here. It takes what passed since the part before it ended, and a second
+        lap of the same name adds to the first. So the parts of a read make up its whole time, whatever ran in it."""
+        now = time.monotonic()
+        self.timings[part] = self.timings.get(part, 0.0) + (now - max(self.lapped, self.started)) * 1000
+        self.lapped = now
+
     def remaining_ms(self) -> float:
-        """What is left of the budget. A door that stood still gets its request late, and then less is left than it
-        used itself."""
-        left = budget_ms(self.command, copy=self.shadow or self.rehearsal) - self.elapsed_ms()
-        return left if self.until is None else min(left, (self.until - time.monotonic()) * 1000 - silence_ms(self.command))
+        """What is left of the budget. The ingress says when it ends: it may give a read more than the least, and a door
+        that stood still gets its request late."""
+        if self.until is not None:
+            return (self.until - time.monotonic()) * 1000 - silence_ms(self.command)
+        return budget_ms(self.command, copy=self.shadow or self.rehearsal) - self.elapsed_ms()
 
     def late(self, needs_ms: float = 0) -> bool:
         """Whether the ingress stops waiting before ``needs_ms`` more have passed. The worker answers then."""
@@ -308,6 +330,13 @@ class Attempt:
 
 #: The request this context serves in the door process; None in every other process.
 ATTEMPT: ContextVar[Attempt | None] = ContextVar("evermatter_read_door_attempt", default=None)
+
+
+def lap(part: str) -> None:
+    """End one part of the time of the request that this context serves in the door (``Attempt.lap``)."""
+    if (attempt := ATTEMPT.get()) is not None:
+        attempt.lap(part)
+
 
 #: The pass of a call that no core answers, such as a save. Python then serves its own work and stands in for nobody.
 NOT_A_READ = "not_a_read"

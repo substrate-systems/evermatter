@@ -937,6 +937,7 @@ def test_a_command_that_is_on_against_its_shadow_is_named_once_in_the_log_and_in
     vault, monkeypatch, caplog, kept, forbids
 ):
     """Catches a switch that somebody set too early, or left on over an upgrade, and that nothing ever mentions."""
+    monkeypatch.setattr(read_door_process, "COUNTED_FOR", 0)  # each status counts anew, however long that takes here
     with closing(Shadow(vault)) as earlier:
         earlier.keep(kept, [])
     monkeypatch.setenv("EVERMATTER_READ_DOOR_READ_MEMORY", "on")
@@ -962,6 +963,38 @@ def test_a_command_that_is_on_against_its_shadow_is_named_once_in_the_log_and_in
     door.shadow.keep([Read("read_memory", reason=read_door_shadow.SAMPLED, compared=Compared("differs", ("governance",)))], [])
     assert door.status()["on_unproven"]["read_memory"][0] == "governance"
     door.shadow.close()
+
+
+def test_a_long_count_for_the_status_stands_for_many_times_as_long(vault, monkeypatch):
+    """Catches a status that stops every read in the door once a second, because one more comparison has it count all the
+    kept ones again."""
+    clock = SimpleNamespace(now=0.0, used=0.0, count=0.019)
+    monkeypatch.setattr(read_door_process, "time", SimpleNamespace(
+        time=time.time, monotonic=lambda: clock.now, thread_time=lambda: clock.used))
+
+    class Counted(Shadow):
+        def summary(self):
+            clock.used += clock.count if self._summary is None else 0.0
+            return super().summary()
+
+    with closing(Counted(vault)) as store:
+        door = Door()
+        door.shadow = store
+
+        def told():
+            store.keep([Read("read_memory", compared=Compared("same"))], [])
+            return door.status()["shadow"]["read_memory"]["reads"]
+
+        assert [told(), told(), told()] == [1, 2, 3], "a short count is made anew"
+        clock.count = 0.1
+        assert told() == 4
+        clock.now += 4.9
+        assert told() == 4 and clock.used == pytest.approx(3 * 0.019 + 0.1)
+        assert door.withdraw("read_memory", ["truth"]) and list(door.status()["withdrawn"]) == ["read_memory"]
+        door.close()
+        assert door.status()["waiting"] == "ending", "what a door does now is never old"
+        clock.now += 0.2
+        assert told() == 6
 
 
 def _refused(tmp_path) -> None:

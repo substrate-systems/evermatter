@@ -46,7 +46,8 @@ pub(crate) struct State {
     released: bool,
     /// The tombstoned identities, case-folded. Null when Python cannot read them.
     pub(crate) tombstones: Option<Vec<String>>,
-    /// The keys (`vault.title_key`) of the records collections that are files, which the store does not list.
+    /// The keys (`vault.title_key`) of the records collections that are files, which the store does not list. Empty for a
+    /// call that names its collection by a path, a reference or an id: nothing here reads them then.
     pub(crate) file_titles: Vec<String>,
     /// `memory_refs.REF_PREFIX`.
     pub(crate) ref_prefix: String,

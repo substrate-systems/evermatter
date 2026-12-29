@@ -679,12 +679,27 @@ The core SHALL leave no record of use for a request that Python answers, unless 
 
 ### Requirement: A wait for the core never costs more than it saves
 
-Each read command SHALL have its own bound on the wait for the core. The shadow's status SHALL give, for several bounds, how long callers would have waited with the command `on`, with a late core and Python's answer after it, and how long they did wait. These times SHALL show before the switch that the bound fits. After it, the latency judge of the installed service watches the command. A request of a form that the core is known to refuse SHALL go to Python before anything waits for the core.
+Each read command SHALL have its own bound on the wait for the core. While Python's own recent answers to a command took longer than that bound, a caller that has no short time limit of its own MAY wait as long as they took on average, up to a fixed most that no slowness of Python moves. A read that finds every place in the core's queue taken SHALL wait for one for a short fixed time at most, within its bound. The shadow's status SHALL give, for several bounds, how long callers would have waited with the command `on`, with a late core and Python's answer after it, and how long they did wait. These times SHALL show before the switch that the bound fits. After it, the latency judge of the installed service watches the command. A request of a form that the core is known to refuse SHALL go to Python before anything waits for the core.
 
 #### Scenario: The core is slower than the bound
 
 - **WHEN** the shadow measures a search that takes the core longer than a bound
 - **THEN** the status counts that bound, the wait for a silent core and Python's own time for this search
+
+#### Scenario: Python is slow
+
+- **WHEN** Python's recent answers to a command took longer than the command's bound, and the core needs longer than that bound and less than Python
+- **THEN** the core serves the read
+
+#### Scenario: Python is slow and the core hangs
+
+- **WHEN** the core hangs while Python's recent answers take very long
+- **THEN** the caller loses no more than the fixed most, and after some such reads the command rests
+
+#### Scenario: Every place is taken for a moment
+
+- **WHEN** a caller's read finds every place taken, and one becomes free within the short time
+- **THEN** the core serves the read
 
 #### Scenario: The bound of a command fits
 
@@ -822,13 +837,23 @@ While a read command is `on`, repeated deadlines SHALL begin a rest of that comm
 
 ### Requirement: A shadowed read costs its caller nothing
 
-While a read command is in shadow, Python SHALL answer every request as if the core did not run. The core SHALL work on a copy, and the caller MUST NOT wait for it. The core MUST NOT write a receipt or any other record of a read that Python has recorded. What the shadow keeps MUST stay in the vault's private state and MUST NOT hold a value from a reply. After repeated deadlines, or under memory pressure, the shadow SHALL rest and count the reads that it left out.
+While a read command is in shadow, Python SHALL answer every request as if the core did not run. The core SHALL work on a copy, and the caller MUST NOT wait for it. A copy MUST NOT take a place in the core's queue that a caller's read of any command could use. The core MUST NOT write a receipt or any other record of a read that Python has recorded. What the shadow keeps MUST stay in the vault's private state and MUST NOT hold a value from a reply. After repeated deadlines, or under memory pressure, the shadow SHALL rest and count the reads that it left out.
 
 #### Scenario: The core hangs during a shadow
 
 - **WHEN** the core stops answering while a command is in shadow
 - **THEN** each caller gets Python's reply without a wait for the core
 - **AND** the shadow rests, and its count names the reads that it left out
+
+#### Scenario: Slow copies run beside a caller's read
+
+- **WHEN** a slow copy of a command in shadow runs, and a caller sends a read of a command that is `on`
+- **THEN** the core serves that read beside the copy
+
+#### Scenario: A copy comes while a caller's read runs
+
+- **WHEN** the core gets a copy of a command in shadow while it serves a caller's read
+- **THEN** the copy, and later its comparison, begin after that read, or after a short bound when callers keep the core busy
 
 #### Scenario: The core's process ends during a shadow
 

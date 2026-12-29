@@ -27,6 +27,7 @@ from test_browse_listing_pages import _deny_unrelated_folder_to_owner
 from test_service_ingress import _scope
 
 from evermatter import (
+    command_surface,
     context_catalogue,
     hook_cadence_carrier,
     media_brakes,
@@ -40,6 +41,7 @@ from evermatter import (
     read_door_supervisor,
     recall_canary,
     reply_judge,
+    server,
     service_ingress,
     working_set_index,
     write_intake_notice,
@@ -253,6 +255,80 @@ def test_a_tool_that_fails_after_the_release_leaves_the_read_to_the_worker(break
     assert claims == (["given back"] if breaks else [])
 
 
+@pytest.mark.parametrize("in_the_door", [True, False])
+def test_the_door_notes_a_call_where_it_runs_and_the_worker_beside_it(in_the_door, monkeypatch):
+    """Catches a read that waits for another thread's turn four times to note what the worker records later. The worker
+    itself writes these records, so there they stay off the thread that all requests share."""
+    here, where = threading.current_thread(), []
+
+    def noted(*_args, **_kwargs):
+        where.append(threading.current_thread() is here)
+
+    monkeypatch.setattr(command_surface, "_emit_tool_diagnostics", noted)
+    monkeypatch.setattr(server, "_record_ledger_row", noted)
+    call = SimpleNamespace(message={"params": {"name": "read_page", "arguments": {"page": PAGE}}})
+
+    async def answer(_context):
+        return REPLY
+
+    attempt = read_door.Attempt() if in_the_door else None
+    token = read_door.ATTEMPT.set(attempt)
+    try:
+        assert asyncio.run(server.CallTraceMiddleware().on_call_tool(call, answer)) == REPLY
+    finally:
+        read_door.ATTEMPT.reset(token)
+    assert where == [in_the_door] * 4, "the start, the end, the counter of calls and the ledger's row"
+    assert attempt is None or list(attempt.timings) == ["sign_in", "trace", "back"]
+
+
+@pytest.mark.parametrize(("comes", "waits", "ends"), [
+    ("before the copy", 30, ["caller", "its end", "copy", "kept"]),
+    ("before the comparison", 30, ["copy", "caller", "its end", "kept"]),
+    ("before the copy", 0.01, ["caller", "copy", "kept", "its end"]),
+], ids=["the copy waits", "the comparison waits", "neither waits for ever"])
+def test_a_copy_and_its_comparison_wait_while_the_door_serves_a_caller(on, monkeypatch, comes, waits, ends):
+    """Catches a caller's read that takes longer because the door reads and compares a copy at the same time."""
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_RECORD_MEMORY", "shadow")
+    monkeypatch.setattr(DOOR, "routes", read_door.Routes({"read_page": "read_memory"}))
+    monkeypatch.setattr(DOOR, "shadowed", read_door.Routes({"query_records": "record_memory"}))
+    monkeypatch.setattr(read_door_process, "QUIET_SECONDS", waits)
+    order, keep = [], DOOR.shadow.keep
+    monkeypatch.setattr(DOOR.shadow, "keep", lambda *args, **kwargs: order.append("kept") or keep(*args, **kwargs))
+
+    async def scenario():
+        reads, goes_on, callers = asyncio.Event(), asyncio.Event(), []
+
+        async def engine(attempt):
+            if attempt.shadow:
+                order.append("copy")
+                if comes == "before the comparison":
+                    callers.append(asyncio.create_task(on.read()))
+                    await reads.wait()
+            else:
+                order.append("caller")
+                reads.set()
+                await goes_on.wait()
+                order.append("its end")
+            return mcp(REPLY)
+
+        async with on:
+            on.engine = engine
+            on.door._next_sample["read_memory"] = float("inf")  # no comparison but the one of the copy
+            if comes == "before the copy":
+                callers.append(asyncio.create_task(on.read()))
+                await reads.wait()
+            await on.read("query_records")
+            for _ in range(20 if waits > 1 else 1000):  # long enough for a copy that does not wait
+                await asyncio.sleep(0.01)
+                if len(order) == len(ends) - 1 and waits < 1:
+                    break
+            goes_on.set()
+            await asyncio.gather(*callers, *on.door._copies)
+
+    asyncio.run(scenario())
+    assert order[:len(ends)] == ends
+
+
 def test_a_read_waits_for_an_engine_that_is_out_of_time_three_times_and_then_not_again(on, monkeypatch):
     """Catches a slow engine that makes every read of a command wait for the whole limit, and a rest that nobody sees."""
     monkeypatch.setattr(read_door, "BUDGET_MS", 40)
@@ -462,6 +538,8 @@ def test_a_request_that_came_at_once_has_the_whole_budget_of_its_command(name):
     assert budget - 50 < attempt.remaining_ms() <= budget and not attempt.late(read_door.SEND_MS)
     attempt.until -= (waits - read_door.SEND_MS / 2) / 1000
     assert attempt.late(read_door.SEND_MS), "the reply would come when the worker has the request"
+    attempt.until += (waits + 1000) / 1000
+    assert attempt.remaining_ms() > budget + 500, "the ingress waits longer when the worker needs longer"
 
 
 def test_a_wrong_reply_to_the_hook_takes_its_recall_from_the_door_and_leaves_the_mcp_one(hooks):
@@ -691,6 +769,89 @@ def test_the_ingress_waits_for_a_reply_on_its_way_and_no_longer(on, after):
         runner.run(scenario())
 
 
+def took(door, command, *seconds, status=200, whole=True):
+    """The worker answered one read of ``command`` that the door had passed, in each of these times."""
+    for each in seconds:
+        copy = read_door_ingress.Copy(b"", command, "deadline", door._count_handed_back)
+        copy.status, copy.whole = status, whole
+        copy._started -= each
+        copy.end()
+
+
+def test_a_command_may_take_as_long_in_the_door_as_the_worker_takes_for_it(on, monkeypatch):
+    """Catches a read that is given up after a second while the worker needs three, a worker that hung once and so lets
+    every later read wait for a dead engine, and a hook that waits longer because the worker is slow."""
+    door = on.door
+
+    def limit(command="read_memory"):
+        return round(door.limit_ms(command), -2)
+
+    took(door, "read_memory", 2, 2)
+    assert limit() == read_door.BUDGET_MS, "two answers say nothing yet"
+    took(door, "read_memory", 2, status=401)
+    took(door, "read_memory", 2, whole=False)
+    assert limit() == read_door.BUDGET_MS, "nor does one that was refused or cut short"
+    took(door, "read_memory", 2)
+    assert limit() == 2000 and limit("record_memory") == read_door.BUDGET_MS and limit("ask_memory") == 2000
+    assert door.status()["limit_ms"]["read_memory"] == round(door.limit_ms("read_memory"))
+    took(door, "read_memory", 600)
+    assert door.limit_ms("read_memory") == pytest.approx((3 * 2000 + read_door.MOST_MS) / 4, abs=50), (
+        "one that hung counts as the most and no more")
+    took(door, "read_memory", *[600] * 50)
+    assert limit() == read_door.MOST_MS
+    took(door, "read_memory", *[0.1] * read_door_ingress.WORKER_TIMES)
+    assert limit() == read_door.BUDGET_MS, "only the last ones count, and no quick worker shortens the limit"
+    for command in read_door.REST_COMMANDS:
+        took(door, command, 5, 5, 5)
+        assert limit(command) == read_door.budget_ms(command)
+    took(door, "ask_memory", 5, 5, 5)
+    assert limit("ask_memory") == read_door.MOST_MS
+    with monkeypatch.context() as later:
+        later.setattr(read_door_ingress, "WORKER_TIMES_SECONDS", 0)
+        assert limit("ask_memory") == read_door.budget_ms("ask_memory"), "an old time says nothing of now"
+    door.advertise(None, release="another")
+    assert limit("ask_memory") == read_door.budget_ms("ask_memory")
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_the_ingress_waits_that_long_and_tells_the_door(on, answers):
+    """Catches a longer limit that only one of the two processes knows: the other one gives the read up at the old one."""
+    on.door._worker_times["read_memory"].extend([(time.monotonic(), 2000.0)] * 3)
+    waits = 2000 + read_door.SILENCE_MS
+    told = []
+
+    async def door(scope, receive, send):
+        await receive()
+        told.append((read_door.waits_until(scope) - time.monotonic()) * 1000)
+        await (asyncio.sleep(1.9) if answers else out_of_time())
+        await send({"type": "http.response.start", "status": 200, "headers": [
+            (b"content-type", b"application/json"), (read_door.OUTCOME_HEADER, read_door.SERVED)]})
+        await send({"type": "http.response.body", "body": mcp(REPLY)})
+
+    async def scenario():
+        async with on:
+            on.gate, on.door._sampling = door, True
+            assert await on.read() == ("served" if answers else "door_silent")
+            assert asyncio.get_running_loop().time() == pytest.approx(
+                1.9 if answers else (waits + read_door.SEND_MS) / 1000, abs=0.001)
+
+    with asyncio.Runner(loop_factory=Leaps) as runner:
+        runner.run(scenario())
+    assert waits - 500 < told[0] <= waits
+
+
+def test_the_comparison_of_a_served_reply_says_how_long_the_worker_takes(on):
+    """Catches a limit that is known only while the door hands reads back, so that it falls once the door keeps up."""
+    async def scenario():
+        async with on:
+            assert await on.read() == "served"
+            await on.compared()
+            [(_, ms)] = on.door._worker_times["read_memory"]
+            assert 0 < ms < read_door.MOST_MS
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize(("outcome", "after", "longest"), [
     (read_door.SERVED, read_door.SILENCE_MS - 1, read_door.SILENCE_MS),
     (read_door.SERVED, read_door.SILENCE_MS + 1, read_door.SILENCE_MS),
@@ -749,6 +910,38 @@ def test_a_reply_leaves_only_while_the_ingress_waits_for_it(on, offered, until, 
 
     asyncio.run(scenario())
     assert on.in_door == ["read_page"] and len(on.recorded) == (way == b"served")
+
+
+def test_the_parts_of_the_time_in_the_door_make_up_all_of_it(on, monkeypatch):
+    """Catches a wait in the door that the status gives no name, and a read that ran out of time without a word of where."""
+    monkeypatch.setattr(DOOR, "_spent", {})
+
+    def slowly(end):
+        def engine(attempt):
+            attempt.command = "read_memory"
+            time.sleep(0.02)
+            attempt.lap("engine")
+            time.sleep(0.02)
+            return end(attempt)
+        return engine
+
+    async def scenario():
+        async with on:
+            on.engine = slowly(leaves_a_row)
+            assert await on.read() == "served"
+            on.engine = slowly(passes_for("budget"))
+            assert await on.read() == "budget"
+
+    asyncio.run(scenario())
+    found = DOOR.status()
+    spent = {line["end"]: line["parts"] for line in found["spent_ms"]}
+    assert list(spent["served"]) == ["arrive", "engine", "reply", "send", "wall"]
+    assert list(spent["budget"]) == ["arrive", "engine", "pass", "send", "wall"]
+    for end, last in (("served", "reply"), ("budget", "pass")):
+        means = {part: ms["mean"] for part, ms in spent[end].items()}
+        assert means["engine"] >= 20 and means[last] >= 20
+        assert means.pop("wall") == pytest.approx(sum(means.values()), abs=0.1)
+    assert found["timings_ms"] == spent["served"], "the replies that left"
 
 
 def test_a_read_runs_until_its_rows_are_in_the_queue(on, monkeypatch):

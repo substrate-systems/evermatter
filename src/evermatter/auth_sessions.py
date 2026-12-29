@@ -809,10 +809,22 @@ class _LocalFileBackend:
         self.store = FileTreeStore(data_directory=self.directory)
 
     async def get(self, key: str, *, collection: str | None = None) -> dict[str, Any] | None:
+        """Read a record as ``FileTreeStore.get`` does, but on the thread that asks.
+
+        That method hands each of its seven steps to another thread. Every request checks its login three times, with two
+        to four records each time. So on a busy machine a quick read waited longest for all those turns. The file is
+        small, and the last request read it too, so to read it here takes less time than one hand-over does.
+        """
+        path = (self.directory / (collection or self.store.default_collection) / f"{key}.json").resolve()
+        if not path.is_relative_to(self.directory):
+            raise SessionStoreUnavailable("session record lies outside its store")
         try:
-            return await self.store.get(key, collection=collection)
+            entry = self.store._serialization_adapter.load_json(json_str=path.read_text(encoding="utf-8"))  # noqa: SLF001
+        except FileNotFoundError:
+            return None
         except DeserializationError as error:
             raise UnreadableRecord("session record file is damaged") from error
+        return None if entry.is_expired else dict(entry.value)
 
     async def put(
         self,

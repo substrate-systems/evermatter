@@ -243,7 +243,7 @@ def test_a_door_that_ends_takes_no_new_request_and_waits_for_the_one_that_runs()
     assert door.takes(read_door.Attempt(), {}, b"", compares=True) and not door.idle()
     door.close()
     assert not door.takes(read_door.Attempt(), {}, b"", compares=True) and not door.idle()
-    door.finished(SimpleNamespace(served=False, reason="late"), taken=True)
+    door.finished(read_door.Attempt(reason="late"), taken=True)
     assert door.idle()
     assert (read_door.budget_ms("read_memory") + read_door.SILENCE_MS) / 1000 <= FINISH_SECONDS < LEAVE_SECONDS - LOCK_SECONDS
 

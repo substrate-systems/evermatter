@@ -644,12 +644,13 @@ with the next try or upgrade.
 **On, and back.** In `shadow` the engine answers nobody, and the status counts how its replies compare with Python's.
 `blocks_a_switch` under `this_release` names what still forbids a switch. `if_on_ms` says how long callers would have
 waited at most with the command `on`, for each of four time limits, and `worker` in it how long they did wait. The time
-to write the receipt is not in it, because a copy writes none. The limit of this release is 2,000 ms (`budget_2000`) for
-searches and recalls over MCP, 1,000 ms (`budget_1000`) for page reads, records queries and searches over REST
-(`ask_memory_rest`), and 300 ms (`budget_300`) for the recalls over REST that the hook of a coding agent makes
-(`activate_context_rest`). `means` names the limit of the
-command, and no setting changes it. Switch a command on only when, in `if_on_ms` under `this_release`, the `p95` of its
-limit is under one second, and neither it nor the `p50` is above that of `worker`. Design D10 of
+to write the receipt is not in it, because a copy writes none. The least limit of this release is 2,000 ms
+(`budget_2000`) for searches and recalls over MCP, 1,000 ms (`budget_1000`) for page reads, records queries and searches
+over REST (`ask_memory_rest`), and 300 ms (`budget_300`) for the recalls over REST that the hook of a coding agent makes
+(`activate_context_rest`). `means` names the limit of the command, and no setting changes it. While Python is slower
+than that for a command over MCP, the limit is the mean of Python's last answers, up to 3,000 ms. `limit_ms` in the
+`ingress` part of the status shows it. Switch a command on only when, in `if_on_ms` under `this_release`, the `p95` of
+its limit is under one second, and neither it nor the `p50` is above that of `worker`. Design D10 of
 `move-the-evermatter-core-to-rust` names what else to look at first, such as the memory of the door.
 
 Use `this_release` for one command and the current `judge`. Wait for the ingress to send any

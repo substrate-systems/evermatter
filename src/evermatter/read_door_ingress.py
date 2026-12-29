@@ -15,7 +15,7 @@ import functools
 import json
 import secrets
 import time
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -33,6 +33,9 @@ COPIES = 8
 #: served one of its command, or a shadowed recall, for which it may build a whole map. So the first take at most a
 #: fiftieth of one worker thread, and the second a tenth of it. What the second waited for the table of titles is no work.
 SAMPLE_PAUSE, MAP_PAUSE = 50, 10
+#: The answers of the worker that say how long a command may take in the door (``DoorUpstream.limit_ms``): the last so many,
+#: none of them older than half an hour, because the load of this machine changes, and fewer than three say nothing.
+WORKER_TIMES, WORKER_TIMES_SECONDS, ENOUGH_WORKER_TIMES = 20, 1800.0, 3
 #: What a door does after so many deadlines in a row, or under memory pressure: it rests, and then it tries again.
 DEADLINES = 3
 #: The names that rest after fewer. The hook of a coding agent stops asking for a while after two fetches in a row that
@@ -268,6 +271,9 @@ class DoorUpstream:
         #: The reads that the running release's door passed, by command and reason: how many, how many of them the
         #: worker answered whole, and its time for those.
         self._handed_back: dict[tuple[str, str], list[float]] = {}
+        #: When the worker last answered each command whole, and how long it took.
+        self._worker_times: defaultdict[str, deque[tuple[float, float]]] = defaultdict(
+            lambda: deque(maxlen=WORKER_TIMES))
         self._release: str | None = None
         #: The rest of each command that is on. A command whose reads are quick says nothing about a slow one's.
         self._rests = _Rests()
@@ -296,6 +302,7 @@ class DoorUpstream:
         if release is not None and release != self._release:
             self._release = release
             self._handed_back.clear()
+            self._worker_times.clear()
             self._rests.clear()
         self.routes, self._shadows = routes, shadowed is not None
         if shadowed is not None:
@@ -356,14 +363,14 @@ class DoorUpstream:
         return header, Copy(body, command, reason, missed)
 
     async def _ask(self, command: str, request: httpx.Request) -> tuple[None, DoorReply] | tuple[str, None]:
-        """The door's reply within its budget, or why there is none. The door learns when this stops waiting.
+        """The door's reply within its limit, or why there is none. The door learns when this stops waiting.
 
         A process that stood still finds that wait over before it has read what came by then, and the door has written that
         reply down. So it looks once more, for as long as a reply may take to come. A large one that the door has begun to
         send by then gets as long again as a silence may last to come whole.
 
         A door that is silent past a time of the command's own is late for that command alone, which then rests."""
-        seconds = (read_door.budget_ms(command) + read_door.silence_ms(command)) / 1000
+        seconds = (self.limit_ms(command) + read_door.silence_ms(command)) / 1000
         request.headers[read_door.UNTIL_HEADER.decode("ascii")] = f"{time.monotonic() + seconds:.4f}"
         begun: list[httpx.Response] = []
 
@@ -408,6 +415,25 @@ class DoorUpstream:
             self._closing.add(closing)
             closing.add_done_callback(self._closing.discard)
 
+    def limit_ms(self, command: str) -> float:
+        """How long the door may take for a read of this command now.
+
+        A read that runs out of time costs its caller this limit and the worker's whole answer. So the limit is about what
+        the worker's answer costs, by the mean of its last ones: then no caller waits much longer than twice as long as
+        without a door, and none gives up on the door while the worker would need far longer. It is never below the
+        command's own budget and never above ``MOST_MS``. A caller over REST has a limit of its own, which no time of the
+        worker's moves."""
+        least, now = read_door.budget_ms(command), time.monotonic()
+        recent = [ms for at, ms in self._worker_times[command] if now - at < WORKER_TIMES_SECONDS]
+        if command in read_door.REST_COMMANDS or len(recent) < ENOUGH_WORKER_TIMES:
+            return least
+        return max(least, sum(recent) / len(recent))
+
+    def _worker_took(self, copy: Copy) -> None:
+        """Note the worker's time for one whole answer, without what it only waited because nobody waits for a comparison.
+        One that hung counts as the longest limit and no more."""
+        self._worker_times[copy.command].append((time.monotonic(), min(copy.ms - copy.waited, read_door.MOST_MS)))
+
     def _count_handed_back(self, copy: Copy, reason: str) -> None:
         """Count a read that the door passed, with the worker's time for it, once the worker let its caller in."""
         if reason in read_door.OUTSIDE or not _let_in(copy):
@@ -417,6 +443,7 @@ class DoorUpstream:
         if copy.whole:
             line[1] += 1
             line[2] += copy.ms
+            self._worker_took(copy)
 
     def handed_back(self) -> list[dict[str, Any]]:
         """The reads of the commands that are on which the door passed, as ``Shadow.handed_back`` lists those in shadow."""
@@ -447,6 +474,8 @@ class DoorUpstream:
         def ended(_task: asyncio.Task[None]) -> None:
             now = time.monotonic()
             self._sampling, self._next_sample[sample.command] = False, now + SAMPLE_PAUSE * (now - began)
+            if sample.whole:
+                self._worker_took(sample)
 
         self._start(sample, scope, target, headers, ask_worker).add_done_callback(ended)
 
@@ -588,6 +617,8 @@ class DoorUpstream:
             "advertised": None if self.routes is None else self.routes.as_json(),
             "served": self._served,
             "passes": dict(sorted(self._passes.items())),
+            # How long the door may take now for each command that was offered to it.
+            "limit_ms": {command: round(self.limit_ms(command)) for command in sorted(self._worker_times)},
             # The worker answers these commands at once. The first read after ``until`` tries the door again.
             "resting": {command: rest.as_json() for command, rest in sorted(self._rests.items()) if rest.reason is not None},
             # The served replies that were to be compared with the worker's, by what became of that. The results stand in
