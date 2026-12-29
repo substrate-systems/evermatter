@@ -4145,7 +4145,7 @@ def _check_unprocessed_sources(
             "signal_version": content_hash(_page_signal_version(page) + coverage.signal())[:16],
             # The capture date, or the floor the projection sorts last, as every
             # other dated family publishes it.
-            "due_since": (captured or dt.date.min).isoformat(),
+            "due_since": temporal.reached(captured or dt.date.min).isoformat(),
             **(source_coverage.context(vault_root, page, coverage) if source_context else {}),
         }
         age_days: int | None = None
@@ -4270,7 +4270,7 @@ def _check_uncompiled_episodes(
                     "captured": coverage.captured,
                     # The capture date, or the floor the projection sorts last. No grace
                     # period: the consumer filters by age.
-                    "due_since": (captured or dt.date.min).isoformat(),
+                    "due_since": temporal.reached(captured or dt.date.min).isoformat(),
                     "decided": coverage.decided,
                     "open": len(coverage.open),
                     # The live revision's path names its content (the filename holds the digest).
@@ -8305,7 +8305,7 @@ def _check_supersession_integrity(
                                 "defect": "dangling_pointer",
                                 "pointer": pointer,
                                 "target": _supersession_link_target(raw),
-                                "due_since": (
+                                "due_since": temporal.reached(
                                     _parse_fm_date(
                                         page.frontmatter.get("updated")
                                         or page.frontmatter.get("created")
@@ -8402,7 +8402,7 @@ def _multi_headed_chain_findings(
                     "defect": "multi_headed_chain",
                     "heads": heads,
                     "members": sorted(members),
-                    "due_since": (
+                    "due_since": temporal.reached(
                         (
                             _parse_fm_date(
                                 page.frontmatter.get("updated") or page.frontmatter.get("created")

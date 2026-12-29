@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import time
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -546,6 +547,24 @@ def test_source_adoption_keeps_global_due_counts(vault: Path) -> None:
     assert after["categories"]["unprocessed_source"] == before["categories"]["unprocessed_source"] + 12
     assert after["total"] == before["total"] + 12
     assert "due_state" not in response
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="platform lacks local-zone control")
+def test_a_source_counts_at_once_where_the_local_day_is_ahead_of_utc(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defect: a Source is stamped with the local day, and the count left it out until UTC reached that day."""
+    _seed(vault)
+    before = due_state_module.served(vault)["categories"].get("unprocessed_source", 0)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setenv("TZ", "<+23>-23:59")
+            time.tzset()
+            assert dt.date.today() > dt.datetime.now(dt.UTC).date()
+            _adopt(vault, count=2)
+            assert due_state_module.served(vault)["categories"]["unprocessed_source"] == before + 2
+            due_state_module.reconcile(vault)
+            assert due_state_module.served(vault)["categories"]["unprocessed_source"] == before + 2
+    finally:
+        time.tzset()
 
 
 def test_reconcile_refreshes_global_counts_after_an_outside_write(vault: Path) -> None:

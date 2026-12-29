@@ -35,7 +35,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from . import note_cohesion, note_types, project_membership, semantic_authoring
+from . import note_cohesion, note_types, project_membership, semantic_authoring, temporal
 
 if TYPE_CHECKING:
     from . import lifecycle_statuses
@@ -297,7 +297,7 @@ def finding(
             "review_partition": CATEGORY,
             "project": subject.project,
             "home_folder": subject.folder,
-            "due_since": asked_on.isoformat(),
+            "due_since": temporal.reached(asked_on).isoformat(),
         },
     )
 

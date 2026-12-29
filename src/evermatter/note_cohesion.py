@@ -181,7 +181,7 @@ def finding(
             "units": units,
             "step_units": step,
             "next_step_units": next_step,
-            "due_since": due_since.isoformat(),
+            "due_since": temporal.reached(due_since).isoformat(),
         },
     )
 

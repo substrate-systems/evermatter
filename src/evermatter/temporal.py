@@ -82,6 +82,15 @@ def now() -> dt.datetime:
     return dt.datetime.now().astimezone().replace(microsecond=0)
 
 
+def reached(day: dt.date) -> dt.date:
+    """`day`, a date that records something that already happened, never later than the current UTC date.
+
+    Writers stamp their own local date, and that is a day ahead of UTC for part of each day east of it. A count that
+    compares dates with the UTC date would read such a stamp as a day still to come and leave its item out.
+    """
+    return min(day, now().astimezone(dt.UTC).date())
+
+
 def stamp(value: dt.date) -> str:
     """Render a `date` or `datetime` in canonical frontmatter form.
 
