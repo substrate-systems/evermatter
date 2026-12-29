@@ -13,6 +13,7 @@ from evermatter import (
     epistemic_graph,
     freshness,
     memory_refs,
+    recall_policy,
     relation_queue,
     review_state,
     semantic_contract,
@@ -1189,9 +1190,9 @@ def test_a_second_list_measures_only_the_pages_that_changed(
     assert set(relation_list_measures._KEPT[str(root)][1]) == set(pages) - {pages[2]}
 
     # A kept measurement never stands in for the reader's own admission of the page.
-    admits = epistemic_graph._recall_path_allowed
+    admits = recall_policy.admitted_among
     with monkeypatch.context() as closed:
-        closed.setattr(epistemic_graph, "_recall_path_allowed", lambda *args: args[1] != pages[3] and admits(*args))
+        closed.setattr(recall_policy, "admitted_among", lambda *args: admits(*args) - {pages[3]})
         assert pages[3] in relation_list_measures._KEPT[str(root)][1]
         withheld = index.relation_review_batch(limit_pages=50, limit_per_page=50)
         relation_list_measures.clear()
@@ -1255,6 +1256,87 @@ def test_a_list_that_ran_out_of_time_goes_on_from_the_pages_it_measured(
         not_reached.append(whole["coverage"].get("pages_not_reached", 0))
     assert not_reached == [7, 2, 0]
     assert whole["coverage"]["eligible_pages"] == 12
+
+
+def test_the_list_reads_its_pages_in_blocks_and_answers_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the list steps through its pages one row at a time, which beside busy threads used up its whole time."""
+    from evermatter import relation_list_measures
+    from evermatter.query_engine import packed
+
+    root = tmp_path / "vault"
+    pages = [f"{KB}/page-{name}.md" for name in ("a", "B", "é", "z z", "10", "9", "c", "d", "e", "f", "g")]
+    for number, rel in enumerate(pages):
+        near = pages[(number + 1) % len(pages)].removesuffix(".md")
+        _write(root, rel, f"---\ntype: insight\nstatus: active\n---\n# Page {number}\n\nSee [[{near}]].\n")
+    monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", lambda *_args, **_kwargs: {})
+    _warm_identity_authority(root, monkeypatch)
+    index = epistemic_graph.EpistemicGraphIndex(root)
+    blocks = []
+    rows, too_large = packed.rows, []
+
+    def counted(conn, sql, parameters, width, **options):
+        if too_large and parameters[-1] > too_large[0]:
+            error = sqlite3.DataError("string or blob too big")
+            error.sqlite_errorcode = sqlite3.SQLITE_TOOBIG
+            raise error
+        # A block that sorts reads every page of the vault first, so a list of many blocks costs their square.
+        plan = [step[3] for step in conn.execute(f"EXPLAIN QUERY PLAN {sql}", parameters)]
+        assert not [step for step in plan if "TEMP B-TREE" in step], plan
+        found = rows(conn, sql, parameters, width, **options)
+        blocks.append(len(found))
+        return found
+
+    monkeypatch.setattr(packed, "rows", counted)
+
+    def read(size: int) -> dict[str, Any]:
+        blocks.clear()
+        relation_list_measures.clear()
+        monkeypatch.setattr(epistemic_graph, "_RELATION_PAGES_PER_STEP", size)
+        answer = index.relation_review_batch(limit_pages=50, limit_per_page=50)
+        assert answer["status"] == "available" and answer["groups"]
+        return answer
+
+    whole = read(500)
+    assert blocks == [11] and whole["coverage"]["eligible_pages"] == 11
+    assert read(4) == whole and blocks == [4, 4, 3]
+    assert read(11) == whole and blocks == [11, 0]
+    # A block that is too large for one value is read again in halves.
+    too_large.append(3)
+    assert read(8) == whole and blocks == [2, 2, 2, 2, 2, 1]
+
+
+def test_access_rules_that_change_during_the_list_end_it_without_an_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the list shows a page that the owner closed while the list was read."""
+    from evermatter import activation
+
+    root = tmp_path / "vault"
+    pages = [f"{KB}/page-{name}.md" for name in "abc"]
+    for number, rel in enumerate(pages):
+        near = pages[(number + 1) % 3].removesuffix(".md")
+        _write(root, rel, f"---\ntype: insight\nstatus: active\n---\n# Page {number}\n\nSee [[{near}]].\n")
+    monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", lambda *_args, **_kwargs: {})
+    _warm_identity_authority(root, monkeypatch)
+    index = epistemic_graph.EpistemicGraphIndex(root)
+    measure, closing = activation.measure_document, [True]
+
+    def close_one(*args, **kwargs):
+        if closing:
+            closing.clear()
+            (root / "Knowledge Base/_access.yaml").write_text(
+                "excluded:\n  - Notes/Insights/page-c.md\n", encoding="utf-8"
+            )
+        return measure(*args, **kwargs)
+
+    monkeypatch.setattr(activation, "measure_document", close_one)
+    ended = index.relation_review_batch(limit_pages=50, limit_per_page=50)
+    assert (ended["status"], ended["cut_short"]) == ("warming", "rules_moved") and not ended["groups"]
+    _warm_identity_authority(root, monkeypatch)
+    after = index.relation_review_batch(limit_pages=50, limit_per_page=50)
+    assert after["status"] == "available" and after["coverage"]["eligible_pages"] == 2
 
 
 def test_a_vocabulary_file_that_cannot_be_read_leaves_the_list_available(

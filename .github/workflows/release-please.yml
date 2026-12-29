@@ -30,6 +30,12 @@ concurrency:
   group: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run && github.ref == format('refs/tags/{0}', inputs.tag) && format('release-publish-{0}', inputs.tag) || format('release-please-{0}', github.run_id) }}
   cancel-in-progress: false
 
+# The tools that build every image of a release. No bot proposes new versions of these: raise them here by hand.
+env:
+  BUILDKIT_IMAGE: moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+  # Version 1.13.0. Docker reads the digest and ignores the tag.
+  SBOM_SCANNER: docker/buildkit-syft-scanner:stable-1@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430
+
 jobs:
   # Every run finds the release it serves and checks which of its artifacts are
   # present. Only a run on the release tag publishes, so every attestation
@@ -64,6 +70,8 @@ jobs:
           fetch-depth: 0
 
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
 
       - name: Install distribution filename parser
         run: python3 -m pip install -r infra/scripts/release-packaging.txt
@@ -777,6 +785,11 @@ jobs:
           maturin-version: ${{ steps.source.outputs.maturin }}
           target: ${{ matrix.target }}
           manylinux: "2014"
+          # Both are version 2026.12.26-1.
+          container: >-
+            quay.io/pypa/${{ startsWith(matrix.target, 'aarch64-')
+            && 'manylinux2014_aarch64@sha256:e4d7d26b1d37a6b0d7a81375578c40f30caeed714f4c4e4ef0d2bce2468dc8db'
+            || 'manylinux2014_x86_64@sha256:f81113e126974508e12937930bb5a5bcee46584068c63bad39b0c2f55b9ed302' }}
           args: --release --locked --manifest-path native/read-engine/Cargo.toml --out engine-wheels
 
       - name: Install uv
@@ -927,6 +940,8 @@ jobs:
         run: python3 -m pip install -r .release-tools/infra/scripts/release-packaging.txt
 
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         if: ${{ env.DRY_RUN != 'true' }}
         with:
@@ -1052,7 +1067,7 @@ jobs:
           build-args: |
             EVERMATTER_RELEASE_BUILD_TIME=${{ steps.meta.outputs.build_time }}
           provenance: mode=min,version=v0.2
-          sbom: true
+          sbom: generator=${{ env.SBOM_SCANNER }}
           outputs: type=image,name=ghcr.io/substrate-systems/evermatter,push-by-digest=true,push=${{ env.DRY_RUN != 'true' }}
           labels: |
             org.opencontainers.image.revision=${{ steps.meta.outputs.source_commit }}
@@ -1071,7 +1086,7 @@ jobs:
           build-contexts: repository=.
           platforms: linux/${{ matrix.arch }}
           provenance: mode=min,version=v0.2
-          sbom: true
+          sbom: generator=${{ env.SBOM_SCANNER }}
           outputs: type=image,name=ghcr.io/substrate-systems/evermatter-cellctl,push-by-digest=true,push=${{ env.DRY_RUN != 'true' }}
           labels: |
             org.opencontainers.image.revision=${{ steps.meta.outputs.source_commit }}
@@ -1091,7 +1106,7 @@ jobs:
           build-contexts: repository=.
           platforms: linux/${{ matrix.arch }}
           provenance: mode=min,version=v0.2
-          sbom: true
+          sbom: generator=${{ env.SBOM_SCANNER }}
           outputs: type=image,name=ghcr.io/substrate-systems/evermatter-key-custodian,push-by-digest=true,push=${{ env.DRY_RUN != 'true' }}
           labels: |
             org.opencontainers.image.revision=${{ steps.meta.outputs.source_commit }}
@@ -1110,7 +1125,7 @@ jobs:
           target: protected-executor
           platforms: linux/${{ matrix.arch }}
           provenance: mode=min,version=v0.2
-          sbom: true
+          sbom: generator=${{ env.SBOM_SCANNER }}
           outputs: type=image,name=ghcr.io/substrate-systems/evermatter-protected-executor,push-by-digest=true,push=${{ env.DRY_RUN != 'true' }}
           labels: |
             org.opencontainers.image.revision=${{ steps.meta.outputs.source_commit }}
@@ -1130,7 +1145,7 @@ jobs:
           build-contexts: repository=.
           platforms: linux/${{ matrix.arch }}
           provenance: mode=min,version=v0.2
-          sbom: true
+          sbom: generator=${{ env.SBOM_SCANNER }}
           outputs: type=image,name=ghcr.io/substrate-systems/evermatter-release-verifier,push-by-digest=true,push=${{ env.DRY_RUN != 'true' }}
           labels: |
             org.opencontainers.image.revision=${{ steps.meta.outputs.source_commit }}
@@ -1268,6 +1283,8 @@ jobs:
         with:
           image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         if: ${{ env.DRY_RUN != 'true' }}
         with:
@@ -1315,7 +1332,7 @@ jobs:
           target: ${{ matrix.image }}
           platforms: ${{ matrix.platforms }}
           provenance: mode=min,version=v0.2
-          sbom: true
+          sbom: generator=${{ env.SBOM_SCANNER }}
           outputs: type=image,name=ghcr.io/substrate-systems/evermatter,push-by-digest=true,push=${{ env.DRY_RUN != 'true' }}
           labels: |
             org.opencontainers.image.version=${{ steps.meta.outputs.version }}
@@ -1395,6 +1412,8 @@ jobs:
         run: python3 -m pip install -r .release-tools/infra/scripts/release-packaging.txt
 
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         if: ${{ env.DRY_RUN != 'true' }}
         with:

@@ -15,7 +15,7 @@ import json
 import os
 import sqlite3
 import threading
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -229,7 +229,7 @@ class StoreSnapshot:
             # The completed corpus read proves absence too, at this same pinned revision.
             metadata.update(dict.fromkeys(missing))
             return
-        found = {row[0]: PageMeta(*row) for row in self._each(missing, _META_COLUMNS)}
+        found = {row[0]: PageMeta(*row) for row in self._in_steps(missing, _META_COLUMNS, 6, "store_pages_meta")}
         metadata.update((rel, found.get(rel)) for rel in missing)
 
     def page_sources(self) -> Iterator[StoredPage]:
@@ -493,8 +493,8 @@ class StoreSnapshot:
         return found
 
     def held_pages(self, rels: Iterable[str]) -> frozenset[str]:
-        """The paths in ``rels`` that the store holds a page at, read in a few queries."""
-        return frozenset(path for path, in self._each(rels, "path"))
+        """The paths in ``rels`` that the store holds a page at, read in a few steps."""
+        return frozenset(path for path, in self._in_steps(rels, "path", 1, "store_pages"))
 
     def page_paths(self) -> frozenset[str]:
         """The path of every page that the store holds, in one query over the key."""
@@ -607,13 +607,29 @@ class StoreSnapshot:
                 prefix = body.read(limit)
             yield path, prefix
 
+    def _in_steps(self, rels: Iterable[str], columns: str, width: int, table: str) -> list[tuple]:
+        """The ``width`` text and integer ``columns`` of each page in ``rels`` that the store holds.
+
+        Each query returns its pages in one row. Python gives up the interpreter lock at every row that SQLite
+        returns, so beside a busy thread a query of one row a page would wait once a page.
+        """
+        from ..query_engine import packed
+
+        source = self._trusted(table)
+
+        def read(chunk: Sequence[str]) -> list[tuple]:
+            return packed.rows(
+                self.connection, f"SELECT {columns} FROM {source} WHERE path IN ({', '.join('?' * len(chunk))})",
+                chunk, width, plain_prefix=width,
+            )
+
+        return packed.in_chunks(read, list(dict.fromkeys(rels)), KEYS_PER_QUERY)
+
     def _each(
         self, rels: Iterable[str], columns: str, *, source: str | None = None,
     ) -> Iterator[tuple]:
         wanted = list(dict.fromkeys(rels))
-        # Metadata batches use the same covering index as point metadata reads.
-        if source is None:
-            source = self._trusted("store_pages_meta" if columns == _META_COLUMNS else "store_pages")
+        source = source or self._trusted("store_pages")
         for start in range(0, len(wanted), KEYS_PER_QUERY):
             chunk = wanted[start : start + KEYS_PER_QUERY]
             yield from self.connection.execute(

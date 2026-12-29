@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from . import request_budget
+from . import read_door, request_budget
 from .structured_filters import MAX_LIST_VALUES
 
 #: A category search with fewer matches than this names near categories.
@@ -310,6 +310,12 @@ class InUse:
 
 def in_use(vault_root: Any, snapshot: Any, scope: str) -> InUse:
     """The categories that the statements of the search's `scope` carry, read on the counts' `clock`."""
+    found = _in_use(vault_root, snapshot, scope)
+    _tell_cut(found.missing)
+    return found
+
+
+def _in_use(vault_root: Any, snapshot: Any, scope: str) -> InUse:
     from .find import SearchDeadlineReached
     from .vocabulary import usage
 
@@ -331,6 +337,18 @@ def count(store: Store | None, wanted: Sequence[str]) -> Outcome:
     A count stopped by the clock keeps the keys it counted and names the rest missing: it marks no part of
     the search as cut. Without a `store` nothing is counted.
     """
+    outcome = _count(store, wanted)
+    _tell_cut(outcome.missing)
+    return outcome
+
+
+def _tell_cut(missing: str | None) -> None:
+    """Mark a search whose counts the clock stopped: beside a reader without that clock it is no measure."""
+    if missing == SKIPPED_FOR_TIME:
+        read_door.left_to_record(read_door.CUT_SEARCH)
+
+
+def _count(store: Store | None, wanted: Sequence[str]) -> Outcome:
     from .find import RetrievalIndexWarming, SearchDeadlineReached
 
     if store is None:

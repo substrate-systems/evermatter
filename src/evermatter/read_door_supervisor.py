@@ -145,7 +145,7 @@ def status(manager: Any) -> dict[str, Any]:
         found = manager.read_door.status()
         door = {**(found["door"] or {})}
         for command, reasons in (door.get("on_unproven") or {}).items():
-            found["summary"] += f"; {command} is on, and its comparisons in this release forbid that: {'; '.join(reasons)}"
+            found["summary"] += f"; {command} is on, and its comparisons in this release name against that: {'; '.join(reasons)}"
             if command not in (door.get("withdrawn") or {}):
                 found["summary"] += ". This is a warning: the door serves the command without that evidence"
         for command, gone in (door.get("withdrawn") or {}).items():

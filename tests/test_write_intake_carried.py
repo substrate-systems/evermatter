@@ -365,6 +365,23 @@ def test_a_corrected_place_closes_its_row_by_the_redeem_that_the_refusal_names(
     assert not _open(client.vault, ref)
 
 
+@pytest.mark.parametrize(("code", "wrong"), [
+    ("SUPERSEDE_TARGET_NOT_FOUND", "The ladder is oka."), ("UNIT_NOT_FOUND", "oka"),
+])
+def test_a_corrected_replaces_closes_its_row_by_the_redeem(client: _Client, code: str, wrong: str) -> None:
+    """Defect: the refusal of add_observation did not say how to correct the line that it names."""
+    client.land("create_note", {"title": "Ladder", "content": _PLACES, **_ALONE})
+
+    error = client.refuse(code, "add_observation", {
+        "note": "Ladder", "text": "The ladder is pine.", "category": "fact", "replaces": wrong, "why": "checked today"})
+
+    ref = error["kept"]["ref"]
+    assert "To correct `replaces`, fill it into the redeem in `kept`" in error["message"]
+    saved = client.land("manage_memory", _redeem(ref, {"replaces": "The ladder is oak."}))
+    assert saved["redeemed"] == {"ref": ref, "state": "applied"}
+    assert not _open(client.vault, ref)
+
+
 def test_a_refused_batch_that_is_sent_as_separate_edits_stays_listed(client: _Client) -> None:
     """Each later edit holds a part of the refused save, and none of them holds all of it."""
     outdated = _page(client.mcp)["id"].partition(".")[0] + ".zzzz"
