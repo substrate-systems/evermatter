@@ -355,14 +355,16 @@ _STRUCTURED_WORK_CAPTURE = (
 #: matches. A thing that ends is dated on the day to act by, because the agenda warns only from the week before the
 #: item's date, and its title keeps the true last day, because a recall finds an item by its title.
 _PLANNING_CAPTURE = (
-    "A stated commitment goes in Planning, even without a date. A booked event goes to a dated Records "
-    "collection when one fits. If saving is allowed and no plan exists, first use the planning example "
-    "from records.describe in plans.create. A stated day or period goes in window_start and window_end, "
-    "a deadline in the plan's due field, if declared, else window_end alone. "
-    "A voucher or other thing that ends: item before picture, true last day and giver in the title, "
-    "deadline = the day to book or act by (unstated: two weeks ahead, and say so). "
+    "A stated commitment goes in Planning, even without a date. A booked event goes to a fitting dated Records "
+    "collection. "
+    "With no plan and saving allowed, first pass records.describe's planning example to plans.create. "
+    "A day or period goes in window_start/window_end, a deadline in a declared due field, "
+    "else window_end alone. "
+    "A thing that ends (a voucher): item before picture, true last day and giver in title, "
+    "deadline = the day to act by (to be booked, how early unstated: at least two weeks before the end; say so). "
     "Invent no other date or parent. Put items awaited from others in waiting. "
-    "When one is used, done, dropped or moved, update it at once; extended: title and date, same days."
+    "Used, done, dropped or moved: update at once; "
+    "extended: new last day in title, date as long before it as the text says."
 )
 
 #: What a generated file is worth as a save, positive rule first. Handing a file to the user is the

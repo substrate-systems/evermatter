@@ -1940,16 +1940,16 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
            Route("plan_memory", when={"action": "inspect"}, reverse=_spell_collection_list)], idempotent=True,
           claims=(("plan_memory", "query"),)),
     _tool("add_plan_item", "Add plan item",
-          "Add to a plan. Dates use window_start/window_end. Date a thing that ends (a voucher) on the day to act by, "
-          "in due or window_end alone; its title names the true last day.",
+          "Add to a plan. Dates: window_start/window_end. Date a thing that ends (a voucher) on the day to act by, "
+          "in due or window_end alone; title: the true last day.",
           AddPlanItem, "write", _add_plan_item,
           [Route("plan_memory", when={"action": "add"}, inverse={"response_detail": "detail"})],
           claims=(("plan_memory", "add"),),
           captures=True,
           new_content=True),
     _tool("edit_plan_item", "Edit plan item",
-          "Edit a plan item. Dates use window_start/window_end. Extended: move the title's last day and the date alike. "
-          "body replaces the whole text.",
+          "Edit a plan item. Dates: window_start/window_end. Extended: new last day in title, date as long before it as "
+          "body says. body replaces all text.",
           EditPlanItem, "write", _edit_plan_item,
           [Route("plan_memory", when={"action": "update"}, inverse={"item_id": "plan_item", "response_detail": "detail"},
                  derived=frozenset({"plan_id", "expected_item_version", "expected_container_hash"})),

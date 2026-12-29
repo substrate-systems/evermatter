@@ -776,8 +776,8 @@ _THING_THAT_ENDS = {
     ),
     "edit_plan_item": (
         "When a thing that ends is extended, change in one call the last day in the title, a waiting status to an open one, "
-        "and the date: as many days before the new last day as the old date was before the old one, never the last day "
-        "itself when the old date was earlier. body replaces the whole text: read the item, and send the old text, "
+        "and the date: as long before the new last day as the item's text names, else as the old date was before the old "
+        "last day. body replaces the whole text: read the item, and send the old text, "
         "the old last day included, with the new line. To put an item off to a day, write the day to deferred_until, "
         "or to the field that the plan's follow_up names for it, and leave the item's date. A plan without such a field "
         "gets it from that write. Never add window_start for it. Never settle an item from its date."
