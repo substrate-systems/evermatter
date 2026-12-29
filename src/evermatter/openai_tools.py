@@ -17,8 +17,10 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field, create_model
 
-from . import memory_settings, public_tools, semantic_language_registry, structured_filters
+from . import memory_settings, openai_added_tools, public_tools, semantic_language_registry, structured_filters
 from .envelope import RANGES
+from .openai_added_tools import NEVER as _NEVER
+from .openai_added_tools import NOT_KEPT as _NOT_KEPT
 from .public_tools import TOOLS as TYPED_TOOLS
 from .public_tools import FileHandle, Wire, WireTool
 from .source_corrections import SourceCorrection
@@ -26,9 +28,6 @@ from .source_corrections import SourceCorrection
 #: The server's instructions for this list. Codex counts them once for each tool; the skills hold the rest.
 INSTRUCTIONS = "The person's memory. Call recall_context first for anything about their life or work. Save what lasts."
 
-#: What no tool of this list keeps. OpenAI's rules forbid it to a published plugin, also when the person asks.
-_NEVER = "a payment card, password, key, login code or government identity number"
-_NOT_KEPT = f"Never {_NEVER}."
 _WHICH_MEMORY = "With two memories connected and none chosen, ask which."
 _IDENTITIES = "Write each person or thing that it names as [[Name]]; for one with no page, use find_entity, then create_entity."
 _OWN_COLUMN = "The person's own columns, by name"
@@ -483,7 +482,7 @@ PASSTHROUGH_TEXTS: dict[str, tuple[str, dict[str, str | None]]] = {  # nosemgrep
     ),
 }
 
-TOOLS: dict[str, WireTool] = {tool.name: tool for tool in _TYPED}  # nosemgrep: ep-word-dict -- the closed set of tool names that this list holds.
+TOOLS: dict[str, WireTool] = {tool.name: tool for tool in (*_TYPED, *openai_added_tools.TOOLS)}  # nosemgrep: ep-word-dict -- the closed set of tool names that this list holds.
 
 # --- What this list leaves out ----------------------------------------------------------------
 
@@ -542,16 +541,19 @@ LEFT_OUT: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-dict -- the close
     "Only a memory on the person's own computer does it.": (
         "procedures.approve", "procedures.revoke", "procedures.quarantine", "videos.find",
     ),
+    # `operation_entries` gives this operation no field for the id that the store asks for, so it refuses every caller.
+    "No app can do it yet. A sharing rule does the same: propose_sharing_change, then change_sharing.": (
+        "governance.grant_standing", "governance.revoke_standing",
+    ),
     "UNPLACED": (
         "uploads.status", "review.queued_write", "media.status", "imports.status", "records.import",
-        "connections.resolve_entity", "files.list", "files.trash", "connections.inbound_links",
+        "files.list", "files.trash", "connections.inbound_links",
         "connections.suggest_links", "review.evolution", "records.history", "plans.history", "records.inspect",
-        "plans.inspect", "dataset.query", "governance.list", "governance.explain", "governance.simulate",
-        "review.item_context", "connections.create_entity", "plans.create", "files.move", "files.reclassify",
-        "files.delete", "files.recover", "files.classify", "records.revise", "plans.revise", "records.save_view",
-        "records.bulk_upsert", "imports.cancel", "records.retract", "records.discard", "media.process",
-        "media.retry", "media.reprocess", "media.rename_speakers", "imports.file", "review.redeem_save",
+        "plans.inspect", "governance.list", "governance.explain", "governance.simulate",
+        "plans.create", "files.move", "files.reclassify",
+        "files.classify", "records.revise", "plans.revise", "records.save_view",
+        "imports.cancel", "records.retract", "records.discard", "media.process",
+        "media.retry", "media.reprocess", "review.redeem_save",
         "governance.propose", "governance.commit", "governance.undo", "governance.suspend", "governance.resume",
-        "governance.grant_standing", "governance.revoke_standing", "files.create",
     ),
 }

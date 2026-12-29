@@ -2568,6 +2568,476 @@
         "idempotentHint": false,
         "openWorldHint": false
       }
+    },
+    "find_entity": {
+      "title": "Find a person, place or thing",
+      "description": "Find the page of a person, organization, place or thing by name. Use it before create_entity. For a search by meaning use search_memory.",
+      "inputSchema": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "Such as person or place."
+          },
+          "limit": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    "query_data_file": {
+      "title": "Query a data file",
+      "description": "Ask a question of a kept data file (CSV, TSV or JSON): filter and sort its rows, or get one total. For rows of a collection use query_records.",
+      "inputSchema": {
+        "properties": {
+          "file": {
+            "description": "Path of the kept CSV, TSV or JSON file.",
+            "type": "string"
+          },
+          "record_path": {
+            "type": "string",
+            "description": "Where the rows are in a JSON file, with dots."
+          },
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "filters": {
+            "items": {
+              "properties": {
+                "column": {
+                  "description": "Column or dotted path.",
+                  "type": "string"
+                },
+                "op": {
+                  "default": "eq",
+                  "enum": [
+                    "contains",
+                    "eq",
+                    "exists",
+                    "gt",
+                    "gte",
+                    "icontains",
+                    "in",
+                    "lt",
+                    "lte",
+                    "missing",
+                    "ne",
+                    "nin",
+                    "startswith"
+                  ],
+                  "type": "string"
+                },
+                "value": {}
+              },
+              "required": [
+                "column"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "aggregate": {
+            "type": "string",
+            "description": "count, profile, or a function and a column: sum, avg, min, max, latest or distinct, as avg:price."
+          },
+          "date_column": {
+            "type": "string"
+          },
+          "date_from": {
+            "type": "string"
+          },
+          "date_to": {
+            "type": "string"
+          },
+          "sort_by": {
+            "type": "string"
+          },
+          "descending": {
+            "type": "boolean"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    "read_review_item": {
+      "title": "Read review item",
+      "description": "Read one item of list_review_items in full, before you decide it with decide_review_item.",
+      "inputSchema": {
+        "properties": {
+          "review_item": {
+            "description": "The ref of an item of list_review_items.",
+            "type": "string"
+          },
+          "more": {
+            "type": "string",
+            "description": "From the last reply."
+          }
+        },
+        "required": [
+          "review_item"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    "create_entity": {
+      "title": "Create a page for a person or thing",
+      "description": "Make the page of a person, organization, place or thing. Never a payment card, password, key, login code or government identity number. Look with find_entity first; to add to a page that is there use add_observation.",
+      "inputSchema": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "description": "Such as person, organization, place or product.",
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "relationship": {
+            "type": "string",
+            "description": "To the person, such as dentist."
+          },
+          "affiliation": {
+            "type": "string",
+            "description": "Where they work or belong."
+          },
+          "facts": {
+            "type": "object",
+            "description": "Only the facts that this kind declares, by name. Save others, such as a phone number, with add_observation."
+          },
+          "links": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "relation": {
+                  "type": "string"
+                },
+                "page": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "relation",
+                "page"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "candidate_fingerprint": {
+            "type": "string",
+            "description": "From the refusal, when the person says that it is somebody else."
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    "add_records": {
+      "title": "Add records",
+      "description": "Add or update up to 50 rows of one collection. Never a payment card, password, key, login code or government identity number. Keep what the rows come from with save_source first. For one row use add_record, for a file import_table.",
+      "inputSchema": {
+        "properties": {
+          "collection": {
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "item": {
+                  "description": "The person's own columns, by name.",
+                  "type": "object"
+                },
+                "body": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "effective_at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "item"
+              ],
+              "type": "object"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "type": "array"
+          },
+          "why": {
+            "type": "string"
+          },
+          "expected_container_hash": {
+            "description": "From describe_collection.",
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "description": "Path of the kept original that the rows come from, here or in each row."
+          },
+          "effective_at": {
+            "type": "string",
+            "description": "When the rows took effect, if not now."
+          },
+          "on_reject": {
+            "enum": [
+              "abort",
+              "skip"
+            ],
+            "type": "string",
+            "description": "skip saves the good rows; abort, the default, saves none."
+          }
+        },
+        "required": [
+          "collection",
+          "rows",
+          "why",
+          "expected_container_hash"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    "delete_page": {
+      "title": "Delete page",
+      "description": "Delete a page. restore_page brings it back. A page that others link to stays until the person accepts that the links break; find_linked_pages lists them.",
+      "inputSchema": {
+        "properties": {
+          "page": {
+            "description": "Path or id.",
+            "type": "string"
+          },
+          "force_orphan": {
+            "type": "boolean",
+            "description": "The person accepts that links to the page break."
+          },
+          "force_superseded": {
+            "type": "boolean",
+            "description": "Also an old version that a newer page replaced."
+          },
+          "expected_dead_inbound": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "description": "Pages whose links may break."
+          },
+          "allow_curated": {
+            "type": "boolean",
+            "description": "Also a page of a protected folder."
+          },
+          "recursive": {
+            "type": "boolean",
+            "description": "Also a folder that holds pages."
+          }
+        },
+        "required": [
+          "page"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    "restore_page": {
+      "title": "Restore page",
+      "description": "Bring back a deleted page.",
+      "inputSchema": {
+        "properties": {
+          "trash_path": {
+            "description": "From list_pages.",
+            "type": "string"
+          },
+          "restore_path": {
+            "type": "string",
+            "description": "Another place than before."
+          }
+        },
+        "required": [
+          "trash_path"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    "save_skill_file": {
+      "title": "Save a file of a skill",
+      "description": "Add or replace a text file of a skill, such as a checklist. The skill's main page goes through create_note and edit_note.",
+      "inputSchema": {
+        "properties": {
+          "skill": {
+            "description": "The skill's name, or the path of its page.",
+            "type": "string"
+          },
+          "file": {
+            "description": "Path inside the skill's folder, such as references/checklist.md.",
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace the file that is there."
+          },
+          "preview": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "skill",
+          "file",
+          "text"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    "name_speakers": {
+      "title": "Name speakers",
+      "description": "Give the speakers of a transcript their names.",
+      "inputSchema": {
+        "properties": {
+          "recording": {
+            "description": "Page of the recording.",
+            "type": "string"
+          },
+          "names": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The label, as the page shows it, to the person's name.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "recording",
+          "names"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    "file_import": {
+      "title": "File an import",
+      "description": "Save the files that an import brought in, when check_progress says that it is ready.",
+      "inputSchema": {
+        "properties": {
+          "path": {
+            "description": "The folder that check_progress or observe_transfer names.",
+            "type": "string"
+          },
+          "collection": {
+            "type": "string",
+            "description": "A name for the import, kept when it comes again."
+          },
+          "wait": {
+            "type": "boolean",
+            "description": "false files it in the background."
+          },
+          "more": {
+            "type": "string",
+            "description": "From the last reply."
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
     }
   }
 }
