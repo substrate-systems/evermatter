@@ -408,6 +408,21 @@ def kept_pages() -> dict[str, str]:
                                        "The foreman hoist waits. The hoist costs. The foreman wants a second hoist.\n",
     }
     pages[f"{FOLDER}/Winch notes.md"] = WINCH
+    # One paragraph for each kind of cut: in a wikilink, a bare address (which is text), code, a link's target, and a link that never closes.
+    pages[f"{FOLDER}/Kiln checklist.md"] = "\n\n".join((
+        "# Kiln checklist",
+        "Glazework " + "check the clay. " * 5 + "Check [[Harbor album|the pictures]] before firing.",
+        "Slipwork " + "check the clay. " * 5 + "Write to mailto:workshop@example.com before firing.",
+        "Kilnwork " + "check the clay. " * 5 + "Read `kiln[gas](high)` before firing.",
+        "[the old\ngauge table](Notes/Gauge_(old).md) " + "check the clay. " * 5 + "Then the claywork dries.",
+        "Velnari shows `[[Harbor album]]` and [[Harbor album|Sovren]] before firing.",
+        "Brickwork " + "check the clay. " * 5 + "Check [[Harbor album before firing.",
+    )) + "\n"
+    # A cut link beside words of a script that the engine does not read: no lane of the engine weighs such a trim.
+    pages[f"{FOLDER}/Tile checklist.md"] = (
+        "# Tile checklist\n\nTilework " + "check the clay. " * 5
+        + "\u0421\u043c\u043e\u0442\u0440\u0438 [the old ledger](Notes/Ledger.md) before firing.\n"
+    )
     # Pages that another page replaces, one of them by a page that is gone.
     for name, front in (("Quay rule", ""), ("Quay rule of 2023", 'status: superseded\nsuperseded_by: "[[Quay rule]]"\n'),
                         ("Quay rule of 2022", f'superseded_by: ["[[{FOLDER}/Quay rule of 2023|later]]", "[[{LOST}]]"]\n')):
@@ -464,6 +479,7 @@ DATASETS = {
     ]},
     "manifest.json": [{"held_in_the_northern_warehouse_" * 3: {"goods": f"Tallow {at}", "tonnes": at}} for at in range(400)],
     "levels.csv": "station,level\nHeron gauge,4.2\n",
+    "kiln.json": {"item": "stoneware " + "x" * 190 + " [workshop guide](Notes/Workshop Handbook.md)"},
 }
 
 
@@ -490,6 +506,13 @@ KEPT_SEARCHES = (
     ({"query": "pier planks"}, None),
     ({"query": "buoy"}, None),
     ({"query": "album"}, None),
+    ({"query": "glazework"}, None),
+    ({"query": "claywork"}, None),
+    ({"query": "slipwork"}, None),
+    ({"query": "kilnwork"}, None),
+    ({"query": "velnari"}, None),
+    ({"query": "brickwork"}, None),
+    ({"query": "stoneware"}, None),
     ({"query": "mortar crumbling"}, None),
     ({"query": "caf\u00e9 260"}, None),
     ({"query": "earlier gauge"}, None),
@@ -515,6 +538,7 @@ KEPT_SEARCHES = (
     ({"query": "millrace paddles"}, "page_unported"),
     ({"query": "eel ladders"}, "page_unported"),
     ({"query": "penstock turns"}, "page_unported"),
+    ({"query": "tilework"}, "page_unported"),
     # A page leads the dataset that ranks with it, and takes the only place.
     ({"query": "winch oiled spring"}, None),
     ({"query": "winch oiled spring", "limit": 1}, None),
@@ -927,6 +951,33 @@ def test_a_null_that_python_refuses_is_not_answered_by_the_engine(vault_root, en
             assert oracle.structured_content["result"]["error"]["code"] == "INVALID_ARGUMENT", oracle
             ours = await asyncio.to_thread(engine_search, engine_client, vault_root, args | given)
             assert (ours.status, ours.reason, ours.reply) == ("not_served", "args_unported", None)
+
+    asyncio.run(scenario())
+
+
+def test_the_engine_answers_no_search_of_a_caller_with_restrictions(vault_root, engine):  # noqa: F811
+    """Catches an engine that answers a caller other than the unrestricted owner. Its previews leave half a link out,
+    and such a caller must get the plain cut, which the worker makes and the release gate reads."""
+    engine_client = read_engine_client.ReadEngineClient(engine[1])
+    engine_client.reopen_store(1)
+    args = {"query": "breakwater"}
+
+    def asked(change) -> read_engine_client.EngineReply:
+        frame = owner_frame(vault_root)
+        frame["state"]["search"] = read_engine_search_state.search_frame_state(vault_root)
+        return engine_client.request("search", args, **{**frame, "principal": change(frame["principal"])})
+
+    async def scenario():
+        async with serving() as client:
+            await settled(vault_root, [(await call(client, *PAGES[0]))["path"]])
+            control = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
+            assert (control.status, control.reason) == ("served", None)
+            for change, reason in (
+                (lambda who: {**who, "is_owner": False}, "not_owner"),
+                (lambda who: {**who, "ceiling": {**who["ceiling"], "denied_scope_ids": ["s"]}}, "connector_boundary"),
+            ):
+                refused = await asyncio.to_thread(asked, change)
+                assert (refused.status, refused.reason, refused.reply) == ("not_served", reason, None)
 
     asyncio.run(scenario())
 

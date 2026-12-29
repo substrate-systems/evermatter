@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from . import (
+    bounded_yaml,
     call_spans,
     context_refs,
     memory_refs,
@@ -1725,7 +1726,7 @@ def frontmatter_entry_spans(yaml_text: str) -> dict[str, tuple[int, int]]:
     quoted scalar's span stops at its last byte.
     """
     try:
-        document = vault.yaml.compose(yaml_text)
+        document = bounded_yaml.compose(yaml_text)
     except vault.yaml.YAMLError as error:
         raise FrontmatterSpliceError("INVALID_FRONTMATTER", "frontmatter is invalid") from error
     if document is None:
@@ -1746,7 +1747,7 @@ def frontmatter_entry_spans(yaml_text: str) -> dict[str, tuple[int, int]]:
 
 def frontmatter_string_spans(yaml_text: str) -> dict[tuple[str | int, ...], tuple[str, int, int]]:
     """The locators, values and exact spans of the block's string scalars."""
-    document = vault.yaml.compose(yaml_text, Loader=vault.yaml.SafeLoader)
+    document = bounded_yaml.compose(yaml_text, Loader=vault.yaml.SafeLoader)
     spans: dict[tuple[str | int, ...], tuple[str, int, int]] = {}
     seen: set[int] = set()
 
@@ -1851,7 +1852,7 @@ def splice_frontmatter_fields(
     expected_keys = [name for name in spans if name not in set(delete_fields)]
     expected_keys += [name for name in changes if name not in spans]
     try:
-        spliced = vault.yaml.compose(updated_yaml)
+        spliced = bounded_yaml.compose(updated_yaml)
     except vault.yaml.YAMLError as error:
         raise FrontmatterSpliceError(
             "INVALID_FRONTMATTER", "spliced frontmatter is not valid YAML"
@@ -1906,8 +1907,8 @@ def _block_sequence(text: str, key: str) -> tuple[int, int, str, Any, Any] | Non
     end = match.end(1) + len(vault.frontmatter_line_break(text, match))
     yaml_text = text[start:end]
     try:
-        document = vault.yaml.compose(yaml_text)
-        fields = vault.yaml.safe_load(yaml_text)
+        document = bounded_yaml.compose(yaml_text)
+        fields = bounded_yaml.safe_load(yaml_text)
     except vault.yaml.YAMLError as error:
         raise FrontmatterSpliceError("INVALID_FRONTMATTER", "frontmatter is invalid") from error
     if not isinstance(document, vault.yaml.nodes.MappingNode):
@@ -1922,7 +1923,7 @@ def _block_sequence(text: str, key: str) -> tuple[int, int, str, Any, Any] | Non
 
 def _reparsed(yaml_text: str, expected: Any, key: str) -> None:
     try:
-        parsed = vault.yaml.safe_load(yaml_text)
+        parsed = bounded_yaml.safe_load(yaml_text)
     except vault.yaml.YAMLError as error:
         raise FrontmatterSpliceError(
             "INVALID_FRONTMATTER", "spliced frontmatter is not valid YAML"
@@ -2066,7 +2067,7 @@ def _yaml_head_scalar(transition_id: str) -> str:
     YAML claims. That reasoning is what produced the bug.
     """
     try:
-        if vault.yaml.safe_load(f"v: {transition_id}")["v"] == transition_id:
+        if bounded_yaml.safe_load(f"v: {transition_id}")["v"] == transition_id:
             return transition_id
     except (vault.yaml.YAMLError, KeyError, TypeError):
         pass
@@ -2103,7 +2104,7 @@ def render_manifest_audit_head(
     audit_node = collections._validate_audit_source(text, profile.manifest_audit_property)
     try:
         parsed, _body, marker = vault.parse_frontmatter(bom + text, strict=True)
-        document = vault.yaml.compose(frontmatter)
+        document = bounded_yaml.compose(frontmatter)
     except (vault.FrontmatterError, vault.yaml.YAMLError) as error:
         raise collections.CollectionError(
             "INVALID_COLLECTION_MANIFEST", "manifest requires valid frontmatter"
@@ -4627,7 +4628,7 @@ def _render_query(
     output_format: str,
 ) -> str:
     generated_at = dt.datetime.now(tz=dt.UTC).isoformat().replace("+00:00", "Z")
-    query_json = json.dumps(query, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    query_json = vault.yaml_json(query, sort_keys=True, separators=(",", ":"))
     source_hashes = {version.path: version.hash for version in source_versions}
     if output_format == "json":
         return json.dumps(
@@ -4649,7 +4650,7 @@ def _render_query(
             "---",
             f"collection_id: {collection_id}",
             f"snapshot: {snapshot}",
-            "source_hashes: " + json.dumps(source_hashes, ensure_ascii=False, sort_keys=True),
+            "source_hashes: " + vault.yaml_json(source_hashes, sort_keys=True),
             f"query: {query_json}",
             f"generated_at: {generated_at}",
             "derived: true",
