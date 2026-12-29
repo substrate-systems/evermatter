@@ -1176,10 +1176,17 @@ def ensure_canonical_h1(content: str, title: str) -> str:
 
 
 def authored_title(frontmatter: Any, body: str) -> str | None:
-    """The title that a page's own bytes give: frontmatter `title`, else the first H1, else None."""
+    """The title that a page's own bytes give: frontmatter `title`, else the first H1, else None.
+
+    A page that keeps its text on request never lends a line of it to its title, which every reader sees.
+    """
+    from .governance import kept_secrets
+
     title = frontmatter.get("title") if isinstance(frontmatter, Mapping) else None
     if title is not None and str(title).strip():
         return str(title).strip()
+    if kept_secrets.holds_mark(frontmatter):
+        return None
     h1 = _H1_PATTERN.search(body or "")
     if h1 and h1.group(1).strip():
         return h1.group(1).strip()

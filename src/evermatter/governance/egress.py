@@ -104,6 +104,7 @@ from . import (
     authorization_session_lifecycle,
     bridges,
     connector_boundary,
+    kept_secrets,
     lifecycle,
     raw_protection,
     receipts,
@@ -7198,6 +7199,10 @@ def _attach_raw_content(
         )
     except UnicodeDecodeError as error:
         raise ValueError("SECRET_BLOCKED: raw content is unavailable") from error
+    if kept_secrets.marked_text(str(page.get("path") or ""), raw_text):
+        raise ValueError(
+            "SECRET_BLOCKED: this page keeps a text that the person asked to keep whole; read it without include_raw"
+        )
     _cleaned, blocked = scrubber.scrub_text(raw_text)
     if blocked:
         _record_credential_block()
@@ -9236,6 +9241,7 @@ def _postfilter(
 
         if cleaned != title_projection or title_lookup.release_expired():
             return title_lookup.unavailable("QUERY_RELEASE_CHANGED")
+    cleaned = _with_kept_text(command_name, vault_root, cleaned, request_kwargs or {})
     # Status added below is not release-filtered content, so it comes after the title projection comparison.
     cleaned = _release_pending_write_refs(command_name, vault_root, cleaned, request_kwargs or {})
     if command_name == "activate_context":
@@ -9245,6 +9251,40 @@ def _postfilter(
         cleaned = with_unsettled_writes(vault_root, cleaned, recall=True)
     return (canonical_governance._seal_metadata_projection(cleaned, metadata_evidence)
             if metadata_evidence is not None else cleaned)
+
+
+def _with_kept_text(command: str, vault_root: Path, result: Any, arguments: Mapping[str, Any]) -> Any:
+    """A page read's reply about a page that keeps a text on request (`kept_secrets`).
+
+    Every reader gives such a page an empty body, so the reply that comes here holds no text. It is put in here, after
+    the scrubber, for one command and one caller: `read_memory` of the page itself, by a caller without any
+    restriction that is not ChatGPT. That caller's other reads of the page say where the text is. A restricted caller
+    and ChatGPT get the page's title and reference. A read that another command makes inside itself passes no `path`,
+    so it gets no text.
+    """
+    # nosemgrep: ep-word-set -- fixed tool names: the two commands whose reply is a page read.
+    if command not in {"read_memory", "get"} or not isinstance(result, dict):
+        return result
+    path, frontmatter = result.get("path"), result.get("frontmatter")
+    if not isinstance(path, str) or not kept_secrets.marked(path, frontmatter):
+        return result
+    if caller_restricted(vault_root) or kept_secrets.chatgpt_calls():
+        return kept_secrets.title_only(result)
+    if "body" not in result:
+        return result
+    if command == "read_memory" and "path" in arguments and "content_hash" in result:
+        try:
+            data = reserved_paths.read_generic_bytes(
+                vault_root, reserved_paths.resolve_physical_relative(vault_root, path), physical=True,
+                retries=reserved_paths.FLOOR_READ_RETRIES,
+            ).data
+        except (OSError, reserved_paths.ReservedPathLeafError):
+            data = None
+        # A page that was rewritten since the read is not the page that the reply describes.
+        if data is not None and hashlib.sha256(data).hexdigest() == result["content_hash"]:
+            return kept_secrets.with_text(result, data.decode("utf-8"))
+        return {**result, "body": "", "note": "The page changed during this read. Read it again."}
+    return {**result, "note": kept_secrets.WITHHELD_NOTE}
 
 
 def _release_pending_write_refs(command, vault_root, result, arguments):

@@ -1500,8 +1500,11 @@ def _parse_page_after_checkpoint(
         rel_path = page_relative_path(path, vault_root)
 
     from . import provenance
+    from .governance import kept_secrets
     from .vault import resolve_display_title
 
+    if kept_secrets.marked(rel_path, frontmatter):
+        body = ""  # no reader but the owner's `read_page` shows this text, so none gets it from here
     display_frontmatter = frontmatter
     authored_title = frontmatter.get("title")
     if authored_title is not None:

@@ -511,7 +511,7 @@ def _vectors(root: Path) -> dict[str, Any] | None:
 #: Frontmatter keys whose presence makes a hit's text, title, passage or label come from a rule that the engine's
 #: search does not have. The engine's port boundary, not vocabulary: a hit whose page names one is refused.
 UNPORTED_KEYS = (  # nosemgrep: ep-word-set -- the port's own closed refusal set, see above
-    "artifact_path", "declared_passages",
+    "artifact_path", "declared_passages", "kept_on_request",
 )
 
 

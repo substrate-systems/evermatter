@@ -57,6 +57,7 @@ from . import (
 )
 from . import find as find_module
 from .cli_ops import OpError, relation_review_stable_id_remediation
+from .governance import kept_secrets
 from .kbdir import (
     Layout,
     is_in_managed_root,
@@ -1984,6 +1985,8 @@ def _parse_page_state(
     language = language_registry or semantic_language_registry.core_registry()
     # Both the resident resolver and a full build need the original body. Blanking prose first can change the title.
     title = vault.resolve_display_title(frontmatter, body, rel_path)
+    if kept_secrets.marked(rel_path, frontmatter):
+        body = ""  # the indexes built from this state answer other readers than the owner's `read_page`
     body, prose_carriers = authored_body(body, rel_path)
     candidates = semantic_units.scan_semantic_units(body, path=rel_path)
     if collect_relations is not None:

@@ -185,6 +185,25 @@ def bearer_free(text: str) -> str:
     return capture_redaction.keep(text).text
 
 
+def with_text(reply: Mapping[str, Any], markdown: str) -> dict[str, Any]:
+    """The owner's read of a marked page with its text, which the reply filter has not seen and must not see."""
+    from .. import vault
+
+    return {**reply, "body": bearer_free(vault.parse_frontmatter(vault.markdown_lf(markdown))[1])}
+
+
+def title_only(reply: Mapping[str, Any]) -> dict[str, Any]:
+    """A read of a marked page by a restricted caller or by ChatGPT: what names the page, and why there is no text.
+
+    The hashes and the rest of the front matter go too. A hash of a short code would let a reader find the code.
+    """
+    from .. import vault
+
+    named = {name: reply[name] for name in ("path", "ref", "id") if name in reply}
+    title = vault.resolve_display_title(reply["frontmatter"], "", str(reply["path"]))
+    return {**named, "title": title, FIELD: True, "body": "", "note": WITHHELD_NOTE}
+
+
 # --------------------------------------------------------------------------- ChatGPT
 
 

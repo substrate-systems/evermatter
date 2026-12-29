@@ -659,17 +659,17 @@ def status() -> dict[str, Any]:
 # handle, so a new configuration reads as `not_served`, never as a wrong reply.
 
 #: Frontmatter keys whose presence makes a page read add fields or windows that the engine does not render, or that
-#: decide whether the page may be read: raw protection, document containers
-#: (`document_containers._remembered_unclaimed` is a per-process cache) and a text that goes on in further pages
-#: (`extraction_parts.count_of`). The engine's port boundary, not vocabulary: a page that names one is refused.
+#: decide whether the page may be read: raw protection, a text kept on request (`governance/kept_secrets.py`),
+#: document containers (`document_containers._remembered_unclaimed` is a per-process cache) and a text that goes on
+#: in further pages (`extraction_parts.count_of`). The engine's port boundary, not vocabulary: a page that names one is refused.
 UNPORTED_FRONTMATTER_KEYS = (  # nosemgrep: ep-word-set -- the port's own closed refusal set, see above
-    "raw_protection", "container_member", "extraction_parts",
+    "raw_protection", "kept_on_request", "container_member", "extraction_parts",
     *sorted(SHIPPED_LIFE_DATE_FIELDS),
 )
 
 #: Those of them that also change a read of the frontmatter alone, including the age derived by Python.
 UNPORTED_HEADER_KEYS = (  # nosemgrep: ep-word-set -- a part of the closed set above
-    "raw_protection", "container_member",
+    "raw_protection", "kept_on_request", "container_member",
     *sorted(SHIPPED_LIFE_DATE_FIELDS),
 )
 

@@ -4319,12 +4319,15 @@ def op_fetch(
     released_frontmatter = released.get("frontmatter") or {}
     # Imported here: the readings reader loads the media stack, which a bare import of this module must not.
     from . import media_readings
+    from .governance import kept_secrets
 
     served = media_readings.served_body(body_for_text, released_frontmatter)
     # Below full disclosure the ladder caps what may be rendered: `annotate_page`
     # has already bounded the body at L5, so honour that ceiling rather than
     # re-expanding it from `page.body`.
     text_out, truncated = _bounded_text(body_for_text if served is None else served, max_chars)
+    if kept_secrets.marked(page.path, page.frontmatter):
+        text_out = kept_secrets.WITHHELD_NOTE
     metadata = _frontmatter_metadata(page.path, released_frontmatter)
     metadata.update(_string_metadata(
         truncated=truncated, readings_note=None if served is None else media_readings.LEFT_OUT,
