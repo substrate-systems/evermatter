@@ -68,6 +68,10 @@ def validate_correction(value: object) -> SourceCorrection:
     return correction
 
 
+class SourceCorrectionUnchecked(SourceCorrectionUnavailable):
+    """The search for the page that answers did not end at one page, so none is known and none is ruled out."""
+
+
 def receipt_root(root: Path) -> Path:
     return vault.kb_root(root) / "_Sources" / "corrections"
 
@@ -418,8 +422,10 @@ def _canonical_reference_path(root: Path, reference: str) -> str:
     try:
         paths = [] if identity is None else _identity_owners(root, identity)
     except cli_ops.OpError:
-        raise SourceCorrectionUnavailable from None  # The index cannot name the page now, so no page is shown.
-    if len(paths) != 1:
+        raise SourceCorrectionUnchecked from None  # The index cannot name the page now, so no page is shown.
+    if len(paths) > 1:
+        raise SourceCorrectionUnchecked
+    if not paths:
         raise SourceCorrectionUnavailable
     return paths[0]
 
@@ -876,6 +882,8 @@ def resolve_current(
             except reserved_paths.ReservedPathLeafError:
                 selected, by_id = _canonical_reference_path(root, expected_ref), True
         raise SourceCorrectionUnavailable
+    except (source_capture.SourceCaptureError, SourceCardRefusal, SourceCorrectionUnchecked):
+        raise SourceCorrectionUnchecked from None
     except (OSError, ValueError, TypeError, KeyError, memory_refs.ReferenceError, reserved_paths.ReservedPathLeafError):
         raise SourceCorrectionUnavailable from None
 

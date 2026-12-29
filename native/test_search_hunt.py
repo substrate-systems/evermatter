@@ -362,8 +362,9 @@ class Tally:
         self.found: list[dict] = []
 
 
-async def generate(side: Side, client, rng: random.Random, tally: Tally, until: float, asked: int = 40, layout: str = "nested") -> None:
-    """Change the vault and search it, again and again, until the time `until`."""
+async def generate(side: Side, client, rng: random.Random, tally: Tally, until: float, asked: int = 40, layout: str = "nested",
+                   request=request, compared=compared) -> None:
+    """Change the vault and ask it, again and again, until the time `until`: searches, or what `request` draws."""
     flavour = Flavour(rng)
     files = rng.random() < 0.6
     pages: dict[str, str] = {}

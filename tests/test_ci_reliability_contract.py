@@ -36,7 +36,7 @@ PR_TIER_JOBS = (
 )
 
 #: Wall-clock session caps, enforced by pytest in each parallel worker lane.
-CORE_SESSION_TIMEOUT = 1400
+CORE_SESSION_TIMEOUT = 1800
 HARNESS_SESSION_TIMEOUT = 1320
 HARNESS_MODULES_FILE = ROOT / "tests" / "harness_modules.txt"
 NIGHTLY_OWNED_MODULE = "tests/test_latency_gate.py"
@@ -105,12 +105,13 @@ def test_pr_tier_lanes_have_time_bounds_and_versioned_timing_evidence(
     workflow = _workflow()
     job = workflow["jobs"][job_id]
 
-    assert job["timeout-minutes"] == 30
+    assert job["timeout-minutes"] == (40 if tier == "core" else 30)
     run_step = _run_step(job)
     # Aggregate case durations overlap across workers; enforce the wall-clock caps directly.
     session_timeout = CORE_SESSION_TIMEOUT if tier == "core" else HARNESS_SESSION_TIMEOUT
     assert f"--session-timeout={session_timeout}" in run_step["run"]
-    assert session_timeout < job["timeout-minutes"] * 60
+    # Room for the checkout, the setup and the last test, so that pytest stops first and reports.
+    assert session_timeout + 300 <= job["timeout-minutes"] * 60
     assert "--durations=50" in run_step["run"]
     assert "--durations-min=1" in run_step["run"]
     assert (

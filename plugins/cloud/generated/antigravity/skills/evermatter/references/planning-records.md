@@ -314,7 +314,8 @@ to collections that already exist, and no saved views or rollups. You author no 
   existing collection (a batch of a recipe run), add `"references": {<field>: <that collection's title>}` to
   `new_collection`, and give the parent row's key as the field's value. When several fields together identify the
   parent row, such as a fruit and a batch, name the field of your row that holds each:
-  `"references": {"batch": {"collection": <title>, "key": {"fruit": "fruit", "batch": "batch"}}}`. When
+  `"references": {"batch": {"collection": <title>, "key": {"fruit": "fruit", "batch": "batch"}}}`.
+  `records.describe` with that `collection` returns this value as `link`, with the places for you to fill. When
   one of those fields is in `natural_key`, put them all there. A title alone is refused for such a parent, nothing is saved, and the refusal
   proposes a `key`: check that each field it fills in holds the same thing before you send it.
 - `advisory`: propose the named collection in the user's own terms. After one inline confirmation, create it with

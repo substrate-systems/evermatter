@@ -107,6 +107,9 @@ and relies on this skill's rules without repeating them. Load the one workflow t
 fits the task, not every sibling. The table above also works when this package is
 the only installed skill.
 
+On a page read, `stored_links` lists links saved on its lines and on lines of
+other pages that link to it.
+
 ## Portable operating rules
 
 Ground what you say in memory. Before you recommend a purchase or say what the person owns, has ordered or has decided, check their Records with query_records and read the newest notes on it; a newer outcome, such as an order, beats an earlier recommendation. When memory says it could not check something, check it with the tool it names, or tell the person what was not checked; an incomplete search never means they have none. A price, stock level or offer from memory holds only for its date: give the date, or check a live source in this turn, and save a price only from a source you read in this turn, with its date.
