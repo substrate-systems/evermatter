@@ -233,7 +233,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # With the text of `download_files` as well it is 45,171 bytes.
 # `create_note.fields` says which fields a skill takes, 78 B on 2026-12-28: agents sent a skill without its summary,
 # then with fields that a skill refuses. The wire is 45,249 bytes.
-TOTAL_BUDGET = 45_250
+# `save_source` says what to do with a voucher, a ticket, a password or a payment card (let-the-person-decide-on-codes), and
+# `save_evidence` points to it: each kind of code has its own rule. It also says how to hide a code and
+# what to do without a file. The wire is 45,951 bytes.
+TOTAL_BUDGET = 45_951
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -283,10 +286,10 @@ TOOL_CEILINGS: dict[str, int] = {
     # description (rename-stored-identifiers-to-evermatter): 1,601 B. `about` naming the page-ref shape and the refs
     # it refuses took it to 1,627 B on 2026-12-09.
     "save_episode": 1700,
-    "save_evidence": 2720,
+    "save_evidence": 2790,
     # The one-call fetch sentence (acquire-sources-from-links), `options.link` (add-link-capture-local-file)
     # and `upload` (keep-a-sandbox-file-in-one-step), and when to keep a file unasked (keep-shown-files-unasked).
-    "save_source": 3020,
+    "save_source": 3650,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
     "search_memory": 1450,
     # A pointer to edit_note's supersede_observation joined 2026-11-24

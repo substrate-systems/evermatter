@@ -1845,8 +1845,15 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
     _tool("save_source", "Save source",
           # The when: chat clients get no setup-written instructions, so the tool they read at the moment of
           # choice has to say that a shown file is kept without being asked.
+          # Each kind of code needs its own words: one rule against files with a "secret" also covers a gift voucher.
           "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document); "
-          "never a repository file you work on, nor one holding a secret such as a key, token or card code. "
+          "never a repository file you work on. A kept voucher, ticket or booking stays whole, code too. In the same turn "
+          "save what it is, from whom and its value, and add its last day as a plan item; repeat the code only if asked. A "
+          "password, secret key, payment card or login code stays out until the user asks to keep it: then keep it, and say "
+          "in your answer that every app signed in to this memory as its owner can read it. Codex and other apps "
+          "follow that request. Only ChatGPT, or an app whose plugin says so, keeps none: OpenAI forbids it, so say "
+          "another app can. To hide a code, send a copy with it covered or save the facts alone: "
+          "a kept file cannot be taken back. No file to attach? Save the facts and say the picture was not kept. "
           "Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. "
           "To fetch a web page, document or audio file, or to save a video's captions and comments, send only title and its https url.",
           SaveSource, "write", _save_source,
@@ -1857,7 +1864,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           writes_pages=True,
           new_content=True),
     _tool("save_evidence", "Save evidence",
-          "Keep proof as append-only evidence in the turn it arrives: text with a name, files, or upload={path}.",
+          "Keep proof as append-only evidence in the turn it arrives: text with a name, files, or upload={path}. "
+          "For one that shows a code, key or password, do as save_source says.",
           SaveEvidence, "write", _save_evidence,
           [Route("preserve_evidence", inverse={"filename": "name", "content": "text", "response_detail": "detail"}),
            Route("preserve_artifacts", inverse={"response_detail": "detail"}, bag="options")],

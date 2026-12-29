@@ -2420,7 +2420,7 @@ def op_bootstrap(
                 ),
                 "when": "the user shares a proof file (label, receipt, invoice, order, warranty): keep it that turn",
                 "custody": "original first; transcription beside, never instead; put the returned `cite` wikilink in your text",
-                "secrets": "keep identity, health and financial documents in full; never keep a payment card number, security code or password: ask for a covered copy and say why",
+                "secrets": "keep identity, health and financial documents and vouchers in full; a payment card, password, secret key or login code stays out until the person asks, as save_source says",
                 "fallback": {
                     "tool": "transfer_artifact",
                     "args": {"operation": "upload", "lane": "evidence", "scope": "<scope>", "category": "<category>"},
@@ -12053,7 +12053,7 @@ def op_capture_source(
     if source_redaction_warnings and expected_sha256 is not None and not files:
         # The digest promises these exact bytes, and storing other bytes would break it; a file would keep the secret.
         raise ValueError(
-            "SECRET_IN_SOURCE_TEXT: the text holds a card number or a credential, which is never kept; "
+            "SECRET_IN_SOURCE_TEXT: the text holds a card number or a credential, which saved text does not keep; "
             "remove it and send the text again without expected_sha256"
         )
     if source_identity is not None:
