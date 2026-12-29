@@ -28,6 +28,7 @@ from test_standing_rules import TURN as SCHEDULE_TURN
 from test_working_set_index import _seed_structure
 
 from evermatter import (
+    agenda,
     capture_sweep,
     command_surface,
     commands,
@@ -288,6 +289,24 @@ def test_the_summary_counts_the_agenda_that_the_reply_holds(agenda_recall) -> No
         assert reply["user_summary"].count("Agenda for") <= 1
         counted.add(held)
     assert counted == {True, False}
+
+
+def test_a_reply_that_cuts_the_agenda_keeps_what_the_agent_must_raise(agenda_recall) -> None:
+    """The rows left all at once, so on a busy day the reply of the usual size warned of nothing that was about to end."""
+    whole = agenda_recall(KILN, 12000)["agenda"]
+    marked = [row for part in agenda.PARTS for row in whole.get(part, ()) if row.get("raise")]
+    assert marked and len(marked) < whole["counts"]["today"]
+
+    for size, follow_ups in ((6000, True), (5000, False)):
+        reply = agenda_recall(KILN, size)
+        block = reply["agenda"]
+        assert [row for part in agenda.PARTS for row in block.get(part, ())] == marked, size
+        assert block["raise_rule"] == agenda.RAISE_RULE and "agenda" in reply["omitted"]
+        assert block["cut"]["rows"] == whole["counts"]["today"] - len(marked)
+        assert (agenda.AGREED_UNDATED in block) is follow_ups
+        assert reply["task_context"]["candidates"]
+
+    assert "raise_rule" not in agenda_recall(KILN, 2500)["agenda"]
 
 
 def test_a_reply_with_no_room_for_what_the_turn_reached_is_a_refusal(recall, agenda_recall) -> None:

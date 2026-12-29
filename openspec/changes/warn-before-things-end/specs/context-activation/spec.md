@@ -66,7 +66,38 @@ When the dated rows are cut, by their number or by room, a marked row SHALL go a
 - **WHEN** twelve tasks are overdue and a voucher's day to act by is in five days
 - **THEN** the agenda lists the voucher, and counts the tasks that it cuts
 
+### Requirement: A fitted reply keeps the marked rows longest
+A fitted reply SHALL shorten the agenda to the marked rows, `raise_rule` and the agreed follow-ups, then to the marked rows and `raise_rule`, and only then to its counts. An own skill SHALL NOT cost a marked row.
+
+#### Scenario: A busy day beside something that ends
+- **WHEN** a day with many tasks leaves no room for a lead, and the agenda without its unmarked rows does
+- **THEN** the reply holds the lead, the marked rows and `raise_rule`, and counts the rows that it does not show
+
 ## MODIFIED Requirements
+
+### Requirement: A fitted reply keeps its status
+
+A fitted reply SHALL keep `user_summary` with the vault's name, `limits`, `next_action`, `later_turns`, `store`, the abstention, the continuity token, the caller's unsettled saves and an order to discard held skills. It MAY shorten them only when a find, such as a lead or a rule, would otherwise get no room: first the agenda to its counts, cut rows and unchecked coverage, marked rows last, then `user_summary`, `limits` and `next_action` to a short sentence each. An update notice then waits.
+
+#### Scenario: The agenda gives up its rows
+
+- **WHEN** the agenda's rows leave no room for anything that the turn reached, and none of them is marked, or the marked ones alone leave no room either
+- **THEN** the agenda keeps its counts, the number of rows not shown and its unchecked coverage
+
+#### Scenario: The first recall of a conversation on a chat surface
+
+- **WHEN** a packet carries `later_turns` and the reply is cut at any size
+- **THEN** the reply holds `later_turns`, because the engine does not offer it to a call with a token
+
+#### Scenario: A limit names query_records and the status is short
+
+- **WHEN** a released limit says that rows were not searched or may be missing, and `limits` takes its short form
+- **THEN** `limits` still sends the agent to `query_records`, with the names of collections that were not searched
+
+#### Scenario: Agreed follow-ups without their rule
+
+- **WHEN** the agenda is reduced to its counts
+- **THEN** neither its counts nor `user_summary` counts the agreed follow-ups, whose rule on when to raise them left with their part
 
 ### Requirement: The agenda takes reserved, bounded room
 Recall SHALL reserve the agenda's serialized size first, and the dated parts SHALL fit a quarter of `limit_chars`.
