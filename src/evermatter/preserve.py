@@ -61,6 +61,7 @@ from . import (
     sensitivity_classes,
     source_taxonomy,
     temporal,
+    text_scripts,
 )
 from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, AsrFacts
 from .capture_metadata import CaptureFacts
@@ -2060,9 +2061,9 @@ def preserved_notes(content: str) -> str:
     return notes.removeprefix("## Preserved notes\n").strip()
 
 
-#: The characters of scripts that write words without spaces: Thai and Lao, Burmese, Khmer, and from U+2E80 on all but
-#: Korean, which has spaces.
-_UNSPACED = re.compile("[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u2e80-\u312f\u3190-\ua95f\ua980-\uabff\uf900-\U0010ffff]")
+def _written_without_spaces(character: str) -> bool:
+    """Whether a text may be cut after `character` inside a run. The table holds Korean too, which has spaces."""
+    return text_scripts.is_scriptio_continua(character) and text_scripts.letter_script(character) != "Hang"
 
 
 def whole_words(text: str, most: int) -> str:
@@ -2076,7 +2077,7 @@ def whole_words(text: str, most: int) -> str:
         start -= 1
     address = text.find("://", start, most)
     end = most if address == -1 else address
-    while end > start and not _UNSPACED.match(text[end - 1]):
+    while end > start and not _written_without_spaces(text[end - 1]):
         end -= 1
     return text[:end].strip()
 

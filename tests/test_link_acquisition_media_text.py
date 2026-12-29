@@ -681,6 +681,8 @@ def test_a_cut_of_notes_or_of_a_description_never_shows_a_part_of_an_address():
     # Thai has no spaces either, and Korean has them.
     assert preserve.cut_between_words("Tides. " + "น้ำขึ้นน้ำลง" * 9, 30) == "Tides. " + ("น้ำขึ้นน้ำลง" * 9)[:23]
     assert preserve.whole_words("바다의 조수는 달이", 6) == "바다의"
+    # A cut inside a full-width number would show another number.
+    assert preserve.cut_between_words("Price １５０００円", 9) == "Price"
 
 
 def test_a_failed_read_leaves_the_record_of_an_open_comments_job_open(saves, video, monkeypatch):
