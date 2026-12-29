@@ -632,10 +632,12 @@ def test_what_a_caller_says_of_the_version_it_read_is_checked(service: Service) 
     assert "is blue" in page_of(service, page)["body"]
     assert _made(service, "edit_note") - before == {"args_unported": 3}
 
-    note = {"title": "Reviewed quay", "type": "insight", "unlinked_reason": "An invented remark stands alone."}
-    text = "# Reviewed quay\n\n## Observations\n\n- [operating constraint] The invented quay is {}.\n"
+    # A weak relation asks for a review, so the preview says the token that binds the draft.
+    note = {"title": "Reviewed quay", "type": "insight"}
+    text = ("# Reviewed quay\n\n## Observations\n\n- [operating constraint] The invented quay is {}.\n"
+            f"\n## Relations\n\n- mentions [[{page.removesuffix('.md')}]]\n")
     shown = service.mcp("create_note", {**note, "content": text.format("green"), "preview": True}, service.owner)
-    review = shown.get("review_token") or shown["semantic"]["review_token"]
+    review = shown["review_token"]
     before = _made(service, "create_note")
     changed = service.mcp("create_note", {**note, "content": text.format("red"), "review": review}, service.owner)
     assert _error(changed) == "DRAFT_HASH_MISMATCH", changed
@@ -854,12 +856,12 @@ def test_the_file_of_a_refused_row_leaves_the_notes_to_the_core(service: Service
         return service.mcp("add_record", {"collection": "Invented lockers", "why": "An invented round.",
                                           "item": {"buoy": buoy, "tons": tons}, **more}, service.owner)
 
-    def remark() -> tuple[str | None, Counter[str]]:
+    def remark(text: str) -> tuple[str | None, Counter[str]]:
         """The code of the refusal, and who made the save or gave it back."""
         before = _made(service)
         while True:
             result = result_of(service.post_mcp("add_observation", {
-                "note": service.pages[0], "category": "finding", "text": "The invented locker was opened.",
+                "note": service.pages[0], "category": "finding", "text": text,
                 "unlinked_reason": "An invented remark stands alone."}, service.owner))
             # An error of the tool has a text and no fields.
             reply = result.get("structuredContent") or {"error": {"code": result["content"][0]["text"]}}
@@ -881,9 +883,9 @@ def test_the_file_of_a_refused_row_leaves_the_notes_to_the_core(service: Service
     try:
         file.write_bytes(whole.replace(b"---\n", f"---\n{ids}".encode(), 1))
         assert file.read_bytes() != whole
-        assert remark() == (None, {"core": 1}), service.tail()
+        assert remark("The invented locker was opened.") == (None, {"core": 1}), service.tail()
         file.write_bytes(whole + b"\xff")
-        code, made = remark()
+        code, made = remark("The invented locker was shut.")  # a remark that stands already makes no save
         print("Python answers a note beside a torn file with", code, made)
         assert made["page_unported"] and not made["core"], (code, made)
     finally:
