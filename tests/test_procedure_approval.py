@@ -846,7 +846,34 @@ _TRUSTED = f"(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;{_SID})"
     ],
 )
 def test_a_windows_file_is_private_when_only_the_account_and_the_system_have_it(sddl: str, private: bool) -> None:
-    assert private_state._windows_owner_only(sddl, _SID) is private
+    assert (private_state._windows_repair("private.key", sddl, _SID) is None) is private
+
+
+def test_the_windows_repair_sets_the_owner_only_when_the_owner_is_another_account() -> None:
+    other = private_state._windows_repair("private.key", f"O:S-1-5-21-9-9-9-1002D:{_TRUSTED}", _SID)
+    own = private_state._windows_repair("private.key", f"O:{_SID}D:{_TRUSTED}(A;;FA;;;WD)", _SID)
+
+    assert other is not None and own is not None
+    assert other.startswith(f"icacls.exe 'private.key' /setowner '*{_SID}'; ") and own in other
+    assert "/setowner" not in own
+
+
+def test_a_key_file_that_moves_during_its_check_is_never_replaced(vault: Path, monkeypatch) -> None:
+    rel = write_page(vault, "release-steps")
+    approve_page(vault, rel)
+    key_file = procedure_approval.key_path(vault)
+    key = key_file.read_bytes()
+
+    def moved(_path: Path, _descriptor: int) -> None:
+        raise FileNotFoundError
+
+    with monkeypatch.context() as patched:
+        patched.setattr(private_state, "require_owner_only", moved)
+        with pytest.raises(procedure_approval.ApprovalRefused) as refused:
+            procedure_approval._ensure_key(vault)
+
+    assert refused.value.code == "key_unavailable"
+    assert key_file.read_bytes() == key
 
 
 # --- the reserved tree and the key under the placement rules --------------------------------------------

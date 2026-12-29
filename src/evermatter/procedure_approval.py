@@ -110,15 +110,17 @@ _INELIGIBLE = {
 
 _UNAVAILABLE_FIX = (
     "Check the Approvals folder in the vault and the vault's state directory. If the key file is "
-    "damaged, restore it from your backup. Without a backup, remove it and approve each page again."
+    "damaged, restore it from your backup. If another account owns it, give it to the account that runs "
+    "Evermatter. Without a backup, remove it and approve each page again."
 )
 
-_KEY_NOT_PRIVATE = "Other accounts on this computer can use the approval key's file"
+_KEY_NOT_PRIVATE = "The approval key's file is not private to the account that runs Evermatter"
 
 
 def _key_repair(command: str) -> str:
     return (
-        f"Go to the vault's state directory, which `evermatter doctor` prints, and run: {command}. "
+        "With administrator rights, in PowerShell on Windows, go to the vault's state directory, which "
+        f"`evermatter doctor` prints for the account that runs Evermatter, and run: {command}. "
         "If you do not trust everyone who uses this computer, remove the file instead and approve "
         "each page again."
     )
@@ -316,7 +318,7 @@ def _relative(*parts: str) -> str:
 
 def _read_key(vault_root: Path) -> bytes | None:
     """The key, or None when this host holds none. A key that cannot be read raises OSError, and one
-    whose file another account can use raises `private_state.NotOwnerOnly`, which is an OSError."""
+    whose file is not private to this account raises `private_state.NotOwnerOnly`, which is an OSError."""
     root = Path(vault_root)
     with reserved_paths._subsystem_authority_scope(KEY_OWNER):  # noqa: SLF001 - owner-bound read
         try:
@@ -341,8 +343,8 @@ def _ensure_key(vault_root: Path) -> bytes:
         raise ApprovalRefused(
             "key_unavailable",
             "The approval key is damaged or unreadable.",
-            "Restore the key file from your backup. Without a backup, remove it from the vault's "
-            "state directory and approve each page again; earlier entries read as foreign until then.",
+            "Restore the key file from your backup, or give it to the account that runs Evermatter if "
+            "another account owns it. Without a backup, remove it from the vault's state directory and approve each page again; earlier entries read as foreign until then.",
         ) from error
     if key is not None:
         return key

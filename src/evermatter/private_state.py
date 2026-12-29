@@ -22,19 +22,20 @@ from pathlib import Path
 
 
 class NotOwnerOnly(OSError):
-    """Another account can use a file that must be private. `repair` is the command, run beside the file."""
+    """The owner or the rights of a private file admit another account. `repair` is the command, run beside the file."""
 
     def __init__(self, repair: str) -> None:
-        super().__init__("another account can use this private file")
+        super().__init__("the owner or the rights of this private file admit another account")
         self.repair = repair
 
 
 def require_owner_only(path: Path, descriptor: int) -> None:
-    """Raise `NotOwnerOnly` unless only this account can use the open file `descriptor` at `path`.
+    """Raise `NotOwnerOnly` unless the owner and rights of the open file `descriptor` at `path` admit this account alone.
 
     A group that holds nobody else is no other account: Kubernetes gives a restored volume's files
     group access through `fsGroup`, and a user-private group is the Linux default. On Windows the
-    file may admit the account, SYSTEM and Administrators, as the state directory itself does.
+    file may admit the account, SYSTEM and Administrators, as the state directory itself does. On
+    macOS the owner and the mode decide.
     """
     if os.name == "nt":
         _require_owner_only_on_windows(path, descriptor)
@@ -79,22 +80,27 @@ def _require_owner_only_on_windows(path: Path, descriptor: int) -> None:
     finally:
         windows._windows_close_handle(handle)
     sid = windows._windows_current_user_sid()
-    if not _windows_owner_only(sddl, sid):
-        raise NotOwnerOnly(windows._windows_private_dacl_repair_command(Path(path.name), sid, directory=False))
+    repair = _windows_repair(path.name, sddl, sid)
+    if repair is not None:
+        raise NotOwnerOnly(repair)
 
 
-def _windows_owner_only(sddl: str, sid: str) -> bool:
-    """Whether the file belongs to, and admits, only the account, SYSTEM and Administrators."""
+def _windows_repair(name: str, sddl: str, sid: str) -> str | None:
+    """The command that leaves the file to the account, SYSTEM and Administrators; None when it is so already."""
     from . import mutation_lock as windows
 
     owner = windows._windows_sddl_owner(sddl)
-    if owner is None:
-        return False
-    trusted_owner = (
+    trusted_owner = owner is not None and (
         windows._windows_owner_admits_current_user(owner, sid)
         or owner.casefold() in windows._WINDOWS_ADMINISTRATORS_SPELLINGS | {"sy", "s-1-5-18"}
     )
-    return trusted_owner and windows._windows_private_dacl_is_valid(sddl, sid, directory=False)
+    if trusted_owner and windows._windows_private_dacl_is_valid(sddl, sid, directory=False):
+        return None
+    rights = windows._windows_private_dacl_repair_command(Path(name), sid, directory=False)
+    if trusted_owner:
+        return rights
+    quoted = "'" + name.replace("'", "''") + "'"
+    return f"icacls.exe {quoted} /setowner '*{sid}'; if ($LASTEXITCODE -eq 0) {{ {rights} }}"
 
 
 def store(vault_root: Path, dirname: str) -> Path:

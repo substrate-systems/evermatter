@@ -5956,7 +5956,11 @@ def _read_owner_bytes(
                     if size > limit:
                         raise OSError("private byte read exceeds its limit")
                     if owner_only:
-                        private_state.require_owner_only(target, descriptor)
+                        try:
+                            private_state.require_owner_only(target, descriptor)
+                        except FileNotFoundError as error:
+                            # The file is open here, so it is not missing: a caller must not make a new one.
+                            raise OSError("private byte read target changed") from error
                     result = filesystem.read(file)
                     if not result.ok:
                         raise OSError("private byte read was refused")
