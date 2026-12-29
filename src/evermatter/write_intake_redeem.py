@@ -935,6 +935,41 @@ def _unknown(error: Exception, overrides: Any = None) -> _Ending:
     )
 
 
+#: How to learn what became of a kept save whose answer could not be read. It never offers a second send.
+CHECK_STATE_STEP = ("Do not send this save again yet. Read its state with inspect_memory "
+                    "(operation 'review.queued_write') and its reference, then tell the person what it says.")
+
+
+def answer_from_state(vault_root: Path, ref: Any, error: BaseException) -> dict[str, Any]:
+    """The answer of a redeem whose reply a later check refused, read from the state of its kept save.
+
+    `error` came after the redeem returned, so it proves nothing about the save. An applied row is a save that
+    landed. Any other row, or one that cannot be read, answers that the outcome is not known.
+    """
+    from . import cli_ops, context_refs, write_intake, write_intake_kept
+
+    intake_id = context_refs.parse_ref(ref, write_intake.NAMESPACE) if isinstance(ref, str) else None
+    state = None
+    if intake_id:
+        try:
+            with write_intake._store(vault_root, mode="read") as conn:  # noqa: SLF001
+                row = conn.execute("SELECT state FROM intake WHERE id = ?", (intake_id,)).fetchone()
+            state = row["state"] if row is not None else None
+        except (OSError, sqlite3.Error, OpError):
+            state = None
+    if state == write_intake.APPLIED:
+        return {**write_intake.saved_without_reply(), "redeemed": {"ref": ref, "state": state}}
+    refusal = (cli_ops.public_refusal(error) if isinstance(error, Exception) else None) or {}
+    raise OpError(
+        write_intake_kept.OUTCOME_UNKNOWN,
+        "Evermatter could not read what happened to this kept save.",
+        CHECK_STATE_STEP,
+        details={"status": "uncertain", "committed": None, "ref": ref,
+                 "fate": f"Whether it was saved is not known yet. {CHECK_STATE_STEP}",
+                 "post_leaf_refusal": str(refusal.get("code") or "OP_ERROR")},
+    ) from error
+
+
 def _finish(
     vault_root: Path,
     intake_id: str,
