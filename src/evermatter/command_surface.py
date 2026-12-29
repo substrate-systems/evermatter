@@ -1469,7 +1469,7 @@ def bind_vault(
                     # The dispatcher answers its own, so this one came from this surface's handling of the result.
                     from .writer_lease import resend_replays, stopped_answer
 
-                    error = stopped_answer(error, write=not invocation_read_only, replayable=resend_replays(
+                    error = stopped_answer(error, write=not reads_only, replayable=resend_replays(
                         command, kwargs, key=explicit_key, scope=retry_scope))
                 duration_ms = round((time.perf_counter() - t0) * 1000, 2)
                 if isinstance(

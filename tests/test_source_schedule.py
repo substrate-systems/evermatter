@@ -44,7 +44,8 @@ from evermatter import (
     source_schedule,
     writer_lease,
 )
-from evermatter.collection_store import importer, schema
+from evermatter.collection_store import connection, importer, schema
+from evermatter.governance import egress
 from evermatter.governance.principal import ClientBinding, OriginSessionBinding, request_scope
 from evermatter.vocabulary import registry
 
@@ -347,6 +348,28 @@ def test_a_failed_scheduled_run_backs_off_and_a_provider_wait_is_no_failure(serv
     record = source_runs.read(service.root, PROVIDER, source_schedule.KIND)
     # No sooner than the provider asked, and no failure added.
     assert record["failures"] == 1 and record["next_due"] >= started + 2400
+
+
+def test_a_busy_store_after_a_finished_run_is_no_failure(service, origin, silent, monkeypatch):
+    """The rows landed, and a check of the reply then met a busy store: the next run keeps its cadence."""
+    origin.listens = [listen(T0, "m0")]
+    scheduled(service.root, {"every": "15m"}, account=ACCOUNT)
+    origin.listens.append(listen(T0 + 60, "m1"))
+    due(service.root)
+    refused_replies = []
+
+    def busy(collector, result):
+        if isinstance(result, dict) and result.get("outcome") in source_refresh.SUCCEEDED and "diagnostics" in result:
+            refused_replies.append(result["outcome"])
+            raise connection.busy("another program holds the store")
+
+    monkeypatch.setattr(egress, "released_item_count", busy)
+    started = time.time()
+    source_schedule.tick(service.root)
+
+    record = source_runs.read(service.root, PROVIDER, source_schedule.KIND)
+    assert len(refused_replies) == 1
+    assert record["failures"] == 0 and record["next_due"] < started + 2 * 900
 
 
 # --- The export import and duplicate plays -------------------------------------------------------------------------

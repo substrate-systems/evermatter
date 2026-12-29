@@ -614,24 +614,33 @@ def _applied(ref: str, row: Mapping[str, Any] | None, claim: str | None,
     That reply leads with a correction in `overrides`, which this redeem did not save, unless this same redeem applied
     the row before. Another login's redeem may have saved the same correction, so the next step reads first.
     """
-    from . import write_intake
-
     outcome = json.loads(row["outcome"]) if row is not None and row["outcome"] else None
     outcome = outcome if isinstance(outcome, Mapping) else {}
     mine = row is not None and claim is not None and row["redeem_key"] == claim
     if mine and "redeemed" in outcome:
         return outcome  # the reply of the redeem that applied it; a sweep leaves none
+    # The value that only fills the row's slot corrects nothing.
+    applied_by_this = mine and not outcome.get("settled_by_resend")
+    corrects = row is not None and not applied_by_this and bool(set(overrides) - {row["redeem_fill"]})
+    return _already_applied(ref, corrects=corrects)
+
+
+#: The outcome of a redeem that found its row applied and wrote nothing.
+_ALREADY_APPLIED = "already_applied"
+
+
+def _already_applied(ref: str, *, corrects: bool) -> dict[str, Any]:
+    from . import write_intake
+
     reply = {
         "user_summary": (
             "Already saved: this kept save was applied earlier, so nothing was written now."
         ),
-        "outcome": "already_applied",
+        "outcome": _ALREADY_APPLIED,
         "mutated": False,
         "redeemed": {"ref": ref, "state": write_intake.APPLIED},
     }
-    # The value that only fills the row's slot corrects nothing.
-    applied_by_this = mine and not outcome.get("settled_by_resend")
-    if row is not None and not applied_by_this and set(overrides) - {row["redeem_fill"]}:
+    if corrects:
         reply["user_summary"] = ("This correction was not saved now: the kept save was applied earlier, so nothing was "
                                  "written.")
         reply["next_step"] = "Read what is saved now. If it lacks the correction, send the correction as a new save."
@@ -935,39 +944,46 @@ def _unknown(error: Exception, overrides: Any = None) -> _Ending:
     )
 
 
-#: How to learn what became of a kept save whose answer could not be read. It never offers a second send.
-CHECK_STATE_STEP = ("Do not send this save again yet. Read its state with inspect_memory "
-                    "(operation 'review.queued_write') and its reference, then tell the person what it says.")
+#: What to do about a sent-again save whose outcome is not known. It offers no second send, and it does not point at
+#: the kept save's own state: that state can be `kept` although this call saved a correction to another target.
+CHECK_TARGET_STEP = ("Do not send this save again yet. Read what its target holds now, then tell the person whether "
+                     "the change is there.")
 
 
-def answer_from_state(vault_root: Path, ref: Any, error: BaseException) -> dict[str, Any]:
-    """The answer of a redeem whose reply a later check refused, read from the state of its kept save.
+def answer_after_refusal(ref: Any, result: Any, error: BaseException) -> dict[str, Any]:
+    """The answer of a redeem whose reply a later check refused, from what the redeem itself returned (`result`).
 
-    `error` came after the redeem returned, so it proves nothing about the save. An applied row is a save that
-    landed. Any other row, or one that cannot be read, answers that the outcome is not known.
+    The check refused the content of `result`, so only its closed fields pass. The redeem says "applied" for a save
+    that landed and for one that an earlier redeem applied; every other end answers that the outcome is not known.
     """
-    from . import cli_ops, context_refs, write_intake, write_intake_kept
+    from . import write_intake
 
-    intake_id = context_refs.parse_ref(ref, write_intake.NAMESPACE) if isinstance(ref, str) else None
-    state = None
-    if intake_id:
-        try:
-            with write_intake._store(vault_root, mode="read") as conn:  # noqa: SLF001
-                row = conn.execute("SELECT state FROM intake WHERE id = ?", (intake_id,)).fetchone()
-            state = row["state"] if row is not None else None
-        except (OSError, sqlite3.Error, OpError):
-            state = None
-    if state == write_intake.APPLIED:
-        return {**write_intake.saved_without_reply(), "redeemed": {"ref": ref, "state": state}}
+    result = result if isinstance(result, Mapping) else {}
+    redeemed = result.get("redeemed")
+    if not isinstance(redeemed, Mapping) or redeemed.get("state") != write_intake.APPLIED:
+        raise outcome_unknown(ref, error) from error
+    if result.get("outcome") == _ALREADY_APPLIED and result.get("mutated") is False:
+        return _already_applied(ref, corrects="next_step" in result)
+    return {
+        "user_summary": "Saved. A later check stopped the full answer, so this one cannot show what was saved.",
+        **{name: result[name] for name in ("committed", "mutated") if isinstance(result.get(name), bool)},
+        "redeemed": {"ref": ref, "state": write_intake.APPLIED},
+    }
+
+
+def outcome_unknown(ref: Any, error: BaseException) -> OpError:
+    """The refusal of a redeem of which a later check's `error` left nothing to tell the outcome by."""
+    from . import cli_ops, write_intake_kept
+
     refusal = (cli_ops.public_refusal(error) if isinstance(error, Exception) else None) or {}
-    raise OpError(
+    return OpError(
         write_intake_kept.OUTCOME_UNKNOWN,
-        "Evermatter could not read what happened to this kept save.",
-        CHECK_STATE_STEP,
+        "Evermatter could not tell what happened to this kept save.",
+        CHECK_TARGET_STEP,
         details={"status": "uncertain", "committed": None, "ref": ref,
-                 "fate": f"Whether it was saved is not known yet. {CHECK_STATE_STEP}",
+                 "fate": f"Whether it was saved is not known yet. {CHECK_TARGET_STEP}",
                  "post_leaf_refusal": str(refusal.get("code") or "OP_ERROR")},
-    ) from error
+    )
 
 
 def _finish(
