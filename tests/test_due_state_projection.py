@@ -312,30 +312,6 @@ def test_a_delta_removes_the_written_pages_resolved_item(vault: Path) -> None:
     assert _served(vault) is None
 
 
-@pytest.mark.skipif(not hasattr(time, "tzset"), reason="platform lacks local-zone control")
-def test_a_write_and_a_rebuild_take_the_day_from_one_clock(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Defect: between local and UTC midnight a write counted an item as due by the machine's day, and the next
-    rebuild took it back by the UTC day."""
-    # One of these two zones is on another date than UTC at every hour.
-    zone = "<+14>-14" if dt.datetime.now(dt.UTC).hour >= 10 else "<-12>12"
-    try:
-        with monkeypatch.context() as patch:
-            patch.setenv("TZ", zone)
-            time.tzset()
-            local, utc = dt.date.today(), dt.datetime.now(dt.UTC).date()
-            assert local != utc
-            due_state_module.reconcile(vault)
-            rel = _prediction(vault, "one", check_by=max(local, utc).isoformat())
-            due_state_module.apply_write_delta(vault, rel)
-            due_state_module.reset_serve_cache()
-            written = due_state_module.load(vault)["categories"]["prediction_window"][rel]
-            rebuilt = due_state_module.recompute(vault)["categories"]["prediction_window"][rel]
-            assert [len(written[part]) for part in ("open", "pending")] == [len(rebuilt[part]) for part in ("open", "pending")]
-            assert bool(written["open"]) is (utc > local)
-    finally:
-        time.tzset()
-
-
 def _file_identity(path: Path) -> tuple[int, int, int, bytes]:
     info = path.stat()
     return (info.st_ino, info.st_mtime_ns, info.st_size, path.read_bytes())

@@ -295,15 +295,13 @@ def _found_rows(packet: Mapping[str, Any], *, served: bool = True) -> list[str]:
 
     Without ``served``, of those where the words found rows that this reply does not hold: there was no time to read them, or no room.
     """
-    from . import records_digest, records_rows
+    from . import records_digest
 
-    # A row that was found by its name and not read has no `matched` part. An entry whose rows were read and no longer
-    # hold the name has none either, and counts for neither answer.
-    unread = (records_rows.HEADER, records_rows.UNAVAILABLE)
+    # An entry whose rows were found by a word or by their name, and not read, has no `matched` part.
+    by_rows = (records_digest.WORDS, records_digest.ROW_NAME)
     leads = {place for item in _leads(packet) for place in (item.get("ref"), item.get("path")) if place}
     names = [_title(entry["collection"]) for entry in _items(packet.get("records"), "entries")
-             if (entry.get("matched") or entry.get("reached_by") == records_digest.WORDS
-                 or entry.get("reached_by") == records_digest.ROW_NAME and entry.get("state") in unread)
+             if (entry.get("matched") or entry.get("reached_by") in by_rows)
              and bool(entry.get("rows")) is served and isinstance(entry.get("collection"), Mapping)
              and entry["collection"].get("ref") not in leads]
     return [name for name in names if name]
