@@ -106,7 +106,17 @@ SOUND = (EQUAL, REQUESTS_UNJUDGED)
 _UNPROVED = ("rewritten", "broken")
 #: The store beside the last audit's record: no earlier record, the same store, another one, or an older copy of the same.
 AGE_FIRST, AGE_FOLLOWS, AGE_OTHER, AGE_PUT_BACK = "first_seen", "follows", "another_store", "put_back"
-_CHECKS = ("text", "rows", "asked")
+
+
+class _Counts(NamedTuple):
+    """What the audit found of the saves of one command. A line of the process names the command under the check that it is of."""
+
+    #: The text of the pages.
+    text: Counter[str]
+    #: The rows that the store derives from the pages, and the rows of the collections.
+    rows: Counter[str]
+    #: What the request asked for.
+    asked: Counter[str]
 
 
 class Judged(NamedTuple):
@@ -296,15 +306,15 @@ class Report:
         #: Why the audit ended before it had judged everything that it took on, or None.
         self.stopped: str | None = None
         self.ended = False
-        self.counts: dict[str, dict[str, Counter[str]]] = {}
+        self.counts: dict[str, _Counts] = {}
         self.examples: list[dict[str, Any]] = []
 
     def _count(self, command: str, check: str) -> Counter[str]:
-        return self.counts.setdefault(command, {each: Counter() for each in _CHECKS})[check]
+        return getattr(self.counts.setdefault(command, _Counts(Counter(), Counter(), Counter())), check)
 
     def take(self, line: dict[str, Any]) -> None:
         """Add one line of the process to the report."""
-        for check in _CHECKS:
+        for check in _Counts._fields:
             if (command := line.get(check)) is None:
                 continue
             self._judged(self._count(command, check), command, check, line)
@@ -382,7 +392,7 @@ class Report:
             if waiting > 0:
                 count[f"unchecked:{self.limit}" if self.ended else f"unchecked:stopped_{self.stopped}"] += waiting
         commands = {
-            command: {check: _figures(count) for check, count in checks.items()}
+            command: {check: _figures(count) for check, count in checks._asdict().items()}
             for command, checks in sorted(self.counts.items())
         }
         by_request = {command: _by_request(checks) for command, checks in commands.items() if command not in (PYTHON, NO_JOURNAL)}
