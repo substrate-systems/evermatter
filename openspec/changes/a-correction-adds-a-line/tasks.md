@@ -12,5 +12,5 @@
 - [x] 2.1 The two runs of the design.
 - [x] 2.2 The case of a suggestion that memory does not hold.
 - [ ] 2.3 The replay case in which a newer decision replaces an older line takes this route too, with a new admission.
-- [x] 2.4 A part of a line that fits two lines replaces neither, also when one of them was already replaced.
+- [x] 2.4 A text that fits two lines replaces neither, also when one of them was already replaced, and one sentence of a longer observation does not replace the observation.
 - [ ] 2.5 After the release, a new conversation in Codex corrects an invented note and a second one gives the new value.

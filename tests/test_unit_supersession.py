@@ -398,16 +398,40 @@ def test_a_corrected_line_is_corrected_again_by_its_text(tmp_path: Path) -> None
     """Defect: the lookup by text skipped each line that was itself a correction, so the second correction failed."""
     _compact_entity_page(tmp_path)
 
-    first, second, back = _corrections(
+    first, second = _corrections(
         tmp_path,
         ("Juniper takes preorders in November.", "Juniper takes preorders in October."),
-        ("Juniper takes preorders in October.", "Juniper takes preorders in November."),
-        # Two lines say this now: the first one, already replaced, and the one that stands.
-        ("Juniper takes preorders in November.", "Juniper takes no preorders."),
+        ("Juniper takes preorders in October.", "Juniper takes no preorders."),
     )
 
     assert first["unit"]["anchor"] in _targets(second)[0]
-    assert second["unit"]["anchor"] in _targets(back)[0]
+
+
+def test_two_lines_that_say_the_same_replace_neither(tmp_path: Path) -> None:
+    """Defect: once one of two equal lines was replaced, its old text replaced the other one, of another subject."""
+    page = _compact_entity_page(tmp_path)
+    page.write_text(
+        page.read_text(encoding="utf-8") + "\n## Roof\n- [vendors] Done ^roof\n\n## Gate\n- [vendors] Done ^gate\n",
+        encoding="utf-8",
+    )
+    _corrections(tmp_path, ("roof", "The roof leaks again."))
+    before = page.read_bytes()
+
+    with pytest.raises(ValueError, match="SUPERSEDE_TARGET_AMBIGUOUS.*Give the id"):
+        _corrections(tmp_path, ("Done", "The roof is half done."))
+    assert page.read_bytes() == before
+
+
+def test_one_sentence_of_a_block_does_not_replace_the_block(tmp_path: Path) -> None:
+    """Defect: one bullet of a decision replaced the whole decision, so its other rules left the current answer."""
+    page = _write_page(tmp_path, rel=ENTITY_PAGE, source=_entity_source(
+        "# Harbour Co-op\n\n## Decision\n\nThe shed stays shared.\n\n- Juniper holds the key.\n- Cedar pays the rent.\n"
+    ))
+    before = page.read_bytes()
+
+    with pytest.raises(ValueError, match="only a part of a longer observation"):
+        _corrections(tmp_path, ("Juniper holds the key.", "Birch holds the key."))
+    assert page.read_bytes() == before
 
 
 def test_a_part_of_two_lines_replaces_neither(tmp_path: Path) -> None:
@@ -452,6 +476,20 @@ def test_a_correction_is_found_by_the_text_that_recall_shows(tmp_path: Path) -> 
     )
 
     assert anchor in _targets(second)[0]
+
+
+def test_a_kept_correction_finds_its_line_as_a_direct_call_does(tmp_path: Path) -> None:
+    """Defect: a kept save that named its line by one word was refused, and the same call sent directly was not."""
+    from evermatter import write_intake_bound_target
+
+    page = _compact_entity_page(tmp_path)
+    page.write_text(page.read_text(encoding="utf-8") + "- [vendors] Closed ^claim-3\n", encoding="utf-8")
+    leaf = {"operation": "supersede", "path": ENTITY_PAGE, "unit": "Closed", "content": "Open again."}
+
+    with request_scope(owner_principal(surface="cli")):
+        found = write_intake_bound_target._observation(tmp_path, ENTITY_PAGE, leaf)
+
+    assert found is not None and found.unit.anchor == "claim-3"
 
 
 @pytest.mark.parametrize("line", ["Discontinued.", "Closed", "月曜日は休みです。"])

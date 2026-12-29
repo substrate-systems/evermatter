@@ -361,19 +361,14 @@ def observe_memory(
     current_unit = None
     if unit is not None:
         if op in {"supersede", "assess"}:
-            try:
-                unit_ref, expected_fingerprint = _bind_claim_id(
-                    vault_root, current.document, unit,
-                    definitions_unavailable=current.definitions_unavailable,
-                )
-            except ObserveMemoryError as error:
-                # A line can be one word, or a sentence of a script that writes no spaces.
-                if error.code != "UNIT_NOT_FOUND" or not _is_a_whole_claim(
-                    vault.parse_frontmatter(editable.original_text)[1], str(unit), current.document,
-                    egress.stored_values_by_view(vault_root),
-                ):
-                    raise
+            bound = _bind_claim_id_or_text(
+                vault_root, current.document, vault.parse_frontmatter(editable.original_text)[1], unit,
+                definitions_unavailable=current.definitions_unavailable,
+            )
+            if bound is None:
                 unit, span = None, unit
+            else:
+                unit_ref, expected_fingerprint = bound
         else:
             unit_ref, expected_fingerprint = _bind_unit_id(
                 vault_root, current.document, unit,
@@ -479,9 +474,6 @@ def observe_memory(
                 existing_anchors,
                 historical_names=historical_names,
                 by_view=egress.stored_values_by_view(vault_root),
-                stands=lambda found: _superseding_unit(
-                    vault_root, current.document, rel_registry, editable.rel_path, found
-                ) is None,
             )
             if span is not None
             else _resolved_claim(
@@ -1545,7 +1537,7 @@ def _bind_unit_id(
             "UNIT_NOT_FOUND",
             f"unit id {unit} names no unit of this note; "
             "send the `id` that read_page lists for the unit"
-            + (", its anchor, or the line's exact text" if by_anchor else ""),
+            + (", its anchor, its `unit_ref`, or the line's exact text" if by_anchor else ""),
         )
     if len(found) > 1:
         raise ObserveMemoryError(
@@ -1586,6 +1578,23 @@ def _bind_claim_id(
     return _bind_unit_id(
         vault_root, document, text, definitions_unavailable=definitions_unavailable, by_anchor=True
     )
+
+
+def _bind_claim_id_or_text(
+    vault_root: Path, document: Any, body: str, unit: str, *, definitions_unavailable: bool = False,
+) -> tuple[str, str] | None:
+    """As `_bind_claim_id`, or None when `unit` is no name but all of what a claim says.
+
+    A line can be one word, or a sentence of a script that writes no spaces, so it arrives where an id is expected.
+    """
+    try:
+        return _bind_claim_id(vault_root, document, unit, definitions_unavailable=definitions_unavailable)
+    except ObserveMemoryError as error:
+        text = str(unit).strip()
+        claims = _claim_texts(body, document, egress.stored_values_by_view(vault_root))
+        if error.code != "UNIT_NOT_FOUND" or not any(_said_by(claim, text) for claim in claims):
+            raise
+        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1719,36 +1728,35 @@ def _said_by(claim: _ClaimText, text: str) -> bool:
                                   and text in claim.text and text == claim.unit.content.strip())
 
 
-def _is_a_whole_claim(
-    body: str, text: str, document: Any, by_view: Callable[[list[Any]], list[Any]] | None,
-) -> bool:
-    return any(_said_by(claim, text.strip()) for claim in _claim_texts(body, document, by_view))
-
-
 def _span_claim_target(
     body: str, span: str, document: Any, existing_anchors: set[str | None],
     *, historical_names: unit_anchors.NameReservations | None = None,
     by_view: Callable[[list[Any]], list[Any]] | None = None,
-    stands: Callable[[Any], bool] = lambda unit: True,
 ) -> _ResolvedClaim:
     """The claim an exact span names: a unit it sits in, or the list item it converts.
 
-    The claim that says exactly this comes before one that holds it among other words. Of claims that say exactly the
-    same, the one that `stands` comes before one that a later line replaced. A part of a line that fits two lines is
-    refused, whichever of them stands: a guess here would replace a true line without a word. `by_view` gives the items
-    as a restricted caller reads them, so its span confirms no hidden name.
+    The claim that says exactly this comes before one that holds it among other words. A text that two claims say, or
+    that is a part of two, is refused, also when a later line replaced one of them: a guess would replace a true line. A
+    part of a rich unit is refused too, because the write would replace the whole unit. `by_view` gives the items as a
+    restricted caller reads them, so its span confirms no hidden name.
     """
     claims = _claim_texts(body, document, by_view)
-    matches = [claim for claim in claims if _said_by(claim, span.strip())]
-    if len(matches) > 1:
-        matches = [claim for claim in matches if claim.unit is None or stands(claim.unit)] or matches
-    if not matches:
-        matches = [claim for claim in claims if span in claim.text]
+    said = [claim for claim in claims if _said_by(claim, span.strip())]
+    matches = said or [claim for claim in claims if span in claim.text]
     if len(matches) > 1:
         raise ObserveMemoryError(
             "SUPERSEDE_TARGET_AMBIGUOUS",
-            f"this text lies inside {len(matches)} lines of the note",
-            "Quote more of the line's exact text, or give the id that read_page lists for it.",
+            f"{len(matches)} lines of the note say this text" if said
+            else f"this text lies inside {len(matches)} lines of the note",
+            "Give the id that read_page lists for the line you mean." if said
+            else "Quote more of the line's exact text, or give the id that read_page lists for it.",
+        )
+    if matches and not said and matches[0].target is None:
+        raise ObserveMemoryError(
+            "SUPERSEDE_TARGET_NOT_A_CLAIM",
+            "this text is only a part of a longer observation",
+            "To replace the whole observation, send all of its text or the id that read_page lists for it. "
+            "To change only this part, edit the observation's text.",
         )
     if not matches and by_view is None:
         # A hand-written anchor can hold a space, so it arrives here as a text.
@@ -1757,8 +1765,8 @@ def _span_claim_target(
     if not matches:
         raise ObserveMemoryError(
             "SUPERSEDE_TARGET_NOT_FOUND",
-            "no line of the note holds this text",
-            "Quote the exact text of one line, or give the id that read_page lists for it.",
+            "no list item or observation of the note says this text",
+            "Quote the exact text of one, without its dash, or give the id that read_page lists for it.",
         )
     target, unit = matches[0].target, matches[0].unit
     if unit is not None:

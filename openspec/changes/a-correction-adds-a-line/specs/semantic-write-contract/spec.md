@@ -20,7 +20,7 @@ The tool that replaces one claim SHALL be `add_observation`, and it SHALL carry 
 - **THEN** the call refuses, names each of them, and writes nothing
 
 ### Requirement: The exact text names any line of the note
-`replaces` SHALL find a line by its exact text, whether or not that line is itself a correction or holds a space. A line that says exactly the text SHALL come before one that holds it among other words, and of two that say exactly the text, one that no later line replaced SHALL come first. A part of a line that fits two lines SHALL be refused, whether or not a later line replaced one of them. A refusal SHALL say what to send instead and name no field that the called tool lacks.
+`replaces` SHALL find a line by its exact text, whether or not that line is itself a correction or holds a space. A line that says exactly the text SHALL come before one that holds it among other words. A text that two lines say, or that is a part of two, SHALL be refused, whether or not a later line replaced one of them. A part of a longer observation SHALL be refused. A refusal SHALL write nothing, SHALL say what to send instead and SHALL name no input field that the called tool lacks.
 
 #### Scenario: A line is corrected twice
 - **WHEN** a line was replaced, and the person corrects it again, and the agent sends the text of the current line
@@ -48,11 +48,11 @@ The texts on correcting a line SHALL say that `replaces` names only a line that 
 
 ### Requirement: Supersede Targets Resolve Exactly
 
-A text target SHALL be all of one claim, or lie inside exactly one: a top-level list item, or the statement of a rich
-unit. A non-unit item SHALL first become a compact unit in place, with its text unchanged and the canonical category of
-its nearest `##` heading. An unresolvable target SHALL refuse without writing, with
-`SUPERSEDE_TARGET_NOT_FOUND`, `SUPERSEDE_TARGET_AMBIGUOUS` or
-`SUPERSEDE_TARGET_ALREADY_SUPERSEDED`, and the remediation SHALL name the next step.
+A text target SHALL be all that one claim says, or a part of exactly one top-level list item, never a part of a rich
+unit. A non-unit item SHALL first become a compact unit, with its text unchanged and the category of its nearest `##`
+heading. An unresolvable target SHALL refuse without writing, with `SUPERSEDE_TARGET_NOT_FOUND`,
+`SUPERSEDE_TARGET_AMBIGUOUS`, `SUPERSEDE_TARGET_NOT_A_CLAIM` or `SUPERSEDE_TARGET_ALREADY_SUPERSEDED`, and name the next
+step.
 
 #### Scenario: A facet prose item is superseded by span
 - **WHEN** the target is a span inside a facet list item that is not a unit
@@ -62,13 +62,18 @@ its nearest `##` heading. An unresolvable target SHALL refuse without writing, w
 - **AND** no other list item changes
 
 #### Scenario: An ambiguous span refuses
-- **WHEN** the text is a part of two claims and all of neither, or crosses two items
+- **WHEN** two claims say the text, or it is a part of two claims and all of neither
 - **THEN** the operation refuses with `SUPERSEDE_TARGET_AMBIGUOUS`, names the match count and asks
   for a longer text or a unit id, and the page is unchanged
 
-#### Scenario: One of two lines that hold the text was replaced
-- **WHEN** a part of a line fits a line that a later line replaced and another line that stands
+#### Scenario: One of two lines that fit the text was replaced
+- **WHEN** a text fits a line that a later line replaced and another line that stands
 - **THEN** the operation refuses with `SUPERSEDE_TARGET_AMBIGUOUS`, and the page is unchanged
+
+#### Scenario: One sentence of a longer observation
+- **WHEN** the text is one bullet or one sentence of a rich unit that says more
+- **THEN** the operation refuses with `SUPERSEDE_TARGET_NOT_A_CLAIM`, says how to replace the whole and how to change the
+  part, and the page is unchanged
 
 #### Scenario: A missing target refuses
 - **WHEN** the unit id or span matches nothing on the page
