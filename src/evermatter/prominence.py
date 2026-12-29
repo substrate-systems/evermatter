@@ -356,9 +356,9 @@ _STRUCTURED_WORK_CAPTURE = (
 #: matches. A thing that ends is dated on the day to act by, because the agenda warns only from the week before the
 #: item's date, and its title keeps the true last day, because a recall finds an item by its title.
 _PLANNING_CAPTURE = (
-    "A stated commitment goes in Planning, even undated. A booked event goes to a fitting dated Records "
+    "A stated commitment goes in Planning, even without a date. A booked event goes to a fitting dated Records "
     "collection. "
-    "With no plan and saving allowed, first pass records.describe's planning example to plans.create. "
+    "With no plan and saving allowed, pass records.describe's planning example to plans.create. "
     "A day or period goes in window_start/window_end, a deadline in a declared due field, "
     "else window_end alone. "
     "A thing that ends (a voucher): item before picture, true last day and giver in title, "
