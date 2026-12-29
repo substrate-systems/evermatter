@@ -124,7 +124,7 @@ impl Vocabulary {
 }
 
 /// `semantic_language_registry.normalize_label`. A label that folds here otherwise than in the worker refuses.
-fn label(written: &str) -> Result<String, Reason> {
+pub(crate) fn label(written: &str) -> Result<String, Reason> {
     let label = written.trim_matches(is_space).trim_end_matches(':').trim_matches(is_space);
     let folded = fold::label_key(label).ok_or(Reason::PageUnported)?;
     let parts: Vec<&str> =

@@ -627,6 +627,8 @@ The engine runs only once the service's owner has switched it on. That takes two
   For page reads and records queries alone a small grant is enough. For searches and recalls it has to hold the query
   encoder for text, the one for pictures if the service searches pictures, the vectors of all pages and pictures, the
   words of the pages, and 128 MiB for the requests themselves. The encoders take about the size of their model files.
+  Searches among statements also need the vectors of all statements: for each statement four bytes for each number of its
+  vector, and 128 bytes more. Without room for these, only such searches go back to Python.
   The vectors and the words grow with the vault. Leave room above that sum, because the service ends an engine that
   uses more than its grant (`memory`). `rss_bytes` in the engine's status says what it uses. The status names two
   reasons for searches and recalls that go back to Python:

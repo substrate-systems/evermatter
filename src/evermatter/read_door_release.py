@@ -285,7 +285,7 @@ class Records:
             if self.item_ids.get(reference, short) != short or self.resolve(reference, resolved) != self.resolve(short, resolved):
                 faults.append("$.reply:identity")
         if logged is not None:
-            hits = reply.get("hits")
+            hits = reply.get("hits", [])
             if not isinstance(hits, list) or len(logged) != len(hits):
                 faults.append("$.reply.hits:unrecorded")
             else:
