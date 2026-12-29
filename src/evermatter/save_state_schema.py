@@ -43,6 +43,11 @@ _CHECKS: dict[Callable[..., None], dict[str, Any]] = {
     capture_dates._check: {"reads": ["description"]},  # noqa: SLF001
 }
 
+#: The adapters whose grammar the engine has: an overlay only adds. The one of the units also keeps a vault's unit that
+#: a shipped one overlaps, and reports it. A registry with a report is not clean, so its saves are Python's. In a clean
+#: one the check above lets no unit gain a name or come back into use, so no save makes an overlap.
+_ADAPTERS = (registry.FixedPackAdapter, measurement_units._Adapter)  # noqa: SLF001
+
 
 def state(vault_root: Path, call: Mapping[str, Any]) -> dict[str, Any]:
     """The registry that ``call`` names, and whether any rule of access has to judge its pages."""
@@ -62,7 +67,7 @@ def state(vault_root: Path, call: Mapping[str, Any]) -> dict[str, Any]:
 
 def _is_served(root: Path, spec: registry.RegistrySpec) -> bool:
     """Whether the engine has every rule of this registry, for the vault's one public instance."""
-    if type(spec.adapter) is not registry.FixedPackAdapter or spec.adapter._check not in _CHECKS:  # noqa: SLF001
+    if type(spec.adapter) not in _ADAPTERS or spec.adapter._check not in _CHECKS:  # noqa: SLF001
         return False
     if instances.configuration(root) is not None:
         return False

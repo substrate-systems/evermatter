@@ -26,7 +26,9 @@ DRIVER = "edge::text::superseded::tests::write_the_headers"
 AT = "2026-03-10T09:00:24Z"
 #: Pages that each takes a link to. The quotes and the backslash need an escape in a header.
 LINKS = {"letters": "Knowledge Base/Notes/Insights/Bell chain \u2014 \u6e2f\u53e3",
-         "escapes": "Knowledge Base/Notes/Insights/The \"bell\" chain\\rope of the keeper's\x7f"}
+         "escapes": "Knowledge Base/Notes/Insights/The \"bell\" chain\\rope of the keeper's"}
+#: A name with a character that the engine writes into no header, not in quotes either (`recap::is_unwritable`).
+UNWRITTEN = "Knowledge Base/Notes/Insights/The bell chain\x7f"
 #: Lines of a header, in an order that no sorting makes.
 STATUS = ["status: active", "status:", "status: active # so", "  status: active", "status : active", "statuses: active",
           "status: a\x0bb", "status: a\u2028b", "tags: [status]\nstatus: draft\nstatus: active", "note: |\n  a\nstatus:x"]
@@ -60,6 +62,14 @@ def is_left_to_python(page: str) -> bool:
     return NESTED in page
 
 
+def engine_pages(program: str, tmp_path: Path, pages: list[str], link: str) -> dict[str, Any]:
+    given = tmp_path / "pages.json"
+    given.write_text(json.dumps({"pages": pages, "tags": TAGS, "link": link, "at": AT}), encoding="utf-8")
+    asked = [program, "--exact", DRIVER, "--ignored", "--nocapture"]
+    subprocess.run(asked, check=True, env={**os.environ, "EVERMATTER_NOTE_SUPERSEDED": str(given)})  # noqa: S603
+    return json.loads(given.with_suffix(".made").read_text(encoding="utf-8"))
+
+
 @pytest.mark.parametrize("link", LINKS.values(), ids=LINKS)
 def test_both_headers_are_the_ones_that_python_writes(binary, tmp_path: Path, link: str):  # noqa: F811
     """Catches an older page that stays current or that loses another line, a new one that does not name it, and a link
@@ -67,11 +77,7 @@ def test_both_headers_are_the_ones_that_python_writes(binary, tmp_path: Path, li
     fields = [*itertools.product(["", *STATUS], ["", *UPDATED], ENDS), *itertools.product(UPDATED, STATUS, ENDS)]
     headers = ["\n".join(filter(None, lines)) for lines in fields]
     pages = [f"---\n{header}\n---\n{body}" for header in headers for body in BODIES]
-    given = tmp_path / "pages.json"
-    given.write_text(json.dumps({"pages": pages + OTHER, "tags": TAGS, "link": link, "at": AT}), encoding="utf-8")
-    asked = [binary, "--exact", DRIVER, "--ignored", "--nocapture"]
-    subprocess.run(asked, check=True, env={**os.environ, "EVERMATTER_NOTE_SUPERSEDED": str(given)})  # noqa: S603
-    made: dict[str, Any] = json.loads(given.with_suffix(".made").read_text(encoding="utf-8"))
+    made = engine_pages(binary, tmp_path, pages + OTHER, link)
     older = dict(zip(pages + OTHER, made["older"], strict=True))
     left = [page for page in pages if is_left_to_python(page)]
     assert [page for page in older if older[page] is None] == left + OTHER
@@ -85,3 +91,10 @@ def test_both_headers_are_the_ones_that_python_writes(binary, tmp_path: Path, li
     for plain, named in made["newer"]:
         assert named != plain
         assert named == replace._inject_supersedes(plain, link)
+
+
+def test_a_name_that_the_engine_writes_into_no_header_leaves_every_page_to_python(binary, tmp_path: Path):  # noqa: F811
+    """Catches an older page that is marked with a link that does not read back as the name of the new one."""
+    pages = [f"---\n{line}\n---\n# Bell rope\n" for line in ENDS]
+    assert all(python_page(page, UNWRITTEN) for page in pages)
+    assert engine_pages(binary, tmp_path, pages, UNWRITTEN)["older"] == [None] * len(pages)
