@@ -42,6 +42,12 @@ _log = logging.getLogger(__name__)
 _UNREAD = (ValueError, page_names.AmbiguousTitle, get_page.GetError, memory_refs.ReferenceError)
 
 
+#: The pages that a page field takes, by its mode.
+_TAKES = {"editable": page_names.prefer_editable, "source": page_names.prefer_source}
+#: The refusal of a save whose name moved to another page while it waited (`refuse_another_page`).
+MOVED_CODE = "QUEUED_SAVE_TARGET_CHANGED"
+
+
 def _named_values(command: Any, arguments: Mapping[str, Any]) -> Iterator[tuple[operation_entries.PageTarget, str]]:
     from .commands import save_custody
 
@@ -54,20 +60,18 @@ def _named_values(command: Any, arguments: Mapping[str, Any]) -> Iterator[tuple[
                 yield field, value
 
 
-def page_key(root: Path, field: operation_entries.PageTarget, name: str, *, resident_only: bool = False,
-             shared: bool = False) -> str | None:
-    """Resolve the caller's spelling and read only a page they may see whole. None when it names no single page.
+def page_key(root: Path, field: operation_entries.PageTarget, name: str, *, resident_only: bool = False) -> str | None:
+    """The memory reference of the page that `name` leads to, read only from a page the caller may see whole.
 
-    An identity that another page holds names neither, so a save cannot be bound to it; `shared` gives it.
+    None when it names no single page, a page without a reference, or a page that the field does not take: an edit by
+    the title of a Source means the note that gets this title. Who else holds the reference changes nothing here.
     """
     try:
-        page = _page(root, _holder(root, field, name, resident_only=resident_only))
+        path = _holder(root, field, name, resident_only=resident_only)
+        page = _page(root, path) if (takes := _TAKES.get(field.mode)) is None or takes(path) else None
     except _UNREAD:
         return None
-    # A content hash would turn an edit to a page without a ref into a change of identity.
-    if page is None or (ref := _ref_of(page)) is None:
-        return None
-    return ref if shared or set(memory_refs.owners_without_walk(root, ref) or ()) <= {page.path} else None
+    return None if page is None else _ref_of(page)
 
 
 class PageLookup:
@@ -140,11 +144,13 @@ class PageLookup:
 
 
 def keep(conn: sqlite3.Connection, intake_id: str, keys: Mapping[str, str | None], sent_at: float | None) -> None:
-    if not keys:
-        return
+    """Keep what this call named, in place of what an earlier send of the same save named."""
     if "page_keys" not in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}:
+        if not keys:
+            return
         conn.execute("ALTER TABLE intake ADD COLUMN page_keys TEXT")
-    conn.execute("UPDATE intake SET page_keys = ? WHERE id = ?", (json.dumps({"keys": keys, "sent_at": sent_at}), intake_id))
+    kept = json.dumps({"keys": keys, "sent_at": sent_at}) if keys else None
+    conn.execute("UPDATE intake SET page_keys = ? WHERE id = ?", (kept, intake_id))
 
 
 def note_accepted(keys: Mapping[str, str | None]) -> None:
@@ -161,43 +167,33 @@ def load(row: sqlite3.Row) -> dict[str, str | None]:
     return keys
 
 
-def rebind(root: Path, command: Any, arguments: Mapping[str, Any], keys: Mapping[str, str | None],
-           intake_id: str | None = None) -> dict[str, Any]:
-    """The top-level arguments whose name now leads elsewhere, with the reference of the page that it named.
+def refuse_another_page(root: Path, command: Any, arguments: Mapping[str, Any], keys: Mapping[str, str | None],
+                        intake_id: str) -> None:
+    """Refuse a replay whose name now leads to another page than when the save was sent.
 
-    The reference leads to the page wherever it moved, so a page that took the name is not the target. The name stays as
-    written when a save ahead of `intake_id` may have moved it, because its caller can mean the page as that save leaves
-    it, and when the page was replaced, because its successor carries it on.
+    It never chooses a page: a name that leads nowhere, or to several pages, is the operation's to refuse. A save ahead
+    of `intake_id` that ended meanwhile can have moved the name, and its caller can mean the page as that save leaves
+    it, so the name then holds as written.
     """
-    bound: dict[str, Any] = {}
     for field, name in _named_values(command, arguments):
-        if (ref := keys.get(field.name)) is None or page_key(root, field, name, shared=True) == ref:
+        if (sent := keys.get(field.name)) is None or (now := page_key(root, field, name)) is None or now == sent:
             continue
         if _ended_ahead(root, intake_id):
-            return {}
-        if (page := _seen(root, ref)) is None:
-            # The same words whoever holds the name now, so the refusal tells nothing of a page the caller may not see.
-            raise OpError(
-                "NOT_FOUND", f"the page that {field.name} named when this save was sent is gone: {name}",
-                "Search for the page, then send the save again with the title or path that it has now.",
-                details={"committed": False, "status": "terminal"},
-            )
-        if page.frontmatter.get("superseded_by"):
-            continue
-        top, *inner = field.name.split(".")
-        if inner:
-            bound[top] = {**bound.get(top, arguments[top]), inner[0]: ref}
-        else:
-            bound[top] = ref
-    return bound
+            return
+        # The caller could read the page behind `sent` when the save was sent, so its reference tells nothing new.
+        raise OpError(
+            MOVED_CODE, f"{field.name} \u201c{name}\u201d now leads to another page than when this save was sent. "
+            "Nothing was written, and the text of the save is kept.",
+            f"The save meant {sent}. Read that page and the page that has the name now, then send the save again with "
+            f"{field.name} set to the reference of the right one.",
+            details={"committed": False, "status": "terminal"},
+        )
 
 
-def _ended_ahead(root: Path, intake_id: str | None) -> bool:
+def _ended_ahead(root: Path, intake_id: str) -> bool:
     """Whether a save queued ahead of `intake_id` ended after it was sent. True also when the queue cannot say in time."""
     from . import write_intake
 
-    if intake_id is None:
-        return False
     ended = write_intake._declaration_query(  # noqa: SLF001
         root, _READ_SECONDS,
         "SELECT EXISTS (SELECT 1 FROM intake mine JOIN intake ahead ON ahead.seq < mine.seq WHERE mine.id = ? "
@@ -209,7 +205,7 @@ def _ended_ahead(root: Path, intake_id: str | None) -> bool:
 
 def _holder(root: Path, field: operation_entries.PageTarget, name: str, *, resident_only: bool = False) -> str:
     return page_names.resolve_page(
-        root, name, prefer={"editable": page_names.prefer_editable, "source": page_names.prefer_source}.get(field.mode),
+        root, name, prefer=_TAKES.get(field.mode),
         field=field.name.rsplit(".", 1)[-1], by_stem=field.mode == "editable", resident_only=resident_only,
     )
 
@@ -217,24 +213,6 @@ def _holder(root: Path, field: operation_entries.PageTarget, name: str, *, resid
 def _ref_of(page: get_page.GetResult) -> str | None:
     identity = memory_refs.read_identity(page.frontmatter).id
     return None if identity is None else memory_refs.memory_ref(identity)
-
-
-def still_named(root: Path, command: Any, arguments: Mapping[str, Any], keys: Mapping[str, str | None] | None) -> bool:
-    """Whether each bound name still leads to the page that the save meant, or that page was replaced."""
-    if not keys or not any(keys.values()):
-        return True
-    return all(
-        (ref := keys.get(field.name)) is None or page_key(root, field, name, shared=True) == ref
-        or ((page := _seen(root, ref)) is not None and bool(page.frontmatter.get("superseded_by")))
-        for field, name in _named_values(command, arguments)
-    )
-
-
-def _seen(root: Path, path: str) -> get_page.GetResult | None:
-    try:
-        return _page(root, path)
-    except _UNREAD:
-        return None
 
 
 @dataclass(frozen=True, slots=True)
