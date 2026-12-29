@@ -45,9 +45,11 @@ from test_search_parity import (  # noqa: E402
     file_page,
     link_names,
     logged_searches,
+    media_note,
     public_call,
     python_search,
     same_search,
+    seed_people,
     serving,
     settled,
 )
@@ -57,13 +59,16 @@ from evermatter import (  # noqa: E402
     clip_query,
     embedding_backend,
     embeddings,
+    find,
     index_paths,
+    kbdir,
     media_models,
     ranking_config,
     read_door_search,
     read_engine_client,
     read_engine_search_state,
     readiness,
+    recall_migration,
     recall_space,
 )
 from evermatter.vault_store import vectors  # noqa: E402
@@ -525,6 +530,70 @@ def test_the_statements_of_a_category_rank_by_vectors_as_python_does(vault_root,
             sidecar.execute("UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'semantic_unit_generation'")
         await warmed(client, engine_client, vault_root)
         assert (await asyncio.to_thread(engine_search, engine_client, vault_root, kelp)).reason == "vectors_behind"
+
+    owners_searches(scenario)
+
+
+async def photographed(root: Path) -> None:
+    """Two pictures with a face of one named person each, their notes embedded."""
+    folder = kbdir.managed_root(root).relative_to(root) / "Sources" / "Photos"
+    originals = [(folder / f"Inlet {at}.jpg").as_posix() for at in (1, 2)]
+    notes = {original + ".md": media_note(original, at) for at, original in enumerate(originals)}
+    for path, text in notes.items():
+        await asyncio.to_thread(save, root, path, text)
+    seed_people(root, {1: [originals[0]], 2: [originals[1]]})
+    await settled(root, list(notes))
+    await embedded(root)
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_search_by_people_without_words_is_served_where_vectors_and_reranking_are_on(
+    vault_root, owners_searches, monkeypatch,  # noqa: F811
+):
+    """Catches a refusal of a ranker for a search that ranks nothing, and a reply that differs from Python's where
+    one of the refusals that such a search passes by would have had something to say."""
+    monkeypatch.setattr(find, "auto_rerank_allowed_by_policy", lambda: True)
+
+    async def scenario(client, engine_client, log):
+        await photographed(vault_root)
+        state = read_engine_search_state.search_frame_state(vault_root)
+        assert state["auto_rerank"] and state["embeddings"] and state["vectors"], "vectors and reranking must be on"
+        args = {"people": ["Vessika"], "detail": "full"}
+        assert (await compared(client, engine_client, vault_root, log, args))["top_k"]
+        # Python says beside ranked hits that pages may be missing while nothing shows that the vectors cover them.
+        with monkeypatch.context() as patch:
+            patch.setattr(recall_migration, "coverage_unchecked", lambda _root: True)
+            assert read_engine_search_state.search_frame_state(vault_root)["vectors"]["unchecked"]
+            await compared(client, engine_client, vault_root, log, args)
+        # And a frame without the vectors that the worker ranks by.
+        served = await asyncio.to_thread(engine_search, engine_client, vault_root, args, vectors=None)
+        before = len(logged_searches(log))
+        oracle = await python_search(client, args)
+        [row] = logged_searches(log)[before:]
+        assert (served.status, served.reason) == ("served", None), served
+        same_search(oracle, served, row, str(args))
+
+    owners_searches(scenario)
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_search_by_people_with_words_goes_back_before_it_is_encoded(
+    vault_root, engine, owners_searches,  # noqa: F811
+):
+    """Catches a search that is handed back anyway and first costs the time of its encoding."""
+    def encoder() -> str:
+        return read_engine_client.probe(engine[1])["resident"]["encoder"]["state"]
+
+    async def scenario(client, engine_client, log):
+        await photographed(vault_root)
+        assert read_engine_search_state.search_frame_state(vault_root)["vectors"], "vectors must be on"
+        args = {"people": ["Vessika"], "query": "quay"}
+        served = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
+        assert (served.status, served.reason, served.reply) == ("not_served", "people_unported", None)
+        assert encoder() == "absent"
+        # The control: the same words without people start the encoder.
+        await asyncio.to_thread(engine_search, engine_client, vault_root, {"query": "quay"})
+        assert encoder() != "absent"
 
     owners_searches(scenario)
 
