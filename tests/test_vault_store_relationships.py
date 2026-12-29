@@ -1293,7 +1293,7 @@ def test_an_ended_relationship_reads_as_history_in_store_mode(stored, monkeypatc
             })
             assert "error" not in saved, saved
         # Asked for, the links are waited for; unasked, a read under load may leave them out.
-            read = _tool(mcp, "read_page", {"page": person, "options": {"unit_ref": saved["unit_ref"], "relationship_limit": 10}})
+        read = _tool(mcp, "read_page", {"page": person, "options": {"unit_ref": saved["unit_ref"], "relationship_limit": 10}})
     links = read["stored_relationships"]["items"]
     assert [
         (link["kind"], link["target_path"], link["until"], link["until_precision"], link["history"]) for link in links
