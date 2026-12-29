@@ -168,8 +168,10 @@ def test_a_refused_create_is_replaced_by_the_same_page_with_what_the_refusal_ask
 
 @pytest.mark.parametrize(("more", "holds"), [
     ({"tags": ["shed"]}, True), ({"content": "The text of the page."}, False),
-], ids=["tags", "text"])
-def test_a_new_source_can_say_more_but_not_bring_a_text(more: dict, holds: bool) -> None:
+    ({"passages": [{"text": "A part of the page."}]}, False), ({"files": ["gate.pdf"]}, False),
+    ({"adoption": {"handle": "gate"}}, False),
+], ids=["tags", "text", "passages", "files", "adoption"])
+def test_a_new_source_can_say_more_but_not_bring_its_own_content(more: dict, holds: bool) -> None:
     kept = {"title": "Gate", "url": "https://example.test/gate", "source_kind": "article"}
     custody = commands.save_custody(_command("capture_source"), kept)
     assert custody is not None and custody.effect == "create"
