@@ -25,16 +25,17 @@ from .vault import markdown_lf, parse_frontmatter, read_guarded_text
 MOST_CHARS = 2_000
 #: The longest line before the window that comes with its text. A longer one comes as the call that reads it.
 EARLIER_CHARS = 500
-#: A sound that starts this much after the file puts the words visibly out of step with the pictures.
-_CLOCK_GAP_SECONDS = 0.5
+#: Beside every windowed read outside a Cloud cell, the same for every reader and every video, so it tells nobody
+#: whether there is a transcript.
+ABOUT = ("`spoken` holds the lines that the transcript of the video has for this window, in the transcript's own times, "
+         "which can differ from the times of the pictures. Without `spoken`, this read found no line; people may still speak "
+         "there. The video's page holds its text and says whether it has been read.")
 
 
-def in_window(vault_root: Path, video: str, start: float | None, end: float | None, *,
-              sound_starts: float = 0.0) -> dict[str, Any]:
+def in_window(vault_root: Path, video: str, start: float | None, end: float | None) -> dict[str, Any]:
     """`spoken` with the transcript's lines, or nothing when no line comes, for a reader with full release of the page.
 
-    Nothing means only that this read has no line to give, never that nobody speaks. A transcript counts from the
-    first sound, so `sound_starts` seconds into the file its times get a note.
+    Nothing means only that this read has no line to give, never that nobody speaks.
     """
     page = originals.sidecar_key(video)
     start = start or 0.0
@@ -72,13 +73,7 @@ def in_window(vault_root: Path, video: str, start: float | None, end: float | No
         spoken.append(shown)
     if not spoken:
         return {}
-    return {
-        "spoken": spoken,
-        **({"spoken_truncated": True} if left < 0 or not whole else {}),
-        **({"spoken_note": f"The sound starts {sound_starts:g} s into the file, and these times count from the sound: "
-                           "each line is heard that much later than its time says."}
-           if sound_starts >= _CLOCK_GAP_SECONDS else {}),
-    }
+    return {"spoken": spoken, **({"spoken_truncated": True} if left < 0 or not whole else {})}
 
 
 def _places(vault_root: Path, page: str, stored: str, start: float) -> tuple[int | None, int | None]:
@@ -122,7 +117,9 @@ def _released(vault_root: Path, page: str, at: int, own: int | None, end: float 
         if own is not None and offset < own:
             text += "\n"
             offset, own_starts = own, len(text)
-        # Withheld text can empty a part, so the length decides only over what is left.
-        elif len(text) - own_starts > 2 * MOST_CHARS or (
+            continue
+        # Withheld text can empty a part, so the length decides only over the words that are left.
+        words = sum(len(line.text) for line in semantic_segments.parse_timed_lines(text[own_starts:]))
+        if words > MOST_CHARS or (
                 end is not None and any(time >= end for _low, _high, time in transcript_passages.timed_lines(text))):
             return text, True

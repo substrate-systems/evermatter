@@ -286,6 +286,26 @@ def test_a_slide_held_for_the_whole_window_still_gives_what_was_said_over_it(vid
 
 
 @codecs
+def test_a_window_says_what_its_words_and_their_absence_mean(video_vault) -> None:
+    """Defect: an agent took a transcript that is still pending for a moment in which nobody speaks."""
+    path = _write(video_vault, clips.constant("c", 1, 4))
+
+    def read(**window) -> dict:
+        return commands_module._video_frames_result(
+            video_vault, path, max_frames=2, max_side=None, **window).structured_content
+
+    without = read(start_sec=1.0, end_sec=3.0)
+    assert "spoken" not in without
+    media_processing.reconcile_media(video_vault, video_vault / path, explicit=False)
+    page = originals.sidecar_path(video_vault / path)
+    preserve.update_sidecar_extraction(video_vault, page, text="[0:02] Second.", engine="invented")
+    said = read(start_sec=1.0, end_sec=3.0)
+    assert said["spoken"] == [{"timestamp_sec": 2.0, "text": "Second."}]
+    assert said["about_spoken"] == without["about_spoken"] and "people may still speak" in said["about_spoken"]
+    assert "about_spoken" not in read(start_sec=None, end_sec=None)
+
+
+@codecs
 @pytest.mark.parametrize("window", [{"start_sec": 4.0}, {"start_sec": 9.0}])
 def test_a_window_starting_at_or_past_the_end_is_refused(video_vault, window) -> None:
     path = _write(video_vault, clips.constant("c", 2, 4))

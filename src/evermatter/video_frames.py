@@ -38,10 +38,9 @@ FRAME_JPEG_QUALITY = 80
 
 
 class VideoFramesError(Exception):
-    def __init__(self, code: str, reason: str, *, sound_starts_sec: float = 0.0) -> None:
+    def __init__(self, code: str, reason: str) -> None:
         self.code = code
         self.reason = reason
-        self.sound_starts_sec = sound_starts_sec
         super().__init__(reason)
 
 
@@ -68,8 +67,6 @@ class FramesResult:
     read_until_sec: float | None = None
     # The time an exact read asked for; its one frame's `timestamp_sec` is that frame's own time.
     requested_sec: float | None = None
-    # How long after the file's start its sound starts, in a local window read.
-    sound_starts_sec: float = 0.0
 
 
 def _tool_frames_cap() -> int:
@@ -343,7 +340,6 @@ def sample_stream(
         with frame_decode.open_timeline(source, deadline=deadline) as timeline:
             if timeline is None:
                 raise VideoFramesError("NO_DECODABLE_FRAMES", f"no decodable video frames in {rel_path}")
-            sound_starts = round(timeline.sound_starts_sec(), 3)
             duration = timeline.duration_sec
             if duration is not None and duration > 0:
                 lo = start_sec if start_sec is not None else 0.0
@@ -374,7 +370,6 @@ def sample_stream(
                 "NO_FRAME_IN_WINDOW",
                 f"no frame of {rel_path} starts inside this window: the frame on screen there started before it. "
                 f"Read it with {_call(rel_path, at_sec=start_sec or 0.0)}.",
-                sound_starts_sec=sound_starts,
             )
         raise VideoFramesError(
             "NO_DECODABLE_FRAMES", f"no decodable video frames in {rel_path}"
@@ -405,7 +400,6 @@ def sample_stream(
         max_side_effective=max_side,
         not_shown_reason=stopped,
         read_until_sec=None if last is None else round(last, 3),
-        sound_starts_sec=sound_starts,
     )
 
 

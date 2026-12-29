@@ -100,13 +100,6 @@ class Timeline:
     def seconds(self, pts: int) -> float:
         return float((pts - self.origin) * self.time_base)
 
-    def sound_starts_sec(self) -> float:
-        """How long after the file's start its first sound track starts, or 0 when the file does not say."""
-        sound = next(iter(self.container.streams.audio), None)
-        if sound is None or sound.start_time is None or not sound.time_base:
-            return 0.0
-        return max(0.0, float(sound.start_time * Fraction(sound.time_base) - self.origin * self.time_base))
-
     def pts_at(self, seconds: float) -> int:
         """The last timestamp at or before `seconds` on the file's clock."""
         # Read the time as the decimal the caller wrote: the binary float of 3.8 lies just below 3.8, and a frame

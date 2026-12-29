@@ -113,11 +113,17 @@ def test_a_moment_late_in_a_transcript_with_part_pages_is_found(vault: Path) -> 
         assert said[-2][1].startswith(f"line {int(start)} ")
 
 
-def test_times_that_count_from_a_late_sound_say_so(vault: Path) -> None:
-    _saved(vault, TALK)
-    assert "spoken_note" not in video_speech.in_window(vault, VIDEO, 735.0, 765.0, sound_starts=0.02)
-    note = video_speech.in_window(vault, VIDEO, 735.0, 765.0, sound_starts=4.0)["spoken_note"]
-    assert note.startswith("The sound starts 4 s into the file")
+def test_many_short_lines_across_part_pages_are_marked_as_cut(vault: Path) -> None:
+    """Defect: the read stopped at a length that counts the times and names, and called the shown lines all of them."""
+    page = _saved(vault, "\n".join(
+        f"[{n // 3600}:{n % 3600 // 60:02}:{n % 60:02}] [Speaker A]: Yeah, I think so." for n in range(0, 36_000, 2)))
+    last = semantic_segments.parse_timed_lines(preserve.extracted_text(page.read_text(encoding="utf-8")))[-1].ts
+    for start in (600.0, last - 100.0):
+        reply = video_speech.in_window(vault, VIDEO, start, start + 300.0)
+        said = sum(len(line["text"]) for line in reply["spoken"])
+        assert said == video_speech.MOST_CHARS and reply["spoken_truncated"] is True
+        short = video_speech.in_window(vault, VIDEO, start, start + 180.0)
+        assert len(short["spoken"]) == 91 and "spoken_truncated" not in short
 
 
 def test_a_missing_part_leaves_no_old_line_and_marks_a_cut(vault: Path) -> None:

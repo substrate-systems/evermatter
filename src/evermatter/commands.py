@@ -7908,8 +7908,8 @@ def op_get_video_frames(
         dedup_dropped, max_frames_effective, max_side_effective,
         not_shown when the call's byte limit left frames out, and for a
         window `spoken`, the transcript's lines in it (`before_window` marks
-        a line that began earlier and may have ended); without `spoken`,
-        nothing is known about the words} followed by
+        a line that began earlier and may have ended), and `about_spoken`,
+        what those lines and their absence mean} followed by
         one JPEG image content block per frame in `frames[].index` order.
 
     Errors:
@@ -7971,10 +7971,11 @@ def _video_frames_result(
         )
     except video_frames_module.VideoFramesError as e:
         if window_of_words and e.code == "NO_FRAME_IN_WINDOW":
-            words = video_speech.in_window(vault_root, path, start_sec, end_sec, sound_starts=e.sound_starts_sec)
+            words = video_speech.in_window(vault_root, path, start_sec, end_sec)
             if words:
                 held = {"outcome": f"Here are the transcript's lines for this window, without a picture: {e.reason}",
-                        "path": path, "start_sec": start_sec, "end_sec": end_sec, "frame_count": 0, "frames": [], **words}
+                        "path": path, "start_sec": start_sec, "end_sec": end_sec, "frame_count": 0, "frames": [], **words,
+                        "about_spoken": video_speech.ABOUT}
                 return fastmcp_types.ToolResult(
                     content=[fastmcp_types.TextContent(type="text", text=json.dumps(held, ensure_ascii=False))],
                     structured_content=held,
@@ -7995,8 +7996,7 @@ def _video_frames_result(
         "max_side_effective": result.max_side_effective or "original",
     }
     if window_of_words:
-        meta.update(video_speech.in_window(
-            vault_root, result.path, start_sec, end_sec, sound_starts=result.sound_starts_sec))
+        meta.update(video_speech.in_window(vault_root, result.path, start_sec, end_sec), about_spoken=video_speech.ABOUT)
     if result.requested_sec is not None:
         # `timestamp_sec` is the frame's own time; this is the time asked for.
         meta["requested_sec"] = result.requested_sec
