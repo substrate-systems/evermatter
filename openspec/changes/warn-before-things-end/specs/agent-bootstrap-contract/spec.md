@@ -50,15 +50,15 @@ An extension that was asked for is a status that `awaits`. An extension that was
 - **AND** the text holds the old text and the old day
 
 ### Requirement: A dated item is put off without losing its day
-To put a dated item off, the agent SHALL write the day to the plan's `deferred_until` field, and SHALL leave the item's own date as it is. In a plan without that field it SHALL move the item's date, never past the last day in its title, and keep the earlier day in the text. It SHALL NOT write a start date for such an item. "Not now" with no day SHALL write nothing.
+To put a dated item off, the agent SHALL write the day to `deferred_until`, or to the field that the plan's `follow_up` names for it, and SHALL leave the item's own date as it is. The texts SHALL name no other way: a plan that names no such field gains it from that write. The agent SHALL NOT write a start date for such an item. "Not now" with no day SHALL write nothing.
 
 #### Scenario: Put off to a day
-- **WHEN** the person says "ask me again on Friday" about an item in a plan that declares `deferred_until`
+- **WHEN** the person says "ask me again on Friday" about a dated item
 - **THEN** the item keeps its date, and no conversation before Friday raises it
 
 #### Scenario: A plan without the field
-- **WHEN** the person says "ask me again on Friday" about an item in a plan without `deferred_until`
-- **THEN** the item is dated on that Friday, and its text keeps the earlier day
+- **WHEN** an item dated on the 11th is put off to the 18th, in a plan that was made before the shipped example named a field for it
+- **THEN** the write saves the 18th in `deferred_until`, the item stays dated on the 11th, and no conversation before the 18th raises it
 
 ### Requirement: A failed part of such a save is told in the same conversation
 When the item is saved and the picture is not, the agent SHALL say so in its answer and in the item's text, and SHALL say that the person has to send the picture again. When the item is not saved, the agent SHALL correct and send it again in the same conversation. When it still fails, the answer SHALL say that nothing warns yet, and name the last day.

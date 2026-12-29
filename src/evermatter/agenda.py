@@ -76,10 +76,9 @@ RAISED_ROWS = RAISED_NEAREST + RAISED_DRAWN
 OPEN = "open"
 #: What the part tells the agent to do with its rows, beside a row that shows.
 MOVE = ("Raise these once per conversation, never in a crisis turn or an autonomous or agent-only session. Record "
-        "their choice: done, dropped, or put off to a date or period they name, in the fields the plan's follow_up "
-        "names for deferred_until and deferral_note (their words), else its start field. Asked to stop reminders, "
-        "ask which of the three. If they say not now, name no date, or are unclear, write nothing, not even a "
-        "placeholder date.")
+        "their choice: done, dropped, or put off to a date or period they name, in deferred_until and deferral_note "
+        "(their words), or the fields the plan's follow_up names for them. Asked to stop reminders, ask which of the "
+        "three. If they say not now, name no date, or are unclear, write nothing, not even a placeholder date.")
 #: The rule that rides with the count when no row shows. The whole rule beside no row pushed a small reply past its
 #: own limit, and a count the agent cannot name needs only the turns where it must stay silent.
 MOVE_ALONE = "Never raise these in a crisis turn or an autonomous or agent-only session."
@@ -87,8 +86,8 @@ MOVE_ALONE = "Never raise these in a crisis turn or an autonomous or agent-only 
 RAISE_RULE = ("Name the items marked raise once per conversation, together in one line, also when the person asks about "
               "something else. Never in a crisis turn or an autonomous or agent-only session. With agreed_undated "
               "rows, name three items at most, marked ones first. Done or not wanted: set that status. Put off to a "
-              "day: write it to the field the plan's follow_up names for deferred_until, else move the item's date, "
-              "never past the last day in its title. \"Not now\" with no day: write nothing.")
+              "day: write it to deferred_until, or the field the plan's follow_up names for it, and leave the item's "
+              "date. \"Not now\" with no day: write nothing.")
 #: At most this many plan titles name themselves in `declare`; the rest are counted.
 DECLARE_TITLES = 5
 

@@ -8,7 +8,8 @@
 - [x] 2.1 The plan tools, `save_source`, the Planning reference, the engagement reference, the capture workflow and `_PLANNING_CAPTURE` carry the requirements on agents, with the plan's `due` field and the one exception to "Never invent a date".
 - [x] 2.2 The Python and the Rust agenda mark the items to raise, respect a deferral, and cut the marked rows last. The parity test covers both.
 - [x] 2.3 The prompt hook shows the marks and the rule, and the generated copies carry the new texts.
-- [x] 2.4 The Planning reference says how a dated item is put off, with and without `deferred_until`.
+- [x] 2.4 The texts name one way to put an item off.
+- [x] 2.5 A plan write that puts an item off adds the deferral field and its `follow_up` to a plan that names none, and the shipped example of a plan names them.
 
 ## 3. Proof
 

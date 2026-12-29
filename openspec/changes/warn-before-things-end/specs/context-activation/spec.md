@@ -1,15 +1,16 @@
+## RENAMED Requirements
+
+- FROM: `### Requirement: A dated later is written as a deferral, else as a start date`
+- TO: `### Requirement: A dated later is written as a deferral`
+
 ## ADDED Requirements
 
 ### Requirement: Recall marks the dated plan items to raise
-The agenda SHALL mark up to three listed plan items with `raise`. An item qualifies when its end or due day is past, today or within the next seven days, in `today`, `waiting`, `overdue` or `next_days`, and its deferral does not hold it back to a later day. Two marks SHALL go to the items whose day is nearest to today, and of two equally near the one ahead SHALL come first. The third SHALL go to one of the others, drawn by the hash that draws the agreed items of the day. The draw SHALL take an item whose day is past only when no other is left. A row of a Records collection SHALL carry no mark.
+The agenda SHALL mark up to three listed plan items with `raise`. An item qualifies when its end or due day is past, today or within the next seven days, in `today`, `waiting`, `overdue` or `next_days`, and its deferral does not hold it back to a later day. A row of a Records collection SHALL carry no mark.
 
 #### Scenario: A voucher in its last weeks
 - **WHEN** a voucher's day to act by is in five days and twelve tasks were due weeks ago
 - **THEN** the voucher is one of the marked items
-
-#### Scenario: A task on every day
-- **WHEN** a plan holds a task for each day, old tasks from last month, and a voucher whose day is six days away
-- **THEN** the third mark is drawn again each day, and the voucher has the same chance as each other coming item that has no mark
 
 #### Scenario: A deadline kept in the plan's own field
 - **WHEN** a plan declares a `due` field and an open item is due in three days
@@ -26,6 +27,13 @@ The agenda SHALL mark up to three listed plan items with `raise`. An item qualif
 #### Scenario: Only a record is near
 - **WHEN** the only row in `next_days` comes from a Records collection
 - **THEN** no row is marked, and the agenda carries no rule for it
+
+### Requirement: Two marks go to the nearest days and one is drawn
+Two marks SHALL go to the items whose day is nearest to today, and of two equally near the one ahead SHALL come first. The third SHALL go to one of the others, drawn by the hash that draws the agreed items of the day. The draw SHALL take an item whose day is past only when no other is left.
+
+#### Scenario: A task on every day
+- **WHEN** a plan holds a task for each day, old tasks from last month, and a voucher whose day is six days away
+- **THEN** the third mark is drawn again each day, and the voucher has the same chance as each other coming item that has no mark
 
 ### Requirement: The rule rides with the marked items
 An agenda with a marked item SHALL carry one rule in `raise_rule`. It SHALL ask the agent to name the marked items once in a conversation, also when the person asks about something else, and never in a crisis turn or a session without a person. It SHALL say how to record that a thing is done, not wanted or put off. The Python agenda, the Rust agenda and the prompt hook SHALL give the same marks and the same rule.
@@ -61,12 +69,11 @@ When the dated rows are cut, by their number or by room, a marked row SHALL go a
 ## MODIFIED Requirements
 
 ### Requirement: The agenda takes reserved, bounded room
-Recall SHALL reserve the agenda's serialized size before building the reply, and the dated parts SHALL fit a quarter
-of `limit_chars`. `agreed_undated` SHALL NOT cost a dated row: it takes the room they leave, and at least seven tenths
-of that quarter. The marks and `raise_rule` SHALL come on top of both. In short room `agreed_undated` SHALL cut its
-names, its rows 3 and 2, `read`, `declare`, then its first row.
-The agenda SHALL report its cut rows and their collections. Only counts, `more`, `put_off`, the rules and unchecked
-coverage MAY exceed the cap.
+Recall SHALL reserve the agenda's serialized size first, and the dated parts SHALL fit a quarter of `limit_chars`.
+`agreed_undated` SHALL NOT cost a dated row: it takes the room they leave, and at least seven tenths of that quarter.
+Marks and `raise_rule` come on top. In short room the part SHALL cut its names, rows 3 and 2, `read`, `declare`,
+then row 1. The agenda SHALL report cut rows and their collections. Only counts, `more`, `put_off`, the rules and
+unchecked coverage MAY exceed the cap.
 
 #### Scenario: A full map still leaves the agenda its room
 - **WHEN** the turn's map would fill the whole reply
@@ -86,3 +93,27 @@ coverage MAY exceed the cap.
 - **WHEN** the cut leaves no row of the part, and `more` counts its items
 - **THEN** the short `move` stays beside `more`, so the agent that knows the items exist also knows when never to raise them
 - **AND** the reply stays within its own limit at the smallest budget
+
+### Requirement: A dated later is written as a deferral
+When the person puts an item off to a date or period, the agent SHALL write the date, or its first day, to
+`deferred_until`, and keep the person's words in `deferral_note`. Where the plan's `follow_up` names other fields for
+them, it SHALL write to those. It SHALL set no start and no end for it. A plan that names no field for the day gains
+one from that write. When the product refuses the write, the agent SHALL change what the refusal names, or tell the
+person that the item is not put off.
+
+#### Scenario: A plan with a deferral field
+- **WHEN** the person says an item can wait until after a named date and the plan names its own field for the day
+- **THEN** the agent writes that date there
+
+#### Scenario: A plan without a deferral field
+- **WHEN** the person puts an agreed item with no date off to next month, in a plan whose manifest has no `follow_up`
+- **THEN** the write saves the first of that month in `deferred_until` and the person's words in `deferral_note`
+- **AND** the item leaves `agreed_undated` until that day, and returns to it on that day
+
+#### Scenario: A single day
+- **WHEN** the person puts an item off to one named day
+- **THEN** the agent sets no end, because an end on that day would leave the item in `ended_open` after it
+
+#### Scenario: A write that the product refuses
+- **WHEN** the plan's manifest writes its `fields` in flow style and the write is refused
+- **THEN** the agent adds the fields that the refusal names, or tells the person that the item is not put off

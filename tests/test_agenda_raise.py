@@ -196,7 +196,7 @@ def test_a_reply_down_to_its_counts_drops_the_marks_and_the_rule(vault):  # noqa
 
 
 @pytest.mark.parametrize("phrase", ["once per conversation", "asks about something else", "crisis turn", "autonomous",
-                                    "deferred_until", "never past the last day", "write nothing"])
+                                    "deferred_until", "leave the item's date", "write nothing"])
 def test_the_rule_holds_each_of_its_parts(phrase):
     assert phrase in agenda.RAISE_RULE
 
