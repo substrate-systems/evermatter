@@ -5,7 +5,7 @@ handle, or when a server reply or a tool description names the upload block.
 
 ## Keep a file
 
-A payment card number, a card security code, a PIN, a password or a live key stays out until the person asks to keep it.
+A payment card number, a card security code, a PIN, a password, a login code or a live key stays out until the person asks to keep it.
 Then keep it, and say in your answer that every app signed in to this memory as its owner can read it.
 This plugin cannot take a kept file back. When the person wants a code hidden, keep a copy with it covered, or save the
 facts alone.

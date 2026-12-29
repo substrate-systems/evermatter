@@ -1829,7 +1829,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           # choice has to say that a shown file is kept without being asked.
           # Each kind of code needs its own words: one rule against files with a "secret" also covers a gift voucher.
           "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document); "
-          "never a repository file you work on. Keep a voucher, ticket or booking whole, code included. In the same turn "
+          "never a repository file you work on. A kept voucher, ticket or booking stays whole, code too. In the same turn "
           "save what it is, from whom and its value, and add its last day as a plan item; repeat the code only if asked. A "
           "password, secret key, payment card or login code stays out until the user asks to keep it: then keep it, and say "
           "in your answer that every app signed in to this memory as its owner can read it. Codex and other apps "

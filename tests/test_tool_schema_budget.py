@@ -235,8 +235,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # then with fields that a skill refuses. The wire is 45,249 bytes.
 # `save_source` says what to do with a voucher, a ticket, a password or a payment card (let-the-person-decide-on-codes), and
 # `save_evidence` points to it: each kind of code has its own rule. It also says how to hide a code and
-# what to do without a file. The wire is 45,950 bytes.
-TOTAL_BUDGET = 45950
+# what to do without a file. The wire is 45,951 bytes.
+TOTAL_BUDGET = 45_951
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {

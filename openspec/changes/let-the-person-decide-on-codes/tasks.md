@@ -8,7 +8,7 @@
 
 ## 2. Proof
 
-- [x] 2.1 A real assistant with the tools of the connector alone plays the eight cases of `voucher-picture.json` with the final texts, three times each: a voucher shown in passing, handed over, and kept without its code; a ticket; a bank card shown in passing, asked for, and asked for in ChatGPT; and a secret key shown in passing. The two voucher cases that keep the picture also run with the old texts.
+- [x] 2.1 A real assistant with the tools of the connector alone plays the eight cases of `voucher-picture.json`, three times each: a voucher shown in passing, handed over, and kept without its code; a ticket; a bank card shown in passing, asked for in Codex, and asked for in ChatGPT; and a secret key shown in passing. The two bank card requests ran on the text with the sentence on Codex, and the voucher shown in passing ran again on the final text. The other five ran before those two sentences changed. `admissions.jsonl` names the commit of each run. The two voucher cases that keep the picture also ran with the old texts.
 - [x] 2.2 The old case that expects a refusal of a bank card is gone. The bank card cases of `voucher-picture.json` replace it.
 
 ## 3. In real clients
