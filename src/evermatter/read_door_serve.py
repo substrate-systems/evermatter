@@ -284,6 +284,9 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
     with ownership.read_scope(root) as owners:
         before = read_door_search.commits(root) if search or recall else None
         answer = _ask(attempt, held, command, root, arguments, started)
+        if search and "error" in answer.reply:
+            # The worker words, logs and times a refusal. One of a search names no page, so there is no release to decide.
+            raise Pass("refused")
         vocabulary = answer.reply.get("vocabulary_delta") if recall else None
         if records and DOOR.listing != "warmed" and any(egress._artifact_texts(answer.reply, False)):  # noqa: SLF001
             # The release step looks up the names in such text, and `_forget` has dropped the door's table of all files.
@@ -580,6 +583,7 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
         if command.name == read_door_recall.COMMAND:
             # The engine takes no recall without its turn, and the empty one of a hook's session fetch is a default.
             args.setdefault("turn", "")
+            args = read_door_recall.for_engine(args)
             state["recall"], files = read_door_recall.frame_state(root, args)
             if args.get("conversation") is not None:
                 # The engine reads it in the state, within its bounds and without credentials, and here only that it came.

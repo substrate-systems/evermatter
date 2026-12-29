@@ -347,7 +347,7 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
                 "The quay closes at six": 2}
             # Python shows the links that the store holds of one unit, also when nobody asks for them.
             linked = {"page": HARBOUR, "options": {"unit_ref": f"{ref}#closes"}}
-            assert (await refused("unit_links", **linked))["stored_relationships"]["total"] == 1
+            assert (await same("a unit with a stored link", **linked))["stored_relationships"]["total"] == 1
             unlinked = await same("no stored link", page=HARBOUR, options={"unit_ref": f"{ref}#unit-{fingerprint}"})
             execute(vault_root, ("UPDATE store_relationships SET retired_revision = 1 WHERE id = ?", ("edge-3",)))
             retired = await same("a retired link", **linked)
@@ -356,7 +356,7 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
             # A page that the graph does not hold whole: Python says that it could not look.
             whole = "UPDATE graph_nodes SET metadata = json_set(metadata, '$.structural.structural_complete', json(?)) WHERE node_key = ?"
             execute(vault_root, (whole, ("false", f"file:{HARBOUR}")))
-            assert "stored_relationships_unchecked" in await refused("unit_links", **linked)
+            assert "stored_relationships_unchecked" in await same("a unit whose links cannot be checked", **linked)
             execute(vault_root, (whole, ("true", f"file:{HARBOUR}")))
             await same("a page that the graph holds whole again", **linked)
             # One that the text names and the store holds too is one replacement. The store has the older scheme of the ref.
@@ -562,7 +562,27 @@ def linked_pages(vault_root, engine, monkeypatch):  # noqa: F811
                     assert (served.status, served.reason, served.reply) == ("not_served", reason, None), page
                     return oracle
 
-                await scenario(client, Links(vault_root), shown, refused)
+                async def opened(page: str, name: str, *, reason: str | None = None, **frame) -> dict:
+                    """What both readers show of the stored links of one unit, read by its reference; or with `reason`,
+                    that the engine leaves the read to Python."""
+                    listed = await python_read(client, {"page": page, "part": "units"}, current=vault_root)
+                    refs = {unit["unit_ref"].rsplit("#", 1)[1]: unit["unit_ref"] for unit in listed["units"]}
+                    args = {"page": page, "options": {"unit_ref": refs[name]}}
+                    oracle, served = await both(args, **frame)
+                    found = {key: value for key, value in oracle.items() if key.startswith("stored_relationships")}
+                    if reason is not None:
+                        assert (served.status, served.reason, served.reply) == ("not_served", reason, None), name
+                        return found
+                    same_reply(oracle, served, f"{page} {name}")
+                    assert oracle["status"] == "found", oracle["status"]
+                    # The door decides each page that the reply names.
+                    named = {item["target_path"] for item in found.get("stored_relationships", {}).get("items", ())}
+                    assert named <= {record["path"] for record in served.records}, name
+                    return found
+
+                links = Links(vault_root)
+                links.opened = opened
+                await scenario(client, links, shown, refused)
 
         asyncio.run(whole())
 
@@ -637,6 +657,100 @@ def test_the_stored_links_of_a_page_read_as_python_shows_them(linked_pages, vaul
         assert (names(found, "outgoing"), names(found, "incoming")) == (["from-long"], ["to-long"])
         # A read of the header alone says nothing of them, and neither does one unit's.
         assert await shown(LONG_SOURCE, only=({"options": {"frontmatter_only": True}},)) == {}
+
+    linked_pages(scenario)
+
+
+def test_the_stored_links_of_one_unit_read_as_python_shows_them(linked_pages, vault_root):  # noqa: F811
+    async def scenario(client, links, shown, refused):
+        assert await links.opened(PIER, "closes") == {}
+        links.add("to-unit", (PIER, "closes"), "supports", (BERTH, "neap"))
+        assert (await links.opened(PIER, "closes"))["stored_relationships"] == {
+            "status": "available", "total": 1, "next_after": None,
+            "items": [{"id": "to-unit", "kind": "supports", "target_path": BERTH, "target_anchor": "neap"}]}
+        # A link that ends on the unit is none of its own.
+        assert await links.opened(BERTH, "neap") == {}
+        links.add("from-bare", (BARE, "bare"), "supports", (PIER, "lamp"))
+        links.add("to-page", (PIER, "lamp"), "x.retires", BERTH, links.reference(BERTH))
+        links.add("to-bare-unit", (PIER, "lamp"), "supports", (BARE, "bare"))
+        links.add("inside", (PIER, "lamp"), "supports", (PIER, "closes"))
+        found = await links.opened(PIER, "lamp")
+        assert [item["id"] for item in found["stored_relationships"]["items"]] == ["inside", "to-bare-unit", "to-page"]
+        assert (await links.opened(BARE, "bare"))["stored_relationships"]["total"] == 1
+
+        # Links with an end that does not stand, and one of each that Python leaves out for another reason.
+        links.add("no-such-target", (PIER, "closes"), "supports", (BERTH, "nothing"))
+        links.add("no-such-kind", (PIER, "closes"), "x.unheard", BERTH)
+        links.add("no-such-page", (PIER, "closes"), "supports", f"{INSIGHTS}/Never saved.md")
+        links.add("another-page-now", (PIER, "closes"), "supports", BERTH, links.reference(GONE))
+        links.add("another-unit-now", (PIER, "closes"), "supports", (BERTH, "neap", links.reference(GONE)))
+        links.add("deleted", (PIER, "closes"), "supports", TRASHED)
+        assert (await links.opened(PIER, "closes"))["stored_relationships"]["total"] == 1
+
+        # More links than a read names: the first ten by relation and id, and where the next ones start.
+        links.clear()
+        targets = [(BERTH, "neap"), (BERTH, "spring"), *((PIER, name) for name in ENDS)]
+        for at in range(13):
+            # The store keeps one link of a kind between two units.
+            links.add(f"many-{12 - at:02}", (PIER, "lamp"), "supports" if at % 2 else "derived_from", targets[at // 2])
+        many = (await links.opened(PIER, "lamp"))["stored_relationships"]
+        assert (many["total"], len(many["items"])) == (13, 10)
+        assert many["next_after"] == [many["items"][-1]["kind"], many["items"][-1]["id"]]
+        order = [(item["kind"], item["id"]) for item in many["items"]]
+        assert order == sorted(order) and order[0][0] != order[-1][0]
+
+        # Each link takes the dates of the unit that it starts from.
+        links.clear()
+        past = set()
+        for name in ENDS:
+            links.add(f"dated-{name}", (PIER, name), "supports", BERTH)
+            item, = (await links.opened(PIER, name))["stored_relationships"]["items"]
+            past |= {name} if item.get("history") else set()
+        assert past == {"day-past", "year-past", "bound-past", "no-such-precision"}
+
+    linked_pages(scenario)
+
+
+def test_the_stored_links_of_one_unit_that_the_engine_cannot_check_or_read(linked_pages, vault_root, monkeypatch):  # noqa: F811
+    async def scenario(client, links, shown, refused):
+        links.add("to-berth", (PIER, "closes"), "supports", (BERTH, "neap"))
+        hashed = "UPDATE graph_nodes SET metadata = json_set(metadata, '$.structural.parent_source_hash', ?) WHERE node_key = ?"
+        with monkeypatch.context() as parked:
+            # Each of these passes reads pages again after a save, and would put right what this test changes.
+            parked.setattr(derivation, "drain", lambda *_a, **_k: None)
+            parked.setattr(rederive, "pending", lambda *_a, **_k: rederive.IDLE)
+            await asyncio.to_thread(store_media.on_store_thread, vault_root, lambda: None)
+            # The units of the page at the other end wait to be read again, so the count is not known.
+            execute(vault_root, (hashed, ("before", f"file:{BERTH}")))
+            assert list(await links.opened(PIER, "closes")) == ["stored_relationships_unchecked"]
+            # No time at all.
+            with monkeypatch.context() as hurried:
+                hurried.setattr(derivation, "READ_WAIT_SECONDS", 0)
+                assert list(await links.opened(PIER, "closes")) == ["stored_relationships_unchecked"]
+
+        def without(state: dict) -> dict:
+            return {**state, "read": {**state["read"], "stored_links": None}}
+
+        await links.opened(PIER, "closes", reason="link_vocabulary", state=without)
+        for reason, page in {"link_place": CYRILLIC, "link_page": SCOPED}.items():
+            links.clear()
+            links.add(reason, (PIER, "closes"), "supports", page)
+            assert (await links.opened(PIER, "closes", reason=reason))["stored_relationships"]["total"] == 1
+
+    linked_pages(scenario)
+
+
+def test_a_stored_link_of_one_unit_to_a_replaced_source(linked_pages, vault_root):  # noqa: F811
+    async def scenario(client, links, shown, refused):
+        chain = await asyncio.to_thread(correction_fixture, vault_root, 1, length=3)
+        broken = await asyncio.to_thread(correction_fixture, vault_root, 2, fault="unreadable")
+        for path, _ in (*chain, *broken):
+            await derived(vault_root, path)
+        links.add("to-first", (PIER, "closes"), "supports", chain[0][0])
+        item, = (await links.opened(PIER, "closes"))["stored_relationships"]["items"]
+        assert (item["target_path"], item["target_anchor"], item["linked_version"]) == (chain[2][0], None, chain[0][1])
+        links.add("to-replaced", (PIER, "closes"), "supports", broken[0][0])
+        await links.opened(PIER, "closes", reason="link_correction")
 
     linked_pages(scenario)
 
@@ -781,5 +895,50 @@ def test_a_limited_reader_learns_nothing_of_a_stored_link_that_it_may_not_see(va
                 assert (await python_read(client, {"page": page}))["stored_links"][end]["total"] == 13, "the links are there"
             rules.write_text(closed, encoding="utf-8")
             assert await told() == without
+
+    asyncio.run(scenario())
+
+
+def test_one_unit_of_a_page_whose_file_shapes_its_read_reads_as_python_shows_it(vault_root, engine):  # noqa: F811
+    """A long text, a video, kept readings and a read picture shape the read of a page, and not of one unit of it."""
+    _, socket_path = engine
+    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
+    engine_client.reopen_store(1)
+    view = "- [fact] The quay is shut ^view\n\n"
+    extracted = "## Extracted text\n\nThe tide at the quay.\n"
+    long_text = extracted + "It turns.\n\n" * (extraction_parts.WINDOW_CHARS // 8) + "- [fact] The last [[long text]] ^last\n"
+    photo = ("type: source", "media_type: image")
+    #: Each page with whether the list of its units goes back to Python, as a read of the page's text would.
+    pages = {
+        "long text": (header(70, "Long tide", "type: source") + view + long_text, False),
+        "video": (header(71, "Quay film", "type: source", "url: https://www.youtube.com/watch?v=abcdefghijk") + view, True),
+        "readings": (header(72, "Quay photo", *photo, "reading_units: 1") + view
+                     + "## Readings\n\n```json\n{}\n```\n\n" + extracted, True),
+        "read picture": (header(73, "Quay sign", *photo, "processing_state: completed",
+                                'extracted_by: "ocr-v1:1:tesseract"') + view + extracted, False),
+    }
+
+    async def scenario():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+
+            async def both(**args):
+                return (await python_read(client, args, current=vault_root),
+                        await asyncio.to_thread(engine_read, engine_client, vault_root, args))
+
+            for number, (name, (text, listed_by_python)) in enumerate(pages.items(), 70):
+                rel = f"Knowledge Base/Sources/Documents/{name}.md"
+                await asyncio.to_thread(save, vault_root, rel, text)
+                await derived(vault_root, rel)
+                for anchor in ("view", "last"):
+                    asked = f"evermatter://memory/{identity(number)}#{anchor}"
+                    oracle, served = await both(page=rel, options={"unit_ref": asked})
+                    same_reply(oracle, served, f"{name}: {anchor}")
+                    assert anchor != "view" or oracle["status"] == "found", (name, oracle)
+                oracle, served = await both(page=rel, part="units")
+                if listed_by_python:
+                    assert (served.status, served.reason) == ("not_served", "page_unported"), name
+                else:
+                    same_reply(oracle, served, f"{name}: units")
+                    assert ("window" in oracle) == (name == "long text"), (name, list(oracle))
 
     asyncio.run(scenario())
