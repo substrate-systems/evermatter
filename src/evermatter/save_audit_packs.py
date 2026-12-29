@@ -278,9 +278,9 @@ class Packs:
         prefix = entity_recurrence.entities_prefix()
         among = (prefix, f"{prefix[:-1]}0")
         later = self._conn.execute("SELECT 1 FROM store_audit WHERE path > ? AND path < ? AND revision > ?", (*among, revision)).fetchone()
-        unread = self._conn.execute(
-            "SELECT 1 FROM store_pages WHERE path > ? AND path < ? AND frontmatter_json IS NULL", among).fetchone()
-        return later is None and unread is None and self._is_as_it_was(entity_types.SPEC, revision, at, absent=True)
+        plain = self._conn.execute("SELECT body FROM store_pages WHERE path > ? AND path < ? AND frontmatter_json IS NULL", among)
+        return (later is None and all(_has_no_header(body) for (body,) in plain)
+                and self._is_as_it_was(entity_types.SPEC, revision, at, absent=True))
 
     # --- what may leave the vault, and what did -------------------------------------------------------------------------
 
@@ -331,6 +331,14 @@ def _names(listed: Iterable[Mapping[str, Any]]) -> Counter[tuple[Any, ...]]:
     """Whom the findings name, in which part and how often. Their place is that of the first one that the index led to."""
     return Counter({tuple(item.get(key) for key in ("part", "found", "of")): item.get("occurrences", 1)
                     for item in listed if item.get("kind") == "name"})
+
+
+def _has_no_header(body: bytes) -> bool:
+    """Whether a page for which the store holds no fields has none, as the index of a folder, and is not one that cannot be read."""
+    try:
+        return not vault.parse_frontmatter(body.decode("utf-8"))[0]
+    except (UnicodeDecodeError, vault.FrontmatterError):
+        return False
 
 
 def _is_older(path: Path, at: float, *, absent: bool) -> bool:
