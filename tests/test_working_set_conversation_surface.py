@@ -82,7 +82,7 @@ def test_initialize_carries_the_three_grounding_rules() -> None:
     assert "first save_source its url, if allowed" in text
     # Without it, a question about a public maker or product goes to a web search, which reads no video and is refused
     # by sites such as Reddit.
-    assert "What's said online: memory, search_public_transcripts, posts: read_public_page if listed" in text
+    assert "What's said online: memory, if listed search_public_transcripts, posts: read_public_page" in text
 
 
 def test_initialize_keeps_the_clauses_that_canonical_specs_require() -> None:
