@@ -16,6 +16,10 @@ The service SHALL answer `POST /api/session_profile` with only the profiles of t
 - **WHEN** the catalogue, the project registry or a page of the first bound product's profile cannot be read, or a release is lost before the answer leaves
 - **THEN** the reply has `state` `unavailable` and no profile
 
+#### Scenario: A session starts during a save
+- **WHEN** the pages can be read, and the service cannot prove in time whether a line on another page replaced one of their lines
+- **THEN** the reply has `state` `ready` and serves the lines, and its header says that this was not checked
+
 #### Scenario: Another product's page is being read
 - **WHEN** the bound product's profile is readable and a visible page of another product's profile is still being read
 - **THEN** the reply serves the bound product's profile as if that page were read
