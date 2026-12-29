@@ -280,8 +280,9 @@ def comparison_receipt(root: Path, identifier: Any, evidence: list[str], *,
                        attempt: read_door.Attempt | None = None) -> bool:
     """Verify that this id belongs to this reply's receipt, and read the row back when it was written.
 
-    The row of an ``attempt`` that the door served may still be on its way, so that one is waited for. A row that never
-    comes, or that says something else, verifies nothing.
+    The row of an ``attempt`` that the door served may still be on its way. The worker's own row is there before its reply
+    leaves, but for a moment the file cannot be read, while another writer closes it. So each is waited for. A row that
+    never comes, or that says something else, verifies nothing.
     """
     if not isinstance(identifier, str) or not identifier:
         return False
@@ -298,7 +299,7 @@ def comparison_receipt(root: Path, identifier: Any, evidence: list[str], *,
         witness = found[0]
     if witness.startswith(f"{read_door.CONTEXT_RECEIPT}{identifier}:0:"):
         return True
-    until = time.monotonic() + (0 if attempt is None else DOOR_ROW_SECONDS)
+    until = time.monotonic() + DOOR_ROW_SECONDS
     while (row := _row(root, identifier)) is None:
         if time.monotonic() >= until:
             return False

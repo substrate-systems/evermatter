@@ -21,7 +21,7 @@ use crate::encoder::{Encoder, Settings};
 use crate::protocol::{Place, Reason, StoreRef};
 use crate::recall::{Corpora, Corpus, PageLoad, PageWords, Stand, WordLoad, WordRules, World};
 use crate::store::{Control, Store, STORE_FILE};
-use matrix::{Matrix, Partial, Token};
+use matrix::{Matrix, Partial, Table, Token, Units};
 use pictures::Pictures;
 
 /// Kept out of what the grant can hold: the connections' page caches and the requests themselves.
@@ -100,6 +100,7 @@ struct Held {
     encoder: Slot<Settings, Encoder>,
     picture_encoder: Slot<Settings, Encoder>,
     pages: Slot<Place, Matrix>,
+    units: Slot<Place, Matrix<Units>>,
     pictures: Slot<Place, Pictures>,
     words: Slot<Place, Mutex<Corpora>>,
     page_words: Slot<Place, Mutex<PageWords>>,
@@ -108,14 +109,16 @@ struct Held {
 impl Held {
     fn bytes(&self) -> u64 {
         let encoders = self.encoder.bytes + self.picture_encoder.bytes;
-        encoders + self.pages.bytes + self.pictures.bytes + self.words.bytes + self.page_words.bytes
+        let vectors = self.pages.bytes + self.units.bytes + self.pictures.bytes;
+        encoders + vectors + self.words.bytes + self.page_words.bytes
     }
 
     /// How many bytes are loading. None when nothing is.
     fn loading(&self) -> Option<u64> {
         let encoders = [self.encoder.loading(), self.picture_encoder.loading()];
-        let rows = [self.pages.loading(), self.pictures.loading(), self.words.loading(), self.page_words.loading()];
-        encoders.into_iter().chain(rows).flatten().reduce(|one, other| one + other)
+        let vectors = [self.pages.loading(), self.units.loading(), self.pictures.loading()];
+        let words = [self.words.loading(), self.page_words.loading()];
+        encoders.into_iter().chain(vectors).chain(words).flatten().reduce(|one, other| one + other)
     }
 }
 
@@ -123,6 +126,7 @@ impl Held {
 type Which<K, V> = fn(&mut Held) -> &mut Slot<K, V>;
 
 const PAGES: Which<Place, Matrix> = |held| &mut held.pages;
+const UNITS: Which<Place, Matrix<Units>> = |held| &mut held.units;
 const PICTURES: Which<Place, Pictures> = |held| &mut held.pictures;
 const WORDS: Which<Place, Mutex<Corpora>> = |held| &mut held.words;
 const PAGE_WORDS: Which<Place, Mutex<PageWords>> = |held| &mut held.page_words;
@@ -150,6 +154,7 @@ impl Resident {
             "encoder": held.encoder.report(),
             "picture_encoder": held.picture_encoder.report(),
             "page_vectors": held.pages.report(),
+            "unit_vectors": held.units.report(),
             "picture_vectors": held.pictures.report(),
             "task_words": held.words.report(),
             "page_words": held.page_words.report(),
@@ -196,11 +201,35 @@ impl Resident {
         width: usize,
         control: &Control,
     ) -> Result<Arc<Matrix>, Reason> {
+        self.rows(PAGES, conn, store, file, width, control)
+    }
+
+    /// The vectors of the units in the same `file`. Only a search that ranks units loads them.
+    pub fn units(
+        self: &Arc<Self>,
+        conn: &Connection,
+        store: &StoreRef,
+        file: &Path,
+        width: usize,
+        control: &Control,
+    ) -> Result<Arc<Matrix<Units>>, Reason> {
+        self.rows(UNITS, conn, store, file, width, control)
+    }
+
+    fn rows<T: Table>(
+        self: &Arc<Self>,
+        which: Which<Place, Matrix<T>>,
+        conn: &Connection,
+        store: &StoreRef,
+        file: &Path,
+        width: usize,
+        control: &Control,
+    ) -> Result<Arc<Matrix<T>>, Reason> {
         let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
-        let now = Token::read(conn).map_err(fail)?;
+        let now = Token::of::<T>(conn).map_err(fail)?;
         let place = store.place(file);
         let mut read = Partial::new(width);
-        if let Some(matrix) = self.known(PAGES, &place)?.filter(|matrix| matrix.width() == width) {
+        if let Some(matrix) = self.known(which, &place)?.filter(|matrix| matrix.width() == width) {
             if matrix.token == now {
                 return Ok(matrix);
             }
@@ -208,12 +237,13 @@ impl Resident {
                 let next = Arc::new(next);
                 let mut held = self.lock();
                 // Another request may have caught up further meanwhile.
-                let newer = matches!(&held.pages.state, State::Ready(newest) if next.token.follows(&newest.token));
-                if !newer || held.pages.key.as_ref() != Some(&place) {
+                let slot = which(&mut held);
+                let newer = matches!(&slot.state, State::Ready(newest) if next.token.follows(&newest.token));
+                if !newer || slot.key.as_ref() != Some(&place) {
                     return Ok(next);
                 }
-                held.pages.state = State::Ready(next.clone());
-                if self.recount(&mut held, PAGES, next.bytes() as u64) {
+                slot.state = State::Ready(next.clone());
+                if self.recount(&mut held, which, next.bytes() as u64) {
                     return Ok(next);
                 }
             }
@@ -223,9 +253,9 @@ impl Resident {
             }
             read = Partial::of(&matrix);
         }
-        let bytes = Matrix::size(conn, width).map_err(fail)?;
+        let bytes = Matrix::<T>::size(conn, width).map_err(fail)?;
         let (store, file) = (only(store, file), file.to_path_buf());
-        Err(self.start(PAGES, place, bytes as u64, move |resident| {
+        Err(self.start(which, place, bytes as u64, move |resident| {
             let matrix = resident.windows(&store, &file, |conn, control| read.read(conn, bytes, control));
             // More rows came meanwhile than the room was made for: the next request makes it anew.
             let matrix = matrix.map_err(|reason| if reason == Reason::MemoryGrant { Reason::Warming } else { reason })?;
@@ -367,7 +397,7 @@ impl Resident {
     /// false: a new load may take less, and it tells the request when there is no room for that either.
     fn recount<K, V>(&self, held: &mut Held, which: Which<K, V>, bytes: u64) -> bool {
         which(held).bytes = bytes;
-        let fits = self.fits(held, 0);
+        let fits = self.fits(held, 0) && matches!(which(held).state, State::Ready(_));
         if !fits {
             *which(held) = Slot::default();
         }
@@ -375,8 +405,14 @@ impl Resident {
     }
 
     /// Whether the grant has room for `more` bytes beside what is held. An engine without a grant holds nothing.
-    fn fits(&self, held: &Held, more: u64) -> bool {
-        RESERVE + held.bytes() + more <= self.grant.unwrap_or(0)
+    /// The vectors of the units go when that makes the room: the fewest searches need them.
+    fn fits(&self, held: &mut Held, more: u64) -> bool {
+        let over = (RESERVE + held.bytes() + more).saturating_sub(self.grant.unwrap_or(0));
+        let spare = if matches!(held.units.state, State::Ready(_)) { held.units.bytes } else { 0 };
+        if over > 0 && over <= spare {
+            held.units = Slot::default();
+        }
+        over <= spare
     }
 
     /// Whether a search has met pictures, so that the next one needs its query among them.
@@ -433,7 +469,7 @@ impl Resident {
         }
         // The old value goes first, so that a new load never holds two.
         *slot = Slot::default();
-        if !self.fits(&held, bytes) {
+        if !self.fits(&mut held, bytes) {
             return Reason::MemoryGrant;
         }
         *which(&mut held) = Slot { key: Some(key.clone()), state: State::Loading, bytes, loaded_ms: 0 };
@@ -463,7 +499,7 @@ mod tests {
 
     use crate::protocol::{FileIdentity, GateRef};
 
-    use super::matrix::tests::{put, sidecar, WIDTH};
+    use super::matrix::tests::{put, put_units, sidecar, WIDTH};
     use super::*;
 
     fn place(ino: u64) -> Place {
@@ -580,6 +616,34 @@ mod tests {
         for (_, found, counted) in followed_with(0) {
             assert_eq!((found, counted), ([Ok(0), Err(Reason::MemoryGrant)], 0));
         }
+    }
+
+    /// Few searches rank units. Their vectors must not push out what the others need, nor go where that gives none of it
+    /// room: each search for units would read them all again.
+    #[test]
+    fn the_vectors_of_the_units_make_room_for_everything_else_and_take_none() {
+        if !matrix::halves() {
+            return;
+        }
+        let control = Control::until(Instant::now() + Duration::from_secs(20));
+        let conn = sidecar();
+        put_units(&conn, "page 1.md", &[1, 2], "one", "one");
+        let rows = Arc::new(Partial::<Units>::new(WIDTH).read(&conn, usize::MAX, &control).unwrap());
+        let resident = Resident::new(Arc::new(Store::new()), Some(RESERVE + 100));
+        let (key, state) = (Some(place(1)), State::Ready(rows));
+        resident.lock().units = Slot { key, state, bytes: 60, loaded_ms: 0 };
+        let pages = |bytes| {
+            let told = resident.start(PAGES, place(1), bytes, |_| Err(Reason::Warming));
+            assert!((0..200).any(|_| resident.settled(Instant::now() + Duration::from_secs(60))));
+            (told, matches!(resident.lock().units.state, State::Ready(_)))
+        };
+        assert_eq!(pages(101), (Reason::MemoryGrant, true), "no room without them either");
+        assert_eq!(pages(40), (Reason::Warming, true), "room beside them");
+        assert_eq!(pages(41), (Reason::Warming, false));
+
+        resident.lock().pages.bytes = 60;
+        assert_eq!(resident.start(UNITS, place(1), 41, |_| Err(Reason::Warming)), Reason::MemoryGrant);
+        assert_eq!(resident.lock().pages.bytes, 60);
     }
 
     /// A copy that is renamed into the place of a sidecar can bear the number that the file before it had. Its rows are

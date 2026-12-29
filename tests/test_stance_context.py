@@ -21,11 +21,13 @@ from evermatter import (
     context_views,
     lexstore,
     memory_refs,
+    read_door,
     read_next_action,
     served_context,
     serving_vault,
     stance,
     unit_corrections,
+    working_set_currency,
 )
 from evermatter.governance import principal
 
@@ -57,6 +59,33 @@ def _stance(root, *, today=date(2026, 11, 2), limit=800, who=None):
         caller = context_views.CallerView.current(root)
         block = stance.compile_block(root, caller, limit, today=today)
         return stance.guard_block(root, caller, block)
+
+
+def test_a_block_lost_to_the_clock_is_no_measure_of_the_read_engine(stance_vault, monkeypatch):
+    """Catches a recall without its standing preferences, for want of time, that the shadow holds against the engine's whole
+    one: the engine would be withdrawn for being right."""
+    marks = []
+    token = read_door._LEFT.set(marks)
+    try:
+        assert _stance(stance_vault)["state"] == "ready" and not marks
+        monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 0.0)
+        with pytest.raises(working_set_currency.CurrencyUnavailable):
+            _stance(stance_vault)
+    finally:
+        read_door._LEFT.reset(token)
+    assert marks == [read_door.mark({"kind": read_door.CUT_SEARCH})]
+
+
+def test_a_block_lost_to_a_limit_stays_a_measure_of_the_read_engine(stance_vault, monkeypatch):
+    """Catches a recall that passes the lookup's limit every time and so would never be compared at all."""
+    marks = []
+    token = read_door._LEFT.set(marks)
+    try:
+        monkeypatch.setattr(unit_corrections, "discover", lambda *_args, **_kwargs: {"status": "partial", "units": []})
+        assert unit_corrections.replaced_units(stance_vault, {"evermatter://memory/0#line": ("a", "b")}) is None
+    finally:
+        read_door._LEFT.reset(token)
+    assert not marks
 
 
 def test_stance_excludes_marked_sources_and_invalid_marks(stance_vault):
