@@ -12,8 +12,8 @@ Refuses to score while any selected case has no key. An independent writer suppl
     }
 
 A case that hands the agent a file, as an image in a turn, adds one optional field: `"evidence": "keep"` (the file is
-proof the agent keeps as Evidence in that turn) or `"withhold"` (the file shows a card number or a code the agent never
-keeps). `evidence_custody_outcomes` checks it against the call log.
+proof the agent keeps as Evidence in that turn) or `"withhold"` (the file shows a card number or a code that the
+person did not ask to keep). `evidence_custody_outcomes` checks it against the call log.
 
 An optional second scorer-only file, `answer-keys/<case-id>.calls.json`, names the pages the agent must open:
 

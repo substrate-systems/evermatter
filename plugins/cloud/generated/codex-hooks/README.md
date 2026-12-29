@@ -12,8 +12,8 @@ Pick up projects in another conversation or across supported AI assistants conne
 
 1. Remove any Evermatter MCP server entry from your Codex `config.toml`.
 2. Remove the Evermatter plugin from the OpenAI directory, if you installed it, so Codex holds one connection.
-3. If you ran `install-hook --client codex`, run `uvx evermatter@0.263.0 install-hook --client codex --uninstall`.
-4. Run `codex plugin marketplace add substrate-systems/evermatter --ref v0.263.0 --sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks`.
+3. If you ran `install-hook --client codex`, run `uvx evermatter@0.266.0 install-hook --client codex --uninstall`.
+4. Run `codex plugin marketplace add substrate-systems/evermatter --ref v0.266.0 --sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks`.
 5. Run `codex plugin add evermatter@evermatter`.
 6. Start Codex, open `/hooks` and trust the Evermatter hooks.
 7. Sign in to your Evermatter account when Codex asks. Check the account shown on the sign-in page before approving access.
@@ -37,7 +37,7 @@ MCP tool arguments, including user turns sent to `recall_context`, reach the aut
 Most Evermatter tools only read your memory. These tools change something in your account. Each line says what the tool does and where it can reach:
 
 - `create_note` (Create note): Save a conclusion as a note, or a method assistants should follow as type skill.
-- `add_observation` (Add observation): Add one observation to an existing page.
+- `add_observation` (Add observation): Add one line (an observation) to an existing note.
 - `edit_note` (Edit note): Change a note with one action; can overwrite, supersede or delete saved content.
 - `supersede_note` (Supersede note): Replace a changed conclusion, keeping the old note linked and readable; can overwrite, supersede or delete saved content.
 - `save_source` (Save source): Keep original material unchanged; while silent saving is on, also keep each file that you show, without being asked; can send data to or fetch data from outside your memory.
@@ -80,7 +80,7 @@ The hooks learn the involvement level of your Evermatter account when the assist
 ## Updating
 
 1. Run `codex plugin marketplace remove evermatter`.
-2. Run `codex plugin marketplace add substrate-systems/evermatter --ref v0.263.0 --sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks`, or with the tag of a newer release if one exists.
+2. Run `codex plugin marketplace add substrate-systems/evermatter --ref v0.266.0 --sparse .agents/plugins --sparse plugins/cloud/generated/codex-hooks`, or with the tag of a newer release if one exists.
 3. Run `codex plugin add evermatter@evermatter`.
 4. Open `/hooks` and trust the Evermatter hooks again, because all five hooks return as untrusted after an update.
 

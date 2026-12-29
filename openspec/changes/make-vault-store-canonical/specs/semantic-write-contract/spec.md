@@ -2,14 +2,14 @@
 
 ### Requirement: One Claim Inside A Note Is Superseded In Place
 
-`supersede_observation` SHALL append one rich replacement with `as_of` when supplied and add
+`add_observation` with `replaces` SHALL append one rich replacement with `as_of` when supplied and add
 `supersedes` to the target plus any supplied links. It SHALL record `why` in revision history and
 preserve other units' text and metadata. `expected_hash` is optional. File mode SHALL author the
 links. Store mode SHALL commit them as relationship rows with the new unit. Readers SHALL return
 each authored or stored supersession once.
 
 #### Scenario: A compact claim on an entity page is superseded
-- **WHEN** `edit_note(action="supersede_observation")` names a compact unit on an entity page, with
+- **WHEN** `add_observation` with `replaces` names a compact unit on an entity page, with
   replacement text, `as_of`, `why` and a link `owns` to another page
 - **THEN** the page gains one rich unit with `as_of`
 - **AND** the unit gains `supersedes` to the target's anchor and `owns` to the other page, in the

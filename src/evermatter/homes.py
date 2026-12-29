@@ -164,6 +164,10 @@ def _usage(vault_root: Path, snapshot: registry.Snapshot) -> Any:
 class _Adapter(registry.FixedPackAdapter):
     """The fixed-pack grammar plus the check that reads the vault's layout, for the homes a save touches."""
 
+    def area_folders(self, typed: Any) -> frozenset[str]:
+        """The folders that make an area of a `root` vault (`layout.areas_of`): a retired home keeps its folder."""
+        return frozenset(str(entry.attributes["folder"]) for entry in self.entries(typed).values())
+
     def admission(
         self, vault_root: Path, candidate: Any, touched: Mapping[str, registry.Entry]
     ) -> list[dict[str, str]]:

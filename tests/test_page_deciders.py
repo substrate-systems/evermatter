@@ -155,7 +155,7 @@ DECIDERS = {
     },
     "it fills the inner governed view, which asks `_access.yaml` before a level": {
         "governance/admitted_view.py:AdmittedView.ensure_built",
-        "governance/admitted_view.py:AdmittedView.stale_level",
+        "governance/admitted_view.py:AdmittedView._judge_stale",
     },
     "it reads a view over the inner governed view": {
         *(
@@ -177,6 +177,7 @@ DECIDERS = {
         "find_candidates.py:collect_candidates.search_rows",
         f"{_EGRESS}:request_caller_cut",
         "graph_released.py:Released.edge",
+        "graph_released.py:Released.edges_by_page",
         "graph_released.py:Released.node",
         "graph_released.py:Released.page",
         "lexstore.py:_released_cut",
@@ -184,6 +185,7 @@ DECIDERS = {
         "vault_store/unit_anchors.py:lookup_many",
         "viewer_map.py:_viewer_map",
         "viewer_map.py:_viewer_map.store_edge_rows",
+        "viewer_map.py:released_file_nodes",
     },
     "a table that a module declares: the views, and what the guard and the registry say of them": {
         "vault_store/governed_views.py:",

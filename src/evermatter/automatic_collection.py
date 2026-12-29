@@ -33,7 +33,7 @@ from typing import Any, Never
 
 import yaml
 
-from . import kbdir, measurement_units, memory_refs, sensitivity_classes, vault
+from . import bounded_yaml, kbdir, measurement_units, memory_refs, sensitivity_classes, vault
 from . import structured_collections as collections
 from .collection_store import import_time
 
@@ -332,7 +332,7 @@ def creates_from_row(action: Any, collection: Any, new_collection: Any) -> bool:
 
 def minimal_manifest(
     vault_root: Path, title: str, item: Mapping[str, Any], natural_key: Sequence[str],
-    references: Mapping[str, Mapping[str, Any]] | None = None,
+    references: Mapping[str, Mapping[str, Any]] | None = None, key_types: Mapping[str, str] | None = None,
 ) -> MinimalCollection:
     """The minimal Records collection that holds `item` as its first row.
 
@@ -340,7 +340,8 @@ def minimal_manifest(
     without a complete key is refused by the ordinary validation and a repeated row updates its own. A key
     that `item` does not carry is declared as a string, so that same validation names it. No views,
     rollups or derived rows; `references` maps a field to the reference it declares (the target's id, and the key it
-    maps for a target with several key fields), which the create's own reference check then judges. Storage is what this vault creates: sqlite beside a collection
+    maps for a target with several key fields), which the create's own reference check then judges. `key_types` gives a
+    field that such a key maps the type of the target's key field, because a text that reads as a date may be a string there. Storage is what this vault creates: sqlite beside a collection
     store, Markdown items without one (`records.require_create_storage` is the authority). The bounds
     stay `require_bounds` and the daily count's: this only drafts.
     """
@@ -350,7 +351,7 @@ def minimal_manifest(
         )
     fields: dict[str, str | dict[str, Any]] = {}
     for name, value in item.items():
-        field_type = _label_type(name, value) or _field_type(value, vault_root)
+        field_type = _label_type(name, value) or (key_types or {}).get(name) or _field_type(value, vault_root)
         if field_type is None and name not in natural_key and name not in (references or {}):
             raise collections.CollectionError(
                 "INVALID_ITEM",
@@ -479,13 +480,15 @@ def _refuse_fields(bound: str, reason: str, **details: Any) -> Never:
 def fields_to_add(
     manifest: collections.CollectionManifest, values: Mapping[str, Any], vault_root: Path | None = None,
     references: Mapping[str, Mapping[str, Any]] | None = None,
+    key_types: Mapping[str, str] | None = None,
 ) -> dict[str, str | dict[str, Any]]:
     """The fields `values` names that `manifest` does not declare yet, each typed from its value.
 
     A name the collection already declares adds nothing, so a replayed call is the same call, and the row's own
     validation judges its value against the declared type: `new_fields` never retypes a field. A new field whose
     value gives no scalar type (null, a list, an object other than `{value, unit}`) cannot be typed from one row.
-    `references` maps a new field to the reference it declares, as in `minimal_manifest`.
+    `references` maps a new field to the reference it declares, and `key_types` types a field that a reference maps,
+    as in `minimal_manifest`.
     """
     added: dict[str, str | dict[str, Any]] = {}
     for name, value in values.items():
@@ -494,7 +497,7 @@ def fields_to_add(
         if name in (references or {}):
             added[name] = {"type": "string", "references": dict(references[name])}
             continue
-        field_type = _label_type(name, value) or _field_type(value, vault_root)
+        field_type = _label_type(name, value) or (key_types or {}).get(name) or _field_type(value, vault_root)
         if field_type is None:
             _refuse_fields(
                 "field_type", f"field {name!r} holds null, a list or an object, which new_fields cannot type from one row",
@@ -561,7 +564,7 @@ def with_added_fields(manifest_text: str, added: Mapping[str, str | Mapping[str,
     which leaves the confirmed `revise`.
     """
     _front, _body, front_text = vault.parse_frontmatter(manifest_text, strict=True)
-    document = yaml.compose(front_text or "")
+    document = bounded_yaml.compose(front_text or "")
 
     def child(node: Any, key: str) -> Any:
         if not isinstance(node, yaml.MappingNode):
@@ -587,10 +590,10 @@ def with_added_fields(manifest_text: str, added: Mapping[str, str | Mapping[str,
         line_start = end.index - end.column
         revised = front_text[:line_start] + entries + front_text[line_start:]
     # The edit is checked against the document it edits, so a layout this does not foresee is refused, never written.
-    expected = yaml.safe_load(front_text)
+    expected = bounded_yaml.safe_load(front_text)
     expected["item_schema"]["fields"].update({name: _field_spec(field_type, False) for name, field_type in added.items()})
     try:
-        intact = yaml.safe_load(revised) == expected
+        intact = bounded_yaml.safe_load(revised) == expected
     except yaml.YAMLError:
         intact = False
     if not intact:
@@ -620,8 +623,8 @@ def with_entry(manifest_text: str, key: str, name: str, spec: Mapping[str, Any],
     without `key` gains it at the end of its frontmatter. The edit is checked against the document it edits.
     """
     _front, _body, front_text = vault.parse_frontmatter(manifest_text, strict=True)
-    document = yaml.compose(front_text or "")
-    current = yaml.safe_load(front_text) or {}
+    document = bounded_yaml.compose(front_text or "")
+    current = bounded_yaml.safe_load(front_text) or {}
     merged = {**(current.get(key) or {}), name: dict(spec)}
     value = json.dumps(merged, ensure_ascii=False)
     node = next((value_node for key_node, value_node in document.value
@@ -637,7 +640,7 @@ def with_entry(manifest_text: str, key: str, name: str, spec: Mapping[str, Any],
         revised = front_text[:start] + value + kept + front_text[end:]
     expected = {**current, key: merged}
     try:
-        intact = yaml.safe_load(revised) == expected
+        intact = bounded_yaml.safe_load(revised) == expected
     except yaml.YAMLError:
         intact = False
     if not intact:

@@ -775,6 +775,73 @@ def input_not_recorded(result: Any) -> list[str]:
     return list(dict.fromkeys(names))
 
 
+def relations_not_saved(result: Any) -> list[Mapping[str, Any]]:
+    """The relations that a new page was saved without (`relation_barrier.LeftOutEdge`), read from the full result or
+    from its public reply."""
+    leaf = result["leaf_result"] if is_canonical_terminal(result) else result
+    parts = (leaf, leaf.get("diagnostics")) if isinstance(leaf, Mapping) else ()
+    return [edge for part in parts if isinstance(part, Mapping) for edge in part.get("relations_left_out") or ()]
+
+
+def recap_links_not_saved(result: Any) -> int:
+    """How many references the episode recorder left out of the recap."""
+    leaf = result["leaf_result"] if is_canonical_terminal(result) else result
+    skipped = leaf.get("about_skipped") if isinstance(leaf, Mapping) else None
+    return skipped if type(skipped) is int and skipped > 0 else 0
+
+
+def omitted_input(result: Any) -> list[str]:
+    """Names of omitted input, including the structured details in older saved replies."""
+    leaf = result["leaf_result"] if is_canonical_terminal(result) else result
+    if not isinstance(leaf, Mapping):
+        return []
+    names = input_not_recorded(leaf)
+    for part in (leaf, leaf.get("creation"), leaf.get("semantic")):
+        fields = part.get("input_omitted") if isinstance(part, Mapping) else None
+        if isinstance(fields, (tuple, list)):
+            names.extend(name for name in fields if isinstance(name, str))
+    if unapplied_projection(leaf.get("unapplied")) is not None:
+        names.append("unapplied")
+    if relations_not_saved(leaf):
+        names.append("relations")
+    if recap_links_not_saved(leaf):
+        names.append("about")
+    return list(dict.fromkeys(names))
+
+
+def left_input_out(result: Any) -> bool:
+    return bool(omitted_input(result))
+
+
+def whole_landing(custody: operation_entries.Custody | None, result: Any = None, *,
+                  committed: bool, files: int = 0, full_reply: bool = False, receipt: bool = False) -> bool:
+    """Whether a commit or an already satisfied write accounts for all the input it received."""
+    if left_input_out(result):
+        return False
+    leaf = result["leaf_result"] if is_canonical_terminal(result) else result
+    if not committed:
+        return (isinstance(leaf, Mapping) and leaf.get("input_already_present") is True
+                or files_already_stored(result) == files)
+    if custody is None or custody.omits_parts:
+        return full_reply and has_save_reply(result)
+    if custody.finds_copies:
+        if files:
+            return answers_for_its_files(result)
+        if receipt:
+            return isinstance(leaf, Mapping) and says_what_it_left_out(leaf)
+    return True
+
+
+def has_save_reply(result: Any) -> bool:
+    """Whether this is the save's own answer, before any public projection or receipt size limit."""
+    if is_canonical_terminal(result):
+        if result.get("reply_recorded") is False:
+            return False
+        result = result["leaf_result"]
+    return (isinstance(result, Mapping) and bool(result)
+            and result.get("reply_recorded") is not False and result.get("details_omitted") is not True)
+
+
 def says_what_it_left_out(result: Mapping[str, Any]) -> bool:
     """Whether the kept answer of a save that can find an earlier copy shows what `input_not_recorded` would name.
 
@@ -2991,6 +3058,8 @@ def project_terminal(
         else None
     )
     if detail == "legacy":
+        if omitted := omitted_input(leaf):
+            leaf = source_result_attribution.carry(leaf, {**leaf, "input_omitted": omitted})
         if advice_sync is not None and isinstance(leaf, Mapping) and not leaf_reply:
             return source_result_attribution.carry(leaf, {**leaf, "sync": advice_sync})
         return leaf
@@ -3041,8 +3110,8 @@ def project_terminal(
         )
         # An update that dropped relations, a compact observation whose source link went to the page,
         # a dated observation, an entity saved without a refused edge or with an affiliation kept as
-        # text, a kind-changing move that kept fields or left links in debt, or an observation whose
-        # text ends like tags reports its effect where the person reads the reply.
+        # text, a kind-changing move that kept fields or left links in debt, a line that replaced another, or an
+        # observation whose text ends like tags reports its effect where the person reads the reply.
         if (
             isinstance(leaf, Mapping)
             and (
@@ -3053,6 +3122,7 @@ def project_terminal(
                 or leaf.get("inbound_debt")
                 or leaf.get("relations_cited")
                 or leaf.get("kind_defaulted")
+                or leaf.get("line_replaced")
                 or leaf.get("observation_at_end")
                 or leaf.get("suffix_read")
                 or leaf.get("links_broken")
@@ -3404,6 +3474,10 @@ def project_terminal(
     warnings = _warning_texts(leaf, has_artifact_receipt=bool(artifact_receipt))
     if warnings:
         compact["warnings"] = warnings
+    if omitted := omitted_input(leaf):
+        compact["input_omitted"] = omitted
+    if result.get("reply_recorded") is False:
+        compact["reply_recorded"] = False
     compact.pop("source_projection", None)
     for container in (result, leaf):
         marker = container.get("source_projection") if isinstance(container, Mapping) else None

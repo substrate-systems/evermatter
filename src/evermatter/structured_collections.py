@@ -21,7 +21,17 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote
 
-from . import call_spans, context_refs, item_keys, memory_refs, query_compat, reserved_paths, vault
+from . import (
+    bounded_yaml,
+    call_spans,
+    context_refs,
+    item_keys,
+    memory_refs,
+    query_compat,
+    request_side,
+    reserved_paths,
+    vault,
+)
 from .collection_profiles import RECORDS_PROFILE, profile_for
 from .kbdir import (
     Layout,
@@ -37,7 +47,7 @@ from .kbdir import bound as bound_managed_root
 from .planning_values import PlanningValues, Unavailable
 
 if TYPE_CHECKING:
-    from .governance.artifact_census import VaultListing
+    from .governance.artifact_census import FollowedFiles, VaultListing
 
 log = logging.getLogger(__name__)
 
@@ -1945,7 +1955,7 @@ def discover_collections_with_errors(
     reject_duplicates: bool = True,
     ownership_proof=None,
     semantic_profile: str | None = None,
-    listing: VaultListing | None = None,
+    listing: VaultListing | FollowedFiles | None = None,
     title: str | None = None,
 ) -> tuple[tuple[CollectionManifest, ...], tuple[UnreadableManifest, ...]]:
     """Discover releasable manifests AND the ones this sweep could not read.
@@ -2065,6 +2075,28 @@ def _with_file_manifests(root, writer, proof, stored, store_errors, authorize_pa
     return tuple(manifests), tuple(unreadable)
 
 
+def _declarations_key(vault_root: Path) -> tuple[str, str]:
+    return ("collection declarations", str(Path(vault_root).resolve()))
+
+
+def declarations_look_up(vault_root: Path) -> request_side.LookUp:
+    """The walk that finds every file declaration, for the thread that sends the create of a collection."""
+    from .governance import artifact_census
+
+    return request_side.LookUp(
+        _declarations_key(vault_root),
+        lambda: artifact_census.follow_files(Path(vault_root), MANIFEST_FILENAME),
+        # A walk can be long, and it reads no page: a snapshot held through it would only keep the store's log.
+        snapshot=False,
+    )
+
+
+def handed_declarations(vault_root: Path) -> FollowedFiles | None:
+    """The listing that this request's sending thread handed over (`declarations_look_up`), or None: walk then."""
+    files = request_side.sent(_declarations_key(vault_root))
+    return files if files is not None and files.is_whole(vault_root) else None
+
+
 def discover_served(
     vault_root: Path, *, authorize_path: Callable[[str], bool] | None = None
 ) -> tuple[tuple[CollectionManifest, ...], tuple[UnreadableManifest, ...]]:
@@ -2098,7 +2130,7 @@ def discover_file_manifests(
     authorize: Callable[[str], bool],
     unreadable: list[UnreadableManifest],
     *,
-    listing: VaultListing | None = None,
+    listing: VaultListing | FollowedFiles | None = None,
     max_raw_candidates: int = _MAX_DISCOVERY_CANDIDATES,
     max_candidates: int = _MAX_DISCOVERY_CANDIDATES,
 ) -> list[CollectionManifest]:
@@ -2161,7 +2193,7 @@ def discover_legacy_trackers(
     authorize_path: Callable[[str], bool] | None = None,
     max_raw_candidates: int = 4_096,
     accounted_paths: Container[str] = frozenset(),
-    listing: VaultListing | None = None,
+    listing: VaultListing | FollowedFiles | None = None,
     owned_paths: Callable[[tuple[str, ...]], frozenset[str]] | None = None,
 ) -> tuple[tuple[LegacyCollection, ...], bool]:
     """Discover bounded exact-Records-layer tracker manifests without parsing items.
@@ -2427,6 +2459,28 @@ def schema_natural_key(schema: ItemSchema, values: Mapping[str, Any]) -> str:
         values,
         field_types={name: spec.type for name, spec in schema.fields.items()},
     )
+
+
+def require_writable_paths(manifest: CollectionManifest) -> None:
+    """Refuse a new collection whose manifest path or `storage.source` no file can be published at on this machine.
+
+    Only a create asks this. An existing collection at such a path still parses, so it can be read and changed.
+    """
+    from . import graph_sync
+    from .collection_store import views
+
+    for name, path in (("manifest_path", manifest.path), ("storage.source", manifest.storage.source)):
+        # A view of the source lies in it, as each view of the manifest's folder lies beside the manifest.
+        view = f"{path}/view" if name == "storage.source" else path
+        fault = views.publication_fault(view)
+        if fault is None and name == "manifest_path" and "\\" in path:
+            part = next(part for part in path.split("/") if "\\" in part)
+            fault = graph_sync.PathFault(part, "every later call reads this character as a folder separator", "\\")
+        if fault is not None:
+            raise CollectionError(
+                "INVALID_COLLECTION_PATH", f"{name} cannot be used: {fault.sentence()}. Choose another name for it",
+                {"field": name, "part": fault.part, **({"character": fault.character} if fault.character else {})},
+            )
 
 
 def require_same_representation(current: CollectionManifest, proposed: CollectionManifest) -> None:
@@ -3626,7 +3680,7 @@ def _profile_owned_audit_name(text: str) -> str | None:
     if closing is None:
         return None
     try:
-        document = vault.yaml.compose(text[opening.end() : opening.end() + closing.start()])
+        document = bounded_yaml.compose(text[opening.end() : opening.end() + closing.start()])
     except vault.yaml.YAMLError:
         return None
     if not isinstance(document, vault.yaml.nodes.MappingNode):
@@ -3656,7 +3710,7 @@ def _validate_audit_source(
     if closing is None:
         return None
     try:
-        document = vault.yaml.compose(text[opening.end() : opening.end() + closing.start()])
+        document = bounded_yaml.compose(text[opening.end() : opening.end() + closing.start()])
     except vault.yaml.YAMLError as error:
         raise CollectionError(
             "INVALID_COLLECTION_MANIFEST", "manifest requires valid frontmatter"
@@ -3708,7 +3762,7 @@ def _manifest_stable_hash(text: str) -> str:
     end = start + closing.start()
     frontmatter = text[start:end]
     try:
-        document = vault.yaml.compose(frontmatter)
+        document = bounded_yaml.compose(frontmatter)
     except vault.yaml.YAMLError:
         return hashlib.sha256(text.encode("utf-8")).hexdigest()
     if not isinstance(document, vault.yaml.nodes.MappingNode):

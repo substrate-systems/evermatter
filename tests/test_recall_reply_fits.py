@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -139,8 +140,17 @@ def reply_text(vault: Path, monkeypatch: pytest.MonkeyPatch):
     command = command_surface.resolve_command("activate_context", commands.PRODUCT_COMMANDS)
     bound = command_surface.bind_vault(command.leaf, vault, command=command)
 
-    def call(released: dict[str, Any], **arguments: Any) -> str:
-        monkeypatch.setattr(writer_lease, "invoke_command", lambda *args, **kwargs: copy.deepcopy(released))
+    def call(released: dict[str, Any], compiles: Callable[[dict[str, Any]], object] | None = None,
+             **arguments: Any) -> str:
+        """`compiles` stands for the stages that hold back what the recall gives out once."""
+
+        def dispatch(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            packet = copy.deepcopy(released)
+            if compiles is not None:
+                compiles(packet)
+            return packet
+
+        monkeypatch.setattr(writer_lease, "invoke_command", dispatch)
         with principal.request_scope(principal.owner_principal(surface="mcp")):
             return default_serializer(bound(**{"turn": TURN} | arguments))
 
@@ -741,17 +751,16 @@ def test_a_status_that_cannot_fit_is_a_refusal_that_says_what_to_change(
     """A reply that dropped its status to fit would still have looked like a finished recall."""
     notice = {"say": "Evermatter Cloud restarts tonight for an upgrade. " * 12}
     monkeypatch.setattr(command_surface, "gateway_service_notice", lambda: notice)
-    recorded = served_context_row(vault)
 
-    reply = json.loads(reply_text(_packet(served_context_id=recorded), max_chars=500))
+    reply = json.loads(reply_text(
+        _packet(), lambda packet: served_context.finalize(vault, packet), max_chars=500))
 
     assert "RECALL_NEEDS_ROOM" in json.dumps(reply)
     assert "max_chars" in json.dumps(reply["error"] if isinstance(reply["error"], str) else reply)
     assert reply["store"] == serving_vault.block(vault)
     assert "task_context" not in reply and "omitted" not in reply
-    # Nothing was delivered, so nothing stays recorded as served.
-    with principal.request_scope(principal.owner_principal(surface="mcp")):
-        assert served_context.read(vault, served_context_id=recorded)["state"] == "absent"
+    # Nothing was delivered, so nothing is recorded as served.
+    assert not served_context.sidecar_path(vault).exists()
 
 
 @pytest.mark.parametrize("size, wider", (
@@ -800,26 +809,16 @@ def test_full_detail_is_the_whole_packet_at_any_size(vault: Path, reply_text) ->
     assert text == default_serializer(today)
 
 
-def served_context_row(vault: Path, packet: dict[str, Any] | None = None) -> str:
-    """The row that the release wrote for the whole packet, before the connector fitted its reply."""
-    with principal.request_scope(principal.owner_principal(surface="mcp")):
-        recorded = served_context.append(vault, packet or _packet())
-    assert recorded
-    return recorded
-
-
 def test_a_cut_block_is_not_recorded_as_delivered(vault: Path, reply_text) -> None:
     """The token and the served row claimed a list and a map that the reply had cut, so no later reply sent them."""
-    recorded = served_context_row(vault)
+    reply = json.loads(reply_text(_packet(), lambda packet: served_context.finalize(vault, packet)))
 
-    reply = json.loads(reply_text(_packet(served_context_id=recorded)))
-
-    assert reply["served_context_id"] == recorded and {"map", "skills"} <= set(reply["omitted"])
+    assert {"map", "skills"} <= set(reply["omitted"])
     held = working_set_runtime.decode_continuity(reply["continuity"])
     assert held is not None and held["thread"] == "t" * 22
     assert "map_generation" not in held and "skills_generation" not in held
     with principal.request_scope(principal.owner_principal(surface="mcp")):
-        row = served_context.read(vault, served_context_id=recorded)["record"]
+        row = served_context.read(vault, served_context_id=reply["served_context_id"])["record"]
     assert row["map_generation"] is None and row["skills_generation"] is None
     assert len(row["task_context"]["candidates"]) == len(reply["task_context"]["candidates"])
 
@@ -886,13 +885,14 @@ def test_a_request_to_record_that_was_cut_comes_again(
     monkeypatch.setattr(command_surface, "mcp_retry_scope", lambda: "principal:abc")
     monkeypatch.setattr(command_surface, "mcp_caller_identity", lambda: {
         "client_name": "chat", "client_version": "1", "transport": "http", "session_id": None})
-    due = [episode_nudge.on_activation(vault) for _ in range(episode_nudge.EPISODE_NUDGE_ACTIVATIONS)][-1]
-    assert due and episode_nudge.on_activation(vault) is None
+    for _ in range(episode_nudge.EPISODE_NUDGE_ACTIVATIONS - 1):
+        assert episode_nudge.on_activation(vault) is None
 
-    reply = json.loads(reply_text(_packet(episode_due=due, map=None), max_chars=size))
+    reply = json.loads(reply_text(
+        _packet(map=None), lambda packet: commands._attach_episode_advice(vault, packet), max_chars=size))
 
     assert ("episode_due" in reply) is told
-    assert (episode_nudge.on_activation(vault) is None) is told
+    assert (episode_nudge.before_activation(vault) is None) is told
     episode_nudge.reset_state()
 
 
@@ -904,12 +904,14 @@ def test_advice_on_a_missed_name_that_was_cut_comes_again(vault: Path, reply_tex
     page = "Knowledge Base/Notes/spring-fair.md"
     other = learning.record_miss(vault, page, "cue")
     learning.mark_advised(vault, other)
-    learning.mark_advised(vault, learning.record_miss(vault, page, "naming"))
+    missed = learning.record_miss(vault, page, "naming")
     advice = {"kind": "activation-learning", "target": {"ref": "evermatter://memory/fair", "title": "Spring fair"},
               "observed": {"class": "naming", "misses": 1}, "rule": "Offer to save the name. " * 12}
     picked = {"title": "Spring fair", "status": "resolved", "path": page, "ref": "evermatter://memory/fair"}
 
-    reply = json.loads(reply_text(_packet(learning=advice, anchors=[picked], map=None, skills=None), max_chars=size))
+    reply = json.loads(reply_text(
+        _packet(learning=advice, anchors=[picked], map=None, skills=None),
+        lambda packet: learning.when_told(vault, missed), max_chars=size))
 
     assert ("learning" in reply) is told
     waits = {row.klass: row.advised_bucket == row.bucket for row in learning.misses(vault)}

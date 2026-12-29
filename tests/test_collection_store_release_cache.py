@@ -717,3 +717,141 @@ def test_a_write_commits_when_frame_diagnostics_are_unavailable(store, monkeypat
 
     with closing(connection.open_reader(store.handle.path)) as reader:
         assert reader.execute("SELECT item_key FROM item_rows WHERE item_key = ?", (KEY,)).fetchone() == (KEY,)
+
+
+def _create_tagged_collection(store):
+    text = manifest_text().replace("    count:", "    tags: {type: array, items: {type: string}}\n    count:")
+    store.create_collection(manifest_path(), text, why="create")
+
+
+def _withhold_tag(store):
+    write_scope(store.root, paths="Unrelated/**")
+    scope = store.root / "Knowledge Base/_Governance/scopes/patterns.yaml"
+    scope.write_text(scope.read_text() + "tags: [secret]\n")
+    write_rule(store.root, ceiling=0)
+
+
+def _save(store, action, **arguments):
+    with preview_store(store.root, store.handle):
+        return record_memory(store.root, action, collection=CID, why="capture", **arguments)
+
+
+def _kept_and_fresh(store):
+    """The release state that the writer keeps for the collection, and the same state read from the store now."""
+    cache = store.handle.release_cache
+    cache.check()
+    kept, fresh = cache.states[(CID, False)], governance.ReleaseCache(store.connection).state(CID)
+    return [(state.epoch, state.subjects, +state.occupied_path_keys) for state in (kept, fresh)]
+
+
+def test_a_row_with_a_new_field_and_a_withheld_tag_is_refused_and_neither_is_stored(store, tmp_path, monkeypatch):
+    """The row is checked as it was written, also when the same transaction declared a field before it."""
+    _create_tagged_collection(store)
+    store.append_record(CID, item={"title": "Seen", "tags": []}, item_key=KEY, why="seed")
+    _withhold_tag(store)
+    writer = grant_writer(store.root, tmp_path, monkeypatch, writable_paths=["Records/**"],
+                          capture_paths=["Knowledge Base/Records"], protected=[SCOPE_ID])("external")
+    before = tuple(store.connection.iterdump())
+
+    with request_scope(writer):
+        with pytest.raises(OpError) as refused:
+            _save(store, "append", item={"title": "New", "tags": ["secret"], "colour": "red"}, item_key=OTHER,
+                  new_fields=["colour"])
+        assert refused.value.code == "COLLECTION_NOT_FOUND"
+        assert tuple(store.connection.iterdump()) == before
+        # The same save without the withheld tag lands, with its field.
+        landed = _save(store, "append", item={"title": "New", "tags": [], "colour": "red"}, item_key=OTHER,
+                       new_fields=["colour"])
+    assert landed["added_fields"] == {"colour": "string"}
+
+
+def test_the_row_after_a_save_with_a_new_field_gets_its_filename_suffix(store):
+    """A file name is taken as soon as its row is saved, also when that save declared a field."""
+    _create_filename_collection(store)
+    first = _save(store, "append", item={"title": "Dentist", "count": 1, "colour": "red"}, item_key=KEY,
+                  new_fields=["colour"])
+    second = _save(store, "append", item={"title": "Dentist", "count": 2}, item_key=OTHER)
+
+    folder = "Knowledge Base/Records/Work/Items"
+    assert first["affected_paths"] == [f"{folder}/Dentist.md"]
+    assert second["affected_paths"] == [f"{folder}/Dentist — {OTHER[:8]}.md"]
+
+
+@pytest.mark.parametrize("action", ["append", "update"])
+def test_the_release_state_kept_after_a_save_with_a_new_field_equals_a_fresh_one(store, action):
+    _create_tagged_collection(store)
+    first = store.append_record(CID, item={"title": "One", "tags": []}, item_key=KEY, why="seed")
+    latest = store.append_record(CID, item={"title": "Two", "tags": []}, item_key=OTHER, why="seed")
+    _withhold_tag(store)
+    values = {"tags": ["secret"], "colour": "red"}
+    if action == "append":
+        _save(store, "append", item={"title": "Three", **values}, new_fields=["colour"])
+        shown = 2
+    else:
+        _save(store, "update", item_key=KEY, changes=values, new_fields=["colour"],
+              expected_container_hash=latest["after_container_hash"],
+              expected_item_version=first["after_item_hash"])
+        shown = 1
+
+    kept, fresh = _kept_and_fresh(store)
+    assert kept == fresh
+    with request_scope(_external()), preview_store(store.root, store.handle):
+        assert store.inspect_collection(CID)["coverage"]["committed"] == shown
+        assert record_memory(store.root, "query", collection=CID)["total_matched"] == shown
+    # A later plain save adds only its own row to the kept state.
+    _save(store, "append", item={"title": "Later", "tags": []})
+    kept, fresh = _kept_and_fresh(store)
+    assert kept == fresh
+    with request_scope(_external()), preview_store(store.root, store.handle):
+        assert store.inspect_collection(CID)["coverage"]["committed"] == shown + 1
+
+
+def test_a_proposed_state_that_nobody_reads_again_leaves_no_state_of_the_older_manifest(store):
+    """A row written after the last check of a revised collection must not join the state of the older manifest."""
+    create(store)
+    first = store.append_record(CID, item={"title": "One"}, item_key=KEY, why="seed")
+    cache = store.handle.release_cache
+    older = cache.state(CID)
+    seen = dict(older.subjects)
+    guards = store.inspect_collection(CID)["lifecycle_guards"]
+    with store._mutation():
+        store.revise_collection(
+            CID, manifest_text=manifest_text().replace("title: Work", "title: Revised"),
+            expected_manifest_hash=guards["expected_manifest_hash"],
+            expected_container_hash=first["after_container_hash"], why="revise", _joined=True)
+        store._publication.precommits.clear()  # No check follows the write below.
+        store._execute("UPDATE item_rows SET governance_json=? WHERE item_key=?",
+                       ('{"classes":[],"projects":[],"tags":["written"]}', KEY))
+        cache.touch(CID, governance.row_prefix("record", CID) + KEY)
+
+    assert older.subjects == seen
+    cache.state(CID)
+    kept, fresh = _kept_and_fresh(store)
+    assert kept == fresh
+
+
+@pytest.mark.parametrize("cold", [False, True], ids=["warm", "cold"])
+@pytest.mark.parametrize("edit", [False, True], ids=["insert", "edit"])
+def test_a_bulk_write_reads_the_whole_collection_no_more_often_for_more_rows(store, monkeypatch, cold, edit):
+    """A row write drops only a proposed state, so a bulk write of many rows reads the collection as before."""
+    from test_collection_store_bulk import _evidence, bulk
+
+    create(store)
+    _evidence(store.root)
+    if edit:
+        bulk(store, [{"item": {"title": f"Row {index}", "count": 0}} for index in range(40)])
+    reads, subjects = [], governance.iter_subjects
+
+    def counted(conn, cid, vault_id, **options):
+        if options.get("identity") is None and options.get("row_key") is None:
+            reads.append(cid)
+        return subjects(conn, cid, vault_id, **options)
+
+    guard = store.inspect_collection(CID)["lifecycle_guards"]["expected_container_hash"]
+    monkeypatch.setattr(governance, "iter_subjects", counted)
+    if cold:
+        store.handle.release_cache.clear()
+    result = bulk(store, [{"item": {"title": f"Row {index}", "count": 1}} for index in range(40)],
+                  expected_container_hash=guard)
+    assert result["counts"]["updated" if edit else "inserted"] == 40
+    assert len(reads) == cold

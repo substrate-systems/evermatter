@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from pathlib import Path
-
-import inspect
 
 from evermatter import commands as commands_module
 from evermatter import server
@@ -22,7 +21,8 @@ def test_the_instructions_ask_for_the_request_not_the_users_words() -> None:
     text = server.SERVER_INSTRUCTIONS
     assert "with their request as turn" in text
     assert "skip it if a hook injected this turn's context" in text
-    assert "lasting fact, decision, event or commitment" in text[:512]
+    # An assistant that only answers the message misses the date in it. It reads this text before its first call.
+    assert "lasting fact, idea, decision, event or commitment inside another request" in text[:512]
     assert "`next_action`" in text
 
 
@@ -63,7 +63,7 @@ def test_the_instructions_point_at_the_tool_and_stay_within_the_length_bound() -
 def test_the_instructions_still_say_what_the_server_is() -> None:
     """Ruling L1 on #1463: the identity sentence survives the compression."""
     text = server.SERVER_INSTRUCTIONS
-    assert text.startswith("This server is the user's memory and knowledge;")
+    assert text.startswith("This server is the user's memory and knowledge.")
     assert len(text) <= 900, len(text)
 
 
@@ -79,7 +79,9 @@ def test_initialize_carries_the_three_grounding_rules() -> None:
     for rule in ("Check query_records purchases before", "Say what memory couldn't check", "Date remembered prices"):
         assert rule in text
     # Without it, a client that defers tool texts looks for a shared video on the web. The condition keeps the capture setting.
-    assert "first call save_source with its url, if allowed" in text
+    assert "first save_source its url, if allowed" in text
+    # Without it, a question about a public maker or product goes to a web search, which reads no video.
+    assert "What people say online: memory, search_public_transcripts if listed" in text
 
 
 def test_initialize_keeps_the_clauses_that_canonical_specs_require() -> None:

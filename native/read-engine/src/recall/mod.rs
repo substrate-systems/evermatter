@@ -22,14 +22,15 @@ mod manifests;
 mod map;
 mod moment;
 mod parts;
-mod pyjson;
+pub(crate) mod pyjson;
 mod reach;
 mod resolve;
+pub(crate) mod row_names;
 mod short_name;
 mod slice;
 mod state;
 mod text;
-mod tokens;
+pub(crate) mod tokens;
 mod trail;
 mod turn;
 mod units;
@@ -79,9 +80,10 @@ pub struct Frame {
     /// The setting of the worker that leaves every recall to Python (`read_engine_settings.leaves_recall`).
     left_by: Option<String>,
     files: Files,
+    row_names: Option<row_names::Rules>,
     stamp: Stamp,
-    /// The language of a turn, as the JSON text of `turn::Sent`: it is read once, not with each frame.
-    language: String,
+    /// The worker's turn grammar and deadline cue as JSON text, read once for as long as it stays the same.
+    language: Option<String>,
     placement: catalogue::Placement,
     map: map::Spelling,
     slice: slice::Spelling,
@@ -138,6 +140,7 @@ impl Schema {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Files {
+    names: Option<String>,
     activation: String,
     catalogue: String,
 }
@@ -188,6 +191,7 @@ struct Recall<'a> {
     world: Arc<World>,
     /// Whether files hold a Records collection: such a collection gives a state, and only Python queries it.
     filed: bool,
+    names: Option<row_names::Checked>,
     /// The state of the corpus that this snapshot has, as the reply and the sidecars write it (`FreshnessSnapshot`).
     stamp: String,
     /// What the anchors and the world are behind by. None when they are current.
@@ -334,6 +338,7 @@ pub struct Admitted {
     frame: Frame,
     asked: Asked,
     parts: Parts,
+    language: Arc<Language>,
 }
 
 /// The decisions that read no store. They run before the window opens.
@@ -341,6 +346,7 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     let sent = request.state.get("recall").ok_or(Reason::BadFrame)?;
     // The hook of a coding agent fetches its session's context over REST.
     let (read, search) = search::open(request, &["mcp", "rest"])?;
+    search.ranks_alike()?;
     let frame: Frame = Frame::deserialize(sent).map_err(|_| Reason::BadFrame)?;
     if frame.left_by.is_some() {
         return Err(Reason::Surface);
@@ -350,7 +356,8 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     }
     let asked = Asked::parse(&request.args, &frame.room, &frame.host, &frame.token)?;
     let parts = parts::admit(&asked, &frame.parts)?;
-    Ok(Admitted { read, search, frame, asked, parts })
+    let language = turn::language(frame.language.as_deref().ok_or(Reason::RecallLanguageUnavailable)?)?;
+    Ok(Admitted { read, search, frame, asked, parts, language })
 }
 
 /// Whether the store does not hold one of these collections.
@@ -377,7 +384,7 @@ pub fn serve(
     resident: &Arc<Resident>,
     client: &Client,
 ) -> Result<Reply, Reason> {
-    let Admitted { read: state, search, frame, asked, parts } = admitted;
+    let Admitted { read: state, search, frame, asked, parts, language } = admitted;
     let control = window.control();
     let vectors = search.vectors.as_ref().map(|vectors| (vectors, Path::new(&vectors.sidecar.file)));
     let sidecars = [Path::new(&frame.files.activation), Path::new(&frame.files.catalogue)];
@@ -388,12 +395,27 @@ pub fn serve(
         }
         window.read(name)?;
     }
+    if let Some(name) = frame.files.names.as_deref().map(Path::new) {
+        if !window.granted(name) {
+            return Err(Reason::IndexMissing);
+        }
+        window.read(name)?;
+    }
     read::recall_settled(window, state, &control)?;
     window.read(Path::new(STORE_FILE))?;
     let window = &*window;
     let [activation, catalogue] = sidecars.map(|name| window.opened(name));
     let (activation, catalogue) = (activation?, catalogue?);
     let reader = Reader { conn: window.opened(Path::new(STORE_FILE))?, control: &control, state };
+    let names = match (&frame.row_names, &frame.files.names) {
+        // A message without a word asks for no name.
+        (Some(_), Some(_)) if [&frame.conversation.focus, &asked.turn].iter().all(|text| text.trim().is_empty()) => None,
+        (Some(rules), Some(name)) => Some(rules.read(
+            window.opened(Path::new(name))?, &reader, &[&frame.conversation.focus, &asked.turn],
+        )?),
+        (None, None) => None,
+        _ => return Err(Reason::BadFrame),
+    };
     search::current(&reader, search)?;
     frame.schema.unmoved(&reader)?;
     let pages = search.pages(&reader);
@@ -452,8 +474,9 @@ pub fn serve(
         search,
         activation,
         catalogue,
-        language: turn::language(&frame.language)?,
+        language: language.clone(),
         filed: filed(&reader, &world.records)?,
+        names,
         world,
         stamp,
         trail,

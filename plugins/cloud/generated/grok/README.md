@@ -11,8 +11,8 @@ Pick up projects in another conversation or across supported AI assistants conne
 ## Getting started
 
 1. Remove any older Evermatter entry from your Grok Build MCP settings, so Grok Build holds one connection.
-2. If you ran Evermatter's `install-hook` for Claude Code, run `uvx evermatter@0.263.0 install-hook --client claude --uninstall`, or set `hooks = false` under `[compat.claude]` in `~/.grok/config.toml`. Grok Build runs the Claude Code hooks too, so each check would run twice.
-3. Run `grok plugin install substrate-systems/evermatter@v0.263.0#plugins/cloud/generated/grok --trust`.
+2. If you ran Evermatter's `install-hook` for Claude Code, run `uvx evermatter@0.266.0 install-hook --client claude --uninstall`, or set `hooks = false` under `[compat.claude]` in `~/.grok/config.toml`. Grok Build runs the Claude Code hooks too, so each check would run twice.
+3. Run `grok plugin install substrate-systems/evermatter@v0.266.0#plugins/cloud/generated/grok --trust`.
 4. Open your project in Grok Build and trust the folder with `/hooks-trust`. Grok Build runs a plugin's hooks only in a folder that you trust. `/plugins` shows whether `evermatter` is on.
 5. Sign in to your Evermatter account when Grok Build asks. Check the account shown on the sign-in page before approving access.
 
@@ -35,7 +35,7 @@ MCP tool arguments, including user turns sent to `recall_context`, reach the aut
 Most Evermatter tools only read your memory. These tools change something in your account. Each line says what the tool does and where it can reach:
 
 - `create_note` (Create note): Save a conclusion as a note, or a method assistants should follow as type skill.
-- `add_observation` (Add observation): Add one observation to an existing page.
+- `add_observation` (Add observation): Add one line (an observation) to an existing note.
 - `edit_note` (Edit note): Change a note with one action; can overwrite, supersede or delete saved content.
 - `supersede_note` (Supersede note): Replace a changed conclusion, keeping the old note linked and readable; can overwrite, supersede or delete saved content.
 - `save_source` (Save source): Keep original material unchanged; while silent saving is on, also keep each file that you show, without being asked; can send data to or fetch data from outside your memory.
@@ -79,6 +79,6 @@ The hooks learn the involvement level of your Evermatter account when the assist
 
 ## Updating
 
-1. Run `grok plugin install substrate-systems/evermatter@v0.263.0#plugins/cloud/generated/grok --trust`, or with the tag of a newer release if one exists.
+1. Run `grok plugin install substrate-systems/evermatter@v0.266.0#plugins/cloud/generated/grok --trust`, or with the tag of a newer release if one exists.
 2. Check in `/plugins` that the plugin is still enabled.
 

@@ -8,12 +8,12 @@ Run `uv run python scripts/generate-capabilities.py --check` to verify it is cur
 
 ## Summary
 
-- Product commands: 54
-- Tier 1 commands: 49
+- Product commands: 56
+- Tier 1 commands: 51
 - Tier 2 commands: 5
-- Public MCP tools: 39
-- REST commands: 50
-- CLI commands: 48
+- Public MCP tools: 40
+- REST commands: 51
+- CLI commands: 49
 - Hand-registered MCP tools: none
 
 ## Hosted Cell Capability Boundary
@@ -75,6 +75,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | review_memory | Direct inputs | review_memory |
 | schema_memory | Direct inputs | schema_memory |
 | search_memory | Direct inputs | ask_memory |
+| search_public_transcripts | find | search_public_transcripts |
 | supersede_note | Direct inputs | replace_memory |
 | transfer_artifact | Direct inputs | transfer_artifact |
 | triage_memory | decision, set-family, set-envelope, decide-vocabulary, redeem-save | triage_memory |
@@ -91,10 +92,12 @@ REST and CLI calls keep the grouped commands in the following registry.
 | inspect_capture_erasure_policy | 1 | MCP, REST, CLI | read | no | - | - | system* | Read whether current host policy enables erasure for one opaque identity system. |
 | erase_captured_source | 1 | MCP, REST, CLI | write | no | - | - | operation_id*, source_identity*, expected_source_ref*, expected_source_hash*, response_detail | Advance retirement of one captured Source incarnation and report each component's progress. |
 | inspect_source_url | 1 | MCP, REST, CLI | read | no | - | inspect_source_url | url*, sha256 | List the Sources you may read that hold one web address, at most five, and the largest file the service accepts. |
+| read_public_page | 1 | MCP, REST, CLI | read | no | - | read_public_page | looking_for, read, options, part, item, words | Find a read of public pages from plain words or a link, or do one named read, without saving anything. |
+| search_public_transcripts | 1 | MCP, REST, CLI | read | no | - | search_public_transcripts | topic, maker, read, link, at, platform, limit | Find public videos for a question, or read what they say about it, without saving anything. |
 | inspect_name_drift | 1 | MCP, REST, CLI | read | no | - | inspect_name_drift | cursor, limit | List pages whose file name no longer follows their title, with the name each would get today. |
 | coordination_status | 1 | MCP, REST, CLI | read | no | - | coordination_status | - | Read writer-lease health during outages. |
 | bootstrap | 1 | MCP, REST, CLI | read | no | - | bootstrap | profile, workflow, skill_contract, section, topic | Read Evermatter's contract and live settings when missing or changed; reuse while current. |
-| search_memory | 1 | MCP, REST, CLI | read | no | query | search, find | query, types, projects, tags, speakers, file_types, exclude_file_types, categories, kinds, source_kinds, domains, relations, relation_of, relation_direction, filters, people, result_level, limit, continuation, scope, mode, detail, deep, graph, rerank, rerank_max_candidates, prefer_compiled, prefer_active, prefer_used, widen_outside_kb, graph_enrich, include_timings, explain, purpose, pending_write_refs, temporal | Search compiled knowledge and originals for an evidence gap. |
+| search_memory | 1 | MCP, REST, CLI | read | no | query | search, find | query, types, projects, tags, speakers, file_types, exclude_file_types, categories, kinds, source_kinds, domains, relations, relation_of, relation_direction, filters, people, result_level, limit, continuation, scope, mode, detail, deep, graph, rerank, rerank_max_candidates, prefer_compiled, prefer_active, prefer_used, widen_outside_kb, graph_enrich, include_timings, explain, purpose, pending_write_refs, temporal, list_categories, widen_categories | Search compiled knowledge and originals for an evidence gap. |
 | recall_context | 1 | MCP, REST, CLI | read | no | turn | activate_context | turn, max_chars, purpose, continuity, anchor, include_timings, client, session, workspace, conversation, trigger, initiator, native_skills, response_detail, pending_write_refs, repository, repositories | Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Before you ask the person to choose, present a plan, change phase or stop, recall with that decision as the turn. Apply and cite a standing decision that settles a routine choice, say so before acting against one, and always ask about money, production, irreversible or public steps. records holds the newest rows it reached; for a header without rows, run its call. |
 | read_memory | 1 | MCP, REST, CLI | read | no | path | fetch, get | path*, frontmatter_only, include_history, links, include_raw, unit_ref, purpose, history_limit, history_continuation, continuation, follow_corrections, offset, units, brief, relationship_limit, relationship_after, expand_embeds, pending_write_refs, for_edit | Read a page, exact unit, evermatter://map view, or topic brief. |
 | browse_memory | 1 | MCP, REST, CLI | read | no | path | overview, list_directory | path, mode, max_depth, include_hidden, samples, recursive, limit, cursor | Browse folders; read-only. |
@@ -102,7 +105,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | create_note | 1 | MCP, REST, CLI | write | no | - | note | content*, title*, slug, note_type, project, projects, sources, tags, status, severity, pattern_type, domain, started, duration, hypothesis, n, concluded, outcome, medium, recorded, published, host, editor, bridge_of, bridge_scope, bridge_review, suggestions, project_category, validate_only, draft_id, draft_hash, draft_token, relation_disposition, relation_review_hash, relation_review_reason, vocabulary_decision, summary, topics, sensitivity, response_detail | Save a durable conclusion as compiled knowledge. |
 | edit_note | 1 | MCP, REST, CLI | write | yes | path | edit | path*, why*, operation*, validate_only, identity_decision, retire_units, response_detail | Edit an existing memory page with an auditable reason. |
 | observe_memory | 1 | MCP, REST, CLI | write | yes | path | observe_memory | path*, operation, category, content, kind, tags, context, relations, verdict, check_by, as_of, until, id, unit_ref, unit, span, expected_fingerprint, expected_hash, expected_revision, transition_token, relation_disposition, relation_review_hash, relation_review_reason, reason, target_fingerprints, validate_only, keep_omitted, response_detail | Check or edit one semantic unit on a compiled note. |
-| supersede_note | 1 | MCP, REST, CLI | write | yes | old_path | replace | old_path*, content*, title*, slug, note_type, reason, project, projects, sources, tags, topics, status, severity, pattern_type, domain, started, duration, hypothesis, n, concluded, outcome, medium, recorded, published, host, editor, bridge_of, bridge_scope, bridge_review, project_category, validate_only, draft_id, draft_hash, draft_token, relation_disposition, relation_review_hash, relation_review_reason, vocabulary_decision, response_detail | Supersede compiled memory with a new version. |
+| supersede_note | 1 | MCP, REST, CLI | write | yes | old_path | replace | old_path*, content, title, by, slug, note_type, reason, project, projects, sources, tags, topics, status, severity, pattern_type, domain, started, duration, hypothesis, n, concluded, outcome, medium, recorded, published, host, editor, bridge_of, bridge_scope, bridge_review, project_category, validate_only, draft_id, draft_hash, draft_token, relation_disposition, relation_review_hash, relation_review_reason, vocabulary_decision, response_detail | Supersede compiled memory with a new version. |
 | read_guarded_note | 1 | MCP, REST, CLI | read | no | - | get | path*, history_limit, history_continuation | Read one note with the content_hash that guards its next write, and one page of its revision history. |
 | create_guarded_note | 1 | MCP, REST, CLI | write | no | - | - | title*, text*, note_type, slug, project, projects, sources, tags, status, severity, pattern_type, domain, started, duration, hypothesis, n, concluded, outcome, medium, recorded, published, host, editor, bridge_of, bridge_scope, bridge_review, project_category, summary, topics, sensitivity, validate_only, draft_id, draft_hash, draft_token, relation_disposition, relation_review_hash, relation_review_reason | Create one note: preview it with validate_only, then commit the previewed draft. |
 | supersede_guarded_note | 1 | MCP, REST, CLI | write | yes | - | - | path*, expected_hash*, title*, text*, note_type*, reason, slug, project, projects, sources, tags, status, severity, pattern_type, domain, started, duration, hypothesis, n, concluded, outcome, medium, recorded, published, host, editor, bridge_of, bridge_scope, bridge_review, project_category, validate_only, draft_id, draft_hash, draft_token, relation_disposition, relation_review_hash, relation_review_reason | Supersede one note with a new note, only while it still holds the version the caller read. |

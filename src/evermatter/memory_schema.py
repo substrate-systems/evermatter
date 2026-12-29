@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 from . import (
+    bounded_yaml,
     context_refs,
     dimension_display,
     epistemic_dimensions,
@@ -1851,7 +1852,7 @@ def infer_traversal_profiles(vault_root: Path) -> dict[str, Any]:
     path = traversal_profiles.profile_path(vault_root)
     if path.exists():
         try:
-            proposal = yaml.safe_load(path.read_text(encoding="utf-8"))
+            proposal = bounded_yaml.safe_load(path.read_text(encoding="utf-8"))
         except yaml.YAMLError:
             proposal = {"schema_version": 1, "profiles": {}}
     else:
@@ -3201,4 +3202,4 @@ _UniqueKeyLoader.add_constructor(
 
 
 def _load_contract_yaml(raw: str) -> Any:
-    return yaml.load(raw, Loader=_UniqueKeyLoader)  # noqa: S506 - SafeLoader subclass
+    return bounded_yaml.load(raw, Loader=_UniqueKeyLoader)

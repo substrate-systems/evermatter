@@ -10,6 +10,8 @@ outside its instance, and a relation menu that ranks a tie on the wrong page.
 
 from __future__ import annotations
 
+import gc
+import weakref
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -45,7 +47,7 @@ from evermatter.governance import egress
 from evermatter.governance.principal import library_scope, request_scope
 from evermatter.vault_store import read as store_read
 from evermatter.vault_store import write as store_write
-from evermatter.vocabulary import registry, registry_specs
+from evermatter.vocabulary import instances, registry, registry_specs
 
 RELATIONS = f"{KB}/_Schema/relation-registry.yaml"
 
@@ -724,3 +726,22 @@ def test_domain_ties_add_no_store_statement_to_the_relation_menu(
                 # After a commit, the first schema path a request names checks the vault's layout record:
                 # one point read that the registry-only baseline does not make.
                 assert measure(read_changed_project) <= mixed_baseline + 1
+
+
+def test_a_refused_page_scope_does_not_keep_its_selection(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a kept refusal whose traceback holds the selection, and one that a second read answers differently."""
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise registry.RegistryError("REGISTRY_UNAVAILABLE: invented")
+
+    monkeypatch.setattr(instances, "page_scope", refuse)
+    gc.disable()
+    try:
+        selection = vocabulary_topics.PageTieSelection(vault, "relation-types")
+        for _ in range(2):
+            with pytest.raises(registry.RegistryError, match="REGISTRY_UNAVAILABLE: invented"):
+                selection.scope("Knowledge Base/Notes/Insights/invented.md", {})
+        left = weakref.ref(selection)
+        del selection
+        assert left() is None
+    finally:
+        gc.enable()

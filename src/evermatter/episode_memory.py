@@ -707,6 +707,10 @@ def record(
     if not defer_housekeeping_until_terminal_persisted(record_housekeeping):
         record_housekeeping()
     warnings = [*about_warnings, *ledger_warnings]
+    omitted = ["about"] if about_skipped else []
+    if client is not None and recap.client is None:
+        omitted.append("client")
+        warnings.append("The client label was not recorded because it has an unsupported format.")
     compiled = episode_compile.block(
         vault_root, ref=source["ref"], revisions=revision_paths, decided=len(recap.decided)
     )
@@ -719,6 +723,7 @@ def record(
         "recovery": recovery,
         "ledger": ledger,
         "about_skipped": about_skipped,
+        **({"input_omitted": omitted} if omitted else {}),
         **({"sensitivity": sensitivity_report} if sensitivity_report is not None else {}),
         **({"compile": compiled} if compiled else {}),
         **({"warnings": warnings} if warnings else {}),

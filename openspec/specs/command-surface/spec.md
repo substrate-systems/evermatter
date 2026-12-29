@@ -2561,7 +2561,7 @@ The suggestion SHALL reach the caller through the committed-mutation response, a
 
 ### Requirement: The upkeep review states why it is unavailable
 
-When `review_memory(mode="upkeep")` answers `status: "unavailable"`, the response SHALL carry a `reason` drawn from exactly `worker_not_running`, `no_tick_yet`, `schema_mismatch`, `locked` and `unreadable`. The sidecar states SHALL carry the same names as the effect block's `dreamer_sidecar`. A `no_tick_yet` response SHALL carry a `waiting` object with the gate's reason code, the UTC time it began, and a `source` of `worker` (the serving process's live state) or `sidecar` (the state the worker last recorded). A `sidecar` wait SHALL also carry `recorded_at`, the UTC time the worker wrote it, so a stopped worker's last record never reads as a live wait. The reason SHALL come from the worker's live state in the process that hosts the worker, and otherwise from what the worker recorded in its own sidecar, never from the empty state of a process that runs no worker. The worker SHALL record its health at the end of a tick and, within one poll, whenever its gate holds it for a reason other than the one on record, writing at most once per poll, so a process without the worker can read why no tick has run. A sidecar that no tick has written SHALL report `no_tick_yet`, not `available`. Off, paused and standby workers SHALL create no sidecar for this record.
+When `review_memory(mode="upkeep")` answers `status: "unavailable"`, the response SHALL carry a `reason` drawn from exactly `worker_not_running`, `no_tick_yet`, `schema_mismatch`, `locked` and `unreadable`. The sidecar states SHALL carry the same names as the effect block's `dreamer_sidecar`. A sidecar that no tick has written SHALL report `no_tick_yet`, not `available`.
 
 #### Scenario: A worker held by its gate says why to another process
 
@@ -3631,6 +3631,10 @@ write SHALL admit a span only when it is one of these:
   from either lineage key or any change to `reclassified_from`; an undo's
   removal is checked against the entry its forward move appended.
 
+A link in the frontmatter SHALL be compared as its YAML value reads, not as
+its escaped bytes. When an unquoted value cannot hold the new target, its span
+SHALL cover the whole value, which the write puts in single quotes.
+
 The write SHALL parse the page and compare its before and after spans. A
 collection value's span SHALL end at its last item's line, so a comment or
 blank line after it lies outside every span. Every byte outside an admitted,
@@ -3690,6 +3694,23 @@ the recorded before hash.
 
 - **WHEN** the page no longer holds the recorded after hash
 - **THEN** the revert refuses and the page is unchanged
+
+#### Scenario: A withheld page holds the name that a link uses
+
+- **WHEN** a restricted caller moves a page, and an append-only page that the
+  caller sees links it by a name that a page withheld from the caller also holds
+- **THEN** the caller's view decides whether the old and the new link name one
+  page, so the withheld page holds no name
+- **AND** the preview, the reply and the written bytes are the same as without
+  the withheld page
+
+#### Scenario: A new name needs an escape in the frontmatter
+
+- **WHEN** a move gives a page a name with an apostrophe or a quote mark, and
+  an append-only page links the old name inside a quoted frontmatter value
+- **THEN** the write escapes the new name by that value's quoting, and the
+  frontmatter reads as before with the new link
+- **AND** the undo of the move restores the page's bytes
 
 ### Requirement: A pointer field on an append-only page is corrected through a curation plan
 
@@ -4133,6 +4154,12 @@ one request, revoke it afterwards, and never write or print its token.
 - **THEN** the request carries a new local session labelled `agenda-read` that expires after the deadline, the
   CLI prints the census and exits 0, the session is revoked afterwards, and the token appears in no output
 
+#### Scenario: The service reads a session setting differently
+- **WHEN** `service.env` sets the store, the shared storage or the signing key in a line that the service reads
+  differently, and the environment does not set it
+- **THEN** the CLI mints no session, answers `LOCAL_SESSION_UNAVAILABLE`, and says how to write the line so that
+  the service keeps its value
+
 #### Scenario: The session is revoked when the request fails
 - **WHEN** the request with the command's own session raises an error
 - **THEN** the CLI revokes and deletes the session before it answers
@@ -4238,3 +4265,55 @@ The recap write schema SHALL name the shipped sensitivity classes from the regis
 - **WHEN** a client reads the recap input schema
 - **THEN** it sees the names of the shipped classes
 - **AND** a vault-specific class remains subject to the live registry when the client saves
+
+### Requirement: An upkeep wait names its reason, start and source
+
+A `no_tick_yet` response SHALL carry a `waiting` object with the gate's reason code, the UTC time it began, and a `source` of `worker` (the serving process's live state) or `sidecar` (the state the worker last recorded). A `sidecar` wait SHALL also carry `recorded_at`, the UTC time the worker wrote it, so a stopped worker's last record never reads as a live wait.
+
+#### Scenario: The process that hosts the worker answers from its live state
+
+- **WHEN** the gate holds the worker before any tick and the hosting process reviews upkeep
+- **THEN** `waiting` names the gate's reason and when it began, with `source: "worker"` and no `recorded_at`
+
+### Requirement: An upkeep reason comes from the worker or its own record
+
+The reason SHALL come from the worker's live state in the process that hosts the worker, and otherwise from what the worker recorded in its own sidecar, never from the empty state of a process that runs no worker.
+
+#### Scenario: A process without the worker reviews upkeep
+
+- **WHEN** a process that runs no worker reviews upkeep and the worker has recorded a wait
+- **THEN** the answer carries the recorded wait, not the state of the reviewing process
+
+### Requirement: The upkeep worker records its health for other processes
+
+The worker SHALL record its health at the end of a tick and, within one poll, whenever its gate holds it for a reason other than the one on record, writing at most once per poll, so a process without the worker can read why no tick has run. Off, paused and standby workers SHALL create no sidecar for this record.
+
+#### Scenario: The gate's reason changes
+
+- **WHEN** the gate holds the worker for a reason other than the one on record
+- **THEN** the worker records the new reason within one poll
+
+### Requirement: An upkeep review says when the worker stands still
+
+A worker that may run and for two hours neither processed a page nor found that nothing was left stands still. In the process that hosts it, the upkeep review SHALL then carry `waiting` in an `available` answer too: a plain `message`, `since` and `source`. The message SHALL say since when, that saving is not affected, and whether recall may miss recent changes. The reason code SHALL stand under `diagnostics`. A worker that is off, paused or on standby SHALL NOT count as standing still.
+
+#### Scenario: A worker is held for two hours beside listed items
+
+- **WHEN** the worker is switched on, every tick is held for two hours, and the reasons for the wait change meanwhile
+- **THEN** an `available` answer carries `waiting.message`, "Background upkeep has made no progress since <time>. Saving and recall are not affected."
+- **AND** `diagnostics.waiting_reason` holds the reason code
+
+#### Scenario: Changed pages wait for their derived rows
+
+- **WHEN** a worker stands still because changed pages wait for their derived rows
+- **THEN** the message says "Saving is not affected, but recall may miss recent changes."
+
+#### Scenario: The worker finds that nothing is left
+
+- **WHEN** a run ends because no changed page is left, or because the derivation of each page left has failed
+- **THEN** the answer carries no standstill notice
+
+#### Scenario: The worker may not run
+
+- **WHEN** the setting is off or paused, or the service is on standby, for more than two hours
+- **THEN** no answer reports a standstill

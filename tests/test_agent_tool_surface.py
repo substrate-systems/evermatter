@@ -24,7 +24,7 @@ LISTED = {
     "edit_note", "supersede_note", "save_source", "save_evidence", "save_episode", "upload_files",
     "download_files", "cancel_uploads", "query_records", "add_record", "edit_record", "query_plan_items", "add_plan_item",
     "edit_plan_item", "list_review_items", "decide_review_item", "inspect_memory", "manage_memory",
-    "memory_settings",
+    "memory_settings", "search_public_transcripts",
 }
 
 
@@ -152,6 +152,20 @@ def _vault_text(vault: Path, title: str) -> str:
         if f"\n# {title}\n" in text:
             return text
     return ""
+
+
+def test_the_id_a_reply_gives_opens_the_page_also_when_written_as_a_reference(build) -> None:
+    async def scenario(client):
+        page = await _call(client, "read_page", {"page": "Retry with a fixed interval"})
+        return page, [
+            await _call(client, "read_page", {"page": prefix + page["id"]})
+            for prefix in ("", "evermatter://memory/", "exomem://memory/")
+        ], await _call(client, "read_page", {"page": "evermatter://memory/no-such-page"})
+
+    page, again, unknown = _session(build(), scenario)
+
+    assert [reply.get("id") for reply in again] == [page["id"]] * 3, again
+    assert unknown["error"]["code"] == "INVALID_REFERENCE"
 
 
 def test_an_agent_reads_creates_and_edits_notes_by_title(build, vault) -> None:
@@ -621,7 +635,8 @@ def test_a_review_item_id_read_before_the_page_changed_is_refused(build, vault) 
     item, decided = _session(build(), scenario)
 
     assert item is not None
-    assert decided.get("error", {}).get("code") == "REVIEW_ITEM_CHANGED", decided
+    # The check on the page names the id that the suggestion has now, so no new list is needed.
+    assert decided.get("error", {}).get("code") == "STALE_ITEM", decided
     assert "## Relations" not in acorn.read_text(encoding="utf-8")
 
 

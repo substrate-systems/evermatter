@@ -27,14 +27,16 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
-#: The commands a door can serve, each with its own switch (``switch``).
-COMMANDS = (  # nosemgrep: ep-word-set -- the commands this protocol ports
-    "read_memory", "record_memory", "ask_memory", "activate_context", "activate_context_rest")
-#: The command that a recall is. It needs what the worker sends ahead of it (``read_door_state``).
+#: The reads over REST have their own switches, counts and withdrawals. Logs and receipts use the command itself.
 RECALL = "activate_context"
-#: The door's own name for a recall over REST, as the hook of a coding agent asks for one. Its switch, its counts, its
-#: rest and its withdrawal are its own. The command stays ``RECALL``, also in every row and receipt (``command_of``).
 RECALL_REST = "activate_context_rest"
+SEARCH = "ask_memory"
+SEARCH_REST = "ask_memory_rest"
+RECORDS = "record_memory"
+RECORDS_REST = "record_memory_rest"
+REST_COMMANDS = {RECALL_REST: RECALL, SEARCH_REST: SEARCH, RECORDS_REST: RECORDS}
+#: The commands a door can serve, each with its own switch (``switch``).
+COMMANDS = ("read_memory", RECORDS, SEARCH, RECALL, *REST_COMMANDS)
 #: The pass of a hook's fetch that asks for its person's saved level alone. Python answers it before it reads anything.
 LEVEL_ALONE = "level_alone"
 _SWITCH_PREFIX = "EVERMATTER_READ_DOOR_"
@@ -62,6 +64,15 @@ SHADOW_HEADER = b"x-evermatter-internal-shadow"
 #: On a request, the id under which the door is to keep its reply for a comparison with the worker's. On the reply, the
 #: same id when the door keeps it, or ``memory`` when this machine is too short of that.
 SAMPLE_HEADER = b"x-evermatter-internal-sample"
+#: On the door's reply to the second copy of a recall: how many of the worker's milliseconds were a wait for the table of
+#: titles (``WAITED``). The worker's own reply begins before that is known.
+WAITED_HEADER = b"x-evermatter-internal-waited"
+WAITED = "waited_ms:"
+# Used only between the ingress and worker, on a replay whose delivery must leave no state.
+VOCABULARY_HEADER = b"x-evermatter-internal-vocabulary"
+VOCABULARY_BASIS = "vocabulary_basis:"
+VOCABULARY_WON = "vocabulary_won"
+VOCABULARY_UNREAD = "vocabulary_unread"
 #: A selected reply that the door lost before comparison. The next copy carries the count with the other missed reads.
 MISSED_SAMPLE = "sample_missed:"
 #: On every request that the ingress offers: it compares some of the replies that the door serves. The ingress runs in the
@@ -85,7 +96,7 @@ COPY_MS = 5000
 #: The commands with a budget of their own for a caller. A late engine costs its limit and the worker's time, so a search
 #: and a recall get a limit well past the engine's own slow tail. The hook's recall gets the little that its caller can
 #: wait for.
-BUDGETS_MS = {"ask_memory": 2000, RECALL: 2000, RECALL_REST: 300}
+BUDGETS_MS = {SEARCH: 2000, SEARCH_REST: 1000, RECALL: 2000, RECALL_REST: 300}
 SILENCE_MS = 200
 #: The names with a shorter one. The hook of a coding agent waits 800 ms in all for its context
 #: (``SESSION_CONTEXT_BUDGET_SECONDS``), so a door that passes its recall leaves the worker half of that,
@@ -130,12 +141,12 @@ def switch(command: str) -> str:
 
 def command_of(name: str | None) -> str | None:
     """The command that runs for one of ``COMMANDS``."""
-    return RECALL if name == RECALL_REST else name
+    return REST_COMMANDS.get(name, name)
 
 
 def name_of(command: str, *, rest: bool) -> str:
     """The door's name for a command that is asked for over MCP, or over ``rest``."""
-    return RECALL_REST if rest and command == RECALL else command
+    return f"{command}_rest" if rest and f"{command}_rest" in REST_COMMANDS else command
 
 
 def asks_level_alone(command: str | None, headers: Iterable[tuple[bytes, bytes]], body: bytes) -> bool:
@@ -151,6 +162,19 @@ def asks_level_alone(command: str | None, headers: Iterable[tuple[bytes, bytes]]
     except (ValueError, RecursionError):
         return False
     return isinstance(asked, dict) and not str(asked.get("turn") or "").strip()
+
+
+def asks_records(body: bytes) -> bool:
+    """Whether a request to the path of ``record_memory`` over REST asks for a read that the door can answer. The same path
+    takes the saves of records, and the worker alone gets those, with every other action."""
+    from .read_door_records import ACTIONS
+
+    try:
+        asked = json.loads(body)
+    except (ValueError, RecursionError):
+        return False
+    action = asked.get("action") if isinstance(asked, dict) else None
+    return isinstance(action, str) and action in ACTIONS
 
 
 def commands_in(*modes: str) -> tuple[str, ...]:
@@ -185,7 +209,8 @@ class Routes:
         if not self.may_take(scope):
             return None
         if scope["path"] in self.paths:
-            return self.paths[scope["path"]]
+            command = self.paths[scope["path"]]
+            return command if command != RECORDS_REST or asks_records(body) else None
         try:
             call = json.loads(body)
         except (ValueError, RecursionError):
@@ -227,6 +252,18 @@ class Attempt:
     #: For a comparison, what the release check and the filter kept back of the engine's reply: the place of each part by
     #: its mark, which the worker makes of the same part when it keeps it back too.
     kept_back: dict[str, str] = field(default_factory=dict)
+    #: Failures of the engine's own release evidence, independent of the worker.
+    release_faults: tuple[str, ...] = ()
+    release_paths: frozenset[str] = frozenset()
+    vocabulary: tuple[str | None, bool] | None = None
+    #: The worker's eligibility before it counted its own recall.
+    upkeep_due: bool = False
+    episode_due: bool = False
+    fit_marks: list[str] = field(default_factory=list)
+    #: For the comparison of a recall: whether the engine says that its own reply was cut short.
+    cut_short: bool = False
+    context_receipt: dict[str, Any] | None = None
+    due_rows: list[dict[str, Any]] = field(default_factory=list)
     #: For the comparison of a recall: whether the release check let a page go that a reply names by this name.
     lets_go: Callable[[str], bool] | None = None
     #: What the worker records for this request, handed over only after its reply left.
@@ -317,9 +354,12 @@ def pass_reason(value: bytes) -> str | None:
 
 #: What the read that this context serves in the worker leaves to record, for the shadow that asked for it.
 _LEFT: ContextVar[list[str] | None] = ContextVar("evermatter_read_door_left", default=None)
+#: When that read began, in Unix seconds.
+_BEGAN: ContextVar[float | None] = ContextVar("evermatter_read_door_began", default=None)
 #: Whether the service itself asks, only to compare the two readers: ``again``, or ``anew`` when the read repeats a recall
 #: that was compared. Empty for a caller's own read.
 _AGAIN: ContextVar[bytes] = ContextVar("evermatter_read_door_again", default=b"")
+VOCABULARY_REPLAY: ContextVar[tuple[str | None, bool] | None] = ContextVar("evermatter_vocabulary_replay", default=None)
 #: The shadowed reads' marks by the copy's id, with the time at which each read ended. The door asks for its copy's
 #: once the worker's reply is whole, and never later than ``SETTLE_SECONDS`` after it. They are kept that long however
 #: many reads come: a door that finds none takes what only it kept back for a governance difference.
@@ -331,6 +371,21 @@ _COPY = re.compile(rb"([0-9a-f]{16})(?: (again|anew))?")  # nosemgrep: ep-word-r
 #: of them can differ. A search's log row is compared without them. The order of the hits is compared, and so is every
 #: score that a reply shows (``reply_judge``).
 COMPUTED_SCORES, SCORE_PLACE = ("vector_score", "clip_score"), 0.0001
+QUERY_ROWS = "query_rows:"
+FIT_BASIS = "recall_fit_basis:"
+#: The reply as the fit itself made it, field by field. Notices, the transport and the connector only add to it later, so
+#: ``since_fit`` finds what they added by difference.
+FIT_RESULT = "recall_fit_result:"
+FIT_CUT = "recall_fit_cut"
+CONTEXT_RECEIPT = "context_receipt:"
+#: Stands for the receipt when the worker could not write or change its own row of a recall.
+RECEIPT_UNWRITTEN = CONTEXT_RECEIPT + "unwritten"
+
+
+def context_receipt(marked: str) -> None:
+    if (marks := _LEFT.get()) is not None:
+        marks[:] = [mark for mark in marks if not mark.startswith(CONTEXT_RECEIPT)]
+        marks.append(marked)
 
 
 def mark(intent: Mapping[str, Any]) -> str:
@@ -343,16 +398,29 @@ def mark(intent: Mapping[str, Any]) -> str:
     return f"{intent['kind']}:{hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]}"
 
 
+def log_marks(intent: Mapping[str, Any]) -> list[str]:
+    """The mark of an intent, and for a search the scores of its hits, which that mark leaves out."""
+    digest = mark(intent)
+    if "top_k" not in intent:
+        return [digest]
+    # The row of a semantic unit names no page.
+    rows = [[_line_digest(row["path"] or ""), row["signals"]] for row in intent["top_k"]]
+    return [digest, QUERY_ROWS + json.dumps(rows, separators=(",", ":"), sort_keys=True)]
+
+
 #: What a worker marks when it holds no current resolver of links: it then shows the stored text of a page's links, and
 #: says that it did not check them for pictures. The engine reads its rows, so it always does both.
 COLD_TITLES = "python_cold_titles"
-#: What a recall marks when it needed that resolver to choose or complete its leads and had none: to put a note ahead of
-#: the Source that it was compiled from, to follow a replaced page to the current one, or to find the method that a
-#: collection names. Its leads may then be other ones than the engine's, or say less.
+#: What every reader marks that asked for that resolver and got none (``find.borrow_query_resolver``). A recall chooses,
+#: orders and completes its leads by it, so without it they may be other ones than the engine's, or say less.
 COLD_LEADS = "python_cold_leads"
-#: What a worker marks when its own search or recall was cut: it was still starting up, ran out of time, or one of its
-#: methods failed. Its hits or its leads are then no measure of the engine's.
+#: What a worker marks when its own search or recall was cut: it was still starting up, ran out of time, also while it
+#: counted categories, one of its methods failed, or it could not prove in time which lines were replaced and left out their
+#: block. Its reply is then no measure of the engine's. The engine's own recall gets the same mark.
 CUT_SEARCH = "python_cut_search"
+#: What a search marks when its words name somebody and it could not look up whom: the worker was still starting up, had no
+#: current list of the vault's entities, or a page changed meanwhile. It then says nothing of them.
+COLD_REFERENTS = "python_cold_referents"
 #: What a recall marks when it served the map of an earlier build. The engine reads the rows as they stand, so this reply
 #: is no measure of the engine's until the worker was asked once more without that map (``asked_anew``).
 BEHIND = "python_behind"
@@ -363,7 +431,7 @@ def left_to_record(kind: str, **intent: Any) -> bool:
     that nobody but the shadow asked for: a row that counts the use of a page then leaves it out. Its receipt stays."""
     marks = _LEFT.get()
     if marks is not None:
-        marks.append(mark({"kind": kind, **intent}))
+        marks.extend(log_marks({"kind": kind, **intent}))
     return asked_again()
 
 
@@ -374,6 +442,12 @@ def left_behind() -> None:
         marks.append(mark({"kind": BEHIND}))
 
 
+def left_waited(ms: float) -> None:
+    """Mark how long this read waited for something that another thread made."""
+    if (marks := _LEFT.get()) is not None:
+        marks.append(f"{WAITED}{ms:.0f}")
+
+
 def has_left(kind: str) -> bool:
     """Whether this read marked ``kind`` before, without a field of its own."""
     return mark({"kind": kind}) in (_LEFT.get() or ())
@@ -382,6 +456,81 @@ def has_left(kind: str) -> bool:
 def marking() -> bool:
     """Whether a shadow asked what this read leaves to record."""
     return _LEFT.get() is not None
+
+
+def vocabulary_mark(previous: str | None) -> None:
+    if (marks := _LEFT.get()) is not None:
+        marks.append(VOCABULARY_BASIS + json.dumps(previous, ensure_ascii=True, separators=(",", ":")))
+
+
+def vocabulary_basis(marks: Iterable[str]) -> tuple[str | None, bool] | None:
+    state = next((entry.removeprefix(VOCABULARY_BASIS) for entry in marks if entry.startswith(VOCABULARY_BASIS)), None)
+    return None if state is None else (json.loads(state), mark({"kind": VOCABULARY_WON}) in marks)
+
+
+def vocabulary_replay(raw: bytes | None) -> tuple[str | None, bool] | None:
+    if raw is None or len(raw) > 160:
+        return None
+    try:
+        previous, won = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    return (previous, won) if (previous is None or isinstance(previous, str)) and type(won) is bool else None
+
+
+def fit_basis(packet: dict[str, Any], appended: dict[str, Any], limit: int) -> str | None:
+    """What one fit was made from: a digest of the packet and its room, and one of its new vocabulary alone.
+
+    Two correct packets differ in the receipt that each reader mints and in the clock of each read, so neither counts here.
+    The comparison looks at both by itself."""
+    attempt = ATTEMPT.get()
+    if not marking() and (attempt is None or not (attempt.shadow or attempt.sampled)):
+        return None
+    from . import reply_volatile, served_context, vocabulary_delta
+
+    now = time.time()
+    began = _BEGAN.get() if attempt is None else now - attempt.elapsed_ms() / 1000
+    inputs = served_context.without_receipt(vocabulary_delta.without_block(packet))
+    # Times that a caller asked for are measured anew by each reader, and only one of the two may hold them
+    # (`read_door_recall._drops_timings`). The size only counts the rest, which is digested already.
+    inputs = {name: value for name, value in inputs.items() if name != "timings"}
+    if isinstance(budget := inputs.get("budget"), dict):
+        inputs["budget"] = {name: value for name, value in budget.items() if name != "serialized_chars"}
+    inputs = reply_volatile.normalise({"reply": inputs}, observed=None if began is None else (began, now))["reply"]
+    return FIT_BASIS + ":".join(map(_value_digest, ([inputs, appended, limit], packet.get(vocabulary_delta.SCOPE))))
+
+
+def fit_result(reply: dict[str, Any]) -> str:
+    """The witness of a fitted reply: a digest of each field, and the length of a text, behind which more words can follow."""
+    return FIT_RESULT + json.dumps(
+        {name: [_value_digest(value), len(value) if isinstance(value, str) else None] for name, value in reply.items()})
+
+
+def since_fit(reply: Any, marks: Iterable[str]) -> dict[str, Any] | None:
+    """What ``reply`` holds that its fit did not make: fields, and the words behind a fitted text. None when the rest is not
+    what the fit made, or nothing says what that was."""
+    made = next((json.loads(entry.removeprefix(FIT_RESULT)) for entry in marks if entry.startswith(FIT_RESULT)), None)
+    if made is None or not isinstance(reply, dict) or made.keys() - reply.keys():
+        return None
+    later = {name: value for name, value in reply.items() if name not in made}
+    for name, (digest, length) in made.items():
+        value = reply[name]
+        if length is not None and isinstance(value, str) and (words := value[length:]):
+            # A text without a full stop gets one before the next sentence, which says nothing of that sentence.
+            value, later[name] = value[:length], f".{words.removeprefix('.')}"
+        if _value_digest(value) != digest:
+            return None
+    return later
+
+
+def note_fit(basis: str | None, reply: dict[str, Any], cut: bool) -> None:
+    if basis is None:
+        return
+    proof = [basis, fit_result(reply), *([mark({"kind": FIT_CUT})] if cut else ())]
+    if (marks := _LEFT.get()) is not None:
+        marks.extend(proof)
+    if (attempt := ATTEMPT.get()) is not None:
+        attempt.fit_marks = proof
 
 
 def asked_again() -> bool:
@@ -397,6 +546,7 @@ def asked_anew() -> bool:
 #: The marks of what a release kept back: a page of its reply, or a line that the filter took out of one. The shadow
 #: compares these with the door's own, apart from what the read leaves to record.
 WITHHELD, FILTERED = "withheld", "filtered"
+FILTERED_LINE = "filtered_line"
 #: The marks of the pages that a cut to its caller's size took out of the worker's recall. The caller may see them, so an
 #: engine whose own reply was cut elsewhere shows nothing too much with one.
 CUT_OUT = "cut_out"
@@ -404,39 +554,90 @@ CUT_OUT = "cut_out"
 SIZES = ("used_chars", "serialized_chars")  # nosemgrep: ep-word-set -- the reply's own field names
 
 
-def filtered(before: Any, after: Any) -> dict[str, str]:
-    """What a filter took out of a reply: the place of each line of text that is gone, by its mark. Two processes that
-    take out the same line make the same mark, although each may have the line in another field."""
-    from .reply_judge import name
-
+def _removed(before: Any, after: Any) -> Iterator[tuple[str, str, str, int]]:
     if before == after:
-        return {}
-    kept, seen, found = Counter(line for _, line in _lines(after, name)), Counter(), {}
-    for place, line in _lines(before, name):
-        seen[line] += 1
-        if seen[line] > kept[line]:
-            found[mark({"kind": FILTERED, "line": line, "copy": seen[line] - kept[line]})] = f"{FILTERED} {place}"
-    return found
+        return
+    kept = Counter((location, line) for location, _, line in _lines(after))
+    seen: Counter[tuple[str, str]] = Counter()
+    for location, place, line in _lines(before):
+        key = location, line
+        seen[key] += 1
+        if seen[key] > kept[key]:
+            yield location, place, line, seen[key] - kept[key]
 
 
-def _lines(value: Any, name: Callable[[Any], str], place: str = "$") -> Iterator[tuple[str, str]]:
+def filtered(before: Any, after: Any) -> dict[str, str]:
+    """Mark each removed line by its source location and occurrence, without keeping the line."""
+    return {mark({"kind": FILTERED, "line": line, "place": location, "copy": copy}): f"{FILTERED} {place}"
+            for location, place, line, copy in _removed(before, after)}
+
+
+def _lines(value: Any, location: str = "$", place: str = "$") -> Iterator[tuple[str, str, str]]:
+    from .reply_judge import entry_identity, name
+
     if isinstance(value, Mapping):
         for key, item in value.items():
             if key not in SIZES:
-                yield from _lines(item, name, f"{place}.{name(key)}")
+                yield from _lines(item, f"{location}.{json.dumps(key)}", f"{place}.{name(key)}")
     elif isinstance(value, (list, tuple)):
-        for item in value:
-            yield from _lines(item, name, f"{place}[]")
-    else:
-        for line in str(value).split("\n"):
-            yield place, line
+        counts: Counter[tuple[str, str]] = Counter()
+        for index, item in enumerate(value):
+            if (identity := entry_identity(item)) is not None:
+                counts[identity] += 1
+                slot = f"{json.dumps(identity)}:{counts[identity]}"
+            else:
+                slot = str(index)
+            yield from _lines(item, f"{location}[{slot}]", f"{place}[]")
+    elif isinstance(value, str):
+        for line in value.split("\n"):
+            yield location, place, line
+
+
+#: A type, a state or a date. Any page can have one, so the word alone tells of none. The cost: a line that is one such word
+#: and is the title of a hidden page (``north-quay``) leaves no mark either. An engine that shows that word in another
+#: place then counts as different there, but not as showing what the release took out.
+_ANY_PAGES_WORD = re.compile(r"[a-z0-9_-]{1,20}")  # nosemgrep: ep-word-regex -- the form of such a value
 
 
 def left_filtered(before: Any, after: Any) -> None:
-    """Mark what the worker's own filter took out of its reply, when a shadow asked."""
-    marks = _LEFT.get()
-    if marks is not None:
-        marks.extend(filtered(before, after))
+    """Keep transient marks for the worker's own filter, including a bounded prefix proof for copied lines."""
+    if (marks := _LEFT.get()) is not None:
+        for location, _, line, copy in _removed(before, after):
+            marks.append(mark({"kind": FILTERED, "line": line, "place": location, "copy": copy}))
+            if line.strip() and _ANY_PAGES_WORD.fullmatch(line) is None:
+                marks.append(f"{FILTERED_LINE}:{len(line)}:{_line_digest(line[:4])}:{_line_digest(line)}")
+
+
+def _value_digest(value: Any) -> str:
+    return _line_digest(json.dumps(value, ensure_ascii=False, default=str))
+
+
+def _line_digest(line: str) -> str:
+    return hashlib.sha256(line.encode("utf-8")).hexdigest()
+
+
+def shows_filtered(before: Any, after: Any, marks: Iterable[str]) -> bool:
+    """A filtered line must not reappear inside another line or at another location."""
+    removed: dict[int, dict[str, set[tuple[int, str]]]] = {}
+    for entry in marks:
+        if entry.startswith(f"{FILTERED_LINE}:"):
+            _, size, prefix, digest = entry.split(":", 3)
+            length = int(size)
+            removed.setdefault(min(4, length), {}).setdefault(prefix, set()).add((length, digest))
+    if not removed:
+        return False
+
+    def excerpts(value: Any) -> Counter[tuple[str, str]]:
+        found: Counter[tuple[str, str]] = Counter()
+        for location, _, line in _lines(value):
+            for prefix_length, prefixes in removed.items():
+                for offset in range(len(line) - prefix_length + 1):
+                    for length, digest in prefixes.get(_line_digest(line[offset:offset + prefix_length]), ()):
+                        if length <= len(line) - offset and _line_digest(line[offset:offset + length]) == digest:
+                            found[location, digest] += 1
+        return found
+
+    return bool(excerpts(after) - excerpts(before))
 
 
 def left_out(whole: Any, reply: Any) -> None:
@@ -475,12 +676,15 @@ class DoorNoted:
             marks, ended = [], []
             _forget_left()
             _left[copy[1].decode("ascii")] = marks, ended
-            token, again = _LEFT.set(marks), _AGAIN.set(copy[2] or b"")
+            token, again, began = _LEFT.set(marks), _AGAIN.set(copy[2] or b""), _BEGAN.set(time.time())
+            replay = VOCABULARY_REPLAY.set(vocabulary_replay(header(scope, VOCABULARY_HEADER)) if copy[2] else None)
             try:
                 await self.app(scope, receive, send)
             finally:
+                _BEGAN.reset(began)
                 _AGAIN.reset(again)
                 _LEFT.reset(token)
+                VOCABULARY_REPLAY.reset(replay)
                 ended.append(time.monotonic())
             return
         value = header(scope, OUTCOME_HEADER)

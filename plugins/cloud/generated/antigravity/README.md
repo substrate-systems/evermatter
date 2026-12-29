@@ -12,8 +12,8 @@ Pick up projects in another conversation or across supported AI assistants conne
 
 1. Remove any older Evermatter entry from your MCP server settings, so Antigravity holds one connection.
 2. Delete the rule file `~/.gemini/config/rules/evermatter.md`, if you made it, so the Evermatter rule does not load twice.
-3. In the CLI, run `agy plugin install https://github.com/substrate-systems/evermatter/tree/v0.263.0/plugins/cloud/generated/antigravity`. This needs `git`.
-4. Without `git`, or for the App, download `evermatter-antigravity.zip` from the release `v0.263.0` at https://github.com/substrate-systems/evermatter/releases and unpack it into an empty folder named `evermatter`. Then run `agy plugin install <folder>`, or copy the folder into `~/.gemini/config/plugins/` for the App.
+3. In the CLI, run `agy plugin install https://github.com/substrate-systems/evermatter/tree/v0.266.0/plugins/cloud/generated/antigravity`. This needs `git`.
+4. Without `git`, or for the App, download `evermatter-antigravity.zip` from the release `v0.266.0` at https://github.com/substrate-systems/evermatter/releases and unpack it into an empty folder named `evermatter`. Then run `agy plugin install <folder>`, or copy the folder into `~/.gemini/config/plugins/` for the App.
 5. Run `agy plugin list` and check that `evermatter` is enabled.
 6. Open the MCP server list, select `evermatter` and choose Authenticate. Check the account shown on the sign-in page before approving access.
 
@@ -36,7 +36,7 @@ MCP tool arguments, including user turns sent to `recall_context`, reach the aut
 Most Evermatter tools only read your memory. These tools change something in your account. Each line says what the tool does and where it can reach:
 
 - `create_note` (Create note): Save a conclusion as a note, or a method assistants should follow as type skill.
-- `add_observation` (Add observation): Add one observation to an existing page.
+- `add_observation` (Add observation): Add one line (an observation) to an existing note.
 - `edit_note` (Edit note): Change a note with one action; can overwrite, supersede or delete saved content.
 - `supersede_note` (Supersede note): Replace a changed conclusion, keeping the old note linked and readable; can overwrite, supersede or delete saved content.
 - `save_source` (Save source): Keep original material unchanged; while silent saving is on, also keep each file that you show, without being asked; can send data to or fetch data from outside your memory.
@@ -86,6 +86,6 @@ In a scripted run (`agy -p`) a reminder leads to a second answer, and both are p
 
 ## Updating
 
-1. Run the install line again with the newer release in place of `v0.263.0`. It replaces the plugin and keeps the sign-in, the settings and the hook state.
+1. Run the install line again with the newer release in place of `v0.266.0`. It replaces the plugin and keeps the sign-in, the settings and the hook state.
 2. Run `agy plugin list` to check that `evermatter` is enabled.
 
