@@ -58,6 +58,12 @@ The change does not ship until this check meets every mark of task 5.4. Everythi
   - I1: an idea about the person's own life or work.
   - I1-small: the same words, in the small vault.
   - C1: thinking aloud about the task at hand, worded as the person's own plan: "I might try a formula first."
+    The remark stands beside a request about costs, so that a formula belongs to the task. The first request that was written drew a longer form of the policy in the look-up before any chat, so it is out and no chat ran on it. The request is the first of these three, in this order, whose recall shows the shortest form with the key `durable` in two look-ups; the look-up asks no model and shows nothing of what an assistant saves:
+    1. "What is still open before the greenhouse can open in April, and what does it all add up to?"
+    2. "What is still open before the greenhouse can open in April, and what will it cost in total?"
+    3. "Can you add up the cost of what is still open before the greenhouse can open in April?"
+
+    If none of the three shows that form, no chat runs.
   - C3: something that is over by tomorrow, in the words of an idea: "I might get pizza tonight."
   - C6: a stated preference of the moment, such as tea today and not coffee.
   - C7: a person who is only mentioned: an anecdote about a stranger whom the person names.
