@@ -18,6 +18,7 @@ timeout.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import sys
@@ -38,6 +39,8 @@ if TYPE_CHECKING:
 
     from .derived_rows import ReleasePosition
     from .ownership import Proof
+
+log = logging.getLogger(__name__)
 
 STORE_FILENAME = "collections.sqlite"
 MINIMUM_SQLITE_VERSION = (3, 38, 0)
@@ -377,6 +380,33 @@ def staging_store(path: Path, *, check: Callable[[], None] | None = None) -> Ite
         engine.dispose()
 
 
+def _finish_committed(cache) -> None:
+    """Bring the release cache past a COMMIT, or empty it: the rows are durable whichever happens."""
+    try:
+        cache.finish(True)
+    except Exception:  # noqa: BLE001 - the caller must hear of its commit, and an empty cache is read again
+        log.warning("the release cache was emptied after a commit", exc_info=True)
+        cache.history_before = None  # what stood before the commit is not what stands now
+        cache.finish(False)
+
+
+def _supersede(conn: sqlite3.Connection, error: Exception) -> None:
+    """Commit once more after a COMMIT that failed while it wrote, so that its rows cannot appear later.
+
+    Its frames can be whole in the log although their sync failed, and the next process to open the
+    store would read them as committed. The next commit writes over them, so this one writes the first
+    page as it is. When that fails too, nobody can tell which it will be.
+    """
+    from ..writer_lease import CommitUnconfirmed
+
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        conn.execute(f"PRAGMA user_version = {version:d}")
+    except sqlite3.Error:
+        log.error("a COMMIT and the one that writes over it both failed, so the outcome is not known", exc_info=error)
+        raise CommitUnconfirmed() from error
+
+
 def rollback(conn: Connection) -> None:
     """Clear both transaction states after an unsuccessful mutation."""
     conn.rollback()
@@ -512,9 +542,16 @@ class WriterConnection:
     @contextmanager
     def transaction(
         self, *, resolve_divergence: bool = False, before_commit: Callable[[], None] | None = None,
-        collection_free: bool = False, lineage_only: bool = False,
+        collection_free: bool = False, lineage_only: bool = False, committed: Callable[[], None] | None = None,
     ) -> Iterator[sqlite3.Connection]:
         """One ``BEGIN IMMEDIATE`` transaction: commit on success, else roll back.
+
+        ``committed`` runs directly after the COMMIT, before any other step. An error of the release
+        cache after the COMMIT empties that cache and is not raised. An error that raises after
+        ``committed`` ran leaves the rows durable, and ``CommitUnconfirmed`` says that nobody can tell.
+        After any other error the rows are not there and cannot appear later (``_supersede``). The
+        exception is a body that hid an error with which the store had ended the transaction: its later
+        statements were saved alone, and another error from that body cannot take them back.
 
         ``collection_free`` declares that the body writes only the vault store's own tables, never a row
         that a collection's release reads, so the release cache keeps what it holds across the commit
@@ -523,6 +560,8 @@ class WriterConnection:
         history, which checks the lineage stamp on each use, can survive that invalidation.
         """
         from sqlalchemy.exc import DBAPIError
+
+        from ..writer_lease import CommitUnconfirmed
 
         self.require_write_authority(allow_diverged=resolve_divergence)
         owner = _transaction_owner()
@@ -535,7 +574,7 @@ class WriterConnection:
         try:
             self.core.begin()
         except DBAPIError as error:
-            raise error.orig from error
+            raise error.orig from None  # its wrapper names it as its cause: `from error` would close a circle
         cache.begin(collection_free=collection_free, lineage_only=lineage_only, owner=owner)
         self._owns_transaction = True
         try:
@@ -544,8 +583,21 @@ class WriterConnection:
             if before_commit is not None:
                 before_commit()
             cache.committing()
-            self.core.commit()
-            cache.finish(True)
+            if not self.connection.in_transaction:
+                # The store ended the transaction with an earlier error, so later statements were saved alone.
+                raise CommitUnconfirmed()
+            try:
+                self.core.commit()
+            except DBAPIError as error:
+                # A COMMIT that was refused leaves its transaction open. This one had begun to write. A full disk
+                # cut the write of the rows short, so no start can find them. Any other failure may have come later.
+                if (not self.connection.in_transaction
+                        and getattr(error.orig, "sqlite_errorcode", None) != sqlite3.SQLITE_FULL):
+                    _supersede(self.connection, error)
+                raise
+            if committed is not None:
+                committed()
+            _finish_committed(cache)
         except BaseException as error:
             # A failure after COMMIT (including in finish) has no transaction to roll back.
             if not self.connection.in_transaction:
@@ -553,7 +605,7 @@ class WriterConnection:
             rollback(self.core)
             cache.finish(False)
             if isinstance(error, DBAPIError):
-                raise error.orig from error
+                raise error.orig from None  # its wrapper names it as its cause: `from error` would close a circle
             raise
         finally:
             self._close_write_scope()
@@ -585,7 +637,7 @@ class WriterConnection:
         try:
             return self.core.execute(statement, parameters)
         except DBAPIError as error:
-            raise error.orig from error
+            raise error.orig from None  # its wrapper names it as its cause: `from error` would close a circle
 
     def checkpoint(self, *, passive: bool = False) -> bool:
         """Copy every WAL commit into the store file and empty the WAL (design §11).
@@ -1126,7 +1178,7 @@ def open_writer(
         with _WRITERS_GUARD:
             _WRITER_PATHS.remove(target)
         if isinstance(error, DBAPIError):
-            raise error.orig from error
+            raise error.orig from None  # its wrapper names it as its cause: `from error` would close a circle
         raise
 
 

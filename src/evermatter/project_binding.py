@@ -28,7 +28,7 @@ from typing import Any
 
 import yaml
 
-from . import project_keys, repository_identity
+from . import bounded_yaml, project_keys, repository_identity
 from .vault import PathGuardError, PlannedWrite, batch_atomic_write, read_guarded_text
 
 #: The two ways of naming what a binding lists, for the sentences that report it.
@@ -245,7 +245,7 @@ def _read(vault_root: Path):
     path = root / relpath
     try:
         text, guard = read_guarded_text(root, path)
-        parsed = yaml.safe_load(text)
+        parsed = bounded_yaml.safe_load(text)
     except FileNotFoundError:
         raise ProjectBindingError(
             "PROJECT_REGISTRY_MISSING", f"{relpath} does not exist, so no project is registered."
@@ -273,7 +273,7 @@ def _require_only_the_lists_changed(
 ) -> None:
     """Parse the edited text and refuse it unless it differs from `before` in the named lists alone."""
     try:
-        after = project_keys._registry_from_data(yaml.safe_load(text))  # noqa: SLF001 - the same parse that the loader runs
+        after = project_keys._registry_from_data(bounded_yaml.safe_load(text))  # noqa: SLF001 - the same parse that the loader runs
     except yaml.YAMLError:
         after = None  # a splice that no longer parses, such as one beside a block scalar, is the same refusal below
     other = next(name for name in project_keys.BINDING_FIELDS if name != field)
@@ -299,7 +299,7 @@ def _require_only_the_lists_changed(
 
 def _entry(text: str, project: str, field: str):
     """The key node of `project`'s registry entry and its block mapping, or a refusal for any other shape."""
-    root = yaml.compose(text, Loader=yaml.SafeLoader)
+    root = bounded_yaml.compose(text, Loader=yaml.SafeLoader)
     for _, projects in _pairs(root, "projects"):
         for key, entry in _pairs(projects, project):
             if isinstance(entry, yaml.MappingNode) and not entry.flow_style:
@@ -321,7 +321,7 @@ def _pairs(node, name: str):
 
 def _written(text: str, project: str, field: str) -> list[str]:
     """The strings that `project`'s list holds as written, for a list or a single value."""
-    value = yaml.safe_load(text)["projects"][project].get(field)
+    value = bounded_yaml.safe_load(text)["projects"][project].get(field)
     return [item for item in (value if isinstance(value, list) else [value]) if isinstance(item, str)]
 
 

@@ -46,7 +46,6 @@ from evermatter import (
     served_context,
 )
 from evermatter.governance.principal import owner_principal, request_scope
-from evermatter.read_door_shadow import TOLD_ONCE
 
 pytestmark = pytest.mark.timeout(1500, method="signal")
 
@@ -55,6 +54,8 @@ SETTING = "EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT"
 SHADOW, ON = {SETTING: "shadow"}, {SETTING: "on"}
 PERSON = "Orrin Vale"
 SAID = "How often the invented ferry retries its mooring"
+#: The parts of a recall that its caller is told once.
+TOLD_ONCE = ("episode_due", "upkeep", "vocabulary_delta")
 #: How old the door's copy of what the worker counts can be (design D10), and a moment more.
 BEHIND_SECONDS = 4
 
@@ -147,10 +148,10 @@ def recalls(service) -> dict:
         "a conversation": ("served", recall(service, "And the backoff?", session="one", conversation={
             "focus": SAID, "refs": [service.page["id"]]})),
         "a new subject": ("served", recall(service, "What is our retry policy?", trigger="task_refresh")),
-        "an anchor": ("args_unported", recall(service, "And the wait?", anchor=service.page["id"])),
+        "an anchor": ("served", recall(service, "And the wait?", anchor=service.page["id"])),
         "a purpose": ("args_unported", recall(service, "And the wait?", purpose="planning")),
         "the links of a draft": ("args_unported", recall(service, "And the wait?", pending_write_refs=[service.page["id"]])),
-        "the times of its parts": ("args_unported", recall(service, "And the wait?", include_timings=True)),
+        "times that the reply drops": ("served", recall(service, "What is our retry policy?", include_timings=True)),
         "a conversation alone": ("args_unported", recall(service, "", conversation={"focus": SAID})),
         "a new subject alone": ("args_unported", recall(service, "", trigger="task_refresh")),
         "a token that names a method": ("args_unported", recall(service, "And the wait?", continuity=service.held_method)),
@@ -198,8 +199,9 @@ def test_a_recall_is_the_workers_reply_in_the_shadow_and_through_the_door(servic
     service.running(**ON)
     # The new worker counts its callers' recalls from none, and may quote another line of a linked page at first.
     service.until(lambda: "episode_due" in tells(recall(service, "gannet")()), 120)
-    anchored = recalls(service)["an anchor"][1]
-    service.until(lambda: "caps the wait as in" in anchored().text, 120)
+    # One that goes to the worker, for its times in full.
+    workers = recall(service, "And the wait?", include_timings=True, response_detail="full")
+    service.until(lambda: "caps the wait as in" in workers().text, 120)
     for name, (way, call) in recalls(service).items():
         if way == "served":
             assert served(service, call) == by_the_worker[name], name
@@ -208,7 +210,9 @@ def test_a_recall_is_the_workers_reply_in_the_shadow_and_through_the_door(servic
             assert by == way, name
             assert way == "not_owner" or packet(reply) == by_the_worker[name], name
     found = compared(service, COMMAND, recalls(service)["a page"][1], "same", "differs")["this_release"]
-    assert found["sampled"] >= 1 and found["differs"]["count"] == 0, ("a served recall and the worker's own", found)
+    # As one text: pytest cuts a nested value, and the classes are what names a difference.
+    assert found["sampled"] >= 1 and found["differs"]["count"] == 0, json.dumps(
+        {"differs": found["differs"], "classes": found["classes"]})
     time.sleep(1)  # the rows of the recalls before this one
     asked.clear()
     left = rows_left(service)
@@ -508,8 +512,12 @@ def test_what_was_told_once_stays_told_when_recalls_fall_back_in_between(tmp_pat
 
 @pytest.mark.parametrize("args", [
     {"turn": "What holds the wall?", "anchor": "Breakwater survey"},
+    {"turn": "What holds the wall?", "anchor": 7},
     {"turn": "What holds the wall?", "pending_write_refs": ["invented"]},
     {"turn": "What holds the wall?", "include_timings": True},
+    {"turn": "What holds the wall?", "purpose": "planning"},
+    {"turn": "What holds the wall?", "purpose": ""},
+    {"turn": "What holds the wall?", "purpose": None},
     {"turn": "", "trigger": "task_refresh"},
     {"turn": "", "conversation": {"focus": "the wall"}},
     {"turn": ""},
@@ -624,7 +632,7 @@ def test_a_hook_gets_the_workers_reply_in_the_shadow_and_through_the_door(servic
     found = service.shadow(OVER_REST)
     print("== shadow", json.dumps(found))
     handed_back(service, "level_alone", level_alone(service), OVER_REST)
-    handed_back(service, "args_unported", hook(service, "And the wait?", anchor=service.page["id"]), OVER_REST)
+    handed_back(service, "args_unported", hook(service, "And the wait?", include_timings=True), OVER_REST)
     assert service.door()["door"]["shadow"].get(COMMAND) == over_mcp, "nobody asked over MCP"
 
     service.running(**{REST_SETTING: "on"})
@@ -632,7 +640,7 @@ def test_a_hook_gets_the_workers_reply_in_the_shadow_and_through_the_door(servic
         assert served_to_the_hook(service, call) == by_the_worker["maximal", name], name
     assert pages.in_time(service, level_alone(service))[1] == "level_alone"
     assert level_alone(service)().json()["data"]["hook_cadence_only"] is True
-    assert pages.in_time(service, hook(service, "And the wait?", anchor=service.page["id"]))[1] == "args_unported"
+    assert pages.in_time(service, hook(service, "And the wait?", include_timings=True))[1] == "args_unported"
     assert service.through(recall(service, "gannet"))[1] == "", "the switch of the REST name opens no MCP recall"
 
     pages.created(service, "Lantern care", "Trim the wick each week #reliability")

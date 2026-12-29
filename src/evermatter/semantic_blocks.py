@@ -31,7 +31,8 @@ _BLOCK_TYPE_ALIASES: dict[str, str] = semantic_kinds.heading_aliases()
 RELATION_TYPES: frozenset[str] = relation_registry.core_registry().keys
 
 _FENCE_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
-_METADATA_RE = re.compile(r"^\s*[-*+]\s+([A-Za-z0-9 _-]+):\s*(.*)$")
+# A key starts at its first character that is no space, or is the one space before the colon: one way to read a line.
+_METADATA_RE = re.compile(r"^\s*[-*+]\s+((?! )[A-Za-z0-9 _-]++| (?=:)):\s*(.*)$")
 #: A block metadata row: its key and its value. The category-limit pre-scan reads rows with it.
 METADATA_ROW_RE = _METADATA_RE
 _NORMALIZE_RE = re.compile(r"[\s-]+")

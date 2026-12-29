@@ -210,6 +210,8 @@ def initialize_runtime(
     if cloud_cell.cloud_mode_enabled():
         from . import cell_store
 
+        # `require_servable` below refuses a lost store; only the record knows of an unfinished creation.
+        cell_store.require_finished_creation(vault_root)
         cell_store.embed_for_serving(vault_root)
     availability.require_servable(vault_root)
     from . import runtime_readiness
@@ -410,6 +412,9 @@ class LocalRuntimeActivation:
         if self._shutdown.is_set():
             self._stop_background_workers()
             return
+        # Before the warm-ups and the drain below, which can last long after an upgrade: without its index no recall
+        # finds a row by name. The first build gives way to requests, and a later start reads only what changed.
+        self._start_component("Records row names", self._start_row_names)
         self._start_component("file census", self._start_file_census)
         self._start_component("semantic drain", self._start_semantic_drain)
         if self._shutdown.is_set():
@@ -459,7 +464,6 @@ class LocalRuntimeActivation:
             ("import filer", self._start_import_filer),
             ("link acquirer", self._start_link_acquirer),
             ("source schedule", self._start_source_schedule),
-            ("Records row names", self._start_row_names),
             ("Records word index", self._start_record_word_index),
             # Last: upkeep is the least important background work and must
             # never contend with admission, the watcher or graph convergence.

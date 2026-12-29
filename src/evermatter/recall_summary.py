@@ -297,9 +297,11 @@ def _found_rows(packet: Mapping[str, Any], *, served: bool = True) -> list[str]:
     """
     from . import records_digest
 
+    # An entry whose rows were found by a word or by their name, and not read, has no `matched` part.
+    by_rows = (records_digest.WORDS, records_digest.ROW_NAME)
     leads = {place for item in _leads(packet) for place in (item.get("ref"), item.get("path")) if place}
     names = [_title(entry["collection"]) for entry in _items(packet.get("records"), "entries")
-             if (entry.get("matched") or entry.get("reached_by") == records_digest.WORDS)
+             if (entry.get("matched") or entry.get("reached_by") in by_rows)
              and bool(entry.get("rows")) is served and isinstance(entry.get("collection"), Mapping)
              and entry["collection"].get("ref") not in leads]
     return [name for name in names if name]
@@ -684,14 +686,27 @@ def _any_unchanged(packet: Mapping[str, Any]) -> bool:
 
 
 def _cut_short(packet: Mapping[str, Any], fired: frozenset[str]) -> bool:
-    """Whether this one call left the packet with less than the vault gives: it ran out of time, a lane failed, or the
-    text encoder was not ready. A cut that only the vocabulary notice paid for took nothing that a shadow compares."""
-    generation = packet.get("generation")
+    """Whether this one call left the packet with less than the vault gives: it ran out of time, a lane failed, the text
+    encoder was not ready, a lookup in Records did not finish, or memory could not be read. A cut that only the vocabulary
+    notice paid for took nothing that a shadow compares."""
+    from . import record_word_recall
+
+    generation = packet.get("generation") if isinstance(packet.get("generation"), Mapping) else {}
+    # A packet with maps says the encoder's state beside its leads.
+    encoder = [block.get("semantic_evidence") for block in (generation, packet.get("turn_slice"))
+               if isinstance(block, Mapping)]
     return (
         "out_of_time" in fired
-        or isinstance(generation, Mapping) and generation.get("semantic_evidence") in _ENCODER_LATE
+        or record_word_recall.INCOMPLETE in (generation.get("record_words"), generation.get("row_names"))
+        or (packet.get("abstention") or {}).get("reason") == _UNAVAILABLE
+        or not _ENCODER_LATE.isdisjoint(encoder)
         or any(entry.get("reason") in _GAPS_OF_ONE_CALL for entry in _missing_entries(packet))
     )
+
+
+def cut_short(packet: Mapping[str, Any]) -> bool:
+    """The same of a packet that is whole already, such as the read engine's."""
+    return _cut_short(packet, _limits(packet)[0])
 
 
 def attach(packet: dict[str, Any], *, empty_turn: bool = False) -> None:
@@ -708,8 +723,7 @@ def attach(packet: dict[str, Any], *, empty_turn: bool = False) -> None:
     unfinished = _found_nothing_unfinished(packet, fired, empty_turn=empty_turn)
     summary = _user_summary(packet, fired, limits, empty_turn=empty_turn, unfinished=unfinished)
     if unfinished:
-        read_next_action.attach_unfinished(packet, found_rows=bool(
-            _found_rows(packet) or _found_rows(packet, served=False) or _about_unshown(packet, _LIMIT_WORDS_UNSHOWN)))
+        read_next_action.attach_unfinished(packet)
     if PARSER_PASS_LANE in (packet.get("degraded") or ()):
         summary = f"{PARSER_PASS_SUMMARY} {summary}"
     # Which vault answered, read at render time; a read-only vault says so, so the person knows where a save would go.

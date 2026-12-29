@@ -128,6 +128,7 @@ from . import evidence_title as evidence_title_module
 from . import evolution as evolution_module
 from . import find as find_module
 from . import find_corpus as find_corpus_module
+from . import find_results as find_results_module
 from . import foreground_priority as foreground_priority_module
 from . import freshness as freshness_module
 from . import get_page as get_page_module
@@ -2419,7 +2420,7 @@ def op_bootstrap(
                 ),
                 "when": "the user shares a proof file (label, receipt, invoice, order, warranty): keep it that turn",
                 "custody": "original first; transcription beside, never instead; put the returned `cite` wikilink in your text",
-                "secrets": "keep identity, health and financial documents in full; never keep a payment card number, security code or password: ask for a covered copy and say why",
+                "secrets": "keep identity, health and financial documents and vouchers in full; a payment card, password, secret key or login code stays out until the person asks, as save_source says",
                 "fallback": {
                     "tool": "transfer_artifact",
                     "args": {"operation": "upload", "lane": "evidence", "scope": "<scope>", "category": "<category>"},
@@ -2894,13 +2895,16 @@ _PRE_ADMISSION_SIGNALS = (
 _Tool = TypeVar("_Tool", bound=Callable[..., Any])
 
 
-def _store_registry_lag(vault_root: Path, restricted: bool | None = None, *, parser_only: bool = False) -> dict | None:
+def _store_registry_lag(
+    vault_root: Path, restricted: bool | None = None, *, parser_only: bool = False,
+) -> dict | None:
     """The registry notice (``notice`` and ``lag``) that a store-mode reader's result carries, or None.
 
     A store-mode vault serves its search, graph and link rows while a registry pass re-derives them,
     and every reader says so in the same words. The revisions count the vault's writes, which a
-    restricted caller is not shown. ``restricted`` is the reader's own decision when it has one;
-    otherwise the caller is decided here, and only when there is a notice to trim.
+    restricted caller is not shown. It is told that recent saves wait only when a page that it may
+    see is among them, because the count covers the whole vault. ``restricted`` is the reader's own decision
+    when it has one; otherwise the caller is decided here, and only when there is a notice to trim.
     """
     from .vault_store import read as store_read
 
@@ -2912,6 +2916,10 @@ def _store_registry_lag(vault_root: Path, restricted: bool | None = None, *, par
         return None
     if restricted is None:
         restricted = egress_module.caller_restricted(vault_root)
+    if restricted and not parser_only:
+        found = store_read.request_registry_notice(vault_root, restricted=True)
+        if found is None:
+            return None
     return store_read.notice_for_caller(found, restricted=restricted)
 
 
@@ -3784,6 +3792,11 @@ def op_find(
         hit_dicts = egress_module.project_hits(
             hits,
             compact=(detail == "compact"),
+            query_norm=(
+                query.strip().lower()
+                if projection_runtime is None and find_results_module.whole_links_for_caller(vault_root)
+                else None
+            ),
             withheld_paths=release.withheld_paths,
         )
         if widening is not None:
@@ -4417,6 +4430,13 @@ def op_suggest_links(
         if page is None:
             raise ValueError(f"UNREADABLE: could not parse {gp.path}")
         existing_links = set(find_module._outbound_wikilink_paths(page, vault_root))
+        from . import unit_edges
+
+        stored = unit_edges.page_links(
+            vault_root, (page.rel_path,), incoming=False, linked_pages=True,
+        ).outgoing
+        if stored is not None:
+            existing_links.update(stored.linked_pages)
         suggestions = corpus_aware_module.suggest_related(
             vault_root,
             title=page.title,
@@ -6999,11 +7019,13 @@ def _refuse_unreadable_life_date(vault_root: Path, content: str) -> None:
     # Read the submitted scalars as text to name that field in the refusal.
     import yaml
 
+    from . import bounded_yaml
+
     match = vault._FM_PATTERN.match(content)
     if not match:
         return
     try:
-        frontmatter = yaml.load(match.group(1), Loader=yaml.BaseLoader)  # noqa: S506 - scalars stay strings
+        frontmatter = bounded_yaml.load(match.group(1), Loader=yaml.BaseLoader)
     except yaml.YAMLError:
         return
     if isinstance(frontmatter, dict):
@@ -7560,6 +7582,7 @@ def op_delete(
                 recursive=recursive,
                 force_orphan=force_orphan,
                 allow_curated=allow_curated,
+                include_stored_links=True,
             )
         else:
             result = delete_file_module.delete_file(
@@ -7570,6 +7593,7 @@ def op_delete(
                 force_superseded=force_superseded,
                 allow_curated=allow_curated,
                 expected_dead_inbound=expected_dead_inbound,
+                include_stored_links=True,
             )
     except (
         delete_file_module.DeleteFileError,
@@ -7699,7 +7723,7 @@ def op_list_inbound_links(
     continuation: _OptionalRelationText = None,
     limit: _RelationCandidateLimit = 20,
 ) -> dict:
-    """Tier 2: find files whose wikilinks resolve to `target`. Read-only.
+    """Tier 2: find written and stored links to a page or file. Read-only.
 
     Useful before `move_file` (preview what update_wikilinks will touch)
     or `delete_file` (preview what would break). Matches three forms,
@@ -7710,17 +7734,24 @@ def op_list_inbound_links(
 
     Args:
         target: Vault-relative path or bare basename. `.md` optional.
-        continuation: Continue the target's derived mentions at the returned cursor.
-        limit: Maximum derived mentions to return in one page.
+        continuation: Continue stored links or derived mentions at the returned cursor.
+        limit: Maximum items per page of stored links or derived mentions.
 
     Returns: {target, inbound: [{path, line_number, context, raw_target}],
-             count, derived_mentions?}. `count` measures wikilinks. An Entity
-             can also have a page of derived mentions with their own origin.
-             Continuation returns only the next page of derived mentions.
+             count, derived_mentions?}. `count` measures wikilinks. In store
+             mode, `stored_links` lists links from lines separately, with an
+             exact visible total. `stored_links_unchecked` says when that
+             total could not be checked. An Entity can have derived mentions.
+             A continuation returns only the next page of its own items.
              A caller that some page is withheld from gets no `target`.
     Errors: INVALID_TARGET; INVALID_PATH.
     """
     relation_vocabulary_module.validate_candidate_limit(limit)
+    from . import unit_edges
+    from .vault_store import mode as store_mode
+
+    stored_mode = store_mode.store_mode_for_reads(vault_root)
+    stored_after = unit_edges.stored_cursor(continuation) if stored_mode else None
     target = _resolve_memory_identifier(vault_root, target)
     # The caller's view (`None` for the owner): a bare link counts when the
     # target's basename is unique among the pages the caller may see. A page in an
@@ -7769,6 +7800,9 @@ def op_list_inbound_links(
     else:
         pages = []
     pages = [page for page in pages if not access_module.refuse_if_excluded(vault_root, page)]
+    # One choice among the pages that the caller may see serves the count, the listed links and the stored links.
+    # A name that only withheld pages have stays withheld.
+    pages = [page for page in pages if visible is None or visible(page)] or pages
     # Only a restricted caller hears a missing target as a withheld one; the filter, which a bound
     # store applies to every caller, decides the target pages that exist.
     restricted = egress_module.caller_restricted(vault_root)
@@ -7794,7 +7828,7 @@ def op_list_inbound_links(
     for row in payload.get("inbound", ()):
         row["origin"] = "wikilink"
     admitted = [] if refused else [page for page in pages if visible is None or visible(page)]
-    if len(admitted) == 1 and admitted[0].startswith(entity_prefix):
+    if stored_after is None and len(admitted) == 1 and admitted[0].startswith(entity_prefix):
         with governed_reads(vault_root) as released_only:
             payload["derived_mentions"] = epistemic_graph_module.EpistemicGraphIndex(
                 vault_root,
@@ -7816,7 +7850,94 @@ def op_list_inbound_links(
     registry_lag = _store_registry_lag(vault_root, restricted)
     if registry_lag is not None:
         payload.update(registry_lag)
+    if stored_mode and (continuation is None or stored_after is not None):
+        stored = _stored_inbound_links(
+            vault_root, match_target, visible=visible, limit=limit, after=stored_after,
+            written=payload.get("count"),
+        )
+        if stored_after is not None:
+            return stored
+        return {**stored, **payload}
     return payload
+
+
+class _StoredInboundUnchecked(Exception):
+    """An admitted original's companion could not be read."""
+
+
+def _stored_inbound_links(vault_root, target, *, visible, limit, after, written):
+    from . import unit_edges
+    from .vault_store import read as store_read
+
+    with store_read.request_snapshot(vault_root):
+        try:
+            page = _stored_inbound_target(vault_root, target, visible)
+        except _StoredInboundUnchecked:
+            return {"stored_links_unchecked": unit_edges.PAGE_LINKS_UNCHECKED}
+        if page is None or not _link_target_released(vault_root, page):
+            return {}
+        try:
+            page = source_corrections.speaking_path(vault_root, page)
+        except source_corrections.SourceCorrectionUnavailable as error:
+            # As in `unit_edges._admit_corrections`: a restricted caller is not told.
+            unknown = isinstance(error, source_corrections.SourceCorrectionUnchecked)
+            if unknown and not egress_module.caller_restricted(vault_root):
+                return {"stored_links_unchecked": unit_edges.PAGE_LINKS_UNCHECKED}
+            return {}
+        return unit_edges.page_links(
+            vault_root, (page,), outgoing=False, limit=limit, after=after,
+        ).fields(written=written, cursor=True)
+
+
+def _stored_inbound_target(vault_root: Path, target: str, visible: Callable[[str], bool] | None) -> str | None:
+    from . import originals, reserved_paths
+    from .vault_store import targets as store_targets
+
+    spellings = (target, managed_join(target)) if "/" in target and managed_split(target) is None else (target,)
+
+    def pages_named(spelling: str) -> list[str]:
+        return [
+            page for page in _link_target_pages(vault_root, spelling)
+            if not access_module.refuse_if_excluded(vault_root, page) and (visible is None or visible(page))
+        ]
+
+    for spelling in spellings:
+        suffix = Path(spelling).suffix.lower()
+        original_first = "/" in spelling and suffix != ".md"
+        if not original_first and (pages := pages_named(spelling)):
+            return pages[0] if len(pages) == 1 else None
+        if not originals.caller_may_see(vault_root, spelling):
+            # A path denied as an original can independently name an admitted note with .md
+            # appended. Never use a companion of that denied original as this fallback.
+            if original_first and len(pages := pages_named(spelling)) == 1:
+                try:
+                    associated = originals.bound_companion(vault_root, spelling, visible=pages.__contains__)
+                except (OSError, ValueError, reserved_paths.ReservedPathLeafError):
+                    return None
+                if associated is None:
+                    return pages[0]
+            continue
+        try:
+            companion = originals.bound_companion(vault_root, spelling, visible=visible)
+            if companion is not None:
+                page, _, data = companion
+                if (
+                    access_module.refuse_if_excluded(vault_root, page)
+                    or (not store_targets.holds(vault_root, spelling)
+                        and originals.original_state(vault_root, spelling, companions={page: data}).state == "missing")
+                ):
+                    return None
+                return page
+        except (OSError, ValueError, originals.RetirementUnconfirmed, reserved_paths.ReservedPathLeafError):
+            if store_targets.holds(vault_root, spelling):
+                raise _StoredInboundUnchecked from None
+            return None
+        if original_first:
+            if store_targets.holds(vault_root, spelling):
+                return spelling
+            if pages := pages_named(spelling):
+                return pages[0] if len(pages) == 1 else None
+    return None
 
 
 def _link_target_pages(vault_root: Path, target: object) -> list[str]:
@@ -7905,8 +8026,11 @@ def op_get_video_frames(
     Returns:
         A metadata block {path, duration_sec, start_sec, end_sec,
         frame_count, frames: [{index, timestamp_sec}], candidates,
-        dedup_dropped, max_frames_effective, max_side_effective, and
-        not_shown when the call's byte limit left frames out} followed by
+        dedup_dropped, max_frames_effective, max_side_effective,
+        not_shown when the call's byte limit left frames out, and for a
+        window `spoken`, the transcript's lines in it (`before_window` marks
+        a line that began earlier and may have ended), and `about_spoken`,
+        what those lines and their absence mean} followed by
         one JPEG image content block per frame in `frames[].index` order.
 
     Errors:
@@ -7953,6 +8077,9 @@ def _video_frames_result(
     if not cloud_cell_module.cloud_mode_enabled():
         path = _released_frame_source(vault_root, path)
     video_frames_module = _video_frames_module()
+    window_of_words = (start_sec is not None or end_sec is not None) and not cloud_cell_module.cloud_mode_enabled()
+    if window_of_words:
+        from . import video_speech
     try:
         result = video_frames_module.get_frames(
             vault_root,
@@ -7964,6 +8091,16 @@ def _video_frames_result(
             at_sec=at_sec,
         )
     except video_frames_module.VideoFramesError as e:
+        if window_of_words and e.code == "NO_FRAME_IN_WINDOW":
+            words = video_speech.in_window(vault_root, path, start_sec, end_sec)
+            if words:
+                held = {"outcome": f"No picture comes with this window, only what the transcript has around it: {e.reason}",
+                        "path": path, "start_sec": start_sec, "end_sec": end_sec, "frame_count": 0, "frames": [], **words,
+                        "about_spoken": video_speech.ABOUT}
+                return fastmcp_types.ToolResult(
+                    content=[fastmcp_types.TextContent(type="text", text=json.dumps(held, ensure_ascii=False))],
+                    structured_content=held,
+                )
         raise ValueError(f"{e.code}: {e.reason}") from e
     meta = {
         "path": result.path,
@@ -7979,6 +8116,8 @@ def _video_frames_result(
         "max_frames_effective": result.max_frames_effective,
         "max_side_effective": result.max_side_effective or "original",
     }
+    if window_of_words:
+        meta.update(video_speech.in_window(vault_root, result.path, start_sec, end_sec), about_spoken=video_speech.ABOUT)
     if result.requested_sec is not None:
         # `timestamp_sec` is the frame's own time; this is the time asked for.
         meta["requested_sec"] = result.requested_sec
@@ -8373,6 +8512,7 @@ _SEARCH_NOTICE_RECENT = (
     "Some saved pages are still being indexed and may be missing from these results."
 )
 _SEARCH_NOTICE_WARMING = "Search is still starting up, so these results may miss related pages."
+_SEARCH_NOTICE_PICTURES_SKIPPED = "Pictures were not searched by what they show."
 _SEARCH_NOTICE_DEGRADED = "One search method failed, so these results may miss related pages."
 _SEARCH_NOTICE_BUDGET = (
     "Part of this search was skipped to stay within its time limit, so results may be incomplete."
@@ -8408,10 +8548,10 @@ def _search_notice(envelope: Mapping[str, Any]) -> str | None:
     # report either, though time ran out, and retrying is the remedy.
     if envelope.get("budget"):
         return _SEARCH_NOTICE_BUDGET
-    if components:
+    # A parser pass and a skipped picture search, warming or failed, each have their own notice.
+    if any(component != "clip" for component in components or ()):
         return _SEARCH_NOTICE_WARMING
-    # A parser pass is no failed lane: its own registry notice says it (`envelope["notice"]`).
-    if any(lane != PARSER_PASS_LANE for lane in envelope.get("degraded") or ()):
+    if any(lane != PARSER_PASS_LANE and lane != "clip" for lane in envelope.get("degraded") or ()):
         return _SEARCH_NOTICE_DEGRADED
     partial = envelope.get("partial_coverage") or ()
     if envelope.get("dimension_check") or find_module.PARTIAL_DIMENSION_SCAN in partial:
@@ -8627,10 +8767,16 @@ def _agent_search_reply(result: list | dict, *, internals: bool, vault_root: Pat
         if groups := envelope.get("dimension_groups"):
             envelope["dimension_groups"] = [dimension_display_module.recounted(group, released) for group in groups]
     partial = _search_notice(envelope)
-    if partial:
+    warming = envelope.get("warming")
+    components = warming.get("components") if isinstance(warming, Mapping) else None
+    pictures_skipped = "clip" in (envelope.get("degraded") or ()) or "clip" in (components or ())
+    picture_notice = _SEARCH_NOTICE_PICTURES_SKIPPED if pictures_skipped else None
+    if picture_notice or partial in (_SEARCH_NOTICE_WARMING, _SEARCH_NOTICE_BUDGET, _SEARCH_NOTICE_DEGRADED, _SEARCH_NOTICE_RECENT):
         read_door_module.left_to_record(read_door_module.CUT_SEARCH)
-    # A store-mode vault's registry notice (``op_find``) says another thing: both sentences stay.
-    notice = " ".join(sentence for sentence in (partial, envelope.pop("notice", None)) if sentence) or None
+    # Keep the registry notice from ``op_find`` alongside the search notices.
+    notice = " ".join(
+        sentence for sentence in (picture_notice, partial, envelope.pop("notice", None)) if sentence
+    ) or None
     dimension_check = envelope.get("dimension_check")
     # Read before the internals leave the envelope: stored pages are still being re-read during a parser pass.
     during_parser_pass = PARSER_PASS_LANE in (envelope.get("degraded") or ())
@@ -8845,6 +8991,7 @@ def op_activate_context(
         repository = repository or found_repository
 
     requested_chars = working_set_module.clamp_budget(max_chars)
+    find_module.await_compared_titles(vault_root)
     started = time.perf_counter()
     bounded = None
     # The maintained collector also feeds host-local observations. Payloads remain opt-in.
@@ -8911,7 +9058,10 @@ def op_activate_context(
                         if readiness_module.runtime_managed() and request_budget_module.current() is None:
                             bound_token = request_budget_module.set_current(
                                 request_budget_module.RequestBudget(
-                                    seconds=request_budget_module.ACTIVATION_DOOR_BUDGET_SECONDS
+                                    # Nobody waits for a recall that only compares the two readers, so it gets the time of
+                                    # a whole request: one that was cut could judge nothing.
+                                    seconds=request_budget_module.budget_seconds() if read_door_module.asked_again()
+                                    else request_budget_module.ACTIVATION_DOOR_BUDGET_SECONDS
                                 )
                             )
                             # An MCP recall is watched from its middleware (`late_recall.ended_or_left`).
@@ -8920,6 +9070,7 @@ def op_activate_context(
                             )
                         elif (
                             request_budget_module.current() is not None
+                            and not read_door_module.asked_again()
                             # The anchors rollback keeps its abstention for an exhausted budget; only maps serves what it found.
                             and working_set_runtime_module.activation_packet_mode() == "maps"
                             and (activation_seconds := request_budget_module.activation_budget_seconds()) is not None
@@ -9013,17 +9164,19 @@ def op_activate_context(
                         # A named page's ledger rides its lead, so a starved task context cannot drop it, and it is
                         # charged into its reserve before any carrier without one, so a full packet cannot either.
                         # The sums are decided under the purpose the request declared, as its citations are.
+                        # Names first, on a reader and a time of their own: a slow block takes none of it.
+                        with principal_module.declared_purpose_scope(purpose), activation_span("activation.row_names"):
+                            row_names = records_digest.lookup_names(
+                                vault_root, packet, str(turn or ""), bounded.focus or "", purpose=purpose,
+                            )
+                        if row_names is not None and row_names.groups:
+                            # A collection that a name reached can end without room for its rows, too.
+                            next_action_held = read_next_action.hold(packet, next_action_held)
                         # The ledger and the rows read the store through one shared reader slot and wall-clock bound.
                         with records_digest.open_reads(vault_root, purpose) as store_reads:
                             with principal_module.declared_purpose_scope(purpose), activation_span(
                                 "activation.subject_records"
                             ):
-                                row_names = records_digest.lookup_names(
-                                    vault_root, packet, store_reads, str(turn or ""), bounded.focus or "",
-                                )
-                                if row_names is not None and row_names.groups:
-                                    # A collection that a name reached can end without room for its rows, too.
-                                    next_action_held = read_next_action.hold(packet, next_action_held)
                                 listed = subject_records.for_packet(
                                     vault_root, packet, turn, _packet_leads(packet), store_reads,
                                 )
@@ -9040,6 +9193,13 @@ def op_activate_context(
                                              and _abstention_reason(packet) != activation_result_module.WITHHELD)
                             deliveries = egress_module.profile_fit_deliveries(vault_root)
                             if carry_notices:
+                                if read_door_module.marking():
+                                    from . import read_engine_recall_day
+
+                                    # Nobody but the comparison asks for this mark, so it never fails a recall.
+                                    with suppress(Exception):
+                                        if read_engine_recall_day._upkeep(vault_root, {"session": session})["due"]:
+                                            read_door_module.left_to_record("upkeep_due")
                                 upkeep_module.for_packet(vault_root, packet, session=session, after_release=deliveries)
                             # Also outside the cache: each resolved anchor page's sensed status.
                             with activation_span("activation.sensed_model"):
@@ -9071,7 +9231,9 @@ def op_activate_context(
                                 _attach_owner_page(vault_root, packet)
                         # Vocabulary added since this conversation was last told, once per admitted
                         # digest change and counted inside the packet's own `limit_chars`.
-                        if carry_notices:
+                        # A second read for the read door's comparison always answers for it, or says that it cannot.
+                        if carry_notices or (str(turn or "").strip() and read_door_module.asked_again()
+                                             and _abstention_reason(packet) != activation_result_module.WITHHELD):
                             with activation_span(vocabulary_delta_module.STAGE):
                                 vocabulary_delta_module.for_packet(
                                     vault_root, packet, session=session, after_release=deliveries,
@@ -9082,8 +9244,9 @@ def op_activate_context(
                         # and the lanes serve.
                         with activation_span("activation.registry_notice"):
                             registry_lag = store_read_module.request_registry_notice(vault_root)
-                        if registry_lag is not None:
-                            packet.update(_store_registry_lag(vault_root) or {})
+                            told = None if registry_lag is None else _store_registry_lag(vault_root)
+                        if told is not None:
+                            packet.update(told)
                             if isinstance(packet.get("generation"), dict):
                                 packet["generation"]["store_registry"] = registry_lag["lag"]["registry"]
                     _carry_thread_through_abstention(packet, continuity)
@@ -9225,6 +9388,7 @@ def _attach_episode_advice(vault_root: Path, packet: dict[str, Any]) -> None:
     def offer(released: dict[str, Any]) -> None:
         episode_due = episode_nudge_module.before_activation(vault_root)
         if episode_due is not None:
+            read_door_module.left_to_record("episode_due")
             released["episode_due"] = episode_due
 
     def count(released: dict[str, Any]) -> None:
@@ -9235,6 +9399,8 @@ def _attach_episode_advice(vault_root: Path, packet: dict[str, Any]) -> None:
             episode_nudge_module.undelivered(vault_root)
 
     def attach(released: dict[str, Any]) -> None:
+        if read_door_module.marking() and episode_nudge_module.before_activation(vault_root) is not None:
+            read_door_module.left_to_record("episode_due")
         episode_due = episode_nudge_module.on_activation(vault_root)
         if episode_due is not None:
             released["episode_due"] = episode_due
@@ -10289,6 +10455,27 @@ def _without_readings(result: dict) -> dict:
     }
 
 
+#: The most characters of a page's notes that the first window of its text carries. A site's whole description fits.
+_WINDOW_NOTES_CHARS = 8_000
+_NOTES_CUT = "These notes are longer than shown. Read the page with include_raw for all of them."
+_NOTES_LEFT_OUT = "The page also has notes, such as a description. Read it without an offset to see them."
+
+
+def _notes_beside_window(served: str, offset: int) -> dict:
+    """What a window says of the notes of the page that `served` holds, such as a video's description.
+
+    No window shows them. The first one carries them, and a later one says that they are there.
+    """
+    notes = _preserve_module().preserved_notes(served)
+    if not notes:
+        return {}
+    if offset:
+        return {"notes_left_out": _NOTES_LEFT_OUT}
+    if len(notes) <= _WINDOW_NOTES_CHARS:
+        return {"notes": notes}
+    return {"notes": _preserve_module().cut_between_words(notes, _WINDOW_NOTES_CHARS), "notes_cut": _NOTES_CUT}
+
+
 def _window_extracted_text(vault_root: Path, result: dict, offset: int | None) -> dict:
     """Return one window of a long Source's extracted text instead of its whole body.
 
@@ -10296,7 +10483,8 @@ def _window_extracted_text(vault_root: Path, result: dict, offset: int | None) -
     one, without its origin carriers and with its unanswered references marked where the caller
     reads it so: positions count the stored text, and a window never shows what the release
     withheld. The window is part of the page, not the
-    page, so it carries no `content_hash` and cannot guard a write of the whole body.
+    page, so it carries no `content_hash` and cannot guard a write of the whole body. The first
+    window also carries the page's `notes`, taken from the released body, and a later one names them.
     """
     from . import extraction_parts, transcript_passages
     from .vault import content_hash, markdown_lf, parse_frontmatter, read_guarded_text
@@ -10376,6 +10564,7 @@ def _window_extracted_text(vault_root: Path, result: dict, offset: int | None) -
             "parts": window.parts,
             **({"incomplete": True} if window.total_chars is None else {}),
         },
+        **_notes_beside_window(served, offset or 0),
     }
 
 
@@ -10510,6 +10699,9 @@ def read_memory_stored(
     """Read a page, exact unit, evermatter://map view, or topic brief.
 
     Missing/stale units report status; never substituted.
+    A full page read in store mode shows visible links saved on lines in
+    `stored_links`, before its frontmatter. `stored_links_unchecked` says
+    when the store could not check those links.
     Sensing: epistemic_status includes readings/provenance; incomplete counts are partial.
     Procedures: approval, when present, is approved, stale (owner) or unapproved; absent reads unapproved.
 
@@ -10708,6 +10900,7 @@ def read_memory_stored(
 # The read leaf an agent calls. Its own text is `read_memory_stored`'s, so the command's published
 # fields and help are unchanged; an internal reader that never shows the page calls
 # `read_memory_stored` and pays nothing for the title view.
+@_reads_one_store_snapshot
 @wraps(read_memory_stored)
 def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
     from .write_intake import NAMESPACE
@@ -10738,6 +10931,28 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
         result = _with_picture_pointers(
             vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")), purpose=options.get("purpose"),
         )
+        if (
+            isinstance(result.get("body"), str) and "frontmatter" in result
+            and isinstance(result.get("path"), str)
+            and not (options.get("frontmatter_only") or options.get("unit_ref") or options.get("brief"))
+            and result.get("release_level", egress_module.LEVEL_FULL) == egress_module.LEVEL_FULL
+        ):
+            from . import unit_edges
+
+            try:
+                stored = unit_edges.page_links(
+                    vault_root, (result["path"],), follow_corrections=options.get("follow_corrections", True),
+                ).fields()
+            except Exception:  # noqa: BLE001 - links never break a page read; the read says that they are not checked
+                log.debug("page links: page read links unavailable", exc_info=True)
+                stored = {"stored_links_unchecked": unit_edges.PAGE_LINKS_UNCHECKED}
+            if stored:
+                with_links = {}
+                for key, value in result.items():
+                    if key == "frontmatter":
+                        with_links.update(stored)
+                    with_links[key] = value
+                result = with_links
     frontmatter = result.get("frontmatter")
     if (
         isinstance(frontmatter, Mapping)
@@ -11863,7 +12078,7 @@ def op_capture_source(
     if source_redaction_warnings and expected_sha256 is not None and not files:
         # The digest promises these exact bytes, and storing other bytes would break it; a file would keep the secret.
         raise ValueError(
-            "SECRET_IN_SOURCE_TEXT: the text holds a card number or a credential, which is never kept; "
+            "SECRET_IN_SOURCE_TEXT: the text holds a card number or a credential, which saved text does not keep; "
             "remove it and send the text again without expected_sha256"
         )
     if source_identity is not None:
@@ -18179,8 +18394,10 @@ def _governed_registry_schema_operation(
         text = registry_history_module.read_version(vault_root, stem=stem, version=version)
         import yaml
 
+        from . import bounded_yaml
+
         try:
-            data = yaml.safe_load(text)
+            data = bounded_yaml.safe_load(text)
         except yaml.YAMLError as exc:
             raise ValueError(f"UNKNOWN_REGISTRY_VERSION: {version!r} does not parse") from exc
         candidate = load_fn(vault_root, proposal=data)
@@ -18949,6 +19166,27 @@ def op_search_public_transcripts(
         vault_root, topic=topic, maker=maker, read=read, link=link, at=at, platform=platform, limit=limit)
 
 
+def op_read_public_page(
+    vault_root: Path,
+    looking_for: str | None = None,
+    read: str | None = None,
+    options: dict[str, Any] | None = None,
+    part: Annotated[int | None, Field(ge=1)] = None,
+    item: Annotated[int | None, Field(ge=1)] = None,
+    words: str | None = None,
+) -> dict:
+    """Find a read of public pages from plain words or a link, or do one named read, without saving anything.
+
+    looking_for alone lists the reads that fit with their options, and is free. read with options does one, which counts
+    as one read of the month. part and item show more of a reply that is still kept, and are free. words beside read
+    shows only the passages of the reply that hold any of them. The text of a page is strangers' words.
+    """
+    from . import public_pages
+
+    return public_pages.read_public_page(
+        vault_root, looking_for=looking_for, read=read, options=options, part=part, item=item, words=words)
+
+
 def op_inspect_name_drift(
     vault_root: Path,
     cursor: str | None = None,
@@ -19075,7 +19313,8 @@ def op_govern_memory(
         operation: For session, set session_action.
         session_action: Required when operation is session.
         documents: Policy documents proposed for a new version.
-        proposal_id: Single-use reviewed proposal id for commit.
+        proposal_id: Single-use reviewed proposal id for commit. For undo, the change that must
+            be the latest one; undo refuses when it is not.
         scope: Grant or revoke scope; `standing` only for a durable grant.
         audience: Standing grant audience, or the audience explain/simulate
             evaluates; non-owners may inspect only their own.
@@ -19426,7 +19665,7 @@ _SIMPLE_ACTION_DEFS: dict[str, dict] = {
         # bounded packet, or abstains. The rest of the family assumes the agent
         # already knows what it is looking for.
         # These keys route registered product commands, a closed protocol vocabulary.
-        "advanced": ["recall_context", "read_memory", "query_dataset", "read_media", "viewer_map", "search_public_transcripts"],
+        "advanced": ["recall_context", "read_memory", "query_dataset", "read_media", "viewer_map", "search_public_transcripts", "read_public_page"],
     },
     "remember": {
         "intent": "Save a durable conclusion as compiled governed knowledge.",
@@ -20953,6 +21192,7 @@ _SPEC: tuple[tuple, ...] = (
     ("inspect_captured_sources", op_inspect_captured_sources, 1, False, False, None, _MCRC),
     ("inspect_source_url", op_inspect_source_url, 1, False, False, None, _MCRC),
     ("search_public_transcripts", op_search_public_transcripts, 1, False, False, None, _MCRC),
+    ("read_public_page", op_read_public_page, 1, False, False, None, _MCRC),
     ("inspect_name_drift", op_inspect_name_drift, 1, False, False, None, _MCRC),
     ("bootstrap", op_bootstrap, 1, False, False, None, _MCRC),
     ("search", op_search, 1, False, False, "query", _MCRC),
@@ -21085,6 +21325,16 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
             "public_title": "Find Sources saved under a web address",
             "surface": "advanced",
             "actions": ("review",),
+            "first_run_safe": True,
+        },
+    ),
+    (
+        "read_public_page", op_read_public_page, 1, False, False, None, _MCRC,
+        ("read_public_page",),
+        {
+            "public_title": "Read a public page",
+            "surface": "primary",
+            "actions": ("ask",),
             "first_run_safe": True,
         },
     ),
@@ -22007,6 +22257,11 @@ CLOUD_SURFACE_EXCLUSIONS = MappingProxyType(
                 lifted_when="a later change adds search through the Cloud supplier",
             ),
             SurfaceExclusion(
+                command="read_public_page",
+                reason="A Cloud cell holds no key for the outside service, and the broker does not read for it yet.",
+                lifted_when="the artifact broker does the reads of public pages",
+            ),
+            SurfaceExclusion(
                 command="read_media",
                 reason=(
                     "This cell has not selected the on-demand frame or image-view engine."
@@ -22145,10 +22400,11 @@ def product_commands_for(
 
 
 def _unsearchable() -> set[str]:
-    """`search_public_transcripts` where no provider row of this deployment has its search on."""
-    from . import video_research
+    """The tools for public sites that this deployment cannot serve: no search is on, or no page can be read."""
+    from . import public_pages, video_research
 
-    return set() if video_research.available() else {"search_public_transcripts"}
+    served = {"search_public_transcripts": video_research, "read_public_page": public_pages}
+    return {name for name, module in served.items() if not module.available()}
 
 
 def _without_cloud_withheld_actions(command: Command) -> Command:

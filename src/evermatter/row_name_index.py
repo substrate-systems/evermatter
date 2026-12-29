@@ -57,6 +57,10 @@ def sidecar_path(root: Path) -> Path:
     return state_paths.vault_state_dir(root) / SIDECAR_NAME
 
 
+#: A pass of at least this many seconds is logged. The passes that follow a commit are shorter.
+LONG_PASS_SECONDS = 1.0
+
+
 @lru_cache(maxsize=16)
 def rules(stops: frozenset[str]) -> str:
     digest = hashlib.sha256(json.dumps(sorted(stops)).encode()).hexdigest()
@@ -123,7 +127,8 @@ def _objects(db: sqlite3.Connection) -> frozenset[tuple[str, str]]:
 
 
 @lru_cache(maxsize=1)
-def _schema_objects() -> frozenset[tuple[str, str]]:
+def schema_objects() -> frozenset[tuple[str, str]]:
+    """Every table, index and trigger of a whole index, by its type and name."""
     with closing(sqlite3.connect(":memory:")) as db:
         for statement in _SCHEMA:
             db.execute(statement)
@@ -132,7 +137,7 @@ def _schema_objects() -> frozenset[tuple[str, str]]:
 
 def _readable(db: sqlite3.Connection) -> bool:
     """Whether the file is of this version and holds every table, index and trigger of it."""
-    return db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION and _schema_objects() <= _objects(db)
+    return db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION and schema_objects() <= _objects(db)
 
 
 @contextmanager
@@ -192,6 +197,8 @@ def run_pass(vault_root: Path, *, stop: threading.Event | None = None) -> bool:
     stops = row_names.stopwords(root)
     version = rules(stops)
     settled, started = True, time.monotonic()
+    if not sidecar_path(root).exists():
+        log.info("row names: the first pass starts")
     try:
         with foreground_priority.bulk(stop=stop), closing(connection.open_reader(path)) as store, _writer(root) as db:
             standing, _ = shared._standing(store)
@@ -220,8 +227,11 @@ def run_pass(vault_root: Path, *, stop: threading.Event | None = None) -> bool:
         _mark(root, error)
         log.warning("could not finish the pass over row names", exc_info=True)
         return False
+    ran = time.monotonic() - started
+    if ran >= LONG_PASS_SECONDS:
+        log.info("row names: a pass over %d collections took %.1f s, %s", len(standing), ran, "done" if settled else "not done")
     if not settled:
-        request_pass(root, rest=time.monotonic() - started)
+        request_pass(root, rest=ran)
     return settled
 
 

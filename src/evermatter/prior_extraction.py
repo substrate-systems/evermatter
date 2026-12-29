@@ -36,6 +36,7 @@ from .vault import (
     PlannedWrite,
     parse_frontmatter,
     with_newline,
+    yaml_flow_list,
     yaml_scalar,
 )
 
@@ -193,7 +194,7 @@ def render(
         f"updated: {date_iso}",
         *extraction,
         *preserve._part_field_lines(parts),
-        "tags: [" + ", ".join(yaml_scalar(tag) for tag in tags) + "]",
+        "tags: " + yaml_flow_list(tags),
         "ingested_into: []",
         "---",
         "",

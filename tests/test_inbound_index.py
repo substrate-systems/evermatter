@@ -11,6 +11,13 @@ from evermatter import vault as vault_module
 from evermatter.vault import InboundLink, find_inbound_wikilinks, walk_vault_md
 
 
+def test_file_mode_inbound_reply_keeps_its_fields(vault: Path):
+    from evermatter import commands
+
+    answer = commands.op_list_inbound_links(vault, target="Knowledge Base/Notes/Example.md")
+    assert list(answer) == ["target", "inbound", "count"]
+
+
 def _reference_scan(vault_root: Path, target_rel_path: str) -> list[InboundLink]:
     """The pre-index implementation, kept verbatim as the test oracle."""
     target = target_rel_path.replace("\\", "/").removesuffix(".md")

@@ -123,6 +123,8 @@ TEXTS = {
     "paragraphs": "The tide at the n\u00f6rth quay.\nIt turns.\n\n" * (LONG // 30),
     "lines": "\u00f6" * 100 + "\n\n" + "A line of text.\n" * (LONG // 16 + 1) + ENDED,
     "unbroken": "Early.\n\n" + "\u00f6" * LONG,
+    # Notes that are longer than the first window shows of them.
+    "noted": "A line of text.\n" * (LONG // 16 + 1) + f"{ENDED}\n" + "See https://tides.example/n\u00f6rth and\nmore. " * 300,
     "withheld": "word " * (LONG // 5) + f"more words\n{preserve.low_confidence_block('A blurred word.')}{ENDED}",
 }
 WINDOWED = {
@@ -367,18 +369,36 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
                 "options": {"correction": {
                     "supersedes": oracle["ref"], "expected_hash": oracle["content_hash"], "reason": "the wrong quay"}},
             })
-            # At once, while the save's rows are still to be derived: a refusal, whatever its name.
+            assert corrected["path"] != path, corrected
+            # At once, while the save's rows are still to be derived: a refusal, or the corrected page as Python shows it.
             for name in names:
                 for extra in ({}, HEADER):
-                    early = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": name, **extra})
-                    assert (early.status, early.reply) == ("not_served", None), (name, extra)
-            assert corrected["path"] != path, corrected
+                    oracle, early = await both(name, **extra)
+                    if early.status == "served":
+                        for key in ("path", "content_hash", "source_resolution"):
+                            assert early.reply.get(key) == oracle.get(key), (name, extra, key)
+                    else:
+                        assert (early.status, early.reply) == ("not_served", None), (name, extra)
             await derived(vault_root, corrected["path"])
+            # A committed row alone cannot prove the guarded file that Python uses to follow the receipt.
+            projected = vault_root / corrected["path"]
+            parked = projected.with_suffix(".parked")
+            projected.rename(parked)
+            try:
+                for name in names:
+                    for extra in ({}, HEADER):
+                        early = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": name, **extra})
+                        assert (early.status, early.reply) == ("not_served", None), (name, extra)
+            finally:
+                parked.rename(projected)
             assert await asyncio.to_thread(stored, vault_root, path) == before, "the replaced page is as it was"
             for name in names:
                 for extra in ({}, HEADER):
-                    oracle = await refused(name, "replaced", **extra)
+                    oracle, served = await both(name, **extra)
+                    same_reply(oracle, served, name)
                     assert oracle["source_resolution"]["selected_path"] == corrected["path"], (name, extra)
+                    assert [record["path"] for record in served.records] == [corrected["path"], path]
+            await refused(path, "replaced", part="history")
             same_reply(*await both(corrected["path"]), "the corrected source")
 
             # A page that links the old one shows the link as stored, for the old title can hold what was taken back. A
@@ -467,6 +487,8 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
                 oracle, served = await both(rel)
                 same_reply(oracle, served, rel)
                 assert ("window" in oracle, "content_hash" in oracle) == ((True, False) if rel in windowed else (False, True)), rel
+                assert ("notes" in oracle, "notes_cut" in oracle) == {
+                    "lines": (True, False), "withheld": (True, False), "noted": (True, True)}.get(Path(rel).stem, (False, False)), rel
                 same_reply(*await both(rel, options={"links": True}), f"the links of {rel}")
             oracle, served = await both(BLANKED, options={"links": True})
             same_reply(oracle, served, "links with code in them")
@@ -489,7 +511,7 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
                 await refused(rel, "args_unported", options={"offset": 10 * LONG})
             assert steps == [(LOGGED, "watch"), (LOGGED, "steps")], "a window names the steps that it shows"
             same_reply(*await both(FITTING, options={"offset": 0}), "a text that fits, from its start")
-            await refused(FITTING, "args_unported", options={"offset": 7})
+            same_reply(*await both(FITTING, options={"offset": 7}), "an offset into a text that fits")
             await refused(TIMED, "page_unported", options={"offset": 0})
             same_reply(*await both(TIMED), "a transcript")
             for rel, (_, found, cut) in photos.items():
@@ -506,7 +528,10 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
                 await refused(rel, "page_unported")
                 same_reply(*await both(rel, **HEADER), f"the frontmatter of {rel}")
             first = next(iter(WINDOWED))
-            await refused(first, "page_unported", part="units")
+            for rel in WINDOWED:
+                same_reply(*await both(rel, part="units"), f"the units of {rel}")
+            for rel in (rel for rel, (_, _, cut) in photos.items() if cut):
+                await refused(rel, "page_unported", part="units")
             # These replies take the page's name from its file, which an edit by hand changes before the store knows it.
             before = [(await both(first, **extra))[0] for extra in ({}, HEADER)]
             await asyncio.to_thread((vault_root / first).write_text, WINDOWED[first] + "By hand.\n", encoding="utf-8")

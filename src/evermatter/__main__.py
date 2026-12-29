@@ -2609,10 +2609,11 @@ def _warm_main(argv: list[str]) -> int:
 
     failed = False
     missing_extra = False
+    short_of_memory = False
     optional_unavailable: list[str] = []
 
     def _step(label: str, fn, *, required: bool = True) -> None:
-        nonlocal failed, missing_extra
+        nonlocal failed, missing_extra, short_of_memory
         t0 = time.perf_counter()
         try:
             fn()
@@ -2631,6 +2632,7 @@ def _warm_main(argv: list[str]) -> int:
             print(f"  {label}: FAILED ({e})", file=sys.stderr)
         except Exception as e:  # noqa: BLE001 — report every model, then exit non-zero
             failed = True
+            short_of_memory = short_of_memory or isinstance(e, MemoryError)
             print(f"  {label}: FAILED ({e})", file=sys.stderr)
 
     print("evermatter warm — downloading/loading search models (first run can take minutes)")
@@ -2668,7 +2670,8 @@ def _warm_main(argv: list[str]) -> int:
                 file=sys.stderr,
             )
             return 1
-        print("warm: one or more models failed — check network/proxy and retry.", file=sys.stderr)
+        remedy = "free some memory" if short_of_memory else "check network/proxy"
+        print(f"warm: one or more models failed — {remedy} and retry.", file=sys.stderr)
         return 1
     if optional_unavailable:
         print(
@@ -3277,8 +3280,8 @@ def _store_mode_main(argv: list[str]) -> int:
         prog="evermatter store-mode",
         description=(
             "Owner operations that move this vault's pages, lexical rows and graph rows into the "
-            "collection store and back. File mode is the default. The explicit migrate command "
-            "enables store mode without rewriting vault files. "
+            "collection store and back. A managed upgrade on Linux moves a vault by itself when its "
+            "conditions hold; the migrate command moves it by hand. Neither rewrites vault files. "
             "`relayout --plan` reads the vault and writes nothing."
         ),
     )
@@ -4186,7 +4189,7 @@ def _cell_init_main(argv: list[str]) -> int:
 
     import logging
 
-    from . import cell_init, cloud_cell, log_events, privacy_log
+    from . import cell_init, cell_store, cloud_cell, log_events, privacy_log
     from .vault_store import cli_fence
 
     # The same content redaction the server installs (design D3 "Output"): a
@@ -4212,17 +4215,21 @@ def _cell_init_main(argv: list[str]) -> int:
         # Design D5: cellctl puts this key in the cell's Secret once the cell
         # has a recorded backup; the init container reads it optionally.
         backed_up = os.environ.get("EVERMATTER_CLOUD_CELL_BACKED_UP") == "true"
-        result = cell_init.run_cell_init(vault, host_root=host_root, backed_up=backed_up)
+        # cellctl sets this on the init container of a volume that has never served.
+        create = host_root is not None and os.environ.get(cell_store.CREATE_ENV) == "1"
+        result = cell_init.run_cell_init(vault, host_root=host_root, backed_up=backed_up, create_in_store=create)
         store = None
         if host_root is not None:
-            from . import cell_store
-
             # The upgrade hold's key, once per restore point id; every refusal keeps the mode with a named code.
-            store = cell_store.run_in_cell(vault, host_root=host_root, key=os.environ.get(cell_store.KEY_ENV))
+            store = cell_store.run_in_cell(
+                vault, host_root=host_root, key=os.environ.get(cell_store.KEY_ENV), backed_up=backed_up)
     except cell_init.CellInitError as error:
         if error.code == cell_init.EMPTY_VOLUME_REFUSED:
             cell_init.report_refusal(error.code)
         _cell_init_failure_line(error.code, error.step)
+        return 1
+    except cell_store.CreationRefused as refused:
+        _cell_init_failure_line(refused.code, "vault_store")
         return 1
     except cli_fence.StoreFenceRefusal as refused:
         _cell_init_failure_line(refused.code, "vault_store")

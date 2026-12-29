@@ -871,7 +871,7 @@ def _rewrite_sources_count(text: str, *, counts: dict[str, int]) -> str:
     )
     new_line = f"- Sources: {total} ({parts})" if parts else f"- Sources: {total}"
     if SOURCES_COUNT_PATTERN.search(text):
-        return SOURCES_COUNT_PATTERN.sub(new_line, text, count=1)
+        return SOURCES_COUNT_PATTERN.sub(lambda _match: new_line, text, count=1)
     # Counts section exists but no Sources line — insert at top of Counts list.
     idx = text.find(INDEX_COUNTS_HEADER)
     if idx == -1:

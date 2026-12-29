@@ -33,9 +33,11 @@ from . import (
     context_refs,
     find,
     find_corpus,
+    find_results,
     lifecycle_statuses,
     memory_refs,
     page_ids,
+    read_door,
     request_budget,
     reserved_paths,
     semantic_contract,
@@ -45,7 +47,7 @@ from . import (
     writer_lease,
 )
 from .cli_ops import OpError
-from .governance import egress
+from .governance import egress, projection_runtime
 from .governance.principal import invocation_served
 from .kbdir import kb_page_target, managed_join
 
@@ -894,6 +896,8 @@ def resolve_hints(root: Path, values: Iterable[str]) -> tuple[str, ...]:
         try:
             resolved.append(resolve_page(root, raw, resolver_for=resolver_for))
         except (PageTitlesWarming, PageLookupDeadline, request_budget.ReadBudgetExhausted):
+            # The read door's engine finds the page in its rows, and then ranks by it.
+            read_door.left_to_record(read_door.COLD_LEADS)
             resolver_for = borrow_resolver
             resolved.append(value)
         except (AmbiguousTitle, ValueError):
@@ -963,15 +967,19 @@ def _title_link_renderer(root: Path) -> Callable[[str], str] | None:
     """Shows the links of a text by title, as `read_page` shows a body; None with no resident resolver.
 
     A search reply only borrows the resident resolver: it never builds one, so a cold server keeps
-    the stored links rather than pay a vault-sized build.
+    the stored links rather than pay a vault-sized build. A link that the excerpt ended inside goes,
+    except where the search already cut its previews around their links (`commands.op_find` trims none in
+    a vault that serves a projection): a half link that such a preview still has was kept for its words.
     """
     visible = egress.visible_page_filter(root)
     resolver = find.borrow_query_resolver(root, visible, schedule_rebuild=False)
     if resolver is None:
         return None
     by_view = egress.stored_values_by_view(root)
+    trimmed = find_results.whole_links_for_caller(root) and not projection_runtime.has_preactivated_projection_runtime(root)
 
     def render(text: str) -> str:
+        text = text if trimmed else _without_cut_link(text)
         shown = vault.render_title_links(text, root, resolver=resolver, visible=visible).text
         return shown if by_view is None else by_view([shown])[0]
 
@@ -999,7 +1007,7 @@ def _name_hit(
     named = _renamed(hit, {"path": {"id": found.id}})
     excerpt = named.get("excerpt")
     if render is not None and isinstance(excerpt, str) and "[[" in excerpt:
-        named["excerpt"] = render(_without_cut_link(excerpt))
+        named["excerpt"] = render(excerpt)
     return named
 
 

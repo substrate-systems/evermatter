@@ -1858,7 +1858,7 @@ def active_mutation_recovery_identity() -> tuple[str, str, bool] | None:
 class _PostCommitOutcomeUncertain(OpError):
     """Sanitized terminal state for an unexpected exception after canonical commit."""
 
-    committed = True
+    committed: bool | None = True
     #: Derived components this acknowledgement could not prove, when it is the
     #: acknowledgement that failed. `None` means nothing is known about them --
     #: a terminal-persistence failure, or a failure before any batch was read --
@@ -1874,6 +1874,22 @@ class _PostCommitOutcomeUncertain(OpError):
             "the mutation committed data but its exact terminal result could not be persisted",
             "Do not rerun with a new identity; reconcile and retry only with the same identity.",
             details={"status": "committed", "committed": True},
+        )
+
+
+class CommitUnconfirmed(_PostCommitOutcomeUncertain):
+    """A COMMIT that stopped where nobody can tell whether its rows are there.
+
+    The save keeps its claim and its files, as a committed one does, and its answer claims neither outcome.
+    """
+
+    committed = None
+
+    def __init__(self) -> None:
+        OpError.__init__(
+            self, "MUTATION_OUTCOME_UNKNOWN",
+            "the store stopped during this mutation's commit, so whether it was saved is not known", None,
+            details={"status": "uncertain", "committed": None},
         )
 
 
@@ -13109,9 +13125,12 @@ def invoke_command(
         title_scope = query_runtime.deadline_scope(title_lookup.deadline())
         title_check = title_lookup.check_ownership
 
+    dispatches_write = invocation_dispatches_write(command, kwargs)
     # The command's store-owned pages are decided on one store request per decision shape, dropped
     # with the command; a refused request withholds them together for the rest of it.
-    with ExitStack() as snapshot_scope, title_scope, ownership.read_scope(injected[0], check=title_check) as ownership_scope, \
+    with _dispatched_answer(command, kwargs, dispatches_write) as dispatched, \
+            ExitStack() as snapshot_scope, title_scope, \
+            ownership.read_scope(injected[0], check=title_check) as ownership_scope, \
             disclosure_boundary(injected[0], command.name) as collector, \
             published_admission.deciding(), companions.request_byte_proofs():
         from . import audit_counts, supersession_candidates
@@ -13231,16 +13250,24 @@ def invoke_command(
                         snapshot_scope.enter_context(vault_store_read.page_snapshot_at_pin(
                             injected[0], detached.path, detached.connection,
                         ))
-                    elif not invocation_dispatches_write(command, kwargs):
+                    elif not dispatches_write:
                         # A redeem reads as the save that it dispatches: a pinned revision refuses that save's reads
                         # on the store thread once anything commits, its own commit included. Every other write
                         # counted read-only commits nothing in its request, so it keeps the pin and its catch-up.
                         snapshot_scope.enter_context(vault_store_read.request_snapshot(
                             injected[0], catch_up=True, holder=command.name))
                 # Fixed phase labels carry timing only, never caller or vault data.
-                with body_meter as measured, call_spans.span("command.body", measured, uncovered=True):
-                    result = _invoke()
+                try:
+                    with body_meter as measured, call_spans.span("command.body", measured, uncovered=True):
+                        result = _invoke()
+                except BaseException as error:
+                    dispatched.raised = error
+                    raise
+                finally:
+                    if dispatches_write:
+                        ownership_scope.prove_afresh()
                 body_returned = True
+                dispatched.returned, dispatched.result = True, result
                 if isinstance(result, audit_counts.BoundResult):
                     foreground_audit = result.measurement
                     retained_audit_vault = result.vault
@@ -13429,6 +13456,54 @@ def invoke_command(
             review_pass.offer_audit_counts(injected[0], foreground_audit)
         call_ledger.note_released_items(released_item_count(collector, result))
         return result
+    # Only a redeem that a later check refused, and whose own result says what happened, gets here.
+    return dispatched.reply
+
+
+@dataclass
+class _DispatchedAnswer:
+    """What the body of a call that dispatches its own write did: returned `result`, or raised `raised`."""
+
+    returned: bool = False
+    result: Any = None
+    raised: BaseException | None = None
+    reply: dict[str, Any] | None = None
+
+
+@contextmanager
+def _dispatched_answer(
+    command: Any, kwargs: Mapping[str, Any], dispatches_write: bool,
+) -> Iterator[_DispatchedAnswer]:
+    """Answer a call whose dispatched write had ended before a later check refused the reply.
+
+    The lease counts such a call as a read, but that later refusal says nothing about the write. A redeem that
+    returned answers from its own result; every other such call answers that the outcome is not known.
+    """
+    from . import write_intake_kept, write_intake_redeem
+
+    answer = _DispatchedAnswer()
+    try:
+        yield answer
+    except (Exception, request_budget.ReadBudgetExhausted) as error:
+        if not dispatches_write:
+            raise
+        if not answer.returned and (
+            answer.raised is None or error is answer.raised or write_intake_kept.commit_answer(answer.raised) is False
+        ):
+            raise  # Nothing was dispatched, the body's own error speaks, or that error proved that nothing was written.
+        logger.warning("a check after a dispatched write refused its reply (%s)",
+                       _content_free_cause(error, stage="dispatched_answer"))
+        if command.name == "triage_memory":
+            if not answer.returned:
+                raise write_intake_redeem.outcome_unknown(kwargs.get("ref"), error) from error
+            answer.reply = write_intake_redeem.answer_after_refusal(kwargs.get("ref"), answer.result, error)
+            return
+        if isinstance(error, request_budget.ReadBudgetExhausted):
+            raise stopped_answer(error, write=True) from error
+        converted = post_leaf_refusal(error)
+        if converted is error:
+            raise
+        raise converted from error
 
 
 def _narrow_source_artifact_commit(command: Any, kwargs: Mapping[str, Any]) -> bool:

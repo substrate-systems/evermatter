@@ -111,6 +111,11 @@ A row found by its name SHALL come before rows that are only new, and after thos
 - **WHEN** one row holds a strong name as the turn writes it, and eight rows hold another spelling of it
 - **THEN** the entry serves the row with the written spelling and four others, and counts both spellings
 
+#### Scenario: The turn puts an article before the written spelling
+
+- **WHEN** a strong title is stored once as "Night Tram: North Line" and six times as "The Night Tram North Line", and the turn asks "when does the Night Tram: North Line run?"
+- **THEN** the written spelling takes the first of the five rows, and the entry counts seven
+
 #### Scenario: Many rows share a name
 
 - **WHEN** 40 rows hold the name that the turn says
@@ -144,6 +149,16 @@ When the lookup of names was cut by time or left out, or its index has not read 
 
 - **WHEN** a recall ran out of time after it found a row by its name
 - **THEN** the reply serves the row, and its first sentence says that the time ran out
+
+#### Scenario: The pages cannot be counted
+
+- **WHEN** the count of the pages that hold the words of a name of two words fails or takes too long
+- **THEN** recall treats that name as a weak one and serves the names that need no count, and `limits` says that names were not checked in full
+
+#### Scenario: No time is left for the rows
+
+- **WHEN** a recall found a row by its name and has no time left to read it
+- **THEN** the reply names the collection and gives the title lookup of that name
 
 #### Scenario: The name stands in a long message
 

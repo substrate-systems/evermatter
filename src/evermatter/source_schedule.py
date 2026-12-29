@@ -321,6 +321,11 @@ def _dispatch(vault_root: Path, record: Mapping[str, Any], due: float,
         _RUN_CONNECTION.reset(token)
 
 
+def _refused_code(error: BaseException | None) -> str | None:
+    """The code that decides the next run: a check that refused the reply of a finished run names its own inside."""
+    return (getattr(error, "details", None) or {}).get("post_leaf_refusal") or getattr(error, "code", None)
+
+
 def _next_on_cloud(record: Mapping[str, Any], started: float, reply: Any,
                    error: BaseException | None) -> dict[str, Any] | None:
     """`_next` for the outcomes that only a source behind the platform's broker has, or None for every other one.
@@ -331,7 +336,7 @@ def _next_on_cloud(record: Mapping[str, Any], started: float, reply: Any,
     from . import source_refresh, write_intake
 
     failures = int(record.get("failures") or 0)
-    code = getattr(error, "code", None)
+    code = _refused_code(error)
     if code in source_refresh.STOPS_SCHEDULE:
         return {"state": "paused", "reason": source_refresh.STOPS_SCHEDULE[code], "failures": 0}
     if code in source_refresh.WAITS_FOR_CHANGE:
@@ -367,7 +372,7 @@ def _next(record: Mapping[str, Any], started: float, reply: Any, error: BaseExce
         # A cadence of hours doubled after one failure would leave the person without new items for most of a day.
         step = min(every, cadences(connected_sources.provider(record["provider"], "source"))[1])
     if error is not None:
-        code = getattr(error, "code", None)
+        code = _refused_code(error)
         if code in write_intake.ACCEPTED_REFUSALS:
             return {"next_due": started + every, "failures": failures}  # a busy store is no failure
         failures += 1

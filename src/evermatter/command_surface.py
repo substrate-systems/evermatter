@@ -377,7 +377,7 @@ PRODUCT_SURFACES: tuple[str, ...] = ("primary", "advanced", "service")  # nosemg
 OPEN_WORLD_OPS: frozenset[str] = frozenset({"capture_source", "preserve_artifacts"})
 #: Reads that search a public site. They fetch no handle of the caller, so the busy rules of the set above leave them alone.
 # nosemgrep: ep-word-set -- operation names of this module's own protocol, not vocabulary.
-PUBLIC_SITE_READS: frozenset[str] = frozenset({"search_public_transcripts"})
+PUBLIC_SITE_READS: frozenset[str] = frozenset({"search_public_transcripts", "read_public_page"})
 
 
 def mcp_tool_annotations(
@@ -1469,7 +1469,7 @@ def bind_vault(
                     # The dispatcher answers its own, so this one came from this surface's handling of the result.
                     from .writer_lease import resend_replays, stopped_answer
 
-                    error = stopped_answer(error, write=not invocation_read_only, replayable=resend_replays(
+                    error = stopped_answer(error, write=not reads_only, replayable=resend_replays(
                         command, kwargs, key=explicit_key, scope=retry_scope))
                 duration_ms = round((time.perf_counter() - t0) * 1000, 2)
                 if isinstance(
@@ -1485,7 +1485,8 @@ def bind_vault(
                 refusal = cli_ops.public_refusal(error)
                 if refusal is None:
                     raise
-                if returned_from_invoke and not invocation_read_only and not stopped:
+                writes = not invocation_read_only or invocation_dispatches_write(command, kwargs)
+                if returned_from_invoke and writes and not stopped:
                     # The leaf returned before this surface's own handling of its result refused.
                     from .writer_lease import post_leaf_refusal
 
@@ -1506,7 +1507,7 @@ def bind_vault(
                     set_arguments(kwargs),
                     (p.name for p in visible),
                     # A redeem's refusal is its dispatched save's, kept reference included.
-                    write=not invocation_read_only or invocation_dispatches_write(command, kwargs),
+                    write=writes,
                     default_detail=getattr(command, "response_detail", None),
                 )
 
@@ -1654,6 +1655,33 @@ def mcp_session_id() -> str | None:
         return str(session_id) if session_id else None
     except (AttributeError, LookupError, RuntimeError, ValueError):
         return None
+
+
+def mcp_session_is_per_call() -> bool:
+    """Whether the active MCP call's session id stands for this one call alone.
+
+    The service runs stateless HTTP. FastMCP then makes a new id for each request that brings no session header, so
+    such an id names a request and never a conversation.
+    """
+    dependencies = _request_dependencies()
+    if dependencies is None:
+        return False
+    headers = dependencies.get_http_headers(include_all=True)
+    return _mcp_transport(headers) == "http" and not str(headers.get("mcp-session-id") or "").strip()
+
+
+#: Where ChatGPT names the conversation of a tool call: an id without a name, the same for each call of one conversation.
+_CONVERSATION_META = "openai/session"
+
+
+def mcp_conversation_id() -> str | None:
+    """The conversation that the client's app names in the `_meta` of the active MCP call, or None."""
+    dependencies = _request_dependencies()
+    if dependencies is None:
+        return None
+    request = dependencies.get_context().request_context
+    value = ((request.meta if request is not None else None) or {}).get(_CONVERSATION_META)
+    return value if isinstance(value, str) and value else None
 
 
 def mcp_retry_scope() -> str | None:
@@ -2145,7 +2173,7 @@ def fitted_recall(
         write_intake,
         write_intake_recall,
     )
-    from .read_door import in_door, left_out
+    from .read_door import fit_basis, in_door, left_out, note_fit
 
     whole, added = reply, {key: reply[key] for key in appended}
     pending = None
@@ -2171,6 +2199,7 @@ def fitted_recall(
         policy_in_full=policy_in_full,
     )
     size_left = size - reporting_detail.room(vault_root)
+    proof = fit_basis(released, added, size_left)
     form = write_intake_recall.WHOLE
     room = notices.room(form)
     fitted = fit(size_left - room)
@@ -2196,6 +2225,8 @@ def fitted_recall(
         left_out(whole, reply)
     if pending is not None and "update_notice" in reply and not pending[1]():
         del reply["update_notice"]
+    # Before the notices: they and the transport's last login check differ between two readers, and the fit does not.
+    note_fit(proof, reply, bool(fitted.cut))
     return notices.send(reply, form)
 
 

@@ -5,7 +5,228 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.266.0](https://github.com/substrate-systems/evermatter/compare/v0.265.0...v0.266.0) (2026-12-29)
+
+
+### Features
+
+* **capture:** ask to keep the results that a session writes itself ([#4564](https://github.com/substrate-systems/evermatter/issues/4564)) ([437fcf4](https://github.com/substrate-systems/evermatter/commit/437fcf461dc32a9e3ad71f4ce0a04641befcca2f))
+* **capture:** keep vouchers whole with their last day, and let the person decide on passwords and cards ([#4610](https://github.com/substrate-systems/evermatter/issues/4610)) ([03f185b](https://github.com/substrate-systems/evermatter/commit/03f185befb73065a627bf2d791617a85914e6b60))
+* **cloud:** start a new cell in the vault store ([#4606](https://github.com/substrate-systems/evermatter/issues/4606)) ([dc05048](https://github.com/substrate-systems/evermatter/commit/dc0504863568e8c21824a3d6961176db2549a25e))
+* **corrections:** correct a stored line in a client that refuses marked tools ([#4628](https://github.com/substrate-systems/evermatter/issues/4628)) ([458cae1](https://github.com/substrate-systems/evermatter/commit/458cae1d283b40c9cb3cf64998be502a5b60f39c))
+* **read-engine:** answer more searches, page reads and records queries in the Rust engine ([#4614](https://github.com/substrate-systems/evermatter/issues/4614)) ([7fb3926](https://github.com/substrate-systems/evermatter/commit/7fb39269a4161f5ab87a7cfd9a8aeec81cb566f6))
+* **read-engine:** answer the owner's title searches in the Rust engine ([#4573](https://github.com/substrate-systems/evermatter/issues/4573)) ([fa1d1cb](https://github.com/substrate-systems/evermatter/commit/fa1d1cb6499372dffa933e2e8bdf063ed3338384))
+* **reads:** compare whole recalls, and let a replay on a copy allow a switch ([#4557](https://github.com/substrate-systems/evermatter/issues/4557)) ([264b723](https://github.com/substrate-systems/evermatter/commit/264b7235b9b3d6ea9efb68d93d09f85305778c59))
+* **records:** show how to link to a collection before the first call ([#4560](https://github.com/substrate-systems/evermatter/issues/4560)) ([fb4fa4e](https://github.com/substrate-systems/evermatter/commit/fb4fa4e6c53da4289e5a0d331094736f5be7e750))
+* **store:** make the single store the default ([#4608](https://github.com/substrate-systems/evermatter/issues/4608)) ([98384a0](https://github.com/substrate-systems/evermatter/commit/98384a0d93b4c4a75dee19f7784a279a7691ac64))
+* **videos:** give the words spoken in a moment of a saved video ([#4613](https://github.com/substrate-systems/evermatter/issues/4613)) ([5d09293](https://github.com/substrate-systems/evermatter/commit/5d092930e49ab05c2d13473b7b2b4fe2d93c0ce2))
+* **web:** read public posts, comments and videos through one tool ([#4602](https://github.com/substrate-systems/evermatter/issues/4602)) ([c6002b4](https://github.com/substrate-systems/evermatter/commit/c6002b41ebadb7125c9ba812336fc80038517927))
+
+
+### Bug Fixes
+
+* **access:** say how to repair the approval key's file, and list every page that is the owner's ([#4623](https://github.com/substrate-systems/evermatter/issues/4623)) ([db08c91](https://github.com/substrate-systems/evermatter/commit/db08c91f0f722a8f7b0659f9d6900cfa28d571c8))
+* **governance:** let undo take back only the change that the call names ([#4627](https://github.com/substrate-systems/evermatter/issues/4627)) ([efd64f7](https://github.com/substrate-systems/evermatter/commit/efd64f73be2f4f7446974cbf981344629853b721))
+* **profiles:** show the profile at a session start while a save is running ([#4617](https://github.com/substrate-systems/evermatter/issues/4617)) ([de05d91](https://github.com/substrate-systems/evermatter/commit/de05d919416c0f3045eee469026e207dd7f0af6f))
+* **read-door:** hand back a page that is released in part without marking it as withheld ([#4615](https://github.com/substrate-systems/evermatter/issues/4615)) ([780fba6](https://github.com/substrate-systems/evermatter/commit/780fba669f95fe28f7e18a8fe890f163dcbba6bc))
+* **read-door:** let no commit excuse the missing receipt of a served recall ([#4618](https://github.com/substrate-systems/evermatter/issues/4618)) ([338418a](https://github.com/substrate-systems/evermatter/commit/338418a58a1e867d118af5e3332ebcab4a32f121))
+* **read:** show a saved video's description beside its captions ([#4603](https://github.com/substrate-systems/evermatter/issues/4603)) ([e134a8f](https://github.com/substrate-systems/evermatter/commit/e134a8fd1e4c8dbcc94be04af0628146ec3f9233))
+* **read:** show the links that the store keeps on both pages ([#4563](https://github.com/substrate-systems/evermatter/issues/4563)) ([81d000f](https://github.com/substrate-systems/evermatter/commit/81d000fcb3d022924a937ec79b4765f9507a9b3e))
+* **reads:** leave undated rows out of a date filter, and open a page by the id a reply gave ([#4593](https://github.com/substrate-systems/evermatter/issues/4593)) ([3fab1ca](https://github.com/substrate-systems/evermatter/commit/3fab1ca2acf8410fc3ff586ecb62d2b9e4b96240))
+* **recall:** find a written name before the pages are counted ([#4599](https://github.com/substrate-systems/evermatter/issues/4599)) ([86e06f6](https://github.com/substrate-systems/evermatter/commit/86e06f68220cddb03de9dc4adc561970b178fe70))
+* **recall:** say that named rows were found when they were not read ([#4601](https://github.com/substrate-systems/evermatter/issues/4601)) ([addaef8](https://github.com/substrate-systems/evermatter/commit/addaef842baf90cf44ada3d04831380a18d566f8))
+* **recall:** serve a standing line with what its author wrote after the sentence ([#4483](https://github.com/substrate-systems/evermatter/issues/4483)) ([18ecfb0](https://github.com/substrate-systems/evermatter/commit/18ecfb0519767d5f996df2b818b3f361d53d2fde))
+* **recall:** tell a conversation of new vocabulary once over stateless HTTP ([#4570](https://github.com/substrate-systems/evermatter/issues/4570)) ([b5b0b4f](https://github.com/substrate-systems/evermatter/commit/b5b0b4f9aee472b2d2a5fe3a32dd1978f0042cf8))
+* **review:** decide the pages of the repeated-names list in one read ([#4607](https://github.com/substrate-systems/evermatter/issues/4607)) ([d59a2a5](https://github.com/substrate-systems/evermatter/commit/d59a2a52287fe5048404efb719ceef7943ba53b4))
+* **review:** measure only the changed pages for the list of suggested links ([#4611](https://github.com/substrate-systems/evermatter/issues/4611)) ([2d1ed32](https://github.com/substrate-systems/evermatter/commit/2d1ed32f9344bf4cddf6d87a6a0cfd8266bfc9c2))
+* **saves:** answer a save that is sent again from what happened to it ([#4629](https://github.com/substrate-systems/evermatter/issues/4629)) ([347662f](https://github.com/substrate-systems/evermatter/commit/347662f2028ba981ded868c51a0a1cf1f43ffa78))
+* **search:** find very long recordings by meaning, and show the map of a large library ([#4597](https://github.com/substrate-systems/evermatter/issues/4597)) ([131094f](https://github.com/substrate-systems/evermatter/commit/131094f375aa5aee8d55ba194910d90c54a48932))
+* **search:** leave half links out of search previews ([#4524](https://github.com/substrate-systems/evermatter/issues/4524)) ([ed3f514](https://github.com/substrate-systems/evermatter/commit/ed3f514301ec3a9613be7f8b37be7542ccaa013f))
+* **search:** lower the memory of picture search, and say when pictures were not searched ([#4612](https://github.com/substrate-systems/evermatter/issues/4612)) ([8360711](https://github.com/substrate-systems/evermatter/commit/8360711c4c861dd1a353506ddb04a2d5228d1a30))
+* **server:** keep serving when a save cannot get the store ([#4620](https://github.com/substrate-systems/evermatter/issues/4620)) ([aa6cd31](https://github.com/substrate-systems/evermatter/commit/aa6cd31dcc6620fcfff08a58dd524d085a743d72))
+* **store:** report a finished save as saved when a later step stops ([#4588](https://github.com/substrate-systems/evermatter/issues/4588)) ([bcc9960](https://github.com/substrate-systems/evermatter/commit/bcc99609d6336a334d86698f54144c15389728ee))
+* **studio:** open a review item whose note has older versions ([#4625](https://github.com/substrate-systems/evermatter/issues/4625)) ([309f6d4](https://github.com/substrate-systems/evermatter/commit/309f6d4693c3965e7dc565f7a09105d6314f2184))
+* **upkeep:** take changed pages first and speed up the first read of a vault ([#4604](https://github.com/substrate-systems/evermatter/issues/4604)) ([1ce5ee9](https://github.com/substrate-systems/evermatter/commit/1ce5ee99e8391baa188df51cb633222f124e8df4))
+* **yaml:** refuse front matter that is nested too deeply ([#4537](https://github.com/substrate-systems/evermatter/issues/4537)) ([7ce1aff](https://github.com/substrate-systems/evermatter/commit/7ce1aff6cc2cc7c2421e741375a22c7041c08971))
+
+
+### Performance
+
+* **find:** do less path work per page in the first search after a save ([#4600](https://github.com/substrate-systems/evermatter/issues/4600)) ([875cfe6](https://github.com/substrate-systems/evermatter/commit/875cfe6b1de21a18165c80037d4ce1757356e3ec))
+* **notes:** read observation, metadata and relation lines in one pass ([#4621](https://github.com/substrate-systems/evermatter/issues/4621)) ([d20a5f3](https://github.com/substrate-systems/evermatter/commit/d20a5f33071fcf3a3a71d7d33e6a80002c3cc345))
+
 ## [0.265.0](https://github.com/substrate-systems/evermatter/compare/v0.264.0...v0.265.0) (2026-12-28)
+
+
+### What's new
+
+- **New lists and plans can be created again**
+
+  Your assistant can create a new list or plan again in a memory that existed before the recent updates\, instead of being refused each time\.
+
+- **Assistants fetch your saved files**
+
+  On Evermatter Cloud\, an assistant that works on your computer can now bring a saved file back by itself\, with no sign\-in page\. In other apps you still get a link to open\.
+
+- **Long lists can be read to the end**
+
+  Long lists of records\, and of the kinds of pages you added yourself\, can now be read page by page to the end\, without the error that sometimes stopped them\.
+
+- **Long pages are found by meaning**
+
+  Most long meeting transcripts and documents are now found by what they mean\, and not only by their exact words\.
+
+- **Corrections reach older notes**
+
+  When your assistant corrects one line of an older note\, the correction now lands on that line instead of being refused\.
+
+- **Statements take up to 32 categories**
+
+  A saved statement can now carry up to 32 categories instead of 8\, and notes you wrote by hand with longer lists are now read as statements\.
+
+- **Searches can include related kinds**
+
+  When your assistant looks for statements of one kind\, it can now also find those of kinds you approved as related\, listed after the exact matches with the reason each was added\.
+
+- **Searches by category show every match**
+
+  When your assistant looks for statements of one kind\, such as your goals\, it now learns how many there are in all and can fetch the rest\, page after page\, instead of seeing only the first ones\.
+
+- **Searches can show the next page**
+
+  When a search finds more than fits in one answer\, your assistant now hears that more may match and can fetch the next results\, instead of taking the first few for all there is\.
+
+- **Search suggests labels you did use**
+
+  When your assistant looks for one kind of note and finds little\, it now hears which similar kinds you did use and how often\, so it can search again instead of guessing\.
+
+- **A finished save is no longer put in doubt**
+
+  When something you asked to keep was saved\, your assistant no longer adds a warning that sounds as if it might not have been\, just because older saves could not be checked at that moment\.
+
+- **A change that was not saved stays listed**
+
+  Evermatter keeps a save listed when it cannot confirm all your input was saved\, so you can recover any part that is missing\.
+
+- **A refused record leaves no empty column**
+
+  When a record that brings a new field cannot be saved\, a collection kept in Evermatter\'s own database now stays as it was\, without an empty column that nobody asked for\.
+
+- **Fewer false alarms about failed saves**
+
+  A save that was refused and then saved with all it said is no longer reported as lost\, and a chat that asks about something else is told to leave failed saves of other chats out of its answer\.
+
+- **A save sent again is not listed as failed**
+
+  When a save was cut off and your assistant sent it again at once\, it could be listed as failed although it was saved\. That no longer happens\.
+
+- **Suggested links no longer hold up saves**
+
+  Suggested links can now be accepted on a page that already states a link\, and accepting one no longer makes other saves wait\.
+
+- **Older backups can be restored by number again**
+
+  Restoring one particular backup by its number now also works with the newest version of the backup program\; before\, the answer was that the backup did not exist\.
+
+- **Clear answer for a folder name that fails**
+
+  A new collection is now refused\, with the reason\, when Evermatter cannot save files under its folder name\, such as one with a colon\.
+
+- **Corrections to saved sources work again**
+
+  You can correct a saved source again\, also when the entry that describes another saved file is out of date\.
+
+- **Answer a new review question at once**
+
+  When a save raises a question about your page\, your answer is now kept straight away\, and other saves no longer wait behind it\.
+
+- **Failed files clearly say they failed**
+
+  When a kept file cannot be fetched again\, your assistant now says that nothing was stored and asks for a fresh link\, instead of saying that it may have been saved\.
+
+- **New collections open after a move**
+
+  The first collection that your assistant creates after your memory moved to another computer now opens at once\, instead of staying unreadable until something else was saved\.
+
+- **Merging folders clears empty leftovers**
+
+  When you merge two folders that differ only in how their name is written\, the empty folders that earlier merges left behind are now listed and removed too\.
+
+- **Merging folders keeps the right one**
+
+  A folder merge keeps the right spelling and moves each picture with its details\, and it leaves everything in place if it finds a blocker before opening a new spelling\.
+
+- **Moves correct links with other capitals**
+
+  Moving a page now also corrects links that spell its folder or name with other capital letters\.
+
+- **Names with an apostrophe stay linked**
+
+  Renaming a page to a name with an apostrophe or a quote mark now corrects the links to it and leaves the linking pages readable\.
+
+- **Saves go on while a collection is created**
+
+  Creating a collection in a large vault no longer makes your other saves wait while Evermatter looks through your files\. Installing a pack that brings collections can still make them wait\.
+
+- **Pictures land beside your notes**
+
+  A picture that you move or upload goes into the folder that already holds your notes\, not into an empty copy of it\.
+
+- **Items stay found after a list is renamed**
+
+  After you rename a plan or a record list that Evermatter took over from your files\, its items are found and open as before\, instead of disappearing until each one is saved again\.
+
+- **Repeating a link is no longer an error**
+
+  When your assistant adds a link that an observation already has\, it now hears that the link is already there\, instead of being told that nothing was saved\.
+
+- **Search is ready sooner after a restart**
+
+  After a restart\, search no longer waits until Evermatter has looked through all your pages for unread pictures\. It still needs some time to load\.
+
+- **Saving the same thing twice is not an error**
+
+  When your assistant saves the same text or verdict for an observation again on the same day\, it now hears that nothing changed\, instead of being told that nothing was saved\.
+
+- **Updates no longer put off by loading**
+
+  Evermatter can update while it loads or rebuilds search\, and it tells you which work is still in the way if it has to wait\.
+
+- **Tidying suggestions are back**
+
+  Your assistant again gets suggestions for linking and tidying your notes\, and can tell when that work is late or has failed\.
+
+- **A waiting save outlasts a busy moment**
+
+  When Evermatter is too busy for a moment to finish a save that waits its turn\, it now tries that save again for a while instead of calling it failed at once\.
+
+- **Large grey scans open**
+
+  A large scan saved in high\-quality grey\, such as an X\-ray or an old document\, now shows in previews and when your assistant looks at it\.
+
+- **One broken page stops no other save**
+
+  When a page\'s header names the same property twice\, for example after an edit by hand\, your other pages can still be saved\.
+
+- **Remote setup keeps your earlier answers**
+
+  Setting up remote access now understands answers saved with quotes or comments\, and it changes nothing when it cannot store a new answer safely\.
+
+- **A sharing rule stays with its folder**
+
+  A rule that keeps a folder from others now holds when you add or remove a home for that folder\, and you are told when an exception to it moves\.
+
+- **Ask what a video maker said**
+
+  If you run your own server\, ask what somebody said about something\, even by nickname\: your assistant looks in what you saved and in public videos\, and links you to the minute\.
+
+- **Fewer long stops on a busy computer**
+
+  On a computer short of memory\, Evermatter now stands still far less often\, and a save that it refuses after a long wait keeps its text for you\.
+
+- **Find records by name**
+
+  Ask your assistant about something by name and it can find the matching record even if you leave out accents or apostrophes\.
 
 
 ### Features
@@ -37,6 +258,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Performance
 
 * **recall:** release memory that nothing can use any more ([#4561](https://github.com/substrate-systems/evermatter/issues/4561)) ([94662b1](https://github.com/substrate-systems/evermatter/commit/94662b1d81b1945828726e1d68fdd75ad5ae08c4))
+
+Acceptance unavailable: it is turned off.
+
 
 ## [0.264.0](https://github.com/substrate-systems/evermatter/compare/v0.263.0...v0.264.0) (2026-12-28)
 
