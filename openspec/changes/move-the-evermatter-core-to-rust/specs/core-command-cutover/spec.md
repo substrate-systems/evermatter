@@ -177,92 +177,45 @@ A command SHALL switch to the core only after its results match Python's. The co
 - **THEN** the canonical rows, the derived rows and the content of each receipt are equal, apart from the declared generated identifiers and times
 - **AND** both receipt chains pass the verifier
 
-### Requirement: A read command needs three results to switch
+### Requirement: A read command switches on after a shadow in its service
 
-A read command SHALL switch only with three results of the program that will serve:
+A read command SHALL switch only when all of this holds for the release that will serve:
 1. *Corpus.* Every corpus case that the core answers is equal. The baseline names every other case and may only shrink.
-2. *Comparison.* A replay with the command in shadow meets the numbers of the next requirement.
-3. *Service.* After that, the core serves a session on the same copy without a fault.
+2. *Shadow.* The command has run in shadow in the service itself, and at least one request of a caller was compared in full. No blocking difference stands, and the command's bound fits.
+3. *Way back.* Samples and withdrawal work for the command, and a person has read the counts.
 
 #### Scenario: The corpus alone is equal
 
-- **WHEN** every case of the corpus is equal, and no replay has compared the command
+- **WHEN** every case of the corpus is equal, and the command never ran in shadow in the service
 - **THEN** the command does not switch
 
-#### Scenario: A service without a shadow
+#### Scenario: One reply differs in a row
 
-- **GIVEN** a service that never ran the command in shadow
-- **WHEN** a replay on its copy brings the second and the third result, and the corpus is equal
-- **THEN** the service may switch the command on
-
-### Requirement: The comparison of a replay meets the numbers
-
-A replay SHALL bring at least 1,000 full comparisons of at least 100 different requests, 99.9% of them equal, with no blocking difference. At most one in ten of the core's answers SHALL lack a full comparison. The command's bound SHALL fit. A repeat at the same state SHALL count once. After a save or a restart it counts again.
-
-#### Scenario: The same request comes again
-
-- **WHEN** a replay sends one request twice, and nothing was saved or restarted in between
-- **THEN** its report counts one comparison
-
-### Requirement: The core serves a session on the copy before the switch
-
-After its comparison, the replay SHALL go on with the command `on`. The core SHALL serve at least 200 requests as a session makes them, with saves between them, some at the same time, and one restart of the core. Every answer SHALL agree with Python's and come within its caller's own time limit. Each SHALL have its receipt and its log row, and the next recall SHALL take from them what it should. A once-only notice SHALL be told exactly once.
-
-#### Scenario: Equal answers leave a wrong trace
-
-- **WHEN** the comparison passes, and a request that the core then serves on the copy leaves no receipt
+- **WHEN** the shadow found one reply with another row, and nobody has explained it
 - **THEN** the command does not switch
 
-### Requirement: The replay stands for the service that will switch
+### Requirement: Small evidence is a warning
 
-The replay SHALL run through the real door and core on a copy of the service's data, away from the people who use the service. The package and the core SHALL be the published ones that the service runs, equal by hash, with the same version of the comparison rule. The copy SHALL have the service's settings for everything that changes a reply, its time or its memory. Only paths, keys and connections to the outside SHALL differ.
+The status SHALL show how many full comparisons and how many different requests there were. A repeat at the same state SHALL count once. Each of these SHALL be a warning for a person to weigh, and no refusal:
+- fewer than 1,000 full comparisons or 100 different requests among them
+- less than 99.9% equal among the full comparisons and all differences
+- more than one in ten of the core's answers without a full comparison.
 
-#### Scenario: The copy has another setting
+#### Scenario: A few hundred equal comparisons
 
-- **GIVEN** a service that searches pictures
-- **WHEN** the replay ran on a copy with that search turned off
-- **THEN** it allows no switch of that service
+- **GIVEN** a shadow with 300 full comparisons, all equal
+- **WHEN** a person has read the counts and the reasons for the replies without a full comparison
+- **THEN** the command may switch, and the status goes on warning that the evidence is small
 
-### Requirement: A replay sends what the service gets
+#### Scenario: Many reads could not be compared
 
-A replay SHALL send recorded requests in every form that the service gets, states of a session included. A written request SHALL stand in only for a form that is not recorded, and SHALL be marked. One save SHALL run for every 25 requests, before and after a restart of the service and of the core. A read of just that page SHALL follow it at once.
-
-#### Scenario: Nobody recorded a form
-
-- **WHEN** the service gets a form of request that no record holds
-- **THEN** the replay sends a written request of that form, and its report names it as written
-
-### Requirement: A replay reports what the status cannot show
-
-The replay SHALL report the comparisons without repeats, the reads right after a save, the pairs that its own saves made incomparable, the written requests, and the share of each form that the core handed back. Counts that came with the copied state SHALL be left out.
-
-#### Scenario: A save of the replay moves a page
-
-- **WHEN** a save of the replay changes a page between the two reads of a pair, so that nothing can compare them
-- **THEN** the report counts that pair by itself, as neither matched nor passed, and not in the one in ten
-
-### Requirement: A replay compares what follows a save
-
-For the second and the third result, the replay SHALL repeat a save and the read after it until the pair is fully compared. At least 40 reads right after a save SHALL be fully compared for each command, and all of them SHALL be equal. For recalls, one more SHALL ask right after a save about another subject. The report SHALL name each pair that stays without a full comparison, and a person SHALL explain it before the switch.
-
-#### Scenario: The core answers from older rows
-
-- **WHEN** the core answers wrongly right after a save, and that save makes the pair incomparable
-- **THEN** the replay saves and reads again until the pair is compared, and the difference forbids the switch
-
-#### Scenario: No repeat settles a pair
-
-- **WHEN** a read right after a save never gets a full comparison, and nobody has explained that pair
-- **THEN** the command does not switch
+- **WHEN** the core answered 100 reads, and 11 of them could not be compared because the store moved or what they leave to record is unknown
+- **THEN** the status names that as a warning, with the count by reason, and a person reads the reasons before the switch
+- **AND** none of the 11 counts as equal
 
 ### Requirement: A service switches on its own evidence
 
-A switch SHALL belong to one service and rest on a replay on a copy of that service. Every release SHALL ship it `off`. A shadow on the service that people use SHALL NOT be a condition. A blocking difference that such a shadow found SHALL forbid the switch, in later releases too, until it is explained and repaired, or shown by name not to be the core's.
-
-#### Scenario: The evidence comes from another service
-
-- **WHEN** one service has all three results for a command, and another service has none
-- **THEN** only the first may switch, and the default of the next release stays `off`
+A switch SHALL belong to one service and rest on what that service compared. A default of `on` for every service SHALL need a decision that this change records. A blocking difference that a shadow or a sample found SHALL forbid the switch, in later releases too, until it is explained and repaired, or shown by name not to be the core's.
 
 #### Scenario: An upgrade hides a difference
 
@@ -341,7 +294,7 @@ When a sampled reply differs in a class that forbids a switch, both sides SHALL 
 
 ### Requirement: Only clean comparisons of another release or the owner bring a withdrawn command back
 
-A command that went back to Python, for a confirmed difference or by the owner, SHALL stay there until the release ends or the owner clears it. In the next release Python SHALL still answer it, although its switch says `on`, and the core SHALL answer copies of its reads to compare. The core SHALL serve it again once that release's comparisons hold no reason that forbids a switch and no undecided `governance` difference, or once the owner clears it. A restart of the door SHALL NOT bring it back.
+A command that went back to Python, by itself or by the owner, SHALL stay there until the release ends or the owner clears it. In the next release Python SHALL still answer it, although its switch says `on`, and the core SHALL answer copies of its reads to compare. The core SHALL serve it again once `blocks_a_switch` of that release is empty, its warnings included, and no `governance` difference is undecided, or once the owner clears it. A restart of the door SHALL NOT bring it back.
 
 #### Scenario: The door starts again
 
@@ -356,7 +309,7 @@ A command that went back to Python, for a confirmed difference or by the owner, 
 
 #### Scenario: The next release proves itself
 
-- **WHEN** the comparisons of the next release hold no reason that forbids a switch any more, and no undecided `governance` difference
+- **WHEN** the comparisons of the next release hold no reason that forbids a switch any more, no warning, and no undecided `governance` difference
 - **THEN** the core serves the command again, also after the core's door starts again, and its replies are compared as before
 
 #### Scenario: The owner brings the command back
@@ -386,32 +339,23 @@ The service's owner SHALL be able to give a command back to Python without a res
 
 ### Requirement: The status names every reason that forbids a switch
 
-The shadow's status SHALL name every reason that forbids a command's switch, apart for the running release, which decides:
-- a difference in what a caller may see, in what a reply says or in what it tells of a failed save, and any class that the repository does not explain
-- fewer than 1,000 full comparisons or 100 different requests among them
-- less than 99.9% equal among the full comparisons and all differences
-- more than one in ten of the core's answers without a full comparison.
+The shadow's status SHALL name every reason that forbids a command's switch, apart for the running release, which decides: a difference in what a caller may see, in what a reply says or in what it tells of a failed save, and any class that the repository does not explain.
 
 #### Scenario: Every reply says something else
 
 - **WHEN** the core's replies hold another body, row, total or order than Python's
 - **THEN** the status names that difference as a reason that forbids the switch
 
-#### Scenario: Nothing was compared yet
+#### Scenario: Little was compared yet
 
-- **WHEN** a command has fewer comparisons than a switch needs, and none of them differs
-- **THEN** the status says that it does not know yet whether the command may switch
+- **WHEN** a command has fewer than 1,000 full comparisons, and none of them differs
+- **THEN** the status names the small evidence as a warning
+- **AND** without a single full comparison the command does not switch
 
 #### Scenario: One reply is silent about a failed save
 
 - **WHEN** Python's reply tells the caller that a save failed, the core's reply does not, and both do so again when they are asked once more
 - **THEN** the status names that difference as a reason that forbids the switch
-
-#### Scenario: Many reads could not be compared
-
-- **WHEN** the core answered 100 reads, and 11 of them could not be compared because the store moved or what they leave to record is unknown
-- **THEN** the status names that as a reason that forbids the switch, with the count by reason
-- **AND** none of the 11 counts as equal
 
 ### Requirement: The comparisons count what the core answered
 
