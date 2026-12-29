@@ -1330,15 +1330,21 @@ class Shadow:
                 for served, worker_ms, door_ms, least in reads]) for budget in sorted({*_BUDGETS_MS, own})}
 
 
+#: The parts of a read's time in the door that come after its engine answered (``read_door.Attempt.lap``).
+_AFTER_THE_ENGINE = ("filter", "receipt", "back", "reply", "send")  # nosemgrep: ep-word-set -- the door's own names
+
+
 def _timed(command: str, rows: list[tuple[Any, ...]]) -> list[tuple[bool, float, float, float]]:
     """Each read as whether the door served it, the worker's time, the door's, and the smallest budget that it needed. One
-    that was served needs what the door keeps from the engine as well (``read_door_serve._ask``)."""
+    that was served needs what the door keeps from the engine as well (``read_door_serve._ask``), from the moment when the
+    engine had answered."""
     from .read_door_serve import kept_ms
 
     kept, reads = kept_ms(command), []
     for served, worker_ms, door_ms, timings in rows:
         spent = json.loads(timings or "{}")
-        least = max(door_ms, spent.get("frame", 0) + spent.get("engine", 0) + kept) if served else door_ms
+        until_answered = sum(ms for part, ms in spent.items() if part not in _AFTER_THE_ENGINE)
+        least = max(door_ms, until_answered + kept) if served else door_ms
         reads.append((bool(served), worker_ms, door_ms, least))
     return reads
 

@@ -135,6 +135,7 @@ def dispatch(command: Any, *injected: Any, **kwargs: Any) -> dict[str, Any]:
     attempt = read_door.ATTEMPT.get()
     if attempt is None:
         raise Pass("not_dispatched")
+    attempt.lap("call")
     arguments = {name: value for name, value in kwargs.items() if name not in _DISPATCH_KEYWORDS}
     try:
         with principal.invocation_scope():
@@ -271,7 +272,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
     from .read_door_process import DOOR
     from .working_set_heat import _observed_client
 
-    started = time.monotonic()
+    attempt.lap("place")
     _forget(root)
     records, search, recall = (command.name == name for name in (
         "record_memory", read_door_search.COMMAND, read_door_recall.COMMAND))
@@ -283,13 +284,12 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
         held = replace(held, faces=read_door_search.face_stamp(root))
     with ownership.read_scope(root) as owners:
         before = read_door_search.commits(root) if search or recall else None
-        answer = _ask(attempt, held, command, root, arguments, started)
+        answer = _ask(attempt, held, command, root, arguments)
         vocabulary = answer.reply.get("vocabulary_delta") if recall else None
         if records and DOOR.listing != "warmed" and any(egress._artifact_texts(answer.reply, False)):  # noqa: SLF001
             # The release step looks up the names in such text, and `_forget` has dropped the door's table of all files.
             # The worker keeps its own.
             raise Pass("names_unlisted")
-        filtering = time.monotonic()
         # What the caller would see of a page that must not leave. A search names many pages, and shows some beside a hit.
         shown = read_door_search.logged_paths(answer) if search else None
         paths = [] if search or recall else list(dict.fromkeys(record["path"] for record in answer.records))
@@ -368,9 +368,8 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
             result = {**coverage, **result}
             if _reply_bytes(result) > read_door.REPLY_BYTES:
                 raise Pass("reply_too_large")
-            attempt.timings["filter"] = (time.monotonic() - filtering) * 1000
+            attempt.lap("filter")
 
-            receipt = time.monotonic()
             allowance = request_budget.ReadCheckpoint(
                 request_budget.RequestBudget(seconds=RECEIPT_SECONDS), bound_disclosure=True)
             # First, so that a pass writes no receipt at all; then again inside each append (`_checked_write`).
@@ -388,7 +387,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                         egress.emit_boundary_receipt(collector, write=_checked_write(attempt, held, root))
             except (egress.ReceiptUnavailableError, receipts.ReceiptError, request_budget.ReadBudgetExhausted):
                 raise Pass("receipt") from None
-            attempt.timings["receipt"] = (time.monotonic() - receipt) * 1000
+            attempt.lap("receipt")
             call_ledger.note_released_items(egress.released_item_count(collector, result))
     intents = [intent for intent in answer.intents if intent["kind"] != "correction_check"]
     if recall:
@@ -540,8 +539,8 @@ def kept_ms(command: str | None) -> int:
     return sum(_PARTS_MS.get(command or "", (RELEASE_MS, read_door.ENGINE_LATE_MS)))
 
 
-def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, arguments: dict[str, Any],
-         started: float) -> read_engine_client.EngineReply:
+def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, arguments: dict[str, Any]) -> (
+        read_engine_client.EngineReply):
     """The engine's answer to one read of the owner's, or ``Pass``."""
     from . import deferred_index, read_door_recall, read_door_search, read_engine_recall_day
     from .collection_store import connection
@@ -584,7 +583,7 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
             more, answers = [*more, *files], read_engine_recall_day.answers(root, args.get("purpose"))
     else:
         waits_until = time.monotonic() + (attempt.remaining_ms() - reserved_ms - ENGINE_MS) / 1000
-        args, state = _records_frame(root, given, waits_until)
+        args, state = _records_frame(attempt, root, given, waits_until)
         titles = state["records"]["titles"]
         more = [titles["names"]["file"]] if titles and titles["names"] else []
     store = connection.store_path(root)
@@ -592,8 +591,7 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
              for path in (store, deferred_index.store_path(root), *(store.parent / name for name in more))
              if path.exists()}
     who = read_engine_client.principal_frame(root, effective_principal())
-    asked = time.monotonic()
-    attempt.timings["frame"] = (asked - started) * 1000  # of a read that comes too late as well
+    attempt.lap("frame")  # of a read that comes too late as well
     budget = attempt.remaining_ms() - reserved_ms
     if budget <= 0:
         raise Pass("budget")
@@ -609,8 +607,9 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
         digests=digests, state=state, answer=answers, rehearsal=attempt.rehearsal,
     )
     if answer.status == "fallback":
+        attempt.lap("no_engine")
         raise Pass(answer.reason or "engine_gone")
-    attempt.timings["engine"] = (time.monotonic() - asked) * 1000
+    attempt.lap("engine")
     if not answer.served:
         raise Pass(answer.reason or "engine_error")
     return answer
@@ -651,16 +650,19 @@ def _page_frame(command: Any, root: Path, given: dict[str, Any]) -> tuple[dict[s
     }
 
 
-def _records_frame(root: Path, given: dict[str, Any], waits_until: float) -> tuple[dict[str, Any], dict[str, Any]]:
+def _records_frame(attempt: read_door.Attempt, root: Path, given: dict[str, Any],
+                   waits_until: float) -> tuple[dict[str, Any], dict[str, Any]]:
     """The arguments and the state that the engine reads records by. ``waits_until`` ends every wait, and Python then
     answers: the engine gives a whole answer or none."""
     from .collection_store import runtime
     from .command_surface import serves_no_rendered
 
+    attempt.lap("frame")
     while saves := runtime.owed_to_request(root, given.get("collection")):
         if time.monotonic() >= waits_until:
             raise Pass("saves_pending")
         time.sleep(SAVES_LOOK_SECONDS)
+    attempt.lap("saves")
     if saves is None:
         raise Pass("saves_unknown")
     return given, {"records": read_engine_client.records_frame_state(

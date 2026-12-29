@@ -273,13 +273,28 @@ class Attempt:
     noted: list[dict[str, Any]] | None = None
     #: How to give back what this reply claimed, when it does not leave after all (``read_door_recall.told_once``).
     taken: list[Callable[[], Any]] = field(default_factory=list)
+    #: How long each part of it took, in milliseconds (``lap``), in this order: ``arrive`` (its body and its route),
+    #: ``sign_in``, ``trace``, ``call`` (to the tool's thread), ``place`` (a reader place and the read gate), ``frame``
+    #: (what the engine is asked with) and in it ``saves`` (the wait for those of the same login), ``engine`` or, when it
+    #: gave no answer, ``no_engine``, ``filter`` (with the release check), ``receipt``, ``back`` (from that thread),
+    #: ``reply`` (the sign-in's second look and the reply's own checks) and ``send``. A read that ends as a pass ends in
+    #: ``pass``, which holds what was left of the part that it ended in.
     timings: dict[str, float] = field(default_factory=dict)
+    #: When the last of those parts ended.
+    lapped: float = 0.0
     #: The owner's fixed credential that came through the tunnel with this request, for the worker to log once the reply
     #: left. No part of what a comparison reads.
     transit: str | None = None
 
     def elapsed_ms(self) -> float:
         return (time.monotonic() - self.started) * 1000
+
+    def lap(self, part: str) -> None:
+        """End one part of the time in the door here. It takes what passed since the part before it ended, and a second
+        lap of the same name adds to the first. So the parts of a read make up its whole time, whatever ran in it."""
+        now = time.monotonic()
+        self.timings[part] = self.timings.get(part, 0.0) + (now - max(self.lapped, self.started)) * 1000
+        self.lapped = now
 
     def remaining_ms(self) -> float:
         """What is left of the budget. A door that stood still gets its request late, and then less is left than it
@@ -308,6 +323,13 @@ class Attempt:
 
 #: The request this context serves in the door process; None in every other process.
 ATTEMPT: ContextVar[Attempt | None] = ContextVar("evermatter_read_door_attempt", default=None)
+
+
+def lap(part: str) -> None:
+    """End one part of the time of the request that this context serves in the door (``Attempt.lap``)."""
+    if (attempt := ATTEMPT.get()) is not None:
+        attempt.lap(part)
+
 
 #: The pass of a call that no core answers, such as a save. Python then serves its own work and stands in for nobody.
 NOT_A_READ = "not_a_read"

@@ -751,6 +751,38 @@ def test_a_reply_leaves_only_while_the_ingress_waits_for_it(on, offered, until, 
     assert on.in_door == ["read_page"] and len(on.recorded) == (way == b"served")
 
 
+def test_the_parts_of_the_time_in_the_door_make_up_all_of_it(on, monkeypatch):
+    """Catches a wait in the door that the status gives no name, and a read that ran out of time without a word of where."""
+    monkeypatch.setattr(DOOR, "_spent", {})
+
+    def slowly(end):
+        def engine(attempt):
+            attempt.command = "read_memory"
+            time.sleep(0.02)
+            attempt.lap("engine")
+            time.sleep(0.02)
+            return end(attempt)
+        return engine
+
+    async def scenario():
+        async with on:
+            on.engine = slowly(leaves_a_row)
+            assert await on.read() == "served"
+            on.engine = slowly(passes_for("budget"))
+            assert await on.read() == "budget"
+
+    asyncio.run(scenario())
+    found = DOOR.status()
+    spent = {line["end"]: line["parts"] for line in found["spent_ms"]}
+    assert list(spent["served"]) == ["arrive", "engine", "reply", "send", "wall"]
+    assert list(spent["budget"]) == ["arrive", "engine", "pass", "send", "wall"]
+    for end, last in (("served", "reply"), ("budget", "pass")):
+        means = {part: ms["mean"] for part, ms in spent[end].items()}
+        assert means["engine"] >= 20 and means[last] >= 20
+        assert means.pop("wall") == pytest.approx(sum(means.values()), abs=0.1)
+    assert found["timings_ms"] == spent["served"], "the replies that left"
+
+
 def test_a_read_runs_until_its_rows_are_in_the_queue(on, monkeypatch):
     """Catches a door that ends between a reply and its rows: the caller got the reply, and no row says so."""
     assert DOOR.idle()

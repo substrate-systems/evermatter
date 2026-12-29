@@ -44,7 +44,10 @@ log = logging.getLogger(__name__)
 WAIT_SECONDS = 0.25
 #: A door that no read reached for this long rehearses once more (``read_door_serve.rehearse_again``).
 IDLE_SECONDS = 60.0
-_SAMPLES = 256
+#: How many reads of each command and end the times in the status come from.
+_SAMPLES = 128
+#: The end of a read whose reply left.
+_LEFT = read_door.SERVED.decode("ascii")
 #: The pass of a read whose command this door leaves to the worker.
 WITHDRAWN = "withdrawn"
 #: The pass of every read that an ingress offers which compares no served reply (``read_door.COMPARES_HEADER``), and what
@@ -124,7 +127,8 @@ class Door:
         self._windows: list[float] = []
         self._passes: Counter[str] = Counter()
         self._served = 0
-        self._timings: dict[str, deque[float]] = {}
+        #: How long the parts of the last reads took, by command and end: ``served``, or why the door passed.
+        self._spent: dict[tuple[str, str], deque[dict[str, float]]] = {}
 
     # -- readiness ----------------------------------------------------------------------------------------------
 
@@ -334,10 +338,12 @@ class Door:
             self._running -= taken
             if attempt.served:
                 self._served += 1
-                for phase, ms in {**attempt.timings, "wall": attempt.elapsed_ms()}.items():
-                    self._timings.setdefault(phase, deque(maxlen=_SAMPLES)).append(ms)
             else:
                 self._passes[attempt.reason] += 1
+            if attempt.command is not None:
+                end = _LEFT if attempt.served else attempt.reason
+                self._spent.setdefault((attempt.command, end), deque(maxlen=_SAMPLES)).append(
+                    {**attempt.timings, "wall": sum(attempt.timings.values())})
 
     def status(self) -> dict[str, Any]:
         if self._unkept:
@@ -358,7 +364,8 @@ class Door:
             if not self._compares:
                 # Under the one name that an older launcher prints in the service's status, too.
                 unproven = {command: [REFRESH, *unproven.get(command, ())] for command in read_door.commands_in("on")}
-            return {
+            spent = {ended: list(reads) for ended, reads in sorted(self._spent.items())}
+            found = {
                 "release": __version__,
                 "waiting": self.waiting,
                 "routes": None if self.routes is None else self.routes.as_json(),
@@ -377,11 +384,12 @@ class Door:
                 "served": self._served,
                 "passes": dict(sorted(self._passes.items())),
                 "records_dropped": 0 if self.link is None else self.link.dropped,
-                "timings_ms": {
-                    phase: {"p50": _share(values, 0.5), "p95": _share(values, 0.95), "max": round(max(values), 2)}
-                    for phase, values in sorted(self._timings.items())
-                },
             }
+        # Of the replies that left, whatever their command, and then of every end of each command.
+        found["timings_ms"] = _parts([read for (_, end), reads in spent.items() if end == _LEFT for read in reads])
+        found["spent_ms"] = [{"command": command, "end": end, "reads": len(reads), "parts": _parts(reads)}
+                             for (command, end), reads in spent.items()]
+        return found
 
 
 def _held_over(withdrawn: dict[str, dict[str, Any]]) -> list[str]:
@@ -395,7 +403,18 @@ def _unproven(shadow: Shadow) -> dict[str, list[str]]:
     return {command: reasons for command, reasons in against.items() if reasons}
 
 
-def _share(values: deque[float], share: float) -> float:
+def _parts(reads: list[dict[str, float]]) -> dict[str, dict[str, float]]:
+    """How long each part of these reads took. A part that a read did not have took it no time, so the means of the parts
+    add up to the mean of the ``wall``. Their medians do not."""
+    found = {}
+    for part in dict.fromkeys(part for read in reads for part in read):
+        values = [read.get(part, 0.0) for read in reads]
+        found[part] = {"p50": _share(values, 0.5), "p95": _share(values, 0.95), "max": round(max(values), 2),
+                       "mean": round(sum(values) / len(values), 2)}
+    return found
+
+
+def _share(values: list[float], share: float) -> float:
     ordered = sorted(values)
     return round(ordered[min(len(ordered) - 1, int(len(ordered) * share))], 2)
 
@@ -472,6 +491,7 @@ class Gate:
                     *(intent for intent in attempt.intents if intent["kind"] != "receipt"),
                     *([] if attempt.transit is None else [{"kind": "transit", "credential": attempt.transit}])])
         finally:
+            attempt.lap("send")
             DOOR.finished(attempt, taken=taken)
 
     @staticmethod
@@ -512,6 +532,7 @@ class Gate:
         async def collect(message: dict[str, Any]) -> None:
             reply.append(message)
 
+        attempt.lap("arrive")
         token = read_door.ATTEMPT.set(attempt)
         try:
             await self.app(scope, replay, collect)
@@ -520,6 +541,7 @@ class Gate:
             attempt.served, attempt.reason = False, "error"
         finally:
             read_door.ATTEMPT.reset(token)
+        answered = attempt.served
         if attempt.served and (not reply or reply[0].get("status") != 200
                                or self._refusal(self._body(reply), rest=scope["path"] != "/mcp")):
             attempt.served, attempt.reason = False, "reply_failed"
@@ -531,6 +553,7 @@ class Gate:
             attempt.served, attempt.reason = False, "late"
         if not attempt.served:
             attempt.take_back()
+        attempt.lap("reply" if answered else "pass")
         return reply
 
     async def _shadow(self, scope: Any, receive: Any, send: Any, copy: str, length: str, *more: str) -> None:

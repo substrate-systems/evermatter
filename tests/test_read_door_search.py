@@ -324,12 +324,13 @@ def test_a_copy_without_a_place_says_nothing_of_a_caller_who_has_one(shadow):  #
 
 def test_a_copy_counts_as_served_only_within_the_time_that_a_live_engine_gets(shadow):  # noqa: F811
     """Catches a budget that looks long enough because a copy's engine may answer in the time that a live read keeps for
-    the release and the receipt, and a budget in the list that leaves a live engine nothing."""
+    the release and the receipt, or because nobody counts the time before the engine is asked, and a budget in the list
+    that leaves a live engine nothing."""
     kept = read_door_serve.RELEASE_MS + read_door.ENGINE_LATE_MS
     waited = {}
     for late, name in enumerate(("read_memory", "ask_memory")):
         shadow.keep([Read(name, compared=read_door_shadow.Compared("same"), input="a", worker_ms=3000, door_ms=700,
-                          timings={"frame": 20, "engine": 1000 - kept - 20 + late})], [])
+                          timings={"sign_in": 30, "frame": 20, "engine": 1000 - kept - 50 + late, "filter": 200})], [])
         waited[name] = shadow.summary()[name]["if_on_ms"]
     assert waited["read_memory"]["budget_1000"]["p50"] == 700
     assert waited["ask_memory"]["budget_1000"]["p50"] == 700 + 3000, "the engine was one millisecond late"

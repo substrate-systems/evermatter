@@ -447,7 +447,7 @@ def test_a_shadowed_read_runs_the_whole_flow_and_leaves_no_receipt(ask, door, va
     attempt = ask.attempts[-1]
     (noted,) = (intent for intent in attempt.intents if intent["kind"] == "receipt")
     assert noted["event"] == kept["event_type"] and noted["payload"].items() <= kept.items()
-    assert {"frame", "engine", "filter", "receipt"} <= attempt.timings.keys()
+    assert list(attempt.timings) == ["call", "place", "frame", "engine", "filter", "receipt"]
     assert door()[0] == "not_a_read"
 
 
