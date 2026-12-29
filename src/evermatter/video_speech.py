@@ -7,7 +7,6 @@ reader, so its release, its withheld spans and its record of the release hold he
 from __future__ import annotations
 
 import logging
-import re
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +47,8 @@ def in_window(vault_root: Path, video: str, start: float | None, end: float | No
         return {}  # What is left of the request belongs to the pictures.
     try:
         return _in_window(vault_root, video, start, end)
+    except FileNotFoundError:
+        return {}  # A video without a page is an ordinary state.
     except (Exception, request_budget.ReadBudgetExhausted) as failure:  # noqa: BLE001 - whatever failed, the pictures stand
         log.warning("the words of a video window were left out: %s", type(failure).__name__)
         return {}
@@ -81,8 +82,8 @@ def _in_window(vault_root: Path, video: str, start: float | None, end: float | N
         elif left > 0:
             shown["text"] = line.text
             if len(line.text) > left:
-                # No part of a word: half a password would pass the filter that masks a whole one.
-                shown["text"] = re.sub(r"[!-~]+\Z", "", line.text[:left]).rstrip()
+                # Half a password would pass the filter that masks a whole one.
+                shown["text"] = preserve.whole_words(line.text, left)
             left -= len(line.text)
             if not shown["text"]:
                 break

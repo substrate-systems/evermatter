@@ -27,6 +27,8 @@ from types import MappingProxyType
 from typing import Any
 
 from . import private_state, public_page_reads, public_page_text, public_page_words
+from .governance import raw_protection
+from .governance.principal import effective_principal
 from .page_read_spending import Limits, PageReader, PageReadRefused, Supplier
 from .public_page_reads import Read
 from .supplier_credit_ledger import CreditLedgerUnavailable
@@ -108,6 +110,10 @@ def read_public_page(
 ) -> dict[str, Any]:
     if why := _why_not():
         raise ValueError(f"PUBLIC_PAGES_UNAVAILABLE: {why}")
+    if not raw_protection.is_owner(effective_principal()):
+        # The owner pays for each read, and a kept reply shows what the owner read.
+        raise ValueError("PUBLIC_PAGES_OWNER_ONLY: only the owner can read public pages here, because each read counts "
+                         "against the owner's reads of the month. Nothing was read or counted.")
     if looking_for and len(looking_for) > LOOKING_FOR_CHARS:
         raise ValueError(f"LOOKING_FOR: pass one link or a few words, in {LOOKING_FOR_CHARS:,} characters at most. Nothing was read or counted.")
     if read is None:
