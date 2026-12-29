@@ -490,6 +490,11 @@ def fit_basis(packet: dict[str, Any], appended: dict[str, Any], limit: int) -> s
     now = time.time()
     began = _BEGAN.get() if attempt is None else now - attempt.elapsed_ms() / 1000
     inputs = served_context.without_receipt(vocabulary_delta.without_block(packet))
+    # Times that a caller asked for are measured anew by each reader, and only one of the two may hold them
+    # (`read_door_recall._drops_timings`). The size only counts the rest, which is digested already.
+    inputs = {name: value for name, value in inputs.items() if name != "timings"}
+    if isinstance(budget := inputs.get("budget"), dict):
+        inputs["budget"] = {name: value for name, value in budget.items() if name != "serialized_chars"}
     inputs = reply_volatile.normalise({"reply": inputs}, observed=None if began is None else (began, now))["reply"]
     return FIT_BASIS + ":".join(map(_value_digest, ([inputs, appended, limit], packet.get(vocabulary_delta.SCOPE))))
 

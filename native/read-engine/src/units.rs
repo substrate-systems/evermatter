@@ -15,9 +15,10 @@ use crate::calendar;
 use crate::fold::{self, is_space};
 use crate::json::J;
 use crate::links::{quoted, stored, SCHEMES};
-use crate::protocol::Reason;
+use crate::protocol::{Reason, Record};
 use crate::read::Reader;
 use crate::sha256;
+use crate::stored_links;
 use crate::yaml::Y;
 
 /// What opens a unit (`read_engine_unit_state._opens`).
@@ -124,7 +125,7 @@ impl Vocabulary {
 }
 
 /// `semantic_language_registry.normalize_label`. A label that folds here otherwise than in the worker refuses.
-fn label(written: &str) -> Result<String, Reason> {
+pub(crate) fn label(written: &str) -> Result<String, Reason> {
     let label = written.trim_matches(is_space).trim_end_matches(':').trim_matches(is_space);
     let folded = fold::label_key(label).ok_or(Reason::PageUnported)?;
     let parts: Vec<&str> =
@@ -658,9 +659,13 @@ impl<'a> Units<'a> {
         gone.filter(hex).map_or(Found::Nothing, |fingerprint| Found::Gone(fingerprint.to_owned()))
     }
 
-    /// `SemanticUnitReadResponse.as_dict`: the unit at an address, its page and the text around it. The second value
-    /// says whether the unit was found and its page is current.
-    pub fn one(&self, reader: &Reader, asked: &str, frontmatter: &Y) -> Result<(Vec<(String, J)>, bool), Reason> {
+    /// `SemanticUnitReadResponse.as_dict`: the unit at an address, its page and the text around it, then the links
+    /// that the store keeps from it. The second value says whether the unit was found and its page is current; the
+    /// third holds the other pages that the links name.
+    pub(crate) fn one(
+        &self, reader: &Reader, asked: &str, frontmatter: &Y,
+    ) -> Result<(Vec<(String, J)>, bool, Vec<Record>), Reason> {
+        let (mut links, mut named) = (None, Vec::new());
         let mut fields = vec![("unit_ref", J::str(asked)), ("parent", self.parent(frontmatter)?)];
         let status = match self.found(asked) {
             Found::Unit(at) => {
@@ -671,7 +676,14 @@ impl<'a> Units<'a> {
                 if self.vocabulary.superseded(frontmatter.get("status"))? {
                     "superseded"
                 } else {
-                    unlinked(reader, &self.source, unit.unit.anchor.as_deref())?;
+                    match unlinked(reader, &self.source, unit.unit.anchor.as_deref()) {
+                        // The gate passes a unit with no name.
+                        Err(Reason::UnitLinks) => {
+                            let anchor = unit.unit.anchor.as_deref().ok_or(Reason::UnitLinks)?;
+                            (links, named) = stored_links::of_unit(reader, self.source.path, frontmatter, anchor)?;
+                        }
+                        other => other?,
+                    }
                     "found"
                 }
             }
@@ -683,7 +695,9 @@ impl<'a> Units<'a> {
             Found::Nothing => "missing",
         };
         fields.insert(0, ("status", J::str(status)));
-        Ok((fields.into_iter().map(|(name, value)| (name.to_owned(), value)).collect(), status == "found"))
+        let mut fields: Vec<_> = fields.into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
+        fields.extend(links);
+        Ok((fields, status == "found", named))
     }
 
     /// `semantic_unit_read._parent_citation`.
@@ -1165,10 +1179,10 @@ pub fn direct(reader: &Reader, address: &str) -> Result<(), Reason> {
     if moved(reader, &[address.to_owned()])?.is_empty() { Ok(()) } else { Err(Reason::NameUnresolved) }
 }
 
-/// Refuses a unit of which the store holds a link. Python shows those links in each read of one unit, or says that it
-/// could not look (`commands._unasked_stored_relationships`), and this port does neither. A unit whose links are all
-/// retired passes where Python's look ends too: when the graph has its page as it is now (`unit_edges._current_parent`).
-/// `parser_current` has already refused a store with rows of another parser.
+/// Refuses a unit of which the store holds a link, or may: then `stored_links::of_unit` looks, as Python shows those
+/// links in each read of one unit or says that it could not. A unit whose links are all retired passes where Python's
+/// look ends too: when the graph has its page as it is now (`unit_edges._current_parent`). `parser_current` has already
+/// refused a store with rows of another parser.
 pub(crate) fn unlinked(reader: &Reader, source: &Source, anchor: Option<&str>) -> Result<(), Reason> {
     if !reader.has_table("store_relationships")? {
         return Err(Reason::UnitLinks);

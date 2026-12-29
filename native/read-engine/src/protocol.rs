@@ -48,7 +48,7 @@ pub enum Reason {
     Unported(&'static str),
     /// The grouped REST arguments ask for a search outside the hook's form.
     SearchRestArgsUnported,
-    /// A REST search names pages in links that the port cannot release by record.
+    /// A REST search shows a link, as it is written, to a page that no release record can name.
     SearchRestLinksUnported,
     /// A search continuation belongs to the worker's governed projection runtime.
     SearchMoreUnported,

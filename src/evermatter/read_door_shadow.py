@@ -72,7 +72,7 @@ _TIMED_ROWS = 1000
 #: Each leaves the engine some time beside what the door keeps for itself.
 _BUDGETS_MS = (500, 1000, 2000, 4000)
 
-#: What a switch needs: this many comparisons, of this many different requests, and so many equal replies among a
+#: What firm evidence has: this many comparisons, of this many different requests, and so many equal replies among a
 #: thousand of them.
 ENOUGH_READS = 1000
 ENOUGH_REQUESTS = 100
@@ -1232,11 +1232,11 @@ class Shadow:
         undecided = sum(seen[reply_judge.GOVERNANCE] for verdict, seen in classes.items() if verdict not in JUDGED)
         more = []
         if verdicts["same"] * 1000 < told * EQUAL_IN_A_THOUSAND:
-            more.append(f"equal replies: {verdicts['same']} of {told}, and a switch needs {EQUAL_IN_A_THOUSAND / 10}%")
+            more.append(f"equal replies: {verdicts['same']} of {told}, below {EQUAL_IN_A_THOUSAND / 10}%")
         if judged < ENOUGH_READS:
-            more.append(f"not known yet: {judged} of the {ENOUGH_READS} comparisons that a switch needs")
+            more.append(f"not known yet: {judged} of the {ENOUGH_READS} comparisons that firm evidence has")
         if inputs < ENOUGH_REQUESTS:
-            more.append(f"not known yet: {inputs} of the {ENOUGH_REQUESTS} different requests that a switch needs")
+            more.append(f"not known yet: {inputs} of the {ENOUGH_REQUESTS} different requests that firm evidence has")
         if uncompared.total() * 100 > answers * NOT_COMPARED_IN_A_HUNDRED:
             more.append(f"too_many_not_compared: {uncompared.total()} of the {answers} answers of the engine ({why})")
         said = [*(f"{kind} differences" for kind in kinds),
@@ -1258,7 +1258,7 @@ class Shadow:
                 + (f"; in {undecided} of them the engine may have sent what the caller may not see"
                    f" ({reply_judge.GOVERNANCE}), and no second read confirmed it: look at them before a switch"
                    if undecided else "")
-                + (f"; what forbids a switch: {'; '.join(said)}" if said else "; nothing here forbids a switch")),
+                + (f"; to weigh before a switch: {'; '.join(said)}" if said else "; nothing here forbids a switch")),
             "since": None if since is None else datetime.fromtimestamp(since, UTC).isoformat(timespec="seconds"),
             "reads": reads,
             "answered": _part(answered, reads),
