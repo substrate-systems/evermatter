@@ -94,7 +94,7 @@ h3 { font-size: .86rem; letter-spacing: .08em; text-transform: uppercase; }
 .section-note.truncated::before { content: "Truncated · "; font-weight: 700; }
 .section-note.empty::before { content: "Empty · "; font-weight: 700; }
 .timeline { list-style: none; padding: 0 0 0 1rem; border-left: 2px solid var(--accent); }
-.timeline li { position: relative; margin: 0 0 1.4rem 1rem; }
+.timeline li { position: relative; margin: 0 0 1.4rem 1rem; overflow-wrap: anywhere; }
 .timeline li::before { content: ""; position: absolute; left: -2.42rem; top: .3rem; width: .72rem; height: .72rem; border: 2px solid var(--accent); border-radius: 50%; background: var(--surface); }
 
 dialog { width: min(640px, calc(100vw - 2rem)); color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: .8rem; box-shadow: var(--shadow); }

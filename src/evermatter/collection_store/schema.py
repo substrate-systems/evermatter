@@ -1717,7 +1717,7 @@ def ensure_schema(conn: Connection) -> int:
         except BaseException as error:
             rollback(conn)
             if isinstance(error, DBAPIError):
-                raise error.orig from error
+                raise error.orig from None  # its wrapper names it as its cause: `from error` would close a circle
             raise
     finally:
         if migrating and enforced:

@@ -383,7 +383,23 @@ def configure_logging(
     root.addHandler(handler)
     if process in ("server", "door"):
         _silence_uvicorn_access()
+        _log_plain_tracebacks()
     return handler if isinstance(handler, _QueuedRotatingFileHandler) else None
+
+
+def _log_plain_tracebacks() -> None:
+    """Make fastmcp log an error with the standard library's traceback, not with rich's.
+
+    fastmcp logs a failed tool call on the event loop. rich follows `__cause__` and keeps no list of what it has
+    seen, so one error whose causes form a circle would stop every call and fill the memory. The standard library
+    ends there.
+    """
+    if (fastmcp := sys.modules.get("fastmcp")) is None:
+        return
+    from fastmcp.utilities.logging import configure_logging as configure_fastmcp
+
+    fastmcp.settings.enable_rich_tracebacks = False
+    configure_fastmcp(level=fastmcp.settings.log_level)
 
 
 def _silence_uvicorn_access() -> None:

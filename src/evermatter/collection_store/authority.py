@@ -620,7 +620,8 @@ def _export_intent(intent):
             or intent.get("verified", True) is not True
             or not all(isinstance(intent[name], str) and intent[name]
                        for name in ("request_id", "plan_id", "expected_marker", "exported_at", "why"))
-            or not isinstance(intent["collections"], list) or not intent["collections"]):
+            # A vault that moved without collections has an empty store, and its export names none.
+            or not isinstance(intent["collections"], list)):
         _invalid()
     for entry in intent["collections"]:
         if (not isinstance(entry, dict) or set(entry) != {"collection_id", "manifest_path", "source_path"}
