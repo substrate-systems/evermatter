@@ -26,7 +26,7 @@ For a login whose signed OAuth client id is a document on `chatgpt.com`, Evermat
 
 ### Requirement: The list does not hang on one sign
 
-When a Cloud request has no client id on `chatgpt.com`, or no valid proof, the server SHALL give the short list if the gateway names the login's client `ChatGPT`. Otherwise it SHALL give the full list, so that a signing fault changes no other client. The server SHALL read that name only from the gateway, and never from the caller.
+When a Cloud request has no client id on `chatgpt.com`, or no valid proof, the server SHALL give the short list if the gateway names the login's client `ChatGPT` or `chatgpt.com`. Otherwise it SHALL give the full list, so that a signing fault changes no other client. The server SHALL read that name only from the gateway, and never from the caller.
 
 #### Scenario: ChatGPT registered in the older way
 
