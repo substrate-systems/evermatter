@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import sqlite3
 import threading
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -215,6 +217,28 @@ def test_queue_returns_typed_warming_without_any_legacy_fallback(
     assert result["groups"] == []
     assert result["retryable"] is True
     assert result["next_action"] == "retry-relation-queue"
+
+
+def test_a_list_that_runs_out_of_time_says_so_and_not_that_it_is_rebuilt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent that hears "warming" waits for a rebuild that nobody runs."""
+    from evermatter import request_budget, review_lookup
+
+    seen = []
+    monkeypatch.setattr(review_lookup, "note_unread", lambda reason: seen.append(reason.why))
+    monkeypatch.setattr(relation_queue, "_graph_was_built", lambda *_args: True)
+    root = tmp_path / "vault"
+    (root / "Knowledge Base").mkdir(parents=True)
+    with closing(sqlite3.connect(":memory:")) as empty:  # every statement of the list fails on it
+        monkeypatch.setattr(epistemic_graph.EpistemicGraphIndex, "_open_read_snapshot", lambda _self: empty)
+        with request_budget.bound_to(60.0):
+            monkeypatch.setattr(request_budget.RequestBudget, "can_afford", lambda *_args: False)
+            result = relation_queue.build_queue(root)
+
+    assert (result["status"], result["retryable"], result["retry_after"]) == ("warming", True, "now")
+    assert "time of this call ended" in result["user_summary"] and "out_of_time" not in result
+    assert len(seen) == 1 and "rebuilt" not in seen[0]
 
 
 @pytest.mark.parametrize(

@@ -12343,13 +12343,12 @@ class EpistemicGraphIndex:
     ) -> tuple[relation_list_measures.PageMeasure | None, bool]:
         """One page's measurement for the suggested-links list, and whether a later read may use it again.
 
-        The measurement is None for a page that is not live.
+        `view` holds the page's summary already. The measurement is None for a page that is not live.
         """
         from . import activation
         from .vocabulary import instances
 
         path = str(row[0])
-        view.hold(path, row[8])
         parent = view.parent(path)
         if parent is None:
             # Missing structural coverage is incomplete, never zero.
@@ -12525,9 +12524,20 @@ class EpistemicGraphIndex:
                         break
                     if position % _RELATION_PAGES_PER_STEP == 0:
                         # One question for the whole block. Asked page by page, each is a read of the store.
-                        view.parents.admit(str(row[0]) for row in rows[position:position + _RELATION_PAGES_PER_STEP])
+                        block = rows[position:position + _RELATION_PAGES_PER_STEP]
+                        view.parents.admit(str(page[0]) for page in block)
+                        block_sources = {
+                            str(page[0]): relation_list_measures.source_key(page[8] or "", page[6]) for page in block
+                        }
+                        unmeasured = [
+                            page for page in block if (kept_page := kept_measures.get(str(page[0]))) is None
+                            or kept_page.source != block_sources[str(page[0])]
+                        ]
+                        for page in unmeasured:
+                            view.hold(str(page[0]), page[8])
+                        view.parents.prefetch(str(page[0]) for page in unmeasured)
                     path = str(row[0])
-                    source = relation_list_measures.source_key(row[8] or "", row[6])
+                    source = block_sources[path]
                     held = kept_measures.get(path)
                     if held is not None and held.source == source and view.allowed(path):
                         measure = held.measure
@@ -12798,10 +12808,12 @@ class EpistemicGraphIndex:
                 ).items()
             }
         except (sqlite3.Error, ValueError, KeyError, TypeError, OSError):
-            if budget is not None and not budget.can_afford(reply_reserve):
+            out_of_time = budget is not None and not budget.can_afford(reply_reserve)
+            if out_of_time:
                 budget.note_truncated(_RELATION_LIST_STAGE)
             return {
                 "status": "warming",
+                **({"out_of_time": True} if out_of_time else {}),
                 "groups": [],
                 "shown": 0,
                 "pages_shown": 0,
