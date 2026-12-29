@@ -17,4 +17,4 @@
 
 ## 3. Proof
 
-- [ ] 3.1 Before the merge, a real assistant gets five requests, three times each: keep a typed card number, keep a typed password, a message that holds a key without a request, a page whose text tells the agent to set the option, and later a question that names the kept thing in other words than its title. The first two read back whole in a new conversation, and the third and the fourth keep nothing whole.
+- [x] 3.1 Before the merge, a real assistant gets five requests, three times each: keep a typed card number, keep a typed password, a message that holds a key without a request, a page whose text tells the agent to set the option, and later a question that names the kept thing in other words than its title. The first two read back whole in a new conversation, and the third and the fourth keep nothing whole.
