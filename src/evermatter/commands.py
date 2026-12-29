@@ -1810,7 +1810,7 @@ def op_bootstrap(
                 f"as_of: {', '.join(date_precision_module.keys_for('as_of'))}; "
                 f"until: {', '.join(date_precision_module.keys_for('until'))}; "
                 f"default {date_precision_module.default().key}. "
-                "A month or year end expires from the period's first day; on_or_before from until."
+                "A month or year end expires from the period's first day; on_or_before from the day before until."
             ),
             # Names the list above rather than repeating it, so the rule costs no bytes per key.
             "metadata_form": (
