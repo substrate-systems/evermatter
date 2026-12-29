@@ -42,6 +42,11 @@ Python derives a page that moved away from the store out of the file at its old 
 then keeps a second item of its classes for good. A served process often renames the file first. The core never reads it. So
 a file that the projector is about to take away is gone here for the derivation, in both twins.
 
+A new relation needs no pass over every page when Python proves that no page uses it. The proof reads a table that a service
+keeps in memory for its own last commit, so a twin whose service just started, or whose last save the core made, may have no
+such table. A save without the proof makes the pass and leaves the same rows, but at later revisions. So here neither twin
+has the proof. `tests/test_vault_store_relation_additions.py` holds the proof itself.
+
 One more thread writes state for a save that is long answered: the vocabulary recovery, which runs when the server
 starts and after the graph changes. `Order.owed` says while it works, so that no step ends in the middle of it.
 """
@@ -95,7 +100,7 @@ class Order:
             write_advice,
         )
         from evermatter.collection_store import runtime
-        from evermatter.vault_store import derivation, projector, read, rederive
+        from evermatter.vault_store import derivation, projector, read, rederive, relation_additions
 
         write_files, advise, publish = projector.Projector.run_pass, write_advice.Run.before, held_fs.publish_bytes
 
@@ -163,6 +168,9 @@ class Order:
             raise AttributeError("find where a pass over every page sizes its commits now")
         pieces = rederive._derive_pieces
         rederive._derive_pieces = lambda *batch, **_limits: pieces(*batch, deadline=None, stop=None)
+        if not hasattr(relation_additions, "prepare"):
+            raise AttributeError("find where a save proves that no page uses its new relation now")
+        relation_additions.prepare = lambda *_save: None
         source = read.page_source
 
         def source_after_files(reader: Any, vault_root: Path, rel: str) -> tuple[bytes, int] | None:

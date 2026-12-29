@@ -656,9 +656,12 @@ def test_the_service_exports_by_the_engine_and_leaves_what_python_does(layout, t
         # A text that only Python writes as YAML, and a refusal of its own; and two saves that only prepare a case.
         "page_unported", "Python: schema_memory args_unported", "Python: manage_memory_file page_unported"}
     for audit in board["audits"].values():
-        # The zip is no page and no row, and no rule of the audit says what an export was asked for.
-        exports = audit["commands"].pop("manage_packs", {})
-        assert not exports or exports["asked"].pop("unchecked") == {"no_rule": audit["saves"]["manage_packs"]}, audit
+        # The zip is no page and no row, so the audit builds each pack once more. A setting that changed after an export leaves
+        # nothing to build it from.
+        exports = audit["commands"].pop("manage_packs")
+        checked, since = exports["asked"]["checked"], exports["asked"].pop("unchecked")
+        assert set(since) == {"settings_changed_since"} and checked > sum(since.values()), audit
+        assert checked + sum(since.values()) == audit["saves"]["manage_packs"], audit
         assert not any(figures["different"] for command in (exports, *audit["commands"].values()) for figures in command.values()), audit
         assert audit["state"] == "checked_pages_equal" or not audit["commands"], audit
         assert audit["state"] != "different" and not audit["saves_unread"], audit
