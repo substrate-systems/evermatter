@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from evermatter import media_readings
+from evermatter import media_readings, semantic_units
 
 pytestmark = pytest.mark.timeout(600)
 
@@ -567,15 +567,17 @@ def test_a_page_whose_header_link_has_an_escape_is_refused_by_name(engine, tmp_p
 
 
 @pytest.mark.parametrize(("marks", "is_derived"), [
-    ({}, True),
-    ({"vault_store_category_limit": "8"}, True),
-    ({"vault_store_category_limit": "32"}, False),
-    ({"vault_store_category_limit": "8", "vault_store_category_limit_pass": "Notes/a.md"}, False),
+    ({}, False),
+    ({"vault_store_category_limit": str(semantic_units.MAX_CATEGORIES)}, True),
+    ({"vault_store_category_limit": str(semantic_units.EARLIER_MAX_CATEGORIES)}, False),
+    ({"vault_store_category_limit": str(semantic_units.MAX_CATEGORIES), "vault_store_category_limit_pass": "Notes/a.md"}, False),
 ], ids=["no limit recorded", "the same limit", "another limit", "an open pass"])
 def test_a_store_whose_rows_follow_another_category_limit_is_pythons(engine, tmp_path, marks, is_derived):
-    """A save by Rust would leave a line that is a unit by today's limit without its row, or give it one too early."""
+    """A save by Rust would leave a line that is a unit by today's limit without its row, or give it one too early. A store
+    that records no limit is one of the releases before the limit rose."""
     store, inputs = pythons_rows(tmp_path, 1, seed=1)
     with closing(sqlite3.connect(store)) as conn, conn:
+        assert conn.execute("DELETE FROM store_meta WHERE key LIKE 'vault_store_category_limit%'").rowcount == 1
         conn.executemany("INSERT INTO store_meta(key, value) VALUES (?, ?)", marks.items())
     result = compared(engine, store, inputs, REFUSED_OF_FEW)
     assert result.returncode == (0 if is_derived else 2), result.stdout + result.stderr
@@ -584,14 +586,15 @@ def test_a_store_whose_rows_follow_another_category_limit_is_pythons(engine, tmp
 
 def test_a_raised_limit_asks_for_the_mark_and_then_takes_the_longer_list(engine, tmp_path):
     """The limit is Python's constant. A second copy of it in Rust would drop the longer lists after Python raises it."""
-    nine = "- [Risk, One, Two, Three, Four, Five, Six, Seven, Eight] nine kinds\n"
-    store, inputs = pythons_rows(tmp_path, 0, 1, {"Notes/harbour-kinds.md": nine})
+    today = semantic_units.MAX_CATEGORIES
+    longer = f"- [{', '.join(['Risk', *(f'Kind {number}' for number in range(today))])}] one kind too many\n"
+    store, inputs = pythons_rows(tmp_path, 0, 1, {"Notes/harbour-kinds.md": longer})
     stated = json.loads(inputs.read_text(encoding="utf-8"))
-    assert stated["max_categories"] == 8
-    inputs.write_text(json.dumps({**stated, "max_categories": 32}), encoding="utf-8")
+    assert stated["max_categories"] == today
+    inputs.write_text(json.dumps({**stated, "max_categories": 2 * today}), encoding="utf-8")
     assert compared(engine, store, inputs).returncode == 2, "the rows of this store are still those of the lower limit"
     with closing(sqlite3.connect(store)) as conn, conn:
-        conn.execute("INSERT INTO store_meta(key, value) VALUES ('vault_store_category_limit', '32')")
+        conn.execute("UPDATE store_meta SET value = ? WHERE key = 'vault_store_category_limit'", (str(2 * today),))
     result = compared(engine, store, inputs, REFUSED_OF_FEW)
     assert result.returncode == 1, result.stdout + result.stderr
     units = next(line for line in result.stdout.splitlines() if line.startswith("semantic_units ")).split()

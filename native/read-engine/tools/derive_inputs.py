@@ -17,8 +17,8 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from evermatter import layout, memory_refs, save_state_rows
-from evermatter.vault_store import ownership, sensitivity_lineage, verify
+from evermatter import layout, memory_refs, save_state_rows, semantic_units
+from evermatter.vault_store import ownership, rederive, sensitivity_lineage, verify
 
 
 def _store_from_files(vault_root: Path, store: Path) -> None:
@@ -35,6 +35,8 @@ def _store_from_files(vault_root: Path, store: Path) -> None:
         conn.executemany("INSERT INTO store_pages VALUES (?, ?, ?)", pages)
         conn.execute("CREATE TABLE store_binaries (path TEXT PRIMARY KEY, sha256 TEXT NOT NULL)")
         conn.execute("CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT)")
+        # As the migration does, which derives its rows from the files too (`rederive.record_derived_from_files`).
+        conn.execute("INSERT INTO store_meta VALUES (?, ?)", (rederive.CATEGORY_LIMIT, str(semantic_units.MAX_CATEGORIES)))
         # Python asks it whose rows a page shows. A vault without a store has its rows in files, so none is there.
         conn.execute("CREATE TABLE collections (collection_id, manifest_path, source_path, layout, view_mode)")
         sensitivity_lineage.create_outside_tables(conn)
