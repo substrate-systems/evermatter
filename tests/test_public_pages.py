@@ -13,7 +13,6 @@ from urllib.parse import parse_qsl, urlsplit
 import pytest
 from _loopback_supplier import loopback_supplier, reply
 from test_agent_upload_handoff import upload_env  # noqa: F401 - the fixture is used by name
-from test_governance_egress import EXTERNAL
 from test_link_acquisition import (  # noqa: F401 - the fixture is used by name
     PAID,
     _call,
@@ -33,7 +32,6 @@ from evermatter import (
     public_page_reads,
     public_pages,
 )
-from evermatter.governance.principal import RequestPrincipal, request_scope
 
 COMMENTS = "/v1/reddit/post/comments"
 POST = "https://www.reddit.com/r/lamps/comments/1abc/a_lamp/"
@@ -115,18 +113,6 @@ def test_an_agent_finds_a_read_does_it_and_goes_to_the_next_page_and_an_item(upl
     assert "color: green" in item["text"] and item["user_summary"].endswith("No read was counted.")
     assert len(site.asked) == 2
     assert leaked([found, first, second, item]) == []
-
-
-def test_a_guest_of_the_server_spends_none_of_the_owners_reads(vault, site):
-    """Defect: any signed-in identity could use up the owner's reads, or see from a kept reply what the owner read."""
-    comments(vault)
-    with request_scope(RequestPrincipal(audience_id=EXTERNAL, surface="mcp")):
-        for ask in ({"looking_for": POST}, {"read": COMMENTS, "options": {"url": POST}, "item": 1},
-                    {"read": COMMENTS, "options": {"url": POST + "?another"}}):
-            with pytest.raises(ValueError, match="PUBLIC_PAGES_OWNER_ONLY") as refused:
-                read(vault, **ask)
-            assert leaked(str(refused.value)) == []
-    assert len(site.asked) == 1 and "used 1 of 500" in comments(vault)["user_summary"]
 
 
 def test_the_same_question_twice_costs_one_read(vault, site):

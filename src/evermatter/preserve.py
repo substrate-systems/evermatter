@@ -2060,10 +2060,15 @@ def preserved_notes(content: str) -> str:
     return notes.removeprefix("## Preserved notes\n").strip()
 
 
+#: The characters of scripts that write words without spaces: Thai and Lao, Burmese, Khmer, and from U+2E80 on all but
+#: Korean, which has spaces.
+_UNSPACED = re.compile("[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u2e80-\u312f\u3190-\ua95f\ua980-\uabff\uf900-\U0010ffff]")
+
+
 def whole_words(text: str, most: int) -> str:
     """The first `most` characters of a longer text, without the part of a word at their end; empty when they hold no
-    whole word. A part of an address would show another address. Scripts that write without spaces, from U+2E80 on, may
-    be cut after any character outside an address."""
+    whole word. A part of an address would show another address. A script without spaces may be cut after any
+    character outside an address."""
     if text[most].isspace():
         return text[:most].strip()
     start = most
@@ -2071,7 +2076,7 @@ def whole_words(text: str, most: int) -> str:
         start -= 1
     address = text.find("://", start, most)
     end = most if address == -1 else address
-    while end > start and text[end - 1] < "\u2e80":
+    while end > start and not _UNSPACED.match(text[end - 1]):
         end -= 1
     return text[:end].strip()
 

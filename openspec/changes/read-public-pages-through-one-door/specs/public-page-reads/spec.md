@@ -147,13 +147,6 @@ A reply SHALL be kept only in the person's own cell or server, for the time that
 
 Each read SHALL reserve its charge before the request and settle the stated charge after it. An account SHALL have one monthly allowance and a brake against fast repetition, on a personal server too. A read that the supplier does not charge SHALL cost the account nothing.
 
-Only the owner of the vault SHALL find or do a read, because each read counts against the owner's allowance and a kept reply shows what the owner read.
-
-#### Scenario: A guest of a personal server asks for a read
-
-- **WHEN** a signed-in person who is not the owner calls the tool
-- **THEN** the call says that only the owner can read public pages here, and nothing is read or counted
-
 #### Scenario: An agent runs in a loop
 
 - **WHEN** it asks for reads faster than the brake allows
