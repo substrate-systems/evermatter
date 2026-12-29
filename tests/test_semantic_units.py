@@ -12,6 +12,7 @@ from evermatter import (
     markdown_relations,
     memory_refs,
     relation_registry,
+    semantic_blocks,
     semantic_language_registry,
     semantic_units,
 )
@@ -1673,3 +1674,20 @@ def test_the_end_of_an_observation_line_reads_as_its_patterns_say() -> None:
     for _ in range(20_000):
         value = "".join(choose.choices(pieces, k=choose.randint(0, 9)))
         assert semantic_units._parse_suffixes(value) == _suffixes_by_pattern(value), repr(value)
+
+
+def test_a_metadata_row_and_a_relation_line_read_as_their_plain_patterns_say() -> None:
+    """Failure caught: a pattern with one way to read a line that takes another key, value or link from it."""
+    plain = (
+        (semantic_blocks._METADATA_RE, r"^\s*[-*+]\s+([A-Za-z0-9 _-]+):\s*(.*)$", 0),
+        (semantic_units._RICH_METADATA_RE, r"^\s*[-*+]\s+([A-Za-z0-9 _-]+)\s*:", re.IGNORECASE),
+        (markdown_relations._LEGACY_RE,
+         r"^\s*[-*+]\s+([a-z][a-z0-9_.-]{1,80})\s*(:?)[ \t]+(\[\[[^\]\n]+\]\])", re.IGNORECASE),
+    )
+    pieces = [" ", "  ", "\t", "\u00a0", "\x1f", "-", "a", "Zz9", "_", ".", ":", "[[Pier]]", "[[a[[b]]", "\u017f", "é", "a" * 79, "b" * 81]
+    choose = random.Random(20261229)
+    for _ in range(20_000):
+        line = choose.choice(["- ", "-", " * ", "+\t"]) + "".join(choose.choices(pieces, k=choose.randint(1, 7)))
+        for pattern, rule, flags in plain:
+            read, expected = pattern.match(line), re.match(rule, line, flags)
+            assert (read and (read.span(), read.groups())) == (expected and (expected.span(), expected.groups())), repr(line)

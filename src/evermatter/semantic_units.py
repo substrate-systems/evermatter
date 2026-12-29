@@ -48,7 +48,8 @@ _ANCHOR_ID = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?"
 _ANCHOR_RE = re.compile(rf"(?:^|[ \t])\^(?P<anchor>{_ANCHOR_ID})$")
 _UNIT_IDENTITY_RE = re.compile(r"unit-[0-9a-f]{64}")
 _RICH_METADATA_RE = re.compile(
-    r"^\s*[-*+]\s+(?P<key>[A-Za-z0-9 _-]+)\s*:", re.IGNORECASE
+    # As `semantic_blocks._METADATA_RE` reads a key, and other white space may stand before the colon.
+    r"^\s*[-*+]\s+(?P<key>(?! )[A-Za-z0-9 _-]++| (?=[^\S ]*+:))\s*+:", re.IGNORECASE
 )
 _TASK_LABELS = frozenset({"", " ", "x", "X", "-"})
 # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
