@@ -617,9 +617,10 @@ The engine runs only once the service's owner has switched it on. That takes two
   queries over REST. A command without its line is off, and `ASK_MEMORY` does not switch the searches over REST. The
   launcher and the worker must both be of a release that has the command's setting.
 
-  Over REST the door answers only the searches that the hook of a coding agent sends to `/api/search_memory`. It gets only the queries and title lookups of `record_memory`. A launcher of an earlier release offers
-  it the saves too. The door passes them on, but one that hangs makes such a save wait. So refresh the launcher before you
-  set `EVERMATTER_READ_DOOR_RECORD_MEMORY_REST=on`.
+  Over REST the door answers only the searches that the hook of a coding agent sends to `/api/search_memory`. Of
+  `/api/record_memory` the launcher offers the door only `query` and `find_title`. A launcher of an earlier release
+  offers it the saves too. The door passes them on, but one that hangs makes such a save wait. So refresh the launcher
+  before you set `EVERMATTER_READ_DOOR_RECORD_MEMORY_REST=on`.
 
   Without the memory grant no engine starts, and the status gives the reason `no_memory_grant`.
   `EVERMATTER_READ_DOOR_MEMORY_MB` limits the door and has a default.

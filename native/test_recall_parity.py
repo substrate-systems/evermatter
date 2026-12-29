@@ -467,6 +467,11 @@ def difference(theirs: dict, ours: dict) -> str:
     return "\n".join(unified_diff(*lines, "python", "engine", n=1, lineterm=""))
 
 
+def days() -> tuple[dt.date, dt.date]:
+    """Today where this process runs, and today in UTC. A recall words some of itself by one or the other."""
+    return dt.date.today(), dt.datetime.now(dt.UTC).date()
+
+
 def at_one_time(theirs: Any, ours: Any) -> Any:
     """The engine's packet with Python's `read_at` where the clock turned between the two answers."""
     if isinstance(theirs, dict) and isinstance(ours, dict):
@@ -586,6 +591,7 @@ def same_parts(
             for args in ({"turn": turn} if isinstance(turn, str) else turn for turn in turns):
                 turn = args["turn"]
                 for _ in range(10):
+                    asked_on = days()
                     kept = await recall(client, args)
                     packet, ask = kept["packet"], functools.partial(engine_fetch, kept) if hook else engine_recall
                     for _ in range(300):
@@ -593,6 +599,9 @@ def same_parts(
                         if served.reason != "warming":
                             break
                         await asyncio.sleep(0.1)
+                    if days() != asked_on:
+                        # Midnight fell between the two answers, so each holds a day of its own: both are asked again.
+                        continue
                     if behind(served):
                         # A pass of the store that ended late leaves the two indexes behind, and only a service folds them
                         # again.

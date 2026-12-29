@@ -448,7 +448,8 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
     query.filters = asked.filters;
     // `open` admitted the vault's owner, whom no connector and no rule limits. No other caller's preview is trimmed.
     query.whole_links = true;
-    if browse && people.is_none() {
+    // A search without words ranks nothing, by people too, so no refusal of a ranker is for it.
+    if browse {
         // The worker prepares a page at a limit below one and shows none.
         if query.asked < 1 {
             return Err(Reason::SearchLimitUnported);
@@ -466,10 +467,9 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
         return Err(Reason::Reranker);
     }
     let cue = referents::Cue::of(&query.text, &search.referents).map_err(specific)?;
-    if browse && people.is_some() {
-        return Ok(Admitted::Ranked(Box::new(Ranked { read, search, query: Some(query), page, units: None, cue, vector: None, pictured: None, people })));
-    }
-    if people.as_ref().is_some_and(|people| people.picture_words) {
+    // Vectors and pictures rank past the pages of the named people, so words with people go back before any encoding.
+    let full_width = search.vectors.is_some() || search.images.is_some();
+    if people.as_ref().is_some_and(|people| people.picture_words || full_width) {
         return Err(Reason::PeopleUnported);
     }
     // Encoding takes most of a search's time, so it happens before the window opens.
@@ -608,7 +608,7 @@ pub fn serve(
         return people::browse(request, admitted, query, window, paths);
     }
     if people.is_some() {
-        people::words_fit(window, search, query.shown)?;
+        people::words_fit(window, query.shown)?;
     }
     // Whatever is missing loads beside the rest, so that one refusal warms all of it.
     let mut cold = false;
