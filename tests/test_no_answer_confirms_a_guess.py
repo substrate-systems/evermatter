@@ -70,8 +70,8 @@ SHELF_TEXT = (f"---\ntype: collection\nexomem_id: {SHELF}\ntitle: Shelf\nsemanti
               "item_schema:\n  natural_key: [label]\n  fields:\n    label: {type: string, required: true}\n"
               "    whole: {type: string}\n    files: {type: array, items: {type: string}}\n"
               f'views:\n  kept:\n    query:\n      filters: [{{column: whole, op: in, value: ["{PAGE}", "{INNER}", plain]}}]\n---\n')
-#: A time, and the number of a request inside the text of an error.
-_CHANGING = re.compile(r'[0-9]{2}(:[0-9]{2})+([.][0-9]+)?|(?<="request_id":")[0-9a-f-]+')
+#: A time with its date, which changes between two calls at midnight, and the number of a request inside an error's text.
+_CHANGING = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2}T)?[0-9]{2}(:[0-9]{2})+([.][0-9]+)?|(?<="request_id":")[0-9a-f-]+')
 _VOLATILE = re.compile(r"mtime|_id$|surfaced|_at$|response|continuity|generation|as_of|elapsed|_ms$|used_chars|remaining")
 
 
