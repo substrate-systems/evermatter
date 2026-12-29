@@ -217,6 +217,8 @@ impl Vocabulary {
             None => widens.then(|| self.ties.too_long.clone()),
         };
         if let Some(widening) = &widening {
+            // Python then searches for these as well, so they count among the values that one search takes.
+            filters.clone().beside(widening.added.len())?;
             let every = list.named.iter().chain(&widening.added).cloned().collect();
             let kinds = list.kinds.take();
             list = Asked { named: list.named, ..self.of(Some(every), kinds) };
@@ -955,5 +957,38 @@ mod tests {
         let counts = statement.query_map(rusqlite::params_from_iter(values), |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
         let counts: Vec<(String, i64)> = counts.collect::<Result<_, _>>().unwrap();
         assert_eq!(counts, [("a.md".to_owned(), 2), ("b.md".to_owned(), 1), ("c.md".to_owned(), 1)]);
+    }
+
+    /// Catches a widened list that the engine gives where Python refuses it for the number of its values, of which the
+    /// ties bring the last ones.
+    #[test]
+    fn the_categories_that_ties_add_count_among_all_values() {
+        let ties: Vec<Value> = (0..63).map(|at| json!([format!("part_{at:02}"), "whole"])).collect();
+        let vocabulary: Vocabulary = serde_json::from_value(json!({
+            "page_cap": 50, "widened_whole": 100, "undated": "0000-00-00", "short_total": 0, "limit_pass": "",
+            "excerpt": 100, "compact_kind": "observation", "invalid": false, "scoped": [], "categories": {}, "kinds": {},
+            "category_labels": {}, "heading_labels": {}, "verdicts": {}, "most_values": 64, "most_chars": 64,
+            "ties": {"kinds": [{"label": "a kind of", "directed": true, "ties": ties}], "ranked": "", "too_long": "",
+                     "most_categories": 64},
+        }))
+        .unwrap();
+        let paging: Paging = serde_json::from_value(json!({
+            "depth": 100, "defaults": {}, "more": null, "more_changed": null, "narrow": null, "list_more": null,
+            "list_more_changed": null, "list_changed": null, "list_changed_summary": "",
+            "refused": {"not_returned": null, "different_search": null, "not_continuable": null},
+        }))
+        .unwrap();
+        // Three lists of 64, one category and the 63 that are tied to it are as many as one search takes: 256.
+        let full = vec![""; 64];
+        let listed = |options: Value| {
+            let args = json!({"types": full, "projects": full, "tags": full, "options": options});
+            vocabulary.asked(&args, 10, &paging).map(|asked| asked.is_some())
+        };
+        assert_eq!(listed(json!({"categories": ["whole"], "widen_categories": true})), Ok(true));
+        assert_eq!(listed(json!({"categories": ["whole"], "kinds": ["rule"]})), Ok(true));
+        assert_eq!(
+            listed(json!({"categories": ["whole"], "kinds": ["rule"], "widen_categories": true})),
+            Err(Stop::HandBack(Reason::ArgsUnported))
+        );
     }
 }

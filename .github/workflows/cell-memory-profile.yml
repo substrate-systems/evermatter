@@ -11,7 +11,7 @@ jobs:
   lane:
     name: one command file
     runs-on: ubuntu-latest
-    timeout-minutes: 182
+    timeout-minutes: 77
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -30,7 +30,7 @@ jobs:
           rc=0
           { uv sync --frozen -q; } > "$RUNNER_TEMP/lane.log" 2>&1 || rc=$?
           export VIRTUAL_ENV="$PWD/.venv" PATH="$PWD/.venv/bin:$PATH"
-          if [ "$rc" = 0 ]; then timeout 170m bash .github/lane-run.sh >> "$RUNNER_TEMP/lane.log" 2>&1 || rc=$?; fi
+          if [ "$rc" = 0 ]; then timeout 65m bash .github/lane-run.sh >> "$RUNNER_TEMP/lane.log" 2>&1 || rc=$?; fi
           echo "EXIT $rc" >> "$RUNNER_TEMP/lane.log"
           echo "outcome $rc"
           exit "$rc"
