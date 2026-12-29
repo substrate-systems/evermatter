@@ -1,4 +1,4 @@
 ---
-title: Sources save on Windows when their place was reserved first
+title: Some sources that failed on Windows now save
 ---
-On Windows, a source whose place was reserved before it was sent is saved now, where before the save was refused and could leave files behind.
+On Windows, some sources that an assistant sent to Evermatter were refused and could leave files behind. They are saved now.
