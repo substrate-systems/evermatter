@@ -297,6 +297,26 @@ def test_a_queued_note_that_needs_a_vocabulary_decision_fails_with_its_text_and_
     assert [item["ref"] for item in write_intake.read(vault)["items"]] == [ref]
 
 
+def test_a_queued_source_whose_header_would_not_read_back_fails_with_its_text(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Realistic failure: the last check before the page is stored ends as an unknown outcome, or drops the text."""
+    from evermatter import add as add_module
+
+    kwargs = {"content": "The kiln stayed at 900 degrees.", "title": "Kiln reading", "source_kind": "session"}
+    _writer, holder = managers
+    with _Hold(holder, vault):
+        _send(_command("remember"), vault, _remember_kwargs(vault, 1))
+        schema = schema_module.load_source_schema(vault)
+        ref = _send(_command("capture_source"), vault, kwargs, injected=(schema,))["queued_write"]["ref"]
+        monkeypatch.setattr(add_module, "yaml_flow_list", lambda values: "[")
+    failed = _wait_for_state(vault, ref, "failed")
+    assert failed["error"]["code"] == "INVALID_FRONTMATTER"
+    assert "nothing was stored" in failed["error"]["message"]
+    assert failed["arguments"]["content"] == kwargs["content"]
+    assert _pages_titled(vault, "Kiln reading") == []
+
+
 def test_a_save_whose_new_term_was_put_off_is_not_told_to_use_choices_that_its_answer_lacks() -> None:
     refusal = write_intake._awaits_vocabulary_decision({
         "mutated": False, "vocabulary_decision": "deferred",

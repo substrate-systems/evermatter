@@ -45,8 +45,9 @@ from typing import Any
 
 import yaml
 
-from . import registry_history, vault
+from . import bounded_yaml, registry_history, vault
 from .kbdir import Layout, is_managed_root_name, managed_root
+from .vocabulary import registry as vocabulary_registry
 
 log = logging.getLogger(__name__)
 
@@ -345,7 +346,7 @@ def shipped_conventions() -> ConventionsRegistry:
     global _SHIPPED
     if _SHIPPED is None:
         raw = shipped_conventions_text()
-        data = yaml.safe_load(raw)
+        data = bounded_yaml.safe_load(raw)
         conventions, findings = _parse_shipped(data)
         if findings:
             # A broken SHIPPED registry is a build defect, not a runtime state.
@@ -392,7 +393,7 @@ def load_conventions(
     if cached is not None and cached[0] == file_digest:
         return cached[1]
     try:
-        data = yaml.safe_load(raw)
+        data = bounded_yaml.safe_load(raw)
     except yaml.YAMLError as exc:
         registry = replace(
             shipped, findings=(_finding("invalid_yaml", "conventions", str(exc)),)
@@ -432,6 +433,8 @@ def save_conventions(
 
     path = override_path(vault_root)
     previous, guard = registry_history.read_previous(Path(vault_root), path, max_bytes=MAX_FILE_BYTES)
+    if rendered is None:  # a restore brings its own text, and is the way to repair the file
+        vocabulary_registry.require_readable(REGISTRY_FILENAME, previous)
     current = load_conventions(vault_root)
     if current.content_hash != expected_hash:
         raise ValueError(

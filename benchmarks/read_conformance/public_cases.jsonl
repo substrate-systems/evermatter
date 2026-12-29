@@ -56,6 +56,7 @@
 {"args": {"turn": "What is the dockside mooring checklist?"}, "fixture": "governed", "id": "recall-names-a-withheld-page", "op": "recall", "principal": "owner"}
 {"args": {"turn": "What do we know about the harbor tides?"}, "fixture": "governed", "id": "recall-in-governed-vault", "op": "recall", "principal": "owner"}
 {"args": {"query": "harbor tide"}, "fixture": "open", "id": "search-query", "op": "search", "principal": "owner"}
+{"args": {"query": "stoneware"}, "fixture": "open", "id": "search-preview-link-cut", "op": "search", "principal": "owner"}
 {"args": {"query": ""}, "fixture": "open", "id": "search-empty-query", "op": "search", "principal": "owner"}
 {"args": {}, "fixture": "open", "id": "search-no-arguments", "op": "search", "principal": "owner"}
 {"args": {"query": "harbor", "types": ["insight"]}, "fixture": "open", "id": "search-by-type", "op": "search", "principal": "owner"}

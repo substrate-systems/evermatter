@@ -864,8 +864,11 @@ def governed_value(
 def _read_yaml_field(fm_text: str, field: str) -> Any:
     """Best-effort: parse the frontmatter block and return field's value (or None)."""
     import yaml
+
+    from . import bounded_yaml
+
     try:
-        parsed = yaml.safe_load(fm_text) or {}
+        parsed = bounded_yaml.safe_load(fm_text) or {}
         if isinstance(parsed, dict):
             return parsed.get(field)
     except yaml.YAMLError:

@@ -1148,7 +1148,7 @@ def has_page_beside(root: Path, rel_path: str) -> bool:
         return False
     names = dict.fromkeys((rel_path, reserved_paths.open_spelling(rel_path), unicodedata.normalize("NFD", rel_path)))
     return any(
-        read.page_exists(root, place) if read.serves(root, place) else _may_be_there(Path(root) / place)
+        read.page_exists(root, place) if find_corpus.stores_page(root, place) else _may_be_there(Path(root) / place)
         for name in names for place in page_places(name))
 
 
@@ -1378,6 +1378,9 @@ def may_inherit(rel_path: str) -> bool:
     """Whether `inheritance_edge` can give the page at `rel_path` a parent, whatever the page says; pure."""
     from .. import extraction_parts, scene_frames
 
+    # A walk asks this of every page. A folder name that ends in a suffix has it in the path, so most pages end here.
+    if extraction_parts.FOLDER_SUFFIX not in rel_path and scene_frames.FRAMES_DIR_SUFFIX not in rel_path.casefold():
+        return False
     page = Path(rel_path)
     return (page.parent.name.casefold().endswith(scene_frames.FRAMES_DIR_SUFFIX)
             or extraction_parts.source_page_for(page) is not None)
