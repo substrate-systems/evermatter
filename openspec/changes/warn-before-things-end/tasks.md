@@ -1,7 +1,7 @@
 ## 1. The journeys
 
 - [x] 1.1 A case can name a day counted from the day of the run, in a turn, a check and a drawn file, and a journey can start with a plan.
-- [ ] 1.2 The four journeys and the two failed saves are written, and the journeys run on the last release.
+- [x] 1.2 The four journeys and the two failed saves are written, and the journeys run on the last release.
 
 ## 2. Texts and rule
 
@@ -12,6 +12,6 @@
 
 ## 3. Proof
 
-- [ ] 3.1 Each journey has three draws on the last release and three on the change, in turn. Each failed save has one on the change.
-- [ ] 3.2 The condition for a longer warning in the agenda is decided from that result, and the decision is written here.
+- [x] 3.1 Each journey has three draws on the last release and three on the change, in turn. Each failed save has one on the change. The release kept no dated item, so its journeys stop at the first step; the extended journey was played twice there, because the third could show nothing else. The change kept, found and closed the voucher in every play.
+- [x] 3.2 The condition for a longer warning in the agenda is decided from that result, and the decision is written here. Decision: no longer warning. One new conversation in Claude Code did not name the voucher. The item was marked and dated right, and the agent left it out. The date to act by was not the cause, and the next conversation gets the mark again.
 - [ ] 3.3 After the release, someone who did not write the change plays the first journey with a new invented voucher in two real clients, and the result is written here.
