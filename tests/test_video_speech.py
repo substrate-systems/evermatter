@@ -121,10 +121,10 @@ def test_times_that_count_from_a_late_sound_say_so(vault: Path) -> None:
 
 
 def test_a_missing_part_leaves_no_old_line_and_marks_a_cut(vault: Path) -> None:
-    page = _saved(vault, "\n".join(f"[{n // 60}:{n % 60:02}] " + "word " * 80 for n in range(0, 3_000, 5)))
+    page = _saved(vault, "\n".join(f"[{n // 60}:{n % 60:02}] " + "word " * 80 for n in range(3_000)))
     extraction_parts.part_path(page, 2).unlink()
     assert video_speech.in_window(vault, VIDEO, 2_900.0, 2_930.0) == {}
-    assert [at for at, _text in _said(video_speech.in_window(vault, VIDEO, 10.0, 12.0))] == [5.0, 10.0]
+    assert [at for at, _text in _said(video_speech.in_window(vault, VIDEO, 10.0, 12.0))] == [9.0, 10.0, 11.0]
     lines = semantic_segments.parse_timed_lines(preserve.extracted_text(page.read_text(encoding="utf-8")))
     across = video_speech.in_window(vault, VIDEO, lines[-1].ts, 2_930.0)
     assert [line["timestamp_sec"] for line in across["spoken"]] == [lines[-2].ts, lines[-1].ts]
