@@ -415,6 +415,18 @@ def test_a_merge_over_the_parser_budget_gets_an_inspection_finding_after_catalog
     assert "bad" not in listed and "alpha" in listed
 
 
+def test_a_skill_that_is_nested_too_deeply_is_told_to_flatten_it(skills_vault):
+    _write(skills_vault, BAD, (
+        "---\nname: bad\ndescription: Use for a nesting check.\nsteps: " + "[" * 100 + "]" * 100 + "\n---\n\n# Check\n"
+    ))
+    _refresh(skills_vault)
+
+    [finding] = [finding for finding in _findings(skills_vault) if finding.path == BAD]
+    assert finding.meta == {"class": skill_findings.INVALID_FRONTMATTER, "reason": skill_serving.FRONTMATTER_LIMIT}
+    assert "nested deeper than 64 levels" in finding.detail and "merge" not in finding.detail
+    assert finding.proposed_fix == "Flatten its lists and mappings."
+
+
 @pytest.mark.parametrize(
     ("line", "reason", "secret"),
     [

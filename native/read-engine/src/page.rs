@@ -71,15 +71,33 @@ pub fn base64(bytes: &[u8]) -> String {
     encoded
 }
 
-/// `record_formats.mint_flat_continuation`.
-pub fn continuation(collection_id: &str, snapshot: &str, fingerprint: &str, offset: usize) -> String {
-    let payload = J::obj([
+/// `record_formats._MAX_TOKEN_PAYLOAD_BYTES`. A token that holds no more than this is within the bound of its own length.
+const MAX_TOKEN_PAYLOAD_BYTES: usize = 4 * 1024;
+
+fn payload(collection_id: &str, snapshot: &str, query: J, offset: usize) -> String {
+    J::obj([
         ("collection_id", J::str(collection_id)),
         ("snapshot", J::str(snapshot)),
-        ("query", J::obj([("qfp", J::str(fingerprint))])),
+        ("query", query),
         ("offset", J::Int(offset as i64)),
     ])
-    .canonical();
+    .canonical()
+}
+
+/// `record_formats.mint_flat_continuation`.
+pub fn continuation(collection_id: &str, snapshot: &str, fingerprint: &str, offset: usize) -> String {
+    token(&payload(collection_id, snapshot, J::obj([("qfp", J::str(fingerprint))]), offset))
+}
+
+/// The continuation of a page that repeats its whole query, which the token then holds. None for one so long that
+/// Python refuses the page.
+pub fn whole_continuation(collection_id: &str, snapshot: &str, query: &J, offset: usize) -> Option<String> {
+    let payload = payload(collection_id, snapshot, query.clone(), offset);
+    (payload.len() <= MAX_TOKEN_PAYLOAD_BYTES).then(|| token(&payload))
+}
+
+/// `record_formats._encode_continuation`.
+fn token(payload: &str) -> String {
     let mut signed = b"exomem.record-continuation.v1\0".to_vec();
     signed.extend(payload.as_bytes());
     let encoded = base64(payload.as_bytes());
@@ -92,8 +110,8 @@ pub fn continuation(collection_id: &str, snapshot: &str, fingerprint: &str, offs
 }
 
 /// The offset of a continuation, or none for a token that this query on this snapshot did not mint: Python
-/// says what is wrong with one.
-pub fn offset(token: &str, collection_id: &str, snapshot: &str, fingerprint: &str) -> Option<usize> {
+/// says what is wrong with one. `minted` gives the token of an offset.
+pub fn offset(token: &str, minted: impl Fn(usize) -> Option<String>) -> Option<usize> {
     let encoded = token.strip_prefix("v1.")?.split('.').next()?;
     let (mut payload, mut bits, mut held) = (Vec::new(), 0u32, 0);
     for byte in encoded.bytes().filter(|byte| *byte != b'~') {
@@ -109,7 +127,7 @@ pub fn offset(token: &str, collection_id: &str, snapshot: &str, fingerprint: &st
         return None;
     };
     let offset = usize::try_from(offset).ok()?;
-    (continuation(collection_id, snapshot, fingerprint, offset) == token).then_some(offset)
+    (minted(offset)? == token).then_some(offset)
 }
 
 /// Takes a page's rows in answer order up to its byte room, plus one row that the exact count may still admit.
@@ -166,14 +184,31 @@ mod tests {
     #[test]
     fn a_continuation_reads_back_only_for_its_own_query_and_snapshot() {
         let (snapshot, query) = ("ab".repeat(32), "cd".repeat(16));
+        let read = |token: &str, snapshot: &str, query: &str| {
+            offset(token, |offset| Some(continuation(CID, snapshot, query, offset)))
+        };
         for page in [0, 7, 1000] {
             let token = continuation(CID, &snapshot, &query, page);
-            assert_eq!(offset(&token, CID, &snapshot, &query), Some(page));
-            assert_eq!(offset(&token, CID, &"0".repeat(64), &query), None);
-            assert_eq!(offset(&token, CID, &snapshot, &"0".repeat(32)), None);
-            assert_eq!(offset(&token[..token.len() - 1], CID, &snapshot, &query), None);
+            assert_eq!(read(&token, &snapshot, &query), Some(page));
+            assert_eq!(read(&token, &"0".repeat(64), &query), None);
+            assert_eq!(read(&token, &snapshot, &"0".repeat(32)), None);
+            assert_eq!(read(&token[..token.len() - 1], &snapshot, &query), None);
         }
-        assert_eq!(offset("junk", CID, &snapshot, &query), None);
+        assert_eq!(read("junk", &snapshot, &query), None);
+    }
+
+    /// Catches a page that goes on under another query, and one that Python refuses because its query is too long.
+    #[test]
+    fn a_continuation_of_a_whole_query_holds_it_up_to_pythons_bound() {
+        let snapshot = "ab".repeat(32);
+        let query = |text: &str| J::obj([("sort_by", J::str(text)), ("columns", J::Null)]);
+        let minted = |text: &str, offset| whole_continuation(CID, &snapshot, &query(text), offset);
+        let token = minted("tons", 7).expect("a short query");
+        assert_eq!(offset(&token, |offset| minted("tons", offset)), Some(7));
+        assert_eq!(offset(&token, |offset| minted("crew", offset)), None);
+        let around = payload(CID, &snapshot, query(""), 7).len();
+        assert!(minted(&"x".repeat(MAX_TOKEN_PAYLOAD_BYTES - around), 7).is_some());
+        assert!(minted(&"x".repeat(MAX_TOKEN_PAYLOAD_BYTES - around + 1), 7).is_none());
     }
 
     #[test]
