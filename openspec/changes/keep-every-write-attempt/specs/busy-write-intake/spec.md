@@ -61,7 +61,7 @@ When the service refuses a covered save after authorization, on any cell, Cloud 
 
 ### Requirement: A queued save is refused when its name moved and no save ahead can have moved it
 
-At the start of a call the intake SHALL begin a bounded reading, without a vault scan, of the page that each page field names. It SHALL NOT delay a save that never reaches an acceptance. When the name leads to another page as the replay starts its operation, the save SHALL be refused with its input kept and SHALL write nothing. The replay SHALL NOT choose a page in place of the name. The operation SHALL run by name when a save ahead that can have written ended meanwhile, when the name leads to no page or to several, or when no page was read. When the queue cannot tell whether such a save ended, the save SHALL stay queued.
+The intake SHALL begin a bounded reading of the page that each page field names when a call starts, and SHALL NOT delay a save that never reaches an acceptance. When a name leads to another page at the replay, and no save ahead that can have written ended meanwhile, the save SHALL be refused with its input kept and SHALL write nothing. The replay SHALL NOT choose a page. Otherwise the operation SHALL run by name.
 
 #### Scenario: Another page takes the name of the intended page
 
