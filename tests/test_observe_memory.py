@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import uuid
 from pathlib import Path
@@ -1947,6 +1948,21 @@ def test_an_end_that_is_still_to_come_is_refused_unless_it_is_a_full_date(tmp_pa
     commands.op_observe_memory(tmp_path, **unit, operation="add", until=later.isoformat())
     saved, = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units
     assert saved.until == later.isoformat() and not date_precision.is_history(saved.until, None, dt.date.today())
+
+
+@pytest.mark.parametrize(("ahead", "accepted"), [(1, True), (2, False)])
+def test_a_day_that_has_only_begun_elsewhere_ends_a_claim_at_once(tmp_path: Path, ahead, accepted) -> None:
+    """A person ahead of this machine's day says "it is over": served as current, the claim would contradict them."""
+    _write_page(tmp_path)
+    bound = (dt.date.today() + dt.timedelta(days=ahead)).isoformat()
+    unit = {"path": PAGE, "category": "fact", "kind": "claim", "content": "Ida Berg worked at the bakery"}
+
+    with contextlib.nullcontext() if accepted else pytest.raises(ValueError, match="INVALID_SEMANTIC_UNTIL"):
+        commands.op_observe_memory(tmp_path, **unit, operation="add", until=f"<={bound}")
+
+    units = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units if accepted else ()
+    assert [(unit.until, date_precision.is_history(unit.until, unit.until_precision, dt.date.today())) for unit in units] == (
+        [(bound, True)] if accepted else [])
 
 
 @pytest.mark.parametrize("operation", ["add", "validate"])

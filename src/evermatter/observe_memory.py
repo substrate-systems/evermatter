@@ -3241,9 +3241,7 @@ def _canonical_check_by(value: str) -> str:
 def _canonical_date(value: str, key: str) -> str:
     candidate = semantic_units.calendar_date(value)
     if candidate is None and key == "until" and (ended := date_precision.past_end(value)):
-        # The day that a person names can be ahead of this machine's.
-        ahead = dt.timedelta(days=value.strip().startswith(date_precision.UPPER_MARK))
-        if not date_precision.is_history(*ended, dt.date.today() + ahead):
+        if not date_precision.is_history(*ended, dt.date.today()):
             raise ObserveMemoryError(
                 "INVALID_SEMANTIC_UNTIL",
                 f"until {value.strip()} says that this has already ended, and that time has not come yet. "

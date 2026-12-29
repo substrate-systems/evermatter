@@ -41,6 +41,10 @@ struct Precision {
 
 type Day = (u32, u32, u32);
 
+fn ordinal((year, month, day): Day) -> Option<i64> {
+    crate::calendar::Day::new(year.into(), month.into(), day.into()).map(crate::calendar::Day::ordinal)
+}
+
 impl Vocabulary {
     /// The kind of the unit that a heading opens, if it opens one.
     fn kind(&self, title: &str) -> Result<Option<&String>, Reason> {
@@ -64,7 +68,8 @@ impl Vocabulary {
         let precision = written.filter(|precision| precision.applies_to.contains("until"));
         let Some(precision) = precision.or_else(|| self.precisions.get(&self.precision)) else { return false };
         match (precision.bound.as_str(), precision.grain.as_str()) {
-            ("upper", _) => (year, month, day) <= today,
+            // The day a person names can be one ahead of this machine's.
+            ("upper", _) => ordinal((year, month, day)).zip(ordinal(today)).is_some_and(|(end, today)| end - 1 <= today),
             (_, "year") => (year, 1, 1) <= today,
             (_, "month") => (year, month, 1) <= today,
             _ => (year, month, day) < today,
@@ -323,7 +328,7 @@ mod tests {
             let rows = HashMap::from([("until".to_owned(), json!(until)), ("until_precision".to_owned(), json!(precision))]);
             vocabulary().ended(&rows, (2026, 6, 15))
         };
-        let cases = [("2026-06-15", "", false), ("2026-06-14", "", true), ("2026-12-31", "year", true), ("2026-06-15", "by", true), ("2026-6-1", "", false), ("2027-12-31", "year", false)];
+        let cases = [("2026-06-15", "", false), ("2026-06-14", "", true), ("2026-12-31", "year", true), ("2026-06-16", "by", true), ("2026-06-17", "by", false), ("2026-6-1", "", false), ("2027-12-31", "year", false)];
         for (until, precision, over) in cases {
             assert_eq!(ended(until, precision), over, "{until} {precision}");
         }

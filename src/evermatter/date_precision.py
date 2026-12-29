@@ -89,7 +89,8 @@ def history_start(until: object, precision: object = None) -> date | None:
 
     None when `until` is not a date, or when no later day exists to begin it (the last day of the
     calendar). A precision that names a period starts history with the period, so a unit recorded
-    as ending this year is history at once. An upper bound starts history on `until` itself.
+    as ending this year is history at once. An upper bound says that the end has come, and the day a
+    person names can be one ahead of this machine's, so it starts history on the day before `until`.
     """
     try:
         ended = date.fromisoformat(str(until)[:10])
@@ -97,7 +98,7 @@ def history_start(until: object, precision: object = None) -> date | None:
         return None
     found = precisions()[effective(precision)]
     if found.bound == "upper":
-        return ended
+        return ended if ended == date.min else ended - timedelta(days=1)
     if found.grain == "year":
         return ended.replace(month=1, day=1)
     if found.grain == "month":

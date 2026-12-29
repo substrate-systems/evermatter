@@ -27,5 +27,5 @@ The same client also drops who observed a thing. "I read that the shop closed" b
 ## Impact
 
 - Code: `src/evermatter/public_tools.py`; `observe_memory.py` and `date_precision.py` for the month or year; the schema budget; the generated schemas and packages.
-- Specs: `relation-vocabulary-evolution`, `command-surface`.
+- Specs: `relation-vocabulary-evolution`, `command-surface`, `markdown-relations`.
 - Proof: fresh clients with only the MCP tools save ten invented statements each, with the change and without it, in three draws scored blind against an independent key. The target is that every draw keeps the full statement in all ten saves, stores at least nine of ten relationships with the right key and direction, and stores no wrong one. A missed target is reported as later work; the change is held only when it loses or falsifies something that the current version saves rightly.

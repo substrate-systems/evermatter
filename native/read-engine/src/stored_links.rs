@@ -657,7 +657,8 @@ impl<'a> Lookup<'a> {
         let day = calendar::iso_date(until)?;
         let precision = self.rules.precisions.get(precision)?;
         match (precision.bound.as_str(), precision.grain.as_str()) {
-            ("upper", _) => Some(day),
+            // The day a person names can be one ahead of this machine's.
+            ("upper", _) => Day::from_ordinal(day.ordinal() - 1).or(Some(day)),
             (_, "year") => Day::new(day.year, 1, 1),
             (_, "month") => Day::new(day.year, day.month, 1),
             _ => Day::from_ordinal(day.ordinal() + 1),

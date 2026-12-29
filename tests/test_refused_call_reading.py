@@ -24,7 +24,7 @@ _VALUES: dict[str, Any] = {
     "body": "All of it.", "tags": ["done"], "fields": {"status": "open"}, "row": "Tide", "take": "Good.",
     "overwrite": True, "observation": "gate", "expected_revision": 2, "retire_units": ["gate"], "revision": "abc",
     "unit": "oak", "span": "The ladder is oak.", "verdict": "confirmed", "check_by": "2026-04-02", "kind": "claim",
-    "as_of": "2026-03-02", "category": "fact", "text": "The shed is dry.", "context": "in March",
+    "as_of": "2026-03-02", "until": "2026-03-20", "category": "fact", "text": "The shed is dry.", "context": "in March",
     "links": [{"relation": "supports", "page": "Gate"}], "unlinked_reason": "a page of its own", "review": "token",
     "detail": "full", "collection": "Launch", "plan_item": "p3x7t2k.7mna", "changes": {"title": "Draft"},
     "status": "active", "scope": "House", "name": "log.txt", "title": "Log", "description": "The log.",

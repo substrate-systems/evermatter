@@ -682,7 +682,7 @@ def _add_observation(wire: dict[str, Any], ctx: Context) -> Translated:
                     # Without its end, the new line would state as current what has ended.
                     "To end what the old line states, use edit_note with action edit_observation, the line's id in "
                     "observation, the new text and until."
-                    if "until" in beside else
+                    if sent(wire.get("until")) else
                     f"Send the call again without {'it' if len(beside) == 1 else 'them'}."
                 ),
             )
