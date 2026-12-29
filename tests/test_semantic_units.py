@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import random
+import re
 from dataclasses import FrozenInstanceError, replace
 
 import pytest
@@ -1636,3 +1638,38 @@ def test_the_occurrence_keys_of_a_page_are_those_of_its_occurrences() -> None:
     candidates = semantic_units.scan_semantic_units(markdown, path="a.md")
     keys = frozenset(item.key for item in semantic_units.structural_occurrences(candidates))
     assert keys and semantic_units.candidate_occurrence_keys(candidates) == keys
+
+
+def _suffixes_by_pattern(value: str) -> tuple[str, tuple[str, ...], str | None, str | None]:
+    """The rule for the end of an observation line, written as patterns: an anchor, a context, then the tags."""
+    value = value.rstrip()
+    anchor = context = None
+    if match := semantic_units._ANCHOR_RE.search(value):
+        value, anchor = value[: match.start()].rstrip(), match.group("anchor")
+    if value.endswith(")"):
+        depth = 0
+        for index in reversed(range(len(value))):
+            if (len(value[:index]) - len(value[:index].rstrip("\\"))) % 2:
+                if index == len(value) - 1:
+                    break
+                continue
+            depth += {")": 1, "(": -1}.get(value[index], 0)
+            if depth == 0:
+                if index and value[index - 1].isspace():
+                    value, context = value[:index].rstrip(), value[index + 1 : -1].strip()
+                break
+    tags: list[str] = []
+    while (match := re.search(r"(?:^|[ \t])#(?P<tag>[^\s#]+)$", value)) and semantic_units._is_valid_tag(match["tag"]):
+        tags.insert(0, match["tag"])
+        value = value[: match.start()].rstrip()
+    return value.strip(), tuple(tags), context, anchor
+
+
+def test_the_end_of_an_observation_line_reads_as_its_patterns_say() -> None:
+    """Failure caught: a faster reading that splits an unusual line in another place."""
+    pieces = ["#", "#a", " #b1", "\t#c-d", " #e/f", " #g/", "##", " ", "  ", "\u00a0", "\u2003", "\x1f", "\t", "(", ")", " (",
+              "\\", "\\\\", "word", "é", " ^x1", "^", " #" + "h" * 64, " #" + "i" * 65, " #\u0661", " #-j", ".", " #k."]
+    choose = random.Random(20261229)
+    for _ in range(20_000):
+        value = "".join(choose.choices(pieces, k=choose.randint(0, 9)))
+        assert semantic_units._parse_suffixes(value) == _suffixes_by_pattern(value), repr(value)
