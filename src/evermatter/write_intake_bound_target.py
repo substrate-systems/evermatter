@@ -173,12 +173,17 @@ def refuse_another_page(root: Path, command: Any, arguments: Mapping[str, Any], 
 
     It never chooses a page: a name that leads nowhere, or to several pages, is the operation's to refuse. A save ahead
     of `intake_id` that ended meanwhile can have moved the name, and its caller can mean the page as that save leaves
-    it, so the name then holds as written.
+    it, so the name then holds as written. When the queue cannot tell, the save waits for a later replay.
     """
     for field, name in _named_values(command, arguments):
         if (sent := keys.get(field.name)) is None or (now := page_key(root, field, name)) is None or now == sent:
             continue
-        if _ended_ahead(root, intake_id):
+        if (ended := _ended_ahead(root, intake_id)) is None:
+            raise OpError(
+                "MUTATION_BUSY", f"{field.name} \u201c{name}\u201d now leads to another page, and the queue could not "
+                "be read to tell why.", "Nothing was written. The save stays queued and is tried again.", details={"committed": False, "status": "retryable"},
+            )
+        if ended:
             return
         # The caller could read the page behind `sent` when the save was sent, so its reference tells nothing new.
         raise OpError(
@@ -190,17 +195,18 @@ def refuse_another_page(root: Path, command: Any, arguments: Mapping[str, Any], 
         )
 
 
-def _ended_ahead(root: Path, intake_id: str) -> bool:
-    """Whether a save queued ahead of `intake_id` ended after it was sent. True also when the queue cannot say in time."""
-    from . import write_intake
+def _ended_ahead(root: Path, intake_id: str) -> bool | None:
+    """Whether a save queued ahead of `intake_id` ended after it was sent and can have written. None when unknown."""
+    from . import write_intake, write_intake_kept
 
     ended = write_intake._declaration_query(  # noqa: SLF001
         root, _READ_SECONDS,
         "SELECT EXISTS (SELECT 1 FROM intake mine JOIN intake ahead ON ahead.seq < mine.seq WHERE mine.id = ? "
-        "AND ahead.finished_at >= json_extract(mine.page_keys, '$.sent_at'))",
+        f"AND ahead.finished_at >= json_extract(mine.page_keys, '$.sent_at') AND ahead.state <> '{write_intake_kept.KEPT}' "
+        f"AND NOT ({write_intake_kept.unwritten_failure_sql('ahead')}))",
         (intake_id,), empty=(0,),
     )
-    return ended is None or bool(ended[0])
+    return None if ended is None else bool(ended[0])
 
 
 def _holder(root: Path, field: operation_entries.PageTarget, name: str, *, resident_only: bool = False) -> str:
