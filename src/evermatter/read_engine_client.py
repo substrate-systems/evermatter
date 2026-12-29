@@ -892,7 +892,7 @@ def read_frame_state(
             "names": sorted(vault.VAULT_SCAN_SKIP_DIRS),
             "prefixes": list(vault.VAULT_SCAN_SKIP_DIR_PREFIXES),
         },
-        "units": read_engine_unit_state.state(root) if units else None,
+        **read_engine_unit_state.frame(root, units=units),
     }
 
 

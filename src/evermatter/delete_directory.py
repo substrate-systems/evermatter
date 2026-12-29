@@ -72,9 +72,11 @@ class DeleteDirectoryResult:
     inbound_link_count: int
     warnings: list[str]
     index: dict | None = None
+    stored_links: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return {
+            **self.stored_links,
             "path": self.path,
             "trash_path": self.trash_path,
             "trash_meta_path": self.trash_meta_path,
@@ -299,10 +301,11 @@ def delete_directory(
     allow_curated: bool = False,
     today: dt.date | None = None,
     now: dt.datetime | None = None,
+    include_stored_links: bool = False,
 ) -> DeleteDirectoryResult:
     with ExitStack() as originals_context:
         try:
-            return _delete_directory_local(vault_root, path=path, confirm=confirm, recursive=recursive, force_orphan=force_orphan, allow_curated=allow_curated, today=today, now=now, originals_context=originals_context)
+            return _delete_directory_local(vault_root, path=path, confirm=confirm, recursive=recursive, force_orphan=force_orphan, allow_curated=allow_curated, today=today, now=now, include_stored_links=include_stored_links, originals_context=originals_context)
         except originals.RetirementUnconfirmed as error:
             raise DeleteDirectoryError(code=error.code, reason=error.reason) from error
 
@@ -317,6 +320,7 @@ def _delete_directory_local(
     allow_curated: bool = False,
     today: dt.date | None = None,
     now: dt.datetime | None = None,
+    include_stored_links: bool = False,
     originals_context: ExitStack,
 ) -> DeleteDirectoryResult:
     if not confirm:
@@ -339,6 +343,7 @@ def _delete_directory_local(
             allow_curated=allow_curated,
             today=today,
             now=now,
+            include_stored_links=include_stored_links,
         )
     try:
         abs_path, rel_path = resolve_under_vault(
@@ -764,6 +769,7 @@ def _delete_in_store(
     allow_curated: bool,
     today: dt.date | None,
     now: dt.datetime | None,
+    include_stored_links: bool,
 ) -> DeleteDirectoryResult:
     """Trash a folder in one store transaction.
 
@@ -862,6 +868,14 @@ def _delete_in_store(
             inbound_total += len(hits)
             inbound_samples.extend(f"{h.path}:{h.line_number} → {page}" for h in hits[:2])
         warnings = _refuse_orphaning(rel_path, inbound_total, inbound_samples, force_orphan)
+        stored_links = {}
+        if include_stored_links:
+            from . import unit_edges
+
+            stored_links = unit_edges.page_links(
+                root, pages, outgoing=False, follow_corrections=False,
+                exclude_sources=lambda source: source.startswith(f"{rel_path}/"),
+            ).fields()
 
         now = now or dt.datetime.now()
         today = today or now.date()
@@ -1017,4 +1031,5 @@ def _delete_in_store(
         inbound_link_count=inbound_total,
         warnings=warnings,
         index=index,
+        stored_links=stored_links,
     )
