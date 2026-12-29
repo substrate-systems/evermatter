@@ -678,8 +678,13 @@ def _add_observation(wire: dict[str, Any], ctx: Context) -> Translated:
         if beside := [name for name in _NOT_WITH_REPLACES if wire.get(name) is not None]:
             raise Refusal(
                 "INVALID_ARGUMENT",
-                f"A line that replaces another takes no {', '.join(beside)}. Send the call again without "
-                f"{'it' if len(beside) == 1 else 'them'}.",
+                f"A line that replaces another takes no {', '.join(beside)}. " + (
+                    # Without its end, the new line would state as current what has ended.
+                    "To end what the old line states, use edit_note with action edit_observation, the line's id in "
+                    "observation, the new text and until."
+                    if "until" in beside else
+                    f"Send the call again without {'it' if len(beside) == 1 else 'them'}."
+                ),
             )
         # The operation reads the one as the other where it finds no such line, so this only says what to try first.
         target = "span" if any(character.isspace() for character in replaced.strip()) else "unit"
@@ -1876,7 +1881,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
                  inverse={"path": "note", "content": "text", "id": "anchor", "relations": "links", **_NOTE_INVERSE}),
            Route("observe_memory", when={"operation": "supersede"}, reverse=_spell_replacement,
                  spelled={"unit": "replaces", "span": "replaces"})],
-          example={"note": "Table groups and timestamp units", "category": "decision", "text": "Store event times as UTC microseconds", "tags": ["schema"], "links": [{"relation": "refines", "page": "Event schema v3"}]},
+          example={"note": "Table groups and timestamp units", "category": "decision", "text": "Store event times as UTC microseconds", "tags": ["schema"], "kind": "decision", "links": [{"relation": "refines", "page": "Event schema v3"}]},
           claims=(("observe_memory", "observation"), ("observe_memory", "add"),
                   ("observe_memory", "supersede"), ("observe_memory", "validate-supersede")),
           captures=True,

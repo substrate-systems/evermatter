@@ -298,6 +298,20 @@ def test_an_end_is_set_for_one_of_two_links_or_cleared_without_losing_the_rest(b
     assert ("- until: 2020-12-31" in claim) is bool(until) and (gone is None or gone not in claim.lower().replace(" ", "-")), claim
 
 
+def test_a_replacing_line_with_an_end_is_sent_to_the_edit_that_keeps_the_end(build, vault) -> None:
+    """Sent again without its end, the new line would state an ended tie as current."""
+    async def scenario(client):
+        await _new_note(client, "Ida Berg")
+        return await _call(client, "add_observation", {
+            "note": "Ida Berg", "category": "fact", "kind": "claim", "text": "Ida Berg drove for the bakery until 2020",
+            "replaces": "Ida Berg drives for the bakery", "until": "2020",
+        })
+
+    refused = str(_session(build(), scenario))
+
+    assert "edit_observation" in refused and "again without" not in refused, refused
+
+
 def test_an_agent_adds_an_observation_then_edits_it_by_unit_id(build, vault) -> None:
     async def scenario(client):
         await _new_note(client, "Jitter policy")
