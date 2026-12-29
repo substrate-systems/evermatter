@@ -133,9 +133,9 @@ def _serve(vault: Path, warm_managed_cell) -> None:
     due_state.reconcile(vault)
 
 
-def _list(vault: Path, *, mode: str = "attention", limit: int = 0) -> dict:
+def _list(vault: Path, *, mode: str = "attention", limit: int = 0, **options: object) -> dict:
     return writer_lease.invoke_command(
-        _command("review_memory"), vault, mode=mode, limit=limit, state="all"
+        _command("review_memory"), vault, mode=mode, limit=limit, state="all", **options
     )
 
 
@@ -316,6 +316,49 @@ def test_a_listing_with_no_held_pass_runs_only_its_own_audit(
     assert not _from_held(listed)
     assert len(passes.in_requests()) == 1
     _wait_for(lambda: len(passes.background()) == 1)
+
+
+@pytest.mark.parametrize("finished", ["none", "some"])
+def test_a_listing_whose_checks_did_not_finish_says_so_and_counts_nothing(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, finished: str
+) -> None:
+    """Defect: a listing that ran out of time gave no item and a total of 0, which reads as nothing to review."""
+    _unlinked_notes(vault, 3)
+    _serve(vault, warm_managed_cell)
+    real = audit.audit
+
+    def cut_short(root, *, categories, budget, **kwargs):
+        report = real(root, categories=["relation_debt"], budget=budget, **kwargs)
+        done = {"relation_debt"} if finished == "some" else set()
+        if not done:
+            report.findings.clear()
+        for name in set(categories) - done:
+            budget.note_skipped(f"audit.{name}")
+        report.metadata = {"coverage": {name: "unknown" for name in set(categories) - done}}
+        return report
+
+    # An unnarrowed listing also shows items from stored rows, which no check of this call has to find.
+    only = {"categories": ["relation_debt"]} if finished == "none" else {}
+
+    def listing() -> dict:
+        token = request_budget.set_current(request_budget.RequestBudget(seconds=50))
+        try:
+            return _list(vault, **only)
+        finally:
+            request_budget.reset_current(token)
+
+    with request_scope(OWNER):
+        monkeypatch.setattr(audit, "audit", cut_short)
+        listed = listing()
+        monkeypatch.setattr(audit, "audit", real)
+        whole = listing()
+
+    assert bool(listed["items"]) == (finished == "some")
+    assert listed["total"] is None and listed["truncated"] is None and not listed.get("state_summary")
+    assert "could not be c" in listed["user_summary"]
+    assert ("not complete" in listed["user_summary"]) == (finished == "some")
+    assert "categories" in listed["note"]
+    assert "user_summary" not in whole and whole["total"] >= 3
 
 
 def test_a_stale_listing_marks_an_edited_page(

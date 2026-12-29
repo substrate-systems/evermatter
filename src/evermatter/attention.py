@@ -236,9 +236,12 @@ class AttentionReport:
     # newer pass is due or running. Absent when the listing ran its own pass.
     as_of: str | None = None
     refreshing: bool = False
+    # What to tell the person when a check did not finish. Its queue may hold items, so the totals are None.
+    user_summary: str | None = None
 
     def as_dict(self) -> dict:
         out = {
+            **({"user_summary": self.user_summary} if self.user_summary else {}),
             "items": [it.as_dict() for it in self.items],
             "summary": self.summary,
             "shown": self.shown,
@@ -579,6 +582,16 @@ def attention(
         ),
         held,
     )
+    # Coverage is "unknown" also for a check that has nothing to compare with yet. Only one that the call's time cut
+    # short, or left out, makes the listing incomplete.
+    spent = request_budget.current() if held is None else None
+    cut = {*spent.skipped, *spent.truncated} if spent is not None else set()
+    unfinished = [name for name in audited if f"audit.{name}" in cut]
+    if unfinished:
+        report.total = report.truncated = report.all_total = report.state_summary = None
+        report.user_summary = _unfinished_summary(vault_root, len(unfinished), len(audited), report.shown)
+        report.note = ("meta.coverage names each check that could not be completed. To read one of them alone, pass its name "
+                       f"in categories. {report.note or ''}").strip()
     pack_status = pack_coverage.get(HOLD_REVIEW_CATEGORY)
     # State filtering runs before ranking for holds. A mixed queue can hide even the last hold below its limit.
     pack_count = report.summary.get(HOLD_REVIEW_CATEGORY, 0)
@@ -606,6 +619,23 @@ def attention(
         instruction = f'Use list_review_items with categories=["{HOLD_REVIEW_CATEGORY}"] for the paged worklist.'
         report.note = f"{report.note or ''} {instruction}".strip()
     return report
+
+
+def _unfinished_summary(vault_root: Path, unfinished: int, checks: int, shown: int) -> str:
+    """Say that a listing is not complete, and when a fuller one can be expected."""
+    lead = (
+        f"This review list is not complete: {unfinished} of its {checks} checks could not be completed."
+        if shown or unfinished < checks
+        else "Your memory could not be checked for review items, so some may be waiting that this list does not show."
+    )
+    reading = review_pass.status(vault_root)
+    if not reading.serves_caller:
+        return lead
+    if reading.running_for is not None:
+        return f"{lead} A background review is running now. Ask again in a few minutes."
+    if reading.next_pass_in is not None:
+        return f"{lead} The next background review can start in {_about(reading.next_pass_in)}. Ask again after it."
+    return lead
 
 
 def _stored_rows(vault_root: Path, resolved: set[str]) -> tuple[set[str], list[AuditFinding]]:
