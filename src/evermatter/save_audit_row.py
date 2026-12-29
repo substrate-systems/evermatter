@@ -31,10 +31,12 @@ from . import (
 from .cli_ops import OpError
 from .collection_store import timeline, tokens, typed_storage
 from .save_audit_names import OTHER_TARGET, OTHER_VERSION, TARGET, Names
-from .save_audit_pages import Unsettled
+from .save_audit_pages import Unsettled, Wrong
 
 #: What a save made of the fields of its collection, where the request does not explain it.
 OTHER_FIELDS = "row.fields:not_as_asked"
+#: The save wrote more rows than the one that was asked for, or ended that one.
+NOT_ONE_ROW = "row:not_one"
 #: Why a value is not judged that took effect at an earlier time than the row's own.
 PAST_VALUE = "value_of_the_past"
 
@@ -102,8 +104,13 @@ class StoredRows:
             "JOIN collections AS c ON c.collection_id = t.collection_id JOIN collection_manifests AS m "
             "ON m.collection_id = c.collection_id AND m.manifest_version = t.manifest_version_after "
             "WHERE t.transition_id = ? AND e.version_after IS NOT NULL", (transition,)).fetchall()
+        effects, left = self._conn.execute(
+            "SELECT count(*), count(version_after) FROM audit_effects JOIN txns USING (txn_id) WHERE transition_id = ?",
+            (transition,)).fetchone()
+        if effects > 1 or effects > left:
+            raise Wrong(NOT_ONE_ROW)
         if len(stored) != 1:
-            raise Unsettled("row_unknown")
+            raise Unsettled("row_unknown")  # its receipt or its collection is missing, which the check of the row itself finds
         row, request, key, collection, version, effect, before, path, text, is_revised = stored[0]
         earlier = None if effect == "insert" and self._was_taken_back(row, before) else before
         return StoredRow(row, request, key, collection, version, earlier, self._manifest(path, text), bool(is_revised),

@@ -28,6 +28,10 @@ from evermatter import (
     capabilities,
     commands,
     memory_settings,
+    save_audit,
+    save_check,
+    save_findings,
+    save_protocol,
     write_intake,
     write_intake_access,
     write_intake_notice,
@@ -1364,6 +1368,44 @@ def test_a_notice_that_goes_without_names_logs_why(
 
     assert reply["save_notice"] == "1 save failed; see review."
     assert "save_notice_names_withheld" in caplog.text
+
+
+def test_a_signed_login_hears_of_a_wrong_save_and_without_its_final_check_only_the_count(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    """Catches a wrong save that its check found and that no reply tells of, and one whose page leaves with a reply although
+    the issuer could not confirm the login at the end."""
+    monkeypatch.setenv(save_audit.SETTING, "on")
+    monkeypatch.setattr(save_findings, "_told", {})
+    sender, token, page = _login("login-a"), save_protocol.new_token(), "Knowledge Base/Notes/Tide log.md"
+    record = save_check._record(vault, save_check._now_ms())
+    record["found"] = [{"at": save_check._now(), "release": record["release"], "command": "edit_note", "check": "text",
+                        "token": token, "page": page, "classes": ["store_pages.body:value"]}]
+    save_check._write(vault, record)
+    state = {"login": auth_sessions.OriginLogin.VALID}
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_kwargs: state["login"])
+
+    def withheld() -> tuple[str, str | None]:
+        """The notice of one reply, and what is left of it when its last login check does not come through."""
+        with write_intake.receipt_delivery() as delivery:
+            state["login"] = auth_sessions.OriginLogin.VALID
+            named = _notice_for(vault, sender)
+            state["login"] = auth_sessions.OriginLogin.UNREADABLE
+            return named, authorization_transport.release_receipt(
+                delivery, sender, {"save_notice": named}, check_boundary=lambda: None,
+                rewrite=lambda apply: apply({"save_notice": named})).get("save_notice")
+
+    named, left = withheld()
+    assert named.startswith(save_findings.PREFIX) and page in named and token in named
+    assert "cannot vouch for 1 of its saves" in left and page not in left and token not in left
+    # Nobody heard the names, so the next reply has them at once. The line without names comes three times too.
+    named, _left = withheld()
+    assert page in named and _left is None
+    monkeypatch.setattr(save_findings, "TOLD_AGAIN_SECONDS", 0.0)
+    assert [(page in named, left is None) for named, left in (withheld() for _ in range(4))] == [
+        (True, False), (True, False), (True, True), (True, True)]
+    state["login"] = auth_sessions.OriginLogin.VALID
+    assert [page in (_notice_for(vault, sender) or "") for _ in range(4)] == [True, True, True, False]
 
 
 def test_a_status_reply_whose_counts_are_withheld_keeps_the_count_but_no_named_failure(

@@ -4734,6 +4734,8 @@ class ReceiptDelivery:
     #: The reply's save notice names failed saves; this is the notice without the names, which the
     #: transport puts in its place when its final login check cannot release them.
     notice_without_names: str | None = None
+    #: What to do once when the names do not leave (`write_intake_notice.names_withheld`).
+    on_names_withheld: Callable[[], None] | None = None
     #: The receipt (intake id, title, whether the save may have run) that this request wrote for its own save. A
     #: refusal of the login check that follows names it, so the sender can read the receipt once the login can be checked.
     accepted_save: tuple[str, str | None, bool] | None = None
@@ -5966,9 +5968,10 @@ def withhold_receipt_counts(result: Any, delivery: ReceiptDelivery | None = None
     notice = result.get(write_intake_notice.NOTICE_KEY)
     if notice is not None and delivery is not None:
         if delivery.notice_without_names is not None:
-            write_intake_notice.log_names_withheld("receipt_counts_unavailable")
+            write_intake_notice.names_withheld(delivery, "receipt_counts_unavailable")
             notice = delivery.notice_without_names
-        kept[write_intake_notice.NOTICE_KEY] = notice
+        if notice:
+            kept[write_intake_notice.NOTICE_KEY] = notice
     return {**kept, "write_intake": {"state": "unknown"}}
 
 

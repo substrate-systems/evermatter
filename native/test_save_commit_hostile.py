@@ -372,8 +372,15 @@ def test_a_turn_that_loses_its_right_or_its_time_leaves_no_row(saves: dict[str, 
         save.gate.write_text(stood)
     assert save.save("held", lambda: time.sleep(0.4)) == {"refused": "deadline"}
     assert save.tables() == before
-    # The time ends while the save derives its rows. It asks its worker no more, whose answer here would be `no_lease`. A
-    # row has no page to derive, so its worker is asked.
+
+
+@EACH
+def test_a_save_whose_time_ends_while_it_derives_its_pages_leaves_no_row(saves: dict[str, Planned], name: str) -> None:
+    """Every other save would wait for one that derives the rows of its pages past its time. Such a save asks its worker no
+    more, whose answer here would be `no_lease`. A row has no page to derive, so its time does not end there, and its worker
+    is asked: for it this shows only that a save without its lease leaves nothing."""
+    save = saves[name]
+    before = save.fresh()
     assert save.save("underived") == {"refused": "no_lease" if name == "row" else "deadline"}
     assert save.tables() == before
 
