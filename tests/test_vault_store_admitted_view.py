@@ -27,7 +27,7 @@ from test_vault_store_scope_sets import OPEN, SECRET, commit, page, stored_rows
 from test_vault_store_write_path import planned, revision, served  # noqa: F401
 
 import evermatter
-from evermatter import access, commands, state_paths
+from evermatter import access, commands, layout, state_paths
 from evermatter import vault as vault_paths
 from evermatter.collection_store import connection
 from evermatter.governance import (
@@ -138,6 +138,21 @@ def test_a_page_that_its_name_keeps_for_the_owner_is_in_no_view_and_no_reference
             assert set(filter(egress.content_permits_filter(stored, who), (OPEN, kept))) == shown
             reference = egress.reply_reference_index(stored).ref_for_path(OPEN)
         assert who is OWNER or reference is not None  # the ID has one page for this caller, who sees no other page with it
+
+
+def test_the_owners_view_shows_the_owners_page_that_no_rule_can_place(served, writer, monkeypatch):  # noqa: F811
+    """A bound writer filters the owner too. A page in the folder that the vault moved out of is still the owner's alone."""
+    late = "Knowledge Base/Notes/Harbour/Late.md"
+    monkeypatch.setattr(layout, "at_former_place", lambda rel: rel.startswith("Knowledge Base/Notes/Harbour/"))
+    restrict_external(served, 'tags: ["secret"]')
+    commit(writer, {OPEN: page("title: Open\ntype: note\n"), late: page("title: Late\ntype: note\n")})
+    settle(served, writer)
+    for who, shown in ((OWNER, {OPEN, late}), (EXTERNAL, {OPEN})):
+        with request_scope(who):
+            assert egress.release_basis(served).filtering
+        assert read_as(served, who, released) & {OPEN, late} == shown
+        with request_scope(who), read.request_snapshot(served):
+            assert {path for path in (OPEN, late) if egress.content_permits(served, path, who)} == shown
 
 
 @pytest.mark.parametrize("withheld", ["blocked_policy", "unresolved_principal", "unresolved_boundary"])
