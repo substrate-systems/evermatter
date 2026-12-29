@@ -254,8 +254,8 @@ def test_a_maker_that_the_site_does_not_list_ends_the_call_with_no_video_read(va
 
 
 @pytest.mark.parametrize(("kind", "answer", "said"), [
-    ("channel_videos", media_text.ReadFailed("extractor"), "the search for the topic failed; so these are the maker's recent uploads, not hits for the topic"),
-    ("channel_videos", ({}, []), "the search for the topic found nothing; so these are the maker's recent uploads, not hits for the topic"),
+    ("channel_videos", media_text.ReadFailed("extractor"), "the search for the topic failed"),
+    ("channel_videos", ({}, []), "the search for the topic found nothing"),
     ("uploads", media_text.ReadFailed("extractor"), "the list of the maker's recent uploads failed"),
     ("uploads", ({}, []), "the list of the maker's recent uploads is empty")])
 def test_a_listing_of_a_maker_that_gave_nothing_is_named(vault, site, kind, answer, said):
@@ -266,6 +266,8 @@ def test_a_listing_of_a_maker_that_gave_nothing_is_named(vault, site, kind, answ
     reply = _find(vault, topic="tides", maker="big maker")
 
     assert reply["note"] == said and len(reply["videos"]) == (2 if kind == "channel_videos" else 1)
+    # An agent repeats the summary, so the fact stands there.
+    assert ("recent uploads and not hits" in reply["user_summary"]) == (kind == "channel_videos")
 
 
 def test_a_long_topic_is_also_searched_by_its_first_words_inside_a_channel(vault, site):

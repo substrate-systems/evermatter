@@ -2170,6 +2170,22 @@ Two consequences follow:
   the English answer. This is an open gap.
 - A Japanese query written mostly in kanji reads as Han and is reranked.
 
+## Reading public pages
+
+With a key of [ScrapeCreators](https://scrapecreators.com), an agent can read public posts, comments, videos and
+profiles that a plain fetch does not get. Put the key in `EVERMATTER_SCRAPECREATORS_API_KEY` and restart the server.
+Without a key the tool `read_public_page` is not listed.
+
+- The service gets the address or the words of each read. It gets nothing from your vault.
+- One read costs one credit of your key. Finding a read, opening a kept reply and repeating a read while its reply
+  is kept cost nothing. Replies are kept for up to six hours. The oldest go first if the cache fills.
+- A personal server makes at most 500 reads in a calendar month (UTC). To change that, set
+  `EVERMATTER_PUBLIC_PAGE_READS_A_MONTH` to a whole number above 0 and restart the server.
+- An agent can ask for only the passages of a long reply that hold some words. That is free while the reply is kept.
+- To turn a site off, set its host to `off` in `EVERMATTER_LINK_ACQUISITION`, for example `{"hosts": {"reddit.com": "off"}}`.
+- Agents see neither the key nor the balance. When the service refuses the key or its credits are used up, the tool
+  says so, and names the setting.
+
 ## Words on pictures
 
 A hybrid search that is restricted to pictures ranks them mostly by how they look. It can
