@@ -689,7 +689,7 @@ def test_a_move_states_only_the_ends_at_which_a_page_may_stand(stored):  # noqa:
     for folder in ("_Governance", "_governance", "_Approvals", "_Compiled", "_Consolidation", "_Sources/custody", "_Originals",
                    "Records/Boats"):
         assert ends(ALPHA, f"Knowledge Base/{folder}/Boat.md") == [ALPHA], folder
-    assert ends("Knowledge Base/_Compiled/Boat.md", free) == [free]
+    assert ends("Knowledge Base/_Compiled/Boat.md", free) == [], "no name leads to a reserved place, as if nothing stood there"
     assert ends(ALPHA, "../Boat.md") == []
     assert save_state_move.ends(stored, {}) == []
 
