@@ -744,8 +744,8 @@ mod held {
     fn names(folder: &OwnedFd) -> io::Result<Vec<CString>> {
         // SAFETY: the name is a constant that ends with a zero.
         let listed = owned(unsafe { libc::openat(folder.as_raw_fd(), c".".as_ptr(), FOLDER) })?;
-        // SAFETY: `fdopendir` takes the descriptor over when it succeeds, and it is given back below when it does not.
         let listed = listed.into_raw_fd();
+        // SAFETY: `fdopendir` takes the descriptor over when it succeeds, and it is given back below when it does not.
         let stream = unsafe { libc::fdopendir(listed) };
         if stream.is_null() {
             let error = io::Error::last_os_error();

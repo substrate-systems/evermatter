@@ -1,7 +1,7 @@
 //! The relations between units and pages that the store holds: those that a note has and gains, and what each one says
 //! for the note (`unit_edges`, `semantic_contract.stored_relationship_fact`). `stated` has the ones in a page's text.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 
 use rusqlite::{params, Connection, OptionalExtension, Row, Rows};
 
@@ -289,22 +289,24 @@ pub fn added(
                 require(side.at(unit)?.is_some(), NameUnresolved)?;
                 require(!is_reserved(store, side, unit)?, PageUnported)?;
                 let place = (path.as_str(), unit.as_str());
-                if !found.contains_key(&place) {
-                    let id = match known(store, side, unit)? {
-                        Some(id) => {
-                            // Another save may relate to this unit in the meantime.
-                            change.seen.push(id.clone());
-                            id
-                        }
-                        None => {
-                            let id = UnitId(ids.take()?.to_owned());
-                            change.units.push(unit_at(side, unit, id.clone())?);
-                            id
-                        }
-                    };
-                    found.insert(place, id);
-                }
-                found.get(&place).cloned()
+                Some(match found.entry(place) {
+                    Entry::Occupied(before) => before.get().clone(),
+                    Entry::Vacant(new) => {
+                        let id = match known(store, side, unit)? {
+                            Some(id) => {
+                                // Another save may relate to this unit in the meantime.
+                                change.seen.push(id.clone());
+                                id
+                            }
+                            None => {
+                                let id = UnitId(ids.take()?.to_owned());
+                                change.units.push(unit_at(side, unit, id.clone())?);
+                                id
+                            }
+                        };
+                        new.insert(id).clone()
+                    }
+                })
             }
         };
         let target = match &id {

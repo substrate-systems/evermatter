@@ -109,7 +109,7 @@ def render() -> str:
         "#![cfg_attr(rustfmt, rustfmt_skip)]",
         "",
         "/// The first code point of each run of one category class, and the class.",
-        f"pub const CLASSES: [(u32, u8); {len(runs)}] = [",
+        f"pub static CLASSES: [(u32, u8); {len(runs)}] = [",
     ]
     lines += ["    " + " ".join(f"(0x{code:x},{kind})," for code, kind in runs[at : at + 10]) for at in range(0, len(runs), 10)]
     lines += [

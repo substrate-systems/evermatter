@@ -147,7 +147,7 @@ pub fn episode(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         speaking.extend((!is_corrected).then_some(held));
     }
     let is_live = |held: &&&Revision| !matches!(&held.fields.get("status"), Some(V::Str(status)) if casefold(status) == "superseded");
-    let head = speaking.iter().filter(is_live).last().copied();
+    let head = speaking.iter().rfind(is_live).copied();
     let shown =
         Shown { title: &recap.title, summary: &recap.summary, digest: &digest, client: recap.client.as_deref(), body: &recap.body() };
 

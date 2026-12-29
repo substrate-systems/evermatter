@@ -132,8 +132,9 @@ fn is_dash(c: char) -> bool {
 /// The words again, cut at each dash.
 pub fn dash_words(text: &[char], words: &[Span]) -> Vec<Span> {
     let mut out = Vec::new();
-    for &(mut start, end) in words {
-        for at in start..end {
+    for &(from, end) in words {
+        let mut start = from;
+        for at in from..end {
             if is_dash(text[at]) {
                 if at > start {
                     out.push((start, at));

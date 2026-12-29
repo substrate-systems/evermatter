@@ -319,7 +319,7 @@ fn headings(text: &str, lines: &[Line]) -> Result<Vec<Heading>, Halt> {
         }
         let body = strip(&body).to_owned();
         let span = Span { line, end_line, start: lines[line - 1].start, end: lines[end_line - 1].text_end() };
-        let source_hash = hex_digest(text[lines[line - 1].byte..lines[end_line - 1].text_end_byte()].as_bytes());
+        let source_hash = hex_digest(&text.as_bytes()[lines[line - 1].byte..lines[end_line - 1].text_end_byte()]);
         out.push(Heading {
             title: title.to_owned(),
             level,

@@ -405,7 +405,7 @@ impl Turn<'_> {
         let logged = SharedEdit::Log { heading: format!("## [{second}] {LOGGED} | {title}"), text: line, names_trim: false };
         let writes = vec![
             Write::Shared { page: named(&rules.log)?, edits: vec![logged] },
-            Write::Replace { page: named(&held.path)?, base: held.base.clone(), body: new.body.clone(), kept_by: HistoryId(id.clone()) },
+            Write::Replace { page: named(&held.path)?, base: held.base.clone(), body: new.body.clone(), kept_by: HistoryId(id) },
         ];
         let note = Note { rules, inputs, side: &side, units: &units };
         let saved = Saved {
