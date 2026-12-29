@@ -236,14 +236,17 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `save_source` says what to do with a voucher, a ticket, a password or a payment card (let-the-person-decide-on-codes), and
 # `save_evidence` points to it: each kind of code has its own rule. It also says how to hide a code and
 # what to do without a file. The wire is 45,951 bytes.
+# `add_observation` corrects a line with `replaces` (a-correction-adds-a-line), and `edit_note` lists that action no more: a
+# client that refuses marked tools stopped every correction. `replaces` also says when to
+# leave it out: an agent named the nearest older line for something that memory did not hold. The wire is 46,138 bytes.
 # The plan tools and `save_source` name the day to act by, the true last day in the title and what an extension changes
 # (2026-12-28, warn-before-things-end): a chat app without the skill reads nothing else. The longer rule is in
-# read_instructions, which costs no wire. The wire is 46,173 bytes.
-TOTAL_BUDGET = 46_173
+# read_instructions, which costs no wire. The wire is 46,352 bytes.
+TOTAL_BUDGET = 46_352
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
-    "add_observation": 2690,
+    "add_observation": 2970,
     "add_plan_item": 890,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).

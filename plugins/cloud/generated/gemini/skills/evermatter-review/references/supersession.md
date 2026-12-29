@@ -31,7 +31,7 @@ matters, keep the claim and record its verdict with `assess_observation`.
 ## A standing choice
 
 A decision, rule or plan that the person replaces is superseded: write the new one with
-`edit_note(action="supersede_observation")` on the earlier unit's page ([one claim](#supersede-one-claim)),
+`add_observation` and `replaces` on the earlier unit's page ([one claim](#supersede-one-claim)),
 so recall serves the new one and shows what it replaced.
 
 A save that records a standing choice (a decision or rule that holds until replaced) returns
@@ -78,10 +78,15 @@ send the right call:
 A stale claim inside a page, an entity page included, supersedes at unit level without a new page.
 
 1. Read the unit ids with `read_page(page="<page>", part="units")`.
-2. Call `edit_note(note="<page>", action="supersede_observation", unit="<unit id>", text="<replacement>", why="<why>")`.
-   For a claim that is still plain list text, pass its exact text as `span` instead of `unit`.
+2. Call `add_observation(note="<page>", category="<category>", text="<replacement>", replaces="<unit id>", why="<why>")`.
+   For a claim that is still plain list text, pass its exact text in `replaces`.
 3. Expect one new unit that supersedes the old one. The old unit's text stays, and recall, search
    and the graph follow the link.
+
+Name only a line that says what the person is talking about. They can report on something that no
+line holds, such as "your suggestion worked" when nobody saved the suggestion. Then save the report
+in their words with no `replaces`, or ask what they mean. Never attach the report to the nearest
+older line: that records something they did not say.
 
 Two actions on the same claim keep its text. `action="assess_observation"` records a `verdict`, with
 an optional `check_by` date and evidence `links`. `action="link_observation"` adds typed `links`;
