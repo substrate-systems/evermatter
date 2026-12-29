@@ -14479,6 +14479,7 @@ _TEXT_HEAD = 64 * 1024
 
 _HOLDS_LINK = "this file holds a link that you cannot open; read the page instead"
 _TOO_LONG_TO_DECIDE = "this file is too long to check for links that you cannot open; read the page instead"
+_KEPT_ON_REQUEST = "this page keeps a text that the person asked to keep whole; only read_page shows it"
 
 
 def _download_text_refusal(
@@ -14488,8 +14489,15 @@ def _download_text_refusal(
     """Why the text of a download refuses it: a reference that no artifact the caller may see answers.
 
     A picture, a sound, a PDF or an archive holds no text that this can read, so its level alone decides it.
+    The Markdown file of a page that keeps a text on request is refused to every caller (`kept_secrets`).
     """
-    if snapshot is None and artifact_copy is None or not caller_restricted(vault_root, principal=principal):
+    if snapshot is None and artifact_copy is None:
+        return None
+    if rel_path.lower().endswith(".md"):
+        page = snapshot if snapshot is not None else _held_bytes(artifact_copy, artifact_copy.size)
+        if kept_secrets.marked_text(rel_path, page.decode("utf-8", errors="replace")):
+            return _KEPT_ON_REQUEST
+    if not caller_restricted(vault_root, principal=principal):
         return None
     try:
         gate = _view_gate(vault_root, principal=principal, purpose=purpose)

@@ -22,7 +22,7 @@ from . import (
 )
 from . import find as find_module
 from .cli_ops import OpError
-from .governance import egress
+from .governance import egress, kept_secrets
 from .kbdir import managed_join
 
 _SAFE_FRONTMATTER = frozenset(
@@ -379,7 +379,8 @@ def _prose_page(
     # Imported here: the readings reader loads the media stack, which a bare import of the commands must not.
     from . import media_readings
 
-    source = egress.prose_for_caller(vault_root, result.content, owner_path=result.path)
+    held = kept_secrets.without_text(result.path, result.content)
+    source = egress.prose_for_caller(vault_root, held, owner_path=result.path)
     if source == result.content:
         frontmatter, body = result.frontmatter, result.body
     else:

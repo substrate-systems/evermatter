@@ -2725,8 +2725,9 @@ def authored_references(rel: str, source: str) -> AuthoredReferences:
     raises where the parse does.
     """
     from . import semantic_contract
+    from .governance import kept_secrets
 
-    _, body, _ = vault_module.parse_frontmatter(vault_module.markdown_lf(source))
+    _, body, _ = vault_module.parse_frontmatter(vault_module.markdown_lf(kept_secrets.without_text(rel, source)))
     body, _ = semantic_contract.authored_body(body, rel)
     candidates = semantic_units.scan_semantic_units(body, path=rel)
     relations = [

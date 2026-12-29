@@ -22,7 +22,8 @@ from typing import Any
 from ..cli_ops import OpError
 from . import capture_redaction
 
-#: The front-matter key of the mark. It counts on a Source page only, whoever wrote it there.
+#: The front-matter key of the mark. It counts on a Source page only, whoever wrote it there, and on that page
+#: after a promotion to Evidence or a move to Trash, which copies the bytes with the mark.
 FIELD = "kept_on_request"
 
 #: What a reader gets in place of the text, from every door but the owner's `read_page`.
@@ -48,9 +49,10 @@ def marked(rel_path: str | Path, frontmatter: object) -> bool:
     """Whether the page at this vault-relative path is a Source that keeps its text on request."""
     if not holds_mark(frontmatter):
         return False
-    from .. import vault
+    from .. import trash_metadata, vault
 
-    return vault.in_append_only_tree(Path(rel_path).as_posix()) == "Sources"
+    path = Path(rel_path).as_posix()
+    return vault.in_append_only_tree(path) is not None or trash_metadata.is_trash_path(path)
 
 
 def marked_text(rel_path: str | Path, markdown: str) -> bool:
@@ -60,6 +62,15 @@ def marked_text(rel_path: str | Path, markdown: str) -> bool:
     from .. import vault
 
     return marked(rel_path, vault.parse_frontmatter(vault.markdown_lf(markdown))[0])
+
+
+def without_text(rel_path: str | Path, markdown: str) -> str:
+    """A page's own Markdown for a reader that scans it raw: a marked page has its front matter alone."""
+    if not marked_text(rel_path, markdown):
+        return markdown
+    from .. import vault
+
+    return markdown[: vault.frontmatter_match(markdown).start(2)]
 
 
 # --------------------------------------------------------------------------- the save

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import extraction_parts, find_results, preserve, provenance, transcript_passages
 from .embeddings import MAX_WORDS_PER_CHUNK
+from .governance import kept_secrets
 from .vault import markdown_lf, parse_frontmatter, read_guarded_text
 
 #: Characters of surrounding text added on each side of the matched passage: about one
@@ -138,12 +139,14 @@ def prepare_passage(
     passage longer than `MAX_PASSAGE_CHARS` is cut to that length around where the query matches
     in it, or around the start of the chunk when the query does not match literally.
     The passage text withholds origin carriers as the hit excerpt does; its `offset` and
-    `length` count the stored text. Returns None when the page cannot be read or holds no text.
+    `length` count the stored text. Returns None when the page cannot be read, holds no text or keeps it on request.
     """
     path = vault_root / matched
     try:
         content, _guard = read_guarded_text(vault_root, path)
     except (OSError, UnicodeError):
+        return None
+    if kept_secrets.marked_text(matched, content):
         return None
     if number > 1:
         part = extraction_parts.part_document(content)

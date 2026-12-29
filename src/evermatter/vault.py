@@ -10448,11 +10448,14 @@ def inbound_rows(rel: str, text: str) -> tuple[str, list[tuple[int, str, str, st
     ``(line_number, context, raw_target, bucket_key)``, in scan order.
 
     The one rule of what the inbound-link index holds for a page: the file-mode build and patch and
-    the store's ``inbound_links`` rows all take it, so the two modes cannot drift.
+    the store's ``inbound_links`` rows all take it, so the two modes cannot drift. A page that keeps a
+    text on request counts with the links of its front matter alone: a context is a line of the text.
     """
+    from .governance import kept_secrets
+
     return PurePosixPath(rel).stem, [
         (lineno, context, raw, _inbound_bucket_key(raw))
-        for lineno, context, raw in _scan_wikilinks(text)
+        for lineno, context, raw in _scan_wikilinks(kept_secrets.without_text(rel, text))
     ]
 
 
