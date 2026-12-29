@@ -29,7 +29,10 @@ def known_refusal(arguments: dict[str, Any]) -> str | None:
     action = given.get("action")
     if action not in _READ:
         return "args_unported"
-    if beyond := sorted(given.keys() - _READ[action]):
+    beyond = sorted(given.keys() - _READ[action])
+    if action == "query" and given.get("output_format") == "json":
+        beyond = [name for name in beyond if name != "output_format"]  # The other two are Python's to print.
+    if beyond:
         if action == "find_title" and "continuation" in beyond:
             return "title_names"  # Python alone makes and reads the token of a title's next page.
         return f"args_unported_{beyond[0]}" if action == "query" else "args_unported"

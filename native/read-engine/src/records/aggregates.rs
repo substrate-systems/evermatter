@@ -3,7 +3,7 @@
 
 use serde::Deserialize;
 
-use super::{bounded_json, records_of, reply_of, units_of, whole, Collection, Place, Query, Refused, Spec};
+use super::{bounded_json, records_of, reply_of, units_of, whole, Collection, Kind, Place, Query, Refused, Spec};
 use crate::filters::{self, Filter, Totalled};
 use crate::fold;
 use crate::json::J;
@@ -52,10 +52,20 @@ pub(super) fn serve(
         Some((function, column)) => (strip(function), Some(strip(column))),
         None => (asked, None),
     };
+    // Values that are listed or counted apart, by what a row shows for a link.
+    let listed = matches!(function.as_str(), "distinct" | "group");
     let spec = match (function.as_str(), &column) {
         ("count", None) => None,
-        ("min" | "max" | "sum" | "avg" | "distinct" | "group", Some(name)) => {
+        ("min" | "max" | "sum" | "avg", Some(name)) => {
             Some(collection.field(name).filter(|spec| spec.selects()).ok_or(Reason::ArgsUnported)?)
+        }
+        ("distinct" | "group", Some(name)) => {
+            let spec = collection.field(name).filter(|spec| spec.orders()).ok_or(Reason::ArgsUnported)?;
+            // As for a filter on a link: another caller reads no value for one with no page.
+            if spec.kind == Kind::Link && !query.state.link_text {
+                return Err(Reason::ArgsUnported);
+            }
+            Some(spec)
         }
         ("latest" | "profile", _) => return Err(Reason::ArgsUnported),
         (_, column) => {
@@ -64,18 +74,15 @@ pub(super) fn serve(
                 return Err(Reason::ArgsUnported);
             }
             // Python knows the function only after it chose the rows.
-            query.scan(collection, filters, None, true, |_, _, _| Ok(()))?;
+            query.scan(collection, filters, None, true, false, |_, _, _| Ok(()))?;
             return Ok((refused.reply(), Vec::new()));
         }
     };
-    // Python can add a note when a text in the reply is one that a link of the collection shows.
-    if matches!(function.as_str(), "distinct" | "group") && collection.fields.iter().any(|(_, spec)| spec.links()) {
-        return Err(Reason::ArgsUnported);
-    }
-
+    // Python can add a note when a listed value is the text of a link with no page, in any row.
+    let every_link = listed && collection.fields.iter().any(|(_, spec)| spec.links());
     let mut selected: Vec<(Place<String>, J)> = Vec::new();
     let mut matched = 0;
-    query.scan(collection, filters, column.as_deref(), true, |_, (file, key, added, row), value| {
+    query.scan(collection, filters, column.as_deref(), true, every_link, |_, (file, key, added, row), value| {
         if let Some(value) = value {
             matched += 1;
             if spec.is_some() {
@@ -149,6 +156,9 @@ pub(super) fn serve(
         }
         (_, None) => J::obj([("count", count(matched))]),
     };
+    if listed {
+        query.proved_values(std::iter::once(&answer))?;
+    }
 
     let unit = spec.and_then(|spec: &Spec| spec.unit.as_deref()).filter(|_| {
         matches!(function.as_str(), "min" | "max" | "sum" | "avg")
