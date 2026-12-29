@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from evermatter import (
+    access,
     activation,
     corpus_aware,
     epistemic_graph,
@@ -133,14 +134,20 @@ def test_queue_uses_one_fixed_cost_graph_batch_for_3600_pages(
         "_best_cosine_per_file",
         lambda *_args, **_kwargs: pytest.fail("queue invoked embeddings"),
     )
+    looks = []
+    signature = access._policy_signature
+    monkeypatch.setattr(access, "_policy_signature", lambda path: (looks.append(path), signature(path))[1])
     result = relation_queue.build_queue(root, limit_pages=5, limit_per_page=5)
 
     assert result["status"] == "available"
     assert result["pages_shown"] == 5
     assert opens == 1
     assert len(counted) == 1
-    assert counted[0].queries <= 8
+    # One statement a block of pages. A statement that returns every page waits for the interpreter lock at each one.
+    assert counted[0].queries <= 8 + 3_601 // epistemic_graph._RELATION_PAGES_PER_STEP
     assert result["coverage"]["eligible_pages"] == 3_601
+    # The file with the access rules is looked at for the read and its blocks, not for each page.
+    assert len(looks) < 100
 
 
 def test_a_page_that_links_many_pages_costs_one_menu_not_one_per_link(
