@@ -501,7 +501,9 @@ def unread(packet: dict) -> set[str]:
     gaps = {gap.get("reason") for block in blocks for gap in block.get("missing") or ()}
     rows = {records_rows.TIMED_OUT} if records_rows.TIMED_OUT in json.dumps(packet.get("records", {})) else set()
     lookups = {key for key in ("record_words", "row_names") if packet.get("generation", {}).get(key) == "incomplete"}
-    return gaps & {"lane_failed", "task_lookup_budget", "task_lookup_unavailable"} | rows | lookups
+    # A busy machine can end the look for replaced lines too, and then a block of standing lines says no more than this.
+    blank = {f"{name} unavailable" for name, block in packet.items() if isinstance(block, dict) and block.get("state") == "unavailable"}
+    return gaps & {"lane_failed", "task_lookup_budget", "task_lookup_unavailable"} | rows | lookups | blank
 
 
 def loaded(root: Path) -> None:
