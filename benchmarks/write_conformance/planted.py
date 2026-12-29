@@ -117,8 +117,8 @@ class _Doctored(asked.Asked):
         return self.fault.texts[path] if path in self.fault.texts else super()._left(path, revision, earlier)
 
     def _request(self, save: save_audit_saves.Save) -> Any:
-        args, earlier = super()._request(save)
-        return {**args, **(self.fault.request or {})}, earlier
+        command, args, earlier = super()._request(save)
+        return command, {**args, **(self.fault.request or {})}, earlier
 
     def _committed(self, path: str | None, revision: int | None) -> float | None:
         return self.at if self.fault.path is not None else super()._committed(path, revision)
@@ -159,7 +159,7 @@ def planted(vault_root: Path, order: Order) -> tuple[dict[str, dict[str, Any]], 
             if said.get("classes") != []:
                 continue
             in_what_it_reads = ((fault.name, judged(rules, save, revision, fault)) for fault in _faults(
-                rules, save, revision, *save_audit_saves.request_of(order, save.token)))
+                rules, save, revision, *rules._request(save)[1:]))
             for name, outcome in chain(in_what_it_reads, in_the_store(conn, rows, save) if save.is_row else ()):
                 count = found.setdefault(save.command, {}).setdefault(name, {"planted": 0, "found": 0, "unjudged": 0, "missed": []})
                 count["planted"] += 1
