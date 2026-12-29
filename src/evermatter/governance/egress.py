@@ -9270,8 +9270,6 @@ def _with_kept_text(command: str, vault_root: Path, result: Any, arguments: Mapp
         return result
     if caller_restricted(vault_root) or kept_secrets.chatgpt_calls():
         return kept_secrets.title_only(result)
-    result = {**result, "frontmatter": {name: value for name, value in frontmatter.items()
-                                        if name != kept_secrets.SALT_FIELD}}
     if "body" not in result:
         return result
     if command == "read_memory" and "path" in arguments and "content_hash" in result:

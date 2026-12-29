@@ -10,6 +10,7 @@ import asyncio
 import inspect
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +53,10 @@ STRANGER = principal.RequestPrincipal(audience_id="principal:person-a", surface=
 COMMANDS = {command.name: command for command in (*commands.COMMANDS, *commands.PRODUCT_COMMANDS)}
 
 
+#: The line of the mark, with its random value.
+MARK = re.compile(r"^kept_on_request: true  # ([0-9a-f]{32})\n", re.MULTILINE)
+
+
 def run(vault: Path, schema: Any, name: str, arguments: dict[str, Any], who: Any = None) -> str:
     """The reply of one command through the shared dispatcher as text, or the words of its refusal."""
     command = COMMANDS[name]
@@ -67,8 +72,8 @@ def run(vault: Path, schema: Any, name: str, arguments: dict[str, Any], who: Any
 def unmark(vault: Path, rel_path: str) -> None:
     page = vault / rel_path
     text = page.read_text(encoding="utf-8")
-    assert text.count("kept_on_request: true\n") == 1
-    page.write_text(text.replace("kept_on_request: true\n", ""), encoding="utf-8")
+    assert len(MARK.findall(text)) == 1
+    page.write_text(MARK.sub("", text), encoding="utf-8")
 
 
 def with_note(vault: Path, rel_path: str) -> str:
@@ -93,6 +98,7 @@ def sweep(vault: Path, schema: Any, rel_path: str, note: str, hidden: str = SHOR
         if command.read_only:
             taken = inspect.signature(command.leaf).parameters
             calls.append((name, {key: value for key, value in values.items() if key in taken}))
+    calls += [("schema_memory", {"operation": "infer", "name": "harbour", "page_type": "source"})]
     calls += [(name, {"query": query}) for name in ("find", "ask_memory") for query in ("oystercatcher", SHORT, "4111")]
     calls += [("get", {"path": path, "links": True, "include_history": True}) for path in (rel_path, note)]
     calls += [("read_memory", {"path": path, **extra}) for path in (rel_path, note)
@@ -120,19 +126,17 @@ def test_no_command_but_the_read_of_the_page_shows_the_text(vault, source_schema
 def test_chatgpt_gets_no_text_and_nothing_to_guess_it_by(vault, source_schema, monkeypatch):
     # Failure caught: a reply gives the hash of the page's file, whose only unknown is a code of four digits.
     path = path_of(capture(vault, source_schema, keep_secret=True, content=RICH))
-    salt = vault_module.parse_frontmatter((vault / path).read_text(encoding="utf-8"))[0]["kept_salt"]
+    [salt] = MARK.findall((vault / path).read_text(encoding="utf-8"))
     monkeypatch.setattr(kept_secrets, "chatgpt_calls", lambda: True)
 
     assert sweep(vault, source_schema, path, with_note(vault, path), hidden=salt) == {}
-    assert len(salt) == 32
 
 
-def test_the_owner_reads_no_salt(vault, source_schema):
-    path = path_of(capture(vault, source_schema, keep_secret=True, content=RICH))
-
-    reply = json.loads(run(vault, source_schema, "read_memory", {"path": path}))
-
-    assert reply["frontmatter"]["kept_on_request"] is True and "kept_salt" not in reply["frontmatter"]
+def test_no_page_holds_a_digest_of_a_kept_text(vault, source_schema):
+    # Failure caught: the page of a save with an identity holds a digest of its text, and a schema read shows it.
+    with pytest.raises(ValueError, match="remove source_identity"):
+        capture(vault, source_schema, keep_secret=True,
+                source_identity={"system": "ledger", "record_id": "r1", "revision": "1"})
 
 
 @pytest.mark.parametrize("line", ["kept_on_request: true", '"kept_on_reques\\u0074": true'])
@@ -248,7 +252,7 @@ def test_only_the_body_passes_the_reply_filter_and_never_a_sign_in_token(vault, 
     rel_path = path_of(capture(vault, source_schema, keep_secret=True))
     page = vault / rel_path  # A person writes a token into the text, and a key into the front matter, by hand.
     text = page.read_text(encoding="utf-8").replace(TEXT.strip(), f"{TEXT.strip()} Token {bearer}.")
-    page.write_text(text.replace("kept_on_request: true\n", f"kept_on_request: true\nremark: 'password: {KEY}'\n"), encoding="utf-8")
+    page.write_text(text.replace("kept_on_request: true", f"remark: 'password: {KEY}'\nkept_on_request: true"), encoding="utf-8")
 
     reply = json.loads(run(vault, source_schema, "read_memory", {"path": rel_path}))
 
@@ -314,7 +318,7 @@ def test_a_link_in_the_text_shows_no_line_of_it(vault, source_schema):
 
     assert not shows(vault_module.inbound_rows(rel_path, text))
     # The control: the same text on an ordinary page has the line with the link as its context.
-    assert shows(vault_module.inbound_rows(rel_path, text.replace("kept_on_request: true\n", "")))
+    assert shows(vault_module.inbound_rows(rel_path, MARK.sub("", text)))
 
 
 def test_a_page_that_changes_during_the_read_gives_no_text(vault, source_schema, monkeypatch):

@@ -242,8 +242,12 @@ def _bag(
     allowed = ctx.params(command) - frozenset(leaf)
     unknown = sorted(set(bag) - allowed)
     if unknown:
+        from .governance import kept_secrets
+
         # The Agent Skills format's own keys mean the caller meant a skill, so the refusal names how to save one.
-        route = vault_skills.create_route("public") if vault_skills.skill_attempt(unknown, leaf.get("note_type")) else ""
+        route = (kept_secrets.ROUTE if "keep_secret" in unknown
+                 else vault_skills.create_route("public") if vault_skills.skill_attempt(unknown, leaf.get("note_type"))
+                 else "")
         raise Refusal(
             "INVALID_ARGUMENT",
             f"{tool} `{name}` has no field {', '.join(unknown)}.{' ' + route if route else ''}",

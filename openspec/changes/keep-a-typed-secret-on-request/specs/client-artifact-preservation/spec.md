@@ -25,6 +25,11 @@ A keep-secret save SHALL be a `save_source` call with `keep_secret: true`, or a 
 - **WHEN** a person asks to keep a typed card number and the agent saves it with `keep_secret`
 - **THEN** the page holds the whole number, and the reply names one card number and who can read it
 
+#### Scenario: The agent tries another tool
+
+- **WHEN** an agent sends the option to another save, or a save cuts a value out of typed text
+- **THEN** the reply names `save_source` with the option as the call that keeps it
+
 #### Scenario: The secret stands in the title too
 
 - **WHEN** the same call carries the number in its title or its reason
@@ -56,7 +61,7 @@ A Markdown file whose front matter sets `kept_on_request` SHALL be refused as Ev
 
 ### Requirement: Only the owner's read of the page shows a kept secret
 
-Every command except `read_page` SHALL show a marked page by its title and reference, and no text from it. A `read_page` by a restricted caller SHALL do the same. A marked page SHALL hold a random value that no reply shows, so that no hash of the page tells its text.
+Every command except `read_page` SHALL show a marked page by its title and reference, and no text from it. A `read_page` by a restricted caller SHALL do the same. A page that a keep-secret save makes SHALL hold a random value that no reply shows, and no digest of its text, so that no hash tells its text.
 
 #### Scenario: A search finds the page
 
@@ -75,7 +80,7 @@ Every command except `read_page` SHALL show a marked page by its title and refer
 
 #### Scenario: A reply carries the hash of the page
 
-- **WHEN** a graph or a review reply gives the hash of a marked page that holds a code of four digits
+- **WHEN** a graph or a review reply gives the hash of a kept page that holds a code of four digits
 - **THEN** a reader who tries every code finds no match
 
 ### Requirement: The mark stays with the text

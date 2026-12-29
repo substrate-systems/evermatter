@@ -5,7 +5,8 @@
 - [x] 1.3 A correction carries the mark unless it sends `keep_secret: false`, and a save with the option skips the duplicate check.
 - [x] 1.4 A client that names itself as ChatGPT is refused before the queue, in one place.
 - [x] 1.5 A Markdown original that brings the mark along is refused as Evidence.
-- [x] 1.6 The tool texts tie the option to the person's request, within the byte budget.
+- [x] 1.6 A refusal of the option on another tool, and the note on a cut value, name the call that keeps it.
+- [x] 1.7 The tool texts tie the option to the person's request, within the byte budget.
 
 ## 2. Read
 

@@ -6,7 +6,7 @@
 
 ## What Changes
 
-- `save_source` takes `keep_secret` in `options`, for its typed `content`. An agent sets it only when the person asked to keep that secret. The save then keeps the text whole.
+- `save_source` takes `keep_secret` in `options`, for its typed `content`. An agent sets it only when the person asked to keep that secret. The save then keeps the text whole. An agent that tries another tool, or whose text was cut, is told which call keeps it.
 - The page is marked. The reply names what was kept, such as one card number, and says that every app signed in to this memory as its owner can read it.
 - The owner reads the text back whole with `read_page`. Every other command leads to the page by its title and shows none of its text. So does a read by a caller with restricted access.
 - A client that names itself as ChatGPT can neither save with the option nor read the secret. OpenAI's rules for apps forbid it there.
@@ -22,5 +22,5 @@ Without the option nothing changes: the server cuts the same values as today.
 ## Impact
 
 - The text cut of `save_source`, the reply filter for one kind of page, every command that returns text of such a page, corrections and the duplicate check of Sources, and one clause in the tool texts.
-- `release-gate` gains one narrow exception. The review covers it as a change to credentials.
+- `release-gate` gains one narrow exception. The review covers it as a change to credentials. `get-payload-shape`, `durable-source-capture` and `agent-prominence-control` name theirs.
 - A user note.

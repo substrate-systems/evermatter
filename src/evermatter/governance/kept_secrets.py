@@ -26,9 +26,6 @@ from . import capture_redaction
 #: The front-matter key of the mark. It counts on a Source page only, whoever wrote it there, and on that page
 #: after a promotion to Evidence or a move to Trash, which copies the bytes with the mark.
 FIELD = "kept_on_request"
-#: A random value in the same front matter. Replies and logs carry hashes of a page's file, and a hash of a page whose
-#: only unknown is a short code would let a reader find the code. With this value, which no reply shows, it does not.
-SALT_FIELD = "kept_salt"
 
 #: What a reader gets in place of the text, from every door but the owner's `read_page`.
 WITHHELD_NOTE = (
@@ -38,15 +35,23 @@ WITHHELD_NOTE = (
 
 _TEXT_WITH_THE_SAVE = "The text is kept with this save, and no reply shows it. Finish the save by its reference."
 
+#: What a refusal and a cut say to an agent whose person asked to keep the text.
+ROUTE = "To keep a secret that the person asked to keep, send it as `content` of save_source with options.keep_secret: true."
+
 _CHATGPT_REFUSAL = (
     "OpenAI does not allow an app in ChatGPT to keep a password, a card number or another secret, so nothing "
     "was saved. Another app that is connected to this memory can keep it."
 )
 
 
-def mark_lines() -> list[str]:
-    """The front-matter lines of a new marked page."""
-    return [f"{FIELD}: true", f"{SALT_FIELD}: {secrets.token_hex(16)}"]
+def mark_line() -> str:
+    """The front-matter line of a new marked page, with a random value in a comment.
+
+    Replies and logs carry hashes of a page's file. When a short code is all that a reader does not know of the page,
+    such a hash would let them find it. The random value prevents that. It is a comment, so no reader that parses the
+    front matter can show it.
+    """
+    return f"{FIELD}: true  # {secrets.token_hex(16)}"
 
 
 def refuse_mark_in_evidence(stream: BinaryIO) -> str | None:
@@ -236,7 +241,7 @@ def with_text(reply: Mapping[str, Any], markdown: str) -> dict[str, Any]:
 def title_only(reply: Mapping[str, Any]) -> dict[str, Any]:
     """A read of a marked page by a restricted caller or by ChatGPT: what names the page, and why there is no text.
 
-    The hashes and the rest of the front matter go too: a digest of the typed text can stand there.
+    The hashes and the rest of the front matter go too: a reader could try every short code against a hash.
     """
     from .. import vault
 

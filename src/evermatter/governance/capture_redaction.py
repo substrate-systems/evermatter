@@ -152,5 +152,9 @@ def warning(field: str, removed: tuple[str, ...]) -> str:
     """The plain sentence a capture result carries for one redacted field."""
     names = {"payment_card": "a card number", "credential": "a password or key"}
     what = " and ".join(names[kind] for kind in removed)
-    return (f"Removed {what} from the {field} before saving. Tell the person; "
-            "the kept text shows where it was.")
+    said = f"Removed {what} from the {field} before saving. Tell the person; the kept text shows where it was."
+    if field != "text":
+        return said
+    from .kept_secrets import ROUTE
+
+    return f"{said} {ROUTE}"

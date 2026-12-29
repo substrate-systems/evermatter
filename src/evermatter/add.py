@@ -680,7 +680,7 @@ def add(
             capture_input_digest = source_capture.capture_digest(
                 vault_root, content=content, title=title, source_type=source_type or "", url=url,
                 tags=tags, why_captured=why_captured, domain=domain, projects=projects,
-                slug=slug, raw_protection=raw_protection, passages=passages, kept_on_request=kept_on_request,
+                slug=slug, raw_protection=raw_protection, passages=passages,
             )
     if raw_protection and artifact is None:
         def prepare_raw(value: dict) -> None:
@@ -2187,7 +2187,7 @@ def _render_source(
     if custody_only:
         lines.append("custody_only: true")
     if kept_on_request:
-        lines.extend(kept_secrets.mark_lines())
+        lines.append(kept_secrets.mark_line())
     if sensitivity:
         lines.append(f"{sensitivity_classes.FIELD}: " + yaml_flow_list(sensitivity))
     if artifact_rel:

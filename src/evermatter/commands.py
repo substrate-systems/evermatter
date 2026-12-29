@@ -11995,6 +11995,7 @@ def op_capture_source(
     if keep_secret:
         kept_secrets.require_typed_text(content=content, others={
             "files": files, "upload": upload, "passages": passages, "adoption": adoption, "raw_protection": raw_protection,
+            "source_identity": source_identity,  # its page holds a digest of the text, which tells a short code
         })
 
     if derivative is not None:
@@ -12095,7 +12096,7 @@ def op_capture_source(
         kept_text = capture_redaction.keep(content)
         content = kept_text.text
         if kept_text.bearers:
-            source_redaction_warnings.append(capture_redaction.warning("text", ("credential",)))
+            source_redaction_warnings.append(capture_redaction.warning("typed text", ("credential",)))
             if expected_sha256 is not None and not files:
                 raise ValueError(
                     "SECRET_IN_SOURCE_TEXT: the text holds a sign-in token of Evermatter, which no save keeps; "

@@ -212,6 +212,17 @@ def call(mcp, tool: str, arguments: dict[str, Any], *, app: str = "claude-ai") -
 SAVE = {"title": "Harbour locker", "source_kind": "note", "content": TEXT, "options": {"keep_secret": True}}
 
 
+@pytest.mark.parametrize("arguments", [
+    {"scope": "harbour", "category": "cards", "name": "card.txt", "text": f"Card {CARD}", "options": {"keep_secret": True}},
+    {"scope": "harbour", "category": "cards", "name": "card.txt", "text": f"Card {CARD}"},
+])
+def test_another_way_to_keep_the_text_names_the_call_that_does(vault, mcp, arguments):
+    # Failure caught: assistants tried the option on save_evidence, and then kept the text with its number cut out.
+    reply = call(mcp, "save_evidence", arguments)
+
+    assert "save_source with options.keep_secret: true" in json.dumps(reply)
+
+
 def test_an_app_keeps_the_text_and_the_summary_carries_the_line(vault, mcp):
     reply = call(mcp, "save_source", SAVE)
 
