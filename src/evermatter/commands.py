@@ -7981,7 +7981,7 @@ def _video_frames_result(
         if window_of_words and e.code == "NO_FRAME_IN_WINDOW":
             words = video_speech.in_window(vault_root, path, start_sec, end_sec)
             if words:
-                held = {"outcome": f"Here are the transcript's lines for this window, without a picture: {e.reason}",
+                held = {"outcome": f"No picture comes with this window, only what the transcript has around it: {e.reason}",
                         "path": path, "start_sec": start_sec, "end_sec": end_sec, "frame_count": 0, "frames": [], **words,
                         "about_spoken": video_speech.ABOUT}
                 return fastmcp_types.ToolResult(

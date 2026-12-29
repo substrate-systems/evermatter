@@ -278,6 +278,8 @@ def test_a_slide_held_for_the_whole_window_still_gives_what_was_said_over_it(vid
     preserve.update_sidecar_extraction(video_vault, page, text="[0:20] Before.\n[0:28] Over the slide.", engine="invented")
     held = read()
     assert held["frames"] == [] and "at_sec=26.0" in held["outcome"]
+    # The only line can be one from long before the window, so the outcome claims no line inside it.
+    assert "around it" in held["outcome"] and "before_window" in held["about_spoken"]
     assert [line["text"] for line in held["spoken"]] == ["Before.", "Over the slide."]
 
     preserve.update_sidecar_extraction(video_vault, page, text="Words without a time.", engine="invented")

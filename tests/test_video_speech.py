@@ -16,11 +16,14 @@ from test_governance_egress import (  # noqa: F401
 )
 
 from evermatter import (
+    commands,
     extract,
     extraction_parts,
     media_processing,
     originals,
+    page_names,
     preserve,
+    request_budget,
     semantic_segments,
     video_speech,
 )
@@ -99,7 +102,8 @@ def test_a_long_window_is_cut_and_says_so(vault: Path) -> None:
     _saved(vault, "\n".join(f"[0:{second:02}] " + f"w{second} " * 40 for second in range(59)))
     reply = video_speech.in_window(vault, VIDEO, 0.0, 59.0)
     assert reply["spoken_truncated"] is True
-    assert sum(len(line["text"]) for line in reply["spoken"]) == video_speech.MOST_CHARS
+    assert 1_990 <= sum(len(line["text"]) for line in reply["spoken"]) <= video_speech.MOST_CHARS
+    assert reply["spoken"][-1]["text"].split()[-1] == f"w{len(reply['spoken']) - 1}"
 
 
 def test_a_moment_late_in_a_transcript_with_part_pages_is_found(vault: Path) -> None:
@@ -121,9 +125,32 @@ def test_many_short_lines_across_part_pages_are_marked_as_cut(vault: Path) -> No
     for start in (600.0, last - 100.0):
         reply = video_speech.in_window(vault, VIDEO, start, start + 300.0)
         said = sum(len(line["text"]) for line in reply["spoken"])
-        assert said == video_speech.MOST_CHARS and reply["spoken_truncated"] is True
+        assert 1_980 <= said <= video_speech.MOST_CHARS and reply["spoken_truncated"] is True
         short = video_speech.in_window(vault, VIDEO, start, start + 180.0)
         assert len(short["spoken"]) == 91 and "spoken_truncated" not in short
+
+
+@pytest.mark.parametrize("failure", ["time", "stopped", "line"])
+def test_no_failure_of_the_words_reaches_the_pictures(vault: Path, monkeypatch, failure: str) -> None:
+    """Defect: a page lookup without time left, or a line with an absurd hour, failed the whole read of the video."""
+    _saved(vault, TALK if failure != "line" else f"[0:01] Hello.\n[{'9' * 400}:00:00] Goodbye.")
+    if failure != "line":
+        def late(*_args, **_kwargs):
+            raise page_names.PageLookupDeadline() if failure == "time" else request_budget.ReadBudgetExhausted()
+        monkeypatch.setattr(commands, "read_memory_stored", late)
+    reply = video_speech.in_window(vault, VIDEO, 0.0, 30.0)
+    assert reply == {} or [line["text"] for line in reply["spoken"]] == ["Hello."]
+
+
+def test_the_words_do_not_start_in_the_time_that_the_pictures_need_to_arrive(vault: Path, monkeypatch) -> None:
+    _saved(vault, TALK)
+    monkeypatch.setattr(video_speech, "_in_window", lambda *_args: {"spoken": [{"timestamp_sec": 0.0, "text": "Hi."}]})
+    for seconds, spoken in ((request_budget.DELIVERY_RESERVE_SECONDS - 1, False), (30.0, True)):
+        token = request_budget.set_current(request_budget.RequestBudget(seconds=seconds))
+        try:
+            assert ("spoken" in video_speech.in_window(vault, VIDEO, 0.0, 30.0)) is spoken
+        finally:
+            request_budget.reset_current(token)
 
 
 def test_a_missing_part_leaves_no_old_line_and_marks_a_cut(vault: Path) -> None:
