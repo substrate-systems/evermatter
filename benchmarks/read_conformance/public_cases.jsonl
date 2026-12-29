@@ -173,3 +173,5 @@
 {"args": {"deep": true, "query": "gull"}, "fixture": "many-categories", "id": "search-read-view-deep", "meta": {"io.exomem/read_view": "owner_memory"}, "op": "search", "principal": "owner"}
 {"args": {"options": {"categories": ["finding"], "widen_categories": true}}, "fixture": "many-categories", "id": "search-read-view-widened", "meta": {"io.exomem/read_view": "owner_memory"}, "op": "search", "principal": "owner"}
 {"args": {"options": {"list_categories": true}}, "fixture": "many-categories", "id": "search-read-view-list-categories", "meta": {"io.exomem/read_view": "owner_memory"}, "op": "search", "principal": "owner"}
+{"args": {"collection": "Quay sightings", "filters": [{"column": "journal", "op": "exists"}]}, "fixture": "nested", "id": "records-filtered-by-a-link", "op": "records", "principal": "owner"}
+{"args": {"collection": "Quay sightings", "sort_by": "journal"}, "fixture": "nested", "id": "records-sorted-by-a-link", "op": "records", "principal": "owner"}

@@ -1047,9 +1047,9 @@ def records_frame_state(
     collections, a lookup of a title or an aggregate. Each value comes from the function or constant that Python's own
     query uses, and ``native/read-engine/src/records.rs`` names what it does with each. ``flat`` is
     `command_surface.serves_no_rendered` for the call: the public `query_records` tool gets a flat page, and a call over
-    REST gets the whole query and the rows once more as a text. ``pending_saves`` counts the saves of the caller's login
-    that were still queued when the caller stopped waiting (`StoreServer._await_own_writes`): the engine does not wait,
-    and refuses while there are any (``saves_pending``). ``unreflected`` is, for a list, the `unreflected_counts`: the
+    REST, or one that names an output format, gets the whole query and the rows once more as a text. ``pending_saves``
+    counts the saves of the caller's login that were still queued when the caller stopped waiting
+    (`StoreServer._await_own_writes`): the engine does not wait, and refuses while there are any (``saves_pending``). ``unreflected`` is, for a list, the `unreflected_counts`: the
     engine refuses a list without them (``deadline``).
     """
     from . import (
@@ -1069,10 +1069,12 @@ def records_frame_state(
     )
     from . import structured_collections as collections
     from .collection_store import ownership, title_lookup
-    from .governance import artifact_census, lifecycle
+    from .governance import artifact_census, egress, lifecycle, principal
     from .query_engine import ir
     from .vault_store import mode
 
+    # A named output format gets Python's whole reply on every surface (`record_page.flat_request`).
+    flat = flat and args.get("output_format") is None
     root = Path(vault_root)
     tombstones = lifecycle.tombstoned_paths(root)
     owned = ownership.current(root)
@@ -1091,6 +1093,8 @@ def records_frame_state(
         "store_mode": mode.store_mode_active(root),
         "admitted": sorted(owned.admitted),
         "released": _released_whole(root),
+        # As `record_governance.LinkText.allowed` decides it: what a filter on a link reads of a dead one.
+        "link_text": not egress.caller_restricted(root, principal=principal.effective_principal()),
         "tombstones": None if lifecycle.FAIL_CLOSED_TOMBSTONE in tombstones
         else sorted(value.casefold() for value in tombstones),
         "file_titles": sorted(vault.title_key(manifest.title) for manifest in files

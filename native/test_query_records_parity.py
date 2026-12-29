@@ -66,7 +66,7 @@ from evermatter import (
 from evermatter import server as server_module
 from evermatter.collection_store import connection, ownership, served_import
 from evermatter.collection_store import runtime as store_runtime
-from evermatter.governance import lifecycle
+from evermatter.governance import egress, lifecycle
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.vault_store import mode
 
@@ -667,8 +667,9 @@ def test_links_show_as_python_shows_them_or_leave_the_reply_to_python(ask, vault
         assert "exomem://" not in json.dumps(shown["rows"]) and "links_without_page" not in shown, shown
         for args in ({"columns": ["routes", "home"]}, {"sort_by": "pilot", "limit": 2}, {"options": {"detail": "full"}}):
             await asker.compare({"collection": LINKED, **args}, json.dumps(args))
-        for args in ({"filters": [{"column": "home", "value": page}]}, {"sort_by": "home"}):
-            assert await asker.agree({"collection": LINKED, **args}) == "args_unported", args
+        # Python respells an old reference in a filter on a link, and repeats and fingerprints the query respelled.
+        old = {"column": "home", "value": page}
+        assert await asker.agree({"collection": LINKED, "filters": [old]}) == "args_unported"
 
         # No other row holds `relay`, so Python reads this one's to infer the columns of every reply.
         for row in ({"pilot": "Dunlin", "relay": "[[Lost quay]]"}, {"pilot": "[[Lost quay]]", "home": f"[[{INSIGHTS}/Quay]]"}):
@@ -689,6 +690,81 @@ def test_links_show_as_python_shows_them_or_leave_the_reply_to_python(ask, vault
         lost = {"column": "record_id", "value": oracle["rows"][0]["record_id"]}
         oracle, served = await asker.both({"collection": LINKED, "filters": [lost], "columns": ["pilot"]})
         assert oracle["links_without_page"]["values"] == ["[[Lost quay]]"] and served.reason == "projected_links"
+
+    ask(scenario)
+
+
+def test_a_filter_or_sort_by_a_link_reads_what_a_row_shows(ask, vault_root, monkeypatch):  # noqa: F811
+    """A row shows a reference in the current scheme, whichever one it stored, and Python selects by what it shows."""
+    quay, mole = "00000000-0000-4000-8000-0000000000a1", "00000000-0000-4000-8000-0000000000a2"
+    berth = f"[[{INSIGHTS}/Quay]]"
+
+    async def scenario(client, asker):
+        await pages(vault_root, {"Quay": quay, "Mole": mole})
+        # The store keeps these two references in the old scheme, and a row shows them as they are written here.
+        page, other = f"evermatter://memory/{quay}", f"evermatter://memory/{mole}"
+        rows = [
+            {"pilot": "Wren", "home": berth},
+            {"pilot": "Rook", "home": other, "routes": [berth]},
+            {"pilot": "Knot", "home": f"[[{INSIGHTS}/Mole]]", "relay": page},
+            {"pilot": "Teal"},
+            {"pilot": "Smew", "home": page},
+        ]
+        await collection(client, PILOTS, LINKS, rows)
+
+        def linked(**args):
+            return {"collection": LINKED, **args}
+
+        def home(op, value=None):
+            return {"column": "home", "op": op, **({} if value is None else {"value": value})}
+
+        # Python refuses to select by a link while it builds its index of links.
+        async with asyncio.timeout(120):
+            while "error" in await python_query(client, linked(sort_by="home")):
+                await asyncio.sleep(0.2)
+
+        for where, pilots in (
+            (home("eq", page), ["Smew"]), (home("eq", ""), ["Teal"]), (home("missing"), ["Teal"]),
+            (home("contains", "Quay"), ["Wren"]), (home("in", [page, other]), ["Rook", "Smew"]),
+            (home("ne", page), ["Knot", "Rook", "Teal", "Wren"]), (home("exists"), ["Knot", "Rook", "Smew", "Wren"]),
+            (home("startswith", "[["), ["Knot", "Wren"]), (home("gt", "c"), ["Rook", "Smew"]),
+        ):
+            shown = await asker.compare(linked(filters=[where]), json.dumps(where))
+            assert sorted(row["pilot"] for row in shown["rows"]) == pilots, (where, shown)
+        for args in (
+            linked(sort_by="home"), linked(sort_by="home", descending=True, columns=["pilot", "home"]),
+            linked(sort_by="relay"), linked(filters=[home("exists")], columns=["pilot"]),
+            linked(filters=[home("exists")], options={"aggregate": "count"}),
+        ):
+            await asker.compare(args, json.dumps(args))
+        await walk(asker, linked(sort_by="home", limit=2), 5)
+        await walk(asker, linked(filters=[home("exists")], limit=1), 4)
+        # Python compares a list of links as it prints a list, which the port does not decide.
+        for args in (linked(sort_by="routes"), linked(filters=[{"column": "routes", "op": "contains", "value": "Quay"}])):
+            assert await asker.agree(args) == "args_unported", args
+
+        # A caller that something could be withheld from reads a link with no page as no value, and selects by that.
+        with monkeypatch.context() as patch:
+            patch.setattr(egress, "caller_restricted", lambda *given, **named: True)
+            served = await asyncio.to_thread(asker.query, linked(sort_by="home"))
+        assert (served.status, served.reason, served.reply) == ("not_served", "args_unported", None)
+
+        for row in ({"pilot": "[[Lost quay]]", "home": berth}, {"pilot": "Dunlin", "relay": "[[Lost quay]]"},
+                    {"pilot": "Ruff", "home": "[[Gone berth]]"}):
+            await call(client, "record_memory", {
+                "action": "append", "collection": LINKED, "item": row, "why": "Register a row"})
+        # A link with no page is no missing value: the owner reads its text.
+        shown = await asker.compare(linked(filters=[home("missing")], columns=["pilot"]), "a dead link is a value")
+        assert sorted(row["pilot"] for row in shown["rows"]) == ["Dunlin", "Teal"], shown
+        for args in (
+            # The dead link is in a field that the query never names, of a row that it does not select. Python read it
+            # to select by `home`, and its note names the equal text that a selected row shows.
+            linked(filters=[home("eq", berth)], columns=["pilot"]),
+            linked(filters=[home("eq", "[[Gone berth]]")]),
+        ):
+            oracle, served = await asker.both(args)
+            assert oracle["links_without_page"]["values"] and (served.status, served.reason) == (
+                "not_served", "projected_links"), (args, oracle)
 
     ask(scenario)
 
@@ -749,6 +825,50 @@ def test_the_door_knows_each_argument_that_the_engine_never_reads(ask):
             args = {"collection": CID, "options": option}
             served = await asyncio.to_thread(asker.query, args)
             assert served.reason == read_door_records.known_refusal(leaf(args)) == f"args_unported_{next(iter(option))}"
+
+    ask(scenario)
+
+
+def test_an_export_as_json_is_the_whole_reply_on_the_tool_that_lists_query_records_too(ask):
+    """A named output format keeps the text of the rows on every surface, with the whole query around it."""
+    asked = (
+        {}, {"filters": [{"column": "rig", "value": "sloop"}]}, {"columns": ["vessel", "tons"]},
+        {"sort_by": "tons", "descending": True, "limit": 2}, {"options": {"aggregate": "count"}},
+        {"filters": [{"column": "vessel", "value": "nobody"}]},
+    )
+    routed = {"vessel": "Gannet", "extra": {"tool": "record_memory", "arguments": {"action": "query", "collection": CID}}}
+
+    def exported(args: dict) -> dict:
+        return {"collection": CID, **args, "options": {**args.get("options", {}), "output_format": "json"}}
+
+    async def scenario(client, asker):
+        manifest = HARBOR.replace("    note: {type: string}\n", "    note: {type: string}\n    extra: {type: object}\n")
+        await collection(client, WORKS, manifest, VESSELS)
+
+        async def same(args: dict) -> dict:
+            oracle, served = await asker.both(args)
+            assert served.status == "served", (args, served.reason, oracle)
+            same_bytes(at_no_time(oracle), dataclasses.replace(served, reply=at_no_time(served.reply)), args)
+            assert "rendered" in oracle, (args, oracle)
+            return oracle
+
+        for args in asked:
+            await same(exported(args))
+        first = await same(exported({"limit": 3}))
+        await same({**exported({"limit": 3}), "more": first["continuation"]})
+
+        # Python refuses a detail beside an export, and prints the other two formats itself.
+        assert await asker.agree(exported({"options": {"detail": "full"}})) == "args_unported"
+        assert await asker.agree({"collection": CID, "options": {"output_format": "markdown"}}) == (
+            "args_unported_output_format")
+
+        # Over MCP, Python respells a route in a reply that keeps its rendering, so such a row stays with Python.
+        await call(client, "record_memory", {
+            "action": "append", "collection": WORKS, "item": routed, "why": "Register a row"})
+        oracle = await asker.left(exported({}), "page_unported")
+        assert any(row.get("extra", {}).get("tool") == "query_records" for row in oracle["rows"]), oracle
+        # The flat page holds the stored values as they are.
+        assert await asker.agree({"collection": CID}) is None
 
     ask(scenario)
 
