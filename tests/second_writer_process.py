@@ -158,17 +158,26 @@ def watch_start() -> None:
 
 def settled(vault: Path, seconds: float) -> bool:
     """Whether the serving process ended its background work on the store within ``seconds``: every intent and
-    the registries' rows derived, every page's file written, no build of its recall index pending, and its start-up
-    done."""
+    the registries' rows derived, every page's file written, no build of its recall index pending, no pass over the
+    words and the names of its rows due, and its start-up done.
+
+    Such a pass begins two seconds after a commit, and until then an answer says that it did not check the names in full.
+    A service that never asks for the pass has none due, so its answers still say so in a comparison."""
     from evermatter import working_set_runtime
     from evermatter.vault_store import read, rederive
+
+    def passes_due() -> bool:
+        # A release from before one of the two indexes has no such module.
+        indexes = filter(None, (sys.modules.get(f"evermatter.{name}") for name in ("record_word_index", "row_name_index")))
+        served = [index._runner.served.get(vault.resolve()) for index in indexes]
+        return any(passes is not None and (passes.asked is not None or passes.thread is not None) for passes in served)
 
     def busy() -> bool:
         state = read.readiness(vault)
         slot = vault.absolute()
         return bool(state.derived_pending or state.registry != rederive.CURRENT
                     or slot in working_set_runtime._PENDING or slot in working_set_runtime._BUILDS
-                    or not STARTED.is_set()
+                    or not STARTED.is_set() or passes_due()
                     or rows(vault, "SELECT 1 FROM store_projection_queue LIMIT 1"))
 
     deadline = time.monotonic() + seconds
