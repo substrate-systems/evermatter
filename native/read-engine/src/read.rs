@@ -311,11 +311,22 @@ pub(crate) struct Sources {
     ends: Vec<String>,
     /// The mark before the words that the extraction withheld.
     withheld: String,
+    notes: Notes,
     readings: Readings,
     /// `ocr_facts._OCR_TEXT_PREFIX`: what follows it says whether a picture has text.
     ocr_text: String,
     /// The hosts of the links whose captions and comments a save reads (`link_providers`, the route `media-text`).
     video_hosts: Vec<String>,
+}
+
+/// What a window says of the notes behind the text (`commands._notes_beside_window`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Notes {
+    /// The most characters that the first window carries of them.
+    most: usize,
+    cut: String,
+    left_out: String,
 }
 
 /// The block of a kept picture's readings, and what a read says when it leaves the block out (`media_readings`).
@@ -402,8 +413,34 @@ impl Sources {
             ("part".to_owned(), J::Int(1)),
             ("parts".to_owned(), J::Int(1)),
         ]);
-        let fields = vec![("body_truncated".to_owned(), J::Bool(true)), ("window".to_owned(), window)];
+        let mut fields = vec![("body_truncated".to_owned(), J::Bool(true)), ("window".to_owned(), window)];
+        fields.extend(self.notes_beside(&rest[end..], offset));
         Ok(Some(Cut { body: shown.to_owned(), fields }))
+    }
+
+    /// `commands._notes_beside_window`, of the page from the end of its text on.
+    fn notes_beside(&self, after: &str, offset: usize) -> Vec<(String, J)> {
+        let field = |name: &str, text: &str| (name.to_owned(), J::Str(text.to_owned()));
+        // The first of the ends is the mark of the notes.
+        let marked = self.ends.first().and_then(|mark| after.strip_prefix(&format!("\n{mark}\n")));
+        let Some(notes) = marked.map(|notes| notes.trim_start_matches('\n')) else {
+            return Vec::new();
+        };
+        let notes = py_strip(notes.strip_prefix(OLD_ENDS[1].trim_start_matches('\n')).unwrap_or(notes));
+        if notes.is_empty() {
+            return Vec::new();
+        }
+        if offset > 0 {
+            return vec![field("notes_left_out", &self.notes.left_out)];
+        }
+        // `preserve.cut_between_words`.
+        let Some((most, next)) = notes.char_indices().nth(self.notes.most) else {
+            return vec![field("notes", notes)];
+        };
+        let start = &notes[..most];
+        let whole = if fold::is_space(next) { most } else { start.rfind([' ', '\n']).unwrap_or(0) };
+        let kept = py_strip(&start[..whole]);
+        vec![field("notes", if kept.is_empty() { start } else { kept }), field("notes_cut", &self.notes.cut)]
     }
 
     /// `commands._without_readings`: the page of a kept file without the block of its readings.
@@ -2443,6 +2480,7 @@ pub(crate) mod tests {
             "sources": {"corrections": "/none", "parts": ".parts", "frames": ".frames", "protected_prefix": "__raw__",
                         "extracted": "## Extracted text", "window": 5, "passage": 3,
                         "ends": ["<!-- notes -->", "<!-- artifact -->"], "withheld": "<!-- low -->",
+                        "notes": {"most": 6, "cut": "Cut.", "left_out": "Has notes."},
                         "readings": {"open": "## Readings\n\n```json\n", "close": "\n```\n", "note": "Left out."},
                         "ocr_text": "ocr-v1:", "video_hosts": ["films.example"]},
             "skills": {"follow": "Follow it.", "mode": "default", "mode_change": "Set a key.", "mode_keys": ["status"],
@@ -2792,6 +2830,26 @@ pub(crate) mod tests {
         assert_eq!(at("[0:01] a, [2]\n", 0), Ok(None));
         for rest in ["\n\nabcdef\n## Preserved notes\nmore", "\n\nabcdef <!-- exomem-origin:v1 x -->"] {
             assert_eq!(window(rest), Err(Reason::PageUnported), "{rest:?}");
+        }
+        // The first window carries the notes behind the text, and a later one says that they are there.
+        let beside = |behind: &str, offset| {
+            let (_, fields) = at(&format!("\n## Extracted text\n\nabcdef\n{behind}"), offset).unwrap().unwrap();
+            fields[2..].to_vec()
+        };
+        let field = |name: &str, text: &str| (name.to_owned(), J::Str(text.to_owned()));
+        for (notes, shown, cut) in [
+            ("## Preserved notes\n\nab cd\n", "ab cd", false),
+            ("ab cdefgh", "ab", true),
+            ("ab cde fgh", "ab cde", true),
+            ("abcdefgh", "abcdef", true),
+        ] {
+            let mut fields = vec![field("notes", shown)];
+            fields.extend(cut.then(|| field("notes_cut", "Cut.")));
+            assert_eq!(beside(&format!("<!-- notes -->\n{notes}"), 0), fields, "{notes:?}");
+            assert_eq!(beside(&format!("<!-- notes -->\n{notes}"), 2), [field("notes_left_out", "Has notes.")]);
+        }
+        for behind in ["<!-- notes -->\n\n", "<!-- artifact -->\nmore"] {
+            assert!(beside(behind, 0).is_empty(), "{behind:?}");
         }
     }
 

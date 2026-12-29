@@ -509,6 +509,17 @@ class StoreSnapshot:
             (name, f"$.{name}", value),
         ))
 
+    def pages_without_field(self, field: str) -> frozenset[str]:
+        """The path of every page whose stored frontmatter proves that it has no ``field``, from the metadata index.
+
+        A page without readable frontmatter proves nothing, so it is left out, and so is a page that only names ``field``.
+        """
+        return frozenset(path for path, in self.connection.execute(
+            f"SELECT path FROM {self._trusted('store_pages_meta')} "
+            "WHERE substr(frontmatter_json, 1, 1) = '{' AND NOT instr(frontmatter_json, ?)",
+            (json.dumps(field, ensure_ascii=False),),
+        ))
+
     def pages_with_text(self, field: str, part: str, *, beside: str) -> list[tuple[str, str]]:
         """Path and value of each page whose text in the frontmatter ``field`` holds ``part``, by path, from the metadata index.
 

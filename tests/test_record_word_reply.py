@@ -782,7 +782,8 @@ def test_a_call_that_can_return_more_than_a_page_says_so():
 )
 def test_an_entry_says_what_its_call_returns_and_whether_one_page_holds_it(route, where, whole, wide, said):
     matched = records_rows.Matched(2, ("strap",), ({"column": "code", "op": "in", "value": ["S1"]},) if where else (), whole, wide)
-    assert records_digest._how_to_read(SimpleNamespace(reach=SimpleNamespace(route=route)), matched) == said
+    item = records_digest._Item(records_digest.Reach(route, "Stock"), records_rows.Read(records_rows.READY, matched=matched), records_rows.READY)
+    assert records_digest._how_to_read(item, matched) == said
 
 
 def test_a_text_field_that_refers_to_another_row_is_not_indexed():

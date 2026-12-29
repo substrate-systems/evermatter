@@ -139,6 +139,10 @@ class Deadline:
         if math.isfinite(ms) and ms > 0:
             self._cpu -= ms / 1000
 
+    def renew_cpu(self) -> None:
+        """Start the CPU budget again for a proof that repeats the query's own checks. The wall-clock bound goes on."""
+        self._cpu = time.thread_time()
+
     def release_checkpoint(self):
         """Keep release checks within the same deadline as the query that produced the result."""
         return _QueryCheckpoint(self, releasing=True)
