@@ -2583,7 +2583,10 @@ def _with_readable_columns(
     """
     if query.get("expand_children") or query.get("expand_child") is not None or "link" in error.details:
         return collections.CollectionError(error.code, error.reason)
-    names = collections.listed_within(record_formats.query_columns(readable))
+    return _listing_columns(error, collections.listed_within(record_formats.query_columns(readable)))
+
+
+def _listing_columns(error: collections.CollectionError, names: str) -> collections.CollectionError:
     return collections.CollectionError(error.code, f"{error.reason}; readable columns: {names}")
 
 
