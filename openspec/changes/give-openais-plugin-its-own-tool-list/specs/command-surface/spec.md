@@ -2,7 +2,7 @@
 
 ### Requirement: OpenAI's apps get a list without the doors on Cloud
 
-For a login at the current address whose signed OAuth client id is a document on `chatgpt.com`, Evermatter Cloud SHALL list the typed tools and one tool for each operation of the published table, and SHALL NOT list `inspect_memory` or `manage_memory`. It SHALL refuse a call to either. Every other client, the retired address and every personal server SHALL keep the full list.
+For a login at the current address whose signed OAuth client id is a document on `chatgpt.com`, Evermatter Cloud SHALL list the typed tools and the tools of a published table, and SHALL NOT list `inspect_memory` or `manage_memory`. It SHALL refuse a call to either. Every other client, the retired address and every personal server SHALL keep the full list.
 
 #### Scenario: ChatGPT lists its tools
 
@@ -12,7 +12,7 @@ For a login at the current address whose signed OAuth client id is a document on
 #### Scenario: A person asks for something that a door does today
 
 - **WHEN** a person asks ChatGPT or Codex on Cloud to rename a page, file an import, query a data file, change a collection or say who may see a page
-- **THEN** the list holds a tool for that request alone
+- **THEN** the list holds a tool for that request, whose name and description say what it does
 
 #### Scenario: A new operation is added to a door
 
@@ -80,6 +80,24 @@ Each tool of the short list SHALL publish an input schema that names every key i
 
 - **WHEN** a client with the short list changes a column that the person's collection declares
 - **THEN** the change is saved
+
+### Requirement: A grouped tool has one subject and one risk
+
+A tool of the short list that covers more than one operation SHALL hold the choice in a field with published values, in words of the request and not as an operation name. It SHALL NOT mix a read with a write, and SHALL carry the destructive mark when one of its choices can replace or remove something.
+
+#### Scenario: A choice that is not published
+
+- **WHEN** a client sends a value that the field does not publish
+- **THEN** the call is refused, nothing runs, and the refusal names the published values
+
+### Requirement: The whole list reaches the model
+
+The short list SHALL stay within the size that Codex gives a plugin's tools, counted as Codex counts it, the server's instructions included. A check SHALL fail when it grows past that size.
+
+#### Scenario: A tool text grows
+
+- **WHEN** a change makes the list larger than the limit
+- **THEN** the check fails and names the size and the limit
 
 ### Requirement: A kept save is finished as it was made
 

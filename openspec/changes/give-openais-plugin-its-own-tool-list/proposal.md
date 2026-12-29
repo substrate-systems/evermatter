@@ -8,7 +8,7 @@ OpenAI's [plugin guidelines](https://developers.openai.com/apps-sdk/app-submissi
 
 ## What Changes
 
-- On Evermatter Cloud, a login that comes from ChatGPT or Codex gets a list of its own, on the address that the plugin has now. It holds today's typed tools and one more for each request that a person makes in a conversation, and not the two doors. The server refuses a call to a door from such a login.
+- On Evermatter Cloud, a login that comes from ChatGPT or Codex gets a list of its own, on the address that the plugin has now. It holds today's typed tools and 28 more, so that every request that a person makes in a conversation has a tool, and not the two doors. The server refuses a call to a door from such a login.
 - The server tells these logins apart by the OAuth client id that the gateway signs. Every other app and every personal server keep today's list, also when a request carries no proof. So does the retired address, which an older public listing uses.
 - `read_instructions` explains only the tools that the caller's list holds.
 - The tool texts of the short list follow OpenAI's rules on restricted data: no payment card, credential or government identity number, no picture that shows one, and health records only when the person asks.
@@ -20,7 +20,8 @@ OpenAI's [plugin guidelines](https://developers.openai.com/apps-sdk/app-submissi
 
 - No operation is removed from another client.
 - `edit_note`, `decide_review_item` and `transfer_memory` stay as they are. Each has one subject, a published set of actions and typed fields.
-- What a person cannot do from ChatGPT or Codex on Cloud at first: define a page type or a relation of their own, install a pack, move one line from a note to another, fold two copies of a kept file into one, and decide file by file what an import takes in. Another client does it. These get tools in a later update: OpenAI reads a changed list from the server each day and publishes it after automated checks.
+- What a person cannot do from ChatGPT or Codex on Cloud at first: define a page type or a relation of their own, install a pack, move one line from a note to another, fold two copies of a kept file into one, decide file by file what an import takes in, and fetch from or send to a connected service. Another client does it. The last one waits for a change of the gateway, which signs those calls by the name of the door. These get tools in a later update: OpenAI reads a changed list from the server each day and publishes it after automated checks.
+- Names for faces. Cloud switches them on for each server, and the list has to be the same on all.
 - Upkeep of the store: audits, bulk repair, changes of identity, export of a store and the steps that belong to a program. They stay with the other clients.
 
 ## Impact

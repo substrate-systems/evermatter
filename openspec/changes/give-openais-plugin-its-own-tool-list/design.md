@@ -13,7 +13,7 @@ ChatGPT and Codex sign in with a client id that is the address of a document on 
 5. **The server refuses a door for these logins, and does not only hide it.** OpenAI's rule is about what a model can call. An app can still hold the old list. When the refused operation has a tool of its own on the short list, the refusal names that tool. Otherwise it says where a person can do it. In both cases it says to refresh the connection.
 6. **The retired address keeps the full list.** An older public listing uses the address that Evermatter Cloud had before its rename. Its tools were served there with the doors. OpenAI holds back new tools of a published plugin until it has approved them, so the short list there would take tools from people and give none. The signed login names its address, so the server knows. A request without a valid proof does not name it, so during a signing fault these logins lose the doors as well. The exception ends when the older listing is withdrawn, which follows the approval of the new one.
 7. **The added tools are rows of the existing table type.** A second instance of the public surface holds them and claims their operations. Listing, spelling, help and annotations then work as for the other tools, and no code branches on a tool's name.
-8. **A request that a person makes in a conversation has a tool on the first day.** The table below names the request for each. A plugin that loses what the product does is worth less to a person than a longer list costs. What is left out is upkeep, a step between programs, or an operation that Cloud does not serve.
+8. **A request that a person makes in a conversation has a tool on the first day.** The table below names the request for each. A plugin that loses what the product does is worth less to a person than a few more tools cost. The list is the shortest one that keeps every such request. What is left out is upkeep, a step between programs, or an operation that Cloud does not serve.
 9. **Every text names only what its caller can call.** That covers replies, refusals, field descriptions, prompts and resources. Where the short list has no tool for an operation, the text says in words where the person does it. It never fails a call that has finished.
 10. **`read_instructions` is held to the list.** The guideline also bars fetching a schema that enables an unlisted operation.
 11. **Free fields are published, except a person's own columns.** The `options` bags of the short list name their keys, and the server refuses any other key there. The row fields of `add_record`, `edit_record` and the plan items hold the columns that the person's own collection declares, `set_fields` of `edit_note` holds the page's own front matter, and `change` of `memory_settings` names every setting. Their texts say that, and the server checks them as today.
@@ -23,60 +23,53 @@ ChatGPT and Codex sign in with a client id that is the address of a document on 
 
 ## The tools that are added
 
-| Tool | Operation | Request that fails without it | Reads only | Destructive |
+A tool covers one subject. Where a person's request is one action with a few fixed choices, one tool holds the choices in a published field, for example what `change_sharing` does to a rule. OpenAI's page on [tool design](https://developers.openai.com/apps-sdk/plan/tools) asks to group operations that represent one coherent action, and to split them when their permissions, risks or confirmations differ. So no tool mixes reading with writing, a tool carries the mark of its riskiest choice, and a deletion is never a choice beside another action. The field never holds an operation name, and the server maps each choice to one operation.
+
+| Tool | Operations | Requests that fail without it | Reads only | Destructive |
 |---|---|---|---|---|
-| `check_upload` | `uploads.status` | "Did my file arrive?" | yes | no |
-| `check_save` | `review.queued_write` | "Did that get saved?" | yes | no |
-| `finish_kept_save` | `review.redeem_save` | a save that was kept while the store was busy | no | yes |
+| `check_progress` | `uploads.status`, `review.queued_write`, `media.status`, `imports.status`, the state of `records.import` | "Did my file arrive?", "Did that get saved?", "Is the transcript ready?", "How far is my import?" | yes | no |
 | `find_entity` | `connections.resolve_entity` | "Save Anna's new phone number", before a second page for the same person | yes | no |
-| `create_entity` | `connections.create_entity` | "Remember my new dentist" | no | no |
-| `move_page` | `files.move` | "Rename this note", "Put it under Travel" | no | no |
-| `delete_page` | `files.delete` | "Delete that page" | no | yes |
-| `list_deleted_pages` | `files.trash` | "Bring back the note I deleted last week" | yes | no |
-| `restore_page` | `files.recover` | "Bring it back" | no | no |
-| `list_folder` | `files.list` | "What is in my recipes folder?" | yes | no |
-| `list_pages_linking_to` | `connections.inbound_links` | "Which notes mention this project?" | yes | no |
-| `find_related_pages` | `connections.suggest_links` | "What does this belong with?" | yes | no |
-| `show_topic_history` | `review.evolution` | "How did my view of this change?" | yes | no |
-| `set_page_sensitivity` | `files.classify` | "Treat this page as private" | no | yes |
-| `refile_source` | `files.reclassify` | "That receipt is under the wrong subject" | no | no |
-| `describe_collection` | `records.inspect` | "What do I track about coffee?" | yes | no |
-| `change_collection` | `records.revise` | "Add a column for the price" | no | yes |
-| `add_records` | `records.bulk_upsert` | "Add these twelve rows" | no | yes |
-| `import_table` | `records.import` | "Put this spreadsheet in my expenses" | no | yes |
-| `remove_record` | `records.retract` | "That purchase was a mistake, take it out" | no | yes |
-| `show_collection_history` | `records.history` | "What did this row say before?" | yes | no |
-| `save_collection_view` | `records.save_view` | "Keep this overview for next time" | no | yes |
-| `refresh_from_service` | `records.refresh_source` | "Get my newest listening history" | no | yes |
-| `send_list_to_service` | `records.deliver_list` | "Make this a playlist" | no | no |
+| `list_pages` | `files.list`, `files.trash` | "What is in my recipes folder?", "What did I delete last week?" | yes | no |
+| `find_linked_pages` | `connections.inbound_links`, `connections.suggest_links` | "Which notes mention this project?", "What does this belong with?" | yes | no |
+| `show_history` | `review.evolution`, `records.history`, `plans.history` | "How did my view of this change?", "What did this row say before?" | yes | no |
+| `describe_collection` | `records.inspect`, `plans.inspect` | "What do I track about coffee?", "How is this plan set up?" | yes | no |
 | `query_data_file` | `dataset.query` | "What was the average in that CSV file?" | yes | no |
+| `show_sharing` | `governance.list`, `governance.explain`, `governance.simulate` | "Who can see what?", "Why can that app not see this page?" | yes | no |
+| `read_review_item` | `review.item_context` | "What is this item about?", before `decide_review_item` | yes | no |
+| `create_entity` | `connections.create_entity` | "Remember my new dentist" | no | no |
 | `create_plan` | `plans.create` | the first commitment of a person who has no plan yet | no | no |
-| `describe_plan` | `plans.inspect` | "How is this plan set up?" | yes | no |
-| `change_plan` | `plans.revise` | "Add a due date to this plan" | no | yes |
-| `check_recording` | `media.status` | "Is the transcript ready?" | yes | no |
-| `transcribe_recording` | `media.process` | "Transcribe this" | no | no |
-| `transcribe_again` | `media.reprocess` | "The transcript is in the wrong language" | no | yes |
+| `move_page` | `files.move`, `files.reclassify` | "Rename this note", "That receipt is under the wrong subject" | no | yes |
+| `delete_page` | `files.delete` | "Delete that page" | no | yes |
+| `restore_page` | `files.recover` | "Bring it back" | no | no |
+| `set_page_sensitivity` | `files.classify` | "Treat this page as private" | no | yes |
+| `change_collection` | `records.revise`, `plans.revise`, `records.save_view` | "Add a column for the price", "Keep this overview for next time" | no | yes |
+| `add_records` | `records.bulk_upsert` | "Add these twelve rows" | no | yes |
+| `import_table` | the trial and the start of `records.import` | "Put this spreadsheet in my expenses" | no | yes |
+| `cancel_import` | the cancellation of `records.import` | "Stop that import" | no | yes |
+| `remove_record` | `records.retract`, `records.discard` | "That purchase was a mistake, take it out" | no | yes |
+| `transcribe_recording` | `media.process`, `media.retry`, `media.reprocess` | "Transcribe this", "Try again", "It is in the wrong language" | no | yes |
 | `name_speakers` | `media.rename_speakers` | "Speaker 1 is Anna" | no | yes |
-| `check_import` | `imports.status` | "How far is my import?" | yes | no |
 | `file_import` | `imports.file` | "File what I uploaded" | no | no |
-| `list_sharing_rules` | `governance.list` | "Who can see what?" | yes | no |
-| `explain_sharing` | `governance.explain` | "Why can that app not see this page?" | yes | no |
-| `preview_sharing` | `governance.simulate` | "What would this app see?" | yes | no |
+| `finish_kept_save` | `review.redeem_save` | a save that was kept while the store was busy | no | yes |
 | `propose_sharing_change` | `governance.propose` | "Keep my health pages from that app" | no | no |
-| `commit_sharing_change` | `governance.commit` | "Yes, do it" | no | yes |
-| `undo_sharing_change` | `governance.undo` | "Undo that rule" | no | yes |
-| `pause_sharing_rule` | `governance.suspend` | "Pause that rule" | no | yes |
-| `resume_sharing_rule` | `governance.resume` | "Turn it on again" | no | yes |
-| `allow_access` | `governance.grant_standing` | "This app may always read my recipes" | no | yes |
-| `end_access` | `governance.revoke_standing` | "Not any more" | no | yes |
+| `change_sharing` | `governance.commit`, `governance.undo`, `governance.suspend`, `governance.resume` | "Yes, do it", "Undo that rule", "Pause it" | no | yes |
+| `change_app_access` | `governance.grant_standing`, `governance.revoke_standing` | "This app may always read my recipes", "Not any more" | no | yes |
 
-Three more are on the list of a server that shows files in the conversation: `view_picture`, `view_video` and `view_document`, for the `image`, `video` and `preview` operations of `media`. Every server has the same setting before the plugin is submitted, so that a reviewer and a user get one list.
+`view_file` joins them on a server that shows files in the conversation, for the `image`, `video` and `preview` operations of `media`. It reads only. Every server has the same setting before the plugin is submitted, so that a reviewer and a user get one list.
 
-A write tool whose operation has a trial run takes `preview`, and claims both operations. The fields that a trial run hands to the write are published.
+A write tool whose operation has a trial run takes `preview`. The fields that a trial run hands to the write are published.
 
-`create_plan` takes a title and an optional purpose, and the server writes the default planning manifest. `change_collection` and `change_plan` take the changes as typed fields: a column to add, rename or retire, a title, a purpose, the allowed values of a column. The server writes the manifest from the one that it holds. The general operations take a free manifest text, which no listed tool teaches. `import_table` and `propose_sharing_change` publish the keys of their request and of a rule document. A new collection of records needs no tool, because `add_record` makes one.
+`create_plan` takes a title and an optional purpose, and the server writes the default planning manifest. `change_collection` takes the changes as typed fields: a column to add, a column to retire, a title, a purpose, the allowed values of a column, a saved overview. The store refuses to retire a column while a row still holds a value in it, and the text says so. There is no rename of a column, because that would rewrite the rows. The server writes the manifest from the one that it holds. The general operations take a free manifest text, which no listed tool teaches. `import_table` and `propose_sharing_change` publish the keys of their request and of a rule document. A new collection of records needs no tool, because `add_record` makes one.
 
-`refresh_from_service` and `send_list_to_service` reach a service that the person names, and carry the open-world mark. The others stay within the person's memory. A tool is marked destructive when a call can replace or remove what is there, or can open a page to somebody.
+Fields of an operation that would be a job of their own are not published: the page type that `files.move` can set, and the release of a protected original by a standing grant. None of the tools reaches outside the person's memory. A tool is marked destructive when a call can replace or remove what is there, rewrites other pages, or can open a page to somebody.
+
+## The size of the list
+
+Codex gives a plugin of this format 64,000 bytes for all its tools and 8,000 for one, in the release that was current when this was written. It takes the tools in order and hides the rest from the model. It counts the instructions of the server once for each tool. A hidden tool shows no error, and the server still lists it.
+
+- The short list has server instructions of its own, of 250 bytes at most. What the full instructions say beyond that goes into the text of the tool that it is about, first of all `recall_context`.
+- The whole list, counted as Codex counts it, stays within 60,000 bytes, and a test holds that. Where it does not fit, texts get shorter first, and then tools that share a subject are joined. No tool is dropped without a line in the proposal.
+- The order puts the tools of recall and capture first, so that a stricter client cuts the rarest ones.
 
 ## Restricted data
 
@@ -95,6 +88,7 @@ The tool texts of the short list carry these rules, because a reviewer and a mod
 - **An address of its own for the plugin.** It would leave a connection made by hand as it is. It needs a host, a rule that binds a token to its host, work in the gateway and the web sign-in, and a dashboard that accepts a new address. It stays the fallback when OpenAI refuses a list chosen by client.
 - **No new tool at all.** It is the smallest list that passes. A new person could then save no commitment, make no page for a person and delete nothing.
 - **Eight tools, for the most common requests.** It gives an app fewer tools to choose from. A person could then not rename a note, file an import, ask a question of a data file or change who sees a page.
+- **One tool for each operation.** It is the plainest reading of OpenAI's rule. It adds about twice as many tools, an app chooses wrong more often among close neighbours, and Codex hides what does not fit. It stays the answer if a reviewer refuses a grouped tool: the choices of that tool become tools of their own.
 
 ## Delivery and undo
 
@@ -108,8 +102,9 @@ The undo is one release that removes the rule. A server that is rolled back to a
 
 ## Risk
 
-- **People who connected ChatGPT or Codex to Cloud by hand lose the doors.** They keep every typed tool and gain one for each request in the table. Codex with our hooks also loses the check that an episode's candidates were all decided. A Codex package that is pinned to an older release, and hooks that a person installed by hand, still ask for a door. The refusal answers them. What is left out is rare in a conversation: page types of their own, packs, moving a single line, folding copies of a file and the upkeep of the store. Another app does it, and the refusal says so. A personal server is not affected.
+- **People who connected ChatGPT or Codex to Cloud by hand lose the doors.** They keep every typed tool and gain the tools of the table. Codex with our hooks also loses the check that an episode's candidates were all decided. A Codex package that is pinned to an older release, and hooks that a person installed by hand, still ask for a door. The refusal answers them. What is left out is rare in a conversation: page types of their own, packs, moving a single line, folding copies of a file, a connected service and the upkeep of the store. Another app does it, and the refusal says so. A personal server is not affected.
 - **`edit_note` holds several actions in one tool.** Each action is published, with typed fields, and all of them change one page. A strict reviewer can still ask for a tool for each. The answer then is to split it on the short list alone, which the second surface allows.
-- **A longer list makes an app choose wrong more often.** Each description says what the tool is for and names its neighbour when two are close. A check with a real assistant plays the requests of the table before the plugin is submitted, and a pair that is mixed up gets a better text or becomes one tool. An app can also cut a list that is too large, so the list has a byte budget.
+- **A reviewer can refuse a grouped tool.** The choices are fixed, published and of one subject, but rule 6.2b asks for a tool for each operation. The answer is ready: the grouped tool is split, on the short list alone.
+- **More tools make an app choose wrong more often.** Each description says what the tool is for and names its neighbour when two are close. Before the plugin is submitted, a model gets each request of the table with this list and with one tool for each operation, and the wrong choices are counted. A pair that is mixed up gets a better text or becomes one tool.
 - **OpenAI can change its client id.** The host of the id is what counts, not its path. If the host changes, the name still holds. If both change, the doors return: the test of step 5 runs again before each submission.
 - **A text that names a door can be missed.** Many modules write such texts. One check stands where a reply leaves the server for a login with the short list. It logs a door name that got through, and the tests fail on it. The build has the same check for the packages.
