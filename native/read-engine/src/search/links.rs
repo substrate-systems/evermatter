@@ -155,7 +155,12 @@ impl<'a> Links<'a> {
             None => (target, String::new()),
         };
         let mut shown = None;
-        if let Some(Page { path, title: Some(title) }) = self.page(page)? {
+        let page = self.page(page)?;
+        // REST shows every link as it is written, so each needs a page that the door can decide on.
+        if self.reader.state.surface.kind == "rest" && page.as_ref().is_none_or(|page| page.title.is_none()) {
+            return Err(Reason::SearchRestLinksUnported);
+        }
+        if let Some(Page { path, title: Some(title) }) = page {
             self.named.insert(path.clone());
             let title = title.trim_matches(space).to_owned();
             if title.contains("<!--") {
@@ -391,6 +396,19 @@ pub fn link(text: &str) -> Option<(&str, &str, usize)> {
     let after = &inner[end..];
     let alias = if after.starts_with('|') { after.find([']', '\n'])? } else { 0 };
     after[alias..].starts_with("]]").then(|| (&inner[..end], &after[..alias], 2 + end + alias + 2))
+}
+
+/// Whether every link of `text` stands in it from its start to its end.
+pub fn whole(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(open) = rest.find("[[") {
+        let Some((_, _, length)) = link(&rest[open..]) else { return false };
+        if rest[..open].contains("]]") {
+            return false;
+        }
+        rest = &rest[open + length..];
+    }
+    !rest.contains("]]")
 }
 
 /// The page part of a front matter value that names a page, as a link or as the bare name.
