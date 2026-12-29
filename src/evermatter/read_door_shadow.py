@@ -72,7 +72,7 @@ _TIMED_ROWS = 1000
 #: Each leaves the engine some time beside what the door keeps for itself.
 _BUDGETS_MS = (500, 1000, 2000, 4000)
 
-#: What a switch needs: this many comparisons, of this many different requests, and so many equal replies among a
+#: What firm evidence has: this many comparisons, of this many different requests, and so many equal replies among a
 #: thousand of them.
 ENOUGH_READS = 1000
 ENOUGH_REQUESTS = 100
@@ -157,7 +157,8 @@ _NOT_COMPARED = "not_compared:"
 #: The marks that say what a release or a cut took out of a reply, and nothing of what the read leaves to record.
 _NO_RECORD = tuple(f"{kind}:" for kind in (
     read_door.WITHHELD, read_door.FILTERED, read_door.FILTERED_LINE, read_door.CUT_OUT,
-    read_door.VOCABULARY_WON, read_door.VOCABULARY_UNREAD, "upkeep_due", "episode_due", read_door.FIT_CUT, read_door.CUT_SEARCH)) + (
+    read_door.VOCABULARY_WON, read_door.VOCABULARY_UNREAD, "upkeep_due", "episode_due", read_door.FIT_CUT, read_door.CUT_SEARCH,
+    read_door.CUT_COUNTS)) + (
         read_door.VOCABULARY_BASIS, read_door.FIT_BASIS, read_door.FIT_RESULT, read_door.CONTEXT_RECEIPT, read_door.WAITED)
 #: The block of a recall that tells of new vocabulary, and the marks that it leaves.
 _VOCABULARY = "vocabulary_delta"
@@ -678,6 +679,12 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     if not recall and (uncounted := _without_counts(mine, its)) is not None:
         warming.append("$.reply.hits[].cited_by")
         mine, its = uncounted
+    if both and not recall and read_door.mark({"kind": read_door.CUT_COUNTS}) in (known or ()):
+        from .category_counts import without_counts
+
+        # Only the counts went short of time. The hits are whole, so they are judged.
+        excused[WORKER_CUT] = ["$.reply:category_counts"]
+        mine, its = map(without_counts, (mine, its))
     if unnamed and not recall and "referents" not in mine and "referents" in its:
         warming.append("$.reply.referents")
         its = {name: value for name, value in its.items() if name != "referents"}
@@ -1232,11 +1239,11 @@ class Shadow:
         undecided = sum(seen[reply_judge.GOVERNANCE] for verdict, seen in classes.items() if verdict not in JUDGED)
         more = []
         if verdicts["same"] * 1000 < told * EQUAL_IN_A_THOUSAND:
-            more.append(f"equal replies: {verdicts['same']} of {told}, and a switch needs {EQUAL_IN_A_THOUSAND / 10}%")
+            more.append(f"equal replies: {verdicts['same']} of {told}, below {EQUAL_IN_A_THOUSAND / 10}%")
         if judged < ENOUGH_READS:
-            more.append(f"not known yet: {judged} of the {ENOUGH_READS} comparisons that a switch needs")
+            more.append(f"not known yet: {judged} of the {ENOUGH_READS} comparisons that firm evidence has")
         if inputs < ENOUGH_REQUESTS:
-            more.append(f"not known yet: {inputs} of the {ENOUGH_REQUESTS} different requests that a switch needs")
+            more.append(f"not known yet: {inputs} of the {ENOUGH_REQUESTS} different requests that firm evidence has")
         if uncompared.total() * 100 > answers * NOT_COMPARED_IN_A_HUNDRED:
             more.append(f"too_many_not_compared: {uncompared.total()} of the {answers} answers of the engine ({why})")
         said = [*(f"{kind} differences" for kind in kinds),
@@ -1258,7 +1265,7 @@ class Shadow:
                 + (f"; in {undecided} of them the engine may have sent what the caller may not see"
                    f" ({reply_judge.GOVERNANCE}), and no second read confirmed it: look at them before a switch"
                    if undecided else "")
-                + (f"; what forbids a switch: {'; '.join(said)}" if said else "; nothing here forbids a switch")),
+                + (f"; to weigh before a switch: {'; '.join(said)}" if said else "; nothing here forbids a switch")),
             "since": None if since is None else datetime.fromtimestamp(since, UTC).isoformat(timespec="seconds"),
             "reads": reads,
             "answered": _part(answered, reads),
@@ -1280,9 +1287,9 @@ class Shadow:
             # In how many of the compared recalls nobody compared this part.
             "parts_not_compared": {part: count for part, count in parts.most_common() if count},
             "classes": {verdict: dict(seen.most_common()) for verdict, seen in sorted(classes.items()) if seen},
-            # Every reason that forbids a switch: the blocking classes, each class that nobody has explained, too small a
-            # share of equal replies, too few comparisons or different requests to say, and too many reads that could not
-            # be compared.
+            # What forbids a switch: the blocking classes and each class that nobody has explained. Then what warns that the
+            # evidence is small or partial: the share of equal replies, too few comparisons or different requests, and too
+            # many reads that could not be compared.
             "blocks_a_switch": [*kinds, *others, *more],
             # The reads with a ``governance`` difference that no second read confirmed: a person looks at them.
             "undecided": undecided,

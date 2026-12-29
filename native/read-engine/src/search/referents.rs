@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 
 use crate::fold;
 use crate::json::J;
-use crate::protocol::Reason;
+use crate::protocol::{Reason, Record};
 use crate::read::{self, Reader};
 
 use super::graph::Tie;
@@ -54,6 +54,12 @@ struct Type {
 }
 
 impl Config {
+    /// Whether a page with this status may still support what is current (`Classification.carryable`).
+    pub fn carryable(&self, status: Option<&str>) -> Result<bool, Reason> {
+        let status = registry_token(status.unwrap_or("active"))?;
+        self.statuses.get(&status).copied().or(self.unregistered).ok_or(Reason::PageUnported)
+    }
+
     /// `EntityTypeRegistry.resolve(value).id`.
     fn resolve(&self, value: &str) -> Result<Option<&String>, Reason> {
         let known = |token: &str| self.types.get_key_value(token).map(|(id, _)| id).or_else(|| self.aliases.get(token));
@@ -208,8 +214,8 @@ fn begins(one: &str, next: &str) -> bool {
     shorter.chars().count() >= 4 && longer.starts_with(shorter)
 }
 
-/// `project_keys._levenshtein` within `most`.
-fn distance(one: &str, next: &str, most: usize) -> Option<usize> {
+/// `project_keys._levenshtein` and `category_counts.edit_distance`, within `most`.
+pub(super) fn distance(one: &str, next: &str, most: usize) -> Option<usize> {
     let (one, next): (Vec<char>, Vec<char>) = (one.chars().collect(), next.chars().collect());
     let mut row: Vec<usize> = (0..=next.len()).collect();
     for (at, c) in one.iter().enumerate() {
@@ -437,6 +443,19 @@ pub struct Match {
     pub shown: J,
 }
 
+impl Match {
+    /// What the door checks before it shows the entity.
+    pub fn record(self, pages: &Pages) -> Result<Record, Reason> {
+        Ok(Record {
+            revision: pages.revision(&self.path)?,
+            fragment: serde_json::to_string(&self.shown).map_err(|_| Reason::StoreError)?,
+            unit: self.reference.unwrap_or_else(|| self.path.clone()),
+            path: self.path,
+            whole: false,
+        })
+    }
+}
+
 /// `resolve_referents` and what `resolve_for_find` keeps of it: the block and the entities that it names.
 pub fn resolve(
     reader: &Reader,
@@ -450,8 +469,7 @@ pub fn resolve(
     let mut anchors: HashSet<&str> = HashSet::new();
     let mut qualified: HashSet<&str> = HashSet::new();
     for hit in hits.iter().take(config.anchors) {
-        let status = registry_token(hit.facts.status.as_deref().unwrap_or("active"))?;
-        if config.statuses.get(&status).copied().or(config.unregistered).ok_or(Reason::PageUnported)? {
+        if config.carryable(hit.facts.status.as_deref())? {
             anchors.insert(hit.path);
             if let Some(body) = hit.body.filter(|_| !cue.qualifiers.is_empty()) {
                 if cue.qualifies(hit.title, body)? {

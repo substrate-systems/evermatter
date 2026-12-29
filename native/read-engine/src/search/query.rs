@@ -11,7 +11,7 @@ use super::question_text;
 use super::words::{self, Unit};
 
 /// `commands._validated_find_limit`.
-const MOST_HITS: usize = 100;
+pub(super) const MOST_HITS: usize = 100;
 
 /// Python's `str.isspace` of one character.
 pub fn space(c: char) -> bool {

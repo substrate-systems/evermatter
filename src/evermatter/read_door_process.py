@@ -390,7 +390,7 @@ def _held_over(withdrawn: dict[str, dict[str, Any]]) -> list[str]:
 
 
 def _unproven(shadow: Shadow) -> dict[str, list[str]]:
-    """The commands that are on although the comparisons in this release forbid that, and why."""
+    """The commands that are on although the comparisons in this release name something against that, and what."""
     against = {command: shadow.against(command) for command in read_door.commands_in("on")}
     return {command: reasons for command, reasons in against.items() if reasons}
 

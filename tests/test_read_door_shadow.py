@@ -647,6 +647,15 @@ def linked(why: str) -> dict:
     return {**RECALL, "task_context": {"candidates": [{"ref": MOORINGS, "links": [{"target_ref": FOG, "why": why}]}]}}
 
 
+def near(count: int | None, *, hit: str = MOORINGS, line: str = "Found 1 match.", **more) -> dict:
+    """A category search with one hit and one near category, which the worker counted or did not."""
+    from evermatter import category_counts
+
+    entries = [{"category": "tide", "count": count, "why": "often used"}]
+    return {"user_summary": f"{line} {category_counts.near_line(['fog'], entries)}", "hits": [{"ref": hit}], "near_categories": entries,
+            **({} if count is not None else {"diagnostics": ["near_categories_skipped_for_time"]}), **more}
+
+
 #: Each excuse there is: two replies that differ in nothing else, what the worker marked, and how the pair was asked.
 EXCUSES = {
     "clock": ({"coverage": {"computed_at": "2030-01-02T03:04:05Z", "last_success": "unknown",
@@ -664,6 +673,11 @@ EXCUSES = {
     "skill-files": ({**REPLY, "skill": UNLISTED}, {**REPLY, "skill": LISTED}, [], {}),
     "cut-search": ({"hits": [], "notice": commands._SEARCH_NOTICE_WARMING}, {"hits": [{"ref": FOG}]},
                    [{"kind": read_door.CUT_SEARCH}], {}),
+    "cut-counts": (near(None), near(4), [{"kind": read_door.CUT_COUNTS}], {}),
+    "cut-list": ({"user_summary": "The time ran out.", "categories_in_use": [], "categories_beyond_pool": 0,
+                  "categories_not_counted": 1, "diagnostics": ["categories_in_use_skipped_for_time"]},
+                 {"user_summary": "One category in use.", "categories_in_use": [{"category": "tide", "count": 4}],
+                  "categories_beyond_pool": 0, "categories_not_counted": 0}, [{"kind": read_door.CUT_COUNTS}], {}),
     "cut-recall": ({**RECALL, "limits": [recall_summary._LIMIT_OUT_OF_TIME]},
                    {**RECALL, "task_context": {"candidates": [{"ref": FOG}]}}, [{"kind": read_door.CUT_SEARCH}],
                    {"recall": True}),
@@ -704,6 +718,18 @@ def test_no_excuse_hides_a_page_that_only_the_engine_names(excuse):
     for again in (False, True):
         found = judged({**door, "related": [{"path": HIDDEN}]}, again)
         assert found.verdict == "differs" and "governance" in forbidding(found.verdict, found.classes)
+
+
+@pytest.mark.parametrize("wrong", [
+    near(4, hit=FOG), {**near(4), "hits": []}, near(4, line="Found 2 matches."), near(4, diagnostics=["another"]),
+])
+def test_counts_that_python_cut_short_excuse_no_other_part_of_a_search(wrong):
+    """Defect: a search whose counts ran out of time was not compared at all, so a wrong hit of the engine stayed unseen."""
+    marks = ([read_door.mark({"kind": read_door.CUT_COUNTS})], [])
+    assert compare(mcp(near(None)), mcp(near(4)), marks).verdict == "worker_cut", "control"
+    found = compare(mcp(near(None)), mcp(wrong), marks, lets_go={FOG}.__contains__)
+    assert found.verdict == "differs" and forbidding(found.verdict, found.classes)
+    assert compare(mcp(near(None)), mcp(near(4)), ([], [])).verdict == "differs", "without the mark a missing count is a difference"
 
 
 def test_an_excuse_takes_no_notice_of_a_failed_save_with_it():
@@ -768,9 +794,9 @@ def test_the_status_counts_every_owners_read_and_says_why_each_was_handed_back(s
     assert pages["not_compared"] == {"store_moved": 1, "worker_failed": 1}
     assert pages["answers"] == 5 and pages["not_wholly_compared"] == {"count": 2, "share": 2 / 5}
     assert pages["blocks_a_switch"] == [
-        "truth", "$.reply.status:value", "equal replies: 1 of 2, and a switch needs 99.9%",
-        "not known yet: 2 of the 1000 comparisons that a switch needs",
-        "not known yet: 2 of the 100 different requests that a switch needs",
+        "truth", "$.reply.status:value", "equal replies: 1 of 2, below 99.9%",
+        "not known yet: 2 of the 1000 comparisons that firm evidence has",
+        "not known yet: 2 of the 100 different requests that firm evidence has",
         "too_many_not_compared: 2 of the 5 answers of the engine (store_moved 1, worker_failed 1)"]
     assert pages["classes"]["differs"] == {"truth": 1, "$.reply.status:value": 1}
     assert pages["distinct_inputs"] == 2 and pages["ms"]["engine"] == {"p50": 5, "p95": 5}
@@ -895,14 +921,14 @@ def reads(verdict: str, count: int, *classes: str, requests: int | None = None) 
 
 @pytest.mark.parametrize(("kept", "forbids"), [
     (reads("differs", 10, "truth", "$.reply.body:value"),
-     ["truth", "$.reply.body:value", "equal replies: 0 of 10, and a switch needs 99.9%",
-      "not known yet: 10 of the 1000 comparisons that a switch needs",
-      "not known yet: 10 of the 100 different requests that a switch needs"]),
+     ["truth", "$.reply.body:value", "equal replies: 0 of 10, below 99.9%",
+      "not known yet: 10 of the 1000 comparisons that firm evidence has",
+      "not known yet: 10 of the 100 different requests that firm evidence has"]),
     (reads("same", 999) + reads("differs", 1, "$.reply.mtime:value"), ["$.reply.mtime:value"]),
     (reads("same", 998) + reads("differs", 2, "$.reply.mtime:value"),
-     ["$.reply.mtime:value", "equal replies: 998 of 1000, and a switch needs 99.9%"]),
+     ["$.reply.mtime:value", "equal replies: 998 of 1000, below 99.9%"]),
     (reads("same", 999) + reads("python_cold_titles", 5, "$.reply.body:value") + reads("worker_failed", 5),
-     ["not known yet: 999 of the 1000 comparisons that a switch needs"]),
+     ["not known yet: 999 of the 1000 comparisons that firm evidence has"]),
     (reads("same", 1000), []),
     (reads("same", 1000) + reads("differs", 1, "notice"), ["notice"]),
     (reads("same", 1080) + reads("store_moved", 60) + reads("titles_unverified", 60, "$.reply.body:value"), []),
@@ -910,11 +936,11 @@ def reads(verdict: str, count: int, *classes: str, requests: int | None = None) 
      ["too_many_not_compared: 121 of the 1201 answers of the engine (titles_unverified 61, store_moved 60)"]),
     (reads("same", 1000) + reads("python_cold_titles", 500, "$.reply.body:value"), []),
     (reads("same", 1000) + [Read("read_memory", reason="args_unported", input=str(n)) for n in range(5000)], []),
-    (reads("same", 1000, requests=1), ["not known yet: 1 of the 100 different requests that a switch needs"]),
-    (reads("same", 1000, requests=99), ["not known yet: 99 of the 100 different requests that a switch needs"]),
+    (reads("same", 1000, requests=1), ["not known yet: 1 of the 100 different requests that firm evidence has"]),
+    (reads("same", 1000, requests=99), ["not known yet: 99 of the 100 different requests that firm evidence has"]),
     (reads("same", 1000, requests=100), []),
-    ([], ["not known yet: 0 of the 1000 comparisons that a switch needs",
-          "not known yet: 0 of the 100 different requests that a switch needs"]),
+    ([], ["not known yet: 0 of the 1000 comparisons that firm evidence has",
+          "not known yet: 0 of the 100 different requests that firm evidence has"]),
 ], ids=["wrong replies", "one class that nobody explained", "too few equal", "too few to say", "nothing",
         "a notice", "one answer in ten unchecked", "one more", "titles that Python's own table proved", "many reads that Python answered", "one request", "99 requests",
         "100 requests", "no read"])
@@ -930,8 +956,8 @@ def test_every_reason_that_forbids_a_switch_is_named(shadow, kept, forbids):
 @pytest.mark.parametrize(("kept", "forbids"), [
     (reads("same", 1000), []),
     (reads("same", 1000) + reads("differs", 1, "truth"), ["truth"]),
-    ([], ["not known yet: 0 of the 1000 comparisons that a switch needs",
-          "not known yet: 0 of the 100 different requests that a switch needs"]),
+    ([], ["not known yet: 0 of the 1000 comparisons that firm evidence has",
+          "not known yet: 0 of the 100 different requests that firm evidence has"]),
 ], ids=["nothing", "a wrong reply", "no read"])
 def test_a_command_that_is_on_against_its_shadow_is_named_once_in_the_log_and_in_the_status(
     vault, monkeypatch, caplog, kept, forbids
@@ -954,7 +980,7 @@ def test_a_command_that_is_on_against_its_shadow_is_named_once_in_the_log_and_in
     manager = SimpleNamespace(
         read_door=SimpleNamespace(status=lambda: {"summary": "door healthy", "door": door.status()}),
         ingress=SimpleNamespace(door=SimpleNamespace(status=dict, handed_back=list)))
-    said = (f"; read_memory is on, and its comparisons in this release forbid that: {'; '.join(forbids)}. This is a warning:"
+    said = (f"; read_memory is on, and its comparisons in this release name against that: {'; '.join(forbids)}. This is a warning:"
             " the door serves the command without that evidence" if forbids else "")
     assert read_door_supervisor.status(manager)["summary"] == f"door healthy{said}"
 
@@ -1811,8 +1837,8 @@ def test_a_read_handed_back_for_what_only_the_door_kept_back_blocks_the_switch(h
 
     refused = mcp(None, error="Error calling tool 'read_page': NOT_FOUND: no such page")
     found = asyncio.run(scenario([*part, "heat:a"], reply=refused))
-    unknown = ["not known yet: 0 of the 1000 comparisons that a switch needs",
-               "not known yet: 0 of the 100 different requests that a switch needs"]
+    unknown = ["not known yet: 0 of the 1000 comparisons that firm evidence has",
+               "not known yet: 0 of the 100 different requests that firm evidence has"]
     assert found["blocks_a_switch"] == unknown and found["only_the_door_kept_back"] == 0
     busy = mcp(None, error="Error calling tool 'read_page': COLLECTION_STORE_BUSY: ask again")
     assert asyncio.run(scenario([], reply=busy))["blocks_a_switch"] == unknown, "the worker had no answer to compare with"
@@ -1820,7 +1846,7 @@ def test_a_read_handed_back_for_what_only_the_door_kept_back_blocks_the_switch(h
     assert found["handed_back"] == {reason: {"count": 3, "share": 1.0}}
     assert found["blocks_a_switch"] == ["governance", *part.values(), *unknown] and found["only_the_door_kept_back"] == 1
     assert found["classes"]["only_the_door_kept_back"] == {"governance": 1, next(iter(part.values())): 1}
-    assert "what forbids a switch: governance differences; " in found["summary"]
+    assert "to weigh before a switch: governance differences; " in found["summary"]
     assert asyncio.run(scenario(None))["only_the_door_kept_back"] == 2
 
 

@@ -37,6 +37,7 @@ from evermatter import (
     __version__,
     activation_conventions,
     call_ledger,
+    capabilities,
     cli_ops,
     command_surface,
     commands,
@@ -369,7 +370,8 @@ def test_a_recall_that_the_engine_never_answers_does_not_wait(ask, recall, monke
     is framed by state that the worker already replaced."""
     assert recall()[0] == "served" and len(ask.frames) == 1
     monkeypatch.setattr(read_door_serve, "_slot", lambda *_: pytest.fail("it took a slot"))
-    for more in ({"anchor": PAGE}, {"pending_write_refs": ["x"]}, {"include_timings": True},
+    for more in ({"anchor": 7}, {"pending_write_refs": ["x"]}, {"include_timings": True},
+                 {"purpose": "planning"}, {"purpose": ""},
                  {"turn": " ", "trigger": "task_refresh"}, {"turn": "", "conversation": {"working_set": ["x"]}}):
         assert recall(arguments=more)[0] == "args_unported", more
     for state in (5, None):
@@ -379,6 +381,47 @@ def test_a_recall_that_the_engine_never_answers_does_not_wait(ask, recall, monke
     monkeypatch.setattr(read_door_state, "COPY", None)
     assert recall()[0] == "recall_state_behind"
     assert len(ask.frames) == 1
+
+
+def over(surface: str):
+    """The scope of a call that arrived at this surface."""
+    return capabilities.active_surface(capabilities.ActiveSurfaceDescriptor(surface, "full", True, ("activate_context",)))
+
+
+@pytest.mark.parametrize(("surface", "more", "way"), [
+    ("mcp", {"include_timings": True}, "served"),
+    ("mcp", {"include_timings": True, "response_detail": "compact"}, "served"),
+    ("mcp", {"include_timings": True, "response_detail": "full"}, "args_unported"),
+    ("mcp", {"include_timings": 1}, "args_unported"),
+    ("mcp", {"include_timings": "yes"}, "args_unported"),
+    ("mcp", {"include_timings": ""}, "args_unported"),
+    ("rest", {"include_timings": True}, "args_unported"),
+])
+def test_a_recall_with_times_is_the_engines_only_where_the_reply_drops_them(ask, recall, surface, more, way):  # noqa: F811
+    """Catches a reply that lacks the times that its caller asked for and would see, and an engine that is asked for them
+    although it has none."""
+    with over(surface):
+        assert read_door_recall.known_refusal({"turn": TURN, **more}) == (None if way == "served" else way)
+        if surface == "mcp":
+            assert recall(arguments=more)[0] == way
+    assert [frame["args"].get("include_timings") for frame in ask.frames] == ([None] if way == "served" else [])
+
+
+def test_a_recall_with_an_anchor_is_the_engines(ask, recall):  # noqa: F811
+    """Catches a door that hands back an anchor, of which the maps packet reads nothing, and one that changes it on its way
+    to the engine."""
+    assert recall(arguments={"anchor": PAGE})[0] == "served"
+    assert [frame["args"]["anchor"] for frame in ask.frames] == [PAGE]
+
+
+def test_a_recall_with_times_leaves_the_fit_that_one_without_them_leaves(monkeypatch):
+    """Catches a comparison of two cut replies that calls them different in their input only because one reader timed it."""
+    monkeypatch.setattr(read_door, "marking", lambda: True)
+    plain = packet()
+    timed = packet(timings={"total_ms": 12.5}, budget={**plain["budget"], "serialized_chars": 900})
+    other = packet(user_summary="Memory found two leads for this message.")
+    bases = [read_door.fit_basis(one, {}, 6000) for one in (plain, timed, other)]
+    assert bases[0] == bases[1] != bases[2]
 
 
 def test_a_closed_page_behind_a_line_of_the_map_keeps_the_packet_back(recall, vault):
@@ -925,7 +968,7 @@ def unrecorded(monkeypatch, tmp_path):
     ("not_owner", None, "recall_context", HOOK, another_reader),
     ("surface", {"path": PAGE}, "read_memory", {}, another_command),
     ("level_alone", None, "recall_context", {**HOOK, hook_cadence_carrier.ONLY_HEADER: "1"}, None),
-    ("args_unported", {"turn": TURN, "anchor": PAGE}, "recall_context", {}, None),
+    ("args_unported", {"turn": TURN, "include_timings": True}, "recall_context", {}, None),
     ("authorization_session", None, "recall_context", "a credential", None),
     ("not_dispatched", {"turn": TURN, "no_such_field": 1}, "recall_context", HOOK, None),
 ], ids=["a scoped caller", "another command", "the level alone", "an argument", "an authorization session", "a refused argument"])
@@ -1161,7 +1204,7 @@ def whole(over_rest, vault, monkeypatch, tmp_path):
 
 @pytest.mark.parametrize(("mode", "more", "way", "implementation"), [
     ("on", {}, "served", "core"),
-    ("on", {"anchor": PAGE}, "args_unported", "fallback"),
+    ("on", {"include_timings": True}, "args_unported", "fallback"),
     ("shadow", {}, None, "python"),
 ], ids=["served", "passed", "in the shadow"])
 def test_one_request_of_the_hook_leaves_one_row_of_each_kind(

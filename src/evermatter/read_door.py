@@ -414,9 +414,11 @@ COLD_TITLES = "python_cold_titles"
 #: What every reader marks that asked for that resolver and got none (``find.borrow_query_resolver``). A recall chooses,
 #: orders and completes its leads by it, so without it they may be other ones than the engine's, or say less.
 COLD_LEADS = "python_cold_leads"
-#: What a worker marks when its own search or recall was cut: it was still starting up, ran out of time, or one of its
-#: methods failed. Its reply is then no measure of the engine's. The engine's own recall gets the same mark.
+#: What a worker marks when its own search or recall was cut: it was still starting up, ran out of time, or one of
+#: its methods failed. Its reply is then no measure of the engine's. The engine's own recall gets the same mark.
 CUT_SEARCH = "python_cut_search"
+#: What a worker marks when its clock stopped the counts of a search's categories. The engine counts without that clock.
+CUT_COUNTS = "python_cut_counts"
 #: What a search marks when its words name somebody and it could not look up whom: the worker was still starting up, had no
 #: current list of the vault's entities, or a page changed meanwhile. It then says nothing of them.
 COLD_REFERENTS = "python_cold_referents"
@@ -490,6 +492,11 @@ def fit_basis(packet: dict[str, Any], appended: dict[str, Any], limit: int) -> s
     now = time.time()
     began = _BEGAN.get() if attempt is None else now - attempt.elapsed_ms() / 1000
     inputs = served_context.without_receipt(vocabulary_delta.without_block(packet))
+    # Times that a caller asked for are measured anew by each reader, and only one of the two may hold them
+    # (`read_door_recall._drops_timings`). The size only counts the rest, which is digested already.
+    inputs = {name: value for name, value in inputs.items() if name != "timings"}
+    if isinstance(budget := inputs.get("budget"), dict):
+        inputs["budget"] = {name: value for name, value in budget.items() if name != "serialized_chars"}
     inputs = reply_volatile.normalise({"reply": inputs}, observed=None if began is None else (began, now))["reply"]
     return FIT_BASIS + ":".join(map(_value_digest, ([inputs, appended, limit], packet.get(vocabulary_delta.SCOPE))))
 

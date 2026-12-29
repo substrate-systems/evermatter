@@ -1604,8 +1604,8 @@ def test_the_next_release_answers_a_withdrawn_command_in_the_shadow_until_its_ow
             found = door.status()
             gone = found["withdrawn"]["read_memory"]
             assert gone["release"] == RELEASE and IN_WORDS in gone["classes"]
-            assert gone["blocks_a_switch"] == [f"not known yet: {compared} of the 3 comparisons that a switch needs",
-                                               *["not known yet: 0 of the 1 different requests that a switch needs"][compared:]]
+            assert gone["blocks_a_switch"] == [f"not known yet: {compared} of the 3 comparisons that firm evidence has",
+                                               *["not known yet: 0 of the 1 different requests that firm evidence has"][compared:]]
             assert found["on_unproven"] == {}, "the status says it in one line"
             assert found["routes"]["tools"] == {} and found["shadowed"]["tools"] == {"read_page": "read_memory"}
             asked = len(on.in_door)

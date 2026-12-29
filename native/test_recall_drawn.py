@@ -58,7 +58,7 @@ def forms(args: dict) -> list[str]:
     learns one takes it off this list."""
     blank, token = not args["turn"].strip(), working_set_runtime.decode_continuity(args.get("continuity")) or {}
     found = {
-        **{name: args.get(name) is not None for name in ("anchor", "purpose", "pending_write_refs")},
+        **{name: args.get(name) is not None for name in ("purpose", "pending_write_refs")},
         "include_timings": bool(args.get("include_timings")),
         "a conversation without a turn": blank and "conversation" in args,
         "a refresh without a turn": blank and args.get("trigger") == "task_refresh",

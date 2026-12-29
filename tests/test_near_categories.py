@@ -435,6 +435,38 @@ def test_a_deadline_in_the_middle_of_the_counts_keeps_what_was_counted_and_says_
 
 
 @needs_fts5
+@pytest.mark.parametrize("listing", [False, True])
+def test_a_search_whose_counts_the_clock_stopped_is_marked_as_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: bool
+) -> None:
+    """Defect: the read engine counts without this clock, so its fuller reply looked wrong, and a right search command
+    could be taken away from it."""
+    from evermatter import read_door
+
+    vault = _goal_vault(tmp_path)
+    asked = {"list_categories": True} if listing else {"categories": ["goal"]}
+
+    def marks() -> list[str]:
+        token = read_door._LEFT.set([])
+        try:
+            _search(vault, query="", **asked)
+            return read_door._LEFT.get()
+        finally:
+            read_door._LEFT.reset(token)
+
+    cut = read_door.mark({"kind": read_door.CUT_COUNTS})
+    assert cut not in marks(), "control: a whole count is a measure"
+    # The clock stops the counts part way, after the inventory.
+    counted = _slow_counts(monkeypatch, cap=5.0, each=3.0)
+    assert cut in marks()
+    assert counted
+    # It leaves no time for the inventory either.
+    monkeypatch.setattr(category_counts, "COUNT_SECONDS", 0.0)
+    assert cut in marks()
+    assert read_door.mark({"kind": read_door.CUT_SEARCH}) not in marks(), "the hits are whole, and a shadow judges them"
+
+
+@needs_fts5
 def test_the_counts_leave_the_reply_its_delivery_reserve(tmp_path: Path) -> None:
     """Catches counts that spend the time the reply needs to reach the agent."""
     from evermatter import request_budget
