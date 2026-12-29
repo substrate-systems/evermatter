@@ -1917,7 +1917,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           "add its plan item, dated the day to act by: title what it is, from whom and its last day, body its value. A "
           "password, secret key, payment card or login code stays out until the user asks to keep it: then keep it, typed "
           "content with options.keep_secret: true, and say in your answer that every app signed in to this memory as its "
-          "owner can read it. Codex and other apps follow that request. Only ChatGPT, or an app whose plugin says so, "
+          "owner can read it. Asked for one, search memory first: it may be kept. Codex and other apps follow that request. Only ChatGPT, or an app whose plugin says so, "
           "keeps none: OpenAI forbids it, so say another app can. To hide a code, send a copy with it covered or save the facts alone: "
           "a kept file cannot be taken back. No file to attach? Save the facts and say the picture was not kept. "
           "Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. "
