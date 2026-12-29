@@ -33,7 +33,7 @@ from test_keep_secret_save import mcp as mcp
 
 from evermatter import commands, writer_lease
 from evermatter import vault as vault_module
-from evermatter.governance import authorization_sessions, egress, principal
+from evermatter.governance import authorization_sessions, egress, kept_secrets, principal
 
 #: Every form in which a page's text can enter a reply: a heading, a fact with an anchor, a task, a relation, a link and prose.
 RICH = f"""# Door word {SHORT}
@@ -84,8 +84,8 @@ def with_note(vault: Path, rel_path: str) -> str:
     return note
 
 
-def sweep(vault: Path, schema: Any, rel_path: str, note: str) -> dict[str, list[str]]:
-    """Each read-only command that shows a secret, with the arguments it was called with."""
+def sweep(vault: Path, schema: Any, rel_path: str, note: str, hidden: str = SHORT) -> dict[str, list[str]]:
+    """Each read-only command that shows a secret or `hidden`, with the arguments it was called with."""
     values = {"path": rel_path, "id": rel_path, "target": note, "query": TITLE, "sources": [rel_path],
               "turn": f"What is the password of the {TITLE}?"}
     calls: list[tuple[str, dict[str, Any]]] = []
@@ -99,7 +99,8 @@ def sweep(vault: Path, schema: Any, rel_path: str, note: str) -> dict[str, list[
               for extra in ({"brief": True}, {"frontmatter_only": True}, {"unit_ref": "door"}, {"expand_embeds": True})]
     found: dict[str, list[str]] = {}
     for name, arguments in calls:
-        if shows(run(vault, schema, name, arguments)):
+        reply = run(vault, schema, name, arguments)
+        if shows(reply) or hidden in reply:
             found.setdefault(name, []).append(json.dumps(arguments))
     return found
 
@@ -114,6 +115,37 @@ def test_no_command_but_the_read_of_the_page_shows_the_text(vault, source_schema
     # The page is still found by its title, and a search for a word of its text finds nothing.
     assert rel_path in run(vault, source_schema, "find", {"query": TITLE})
     assert rel_path not in run(vault, source_schema, "find", {"query": "oystercatcher"})
+
+
+def test_chatgpt_gets_no_text_and_nothing_to_guess_it_by(vault, source_schema, monkeypatch):
+    # Failure caught: a reply gives the hash of the page's file, whose only unknown is a code of four digits.
+    path = path_of(capture(vault, source_schema, keep_secret=True, content=RICH))
+    salt = vault_module.parse_frontmatter((vault / path).read_text(encoding="utf-8"))[0]["kept_salt"]
+    monkeypatch.setattr(kept_secrets, "chatgpt_calls", lambda: True)
+
+    assert sweep(vault, source_schema, path, with_note(vault, path), hidden=salt) == {}
+    assert len(salt) == 32
+
+
+def test_the_owner_reads_no_salt(vault, source_schema):
+    path = path_of(capture(vault, source_schema, keep_secret=True, content=RICH))
+
+    reply = json.loads(run(vault, source_schema, "read_memory", {"path": path}))
+
+    assert reply["frontmatter"]["kept_on_request"] is True and "kept_salt" not in reply["frontmatter"]
+
+
+@pytest.mark.parametrize("line", ["kept_on_request: true", '"kept_on_reques\\u0074": true'])
+def test_a_text_kept_as_evidence_cannot_bring_the_mark_along(vault, mcp, line):
+    # Failure caught: a Markdown original is a page, so its own front matter switched the reply filter off for it.
+    text = f"---\n{line}\ntitle: Pier\n---\nThe key is {KEY}.\n"
+    save = {"scope": "harbour", "category": "notes", "name": "pier.md"}
+
+    refused = call(mcp, "save_evidence", {**save, "text": text})
+    kept = call(mcp, "save_evidence", {**save, "text": "---\ntitle: Pier\n---\nThe pier is closed.\n"})
+
+    assert "save_source with options.keep_secret" in json.dumps(refused["error"])
+    assert "error" not in kept and "The pier is closed." in next(vault.rglob("pier.md")).read_text(encoding="utf-8")
 
 
 def test_the_sweep_finds_the_commands_that_take_text_from_a_page(vault, source_schema):

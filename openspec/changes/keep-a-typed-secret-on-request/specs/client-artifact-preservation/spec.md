@@ -18,7 +18,7 @@ A keep-secret save SHALL be a `save_source` call with `keep_secret: true`, or a 
 
 ### Requirement: A typed secret is kept whole when the person asked
 
-`save_source` SHALL take `keep_secret` in `options` for its typed `content`. A keep-secret save SHALL store that text whole, except an authorization-session bearer, and mark the page with `kept_on_request: true`. The reply SHALL name the kinds that it kept and say who can read them. Every other field of the call SHALL be cut as before.
+`save_source` SHALL take `keep_secret` in `options` for its typed `content`. A keep-secret save SHALL store that text whole, except an authorization-session bearer, and mark the page with `kept_on_request: true`. The reply SHALL name the kinds that it kept, who can read them, and that no assistant can remove the page. Every other field of the call SHALL be cut as before.
 
 #### Scenario: A card number is kept on request
 
@@ -45,9 +45,18 @@ A keep-secret save SHALL be a `save_source` call with `keep_secret: true`, or a 
 - **WHEN** such a text holds an authorization-session bearer
 - **THEN** the save is refused, also with the option
 
+### Requirement: No other text brings the mark along
+
+A Markdown file whose front matter sets `kept_on_request` SHALL be refused as Evidence, typed or uploaded. The refusal SHALL name the line, and nothing SHALL be stored.
+
+#### Scenario: Evidence text sets the mark
+
+- **WHEN** an agent saves Evidence named `a.md` whose text starts with front matter that sets the mark
+- **THEN** the save is refused, and the refusal names `save_source` with the option
+
 ### Requirement: Only the owner's read of the page shows a kept secret
 
-Every command except `read_page` SHALL show a marked page by its title and reference, and no text from it. A `read_page` by a restricted caller SHALL do the same.
+Every command except `read_page` SHALL show a marked page by its title and reference, and no text from it. A `read_page` by a restricted caller SHALL do the same. A marked page SHALL hold a random value that no reply shows, so that no hash of the page tells its text.
 
 #### Scenario: A search finds the page
 
@@ -64,19 +73,24 @@ Every command except `read_page` SHALL show a marked page by its title and refer
 - **WHEN** a restricted caller may read the page
 - **THEN** the reply holds the title and the reference, and no body
 
+#### Scenario: A reply carries the hash of the page
+
+- **WHEN** a graph or a review reply gives the hash of a marked page that holds a code of four digits
+- **THEN** a reader who tries every code finds no match
+
 ### Requirement: The mark stays with the text
 
-A correction of a marked page SHALL carry the mark to its successor and keep the new text whole, unless the call sends `keep_secret: false`. With that value the correction SHALL cut the known shapes, leave the mark out, and say that a short password or a login code is not cut. A save with the option SHALL make a page of its own, also when the same text is stored already.
+A correction of a marked page SHALL carry the mark to its successor and keep the new text whole, unless the call sends `keep_secret: false`. With that value the correction SHALL cut the known shapes, leave the mark out, and say that a short password or a login code is not cut, and that the earlier page keeps the whole text. A save with the option SHALL make a page of its own, also when the same text is stored already.
 
 #### Scenario: A marked page is corrected
 
-- **WHEN** an agent corrects the title of a marked page that holds a login code, and leaves the option out
+- **WHEN** an agent corrects the title of a marked page that holds a login code, sends its text again, and leaves the option out
 - **THEN** the successor holds the text whole and carries the mark, and a search shows its title only
 
 #### Scenario: The owner drops the mark
 
 - **WHEN** a correction sends `keep_secret: false`
-- **THEN** the card numbers and credentials are cut, the mark is gone, and the reply says what the server does not know
+- **THEN** the new page has them cut and carries no mark, and the reply says what the server does not know and that the earlier page keeps the text
 
 #### Scenario: The text is stored already
 

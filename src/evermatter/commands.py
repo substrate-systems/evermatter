@@ -12297,6 +12297,8 @@ def op_capture_source(
         link_warnings += source_redaction_warnings
     if link_warnings:
         out["warnings"] = [*link_warnings, *(out.get("warnings") or [])]
+    if keeping:
+        return out  # the guidance sends the agent to the page's raw text and into a note, which search shows
     out["semantic_compilation"] = source_coverage_module.compilation_guidance(vault_root, source_paths, source_refs=source_refs)
     # The pages a note cites for this save, by path: a path names its file before any search row exists, and
     # a title does not. Every saved page the caller may read is listed; one call stores at most

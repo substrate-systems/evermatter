@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import secrets
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,9 @@ from . import capture_redaction
 #: The front-matter key of the mark. It counts on a Source page only, whoever wrote it there, and on that page
 #: after a promotion to Evidence or a move to Trash, which copies the bytes with the mark.
 FIELD = "kept_on_request"
+#: A random value in the same front matter. Replies and logs carry hashes of a page's file, and a hash of a page whose
+#: only unknown is a short code would let a reader find the code. With this value, which no reply shows, it does not.
+SALT_FIELD = "kept_salt"
 
 #: What a reader gets in place of the text, from every door but the owner's `read_page`.
 WITHHELD_NOTE = (
@@ -38,6 +42,27 @@ _CHATGPT_REFUSAL = (
     "OpenAI does not allow an app in ChatGPT to keep a password, a card number or another secret, so nothing "
     "was saved. Another app that is connected to this memory can keep it."
 )
+
+
+def mark_lines() -> list[str]:
+    """The front-matter lines of a new marked page."""
+    return [f"{FIELD}: true", f"{SALT_FIELD}: {secrets.token_hex(16)}"]
+
+
+def refuse_mark_in_evidence(rel_path: str, data: bytes) -> str | None:
+    """Why a file may not be stored as Evidence under this path, or None.
+
+    A Markdown original is a page of its own, so a text that brings the mark along would switch the reply filter off for
+    itself and leave every search. Only a `save_source` call with the option makes a marked page.
+    """
+    if not rel_path.lower().endswith(".md"):
+        return None
+    from .. import vault
+
+    if not holds_mark(vault.parse_frontmatter(vault.markdown_lf(data.decode("utf-8", errors="replace")))[0]):
+        return None
+    return (f"the text starts with front matter that sets `{FIELD}`, which only save_source with options.keep_secret "
+            "may set. Remove that line")
 
 
 def holds_mark(frontmatter: object) -> bool:
@@ -178,13 +203,15 @@ def kept_sentence(kept: capture_redaction.Kept) -> str:
     if kept.credentials:
         kinds.append(_counted(kept.credentials, "one password or key", "passwords or keys"))
     what = " and ".join(kinds) or "the text"
-    return f"Kept whole on request: {what}. {_readers()}"
+    return (f"Kept whole on request: {what}. {_readers()}. A search finds the page by its title alone, and no "
+            "assistant can remove it")
 
 
-#: The reply of the correction that drops the mark: what the server cuts, and what it cannot know.
+#: The reply of the correction that drops the mark: what the server cuts, what it cannot know, and what stays.
 MARK_DROPPED = (
-    "This page is an ordinary page again, so a search shows its text. Card numbers and long keys are cut from it; "
-    "a short password or a login code is not, because nothing tells it apart from other text"
+    "The new page is an ordinary page, so a search shows its text. Card numbers and long keys are cut from it; "
+    "a short password or a login code is not, because nothing tells it apart from other text. The earlier page "
+    "still keeps the whole text, and read_page can show it"
 )
 
 
@@ -206,7 +233,7 @@ def with_text(reply: Mapping[str, Any], markdown: str) -> dict[str, Any]:
 def title_only(reply: Mapping[str, Any]) -> dict[str, Any]:
     """A read of a marked page by a restricted caller or by ChatGPT: what names the page, and why there is no text.
 
-    The hashes and the rest of the front matter go too. A hash of a short code would let a reader find the code.
+    The hashes and the rest of the front matter go too: a digest of the typed text can stand there.
     """
     from .. import vault
 

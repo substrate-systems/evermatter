@@ -50,6 +50,7 @@ def op_read_guarded_note(
     from . import compiled_history, lifecycle_statuses, memory_refs, source_corrections
     from . import page_names as page_names_module
     from .commands import _withheld_page_refusal, op_get
+    from .governance import kept_secrets
 
     resolved = page_names_module.resolve_page(vault_root, path, serve_stale=True)
     try:
@@ -65,6 +66,8 @@ def op_read_guarded_note(
         # A release below the whole page cannot carry the hash a write binds to, so it answers as a missing page.
         raise _withheld_page_refusal(vault_root, path, resolved)
     frontmatter = page["frontmatter"]
+    if kept_secrets.marked(page["path"], frontmatter):
+        return kept_secrets.title_only(page)  # a Source takes no guarded write, so nothing here needs its hash
     status = frontmatter.get("status")
     return {
         "path": page["path"],

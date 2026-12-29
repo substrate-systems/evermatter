@@ -2187,7 +2187,7 @@ def _render_source(
     if custody_only:
         lines.append("custody_only: true")
     if kept_on_request:
-        lines.append(f"{kept_secrets.FIELD}: true")
+        lines.extend(kept_secrets.mark_lines())
     if sensitivity:
         lines.append(f"{sensitivity_classes.FIELD}: " + yaml_flow_list(sensitivity))
     if artifact_rel:

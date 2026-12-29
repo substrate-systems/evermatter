@@ -85,7 +85,7 @@ and malformed issuance SHALL refuse.
 #### Scenario: L6 raw content remains exact only when scrub-safe
 
 - **WHEN** an L6 governed or registry-proven never-enrolled raw read contains no
-  registered secret or canonical authorization bearer
+  registered secret or canonical authorization bearer, and the page keeps no text on request
 - **THEN** `content` is byte-for-byte the immutable file snapshot and `content_hash` is
   the hash of those exact raw bytes
 

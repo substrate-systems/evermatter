@@ -33,7 +33,8 @@ CELL_ID_PATTERN = r"[a-z2-7]{16}"
 #: and the gateway forwards no `User-Agent`, so without it every such call looks
 #: like an unknown coding client. Trusted only in cloud mode: there the cell
 #: bearer proves the request came through the gateway, which sets this header
-#: itself and never forwards a caller's copy. It tunes eagerness only.
+#: itself and never forwards a caller's copy. It tunes eagerness, and it keeps ChatGPT
+#: from a text kept on request (`governance.kept_secrets`); it never widens what a caller may do.
 GATEWAY_CLIENT_HEADER = "x-exomem-oauth-client"
 #: The gateway names the engagement context (`coding` or `conversation`) of the
 #: authenticated OAuth client here, from the control plane's client registry.

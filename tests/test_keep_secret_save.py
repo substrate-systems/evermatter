@@ -159,6 +159,7 @@ def test_false_drops_the_mark_and_says_what_the_server_does_not_know(vault, sour
     assert "kept_on_request" not in frontmatter
     assert shows(body) == [SHORT]
     assert "a short password or a login code is not" in reply["outcome"]
+    assert "The earlier page still keeps the whole text" in reply["outcome"]
     assert not shows(reply)
 
 
