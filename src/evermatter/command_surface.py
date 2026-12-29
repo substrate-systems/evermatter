@@ -377,7 +377,7 @@ PRODUCT_SURFACES: tuple[str, ...] = ("primary", "advanced", "service")  # nosemg
 OPEN_WORLD_OPS: frozenset[str] = frozenset({"capture_source", "preserve_artifacts"})
 #: Reads that search a public site. They fetch no handle of the caller, so the busy rules of the set above leave them alone.
 # nosemgrep: ep-word-set -- operation names of this module's own protocol, not vocabulary.
-PUBLIC_SITE_READS: frozenset[str] = frozenset({"search_public_transcripts"})
+PUBLIC_SITE_READS: frozenset[str] = frozenset({"search_public_transcripts", "read_public_page"})
 
 
 def mcp_tool_annotations(
