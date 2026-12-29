@@ -1745,6 +1745,9 @@ class _Job:
         result = self._file_original(
             principal, _Fetched(staged, row, {}, None), supplied=supplied,
             text_state=TEXT_READY if supplied else TEXT_PENDING, extra=extra)
+        for answer in (result, result.get("pending")):  # a queued save gives its answer once the write lands
+            if answer is not None:
+                answer["details"] = media_text.reply_details(read.details)
         if notes:
             result["diagnostics"] = {"left_out": notes}
         return result

@@ -1108,7 +1108,8 @@ def _long_source() -> tuple[dict[str, str], str]:
              f"{_LINK[16:]} at the end.\n\n{prose}The cormorant cites {_PATH} now and {_LINK} today.\n\n{prose}See {_PATH[:35]}",
              f"{_PATH[35:]} once more.\n\n{prose}"]
     fields = {"type": "source", "source_type": "talk", "extraction_parts": len(parts), "next_part": ".talk.parts/part-02.md"}
-    pages = {_TALK: _page("Talk", f"## Extracted text\n\n{parts[0]}", **fields)}
+    notes = f"<!-- exomem:sidecar-preserved-notes -->\n## Preserved notes\n\nThe notes cite {_LINK} and {_PATH}."
+    pages = {_TALK: _page("Talk", f"## Extracted text\n\n{parts[0]}\n\n{notes}", **fields)}
     for number, text in enumerate(parts[1:], 2):
         pages[f"Knowledge Base/Sources/Talks/.talk.parts/part-{number:02d}.md"] = extraction_parts.render_part(
             artifact_name="talk", source_name="talk.md", inherited=fields, number=number, total=len(parts), text=text,
@@ -1131,6 +1132,7 @@ def test_no_offset_and_no_passage_of_a_long_source_shows_a_part_of_a_name(tmp_pa
         given = _same(_ask(vaults, audience, "read_memory", path=_TALK, offset=offset), offset)
         _tells_nothing(given["body"], (offset, whole[offset:offset + 30]), told)
         assert given["window"]["offset"] == offset
+        assert given.get("notes") == (None if offset else f"The notes cite {GONE} and {GONE}.")
     # Positions count the stored text, so a walk still ends at its end.
     offset, read = 0, []
     while offset is not None:
