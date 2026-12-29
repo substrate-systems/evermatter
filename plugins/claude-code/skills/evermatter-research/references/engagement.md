@@ -97,10 +97,19 @@ later decision. Write each page through the [agent write loop](writing.md#agent-
   only uses it once; names of strangers are not.
 - **What a shared picture means**: a chat client keeps a pasted picture in a temporary folder, so
   keep its exact bytes in that turn, as a Source or, for proof such as a receipt or label, as
-  Evidence, unless it shows a secret. Its text is not its meaning. When a later session needs it,
+  Evidence (the next point covers a password, a key or a payment card). Its text is not its meaning. When a later session needs it,
   also save who is in it, when, why the person showed it, what was decided or promised and what
   followed, on the pages of the people and the work, with a [[link]] to the kept picture's page in
   that text. A picture that shows nothing lasting gets no such note.
+- **A picture or file that shows a code.** A gift voucher, a ticket or a booking is kept whole, its code
+  included. In the same turn save what it says: what it is, who gave it, its value, its last day and how to book
+  or use it. Add its last day as a dated plan item. Repeat the code in a reply only when the person asks for it.
+  A password, a secret key or token, a payment card or a login code stays out until the person asks to keep it.
+  Then keep it, and say in your answer that every app signed in to this memory as its owner can read it: never
+  refuse, and never ask twice. Codex and every other app follow that request. Only the ChatGPT app keeps none:
+  OpenAI forbids it there, so say that another app can keep it. When the person wants a code hidden, keep a copy
+  with it covered, or save the facts without the file. Do that before the save: no tool takes a kept file back.
+  When you hold no file to send, save the facts and say that the picture was not kept.
 
 Not a stepping-stone: mid-thought exploration, brainstorm tangents and incidental names. A write
 never mentions what stays unwritten. Capture at the landing, not during the flight. Do not wait to

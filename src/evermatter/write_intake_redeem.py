@@ -614,24 +614,33 @@ def _applied(ref: str, row: Mapping[str, Any] | None, claim: str | None,
     That reply leads with a correction in `overrides`, which this redeem did not save, unless this same redeem applied
     the row before. Another login's redeem may have saved the same correction, so the next step reads first.
     """
-    from . import write_intake
-
     outcome = json.loads(row["outcome"]) if row is not None and row["outcome"] else None
     outcome = outcome if isinstance(outcome, Mapping) else {}
     mine = row is not None and claim is not None and row["redeem_key"] == claim
     if mine and "redeemed" in outcome:
         return outcome  # the reply of the redeem that applied it; a sweep leaves none
+    # The value that only fills the row's slot corrects nothing.
+    applied_by_this = mine and not outcome.get("settled_by_resend")
+    corrects = row is not None and not applied_by_this and bool(set(overrides) - {row["redeem_fill"]})
+    return _already_applied(ref, corrects=corrects)
+
+
+#: The outcome of a redeem that found its row applied and wrote nothing.
+_ALREADY_APPLIED = "already_applied"
+
+
+def _already_applied(ref: str, *, corrects: bool) -> dict[str, Any]:
+    from . import write_intake
+
     reply = {
         "user_summary": (
             "Already saved: this kept save was applied earlier, so nothing was written now."
         ),
-        "outcome": "already_applied",
+        "outcome": _ALREADY_APPLIED,
         "mutated": False,
         "redeemed": {"ref": ref, "state": write_intake.APPLIED},
     }
-    # The value that only fills the row's slot corrects nothing.
-    applied_by_this = mine and not outcome.get("settled_by_resend")
-    if row is not None and not applied_by_this and set(overrides) - {row["redeem_fill"]}:
+    if corrects:
         reply["user_summary"] = ("This correction was not saved now: the kept save was applied earlier, so nothing was "
                                  "written.")
         reply["next_step"] = "Read what is saved now. If it lacks the correction, send the correction as a new save."
@@ -932,6 +941,48 @@ def _unknown(error: Exception, overrides: Any = None) -> _Ending:
         write_intake_access.UNKNOWN_EFFECT,
         {**stored, "committed": None},
         {"outcome_unknown": True},
+    )
+
+
+#: What to do about a sent-again save whose outcome is not known. It offers no second send, and it does not point at
+#: the kept save's own state: that state can be `kept` although this call saved a correction to another target.
+CHECK_TARGET_STEP = ("Do not send this save again yet. Read what its target holds now, then tell the person whether "
+                     "the change is there.")
+
+
+def answer_after_refusal(ref: Any, result: Any, error: BaseException) -> dict[str, Any]:
+    """The answer of a redeem whose reply a later check refused, from what the redeem itself returned (`result`).
+
+    The check refused the content of `result`, so only its closed fields pass. The redeem says "applied" for a save
+    that landed and for one that an earlier redeem applied; every other end answers that the outcome is not known.
+    """
+    from . import write_intake
+
+    result = result if isinstance(result, Mapping) else {}
+    redeemed = result.get("redeemed")
+    if not isinstance(redeemed, Mapping) or redeemed.get("state") != write_intake.APPLIED:
+        raise outcome_unknown(ref, error) from error
+    if result.get("outcome") == _ALREADY_APPLIED and result.get("mutated") is False:
+        return _already_applied(ref, corrects="next_step" in result)
+    return {
+        "user_summary": "Saved. A later check stopped the full answer, so this one cannot show what was saved.",
+        **{name: result[name] for name in ("committed", "mutated") if isinstance(result.get(name), bool)},
+        "redeemed": {"ref": ref, "state": write_intake.APPLIED},
+    }
+
+
+def outcome_unknown(ref: Any, error: BaseException) -> OpError:
+    """The refusal of a redeem of which a later check's `error` left nothing to tell the outcome by."""
+    from . import cli_ops, write_intake_kept
+
+    refusal = (cli_ops.public_refusal(error) if isinstance(error, Exception) else None) or {}
+    return OpError(
+        write_intake_kept.OUTCOME_UNKNOWN,
+        "Evermatter could not tell what happened to this kept save.",
+        CHECK_TARGET_STEP,
+        details={"status": "uncertain", "committed": None, "ref": ref,
+                 "fate": f"Whether it was saved is not known yet. {CHECK_TARGET_STEP}",
+                 "post_leaf_refusal": str(refusal.get("code") or "OP_ERROR")},
     )
 
 

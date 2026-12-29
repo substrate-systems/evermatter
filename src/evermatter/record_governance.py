@@ -58,6 +58,7 @@ from .collection_store.types import reference_fields
 from .governance import egress, scrubber
 from .governance.principal import OWNER_AUDIENCE, effective_principal, invocation_served
 from .kbdir import managed_join, managed_split
+from .query_compat import DEFAULT_DATE_COLUMN
 
 _PUBLIC_LINK_INDEX_RAW_CANDIDATES = 512
 _INTERNAL_LINK_INDEX_RAW_CANDIDATES = 4_096
@@ -2583,7 +2584,10 @@ def _with_readable_columns(
     """
     if query.get("expand_children") or query.get("expand_child") is not None or "link" in error.details:
         return collections.CollectionError(error.code, error.reason)
-    names = collections.listed_within(record_formats.query_columns(readable))
+    return _listing_columns(error, collections.listed_within(record_formats.query_columns(readable)))
+
+
+def _listing_columns(error: collections.CollectionError, names: str) -> collections.CollectionError:
     return collections.CollectionError(error.code, f"{error.reason}; readable columns: {names}")
 
 
@@ -4096,11 +4100,12 @@ def _valid_aggregate(
             and type(aggregate["truncated"]) is bool
         )
     if function == "latest":
-        expected_column = query["date_column"] or column
+        # A query that names no date column orders by the default one where the rows hold it.
+        expected_columns = {query["date_column"]} if query["date_column"] else {column, DEFAULT_DATE_COLUMN}
         latest = aggregate.get("row")
         return (
             set(aggregate) == {"latest_by", "row"}
-            and aggregate["latest_by"] == expected_column
+            and aggregate["latest_by"] in expected_columns
             and (
                 latest is None
                 or _valid_row(latest, manifest, query, require_item_version=require_item_version)

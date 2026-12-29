@@ -691,6 +691,29 @@ def _validate_antigravity_skill_bodies(skills: Path) -> None:
             )
 
 
+#: OpenAI's rules for apps bind a plugin that its directory lists, and that directory serves Codex too. A person who
+#: connects Evermatter to Codex on their own is not bound by them, so only this package names Codex.
+_CHATGPT_ALONE = re.compile(
+    r"Codex\s+and\s+every\s+other\s+app\s+follow\s+that\s+request\.\s+Only\s+the\s+ChatGPT\s+app\s+keeps\s+none"
+)
+
+
+def name_codex_beside_chatgpt(text: str) -> tuple[str, int]:
+    """`text` as the OpenAI package tells it, and how many of its sentences changed."""
+    return _CHATGPT_ALONE.subn("With this plugin, ChatGPT and Codex keep none", text)
+
+
+def _name_codex_in_skills(skills: Path) -> None:
+    found = 0
+    for path in sorted(skills.glob("*/**/*.md")):
+        text, count = name_codex_beside_chatgpt(path.read_text(encoding="utf-8"))
+        if count:
+            found += count
+            path.write_text(text, encoding="utf-8", newline="\n")
+    if not found:
+        raise ValueError("The OpenAI package names Codex beside ChatGPT, and no skill holds that sentence any more")
+
+
 def write_antigravity_skills(skills: Path, release: str | None, *, shared_references: bool = False) -> None:
     _write_skills(skills, release, shared_references=shared_references)
     _fit_antigravity_core_skill(skills / workflow_skills.CORE_SKILL_NAME / "SKILL.md")
@@ -786,6 +809,8 @@ def build_packages(
             _validate_skill_descriptions(target / "skills")
             if directory:
                 directory_edition.shape_skills(target / "skills", workflow_skills.CORE_SKILL_NAME)
+            if provider == "openai":
+                _name_codex_in_skills(target / "skills")
         # The Claude format holds one copy of the icon, at `.claude-plugin/icon.png`, where the
         # Claude directory reads it; a second copy in `assets/` is what its review reported. Grok Build
         # reads that format too.

@@ -591,7 +591,7 @@ def init_vault(
         from .vault_store import default_migration
 
         if capability.vault_store_default_enabled():
-            if (refusal := default_migration.new_vault_refusal()) is not None:
+            if (refusal := default_migration.new_vault_refusal(vault_root)) is not None:
                 report["store_mode"] = False
                 report["store_mode_reason"] = refusal
                 return report

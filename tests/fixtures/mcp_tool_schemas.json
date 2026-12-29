@@ -1,6 +1,6 @@
 {
   "add_observation": {
-    "description": "Add one line (an observation) to an existing note. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "Add one line (an observation) to an existing note. To correct a line, name the old one in replaces. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "note": {
@@ -24,6 +24,14 @@
         "text": {
           "description": "The observation, on one line. Wikilink each person or thing the text names that could have an Entity page, even with no page yet; if the text is about one with no page, resolve it and create its Entity, as capture allows.",
           "type": "string"
+        },
+        "replaces": {
+          "type": "string",
+          "description": "The line this one corrects: its unit id, anchor or full text. It stays readable. Omit if what the user means is not stored."
+        },
+        "why": {
+          "type": "string",
+          "description": "With replaces."
         },
         "tags": {
           "items": {
@@ -452,7 +460,7 @@
     }
   },
   "edit_note": {
-    "description": "Change a note with one action. To change a conclusion, supersede it so the old one stays readable: supersede_observation, or supersede_note for a whole note. Fields by action: replace_text takes old_text, new_text, replace_all or edits; replace_section takes heading, new_text, position and create_missing; replace_body takes note (the page id from a fresh read_page) and body; set_tags takes tags; set_fields takes fields; fill_row takes row, take and overwrite; edit_observation and remove_observation take observation; supersede_observation, assess_observation and link_observation take unit or span. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "Change a note with one action. For a changed conclusion use add_observation with replaces, or supersede_note for a whole note. Fields by action: replace_text takes old_text, new_text, replace_all or edits; replace_section takes heading, new_text, position and create_missing; replace_body takes note (the page id from a fresh read_page) and body; set_tags takes tags; set_fields takes fields; fill_row takes row, take and overwrite; edit_observation and remove_observation take observation; assess_observation and link_observation take unit or span. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "note": {
@@ -472,7 +480,6 @@
             "fill_row",
             "edit_observation",
             "remove_observation",
-            "supersede_observation",
             "assess_observation",
             "link_observation",
             "revert"
@@ -1518,7 +1525,7 @@
     }
   },
   "save_evidence": {
-    "description": "Keep proof as append-only evidence in the turn it arrives: text with a name, files, or upload={path}. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "Keep proof as append-only evidence in the turn it arrives: text with a name, files, or upload={path}. For one that shows a code, key or password, do as save_source says. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "scope": {
@@ -1638,7 +1645,7 @@
     }
   },
   "save_source": {
-    "description": "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document); never a repository file you work on, nor one holding a secret such as a key, token or card code. Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. To fetch a web page, document or audio file, or to save a video's captions and comments, send only title and its https url. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document); never a repository file you work on. A kept voucher, ticket or booking stays whole, code too. In the same turn save what it is, from whom and its value, and add its last day as a plan item; repeat the code only if asked. A password, secret key, payment card or login code stays out until the user asks to keep it: then keep it, and say in your answer that every app signed in to this memory as its owner can read it. Codex and other apps follow that request. Only ChatGPT, or an app whose plugin says so, keeps none: OpenAI forbids it, so say another app can. To hide a code, send a copy with it covered or save the facts alone: a kept file cannot be taken back. No file to attach? Save the facts and say the picture was not kept. Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. To fetch a web page, document or audio file, or to save a video's captions and comments, send only title and its https url. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "title": {
@@ -1868,7 +1875,7 @@
     }
   },
   "supersede_note": {
-    "description": "Replace a changed conclusion, keeping the old note linked and readable. For one claim inside a note, use edit_note. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "Replace a changed conclusion, keeping the old note linked and readable. For one line, use add_observation. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "note": {

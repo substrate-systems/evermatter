@@ -498,6 +498,11 @@ def compile_block(
 
 #: The most characters of printed lines that one session profile holds, counted without their references.
 SESSION_PROFILE_MAX_CHARS = 8000
+#: How long a session start may look for lines that another page replaced. It happens once, so it may take longer than
+#: a recall's own lookup (`unit_corrections.REPLACEMENT_SECONDS`).
+SESSION_REPLACEMENT_SECONDS = 1.0
+#: Added to the header when that lookup could not finish.
+SESSION_UNPROVEN = " Evermatter could not check whether a newer line on another page replaces one of these."
 #: The `state` values of a session profile.
 SESSION_READY, SESSION_NONE, SESSION_UNAVAILABLE, SESSION_OFF = "ready", "none", "unavailable", "off"
 ROLE_PRODUCT, ROLE_PARENT = "product", "parent"
@@ -653,6 +658,8 @@ def _session_profile(
         if domain in inherited and (domain in waiting or read_domains.failed(domain) or read_domains.has(domain)):
             add(domain, ROLE_PARENT)
     reply = {"state": SESSION_READY, "profiles": served, "about": _about(root, caller)}
+    if read_domains.unproven:
+        reply["about"] += SESSION_UNPROVEN
     if definitions := _define_once(meanings, room):
         reply["category_definitions"] = definitions
     return SessionProfile(reply, tuple(units), tuple(dict.fromkeys(paths)), read_domains.sees_all)
@@ -752,6 +759,8 @@ class _SessionDomains:
         self.reader = _Reader(root, caller, catalogue, taxonomy, self._domain_by_path)
         self._documents: dict[str, Any] = {}
         self._read: dict[str, _DomainLines | None] = {}
+        #: Whether a line may be shown that a newer line on another page replaced.
+        self.unproven = False
         try:
             self._admit(tuple(pages))
         except Exception:  # noqa: BLE001 - one page that cannot be read must not hide the others
@@ -770,9 +779,14 @@ class _SessionDomains:
 
     def _admit(self, domains: Sequence[str]) -> None:
         paths = {path: domain for path, domain in self._domain_by_path.items() if domain in domains}
-        admitted, basis = session_units.admit(
+        # A save moves the graph that proves replacement. A start then shows the lines and says that they were not
+        # checked, because a session without its profile is worse than one line that another page replaced.
+        admission = session_units.admit(
             self._root, self._caller, paths, self._accepts, release_groups=paths, text_of=session_units.authored_text,
+            keep_unproven=True, replacement_seconds=SESSION_REPLACEMENT_SECONDS,
         )
+        admitted, basis = admission.items, admission.basis
+        self.unproven |= admission.replacements == session_units.REPLACEMENTS_UNPROVEN
         by_domain: dict[str, list[working_set.LaneItem]] = {}
         for item in admitted:
             by_domain.setdefault(paths[item.path], []).append(item)
