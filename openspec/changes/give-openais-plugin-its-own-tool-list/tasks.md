@@ -1,8 +1,8 @@
 ## 1. Server
 
-- [ ] 1.1 The short surface holds the eight tools, and a check at start proves one home for each operation that it carries.
+- [ ] 1.1 The short surface holds the tools of the design's table, and a check at start proves one home for each operation that it carries.
 - [ ] 1.2 The signed client id, or the name that the gateway gives, selects the surface for listing, calls, input schemas, help and replies. A request with neither, the retired address and every personal server keep the full one.
-- [ ] 1.3 The short list names every key of its bags, and refuses the others.
+- [ ] 1.3 The short list names every key of its bags, and refuses the others. `change_collection`, `change_plan`, `import_table` and `propose_sharing_change` take typed fields in place of a free text or object.
 - [ ] 1.4 No text on the short list names a door: listing, prompts, resources, help, replies and refusals. One check stands where a reply leaves the server. A refused door call names the listed tool for its operation when there is one.
 - [ ] 1.5 The list is a committed fixture with a byte budget of its own, with a fingerprint of its own that the identity answer names.
 - [ ] 1.6 The tool texts of the short list carry the rules on restricted data, payment cards and credentials included, without an exception for a request.
@@ -23,5 +23,6 @@
 ## 4. Proof
 
 - [ ] 4.1 A reviewer login and an ordinary login from ChatGPT, and a login from Codex, get the committed list, and a door call fails for each.
-- [ ] 4.2 A real assistant with the package alone plays ten everyday requests, three times each. Each lands with a listed tool.
+- [ ] 4.2 A real assistant with the package alone plays each request of the design's table once, and ten everyday ones three times. Each lands with the right tool. A pair that is mixed up gets a better text or becomes one tool.
 - [ ] 4.3 Another app on the same address, the retired address and a personal server get the committed full list of the release, byte for byte.
+- [ ] 4.4 The operations that are left out are listed with the reason in the public documentation, and a check fails when a new operation of a door is in neither list.

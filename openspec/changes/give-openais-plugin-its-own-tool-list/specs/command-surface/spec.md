@@ -9,6 +9,16 @@ For a login at the current address whose signed OAuth client id is a document on
 - **WHEN** ChatGPT or Codex signs in to Cloud with OpenAI's client id and lists the tools
 - **THEN** the list equals the committed list and holds no door
 
+#### Scenario: A person asks for something that a door does today
+
+- **WHEN** a person asks ChatGPT or Codex on Cloud to rename a page, file an import, query a data file, change a collection or say who may see a page
+- **THEN** the list holds a tool for that request alone
+
+#### Scenario: A new operation is added to a door
+
+- **WHEN** an operation joins a door and is neither a tool of the short list nor named as left out with a reason
+- **THEN** the check of the surface fails
+
 #### Scenario: ChatGPT calls a door
 
 - **WHEN** that client calls `manage_memory` from a list that it read before
