@@ -20,6 +20,7 @@ from . import (
     access,
     capabilities,
     context_refs,
+    date_precision,
     edit,
     markdown_regions,
     memory_refs,
@@ -243,6 +244,7 @@ def observe_memory(
     target_fingerprints: dict[str, str] | None = None,
     today: dt.date | None = None,
     validate_only: bool = False,
+    keep_omitted: bool = False,
 ) -> dict[str, Any]:
     """Validate or atomically mutate one semantic unit in a compiled or entity page.
 
@@ -714,16 +716,18 @@ def observe_memory(
             if category_edit is not None and normalized_content == category_edit.content
             else None
         )
+        # With `keep_omitted` an edit changes only what it sends, so what it omits is still what was said.
+        kept_unit = reclassified if reclassified is not None else base_unit if keep_omitted else None
+        if kept_unit is not None and context is None:
+            context = kept_unit.context
+        elif base_unit is not None and context is not None and not str(context).strip():
+            context = None
         normalized_tags = (
-            tuple(reclassified.tags)
-            if reclassified is not None and tags is None
+            tuple(kept_unit.tags)
+            if kept_unit is not None and tags is None
             else _canonical_tags(tags or [])
         )
-        normalized_context = (
-            reclassified.context
-            if reclassified is not None and context is None
-            else _canonical_context(context)
-        )
+        normalized_context = _canonical_context(context)
         normalized_verdict = _resolve_verdict(
             verdict, base_unit, language,
         )
@@ -755,7 +759,7 @@ def observe_memory(
         explicit_rich_kind = dated_default_kind is not None or bool(
             kind is not None
             and semantic_language_registry.normalize_label(kind) not in compact_kinds
-        )
+        ) or (keep_omitted and base_unit is not None and selected_kind not in compact_kinds)
         if normalized_relations and not explicit_rich_kind:
             sent_metadata = _governed_names(
                 verdict=normalized_verdict, check_by=normalized_check_by,
@@ -805,9 +809,9 @@ def observe_memory(
             # keeps any other set of links as stored rows of the unit, below.
             if lifted_frontmatter is not None:
                 normalized_relations = ()
-        if reclassified is not None and relations is None:
+        if kept_unit is not None and relations is None:
             normalized_relations = tuple(
-                (edge.kind, edge.target) for edge in reclassified.relations
+                (edge.kind, edge.target) for edge in kept_unit.relations
             )
         elif base_unit is not None and relations is None and base_unit.relations:
             # `relations` replaces on update, so a call that omits it removes every relation the
@@ -833,7 +837,11 @@ def observe_memory(
             dropped_outcome = (_dropped_relations_outcome(
                 dropped_relations, compact=selected_kind in semantic_kinds.compact_kinds(),
             ) if dropped_relations else None)
-        preserved_metadata = _preserved_metadata(base_unit)
+        preserved_metadata = _with_until_precision(
+            _preserved_metadata(base_unit), until, getattr(base_unit, "until", None),
+        )
+        if until is not None or as_of is not None:
+            _require_begun(normalized_as_of, normalized_until, dict(preserved_metadata).get("until_precision"))
         governed_passed = _governed_names(
             verdict=normalized_verdict,
             check_by=normalized_check_by,
@@ -2821,6 +2829,8 @@ def _canonical_arguments(
         if value is not None and str(value).strip()
     }
     _require_date_order(dates.get("as_of"), dates.get("until"))
+    ended = date_precision.past_end(until)
+    _require_begun(dates.get("as_of"), dates.get("until"), ended and ended[1])
     _canonical_relations(relations or [])
     return canonical_category, canonical_tags, canonical_context, dates
 
@@ -2829,6 +2839,18 @@ def _require_date_order(as_of: str | None, until: str | None) -> None:
     """Refuse an `until` before its `as_of`; both are canonical ISO dates or None."""
     if as_of and until and dt.date.fromisoformat(until) < dt.date.fromisoformat(as_of):
         raise ObserveMemoryError("INVALID_SEMANTIC_DATE_ORDER", "until must be on or after as_of")
+
+
+def _require_begun(as_of: str | None, until: str | None, precision: str | None) -> None:
+    """Refuse a unit that has already ended but starts on a day still to come, such as an `until` of this month."""
+    # The day that a person names can be ahead of this machine's.
+    tomorrow = dt.date.today() + dt.timedelta(days=1)
+    if as_of and until and dt.date.fromisoformat(as_of) > tomorrow and date_precision.is_history(until, precision, tomorrow):
+        raise ObserveMemoryError(
+            "INVALID_SEMANTIC_DATE_ORDER",
+            f"until says that this has already ended, but as_of {as_of} is still to come. "
+            "Send an end that is still to come as its last day, YYYY-MM-DD",
+        )
 
 
 def one_line_refusal(
@@ -3218,8 +3240,21 @@ def _canonical_check_by(value: str) -> str:
 
 def _canonical_date(value: str, key: str) -> str:
     candidate = semantic_units.calendar_date(value)
+    if candidate is None and key == "until" and (ended := date_precision.past_end(value)):
+        if not date_precision.is_history(*ended, dt.date.today()):
+            raise ObserveMemoryError(
+                "INVALID_SEMANTIC_UNTIL",
+                f"until {value.strip()} says that this has already ended, and that time has not come yet. "
+                "Send an end that is still to come as its last day, YYYY-MM-DD",
+            )
+        return ended[0]
     if candidate is None:
         message = f"{key} must be one exact ISO calendar date spelled YYYY-MM-DD"
+        if key == "until":
+            message += (
+                "; for what has already ended, also YYYY-MM or YYYY when only the month or year is known, "
+                "or <=YYYY-MM-DD for a day that it ended by"
+            )
         if key == "as_of":
             message += ". If you only know the month or year, omit as_of and put it in the text"
         raise ObserveMemoryError(
@@ -3227,6 +3262,23 @@ def _canonical_date(value: str, key: str) -> str:
             message,
         )
     return candidate
+
+
+def _with_until_precision(
+    rows: tuple[tuple[str, str], ...], supplied: str | None, current: str | None,
+) -> tuple[tuple[str, str], ...]:
+    """`rows` with the precision that a supplied `until` states: a year, a month or an upper bound names its own.
+
+    An omitted `until`, or the date the unit already holds, keeps the authored precision. Another date
+    or an empty string drops it, because it described the end that the call replaces.
+    """
+    if supplied is None:
+        return rows
+    ended = date_precision.past_end(supplied)
+    if ended is None and str(supplied).strip() == current:
+        return rows
+    kept = tuple(row for row in rows if row[0] != "until_precision")
+    return kept if ended is None else (*kept, ("until_precision", ended[1]))
 
 
 def _preserved_metadata(current: Any | None) -> tuple[tuple[str, str], ...]:

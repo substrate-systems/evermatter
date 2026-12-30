@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import datetime as dt
 import uuid
 from pathlib import Path
 
@@ -9,6 +11,7 @@ from evermatter import (
     activation_manifest,
     capabilities,
     commands,
+    date_precision,
     freshness,
     index_paths,
     index_sync,
@@ -1909,6 +1912,83 @@ def test_an_add_that_states_a_kind_a_verdict_and_dates_passes_the_call_and_lands
     assert "The window holds in July" in page.read_text(encoding="utf-8")
 
 
+def test_editing_an_end_keeps_its_precision_only_while_the_end_stays(tmp_path: Path) -> None:
+    """A client sends back the date that it read, so the same date must not turn a known year into a known day."""
+    page = _write_page(tmp_path)
+    unit = {"path": PAGE, "category": "rule", "kind": "claim"}
+    seen, held = [], {}
+    for step, until in enumerate(("2021", None, "2021-12-31", "2022-05", "<=2022-06-01", "2022-06-01", "2022-06-02", "")):
+        commands.op_observe_memory(
+            tmp_path, **unit, **held, operation="update" if held else "add", content=f"Reading {step}", until=until)
+        saved, = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units
+        held = {"unit_ref": saved.unit_ref, "expected_fingerprint": saved.fingerprint, "expected_hash": _page_hash(page)}
+        seen.append([line for line in page.read_text(encoding="utf-8").splitlines() if line.startswith("- until")])
+
+    year = ["- until: 2021-12-31", "- until_precision: year"]
+    by_june = ["- until: 2022-06-01", "- until_precision: on_or_before"]
+    assert seen == [
+        year, year, year, ["- until: 2022-05-31", "- until_precision: month"], by_june, by_june, ["- until: 2022-06-02"], [],
+    ]
+
+
+@pytest.mark.parametrize("preview", [False, True])
+@pytest.mark.parametrize("form", ["{0:%Y}", "{0:%Y-%m}", "<={0:%Y-%m-%d}"])
+def test_an_end_that_is_still_to_come_is_refused_unless_it_is_a_full_date(tmp_path: Path, form, preview) -> None:
+    """A year alone makes a claim history from the start of that year, so "until next year" would hide what still holds."""
+    page = _write_page(tmp_path)
+    before = page.read_bytes()
+    later = dt.date.today().replace(day=1) + dt.timedelta(days=400)
+    unit = {"path": PAGE, "category": "rule", "kind": "claim", "content": "The window holds"}
+
+    with pytest.raises(ValueError, match="INVALID_SEMANTIC_UNTIL.*as its last day, YYYY-MM-DD"):
+        commands.op_observe_memory(
+            tmp_path, **unit, operation="validate" if preview else "add", until=form.format(later))
+
+    assert page.read_bytes() == before
+    commands.op_observe_memory(tmp_path, **unit, operation="add", until=later.isoformat())
+    saved, = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units
+    assert saved.until == later.isoformat() and not date_precision.is_history(saved.until, None, dt.date.today())
+
+
+@pytest.mark.parametrize(("ahead", "accepted"), [(1, True), (2, False)])
+def test_a_day_that_has_only_begun_elsewhere_ends_a_claim_at_once(tmp_path: Path, ahead, accepted) -> None:
+    """A person ahead of this machine's day says "it is over": served as current, the claim would contradict them."""
+    _write_page(tmp_path)
+    bound = (dt.date.today() + dt.timedelta(days=ahead)).isoformat()
+    unit = {"path": PAGE, "category": "fact", "kind": "claim", "content": "Ida Berg worked at the bakery"}
+
+    with contextlib.nullcontext() if accepted else pytest.raises(ValueError, match="INVALID_SEMANTIC_UNTIL"):
+        commands.op_observe_memory(tmp_path, **unit, operation="add", until=f"<={bound}")
+
+    units = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units if accepted else ()
+    assert [(unit.until, date_precision.is_history(unit.until, unit.until_precision, dt.date.today())) for unit in units] == (
+        [(bound, True)] if accepted else [])
+
+
+@pytest.mark.parametrize("operation", ["add", "validate"])
+def test_a_claim_that_has_ended_cannot_start_on_a_day_still_to_come(tmp_path: Path, operation) -> None:
+    page = _write_page(tmp_path)
+    before = page.read_bytes()
+    today = dt.date.today()
+    ahead = today + dt.timedelta(days=3)
+    unit = {"path": PAGE, "category": "rule", "kind": "claim", "content": "The window holds", "as_of": ahead.isoformat()}
+
+    # The year of the start: it has begun, unless these three days cross into the next one.
+    with pytest.raises(ValueError, match="INVALID_SEMANTIC_(DATE_ORDER|UNTIL)"):
+        commands.op_observe_memory(tmp_path, **unit, operation=operation, until=f"{ahead:%Y}")
+
+    assert page.read_bytes() == before
+    commands.op_observe_memory(tmp_path, **unit, operation=operation, until=(ahead + dt.timedelta(days=1)).isoformat())
+
+
+def test_a_year_sent_as_a_number_keeps_its_precision(tmp_path: Path) -> None:
+    page = _write_page(tmp_path)
+    commands.op_observe_memory(
+        tmp_path, path=PAGE, category="rule", kind="claim", content="The window held", operation="add", until=2021)
+    text = page.read_text(encoding="utf-8")
+    assert "- until: 2021-12-31" in text and "- until_precision: year" in text
+
+
 def test_observe_accepts_legacy_vault_reference_inside_governed_kb(
     tmp_path: Path,
 ) -> None:
@@ -2409,3 +2489,39 @@ def test_an_assessment_keeps_every_category_of_the_claim_it_rewrites(tmp_path: P
     assert assessed.category_keys == ("rule", "preference")
     assert any(edge.kind == "supports" for edge in assessed.relations)
     assert "- category: rule, preference\n" in page.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("keep", [False, True])
+@pytest.mark.parametrize("until", ["2020", ""])
+def test_an_update_keeps_what_it_omits_only_when_it_asks_to(tmp_path: Path, until: str, keep: bool) -> None:
+    """A client that replaces a claim with its end, as it always could, must not keep the old claim's link by surprise."""
+    _write_source_page(tmp_path)
+    _write_page(tmp_path, source=_page_source(
+        "## Claim\n- category: rule\n- id: claim-one\n- tags: staffing\n- context: night shift\n- until: 2019-12-31\n"
+        "- relations: derived_from: [[Knowledge Base/Sources/applied-export]]\n\nCurrent claim.\n\n"
+        "## Relations\n- derived_from [[Knowledge Base/Sources/applied-export]]\n"
+    ))
+    unit = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[0]
+
+    commands.op_observe_memory(
+        tmp_path, path=PAGE, operation="update", unit_ref=unit.unit_ref, expected_fingerprint=unit.fingerprint,
+        expected_hash=_page_hash(tmp_path / PAGE), content="Another claim.", until=until, keep_omitted=keep,
+    )
+
+    after = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[0]
+    assert (list(after.tags), after.context, len(after.relations)) == ((["staffing"], "night shift", 1) if keep else ([], None, 0))
+    assert after.until == ("2020-12-31" if until else None)
+
+
+def test_an_emptied_context_stays_empty_when_the_category_changes_too(tmp_path: Path) -> None:
+    _write_page(tmp_path, source=_page_source(
+        "## Claim\n- category: rule\n- id: claim-one\n- context: night shift\n\nCurrent claim.\n"
+    ))
+    unit = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[0]
+
+    commands.op_observe_memory(
+        tmp_path, path=PAGE, operation="update", unit_ref=unit.unit_ref, expected_fingerprint=unit.fingerprint,
+        expected_hash=_page_hash(tmp_path / PAGE), category="finding", content="Current claim.", context="",
+    )
+
+    assert semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[0].context is None

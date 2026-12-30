@@ -1801,7 +1801,8 @@ def op_bootstrap(
             "as_of": "ISO calendar date (YYYY-MM-DD) dating the unit's view.",
             "until": (
                 "Last current date (YYYY-MM-DD); activation marks it expired afterward "
-                "and omits it from stance."
+                "and omits it from stance. For a past end, a save also takes "
+                "YYYY-MM, YYYY or <=YYYY-MM-DD and writes the row and its precision."
             ),
             # The accepted values come from the shipped pack, so this line never drifts from it.
             "date_precision": (
@@ -1809,7 +1810,7 @@ def op_bootstrap(
                 f"as_of: {', '.join(date_precision_module.keys_for('as_of'))}; "
                 f"until: {', '.join(date_precision_module.keys_for('until'))}; "
                 f"default {date_precision_module.default().key}. "
-                "A month or year end expires from the period's first day; on_or_before from until."
+                "A month or year end expires from the period's first day; on_or_before from the day before until."
             ),
             # Names the list above rather than repeating it, so the rule costs no bytes per key.
             "metadata_form": (
@@ -11464,6 +11465,7 @@ def op_observe_memory(
     reason: str | None = None,
     target_fingerprints: dict[str, str] | None = None,
     validate_only: bool = False,
+    keep_omitted: bool = False,
 ) -> dict:
     """Check or edit one semantic unit on a compiled note.
 
@@ -11475,12 +11477,12 @@ def op_observe_memory(
         operation: add/insert/update/remove/validate/supersede/assess/embed/move.
         kind: Governed rich kind; omitted means compact observation.
         tags: Replaces on update.
-        context: Replaces on update.
+        context: Replaces on update; '' clears.
         relations: {kind, target} objects. Replaces on update.
         verdict: Rich verdict in words, never a number; `read_schema` lists them. '' clears.
         check_by: Rich ISO revisit date; '' clears.
         as_of: Rich ISO start date; with no kind, saves in a dated block; '' clears.
-        until: Rich ISO last valid date; with no kind, saves in a dated block; '' clears.
+        until: Rich ISO last valid date, or for a past end YYYY-MM, YYYY or <=date; with no kind, saves in a dated block; '' clears.
         id: Parent-unique anchor; derived on add if omitted.
         unit_ref: Exact home unit ref for embed or move, update or remove, or an existing-unit preview.
             For insert, the new unit goes after this reference or at the end of its default section when omitted.
@@ -11497,6 +11499,7 @@ def op_observe_memory(
         target_fingerprints: Exact corrective refs/current fingerprints.
             Omit for page/heading links; echo for episode unit leaves.
         validate_only: Preview a supersede, assess, remove, embed or move without writing; echo its transition_token.
+        keep_omitted: On update, keep the tags, context and relations that the call omits.
 
     Returns:
         The unit, its stable reference, parent hashes and feedback. Echo
@@ -11603,6 +11606,7 @@ def op_observe_memory(
             reason=reason,
             target_fingerprints=target_fingerprints,
             validate_only=validate_only,
+            keep_omitted=keep_omitted,
         )
         if result.get("mutated"):
             query_log.log_write_call(

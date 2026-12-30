@@ -51,7 +51,7 @@ where a compiled area is `<Area>/`: below `Notes/` in a `nested` vault, at the t
 |---|---|---|
 | `Sources/**` | `save_source` | Append-only; never edit an existing file. `_attachments/` subfolders may hold binary originals, also append-only |
 | `<Area>/**` (each compiled area, such as `Insights/` or `Research/`) | `create_note`, `edit_note`, `add_observation`, `supersede_note` | Follow the live engagement policy, the operation envelope and the standing authority. `_attachments/` subfolders may hold binary outputs, append-only |
-| `Entities/**` | `connections.create_entity`, `edit_note`, `supersede_note` | Same policy as the compiled areas |
+| `Entities/**` | `connections.create_entity`, `add_observation`, `edit_note`, `supersede_note` | Same policy as the compiled areas |
 | `Evidence/**` | `save_evidence` | Append-only proof-bearing and handed-over artifacts; no frontmatter on binaries |
 | `index.md`, `<subfolder>/index.md`, `log.md` | the server | Catalogs and the activity feed. The server updates them on every governed write. Never hand-edit them |
 | `_Schema/**` | governed schema and registry writers (`schema.*`) | Follow the operation envelope and any active holds. An instruction change needs an explicit user request; never rewrite the skill autonomously |

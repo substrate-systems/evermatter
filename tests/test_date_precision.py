@@ -49,7 +49,8 @@ def test_the_shipped_precisions_are_a_closed_set_that_only_until_may_bound() -> 
         ("2026-11-27", "day", date(2026, 11, 28)),
         ("2026-11-27", "month", date(2026, 11, 1)),
         ("2026-11-27", "year", date(2026, 1, 1)),
-        ("2026-11-27", "on_or_before", date(2026, 11, 27)),
+        ("2026-11-27", "on_or_before", date(2026, 11, 26)),
+        ("0001-01-01", "on_or_before", date(1, 1, 1)),
         ("2026-12-31", "day", date(2027, 1, 1)),
         ("9999-12-31", "day", None),
         ("9999-12-31", "year", date(9999, 1, 1)),
@@ -68,8 +69,8 @@ def test_a_unit_is_history_on_its_first_history_day_and_not_the_day_before() -> 
     assert not date_precision.is_history("2026-11-30", "day", TODAY)
     assert date_precision.is_history("2026-11-30", "month", TODAY)
     assert not date_precision.is_history("2026-12-31", "month", TODAY)
-    assert date_precision.is_history("2026-11-30", "on_or_before", TODAY)
-    assert not date_precision.is_history("2026-12-01", "on_or_before", TODAY)
+    assert date_precision.is_history("2026-12-01", "on_or_before", TODAY)
+    assert not date_precision.is_history("2026-12-02", "on_or_before", TODAY)
     assert not date_precision.is_history("not a date", "year", TODAY)
 
 
@@ -80,7 +81,7 @@ def test_a_unit_is_history_on_its_first_history_day_and_not_the_day_before() -> 
         ({"until": "2026-12-05", "until_precision": "month"}, [date(2026, 12, 1)]),
         ({"until": "2026-12-05", "until_precision": "year"}, []),
         ({"until": "2027-03-05", "until_precision": "year"}, [date(2027, 1, 1)]),
-        ({"until": "2026-12-05", "until_precision": "on_or_before"}, [date(2026, 12, 5)]),
+        ({"until": "2026-12-05", "until_precision": "on_or_before"}, [date(2026, 12, 4)]),
         ({"until": "2026-11-30", "until_precision": "on_or_before"}, []),
     ],
 )
@@ -227,6 +228,7 @@ _RELATIVES = {
     "EndsNextYear": {"until": "2027-12-31", "until_precision": "year"},
     "BoundedToday": {"until": "2026-11-30", "until_precision": "on_or_before"},
     "BoundedTomorrow": {"until": "2026-12-01", "until_precision": "on_or_before"},
+    "BoundedLater": {"until": "2026-12-02", "until_precision": "on_or_before"},
     "NoEnd": {"as_of": "2019-01-01", "as_of_precision": "year"},
 }
 
@@ -257,7 +259,8 @@ def ada_vault(tmp_path: Path):
         ("EndedAYear", True),
         ("EndsNextYear", False),
         ("BoundedToday", True),
-        ("BoundedTomorrow", False),
+        ("BoundedTomorrow", True),
+        ("BoundedLater", False),
         ("NoEnd", False),
     ],
 )
@@ -405,3 +408,12 @@ def test_the_taught_doubt_about_a_relation_is_a_belief_unit_that_assesses_it() -
     relation, belief = document.units
     assert (relation.until, relation.until_precision) == ("2021-06-30", "month")
     assert [(item.kind, item.target) for item in belief.relations] == [("assesses", "[[#worked-together]]")]
+
+
+@pytest.mark.parametrize(("stated", "kept"), [
+    ("2015", ("2015-12-31", "year")), (" 2016-02 ", ("2016-02-29", "month")),
+    ("<=2015-03-31", ("2015-03-31", "on_or_before")), ("<= 2015-03-31", ("2015-03-31", "on_or_before")),
+    (2015, ("2015-12-31", "year")), ("2015-03-31", None), ("<=2015", None), ("<=", None), ("2015-13", None), ("201503", None), ("2015-W01", None), ("15", None), ("2015-3", None), ("last year", None), ("", None), (None, None),
+])
+def test_a_past_end_known_less_than_to_the_day_gives_its_date_and_precision(stated, kept) -> None:
+    assert date_precision.past_end(stated) == kept

@@ -1,6 +1,6 @@
 {
   "add_observation": {
-    "description": "Add one line (an observation) to an existing note. To correct a line, name the old one in replaces. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "Add one line (an observation) to an existing note. To correct a line, name the old one in replaces. Keep uncertainty. Do not invent exclusions or instructions. When two resolved Entities have a stated, definite relationship, save it in this call. Get the registered key and direction from inspect_memory with connections.resolve_relation. Set note to the relation's subject, so that note, relation and page read as stated; text to the full fact; kind to 'claim'; and links to [{relation: key, page: target}]. Make one call per relationship. If it has ended, set until to the stated date, month or year ('2015-03-31', '2015-03' or '2015'), or with none stated to <= and the day the person said so ('<=2015-03-31'); until ends the whole text and every link, so save what is still true in its own call. If a claim on either page still states it, end that one instead: edit_note it with the new text and until, which keeps what you omit; if only some of its links ended, send just those. An end still to come needs its last day. If the person names another page for the text, save it there too, without this link. Keep denied or uncertain ties in text only. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "note": {
@@ -22,7 +22,7 @@
           "description": "One observation can need several keys. Check each clause, including conditions. If it both states something and sets a limit, list the two keys, primary first. Choose the best key for each distinct role. Use one key for one role. decision, fact (a line that states a fact and draws a limit from it lists fact then constraint), finding, insight, constraint (a line that states a fact and draws a limit from it lists fact then constraint), requirement, assumption, risk, problem, question, action, technique, preference, goal (has an end; a lasting direction is not a goal), code, design, config. For local keys call schema.inspect for categories."
         },
         "text": {
-          "description": "The observation, on one line. Wikilink each person or thing the text names that could have an Entity page, even with no page yet; if the text is about one with no page, resolve it and create its Entity, as capture allows.",
+          "description": "The observation, on one line. Keep who saw, read, heard or did it when that is stated: 'the user read that the shop closed', not 'the shop closed'. Wikilink each person or thing the text names that could have an Entity page, even with no page yet; if the text is about one with no page, resolve it and create its Entity, as capture allows.",
           "type": "string"
         },
         "replaces": {
@@ -80,7 +80,7 @@
         },
         "until": {
           "type": "string",
-          "description": "The date this stops holding. Needs kind."
+          "description": "The last day this holds. If it has already ended: also the month or year alone, or <= and a day it ended by. Needs kind."
         },
         "check_by": {
           "type": "string",
@@ -596,6 +596,10 @@
         "as_of": {
           "type": "string",
           "description": "The date the claim started holding."
+        },
+        "until": {
+          "type": "string",
+          "description": "When the claim ended, as in add_observation."
         },
         "category": {
           "anyOf": [

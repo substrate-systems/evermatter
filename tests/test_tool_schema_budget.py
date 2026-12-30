@@ -239,11 +239,17 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `add_observation` corrects a line with `replaces` (a-correction-adds-a-line), and `edit_note` lists that action no more: a
 # client that refuses marked tools stopped every correction. `replaces` also says when to
 # leave it out: an agent named the nearest older line for something that memory did not hold. The wire is 46,138 bytes.
-TOTAL_BUDGET = 46_138
+# `add_observation` says to store a stated relationship in the same call, to date one that has ended and to keep who
+# saw or said a thing (store-stated-relationships-in-one-save), 1,058 B: a client that has only the tool list saved the
+# sentence and no relation, or stored a relationship that had ended as current. The merged wire is 44,516 B. That it
+# ends a claim that is already saved, and `until` on edit_note to do so, take 179 B: a second claim left the first one
+# current. That a claim on the other page counts too, and how to end one link of several, take 53 B: 44,746 B. Round the total and the add_observation ceiling up to the next 10 bytes.
+# Merged with main of 2026-12-29: the merged wire is 47,476 B, add_observation 4,215 B.
+TOTAL_BUDGET = 47_480
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
-    "add_observation": 2970,
+    "add_observation": 4220,
     "add_plan_item": 770,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).

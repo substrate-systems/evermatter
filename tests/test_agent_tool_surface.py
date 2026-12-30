@@ -16,7 +16,7 @@ import record_fixtures
 from fastmcp import Client
 from lifecycle_fixtures import PLANNING_PATH, planning_manifest
 
-from evermatter import call_ledger, markdown_regions, writer_lease
+from evermatter import call_ledger, markdown_regions, public_tools, writer_lease
 from evermatter import server as server_module
 
 LISTED = {
@@ -203,6 +203,113 @@ async def _new_note(client, title: str) -> dict:
         "title": title, "type": "insight", "unlinked_reason": "A standalone test note.",
         "content": f"# {title}\n\n## Observations\n\n- [finding] Original wording #reliability\n",
     })
+
+
+def test_the_add_observation_example_commits_its_link_and_a_link_without_kind_does_not(build) -> None:
+    """A client with only the tool list copies the example, so the example must be a call that commits."""
+    example = public_tools.TOOLS["add_observation"].example
+    link = example["links"][0]
+
+    async def scenario(client):
+        await _new_note(client, example["note"])
+        await _new_note(client, link["page"])
+        without_kind = await _call(
+            client, "add_observation", {key: value for key, value in example.items() if key != "kind"})
+        saved = await _call(client, "add_observation", dict(example))
+        page = await client.call_tool("read_page", {"page": example["note"]}, raise_on_error=False)
+        return without_kind, saved, json.dumps(page.structured_content)
+
+    without_kind, saved, page = _session(build(), scenario)
+
+    assert without_kind["error"]["code"] == "COMPACT_RELATIONS_REQUIRE_RICH_KIND", without_kind
+    assert "error" not in saved, saved
+    assert example["text"] in page and link["relation"] in page
+
+
+def test_a_relationship_that_has_ended_is_saved_with_its_end_in_one_call(build, vault) -> None:
+    """The tool list tells a client to send `until` with an ended relationship; without it the tie reads as current."""
+    async def scenario(client):
+        await _new_note(client, "Ida Berg")
+        await _new_note(client, "Harbour Bakery")
+        return await _call(client, "add_observation", {
+            "note": "Ida Berg", "category": "fact", "kind": "claim", "until": "2020",
+            "text": "Ida Berg worked at [[Harbour Bakery]] until 2020",
+            "links": [{"relation": "works_at", "page": "Harbour Bakery"}],
+        })
+
+    saved = _session(build(), scenario)
+
+    assert "error" not in saved, saved
+    claim = _vault_text(vault, "Ida Berg").split("## Claim", 1)[1]
+    assert "- until: 2020-12-31" in claim and "- until_precision: year" in claim and "works_at" in claim and "Ida Berg worked at [[" in claim
+
+
+@pytest.mark.parametrize("preview,emptied", [(False, {}), (True, {}), (False, {"tags": [], "context": "", "links": []})])
+def test_a_relationship_that_is_already_saved_is_ended_where_it_stands(build, vault, preview, emptied) -> None:
+    """A second, ended claim would leave the first one current, and readers show the current one. The edit keeps what
+    it does not send: an agent that is told only to end the claim does not know what else the claim holds."""
+    async def scenario(client):
+        await _new_note(client, "Ida Berg")
+        await _new_note(client, "Harbour Bakery")
+        added = await _call(client, "add_observation", {
+            "note": "Ida Berg", "category": "fact", "kind": "claim", "text": "Ida Berg works at [[Harbour Bakery]]",
+            "links": [{"relation": "works_at", "page": "Harbour Bakery"}], "tags": ["staffing"], "context": "night shift",
+        })
+        assert "unit_id" in added, added
+        return await _call(client, "edit_note", {
+            "note": "Ida Berg", "why": "She left", "action": "edit_observation", "observation": added["unit_id"],
+            "text": "Ida Berg worked at [[Harbour Bakery]] until 2020", "until": "2020", "preview": preview, **emptied,
+        })
+
+    ended = _session(build(), scenario)
+
+    assert "error" not in ended, ended
+    text = _vault_text(vault, "Ida Berg")
+    assert text.count("## Claim") == 1
+    assert [kept in text for kept in ("works_at", "night shift", "staffing")] == [not emptied] * 3
+    assert ("- until: 2020-12-31" in text and "- until_precision: year" in text) is not preview
+
+
+@pytest.mark.parametrize("until,links,current,gone", [
+    ("2020", [{"relation": "works_at", "page": "Harbour Bakery"}], "harbour-bakery", "corner-shop"),
+    ("", None, "corner-shop", None),
+])
+def test_an_end_is_set_for_one_of_two_links_or_cleared_without_losing_the_rest(build, vault, until, links, current, gone) -> None:
+    """A claim ends as a whole, so a client sends only the links that ended. Taking an end back loses nothing either."""
+    async def scenario(client):
+        for title in ("Ida Berg", "Harbour Bakery", "Corner Shop"):
+            await _new_note(client, title)
+        added = await _call(client, "add_observation", {
+            "note": "Ida Berg", "category": "fact", "kind": "claim", "tags": ["staffing"], "context": "night shift",
+            "text": "Ida Berg works at the bakery and the shop", **({} if until else {"until": "2020"}),
+            "links": [{"relation": "works_at", "page": page} for page in ("Harbour Bakery", "Corner Shop")],
+        })
+        assert "unit_id" in added, added
+        return await _call(client, "edit_note", {
+            "note": "Ida Berg", "why": "Corrected", "action": "edit_observation", "observation": added["unit_id"],
+            "text": "Ida Berg and the bakery", "until": until, **({"links": links} if links else {}),
+        })
+
+    edited = _session(build(), scenario)
+
+    assert "error" not in edited, edited
+    claim = _vault_text(vault, "Ida Berg").split("## Claim", 1)[1].split("Ida Berg and the bakery", 1)[0]
+    assert "night shift" in claim and "staffing" in claim and current in claim.lower().replace(" ", "-"), claim
+    assert ("- until: 2020-12-31" in claim) is bool(until) and (gone is None or gone not in claim.lower().replace(" ", "-")), claim
+
+
+def test_a_replacing_line_with_an_end_is_sent_to_the_edit_that_keeps_the_end(build, vault) -> None:
+    """Sent again without its end, the new line would state an ended tie as current."""
+    async def scenario(client):
+        await _new_note(client, "Ida Berg")
+        return await _call(client, "add_observation", {
+            "note": "Ida Berg", "category": "fact", "kind": "claim", "text": "Ida Berg drove for the bakery until 2020",
+            "replaces": "Ida Berg drives for the bakery", "until": "2020",
+        })
+
+    refused = str(_session(build(), scenario))
+
+    assert "edit_observation" in refused and "again without" not in refused, refused
 
 
 def test_an_agent_adds_an_observation_then_edits_it_by_unit_id(build, vault) -> None:
@@ -916,6 +1023,8 @@ def test_every_route_a_public_reply_carries_names_a_listed_tool_and_arguments_it
         freshness.clear()
         dreamer_store.clear_reader_memo()
 
+    # A served line that names a tool this surface does not list is dropped whole.
+    assert "<=YYYY-MM-DD" in replies[0]["epistemic_contract"]["vocabulary"]["until"]
     routes = [route for reply in replies for route in _routes(reply)] + [audit_fix]
     faults = [fault for route in routes for fault in _route_faults(route, schemas)]
 

@@ -124,7 +124,7 @@ now a collaborator".
 - `as_of` and `until` stay ISO dates. A precision is `day` (the default), `month` or `year`; `until` also
   takes `on_or_before`. For a month or a year, write the first day in `as_of` and the last day in `until`.
 - A "former" relation with no date: set `until` to the date on which the owner said it was over, with
-  `until_precision: on_or_before`. Invent no other date. The relation is history from that date.
+  `until_precision: on_or_before` (`add_observation` takes both as `until: <=2021-06-30`). Invent no other date. The relation is history at once.
 - A relation that changes is two units: an ended `colleague_of` and a current `friend_of`. A unit that
   corrects an earlier one uses `supersedes`.
 - When the owner is unsure, write a separate `## Belief` unit that assesses the relation unit. Never put
@@ -572,9 +572,9 @@ which pages the reply says now link to nothing. For a move or embed, give the
 operation the home unit's reference and the destination page. See
 [tools](tools.md).
 
-An update rebuilds the whole unit. `verdict`, `check_by` and `as_of` persist when you omit them, and an empty
+An update rebuilds the whole unit. `verdict`, `check_by`, `as_of` and `until` persist when you omit them, and an empty
 string clears one. The unit id always persists, and metadata rows the tool does not own carry through.
-`tags`, `context` and `links` are replace-on-omit: omitting one clears it, so resend what should stay. A link in
+`tags`, `context` and `links` are replace-on-omit: omitting one clears it, so resend what should stay. An update that sends `until` keeps them. A link in
 a body or in a unit reads and writes as `[[Title]]`, and the vault stores the page's path form. `verdict` is a
 categorical epistemic outcome, a judgment in words and never a confidence score. `inspect_memory(operation="schema.infer",
 arguments={"subject": "categories"})` lists the accepted verdicts under `verdicts`. `add_observation` sets it on

@@ -1,5 +1,7 @@
 """The store commits relationship history and projection work with its page changes."""
 
+import calendar
+import datetime as dt
 import hashlib
 import json
 import re
@@ -1236,6 +1238,66 @@ def test_a_one_line_observation_that_cites_a_source_lifts_it_to_the_page_in_stor
     with library_scope():
         inbound = commands.op_list_inbound_links(stored, source)
     assert inbound["count"] >= 1 and note in {item["path"] for item in inbound["inbound"]}, inbound
+
+
+@pytest.mark.parametrize("known_before", [False, True])
+@pytest.mark.parametrize("grain", ["day", "month", "year", "on_or_before"])
+def test_an_ended_relationship_reads_as_history_in_store_mode(stored, monkeypatch, grain, known_before):  # noqa: F811
+    """A client with only the tool list saves "left this year" as one claim with `until`, then checks its save. When the
+    page already holds the tie as current, it ends that claim, so that no current tie stays beside the ended one.
+
+    A period that is not over yet still ends the tie: "left this year" is history on the day it is said."""
+    today = dt.date.today()
+    sent, kept = {
+        "day": ("2020-12-31", "2020-12-31"),
+        "month": (f"{today:%Y-%m}", today.replace(day=calendar.monthrange(today.year, today.month)[1]).isoformat()),
+        "year": (f"{today:%Y}", f"{today:%Y}-12-31"),
+        "on_or_before": (f"<={today}", today.isoformat()),
+    }[grain]
+    from test_consolidated_tools import _build, _tool
+
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance import principal
+
+    person = "Knowledge Base/Entities/People/ida-berg.md"
+    firm = "Knowledge Base/Entities/Organizations/harbour-bakery.md"
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(stored, handle)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Record the pages.", puts=(
+                write.PagePut(person, (
+                    b"---\ntitle: Ida Berg\ntype: entity\nentity_type: person\nstatus: active\n"
+                    b"exomem_id: 00000000-0000-4000-8000-000000000093\n---\n\n# Ida Berg\n\nA baker.\n"
+                )),
+                write.PagePut(firm, (
+                    b"---\ntitle: Harbour Bakery\ntype: entity\nentity_type: organization\nstatus: active\n"
+                    b"exomem_id: 00000000-0000-4000-8000-000000000094\n---\n\n# Harbour Bakery\n\nA bakery.\n"
+                )),
+            ),
+        ))
+        assert projector.Projector(stored, run=lambda work: work(writer)).run_pass().projected == 2
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
+    mcp = _build(monkeypatch)
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        tie = {"kind": "claim", "links": [{"relation": "works_at", "page": firm}]}
+        ended = {"text": "Ida Berg no longer works at [[Harbour Bakery]]", "until": sent}
+        saved = _tool(mcp, "add_observation", {
+            "note": person, "category": "fact", **tie,
+            **({"text": "Ida Berg works at [[Harbour Bakery]]"} if known_before else ended),
+        })
+        assert "error" not in saved, saved
+        if known_before:
+            saved = _tool(mcp, "edit_note", {
+                "note": person, "why": "She left", "action": "edit_observation", "observation": saved["unit_ref"], **ended,
+            })
+            assert "error" not in saved, saved
+        # Asked for, the links are waited for; unasked, a read under load may leave them out.
+        read = _tool(mcp, "read_page", {"page": person, "options": {"unit_ref": saved["unit_ref"], "relationship_limit": 10}})
+    links = read["stored_relationships"]["items"]
+    assert [
+        (link["kind"], link["target_path"], link["until"], link["until_precision"], link["history"]) for link in links
+    ] == [("works_at", firm, kept, grain, True)], read
 
 
 def test_linking_an_observation_to_a_link_it_already_holds_leads_with_one_outcome_line(stored, monkeypatch):  # noqa: F811

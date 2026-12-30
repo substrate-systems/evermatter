@@ -24,6 +24,8 @@ PACK = "date-precisions.yaml"
 # nosemgrep: ep-word-set -- the two date rows of the unit language, fixed by its spec, not vocabulary.
 DATE_ROWS = ("as_of", "until")
 _START_ROW = DATE_ROWS[0]
+#: Written before a date that an end came on or before.
+UPPER_MARK = "<="
 #: How much of a date is known. Each is implemented in `history_start`.
 # nosemgrep: ep-word-set -- the closed grains of an ISO calendar date, fixed by the calendar.
 _GRAINS = frozenset({"day", "month", "year"})
@@ -87,7 +89,8 @@ def history_start(until: object, precision: object = None) -> date | None:
 
     None when `until` is not a date, or when no later day exists to begin it (the last day of the
     calendar). A precision that names a period starts history with the period, so a unit recorded
-    as ending this year is history at once. An upper bound starts history on `until` itself.
+    as ending this year is history at once. An upper bound says that the end has come, and the day a
+    person names can be one ahead of this machine's, so it starts history on the day before `until`.
     """
     try:
         ended = date.fromisoformat(str(until)[:10])
@@ -95,7 +98,7 @@ def history_start(until: object, precision: object = None) -> date | None:
         return None
     found = precisions()[effective(precision)]
     if found.bound == "upper":
-        return ended
+        return ended if ended == date.min else ended - timedelta(days=1)
     if found.grain == "year":
         return ended.replace(month=1, day=1)
     if found.grain == "month":
@@ -121,6 +124,27 @@ def expected_date(row: str, value: object, precision: object) -> date | None:
         return given.replace(month=1, day=1) if grain == "year" else given.replace(day=1)
     month = 12 if grain == "year" else given.month
     return given.replace(month=month, day=calendar.monthrange(given.year, month)[1])
+
+
+def past_end(value: object) -> tuple[str, str] | None:
+    """The `until` date and its precision for an end of which less than the day is known, else None.
+
+    Such an end is a year (`2015`), a month (`2015-03`) or a day that it came on or before (`<=2015-03-31`).
+    """
+    text = str(value).strip()
+    grain, bound = {len("YYYY"): "year", len("YYYY-MM"): "month"}.get(len(text), "day"), "exact"
+    if text.startswith(UPPER_MARK):
+        text, grain, bound = text.removeprefix(UPPER_MARK).strip(), "day", "upper"
+    elif grain == "day":
+        return None
+    try:
+        first = date.fromisoformat(text + {"year": "-01-01", "month": "-01", "day": ""}[grain]).isoformat()
+    except ValueError:
+        return None
+    if not first.startswith(text):
+        return None
+    key = next(item.key for item in precisions().values() if (item.grain, item.bound) == (grain, bound))
+    return str(expected_date(DATE_ROWS[1], first, key) or first), key
 
 
 def is_history(until: object, precision: object, today: date) -> bool:

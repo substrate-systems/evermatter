@@ -636,7 +636,10 @@ _CATEGORY_HELP = category_help()
 class AddObservation(Wire):
     note: Page
     category: str | list[str] = Field(description=_CATEGORY_HELP)
-    text: str = Field(description=f"The observation, on one line. {LINK_NAMED_IDENTITIES_GUIDANCE}")
+    text: str = Field(description=(
+        "The observation, on one line. Keep who saw, read, heard or did it when that is stated: 'the user read that "
+        f"the shop closed', not 'the shop closed'. {LINK_NAMED_IDENTITIES_GUIDANCE}"
+    ))
     replaces: str | None = Field(
         default=None,
         description="The line this one corrects: its unit id, anchor or full text. It stays readable. Omit if what the user means is not stored.",
@@ -652,7 +655,7 @@ class AddObservation(Wire):
     verdict: str | None = Field(default=None, description="Your judgement in words, such as refuted; never a number. Needs kind.")
     anchor: str | None = Field(default=None, description="A short name for the line, unique in the note; made when omitted.")
     as_of: str | None = Field(default=None, description="The date this starts to hold. Needs kind.")
-    until: str | None = Field(default=None, description="The date this stops holding. Needs kind.")
+    until: str | None = Field(default=None, description="The last day this holds. If it has already ended: also the month or year alone, or <= and a day it ended by. Needs kind.")
     check_by: str | None = Field(default=None, description="A date to revisit. Needs kind.")
     unlinked_reason: str | None = _UNLINKED
     review: str | None = _REVIEW
@@ -675,8 +678,13 @@ def _add_observation(wire: dict[str, Any], ctx: Context) -> Translated:
         if beside := [name for name in _NOT_WITH_REPLACES if wire.get(name) is not None]:
             raise Refusal(
                 "INVALID_ARGUMENT",
-                f"A line that replaces another takes no {', '.join(beside)}. Send the call again without "
-                f"{'it' if len(beside) == 1 else 'them'}.",
+                f"A line that replaces another takes no {', '.join(beside)}. " + (
+                    # Without its end, the new line would state as current what has ended.
+                    "To end what the old line states, use edit_note with action edit_observation, the line's id in "
+                    "observation, the new text and until."
+                    if sent(wire.get("until")) else
+                    f"Send the call again without {'it' if len(beside) == 1 else 'them'}."
+                ),
             )
         # The operation reads the one as the other where it finds no such line, so this only says what to try first.
         target = "span" if any(character.isspace() for character in replaced.strip()) else "unit"
@@ -730,7 +738,7 @@ _EDIT_ACTION_FIELDS: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {  # no
     "set_tags": (frozenset({"tags"}), ("tags",)),
     "set_fields": (frozenset({"fields"}), ("fields",)),
     "fill_row": (frozenset({"row", "take", "overwrite"}), ("row", "take")),
-    "edit_observation": (frozenset({"observation", "expected_revision", "category", "text", "tags", "context", "links", "kind", "as_of", "verdict"}), ("observation",)),
+    "edit_observation": (frozenset({"observation", "expected_revision", "category", "text", "tags", "context", "links", "kind", "as_of", "until", "verdict"}), ("observation",)),
     "remove_observation": (frozenset({"observation", "expected_revision"}), ("observation",)),
     "supersede_observation": (frozenset({"unit", "span", "text", "category", "kind", "as_of", "tags", "context", "links"}), ("text",)),
     "assess_observation": (frozenset({"unit", "span", "verdict", "check_by", "links", "kind"}), ()),
@@ -775,6 +783,7 @@ class EditNote(Wire):
     check_by: str | None = Field(default=None, description="A date to revisit the claim.")
     kind: str | None = Field(default=None, description="A kind such as hypothesis; needed to turn a plain observation into a claim.")
     as_of: str | None = Field(default=None, description="The date the claim started holding.")
+    until: str | None = Field(default=None, description="When the claim ended, as in add_observation.")
     category: str | list[str] | None = Field(
         default=None,
         description="Omit to keep categories. Choose keys as add_observation's category says.",
@@ -878,7 +887,10 @@ def _read_edit(wire: Mapping[str, Any]) -> Reading | None:
         return "observe_memory", {
             "operation": operation, **page,
             **_given({"unit_ref" if by_ref else "unit": observation, "reason": wire.get("why")}),
-            **fields, **checked, **preview,
+            **fields,
+            # An edit that sets or clears an end keeps what it omits; any other edit replaces it, as before.
+            **({"keep_omitted": True} if action == "edit_observation" and wire.get("until") is not None else {}),
+            **checked, **preview,
         }, stray
     names = {name: leaf for leaf, name in _EDIT_SPELLING.items()}
     change = _renamed(said, names)
@@ -1852,7 +1864,16 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           writes_pages=True,
           new_content=True),
     _tool("add_observation", "Add observation",
-          "Add one line (an observation) to an existing note. To correct a line, name the old one in replaces.",
+          "Add one line (an observation) to an existing note. To correct a line, name the old one in replaces. Keep uncertainty. Do not invent exclusions or instructions. "
+          "When two resolved Entities have a stated, definite relationship, save it in this call. Get the "
+          "registered key and direction from inspect_memory with connections.resolve_relation. Set note to the "
+          "relation's subject, so that note, relation and page read as stated; text to the full fact; kind to "
+          "'claim'; and links to [{relation: key, page: target}]. Make one call per relationship. If it "
+          "has ended, set until to the stated date, month or year ('2015-03-31', '2015-03' or '2015'), or with none "
+          "stated to <= and the day the person said so ('<=2015-03-31'); until ends the whole text and every link, "
+          "so save what is still true in its own call. If a claim on either page still states it, end that one instead: edit_note it "
+          "with the new text and until, which keeps what you omit; if only some of its links ended, send just those. An end still to come needs its last day. If the person names "
+          "another page for the text, save it there too, without this link. Keep denied or uncertain ties in text only.",
           AddObservation, "write", _add_observation,
           [Route("observe_memory", when={"operation": "add"},
                  inverse={"path": "note", "content": "text", "id": "anchor", "relations": "links", **_NOTE_INVERSE}),
@@ -1860,7 +1881,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
                  inverse={"path": "note", "content": "text", "id": "anchor", "relations": "links", **_NOTE_INVERSE}),
            Route("observe_memory", when={"operation": "supersede"}, reverse=_spell_replacement,
                  spelled={"unit": "replaces", "span": "replaces"})],
-          example={"note": "Table groups and timestamp units", "category": "decision", "text": "Store event times as UTC microseconds", "tags": ["schema"], "links": [{"relation": "refines", "page": "Event schema v3"}]},
+          example={"note": "Table groups and timestamp units", "category": "decision", "text": "Store event times as UTC microseconds", "tags": ["schema"], "kind": "decision", "links": [{"relation": "refines", "page": "Event schema v3"}]},
           claims=(("observe_memory", "observation"), ("observe_memory", "add"),
                   ("observe_memory", "supersede"), ("observe_memory", "validate-supersede")),
           captures=True,
@@ -1871,11 +1892,11 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("edit_memory", reverse=_spell_edit, spelled=_EDIT_SPELLING),
            Route("observe_memory", when={"operation": "update"}, add={"action": "edit_observation"},
                  inverse=_OBSERVATION_EDIT_INVERSE,
-                 derived=frozenset({"expected_hash"})),
+                 derived=frozenset({"expected_hash", "keep_omitted"})),
            Route("observe_memory", when={"operation": "validate"},
                  add={"action": "edit_observation", "preview": True},
                  inverse=_OBSERVATION_EDIT_INVERSE,
-                 derived=frozenset({"expected_hash"})),
+                 derived=frozenset({"expected_hash", "keep_omitted"})),
            # A supersede that names no category: add_observation requires one, so this older spelling carries it.
            Route("observe_memory", when={"operation": "supersede"}, reverse=_spell_claim_edit),
            Route("observe_memory", when={"operation": "remove"}, add={"action": "remove_observation"},

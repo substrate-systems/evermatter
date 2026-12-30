@@ -57,7 +57,7 @@ An edge that a rich unit's `relations:` row authors SHALL carry the unit's `as_o
 - **AND** the relation is not reported as current
 
 ### Requirement: History Follows The End's Precision
-Every reader that decides whether a unit or edge has ended SHALL apply one rule: with `day` precision it is history from the day after `until`; with `month` or `year` from the first day of that month or year; with `on_or_before` from `until` itself.
+Every reader that decides whether a unit or edge has ended SHALL apply one rule: with `day` precision it is history from the day after `until`; with `month` or `year` from the first day of that month or year; with `on_or_before` from the day before `until`, because the end has come and the day a person names can be one ahead of the reader's.
 
 #### Scenario: Ended this year
 - **WHEN** a unit recorded today has `until` on the last day of this year and `until_precision: year`
@@ -66,6 +66,10 @@ Every reader that decides whether a unit or edge has ended SHALL apply one rule:
 #### Scenario: Former, recorded today
 - **WHEN** a unit has `until` equal to today and `until_precision: on_or_before`
 - **THEN** it is history today
+
+#### Scenario: Former, recorded where the next day has begun
+- **WHEN** a unit has `until` one day after the reader's day and `until_precision: on_or_before`
+- **THEN** it is history on the reader's day
 
 ### Requirement: Unit Dates State Their Precision
 `as_of` and `until` SHALL stay ISO calendar dates. A unit MAY add `as_of_precision` and `until_precision` with a value from the core date-precision pack: `day` (the default), `month`, `year`, or, for `until` only, `on_or_before`; a vault overlay SHALL NOT add values. Every result that shows a unit's dates SHALL carry each date's precision.
