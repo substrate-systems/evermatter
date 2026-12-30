@@ -174,6 +174,8 @@ pub enum Reason {
     LinkCorrection,
     /// More pages link the page than the door decides within one read.
     LinkingPages,
+    /// A link spells the path of the page in another letter case, and Python finds the page that it leads to.
+    LinkCase,
 }
 
 macro_rules! named {
@@ -284,6 +286,7 @@ impl Reason {
             Reason::LinkPage => "link_page",
             Reason::LinkCorrection => "link_correction",
             Reason::LinkingPages => "linking_pages",
+            Reason::LinkCase => "link_case",
         }
     }
 
