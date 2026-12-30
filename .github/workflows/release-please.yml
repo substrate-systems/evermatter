@@ -1474,7 +1474,7 @@ jobs:
       - name: Attest the exact lean image
         id: lean-attestation
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).lean.publish && env.DRY_RUN != 'true' && steps.lean-build.outcome == 'success' }}
-        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ghcr.io/substrate-systems/evermatter
           subject-digest: ${{ steps.lean-build.outputs.digest }}
@@ -1509,7 +1509,7 @@ jobs:
       - name: Attest the exact ml image
         id: ml-attestation
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).ml.publish && env.DRY_RUN != 'true' && steps.ml-build.outcome == 'success' }}
-        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ghcr.io/substrate-systems/evermatter
           subject-digest: ${{ steps.ml-build.outputs.digest }}
@@ -1544,7 +1544,7 @@ jobs:
       - name: Attest the exact cuda image
         id: cuda-attestation
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).cuda.publish && env.DRY_RUN != 'true' && steps.cuda-build.outcome == 'success' }}
-        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ghcr.io/substrate-systems/evermatter
           subject-digest: ${{ steps.cuda-build.outputs.digest }}
@@ -1580,7 +1580,7 @@ jobs:
       - name: Attest the exact Evermatter Cloud cell image
         id: cloud-attestation
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).cloud.publish && env.DRY_RUN != 'true' && steps.cloud-build.outcome == 'success' }}
-        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ghcr.io/substrate-systems/evermatter
           subject-digest: ${{ steps.cloud-build.outputs.digest }}
@@ -1618,7 +1618,7 @@ jobs:
       - name: Attest the exact Evermatter Cloud cellctl image
         id: cellctl-attestation
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).cellctl.publish && env.DRY_RUN != 'true' && steps.cellctl-build.outcome == 'success' }}
-        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ghcr.io/substrate-systems/evermatter-cellctl
           subject-digest: ${{ steps.cellctl-build.outputs.digest }}
@@ -1655,7 +1655,7 @@ jobs:
       - name: Attest the exact Evermatter Cloud key custodian image
         id: key-custodian-attestation
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).key-custodian.publish && env.DRY_RUN != 'true' && steps.key-custodian-build.outcome == 'success' }}
-        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ghcr.io/substrate-systems/evermatter-key-custodian
           subject-digest: ${{ steps.key-custodian-build.outputs.digest }}
@@ -1694,7 +1694,7 @@ jobs:
       - name: Attest the exact Evermatter Cloud protected executor image
         id: protected-executor-attestation
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).protected-executor.publish && env.DRY_RUN != 'true' && steps.protected-executor-build.outcome == 'success' }}
-        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ghcr.io/substrate-systems/evermatter-protected-executor
           subject-digest: ${{ steps.protected-executor-build.outputs.digest }}
@@ -1733,7 +1733,7 @@ jobs:
       - name: Attest the exact Evermatter Cloud release verifier image
         id: release-verifier-attestation
         if: ${{ !cancelled() && steps.recover.outcome == 'success' && fromJSON(env.IMAGES).release-verifier.publish && env.DRY_RUN != 'true' && steps.release-verifier-build.outcome == 'success' }}
-        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ghcr.io/substrate-systems/evermatter-release-verifier
           subject-digest: ${{ steps.release-verifier-build.outputs.digest }}
@@ -1769,7 +1769,7 @@ jobs:
 
       - name: Attest the verified cloud image family
         if: ${{ !cancelled() && steps.cloud-family.outcome == 'success' }}
-        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ${{ steps.cloud-family.outputs.repository }}
           subject-digest: ${{ steps.cloud-family.outputs.digest }}
@@ -1790,7 +1790,7 @@ jobs:
 
       - name: Attest the verified cellctl image family
         if: ${{ !cancelled() && steps.cellctl-family.outcome == 'success' }}
-        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ${{ steps.cellctl-family.outputs.repository }}
           subject-digest: ${{ steps.cellctl-family.outputs.digest }}
@@ -1813,7 +1813,7 @@ jobs:
 
       - name: Attest the verified key custodian image family
         if: ${{ !cancelled() && steps.key-custodian-family.outcome == 'success' }}
-        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ${{ steps.key-custodian-family.outputs.repository }}
           subject-digest: ${{ steps.key-custodian-family.outputs.digest }}
@@ -1836,7 +1836,7 @@ jobs:
 
       - name: Attest the verified protected executor image family
         if: ${{ !cancelled() && steps.protected-executor-family.outcome == 'success' }}
-        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ${{ steps.protected-executor-family.outputs.repository }}
           subject-digest: ${{ steps.protected-executor-family.outputs.digest }}
