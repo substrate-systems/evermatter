@@ -399,9 +399,26 @@ def reply_alone(reply: dict) -> dict:
     return {key: value for key, value in reply.items() if key not in ("store", "reporting_detail")}
 
 
+async def with_its_links(ask) -> dict:
+    """Python's reply once its index of links is there. For a moment after a save it is not, and Python then leaves out a
+    link that it could not look up, or refuses to select on one. The engine reads the stored index and has no such moment."""
+    async with asyncio.timeout(60):
+        while True:
+            reply = await ask()
+            # Over REST the reply is one level down, and an error keeps its code in one of two places.
+            held = reply.get("data") or reply
+            error = reply.get("error") or {}
+            if "unresolved_links" not in held and "LINK_INDEX_WARMING" not in json.dumps(error):
+                return reply
+            await asyncio.sleep(0.2)
+
+
 async def python_query(client, args: dict) -> dict:
-    result = await client.call_tool("query_records", args, raise_on_error=False)
-    return reply_alone(result.structured_content)
+    async def ask() -> dict:
+        result = await client.call_tool("query_records", args, raise_on_error=False)
+        return reply_alone(result.structured_content)
+
+    return await with_its_links(ask)
 
 
 def at_no_time(reply: dict) -> dict:
@@ -437,8 +454,10 @@ class Asker:
 
     async def both_over_rest(self, args: dict) -> tuple[dict, read_engine_client.EngineReply]:
         """The body of Python's response, and the engine's reply to the door."""
-        response = await self.rest.post("/api/record_memory", json=leaf(args))
-        return response.json(), await asyncio.to_thread(self.query, args, rest=True)
+        async def ask() -> dict:
+            return (await self.rest.post("/api/record_memory", json=leaf(args))).json()
+
+        return await with_its_links(ask), await asyncio.to_thread(self.query, args, rest=True)
 
     async def agree_over_rest(self, args: dict, *, flat: read_engine_client.EngineReply) -> None:
         """The engine serves Python's reply over REST wherever it serves the ``flat`` one. It may hand back only what
