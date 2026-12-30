@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.266.1](https://github.com/substrate-systems/evermatter/compare/v0.266.0...v0.266.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **links:** show the list of suggested links while the service is busy ([#4633](https://github.com/substrate-systems/evermatter/issues/4633)) ([7e56a77](https://github.com/substrate-systems/evermatter/commit/7e56a777739edddc988fa87599d1df63215d702a))
+* **media:** lead questions about public posts to the page reader ([#4638](https://github.com/substrate-systems/evermatter/issues/4638)) ([b0a8c05](https://github.com/substrate-systems/evermatter/commit/b0a8c0514471f4278efc4a6bb6b2d2f1de7a1654))
+* **rest:** describe every refusal in the REST document ([#4626](https://github.com/substrate-systems/evermatter/issues/4626)) ([1b9121f](https://github.com/substrate-systems/evermatter/commit/1b9121f3805274d2770251a472735c215122e852))
+
 ## [0.266.0](https://github.com/substrate-systems/evermatter/compare/v0.265.0...v0.266.0) (2026-12-29)
 
 

@@ -27,4 +27,4 @@ import sys as _sys  # noqa: E402
 if _sys.platform == "linux" and not _os.environ.get("CAIO_IMPL"):
     _os.environ["CAIO_IMPL"] = "thread"
 
-__version__ = "0.266.0"  # x-release-please-version
+__version__ = "0.266.1"  # x-release-please-version
