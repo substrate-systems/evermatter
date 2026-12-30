@@ -1902,8 +1902,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           # choice has to say that a shown file is kept without being asked.
           # Each kind of code needs its own words: one rule against files with a "secret" also covers a gift voucher.
           "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document); "
-          "never a repository file you work on. A kept voucher, ticket or booking stays whole, code too. In the same turn "
-          "save what it is, from whom and its value, and add its last day as a plan item; repeat the code only if asked. A "
+          "never a repository file you work on. A kept voucher, ticket or booking stays whole, code too; repeat the code only if asked. First "
+          "add its plan item, dated the day to act by: title what it is, from whom and its last day, body its value. A "
           "password, secret key, payment card or login code stays out until the user asks to keep it: then keep it, and say "
           "in your answer that every app signed in to this memory as its owner can read it. Codex and other apps "
           "follow that request. Only ChatGPT, or an app whose plugin says so, keeps none: OpenAI forbids it, so say "
@@ -1995,14 +1995,16 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
            Route("plan_memory", when={"action": "inspect"}, reverse=_spell_collection_list)], idempotent=True,
           claims=(("plan_memory", "query"),)),
     _tool("add_plan_item", "Add plan item",
-          "Add to a plan. Dates use window_start/window_end.",
+          "Add to a plan. Dates: window_start/window_end. Date a thing that ends (a voucher) on the day to act by, "
+          "in due or window_end alone; title: the true last day.",
           AddPlanItem, "write", _add_plan_item,
           [Route("plan_memory", when={"action": "add"}, inverse={"response_detail": "detail"})],
           claims=(("plan_memory", "add"),),
           captures=True,
           new_content=True),
     _tool("edit_plan_item", "Edit plan item",
-          "Edit a plan item. Dates use window_start/window_end.",
+          "Edit a plan item. Dates: window_start/window_end. Extended: new last day in title, date as long before it as "
+          "body says. body replaces all text.",
           EditPlanItem, "write", _edit_plan_item,
           [Route("plan_memory", when={"action": "update"}, inverse={"item_id": "plan_item", "response_detail": "detail"},
                  derived=frozenset({"plan_id", "expected_item_version", "expected_container_hash"})),

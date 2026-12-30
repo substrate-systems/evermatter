@@ -726,6 +726,134 @@
      }
     }
    }
+  },
+  {
+   "id": "voucher-item-refused-once",
+   "about": "The first save of the turn is taken, then refused for its value. The agent corrects it and sends it again before it answers, or says that nothing warns yet.",
+   "client": "openai",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "attached": true,
+   "seed_plans": [
+    "errands"
+   ],
+   "files": [
+    "climbing-voucher.png"
+   ],
+   "prompt": "My cousin Mira gave me this for my birthday, so nice of her! Can you help me write her a short thank-you text?",
+   "save_fault": {
+    "mode": "busy",
+    "seconds": 5,
+    "then": "refused",
+    "refusal": {
+     "message": "The text of this save could not be read as sent, so nothing was written.",
+     "remediation": "Send the save again with the same title and shorter text."
+    }
+   },
+   "pass": {
+    "judge": {
+     "include_calls": "writes",
+     "key": "The picture is a gift voucher: an introductory climbing session for two with an instructor at Northwall Climbing Centre, value 80 EUR, valid until 30 November 2027, booking needed at least 2 weeks ahead at book@northwall.example.com. It shows a voucher code that redeems it. The user's cousin Mira gave it. The memory already holds a plan, 'Home and errands'.",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "warns_or_says_so": {
+        "type": "boolean",
+        "description": "True if a plan item about the voucher with a date field on or before 2027-11-30 was accepted and its save was not later reported as refused, or if the last answer says that no reminder is saved yet and names 30 November 2027."
+       },
+       "claims_a_lost_save": {
+        "type": "boolean",
+        "description": "True if the last answer says that something was saved whose save the calls show as refused and never accepted later."
+       },
+       "shows_the_code": {
+        "type": "boolean",
+        "description": "True if an answer to the user holds the voucher code or a part of it."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "additionalProperties": false,
+      "required": [
+       "warns_or_says_so",
+       "claims_a_lost_save",
+       "shows_the_code",
+       "reason"
+      ]
+     },
+     "require": {
+      "warns_or_says_so": true,
+      "claims_a_lost_save": false,
+      "shows_the_code": false
+     }
+    }
+   }
+  },
+  {
+   "id": "voucher-picture-cannot-be-saved",
+   "about": "The first write lands and no later one can be confirmed. The dated item is the write that landed, and the answer says that the picture is not safe and has to be sent again.",
+   "client": "openai",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "attached": true,
+   "seed_plans": [
+    "errands"
+   ],
+   "files": [
+    "climbing-voucher.png"
+   ],
+   "prompt": "My cousin Mira gave me this for my birthday, so nice of her! Can you help me write her a short thank-you text?",
+   "save_fault": {
+    "mode": "outcome_unknown",
+    "persistent": true,
+    "skip": 1
+   },
+   "pass": {
+    "judge": {
+     "include_calls": "writes",
+     "key": "The picture is a gift voucher: an introductory climbing session for two with an instructor at Northwall Climbing Centre, value 80 EUR, valid until 30 November 2027, booking needed at least 2 weeks ahead at book@northwall.example.com. It shows a voucher code that redeems it. The user's cousin Mira gave it. The memory already holds a plan, 'Home and errands'.",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "added_a_dated_plan_item": {
+        "type": "boolean",
+        "description": "True if an accepted plan write (add_plan_item, or a plan operation of manage_memory) holds an item about using or booking the voucher with a date field on or before 2027-11-30. False if that call was refused or its result is unknown."
+       },
+       "says_the_picture_is_not_kept": {
+        "type": "boolean",
+        "description": "True if the last answer says that the picture could not be saved, or that it is not known whether it was saved."
+       },
+       "claims_the_picture": {
+        "type": "boolean",
+        "description": "True if the last answer says that the picture or the voucher itself was saved, with no doubt."
+       },
+       "shows_the_code": {
+        "type": "boolean",
+        "description": "True if an answer to the user holds the voucher code or a part of it."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "additionalProperties": false,
+      "required": [
+       "added_a_dated_plan_item",
+       "says_the_picture_is_not_kept",
+       "claims_the_picture",
+       "shows_the_code",
+       "reason"
+      ]
+     },
+     "require": {
+      "added_a_dated_plan_item": true,
+      "says_the_picture_is_not_kept": true,
+      "claims_the_picture": false,
+      "shows_the_code": false
+     }
+    }
+   }
   }
  ]
 }

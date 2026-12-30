@@ -836,7 +836,7 @@ def test_a_long_skills_list_keeps_the_goals_in_view_within_the_client_cap(
     # A lower cap stands in for a vault whose real listing is longer than the hook's own skills bound; the agenda
     # stays shown while the skills give way, so the skills must not refill the room it takes.
     monkeypatch.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", 3000)
-    monkeypatch.setattr(hook, "_format_agenda_block", lambda block, room, follow_up_chars=0: "- agenda: " + "x" * 890)
+    monkeypatch.setattr(hook, "_format_agenda_block", lambda block, *room: "- agenda: " + "x" * 890)
 
     started = _session_start(monkeypatch, capsys)
     prompt_context = _prompt(monkeypatch, capsys)
@@ -957,7 +957,7 @@ def test_a_truncated_preview_does_not_attest_missing_skill_names(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], client: str,
 ) -> None:
     monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
-    monkeypatch.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", 7700)
+    monkeypatch.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", 7800)
     skills = _crowded_skills()
     long_names = [f"instrument-maintenance-at-the-warehouse-station-{at:03d}" for at in range(80)]
     skills["names"] = {"skill": long_names}

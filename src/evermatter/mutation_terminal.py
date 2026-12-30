@@ -2924,13 +2924,18 @@ def projection_report(vault_root: Path, paths: Sequence[str]) -> tuple[dict[str,
     return report, blocker
 
 
-def _plan_fields_added(leaf: Any) -> list[str]:
-    """The window fields that a plan write declared on its plan, as its receipt names them."""
+def _plan_fields_added(leaf: Any) -> str:
+    """The fields that a plan write declared on its plan, as its receipt names them, in plain words for the person."""
     from . import planning
 
     if not valid_planning_receipt(leaf) or not isinstance(leaf.get("added_fields"), list):
-        return []
-    return [name for name in planning.WINDOW_FIELDS if name in leaf["added_fields"]]
+        return ""
+    window = [end for name, end in ((planning.WINDOW_START, "a start"), (planning.WINDOW_END, "an end"))
+              if name in leaf["added_fields"]]
+    parts = ["start and end date fields" if len(window) > 1 else f"{window[0]} date field"] if window else []
+    if planning.DEFERRED_UNTIL in leaf["added_fields"]:
+        parts.append("a field for the day that you put an item off to")
+    return " and ".join(parts)
 
 
 def _capture_clauses(result: Mapping[str, Any], head: str, verb: OutcomeVerb | None) -> str:
@@ -3143,9 +3148,8 @@ def project_terminal(
             compact["links_unchecked"] = True
         if added := _plan_fields_added(leaf):
             # The person hears of the schema change that the write made to their plan, not only the agent.
-            # Plain words, since the agent repeats this to the person; Planning fixes the two window fields.
-            words = {("window_start",): "a start date field", ("window_end",): "an end date field"}
-            compact["user_summary"] += f". This plan now has {words.get(tuple(added), 'start and end date fields')}"
+            # Plain words, since the agent repeats this to the person; Planning fixes these fields.
+            compact["user_summary"] += f". This plan now has {added}"
     flagged = _identity_findings(artifact_receipt)
     if flagged and "user_summary" in compact:
         compact["user_summary"] += f". {flagged[0][1]}"
