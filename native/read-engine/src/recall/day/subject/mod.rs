@@ -2,6 +2,7 @@
 //! (`subject_records.py`). It takes one statement over the citing rows of each page, as Python does, so its cost grows
 //! with those rows and with nothing else.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
@@ -22,6 +23,7 @@ use super::records::reach::{identity, leads, text};
 use super::records::Visits;
 
 pub mod claims;
+mod columns;
 mod entry;
 mod method;
 mod sums;
@@ -70,6 +72,7 @@ struct Ledger {
     encoding: String,
     revision: i64,
     manifest: Arc<Manifest>,
+    hash: String,
 }
 
 impl Ledger {
@@ -204,6 +207,7 @@ fn ledgers(reader: &Reader, words: &HashSet<String>) -> Result<Vec<Ledger>, Reas
             encoding: row.get(2).map_err(&fail)?,
             revision: row.get(3).map_err(&fail)?,
             manifest,
+            hash,
         });
     }
     Ok(found)
@@ -234,7 +238,7 @@ fn declares(reader: &Reader, id: &str, hash: &str) -> Result<bool, Reason> {
 struct Read<'a> {
     ledger: &'a Ledger,
     subject: &'a Subject,
-    columns: &'a [Column],
+    columns: Cow<'a, [Column]>,
     method: Option<J>,
 }
 
@@ -273,7 +277,7 @@ impl Rules {
                 let full = entries.len() < self.most.entries;
                 let read = match read {
                     Some(read) => read,
-                    None => read.insert(self.read(ledger, subject)?),
+                    None => read.insert(self.read(reader, ledger, subject)?),
                 };
                 let mut head = Head {
                     anchor: (lead.reference.clone(), lead.title.clone()),
@@ -298,7 +302,7 @@ impl Rules {
                     reader,
                     id: &read.ledger.id,
                     encoding: &read.ledger.encoding,
-                    columns: read.columns,
+                    columns: &read.columns,
                     subject: read.subject,
                     key: &lead.key,
                 };
@@ -311,16 +315,19 @@ impl Rules {
                     }
                     None => None,
                 };
-                entries.push(maker.entry(&head, cites, read.columns, subject, found)?);
+                entries.push(maker.entry(&head, cites, &read.columns, subject, found)?);
                 ledger.record(&mut records);
             }
         }
         Ok((entries, records, visits))
     }
 
-    fn read<'a>(&self, ledger: &'a Ledger, subject: &'a Subject) -> Result<Read<'a>, Reason> {
+    fn read<'a>(&self, reader: &Reader, ledger: &'a Ledger, subject: &'a Subject) -> Result<Read<'a>, Reason> {
         let manifest = &ledger.manifest;
-        let columns = manifest.columns.as_deref().ok_or(Reason::CollectionShape)?;
+        let columns = match &manifest.columns {
+            Some(columns) => Cow::Borrowed(columns.as_slice()),
+            None => Cow::Owned(columns::read(reader, &ledger.id, &ledger.hash, subject)?),
+        };
         if self.sql && manifest.sql_views != Some(false) {
             return Err(Reason::CollectionShape);
         }
