@@ -12,6 +12,7 @@ on:
       - "infra/ansible/roles/dedicated_host/**"
       - "infra/ansible/ci-dedicated-host.yml"
       - ".github/workflows/dedicated-host-bootstrap.yml"
+      - "scripts/ci-install-ansible-collections.sh"
   workflow_dispatch:
 
 permissions:
@@ -48,7 +49,7 @@ jobs:
           uv venv "$RUNNER_TEMP/ansible"
           uv pip install --python "$RUNNER_TEMP/ansible/bin/python" "ansible-core==${ANSIBLE_CORE_VERSION}"
           echo "$RUNNER_TEMP/ansible/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/ansible/bin/ansible-galaxy" collection install -r infra/ansible/collections/requirements.yml
+          PATH="$RUNNER_TEMP/ansible/bin:$PATH" scripts/ci-install-ansible-collections.sh
       - name: Install the tools that stand in for the operator and the disks
         timeout-minutes: 9
         run: scripts/ci-apt-install.sh jose jq ufw e2fsprogs clevis
