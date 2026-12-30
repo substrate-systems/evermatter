@@ -28,12 +28,12 @@ PARTS = {
         "search_hunt", "search_paging_parity", "search_parity", "title_parity", "vector_search_parity",
     )),
     "recalls": ("worksteal", (
-        "cover_recall_leads", "cover_recall_method", "cover_recall_near", "cover_recall_routing",
-        "cover_recall_session_units", "cover_recall_subject", "equal_recall_days", "equal_recall_names",
-        "equal_recall_size", "equal_recall_turns", "recall_behind", "recall_contained", "recall_conversation_parity",
-        "recall_day_hunt", "recall_day_parity", "recall_drawn", "recall_hunt", "recall_parity",
-        "recall_referential_cue", "recall_units_parity", "recall_work_parity", "review_B1", "review_R1", "review_R2",
-        "review_R3",
+        "cover_recall_day_rows", "cover_recall_leads", "cover_recall_method", "cover_recall_near",
+        "cover_recall_routing", "cover_recall_session_units", "cover_recall_subject", "equal_recall_days",
+        "equal_recall_names", "equal_recall_size", "equal_recall_turns", "recall_behind", "recall_contained",
+        "recall_conversation_parity", "recall_day_hunt", "recall_day_parity", "recall_drawn", "recall_hunt",
+        "recall_parity", "recall_referential_cue", "recall_units_parity", "recall_work_parity", "review_B1",
+        "review_R1", "review_R2", "review_R3",
     )),
     "doors": ("loadfile", (
         "read_door_faults", "read_door_recall", "read_door_search", "read_door_service", "read_engine",
