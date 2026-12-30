@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.267.0](https://github.com/substrate-systems/evermatter/compare/v0.266.1...v0.267.0) (2026-12-30)
+
+
+### Features
+
+* **agenda:** warn a person before a voucher, a ticket or a warranty ends ([#4594](https://github.com/substrate-systems/evermatter/issues/4594)) ([4b90a66](https://github.com/substrate-systems/evermatter/commit/4b90a66a5c4eb2435454e3c5eb12b71f0da50cb4))
+
+
+### Bug Fixes
+
+* **reads:** count the links that write a page's name in another way ([#4641](https://github.com/substrate-systems/evermatter/issues/4641)) ([75c7feb](https://github.com/substrate-systems/evermatter/commit/75c7febbecb128f004aa7c720c308b67e2131318))
+
 ## [0.266.1](https://github.com/substrate-systems/evermatter/compare/v0.266.0...v0.266.1) (2026-12-30)
 
 
