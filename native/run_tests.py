@@ -29,9 +29,9 @@ PARTS = {
     )),
     "recalls": ("worksteal", (
         "cover_recall_leads", "cover_recall_near", "equal_recall_days", "equal_recall_names", "equal_recall_size",
-        "equal_recall_turns", "recall_behind", "recall_conversation_parity", "recall_day_hunt", "recall_day_parity",
-        "recall_drawn", "recall_hunt", "recall_parity", "recall_referential_cue", "recall_units_parity",
-        "recall_work_parity", "review_B1", "review_R1", "review_R2", "review_R3",
+        "equal_recall_turns", "recall_behind", "recall_contained", "recall_conversation_parity", "recall_day_hunt",
+        "recall_day_parity", "recall_drawn", "recall_hunt", "recall_parity", "recall_referential_cue",
+        "recall_units_parity", "recall_work_parity", "review_B1", "review_R1", "review_R2", "review_R3",
     )),
     "doors": ("loadfile", (
         "read_door_faults", "read_door_recall", "read_door_search", "read_door_service", "read_engine",
