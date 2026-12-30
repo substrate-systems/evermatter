@@ -30,7 +30,7 @@ from test_page_links_parity import (  # noqa: F401
     vault_root,
 )
 
-from evermatter import read_engine_client, vault
+from evermatter import header_links, read_engine_client, vault
 from evermatter import server as server_module
 from evermatter.vault_store import media as store_media
 
@@ -160,6 +160,36 @@ def test_inbound_link_spelt_in_another_case_is_counted(vault_root, engine):  # n
                         name, actual.reply and actual.reply["links"])
                 else:
                     assert actual.status == "served", (name, actual.reason)
+                    assert json.dumps(actual.reply) == json.dumps(expected)
+
+    asyncio.run(compare())
+
+
+def test_a_link_that_an_earlier_release_kept_escaped_is_counted(vault_root, engine, monkeypatch):  # noqa: F811
+    """A row that an earlier release derived keeps the escaped text of a quoted header link. Python counts it, and the
+    engine leaves the page to Python. A page with such a name and no such row stays with the engine."""
+    engine_client = read_engine_client.ReadEngineClient(engine[1], **PATIENT)
+    engine_client.reopen_store(1)
+    linked = "Quay/Anna's mole"
+    plain = "Quay/Bob's mole"
+
+    async def compare() -> None:
+        async with Client(server_module.build_server(require_auth=False)) as client:
+            await save_store(vault_root, {linked: page("Plain."), plain: page("Plain.")})
+            with monkeypatch.context() as earlier:
+                earlier.setattr(header_links.LinkQuoting, "read", lambda _self, _at, raw: raw)
+                await save_store(vault_root, {
+                    "header": page("Plain.", related="'[[Notes/Insights/Quay/Anna''s mole]]'"),
+                })
+            for name, reason in ((linked, "link_escaped"), (plain, None)):
+                args = {"page": f"{INSIGHTS}/{name}.md", "options": {"links": True}}
+                expected = await python_read(client, args, current=vault_root)
+                assert len(expected["links"]["inbound"]) == (name == linked)
+                actual = await asyncio.to_thread(engine_read, engine_client, vault_root, args)
+                if reason:
+                    assert (actual.status, actual.reason, actual.reply) == ("not_served", reason, None)
+                else:
+                    assert actual.status == "served", actual.reason
                     assert json.dumps(actual.reply) == json.dumps(expected)
 
     asyncio.run(compare())

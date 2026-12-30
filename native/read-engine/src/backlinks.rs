@@ -27,6 +27,7 @@ pub(crate) fn summary(
     for path in [full, below].iter().skip(usize::from(below == full)).filter(|path| path.contains('/')) {
         no_other_case(reader, path)?;
     }
+    no_escaped_spelling(reader, &[full, below, name])?;
     let names = [full, below, if only_one(reader, name)? { name } else { full }];
     let failed = reader.fail(Reason::StoreError);
     let mut inbound = Vec::new();
@@ -104,6 +105,28 @@ fn no_other_case(reader: &Reader, path: &str) -> Result<(), Reason> {
         held.query_row([bound], |row| row.get(0)).optional().map_err(reader.fail(Reason::StoreError))
     };
     if other_case(seek, path)? { Err(Reason::LinkCase) } else { Ok(()) }
+}
+
+/// Refuses where a row that an earlier release derived keeps one of `names` as a quoted header writes it, such as
+/// `Anna''s page` (`header_links.written_forms`). Python answers such a row under the name that it reads as.
+fn no_escaped_spelling(reader: &Reader, names: &[&str]) -> Result<(), Reason> {
+    let failed = reader.fail(Reason::StoreError);
+    let mut held = reader
+        .conn
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM inbound_links WHERE bucket_key = ?)")
+        .map_err(&failed)?;
+    for name in names {
+        // Python writes such a character as one of several escapes. No ordinary file name holds one.
+        if name.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}' | '\u{fffe}' | '\u{ffff}')) {
+            return Err(Reason::LinkEscaped);
+        }
+        for written in [name.replace('\'', "''"), name.replace('\\', "\\\\").replace('"', "\\\"")] {
+            if written != *name && held.query_row([&written], |row| row.get(0)).map_err(&failed)? {
+                return Err(Reason::LinkEscaped);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether an ordered index holds `path` in another letter case (`vault._seek_spellings`). `seek` gives its first key at

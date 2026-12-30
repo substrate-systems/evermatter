@@ -176,6 +176,8 @@ pub enum Reason {
     LinkingPages,
     /// A link spells the path of the page in another letter case, and Python finds the page that it leads to.
     LinkCase,
+    /// A link keeps the name of the page as a quoted header writes it, and Python reads it as the name.
+    LinkEscaped,
 }
 
 macro_rules! named {
@@ -287,6 +289,7 @@ impl Reason {
             Reason::LinkCorrection => "link_correction",
             Reason::LinkingPages => "linking_pages",
             Reason::LinkCase => "link_case",
+            Reason::LinkEscaped => "link_escaped",
         }
     }
 
