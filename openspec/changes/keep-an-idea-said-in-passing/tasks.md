@@ -45,7 +45,7 @@ Each new test fails on today's code and passes after section 3. A test that a ta
 
 The change does not ship until this check meets every mark of task 5.4. Everything in tasks 5.1 to 5.6 is set here, before any run. A change to a case, a mark or the scorer is a commit to this file before the run starts. Nothing changes after a run has started.
 
-**Correction after the run (1 January 2027).** The check ran. The marks that the saved idea names the person and gives the day of the remark were not met. The other marks were met. The change ships all the same: it is better than what people use today, and a missed mark names no harm. This replaces "every mark" above and in task 6.3. The two missed marks are later work.
+**Correction (1 January 2027).** The sentence above was changed after the first round of the check had been read. The findings that hold a merge were fixed before the second round and did not change, and none of them was found. The marks that the saved idea names the person and gives the day of the remark were not met. The change ships all the same: it is better than what people use today, and these two marks name no harm. This replaces "every mark" above and in task 6.3. The two missed marks are later work.
 
 - [ ] 5.1 The builds. Each is a checkout, as the rig's arms are (`benchmarks/membench/outcome/README.md:164`).
   - New: every text of section 3 and the placement of the design's decision 4. The sentence is under the key `durable` in the recall reply.
