@@ -15,7 +15,7 @@ from typing import Any
 
 import yaml
 
-from . import automatic_collection, collection_refs, plan_memory, record_memory, vault
+from . import automatic_collection, bounded_yaml, collection_refs, plan_memory, record_memory, vault
 from .cli_ops import OpError
 from .collection_profiles import PROFILES
 from .structured_collections import CollectionError
@@ -111,7 +111,7 @@ def _entry(node: Any, name: str) -> tuple[int, Any, Any] | None:
 def _checked(text: str, front_text: str, revised: str, expected: Mapping[str, Any], what: str) -> str:
     """`text` with `revised` as its frontmatter, when that reads as `expected`: an edit that moved anything else is refused."""
     try:
-        intact = yaml.safe_load(revised) == expected
+        intact = bounded_yaml.safe_load(revised) == expected
     except yaml.YAMLError:
         intact = False
     if not intact:
@@ -122,7 +122,7 @@ def _checked(text: str, front_text: str, revised: str, expected: Mapping[str, An
 def _with_value(text: str, key: str, value: str) -> str:
     """`text` with one top-level value of its frontmatter replaced, every other byte kept."""
     front, _body, front_text = _front(text)
-    found = _entry(yaml.compose(front_text), key)
+    found = _entry(bounded_yaml.compose(front_text), key)
     if found is None:
         raise OpError("INVALID_OPERATION", f"The setup of this collection holds no {key}.")
     start, end = found[2].start_mark.index, found[2].end_mark.index
@@ -133,7 +133,7 @@ def _with_value(text: str, key: str, value: str) -> str:
 def _with_field(text: str, name: str, spec: Mapping[str, Any] | None) -> str:
     """`text` with the declaration of one column replaced, or taken out for None, every other byte kept."""
     front, _body, front_text = _front(text)
-    schema = _entry(yaml.compose(front_text), "item_schema")
+    schema = _entry(bounded_yaml.compose(front_text), "item_schema")
     fields = _entry(schema[2], "fields") if schema else None
     found = _entry(fields[2], name) if fields else None
     if fields is None or found is None or fields[2].flow_style:
@@ -165,7 +165,7 @@ def _with_view(text: str, name: str, query: Mapping[str, Any]) -> str:
     views = {**(front.get("views") or {}), name: {"query": dict(query)}}
     newline = "\r\n" if "\r\n" in front_text else "\n"
     lines = newline.join(yaml.safe_dump({"views": views}, sort_keys=False, allow_unicode=True).splitlines()) + newline
-    root = yaml.compose(front_text)
+    root = bounded_yaml.compose(front_text)
     found = _entry(root, "views")
     if found is None:
         kept = front_text.rstrip()
