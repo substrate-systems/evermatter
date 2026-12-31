@@ -287,9 +287,8 @@ def build_semantic_authoring_contract() -> SemanticAuthoringContract:
         ],
         "relation_rule": (
             "Compact units have no `relations:` line. Links that are all provenance, such "
-            "as the Source a unit came from, are recorded on the page. Other links sent "
-            "with a compact unit are stored where stored links are supported; where they "
-            "are refused, use a canonical note-level relation or the rich form."
+            "as a Source, go on the page. Others are stored if supported; "
+            "if refused, use a canonical note-level relation or the rich form."
         ),
     }
     rich = {
