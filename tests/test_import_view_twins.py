@@ -591,6 +591,12 @@ def _before_projection(vault: Path, action: str, **arguments: object) -> dict:
     return reply
 
 
+def _run_of(vault: Path, run_id: str) -> dict:
+    """The whole run; a reply over the dispatcher is a short form without its plan and its residual."""
+    with library_scope():
+        return adoption_run.status(vault, run_id=run_id)
+
+
 def test_an_import_ends_with_nothing_left_out_before_its_pages_are_files(vault_backend: str, tmp_path: Path) -> None:
     """Catches a `finish` that looks for a filed page on the disk only: a store writes the page there later, so every text read as left out."""
     vault = _materialize(tmp_path / "vault", {}, "external", "Notes/Nowhere/**")
@@ -605,7 +611,7 @@ def test_an_import_ends_with_nothing_left_out_before_its_pages_are_files(vault_b
     assert reply["filing"] == "done", reply
     if vault_backend == "store":
         assert not source_pages(vault), "a page is a file already, so this import does not show the fault"
-    residual = _before_projection(vault, "status", run_id=reply["run_id"])["finish"]["residual"]
+    residual = _run_of(vault, reply["run_id"])["finish"]["residual"]
     assert residual["by_reason"] == {} and not _left(vault), residual
 
 
@@ -617,9 +623,12 @@ def test_finish_keeps_a_staged_text_that_its_committed_page_does_not_hold(vault_
     _reset()
     run_id = _studio(vault, OWNER, "start", path=STAGE)["run_id"]
     _studio(vault, OWNER, "select", run_id=run_id, include=[STAGE])
-    plan_id = _studio(vault, OWNER, "plan", run_id=run_id)["plan"]["plan_id"]
-    applied = _studio(vault, OWNER, "apply", run_id=run_id, plan_id=plan_id)
-    assert applied["phase"] == "applied", applied
+    planned = _studio(vault, OWNER, "plan", run_id=run_id)
+    assert "__error__" not in planned, planned
+    applied = _studio(vault, OWNER, "apply", run_id=run_id, plan_id=_run_of(vault, run_id)["plan"]["plan_id"])
+    while applied.get("continuation"):
+        applied = _studio(vault, OWNER, "apply", run_id=run_id, continuation=applied["continuation"])
+    assert _run_of(vault, run_id)["phase"] == "applied", applied
     pages = {name: next(path for path in source_pages(vault) if name in path) for name in ("alder", "birch", "cedar")}
     edited = page_bytes(vault, pages["alder"]).replace(b"Words of alder", b"Other words")
     if vault_backend == "store":
@@ -635,6 +644,7 @@ def test_finish_keeps_a_staged_text_that_its_committed_page_does_not_hold(vault_
         reply = _before_projection(vault, "finish", run_id=run_id, continuation=reply["continuation"])
 
     kept = {name: members[name] for name in ("box/alder.md", "box/birch.md")}
-    assert reply["phase"] == "done" and _left(vault) == set(kept), reply
+    ended = _run_of(vault, run_id)
+    assert ended["phase"] == "done" and _left(vault) == set(kept), reply
     assert {name: (vault / STAGE / name).read_bytes() for name in kept} == kept
-    assert reply["finish"]["residual"]["by_reason"] == {"source_differs": {"files": 2, "bytes": sum(map(len, kept.values()))}}
+    assert ended["finish"]["residual"]["by_reason"] == {"source_differs": {"files": 2, "bytes": sum(map(len, kept.values()))}}
