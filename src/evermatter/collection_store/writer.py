@@ -3682,7 +3682,7 @@ class CollectionWriter:
                 raise record_resend.conflict(key, self._version(existing))
             if existing is not None:
                 insert = self.connection.execute(
-                    "SELECT t.transition_id, v.effective_at FROM audit_effects e "
+                    "SELECT t.transition_id, v.effective_at, e.version_after FROM audit_effects e "
                     "JOIN txns t ON t.txn_id = e.txn_id "
                     "LEFT JOIN version_effective v ON v.row_id = e.row_id AND v.row_version = e.version_after "
                     "WHERE e.row_id = ? AND (e.effect = 'insert' OR (e.effect = 'resume' AND e.version_before IS NULL)) "
@@ -3695,6 +3695,8 @@ class CollectionWriter:
                 if existing["payload_hash"] != payload:
                     # Not the first add word for word: the row may hold every sent value all the same.
                     self._require_held(manifest, existing, candidate, declared_before)
+                if insert[2] != existing["row_version"]:
+                    # A later version may have given a sent value another time.
                     recorded = self._effective_now(existing, candidate, write)
                 result = records._result(
                     operation="append",

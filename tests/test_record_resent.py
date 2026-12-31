@@ -16,6 +16,7 @@ from fastmcp import Client
 from test_collection_store_s1_gate import ROW
 from test_collection_store_service import _store_thread_held_with_intake_on
 from test_collection_store_service import service as service  # noqa: F401
+from test_collection_store_summary import summary_text
 from test_collection_store_writer import CID, KEY, OTHER, create, manifest_path, manifest_text
 from test_collection_store_writer import store as store  # noqa: F401
 from test_governance_egress import write_scope
@@ -26,7 +27,6 @@ from evermatter import (
     mutation_terminal,
     page_ids,
     record_formats,
-    record_resend,
     records,
     write_intake,
 )
@@ -52,6 +52,11 @@ TEXT = manifest_text().replace("    title: {type: string, required: true}\n    c
 SENT = {"title": "Desk lamp", "amount": 12.5, "spent_on": "2026-03-01"}
 
 
+def _key(receipt):
+    """The row's key in a Records receipt, or the item's in a Planning one."""
+    return receipt.get("item_key") or receipt["plan_id"]
+
+
 class _Backend:
     """One collection of purchases, written through the store or through files."""
 
@@ -71,7 +76,7 @@ class _Backend:
         return receipt
 
     def edit(self, changes, **more):
-        arguments = dict(item_key=self.last["item_key"], changes=changes, why="add what is known now",
+        arguments = dict(item_key=_key(self.last), changes=changes, why="add what is known now",
                          expected_container_hash=self.last["after_container_hash"],
                          expected_item_version=self.last["after_item_hash"], **more)
         if self.store is not None:
@@ -119,7 +124,7 @@ def _is_refused(purchases, item, fields, **more):
     current, before = purchases.last, purchases.rows()
     with pytest.raises(collections.CollectionError) as refused:
         purchases.add(item, **more)
-    named = page_ids.part_id(current["item_key"], current["after_item_hash"])
+    named = page_ids.part_id(_key(current), current["after_item_hash"])
     assert refused.value.code == "RECORD_ID_CONFLICT"
     assert refused.value.details == {"current_id": named, "differing_fields": fields}
     assert ", ".join(fields) in refused.value.reason and named in refused.value.reason
@@ -206,10 +211,14 @@ def test_one_id_or_natural_key_finds_the_row_without_a_key(purchases):
     ({}, {"amount": 5}, True),
 ])
 def test_the_rule_for_one_value(sent, held, same):
+    from evermatter import record_resend
+
     assert record_resend.differing_fields(sent, None, held, "") == ([] if same else list(sent))
 
 
 def test_a_long_refusal_stays_within_the_message_limit():
+    from evermatter import record_resend
+
     names = [f"a_rather_long_field_name_{index}" for index in range(60)]
     reason = record_resend.conflict(KEY, "0" * 64, names).reason
     assert len(reason.encode()) <= collections.REFUSAL_MESSAGE_MAX_BYTES
@@ -218,7 +227,7 @@ def test_a_long_refusal_stays_within_the_message_limit():
 
 def test_a_retracted_row_comes_back_and_is_not_called_saved(store):  # noqa: F811
     purchases = _Backend(store.root, store)
-    create(store)
+    store.create_collection(manifest_path(), summary_text(), why="track purchases", scaffold=False)
     added = purchases.add({"title": "Desk lamp", "count": 1})
     store.retract_record(CID, item_key=KEY, why="returned", expected_container_hash=added["after_container_hash"],
                          expected_item_version=added["after_item_hash"])
@@ -233,9 +242,9 @@ def test_a_plan_item_that_moved_on_is_already_saved(store):  # noqa: F811
     create(store, "planning")
     purchases = _Backend(store.root, store)
     purchases.add({"title": "Paint the hall"})
-    purchases.edit({"status": "done"})
+    purchases.edit({"status": "cancelled"})
     _is_already_saved(purchases, {"title": "Paint the hall"})
-    _is_refused(purchases, {"title": "Paint the hall", "status": "planned"}, ["status"])
+    _is_refused(purchases, {"title": "Paint the hall", "status": "candidate"}, ["status"])
 
 
 def test_a_time_that_the_row_does_not_hold_is_named_as_left_out(store):  # noqa: F811
@@ -259,6 +268,8 @@ def test_a_prepared_add_still_always_creates(store):  # noqa: F811
 
 def test_an_add_never_confirms_a_link_that_its_caller_reads_as_a_marker(store, tmp_path, monkeypatch):  # noqa: F811
     """A caller who may read the whole row, but not a page that it links to, could guess the link one add at a time."""
+    from evermatter import record_resend
+
     notes = store.root / "Knowledge Base/Notes"
     for name in ("Withheld/quiet-otter", "Open/loud-otter"):
         (notes / name).parent.mkdir(parents=True, exist_ok=True)
@@ -361,10 +372,9 @@ def test_an_add_that_waited_says_already_saved(served, service, monkeypatch) -> 
             await _tool(client, "edit_record", {
                 "collection": CID, "why": "Count it", "record": row["id"], "changes": {"count": 3}})
             with _store_thread_held_with_intake_on(service, monkeypatch):
-                queued = await _tool(client, "change_memory", {
-                    "operation": "records.append", "arguments": {
-                        "collection": CID, "why": "Add it again", "item_key": ROW, "item": {"title": "Canonical"}},
-                })
+                queued = await _tool(client, "record_memory", {
+                    "action": "append", "collection": CID, "why": "Add it again", "item_key": ROW,
+                    "item": {"title": "Canonical"}})
             assert queued.get("state") == "queued", queued
             read_back: dict = {}
             deadline = time.monotonic() + 30
