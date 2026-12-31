@@ -241,7 +241,7 @@ def test_preview_rejects_a_skill_inside_a_planned_collection_source(vault, tmp_p
     assert not (vault / PACK_NOTES).exists()
 
 
-@pytest.mark.parametrize("fields", [b"status: [retired]\n", b"example: [1]\n"])
+@pytest.mark.parametrize("fields", [b"status: [retired]\n", b"speakers: [7]\n"])
 def test_preview_refuses_skill_fields_that_would_change_type_on_install(vault, tmp_path, fields):
     files = skill_without_status(fields)
     with pytest.raises(PackError) as refused:
@@ -250,12 +250,13 @@ def test_preview_refuses_skill_fields_that_would_change_type_on_install(vault, t
 
 
 def test_skill_description_and_body_resolve_the_same_link_and_keep_field_types_on_upgrade(vault, tmp_path):
-    files = skill_without_status(b"example: 1\nstatus: active\n")
+    files = skill_without_status(b"example: 1\ndepths: [1, 2.5]\nstatus: active\n")
     skill = "skills/keeper/SKILL.md"
     files[skill] = files[skill].replace(b"Use when the user wants a small note kept.", br'"Keep a note in \x5b\x5b@notes]]."')
     install(vault, tmp_path, files=files)
     description = vault_front(vault)["description"]
     assert "@notes" not in description and "Records/Notes" in description
+    assert [type(depth) for depth in vault_front(vault)["depths"]] == [int, float]
     files[skill] = files[skill].replace(b"example: 1", b"example: true")
     files["pack.yaml"] = files["pack.yaml"].replace(b"1.0.0", b"1.1.0")
     source = write_folder(tmp_path, files, "upgrade")

@@ -493,7 +493,7 @@ def validate_skills(root: Path, plan: Plan, live: collisions.SkillNames | None =
         block = vault.serialize_frontmatter(front)
         yaml_text.require_rendered_shape(f"{block}\n{body}", where=plan.pack.part(item.id).file,
                                          code="PACK_PART_INVALID", part=item.id)
-        # The page writer keeps some lists as text, such as tags, and a date in any list. Reject that loss before any write.
+        # The page writer keeps some lists as text, such as tags. Reject that loss before any write.
         stored = vault.yaml_safe_load(block)
         for key, value in front.items():
             if key not in stored or canonical.encoded(stored[key]) != canonical.encoded(value):

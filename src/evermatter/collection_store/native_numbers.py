@@ -13,6 +13,9 @@ from ..query_engine.scalars import (
 # SQLite signed-64 bounds and the typed-v2 frame's closed subtype bytes.
 LOW, HIGH = -(2**63), 2**63 - 1
 INTEGER, FLOAT = 0, 1
+#: The most digits before the point of a finite binary64. JSON spells `1e+100` in six characters, so a budget taken
+#: from a row's text can be smaller than the digits of a float that the row holds. It bounds an integer only.
+FLOAT_DIGITS = 309
 WIRE = "number-key-v1"
 
 
@@ -39,6 +42,8 @@ def decode(cell: int | float | bytes, *, digit_budget: int) -> int | float:
         raise ScalarValueError("ordinary numeric cell is outside its band")
     if type(cell) is not bytes or len(cell) < 12 or cell[0] not in (INTEGER, FLOAT):
         raise ScalarValueError("invalid typed-v2 numeric frame")
+    if cell[0] == FLOAT:
+        digit_budget = max(digit_budget, FLOAT_DIGITS)
     value = decode_number_overflow_v1(cell[1:], as_float=cell[0] == FLOAT, digit_budget=digit_budget)
     if LOW <= value <= HIGH or encode(value) != cell:
         raise ScalarValueError("overflow numeric cell is not its canonical value")
