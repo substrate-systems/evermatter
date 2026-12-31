@@ -994,7 +994,7 @@ def _best_cosine_per_file(
             if not embeddings.advisory_passages_fit(chunks):
                 raise OverlapAdvisorySkipped("text_truncated")
             stored = (
-                embeddings._stored_text_vectors(idx, published_path)[0]
+                embeddings._stored_text_vectors(idx, published_path, chunks=chunks, units=())[0]
                 if published_path
                 else {}
             )

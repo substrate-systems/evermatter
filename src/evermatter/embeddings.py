@@ -3024,7 +3024,7 @@ def _published_generation_vectors_with_space(
         return np.zeros((0, recall_space.current_dim()), dtype=np.float32), None
     try:
         index = get_embedding_index(vault_root)
-        stored, _units, space = index.stored_text_vectors_with_space(rel_path)
+        stored, _units, space = index.stored_text_vectors_with_space(rel_path, chunks=chunks, units=())
         if any(chunk not in stored for chunk in chunks):
             return None
         return np.asarray([stored[chunk] for chunk in chunks], dtype=np.float32), space
