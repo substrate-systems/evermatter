@@ -27,7 +27,7 @@ The run stops one cell, and the plan says for how long. Each case has one wait a
 
 ## Out of scope
 
-- A cell on local storage. Its volumes have no key that can be destroyed with them, and no change has a task that builds one yet. The plan refuses and says so.
+- A cell whose volume has no key of its own. A cell on the old shared volume key is moved to its own key first. A cell on local storage waits, because no change has a task yet that builds a key for each volume there. The plan refuses both and says so.
 - Repeating a removal inside an older copy. That copy stays closed, or the account holder takes the item back and asks again.
 - A page in the account that shows the plan and takes the answers. Until then the account holder needs an age key, and the runbook gives the steps.
 - Third-party notices. They need a separate decision and response process.

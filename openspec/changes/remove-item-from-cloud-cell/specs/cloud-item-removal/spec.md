@@ -232,9 +232,9 @@ The run SHALL build the state without the item on a new volume and only read the
 - **WHEN** a volume of the run held a word of the item, also after a stop or a way back
 - **THEN** it is destroyed, and the case does not close before the provider no longer has it
 
-#### Scenario: A cell on local storage
+#### Scenario: A volume without a key of its own
 
-- **WHEN** the cell's volume or a retained volume of the cell is on local storage
+- **WHEN** the cell's volume or a retained volume of the cell is on local storage or under the shared volume key
 - **THEN** the plan refuses, names the volume to the operator, and changes nothing
 
 #### Scenario: A large cell
@@ -307,7 +307,7 @@ The run SHALL name each copy that it makes, delete it at a named step and verify
 
 ### Requirement: The account holder hears what is gone and what is not
 
-Acceptance SHALL be the time at which apply starts, after the wait. The account holder SHALL hear what is gone, where the item's name or shared words stay readable, which voice profiles were kept, that earlier restore points are gone, and the latest expiry date. The case SHALL close only after verified absence.
+Acceptance SHALL be the time at which apply starts, after the wait. The account holder SHALL hear what is gone, where the item's name or shared words stay readable, which voice profiles were kept, that earlier restore points are gone, which earlier volumes can have left remains, and the latest expiry date. The case SHALL close only after verified absence.
 
 #### Scenario: A record still names the item
 
@@ -336,14 +336,19 @@ The operator SHALL retain the opaque item reference, reason code, requester, dat
 #### Scenario: The account holder does not answer
 
 - **WHEN** only a copy from before the removal is left, and no answer has come
-- **THEN** the copy stays closed, and the account holder has been told that it is the last one and the first day on which a part of it can end
+- **THEN** the copy stays closed, an encrypted copy of it is kept for 90 days from the first mail, and the account holder has been told that day and that it is the last copy
 
 #### Scenario: The account never removed anything
 
-- **WHEN** a manual recovery starts, and the case table or the exported rows can be read and hold no case of the account
+- **WHEN** a manual recovery starts, and a complete case table or a complete export store holds no case of the account
 - **THEN** the recovery goes on
 
 #### Scenario: The case record cannot be read
 
-- **WHEN** a manual recovery starts, and neither the case table nor the exported rows can be read
-- **THEN** the recovery waits until one is back or, when both are lost for good, until the account holder has said by a proven mail which items were removed since that copy
+- **WHEN** a manual recovery starts, and neither the case table nor the export store proves that it is complete
+- **THEN** nothing is decrypted until one of them does or, when both are lost for good, until the account holder says by a proven mail that no item was removed since that copy
+
+#### Scenario: The control database is older than a removal
+
+- **WHEN** the case table came back from a backup and its running number is lower than the one of the export store, or the export store cannot be read
+- **THEN** the table does not count as proof that there is no case
