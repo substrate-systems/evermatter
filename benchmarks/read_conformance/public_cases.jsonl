@@ -47,6 +47,8 @@
 {"args": {"collection": "Harbor deliveries"}, "fixture": "governed", "id": "records-in-governed-vault", "op": "records", "principal": "owner"}
 {"args": {"turn": "What do we know about the harbor tides?"}, "fixture": "open", "id": "recall-turn", "op": "recall", "principal": "owner"}
 {"args": {"turn": "Naïve café 港口 hours"}, "fixture": "open", "id": "recall-unicode-turn", "op": "recall", "principal": "owner"}
+{"args": {"turn": "雲管理局亭"}, "fixture": "open", "id": "recall-contained", "op": "recall", "principal": "owner"}
+{"args": {"turn": "Zulvenの管理局を"}, "fixture": "open", "id": "recall-embedded", "op": "recall", "principal": "owner"}
 {"args": {"turn": ""}, "fixture": "open", "id": "recall-empty-turn", "op": "recall", "principal": "owner"}
 {"args": {}, "fixture": "open", "id": "recall-no-turn", "op": "recall", "principal": "owner"}
 {"args": {"no_such_argument": 1, "turn": "harbor tides"}, "fixture": "open", "id": "recall-unknown-argument", "op": "recall", "principal": "owner"}
@@ -55,6 +57,8 @@
 {"args": {"turn": "Which deliveries came to the harbor in January?"}, "fixture": "open", "id": "recall-names-a-record-collection", "op": "recall", "principal": "owner"}
 {"args": {"turn": "What is the dockside mooring checklist?"}, "fixture": "governed", "id": "recall-names-a-withheld-page", "op": "recall", "principal": "owner"}
 {"args": {"turn": "What do we know about the harbor tides?"}, "fixture": "governed", "id": "recall-in-governed-vault", "op": "recall", "principal": "owner"}
+{"args": {"anchor": "evermatter://memory/00000000-0000-4000-8000-000000000000", "turn": "What do we know about the harbor tides?"}, "fixture": "open", "id": "recall-with-anchor", "op": "recall", "principal": "owner"}
+{"args": {"include_timings": true, "turn": "What do we know about the harbor tides?"}, "fixture": "open", "id": "recall-with-timings", "op": "recall", "principal": "owner"}
 {"args": {"query": "harbor tide"}, "fixture": "open", "id": "search-query", "op": "search", "principal": "owner"}
 {"args": {"query": "stoneware"}, "fixture": "open", "id": "search-preview-link-cut", "op": "search", "principal": "owner"}
 {"args": {"query": ""}, "fixture": "open", "id": "search-empty-query", "op": "search", "principal": "owner"}
@@ -173,3 +177,8 @@
 {"args": {"deep": true, "query": "gull"}, "fixture": "many-categories", "id": "search-read-view-deep", "meta": {"io.exomem/read_view": "owner_memory"}, "op": "search", "principal": "owner"}
 {"args": {"options": {"categories": ["finding"], "widen_categories": true}}, "fixture": "many-categories", "id": "search-read-view-widened", "meta": {"io.exomem/read_view": "owner_memory"}, "op": "search", "principal": "owner"}
 {"args": {"options": {"list_categories": true}}, "fixture": "many-categories", "id": "search-read-view-list-categories", "meta": {"io.exomem/read_view": "owner_memory"}, "op": "search", "principal": "owner"}
+{"args": {"collection": "Quay sightings", "filters": [{"column": "journal", "op": "exists"}]}, "fixture": "nested", "id": "records-filtered-by-a-link", "op": "records", "principal": "owner"}
+{"args": {"collection": "Quay sightings", "sort_by": "journal"}, "fixture": "nested", "id": "records-sorted-by-a-link", "op": "records", "principal": "owner"}
+{"args": {"collection": "Quay sightings", "options": {"aggregate": "group:journal"}}, "fixture": "nested", "id": "records-grouped-by-a-link", "op": "records", "principal": "owner"}
+{"args": {"collection": "Harbor deliveries", "options": {"output_format": "json"}}, "fixture": "open", "id": "records-exported-as-json", "op": "records", "principal": "owner"}
+{"args": {"collection": "Harbor deliveries", "options": {"aggregate": "latest:quantity"}}, "fixture": "open", "id": "records-latest-row", "op": "records", "principal": "owner"}

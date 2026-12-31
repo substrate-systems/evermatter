@@ -139,6 +139,10 @@ class Deadline:
         if math.isfinite(ms) and ms > 0:
             self._cpu -= ms / 1000
 
+    def renew_cpu(self) -> None:
+        """Start the CPU budget again for a proof that repeats the query's own checks. The wall-clock bound goes on."""
+        self._cpu = time.thread_time()
+
     def release_checkpoint(self):
         """Keep release checks within the same deadline as the query that produced the result."""
         return _QueryCheckpoint(self, releasing=True)
@@ -530,6 +534,20 @@ class ReadSession:
             raise QueryError("QUERY_RESULT_TOO_LARGE")
         check()
         return selected
+
+    def whole_values(self, row_id, layout, selection, *, max_bytes):
+        """The named fields of a row of an older format, whose collection the caller proved to be released whole."""
+        try:
+            if layout is None:
+                values = self._selected_json_values(row_id, selection, max_bytes=max_bytes, check=self.check)
+            else:
+                values = typed_storage.selected_current_values(self.connection, layout, row_id, selection,
+                                                               max_bytes=max_bytes, check=self.check)
+        except typed_storage.TypedStorageError as error:
+            raise QueryError("QUERY_UNAVAILABLE") from error
+        if wire_bytes(values) > max_bytes:
+            raise QueryError("QUERY_RESULT_TOO_LARGE")
+        return values
 
     def _temp_bytes(self) -> int:
         pages = self.connection.execute("PRAGMA temp.page_count").fetchone()[0]

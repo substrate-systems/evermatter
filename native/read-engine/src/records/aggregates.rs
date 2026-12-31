@@ -1,9 +1,11 @@
 //! `query_records` with an aggregate: one value over the rows that the filters select. Python's path is
-//! `query_engine.sqlite.execute_legacy` -> `query_data._aggregate`. `latest` and `profile` stay with Python.
+//! `query_engine.sqlite.execute_legacy` -> `query_data._aggregate`. `profile` stays with Python.
 
 use serde::Deserialize;
 
-use super::{bounded_json, reply_of, units_of, Collection, Place, Query, Spec};
+use super::{
+    bounded_json, records_of, reply_of, units_of, whole, with_id, Collection, Kind, Place, Query, Refused, Shown, Spec,
+};
 use crate::filters::{self, Filter, Totalled};
 use crate::fold;
 use crate::json::J;
@@ -13,11 +15,8 @@ use crate::protocol::{Reason, Record};
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Reduction {
-    /// The call's filters as JSON text. This reply repeats them, and the frame's `args` lose the order of their keys.
-    pub filters: String,
-    /// `query_data.PROFILE_MAX_DISTINCT` and `MAX_RESPONSE_BYTES`.
+    /// `query_data.PROFILE_MAX_DISTINCT`.
     max_distinct: usize,
-    response_bytes: usize,
     /// Whether this Python's `sum` carries the low part that a float addition loses, as it does since 3.12.
     compensated: bool,
 }
@@ -44,9 +43,11 @@ fn reduce(function: &str, numbers: &[f64], compensated: bool) -> f64 {
     if function == "avg" { total / numbers.len() as f64 } else { total }
 }
 
-/// `query`: the call as Python repeats it.
+/// `repeated`: the call as Python repeats it. `refused`: the refusal that is due when Python knows no such function.
+/// `date_column`: the one that the call names, which a `latest` answer orders by.
 pub(super) fn serve(
-    query: &Query, collection: &Collection, reduction: &Reduction, aggregate: &str, filters: &[Filter], repeated: J,
+    query: &Query, collection: &Collection, reduction: &Reduction, (aggregate, date_column): (&str, Option<&str>),
+    filters: &[Filter], repeated: J, refused: Option<&Refused>,
 ) -> Result<(J, Vec<Record>), Reason> {
     let strip = |text: &str| text.trim_matches(fold::is_space).to_owned();
     let asked = strip(aggregate);
@@ -54,36 +55,73 @@ pub(super) fn serve(
         Some((function, column)) => (strip(function), Some(strip(column))),
         None => (asked, None),
     };
+    // Values that are listed or counted apart, by what a row shows for a link.
+    let listed = matches!(function.as_str(), "distinct" | "group");
     let spec = match (function.as_str(), &column) {
         ("count", None) => None,
-        ("min" | "max" | "sum" | "avg" | "distinct" | "group", Some(name)) => {
+        ("min" | "max" | "sum" | "avg", Some(name)) => {
             Some(collection.field(name).filter(|spec| spec.selects()).ok_or(Reason::ArgsUnported)?)
         }
-        _ => return Err(Reason::ArgsUnported),
+        ("distinct" | "group", Some(name)) => {
+            let spec = collection.field(name).filter(|spec| spec.orders()).ok_or(Reason::ArgsUnported)?;
+            // As for a filter on a link: another caller reads no value for one with no page.
+            if spec.kind == Kind::Link && !query.state.link_text {
+                return Err(Reason::ArgsUnported);
+            }
+            Some(spec)
+        }
+        // Python looks for the latest row of a collection with child tables in the whole read.
+        ("latest", Some(name)) if collection.tables.is_empty() => {
+            Some(collection.field(name).filter(|spec| spec.selects()).ok_or(Reason::ArgsUnported)?)
+        }
+        ("latest" | "profile", _) => return Err(Reason::ArgsUnported),
+        (_, column) => {
+            let refused = refused.ok_or(Reason::ArgsUnported)?;
+            if column.as_ref().is_some_and(|name| !collection.field(name).is_some_and(Spec::selects)) {
+                return Err(Reason::ArgsUnported);
+            }
+            // Python knows the function only after it chose the rows.
+            query.scan(collection, filters, None, true, false, |_, _, _| Ok(()))?;
+            return Ok((refused.reply(), Vec::new()));
+        }
     };
-    // Python can add a note when a text in the reply is one that a link of the collection shows.
-    if matches!(function.as_str(), "distinct" | "group") && collection.fields.iter().any(|(_, spec)| spec.links()) {
-        return Err(Reason::ArgsUnported);
+    // `latest` is by the date column where there is one, whichever column it names.
+    let column = match date_column {
+        _ if function != "latest" => column,
+        Some(named) => Some(named.to_owned()),
+        None if collection.field("date").is_some() => Some(query.dated(collection)?.to_owned()),
+        None => column,
+    };
+    if function == "latest" {
+        // Python reads the columns from the leading rows, and its note names the links in them.
+        let links: Vec<&str> = collection.linked().collect();
+        if !links.is_empty() {
+            let first = query.select(collection, &[], None, false, 0..0, query.state.limits.inference_rows)?;
+            query.held(collection, &links, &first.leading)?;
+        }
     }
-
-    let mut selected: Vec<(Place<String>, J)> = Vec::new();
+    // Python can add a note when a listed value is the text of a link with no page, in any row.
+    let every_link = listed && collection.fields.iter().any(|(_, spec)| spec.links());
+    let mut selected: Vec<(Place<String>, i64, J)> = Vec::new();
     let mut matched = 0;
-    query.scan(collection, filters, column.as_deref(), true, |_, (file, key, added, row), value| {
+    query.scan(collection, filters, column.as_deref(), true, every_link, |row_id, (file, key, added, row), value| {
         if let Some(value) = value {
             matched += 1;
             if spec.is_some() {
-                selected.push(((file.to_owned(), key.to_owned(), added, row), value));
+                selected.push(((file.to_owned(), key.to_owned(), added, row), row_id, value));
             }
         }
         Ok(())
     })?;
     // Float sums, first occurrences and ties depend on the order.
     selected.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-    let values = selected.iter().map(|(_, value)| value);
+    let values = selected.iter().map(|(_, _, value)| value);
     let undecided = |_| Reason::ArgsUnported;
     let count = |count: usize| J::Int(count as i64);
     // As for a row: a reply holds no whole number outside `i64`, and Python does.
     let sent = |value: &J| if bounded_json(value) { Ok(value.clone()) } else { Err(Reason::PageUnported) };
+    // The one row that a `latest` answer returns, outside the page.
+    let mut latest: Option<Shown> = None;
     let answer = match (function.as_str(), column.as_deref()) {
         ("distinct", Some(_)) => {
             let mut seen = std::collections::HashSet::new();
@@ -109,6 +147,30 @@ pub(super) fn serve(
                 .collect::<Result<Vec<J>, Reason>>()?;
             let truncated = J::Bool(groups.len() > shown.len());
             J::obj([("groups", J::Arr(shown)), ("n", count(groups.len())), ("truncated", truncated)])
+        }
+        ("latest", Some(by)) => {
+            // `query_compat.latest_aggregate`: the first row, in input order, whose value prints greatest.
+            let mut best: Option<(String, i64)> = None;
+            for (_, row_id, value) in &selected {
+                let printed = match value {
+                    J::Null => continue,
+                    J::Str(text) => text.clone(),
+                    J::Int(number) => number.to_string(),
+                    _ => return Err(Reason::ArgsUnported),
+                };
+                if best.as_ref().is_none_or(|(kept, _)| printed > *kept) {
+                    best = Some((printed, *row_id));
+                }
+            }
+            if let Some((_, row_id)) = best {
+                let shown = query.row(&mut query.whole_row(collection)?, collection, None, row_id)?;
+                if !bounded_json(&J::Obj(shown.row.clone())) {
+                    return Err(Reason::PageUnported);
+                }
+                query.proved(std::slice::from_ref(&shown))?;
+                latest = Some(shown);
+            }
+            latest_of(by, latest.as_ref().map(|shown| shown.row.clone()))
         }
         (name, Some(column)) => {
             let mut totalled = Totalled::default();
@@ -142,26 +204,47 @@ pub(super) fn serve(
         }
         (_, None) => J::obj([("count", count(matched))]),
     };
+    if listed {
+        query.proved_values(std::iter::once(&answer))?;
+    }
 
     let unit = spec.and_then(|spec: &Spec| spec.unit.as_deref()).filter(|_| {
         matches!(function.as_str(), "min" | "max" | "sum" | "avg")
     });
-    let units = units_of(unit.map(|key| (function.as_str(), key)), &query.state.units);
+    // A `latest` answer names the units by the fields of its row (`record_governance._measured_names`).
+    let units = match &latest {
+        Some(shown) => units_of(
+            shown.row.iter().filter_map(|(name, _)| Some((name.as_str(), collection.field(name)?.unit.as_deref()?))),
+            &query.state.units,
+        ),
+        None => units_of(unit.map(|key| (function.as_str(), key)), &query.state.units),
+    };
+    let rendered = if query.state.flat {
+        None
+    } else {
+        Some(("rendered", J::Str(whole::rendered(collection, &repeated, &[], Vec::new(), answer.clone())?)))
+    };
+    // Its row gets an id and its last change after the text is made, as the rows of a page do.
+    let answer = match &latest {
+        Some(shown) => {
+            let mut row = with_id(shown);
+            query.mark(collection, shown, &mut row)?;
+            latest_of(column.as_deref().unwrap_or_default(), Some(row))
+        }
+        None => answer,
+    };
     let (rows, sources) = (Vec::new(), Vec::new());
     let reply = reply_of(collection, &collection.snapshot, rows, sources, matched, J::Null, answer, repeated);
-    let reply = J::obj(reply.into_iter().chain(units));
+    let reply = J::obj(reply.into_iter().chain(units).chain(rendered));
     // Python cuts or refuses an answer near its cap, which it measures on another rendering.
-    if reply.canonical().len() > reduction.response_bytes / 4 {
+    if reply.canonical().len() > query.state.limits.response_bytes / 4 {
         return Err(Reason::PageUnported);
     }
-    let record = Record {
-        path: collection.path.clone(),
-        unit: collection.id.clone(),
-        revision: collection.revision,
-        fragment: String::new(),
-        whole: false,
-    };
-    Ok((reply, vec![record]))
+    Ok((reply, records_of(collection, latest.as_slice())))
+}
+
+fn latest_of(by: &str, row: Option<Vec<(String, J)>>) -> J {
+    J::obj([("latest_by", J::str(by)), ("row", row.map_or(J::Null, J::Obj))])
 }
 
 #[cfg(test)]

@@ -1238,6 +1238,47 @@ def test_a_one_line_observation_that_cites_a_source_lifts_it_to_the_page_in_stor
     assert inbound["count"] >= 1 and note in {item["path"] for item in inbound["inbound"]}, inbound
 
 
+def test_add_observation_keeps_a_plain_lines_link_to_another_page_as_a_stored_link(stored, monkeypatch):  # noqa: F811
+    """Defect (2026-12-31): the `links` text told agents that a plain line could only cite its Source or
+    Evidence, while a store keeps any registered relation on one, so agents wrote no link."""
+    from test_consolidated_tools import _build, _tool
+
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance import principal
+
+    note = "Knowledge Base/Notes/Observations/Tide.md"
+    target = "Knowledge Base/Notes/Observations/Harbour.md"
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(stored, handle)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Record the pages.", puts=(
+                write.PagePut(note, (
+                    b"---\ntitle: Tide\ntype: insight\nstatus: active\n"
+                    b"exomem_id: 00000000-0000-4000-8000-000000000095\n---\n\n# Tide\n\nExisting prose.\n"
+                )),
+                write.PagePut(target, (
+                    b"---\ntitle: Harbour\ntype: insight\nstatus: active\n"
+                    b"exomem_id: 00000000-0000-4000-8000-000000000096\n---\n\n# Harbour\n\nThe pier floods.\n"
+                )),
+            ),
+        ))
+        assert projector.Projector(stored, run=lambda work: work(writer)).run_pass().projected == 2
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
+    mcp = _build(monkeypatch)
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        saved = _tool(mcp, "add_observation", {
+            "note": note, "category": "finding", "text": "Spring tides reach the pier.",
+            "links": [{"relation": "supports", "page": "Harbour"}],
+        })
+    assert "error" not in saved, saved
+    assert "- [finding] Spring tides reach the pier." in stored_body(stored, note).decode()
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        read_back = _tool(mcp, "read_page", {"page": target})
+    incoming = read_back["stored_links"]["incoming"]
+    assert [(item["kind"], item["source_path"]) for item in incoming["items"]] == [("supports", note)], incoming
+
+
 def test_linking_an_observation_to_a_link_it_already_holds_leads_with_one_outcome_line(stored, monkeypatch):  # noqa: F811
     """Defect (2026-12-24): a link call whose link the observation already held changed nothing and answered with
     the writer's raw record, without a line the agent could repeat."""

@@ -59,11 +59,13 @@ def _plans(root: Path) -> dict[str, Any] | None:
     return {
         "horizon": agenda.HORIZON_DAYS,
         "share": agenda.RESERVE_SHARE,
-        "kept": {"rows": agenda.MAX_ROWS, "ended": agenda.ENDED_TITLES, "agreed": agenda.AGREED_ROWS},
+        "kept": {"rows": agenda.MAX_ROWS, "ended": agenda.ENDED_TITLES, "agreed": agenda.AGREED_ROWS,
+                 "raised_nearest": agenda.RAISED_NEAREST, "raised_drawn": agenda.RAISED_DRAWN},
         "values": values,
         "texts": {
             "move": agenda.MOVE,
             "move_alone": agenda.MOVE_ALONE,
+            "raise_rule": agenda.RAISE_RULE,
             "declare": agenda.declare_line(["{plans}"]),
             "declare_titles": agenda.DECLARE_TITLES,
             "follow_up_tenths": agenda.FOLLOW_UP_TENTHS,

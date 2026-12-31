@@ -378,7 +378,7 @@ PRODUCT_SURFACES: tuple[str, ...] = ("primary", "advanced", "service")  # nosemg
 OPEN_WORLD_OPS: frozenset[str] = frozenset({"capture_source", "preserve_artifacts"})
 #: Reads that search a public site. They fetch no handle of the caller, so the busy rules of the set above leave them alone.
 # nosemgrep: ep-word-set -- operation names of this module's own protocol, not vocabulary.
-PUBLIC_SITE_READS: frozenset[str] = frozenset({"search_public_transcripts"})
+PUBLIC_SITE_READS: frozenset[str] = frozenset({"search_public_transcripts", "read_public_page"})
 
 
 def mcp_tool_annotations(
@@ -1470,7 +1470,7 @@ def bind_vault(
                     # The dispatcher answers its own, so this one came from this surface's handling of the result.
                     from .writer_lease import resend_replays, stopped_answer
 
-                    error = stopped_answer(error, write=not invocation_read_only, replayable=resend_replays(
+                    error = stopped_answer(error, write=not reads_only, replayable=resend_replays(
                         command, kwargs, key=explicit_key, scope=retry_scope))
                 duration_ms = round((time.perf_counter() - t0) * 1000, 2)
                 if isinstance(
@@ -1486,7 +1486,8 @@ def bind_vault(
                 refusal = cli_ops.public_refusal(error)
                 if refusal is None:
                     raise
-                if returned_from_invoke and not invocation_read_only and not stopped:
+                writes = not invocation_read_only or invocation_dispatches_write(command, kwargs)
+                if returned_from_invoke and writes and not stopped:
                     # The leaf returned before this surface's own handling of its result refused.
                     from .writer_lease import post_leaf_refusal
 
@@ -1507,7 +1508,7 @@ def bind_vault(
                     set_arguments(kwargs),
                     (p.name for p in visible),
                     # A redeem's refusal is its dispatched save's, kept reference included.
-                    write=not invocation_read_only or invocation_dispatches_write(command, kwargs),
+                    write=writes,
                     default_detail=getattr(command, "response_detail", None),
                 )
 

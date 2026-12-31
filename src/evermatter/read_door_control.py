@@ -224,7 +224,7 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
                 else:
                     query_log.log_get_call(**intent)
             elif kind == "served_context":
-                served_context.record(root, **intent)
+                served_context.record(root, **intent, timeout=served_context.DOOR_INSERT_TIMEOUT_SECONDS)
             elif kind == "transit":
                 local_ingress.log_owner_credential(intent["credential"])
             elif kind == "recalled":

@@ -167,8 +167,26 @@ def migration_plan(vault_root: Path) -> dict:
     }
 
 
-def new_vault_refusal() -> str | None:
-    """Why this process cannot put a new vault in the store, or None when it can."""
+def _lease_of_another_vault(root: Path) -> str | None:
+    """Why this process's lease settings belong to a vault other than the new one, or None when they are unused.
+
+    A new store takes the coordinator's fence for its lease id. A file-mode vault that saves under the same id
+    could then never save again, and no command gives it the id back. A false refusal leaves the new vault in files.
+    """
+    named = os.environ.get("EVERMATTER_VAULT_PATH", "").strip()
+    if named and Path(named).expanduser().resolve() != root:
+        return ("EVERMATTER_VAULT_PATH names another vault, whose saves use these lease settings; "
+                "run init with the new vault's own settings")
+    # A lease id that no vault ever saved under has no fencing token.
+    lease = writer_lease.LeaseCoordinatorClient(writer_lease.LeaseConfig.from_env()).status()
+    if lease.fencing_token or lease.collection_store_fence_generation is not None:
+        return ("a vault already saves under this EVERMATTER_WRITER_LEASE_VAULT_ID; "
+                "give the new vault an id of its own")
+    return None
+
+
+def new_vault_refusal(vault_root: Path) -> str | None:
+    """Why this process cannot put the new vault ``vault_root`` in the store, or None when it can."""
     if not capability.vault_store_enabled():
         return f"this release has not enabled {capability.VAULT_STORE_V1}"
     if capability.vault_store_migration_platform_refusal() is not None:
@@ -181,9 +199,11 @@ def new_vault_refusal() -> str | None:
         availability.require_supported_lease()
         # Creating the store sets the coordinator's fence, which only the operator credential may do.
         writer_lease.configured_schema_fence_operator_client()
-    except (connection.CollectionStoreError, OpError) as error:
+        return _lease_of_another_vault(Path(vault_root).resolve())
+    except connection.CollectionStoreError as error:
+        return error.reason
+    except OpError as error:
         return str(error)
-    return None
 
 
 def _unfinished_import(root: Path) -> dict | None:

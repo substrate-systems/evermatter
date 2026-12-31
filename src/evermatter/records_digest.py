@@ -137,6 +137,8 @@ class Reach:
     entity: bool = False
     #: For a collection that words reached, the weak reach it stands for.
     instead: Reach | None = None
+    #: The first name of the turn that the lookup of names found in it, for the call when its rows could not be read.
+    name: str = ""
 
     @property
     def strong(self) -> bool:
@@ -190,26 +192,28 @@ def settings_for(vault_root: Path) -> _Settings | None:
     return _Settings(int(chars), int(collections), int(rows), float(deadline) / 1000, int(scan))
 
 
-def _window(settings: _Settings) -> float:
+def _window(settings: _Settings, bound: float | None = None) -> float:
     """Seconds the block may read: its own bound, or what the request has left beyond the guard's reserve."""
+    bound = settings.deadline_s if bound is None else bound
     budget = request_budget.current()
     if budget is None:
-        return settings.deadline_s
-    return min(settings.deadline_s, budget.remaining() - request_budget.ACTIVATION_STAGE_RESERVE_SECONDS)
+        return bound
+    return min(bound, budget.remaining() - request_budget.ACTIVATION_STAGE_RESERVE_SECONDS)
 
 
 @contextmanager
-def open_reads(vault_root: Path, purpose: str | None = None) -> Iterator[runtime.SharedSnapshot | None]:
+def open_reads(vault_root: Path, purpose: str | None = None, *,
+               bound: float | None = None) -> Iterator[runtime.SharedSnapshot | None]:
     """The request's shared store snapshot for its optional blocks, or None when none should read this request.
 
     It carries the block's wall-clock bound and leaves one reader slot free for the agent's own query, and it opens
     nothing until a block reads. None means the block is off, the recall budget is spent or the vault has no store;
-    a block then reads on its own or not at all.
+    a block then reads on its own or not at all. `bound` takes the place of the block's own bound in seconds.
     """
     root = Path(vault_root)
     settings = settings_for(root)
     by_view = None
-    if settings is not None and _window(settings) > 0 and connection.store_path(root).exists():
+    if settings is not None and _window(settings, bound) > 0 and connection.store_path(root).exists():
         from .governance import egress
         from .governance.principal import declared_purpose_scope
 
@@ -223,7 +227,7 @@ def open_reads(vault_root: Path, purpose: str | None = None) -> Iterator[runtime
         except Exception:  # noqa: BLE001 - an optional block never fails recall; its read then makes its own reader
             log.debug("records digest: the caller's reader could not be made ready", exc_info=True)
             by_view = None
-    with _reads_within(root, _window(settings) if settings is not None else 0.0, by_view) as reads:
+    with _reads_within(root, _window(settings, bound) if settings is not None else 0.0, by_view) as reads:
         yield reads
 
 
@@ -240,14 +244,19 @@ def _reads_within(root: Path, seconds: float, by_view: Any = None) -> Iterator[r
         yield reads
 
 
-def lookup_names(root, packet, reads, turn, focus):
+def lookup_names(root, packet, turn, focus, *, purpose=None):
+    """The names of rows that the turn writes, or None when it is not looked up. It runs before the optional blocks open
+    their shared reader, on a reader and a time of its own. A recall that is short of time keeps the block's part of it."""
     if not (turn.strip() or (focus or "").strip()) or packet.get("abstained") or not row_name_recall.applies(root):
         return None
     settings = settings_for(root)
     if settings is None:
         return row_name_recall.INCOMPLETE
-    seconds = _left(reads, time.monotonic(), _window(settings))
-    return row_name_recall.find(root, (focus or "", turn), reads, seconds)
+    left = _window(settings, row_name_recall.SECONDS + settings.deadline_s)
+    bound = max(left - settings.deadline_s, left * row_name_recall.SHORT_SHARE)
+    with open_reads(root, purpose, bound=bound) as reads:
+        seconds = _left(reads, time.monotonic(), _window(settings, bound))
+        return row_name_recall.find(root, (focus or "", turn), reads, seconds)
 
 
 def for_packet(vault_root: Path, packet: dict[str, Any], reads: runtime.SharedSnapshot | None = None, *,
@@ -281,8 +290,8 @@ def for_packet(vault_root: Path, packet: dict[str, Any], reads: runtime.SharedSn
         if not reached and not texts and not check_names:
             return []
         window = _window(settings)
-        if not reached and window <= 0:
-            # Only the lookup of words is missing, and `limits` says so. No entry was skipped.
+        if not reached and window <= 0 and not (names and names.groups):
+            # Only a lookup is missing, and `limits` says so. No entry was skipped.
             if texts:
                 _note_lookup(root, packet, record_word_recall.Found(state=record_word_recall.INCOMPLETE))
             return []
@@ -293,14 +302,13 @@ def for_packet(vault_root: Path, packet: dict[str, Any], reads: runtime.SharedSn
         skipped = skipped or window <= 0
         now = dt.datetime.now(dt.UTC)
         with ExitStack() as stack:
+            if check_names and names is None and not skipped:
+                names = lookup_names(root, packet, turn, focus)
             if reads is None and not skipped:
                 reads = stack.enter_context(open_reads(root))
-            if check_names and names is None:
-                names = lookup_names(root, packet, reads, turn, focus)
             found = record_word_recall.Found()
             if texts:
-                reached, found = _by_words(root, reached, texts, reads, window, skipped=skipped,
-                                           names_took=names.seconds if names is not None else 0.0)
+                reached, found = _by_words(root, reached, texts, reads, window, skipped=skipped)
                 looked_up = found
                 _note_lookup(root, packet, found)
             if names is not None:
@@ -591,7 +599,8 @@ def _add(found: list[Reach], new: Reach) -> None:
         if _same(old, new):
             keep, other = (new, old) if new.rank < old.rank else (old, new)
             found[position] = replace(keep, ref=keep.ref or other.ref, path=keep.path or other.path,
-                                      title=keep.title or other.title, via=keep.via or other.via)
+                                      title=keep.title or other.title, via=keep.via or other.via,
+                                      name=keep.name or other.name)
             return
     found.append(new)
 
@@ -620,7 +629,7 @@ def _served_ids(packet: Mapping[str, Any]) -> frozenset[str]:
 
 
 def _by_words(root: Path, reached: list[Reach], texts: Sequence[str], reads: runtime.SharedSnapshot | None,
-              window: float, *, skipped: bool, names_took: float) -> tuple[list[Reach], record_word_recall.Found]:
+              window: float, *, skipped: bool) -> tuple[list[Reach], record_word_recall.Found]:
     """``reached`` with the collections that only words of the turn reached, after the strong ones, and what they found.
 
     A weak reach that words reach too becomes strong by its rows; it falls back to its header when none is served.
@@ -633,11 +642,8 @@ def _by_words(root: Path, reached: list[Reach], texts: Sequence[str], reads: run
         with reads.session(root) as session:
             strong = [reach for reach in reached if reach.strong]
             held = _store_held(session, strong)
-            left = _left(reads, time.monotonic(), window)
-            # The lookup of names before this one takes nothing from it, and the rows keep time to be read.
-            seconds = min(left + names_took, left / (1 - row_name_recall.SHARE))
             found = record_word_recall.find(root, texts, named=frozenset(held.values()), store=session.connection,
-                                            seconds=seconds)
+                                            seconds=_left(reads, time.monotonic(), window))
             more = [collection_id for collection_id in found.matches if collection_id not in held.values()]
             paths = {collection_id: path for path, collection_id in _held_collections(session, [], more).items()}
             if lost := [collection_id for collection_id in more if collection_id not in paths]:
@@ -663,14 +669,14 @@ def _by_name(reached: list[Reach], names: row_name_recall.Names) -> list[Reach]:
     explicit = [job for job in reached if job.route in (EXACT_ALIAS, RESOLVED)]
     rest = [job for job in reached if job not in explicit]
     for cid, (title, path) in names.collections.items():
-        new = Reach(ROW_NAME, title, ref=memory_refs.memory_ref(cid), path=path)
+        new = Reach(ROW_NAME, title, ref=memory_refs.memory_ref(cid), path=path, name=names.groups[cid][0].text)
         if any(_same(job, new) for job in explicit):
             _add(explicit, new)
             continue
         same = next((job for job in rest if _same(job, new)), None)
         if same:
             rest.remove(same)
-        explicit.append(replace(same, ref=new.ref) if same and same.named else new)
+        explicit.append(replace(same, ref=new.ref, name=new.name) if same and same.named else new)
     return explicit + rest
 
 
@@ -941,6 +947,14 @@ def _plural(count: int) -> str:
     return f"{count} row" if count == 1 else f"{count} rows"
 
 
+def _found_name(item: _Item) -> str:
+    """The name of the turn whose rows the entry's call looks up. Without a read, it is the one that the lookup found."""
+    read = item.read
+    if read is not None and read.matched:
+        return read.matched.title
+    return item.reach.name if read is None or read.state in (records_rows.HEADER, records_rows.UNAVAILABLE) else ""
+
+
 def _arguments(item: _Item, *, columns: bool = False) -> dict[str, Any]:
     """The Records query arguments that read the collection; with ``columns``, also the read's columns.
 
@@ -949,8 +963,8 @@ def _arguments(item: _Item, *, columns: bool = False) -> dict[str, Any]:
     No call names a page size: one the size of the block returns only the rows the caller was already shown.
     """
     read, arguments = item.read, {"action": "query", "collection": item.reach.selector}
-    if read is not None and read.matched and read.matched.title:
-        return {"action": "find_title", "collection": item.reach.ref or item.reach.selector, "title": read.matched.title}
+    if name := _found_name(item):
+        return {"action": "find_title", "collection": item.reach.ref or item.reach.selector, "title": name}
     if item.reach.route == WORDS and read is not None and read.matched is not None:
         order, where = read.matched.order, read.matched.where
         return arguments | ({"filters": list(where)} if where else {}) | ({"sort_by": order, "descending": True} if order else {})
@@ -998,7 +1012,7 @@ def _header(item: _Item, reason: str, state: str = records_rows.HEADER, *,
     matched = item.read.matched if item.read is not None else None
     if matched is not None and reason in (_NO_ROOM_ROWS, _NO_ROOM):
         reason = _NO_ROOM_MATCHED
-    call = "Read it with" if matched is None and item.reach.route != WORDS else _how_to_read(item, matched)
+    call = "Read it with" if not _found_name(item) and matched is None and item.reach.route != WORDS else _how_to_read(item, matched)
     summary = " ".join(part for part in (f"{item.title}: {reason} {call}: {_call(item)}.", sentence) if part)
     return _entry(item, summary, state, **_counted(matched), **members)
 
@@ -1014,7 +1028,7 @@ def _counted(matched: records_rows.Matched | None) -> dict[str, Any]:
 
 def _how_to_read(item: _Item, matched: records_rows.Matched | None) -> str:
     """What the entry's call returns of the rows that hold words of the turn, and whether one page holds it."""
-    if matched and matched.title:
+    if _found_name(item):
         return "Read the matches page by page with"
     if item.reach.route != WORDS or matched is None or not matched.where:
         return "Read the collection page by page with"
@@ -1233,8 +1247,9 @@ def _attach(packet: dict[str, Any], items: list[_Item], settings: _Settings, now
         kept.append((item, fitted))
     for item in listed:
         fitted = next((entry for each, entry in kept if each is item), None)
-        named = item.read and item.read.matched and item.read.matched.title
-        if named and len((fitted or {}).get("rows", ())) < item.read.matched.rows:
+        matched = item.read.matched if item.read is not None else None
+        # A name whose rows were not read has at least one.
+        if _found_name(item) and len((fitted or {}).get("rows", ())) < (matched.rows if matched else 1):
             cuts.append(_cut(item))
         elif item.reach.named and _was_cut(item, fitted):
             cuts.append(_cut(item))

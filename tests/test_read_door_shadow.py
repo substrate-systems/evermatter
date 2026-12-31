@@ -836,9 +836,9 @@ def test_the_status_counts_every_owners_read_and_says_why_each_was_handed_back(s
     assert pages["not_compared"] == {"store_moved": 1, "worker_failed": 1}
     assert pages["answers"] == 5 and pages["not_wholly_compared"] == {"count": 2, "share": 2 / 5}
     assert pages["blocks_a_switch"] == [
-        "truth", "$.reply.status:value", "equal replies: 1 of 2, and a switch needs 99.9%",
-        "not known yet: 2 of the 1000 comparisons that a switch needs",
-        "not known yet: 2 of the 100 different requests that a switch needs",
+        "truth", "$.reply.status:value", "equal replies: 1 of 2, below 99.9%",
+        "not known yet: 2 of the 1000 comparisons that firm evidence has",
+        "not known yet: 2 of the 100 different requests that firm evidence has",
         "too_many_not_compared: 2 of the 5 answers of the engine (store_moved 1, worker_failed 1)"]
     assert pages["classes"]["differs"] == {"truth": 1, "$.reply.status:value": 1}
     assert pages["distinct_inputs"] == 2 and pages["ms"]["engine"] == {"p50": 5, "p95": 5}
@@ -963,14 +963,14 @@ def reads(verdict: str, count: int, *classes: str, requests: int | None = None) 
 
 @pytest.mark.parametrize(("kept", "forbids"), [
     (reads("differs", 10, "truth", "$.reply.body:value"),
-     ["truth", "$.reply.body:value", "equal replies: 0 of 10, and a switch needs 99.9%",
-      "not known yet: 10 of the 1000 comparisons that a switch needs",
-      "not known yet: 10 of the 100 different requests that a switch needs"]),
+     ["truth", "$.reply.body:value", "equal replies: 0 of 10, below 99.9%",
+      "not known yet: 10 of the 1000 comparisons that firm evidence has",
+      "not known yet: 10 of the 100 different requests that firm evidence has"]),
     (reads("same", 999) + reads("differs", 1, "$.reply.mtime:value"), ["$.reply.mtime:value"]),
     (reads("same", 998) + reads("differs", 2, "$.reply.mtime:value"),
-     ["$.reply.mtime:value", "equal replies: 998 of 1000, and a switch needs 99.9%"]),
+     ["$.reply.mtime:value", "equal replies: 998 of 1000, below 99.9%"]),
     (reads("same", 999) + reads("python_cold_titles", 5, "$.reply.body:value") + reads("worker_failed", 5),
-     ["not known yet: 999 of the 1000 comparisons that a switch needs"]),
+     ["not known yet: 999 of the 1000 comparisons that firm evidence has"]),
     (reads("same", 1000), []),
     (reads("same", 1000) + reads("differs", 1, "notice"), ["notice"]),
     (reads("same", 1080) + reads("store_moved", 60) + reads("titles_unverified", 60, "$.reply.body:value"), []),
@@ -978,11 +978,11 @@ def reads(verdict: str, count: int, *classes: str, requests: int | None = None) 
      ["too_many_not_compared: 121 of the 1201 answers of the engine (titles_unverified 61, store_moved 60)"]),
     (reads("same", 1000) + reads("python_cold_titles", 500, "$.reply.body:value"), []),
     (reads("same", 1000) + [Read("read_memory", reason="args_unported", input=str(n)) for n in range(5000)], []),
-    (reads("same", 1000, requests=1), ["not known yet: 1 of the 100 different requests that a switch needs"]),
-    (reads("same", 1000, requests=99), ["not known yet: 99 of the 100 different requests that a switch needs"]),
+    (reads("same", 1000, requests=1), ["not known yet: 1 of the 100 different requests that firm evidence has"]),
+    (reads("same", 1000, requests=99), ["not known yet: 99 of the 100 different requests that firm evidence has"]),
     (reads("same", 1000, requests=100), []),
-    ([], ["not known yet: 0 of the 1000 comparisons that a switch needs",
-          "not known yet: 0 of the 100 different requests that a switch needs"]),
+    ([], ["not known yet: 0 of the 1000 comparisons that firm evidence has",
+          "not known yet: 0 of the 100 different requests that firm evidence has"]),
 ], ids=["wrong replies", "one class that nobody explained", "too few equal", "too few to say", "nothing",
         "a notice", "one answer in ten unchecked", "one more", "titles that Python's own table proved", "many reads that Python answered", "one request", "99 requests",
         "100 requests", "no read"])
@@ -998,8 +998,8 @@ def test_every_reason_that_forbids_a_switch_is_named(shadow, kept, forbids):
 @pytest.mark.parametrize(("kept", "forbids"), [
     (reads("same", 1000), []),
     (reads("same", 1000) + reads("differs", 1, "truth"), ["truth"]),
-    ([], ["not known yet: 0 of the 1000 comparisons that a switch needs",
-          "not known yet: 0 of the 100 different requests that a switch needs"]),
+    ([], ["not known yet: 0 of the 1000 comparisons that firm evidence has",
+          "not known yet: 0 of the 100 different requests that firm evidence has"]),
 ], ids=["nothing", "a wrong reply", "no read"])
 def test_a_command_that_is_on_against_its_shadow_is_named_once_in_the_log_and_in_the_status(
     vault, monkeypatch, caplog, kept, forbids
@@ -1022,7 +1022,7 @@ def test_a_command_that_is_on_against_its_shadow_is_named_once_in_the_log_and_in
     manager = SimpleNamespace(
         read_door=SimpleNamespace(status=lambda: {"summary": "door healthy", "door": door.status()}),
         ingress=SimpleNamespace(door=SimpleNamespace(status=dict, handed_back=list)))
-    said = (f"; read_memory is on, and its comparisons in this release forbid that: {'; '.join(forbids)}. This is a warning:"
+    said = (f"; read_memory is on, and its comparisons in this release name against that: {'; '.join(forbids)}. This is a warning:"
             " the door serves the command without that evidence" if forbids else "")
     assert read_door_supervisor.status(manager)["summary"] == f"door healthy{said}"
 
@@ -1879,8 +1879,8 @@ def test_a_read_handed_back_for_what_only_the_door_kept_back_blocks_the_switch(h
 
     refused = mcp(None, error="Error calling tool 'read_page': NOT_FOUND: no such page")
     found = asyncio.run(scenario([*part, "heat:a"], reply=refused))
-    unknown = ["not known yet: 0 of the 1000 comparisons that a switch needs",
-               "not known yet: 0 of the 100 different requests that a switch needs"]
+    unknown = ["not known yet: 0 of the 1000 comparisons that firm evidence has",
+               "not known yet: 0 of the 100 different requests that firm evidence has"]
     assert found["blocks_a_switch"] == unknown and found["only_the_door_kept_back"] == 0
     busy = mcp(None, error="Error calling tool 'read_page': COLLECTION_STORE_BUSY: ask again")
     assert asyncio.run(scenario([], reply=busy))["blocks_a_switch"] == unknown, "the worker had no answer to compare with"
@@ -1888,7 +1888,7 @@ def test_a_read_handed_back_for_what_only_the_door_kept_back_blocks_the_switch(h
     assert found["handed_back"] == {reason: {"count": 3, "share": 1.0}}
     assert found["blocks_a_switch"] == ["governance", *part.values(), *unknown] and found["only_the_door_kept_back"] == 1
     assert found["classes"]["only_the_door_kept_back"] == {"governance": 1, next(iter(part.values())): 1}
-    assert "what forbids a switch: governance differences; " in found["summary"]
+    assert "to weigh before a switch: governance differences; " in found["summary"]
     assert asyncio.run(scenario(None))["only_the_door_kept_back"] == 2
 
 

@@ -2420,7 +2420,7 @@ def op_bootstrap(
                 ),
                 "when": "the user shares a proof file (label, receipt, invoice, order, warranty): keep it that turn",
                 "custody": "original first; transcription beside, never instead; put the returned `cite` wikilink in your text",
-                "secrets": "keep identity, health and financial documents in full; never keep a payment card number, security code or password: ask for a covered copy and say why",
+                "secrets": "keep identity, health and financial documents and vouchers in full; a payment card, password, secret key or login code stays out until the person asks, as save_source says",
                 "fallback": {
                     "tool": "transfer_artifact",
                     "args": {"operation": "upload", "lane": "evidence", "scope": "<scope>", "category": "<category>"},
@@ -8026,8 +8026,11 @@ def op_get_video_frames(
     Returns:
         A metadata block {path, duration_sec, start_sec, end_sec,
         frame_count, frames: [{index, timestamp_sec}], candidates,
-        dedup_dropped, max_frames_effective, max_side_effective, and
-        not_shown when the call's byte limit left frames out} followed by
+        dedup_dropped, max_frames_effective, max_side_effective,
+        not_shown when the call's byte limit left frames out, and for a
+        window `spoken`, the transcript's lines in it (`before_window` marks
+        a line that began earlier and may have ended), and `about_spoken`,
+        what those lines and their absence mean} followed by
         one JPEG image content block per frame in `frames[].index` order.
 
     Errors:
@@ -8074,6 +8077,9 @@ def _video_frames_result(
     if not cloud_cell_module.cloud_mode_enabled():
         path = _released_frame_source(vault_root, path)
     video_frames_module = _video_frames_module()
+    window_of_words = (start_sec is not None or end_sec is not None) and not cloud_cell_module.cloud_mode_enabled()
+    if window_of_words:
+        from . import video_speech
     try:
         result = video_frames_module.get_frames(
             vault_root,
@@ -8085,6 +8091,16 @@ def _video_frames_result(
             at_sec=at_sec,
         )
     except video_frames_module.VideoFramesError as e:
+        if window_of_words and e.code == "NO_FRAME_IN_WINDOW":
+            words = video_speech.in_window(vault_root, path, start_sec, end_sec)
+            if words:
+                held = {"outcome": f"No picture comes with this window, only what the transcript has around it: {e.reason}",
+                        "path": path, "start_sec": start_sec, "end_sec": end_sec, "frame_count": 0, "frames": [], **words,
+                        "about_spoken": video_speech.ABOUT}
+                return fastmcp_types.ToolResult(
+                    content=[fastmcp_types.TextContent(type="text", text=json.dumps(held, ensure_ascii=False))],
+                    structured_content=held,
+                )
         raise ValueError(f"{e.code}: {e.reason}") from e
     meta = {
         "path": result.path,
@@ -8100,6 +8116,8 @@ def _video_frames_result(
         "max_frames_effective": result.max_frames_effective,
         "max_side_effective": result.max_side_effective or "original",
     }
+    if window_of_words:
+        meta.update(video_speech.in_window(vault_root, result.path, start_sec, end_sec), about_spoken=video_speech.ABOUT)
     if result.requested_sec is not None:
         # `timestamp_sec` is the frame's own time; this is the time asked for.
         meta["requested_sec"] = result.requested_sec
@@ -8494,6 +8512,7 @@ _SEARCH_NOTICE_RECENT = (
     "Some saved pages are still being indexed and may be missing from these results."
 )
 _SEARCH_NOTICE_WARMING = "Search is still starting up, so these results may miss related pages."
+_SEARCH_NOTICE_PICTURES_SKIPPED = "Pictures were not searched by what they show."
 _SEARCH_NOTICE_DEGRADED = "One search method failed, so these results may miss related pages."
 _SEARCH_NOTICE_BUDGET = (
     "Part of this search was skipped to stay within its time limit, so results may be incomplete."
@@ -8529,10 +8548,10 @@ def _search_notice(envelope: Mapping[str, Any]) -> str | None:
     # report either, though time ran out, and retrying is the remedy.
     if envelope.get("budget"):
         return _SEARCH_NOTICE_BUDGET
-    if components:
+    # A parser pass and a skipped picture search, warming or failed, each have their own notice.
+    if any(component != "clip" for component in components or ()):
         return _SEARCH_NOTICE_WARMING
-    # A parser pass is no failed lane: its own registry notice says it (`envelope["notice"]`).
-    if any(lane != PARSER_PASS_LANE for lane in envelope.get("degraded") or ()):
+    if any(lane != PARSER_PASS_LANE and lane != "clip" for lane in envelope.get("degraded") or ()):
         return _SEARCH_NOTICE_DEGRADED
     partial = envelope.get("partial_coverage") or ()
     if envelope.get("dimension_check") or find_module.PARTIAL_DIMENSION_SCAN in partial:
@@ -8748,10 +8767,16 @@ def _agent_search_reply(result: list | dict, *, internals: bool, vault_root: Pat
         if groups := envelope.get("dimension_groups"):
             envelope["dimension_groups"] = [dimension_display_module.recounted(group, released) for group in groups]
     partial = _search_notice(envelope)
-    if partial in (_SEARCH_NOTICE_WARMING, _SEARCH_NOTICE_BUDGET, _SEARCH_NOTICE_DEGRADED, _SEARCH_NOTICE_RECENT):
+    warming = envelope.get("warming")
+    components = warming.get("components") if isinstance(warming, Mapping) else None
+    pictures_skipped = "clip" in (envelope.get("degraded") or ()) or "clip" in (components or ())
+    picture_notice = _SEARCH_NOTICE_PICTURES_SKIPPED if pictures_skipped else None
+    if picture_notice or partial in (_SEARCH_NOTICE_WARMING, _SEARCH_NOTICE_BUDGET, _SEARCH_NOTICE_DEGRADED, _SEARCH_NOTICE_RECENT):
         read_door_module.left_to_record(read_door_module.CUT_SEARCH)
-    # A store-mode vault's registry notice (``op_find``) says another thing: both sentences stay.
-    notice = " ".join(sentence for sentence in (partial, envelope.pop("notice", None)) if sentence) or None
+    # Keep the registry notice from ``op_find`` alongside the search notices.
+    notice = " ".join(
+        sentence for sentence in (picture_notice, partial, envelope.pop("notice", None)) if sentence
+    ) or None
     dimension_check = envelope.get("dimension_check")
     # Read before the internals leave the envelope: stored pages are still being re-read during a parser pass.
     during_parser_pass = PARSER_PASS_LANE in (envelope.get("degraded") or ())
@@ -8874,6 +8899,19 @@ def _in_emitted_scheme(reply: Any) -> Any:
     """
     converted = context_refs.emitted_values(reply)
     return converted if type(reply) is dict or not isinstance(reply, dict) else type(reply)(converted)
+
+
+def _lost_a_section(node: Any) -> bool:
+    """Whether a recall reports anywhere that it lost its answer, a section or a lane."""
+    if isinstance(node, Mapping):
+        if (
+            node.get("state") == "unavailable"
+            or node.get("reason") in ("unavailable", "lane_failed")
+            or node.get("state_available") is False
+        ):
+            return True
+        return any(_lost_a_section(value) for value in node.values())
+    return isinstance(node, (list, tuple)) and any(_lost_a_section(value) for value in node)
 
 
 def op_activate_context(
@@ -9029,6 +9067,13 @@ def op_activate_context(
                         ),
                         # Recall answers a person: its lanes serve through a parser pass and say so (the registry notice).
                         store_read_module.serving_answers(),
+                        # After a restart the check of private paths can take minutes. `ensure_index` waits for it once
+                        # and briefly; a file that needs it anywhere else is left out, and the reply says so. A caller who
+                        # may not see everything waits as before: the gate on the way out needs the check for every page
+                        # that their reply names, and a note about a left out file would say that it is there.
+                        nullcontext(reserved_paths_module.IdentityWaitSkipped())
+                        if egress_module.caller_restricted(vault_root)
+                        else reserved_paths_module.without_identity_catalogue_wait() as path_check,
                     ):
                         if readiness_module.runtime_managed() and request_budget_module.current() is None:
                             bound_token = request_budget_module.set_current(
@@ -9088,26 +9133,53 @@ def op_activate_context(
                             ledger_reserve = subject_records.reserve(
                                 vault_root, turn, carrier_room - carried_reserve,
                             )
-                        packet = _op_activate_context_body(
-                            vault_root,
-                            turn,
-                            requested_chars,
-                            purpose=purpose,
-                            continuity=continuity,
-                            anchor=anchor,
-                            include_timings=include_timings,
-                            client=client,
-                            session=session,
-                            workspace=workspace,
-                            repository=repository,
-                            repositories=touched,
-                            conversation=bounded,
-                            observation_timings=observation_timings,
-                            trigger=trigger,
-                            intent_resolution=intent_resolution,
-                            reserved_chars=agenda_reserve + carried_reserve + ledger_reserve + later_turns,
-                            native_skills=vault_skills_module.bounded_native_names(native_skills),
-                        )
+                        def compile_packet() -> dict:
+                            return _op_activate_context_body(
+                                vault_root,
+                                turn,
+                                requested_chars,
+                                purpose=purpose,
+                                continuity=continuity,
+                                anchor=anchor,
+                                include_timings=include_timings,
+                                client=client,
+                                session=session,
+                                workspace=workspace,
+                                repository=repository,
+                                repositories=touched,
+                                conversation=bounded,
+                                observation_timings=observation_timings,
+                                trigger=trigger,
+                                intent_resolution=intent_resolution,
+                                reserved_chars=agenda_reserve + carried_reserve + ledger_reserve + later_turns,
+                                native_skills=vault_skills_module.bounded_native_names(native_skills),
+                            )
+
+                        from .cli_ops import OpError
+
+                        try:
+                            packet = compile_packet()
+                        except OpError as error:
+                            if not (path_check.refused and reserved_paths_module.is_identity_warming(error)):
+                                raise
+                            packet = None
+                        # A skipped wait may leave out single files, never a whole section or the answer. Where it
+                        # did, the recall runs again and waits for the check.
+                        if path_check.refused and (packet is None or _lost_a_section(packet)):
+                            with reserved_paths_module.with_identity_catalogue_wait():
+                                try:
+                                    waited = compile_packet()
+                                except OpError as error:
+                                    if packet is None or not reserved_paths_module.is_identity_warming(error):
+                                        raise
+                                    waited = None
+                            # A check that outlasts the wait can leave the second reply with nothing at all. The first
+                            # one then stands, with what it could read.
+                            if waited is not None and (packet is None or packet.get("abstained")
+                                                       or not waited.get("abstained")):
+                                packet = waited
+                                # A check that is still open may have left a file out of this reply as well.
+                                path_check.refused = not reserved_paths_module.identity_catalogue_ready(vault_root)
                         # Spend the reserved move before optional carriers share the public ceiling.
                         if isinstance(packet.get("budget"), dict):
                             packet["budget"]["limit_chars"] = requested_chars
@@ -9139,17 +9211,19 @@ def op_activate_context(
                         # A named page's ledger rides its lead, so a starved task context cannot drop it, and it is
                         # charged into its reserve before any carrier without one, so a full packet cannot either.
                         # The sums are decided under the purpose the request declared, as its citations are.
+                        # Names first, on a reader and a time of their own: a slow block takes none of it.
+                        with principal_module.declared_purpose_scope(purpose), activation_span("activation.row_names"):
+                            row_names = records_digest.lookup_names(
+                                vault_root, packet, str(turn or ""), bounded.focus or "", purpose=purpose,
+                            )
+                        if row_names is not None and row_names.groups:
+                            # A collection that a name reached can end without room for its rows, too.
+                            next_action_held = read_next_action.hold(packet, next_action_held)
                         # The ledger and the rows read the store through one shared reader slot and wall-clock bound.
                         with records_digest.open_reads(vault_root, purpose) as store_reads:
                             with principal_module.declared_purpose_scope(purpose), activation_span(
                                 "activation.subject_records"
                             ):
-                                row_names = records_digest.lookup_names(
-                                    vault_root, packet, store_reads, str(turn or ""), bounded.focus or "",
-                                )
-                                if row_names is not None and row_names.groups:
-                                    # A collection that a name reached can end without room for its rows, too.
-                                    next_action_held = read_next_action.hold(packet, next_action_held)
                                 listed = subject_records.for_packet(
                                     vault_root, packet, turn, _packet_leads(packet), store_reads,
                                 )
@@ -9242,6 +9316,8 @@ def op_activate_context(
 
                         if store_preview.pages_unavailable(vault_root):
                             packet["generation"]["collection_store"] = activation_result_module.UNAVAILABLE
+                        if path_check.refused:
+                            packet["generation"]["path_check"] = "running"
                     # Preserve the abstention's cause while recording any later omissions on budget-caused packets.
                     if packet.get("abstained") is False or "request_budget" in packet:
                         active_budget = request_budget_module.current()
@@ -10428,6 +10504,27 @@ def _without_readings(result: dict) -> dict:
     }
 
 
+#: The most characters of a page's notes that the first window of its text carries. A site's whole description fits.
+_WINDOW_NOTES_CHARS = 8_000
+_NOTES_CUT = "These notes are longer than shown. Read the page with include_raw for all of them."
+_NOTES_LEFT_OUT = "The page also has notes, such as a description. Read it without an offset to see them."
+
+
+def _notes_beside_window(served: str, offset: int) -> dict:
+    """What a window says of the notes of the page that `served` holds, such as a video's description.
+
+    No window shows them. The first one carries them, and a later one says that they are there.
+    """
+    notes = _preserve_module().preserved_notes(served)
+    if not notes:
+        return {}
+    if offset:
+        return {"notes_left_out": _NOTES_LEFT_OUT}
+    if len(notes) <= _WINDOW_NOTES_CHARS:
+        return {"notes": notes}
+    return {"notes": _preserve_module().cut_between_words(notes, _WINDOW_NOTES_CHARS), "notes_cut": _NOTES_CUT}
+
+
 def _window_extracted_text(vault_root: Path, result: dict, offset: int | None) -> dict:
     """Return one window of a long Source's extracted text instead of its whole body.
 
@@ -10435,7 +10532,8 @@ def _window_extracted_text(vault_root: Path, result: dict, offset: int | None) -
     one, without its origin carriers and with its unanswered references marked where the caller
     reads it so: positions count the stored text, and a window never shows what the release
     withheld. The window is part of the page, not the
-    page, so it carries no `content_hash` and cannot guard a write of the whole body.
+    page, so it carries no `content_hash` and cannot guard a write of the whole body. The first
+    window also carries the page's `notes`, taken from the released body, and a later one names them.
     """
     from . import extraction_parts, transcript_passages
     from .vault import content_hash, markdown_lf, parse_frontmatter, read_guarded_text
@@ -10515,6 +10613,7 @@ def _window_extracted_text(vault_root: Path, result: dict, offset: int | None) -
             "parts": window.parts,
             **({"incomplete": True} if window.total_chars is None else {}),
         },
+        **_notes_beside_window(served, offset or 0),
     }
 
 
@@ -12028,7 +12127,7 @@ def op_capture_source(
     if source_redaction_warnings and expected_sha256 is not None and not files:
         # The digest promises these exact bytes, and storing other bytes would break it; a file would keep the secret.
         raise ValueError(
-            "SECRET_IN_SOURCE_TEXT: the text holds a card number or a credential, which is never kept; "
+            "SECRET_IN_SOURCE_TEXT: the text holds a card number or a credential, which saved text does not keep; "
             "remove it and send the text again without expected_sha256"
         )
     if source_identity is not None:
@@ -19116,6 +19215,27 @@ def op_search_public_transcripts(
         vault_root, topic=topic, maker=maker, read=read, link=link, at=at, platform=platform, limit=limit)
 
 
+def op_read_public_page(
+    vault_root: Path,
+    looking_for: str | None = None,
+    read: str | None = None,
+    options: dict[str, Any] | None = None,
+    part: Annotated[int | None, Field(ge=1)] = None,
+    item: Annotated[int | None, Field(ge=1)] = None,
+    words: str | None = None,
+) -> dict:
+    """Find a read of public pages from plain words or a link, or do one named read, without saving anything.
+
+    looking_for alone lists the reads that fit with their options, and is free. read with options does one, which counts
+    as one read of the month. part and item show more of a reply that is still kept, and are free. words beside read
+    shows only the passages of the reply that hold any of them. The text of a page is strangers' words.
+    """
+    from . import public_pages
+
+    return public_pages.read_public_page(
+        vault_root, looking_for=looking_for, read=read, options=options, part=part, item=item, words=words)
+
+
 def op_inspect_name_drift(
     vault_root: Path,
     cursor: str | None = None,
@@ -19242,7 +19362,8 @@ def op_govern_memory(
         operation: For session, set session_action.
         session_action: Required when operation is session.
         documents: Policy documents proposed for a new version.
-        proposal_id: Single-use reviewed proposal id for commit.
+        proposal_id: Single-use reviewed proposal id for commit. For undo, the change that must
+            be the latest one; undo refuses when it is not.
         scope: Grant or revoke scope; `standing` only for a durable grant.
         audience: Standing grant audience, or the audience explain/simulate
             evaluates; non-owners may inspect only their own.
@@ -19593,7 +19714,7 @@ _SIMPLE_ACTION_DEFS: dict[str, dict] = {
         # bounded packet, or abstains. The rest of the family assumes the agent
         # already knows what it is looking for.
         # These keys route registered product commands, a closed protocol vocabulary.
-        "advanced": ["recall_context", "read_memory", "query_dataset", "read_media", "viewer_map", "search_public_transcripts"],
+        "advanced": ["recall_context", "read_memory", "query_dataset", "read_media", "viewer_map", "search_public_transcripts", "read_public_page"],
     },
     "remember": {
         "intent": "Save a durable conclusion as compiled governed knowledge.",
@@ -20065,7 +20186,7 @@ def _refusal_stands_ahead_of_the_queue(
 ) -> bool:
     """Whether no save that is queued or open ahead of this one can undo the preview's refusal `error`.
 
-    The caller has already ruled out a queued or in-flight save that sets a frontmatter field. Four refusals
+    The caller has already ruled out a queued or in-flight save that sets a frontmatter field. Five refusals
     are certain on that ground, each by what it reads:
 
     - the barrier's refusal of a generic relation or a plain link, which reads the page's status and the
@@ -20078,7 +20199,11 @@ def _refusal_stands_ahead_of_the_queue(
       Both read the page that the call names, so for a title or a bare file name they stand only while no save
       may make that name mean another page;
     - a cited source that resolves to no captured material, which a save that adds a page may supply, so it
-      stands only while none is open, accepted since the mark, or in flight (`Command.creates_no_page`).
+      stands only while none is open, accepted since the mark, or in flight (`Command.creates_no_page`);
+    - an edit whose page has no compiled type in a folder that needs one, which the page's path, its type and the
+      note-type registry decide (`semantic_contract.compiled_structure_finding`). A preview raises it only for a typed
+      tool; the grouped edit's preview reports it in its result, so that edit is left to the replay. A title or a bare
+      file name stands as it does for the kind.
     """
     from . import save_answer, write_intake
 
@@ -20093,6 +20218,9 @@ def _refusal_stands_ahead_of_the_queue(
         isinstance(cause, observe_memory_module.ObserveMemoryError)
         and code in _REGISTRY_REFUSALS and not cause.reads_target_unit
         for code, cause in codes
+    ) and not any(
+        finding.code == "COMPILED_TYPE_MISMATCH"
+        for _code, cause in codes for finding in getattr(cause, "validation_findings", None) or ()
     ):
         return False
     raw = str(arguments.get("path") or "").strip()
@@ -20509,10 +20637,40 @@ def refusal_before_waiting(command: Command, vault_root: Path, arguments: Mappin
 _DECLARED_REFUSAL_SECONDS = 0.5
 
 
-def _unreviewed_profile_observation_refusal(
+def _frontmatterless_page_refusal(
+    vault_root: Path, arguments: Mapping[str, Any], resolved: str,
+) -> Exception | None:
+    """The `FRONTMATTER_REQUIRED` refusal that an observation's commit gives the page `resolved`, or None.
+
+    The page is loaded first as the commit loads it, so the save's own preview runs only for a page that it refuses
+    at that same step, before it reads anything else.
+    """
+    def requires_frontmatter(error: Exception) -> bool:
+        return any(getattr(cause, "code", None) == "FRONTMATTER_REQUIRED"
+                   for cause in relation_barrier_module.causes(error))
+
+    try:
+        edit_module.load_editable(vault_root, resolved)
+    except edit_module.EditError as error:
+        if not requires_frontmatter(error):
+            return None
+    else:
+        return None
+    try:
+        _preview_observe_memory(vault_root, {**arguments, "path": resolved})
+    except Exception as error:  # noqa: BLE001 - any other refusal is the commit's to give
+        return error if requires_frontmatter(error) else None
+    return None
+
+
+def _observed_page_refusal(
     vault_root: Path, arguments: Mapping[str, Any], budget: Any,
 ) -> Exception | None:
-    """The `PROFILE_PREVIEW_REQUIRED` refusal that an observation's commit gives a profile page, or None.
+    """The refusal that an observation's commit gives for what the page it names is now, or None.
+
+    It gives the first of three, in the commit's order: the page has no front matter (`FRONTMATTER_REQUIRED`); a new
+    unit's kind is not one that the registry admits for the page's project and type (`UNSUPPORTED_SEMANTIC_KIND`),
+    which needs no corpus here; the page is a profile (`PROFILE_PREVIEW_REQUIRED`).
 
     A commit that changes a profile page needs the transition token of its preview (`require_profile_preview`,
     which `semantic_writes.preflight_existing` runs), so a call without one is refused when the page it names is a
@@ -20520,11 +20678,11 @@ def _unreviewed_profile_observation_refusal(
     built here, and the page's write admission, as the commit's own resolution does (`_unknown_target_page_refusal`).
     A unit reference can move the call to another page, so it is left to the replay.
 
-    The refusal reads the page's type and the registry that makes a type a profile, and a title can name another
-    page once a save adds one. So it stands only while no queued or in-flight save may set a frontmatter field of
-    any page, with no narrowing to the pages that hold a declaration: the save may set this very page's type. For
-    a title or a bare file name it stands only while no save open or accepted since the mark may add a page that
-    the name could mean either.
+    Each refusal reads the page's front matter, and the last two a registry, and a title can name another page once
+    a save adds one. So it stands only while no queued or in-flight save may set a frontmatter field of any page,
+    with no narrowing to the pages that hold a declaration: the save may give this very page its front matter or its
+    type. For a title or a bare file name it stands only while no save open or accepted since the mark may add a page
+    that the name could mean either.
     """
     from . import save_answer, write_intake
 
@@ -20550,11 +20708,24 @@ def _unreviewed_profile_observation_refusal(
                 vault_root, raw, prefer=page_names_module.prefer_editable, field="path", resolver_for=lambda: resolver,
                 by_stem=True,
             )
-            source, _guard = vault.read_guarded_text(vault_root, vault_root / edit_module.admitted_target(vault_root, resolved))
-            semantic_writes_module.require_profile_preview(
-                vault_root, vault.parse_frontmatter(source)[0].get("type"), previewed=False,
-                step=observe_memory_module.profile_preview_step(str(leaf["operation"]).strip().lower()),
-            )
+            rel_path = edit_module.admitted_target(vault_root, resolved)
+            source, _guard = vault.read_guarded_text(vault_root, vault_root / rel_path)
+            frontmatter = vault.parse_frontmatter(source)[0]
+            operation = str(leaf["operation"]).strip().lower()
+            if not frontmatter:
+                refusal = _frontmatterless_page_refusal(vault_root, arguments, resolved)
+            if refusal is None and observe_memory_module.names_a_rich_kind(leaf["kind"]) and (
+                observe_memory_module.writes_new_unit(
+                    operation, validate_only=False, unit=leaf["unit"], unit_ref=leaf["unit_ref"])
+            ):
+                unsupported = observe_memory_module.new_unit_kind_refusal(
+                    vault_root, rel_path, frontmatter, kind=leaf["kind"], category=leaf["category"])
+                refusal = None if unsupported is None else unsupported.leaf_error()
+            if refusal is None:
+                semantic_writes_module.require_profile_preview(
+                    vault_root, frontmatter.get("type"), previewed=False,
+                    step=observe_memory_module.profile_preview_step(operation),
+                )
     except semantic_writes_module.SemanticWriteError as error:
         refusal = observe_memory_module.ObserveMemoryError(error.code, error.reason).leaf_error()
     # `ReadBudgetExhausted` is a `BaseException` on purpose, so `Exception` alone lets it escape the intake and lose the save.
@@ -20916,7 +21087,7 @@ def _observation_source_refusal(vault_root: Path, arguments: Mapping[str, Any], 
     return (
         _edited_source_refusal(vault_root, arguments, lambda error: observe_memory_module.page_refusal(error).leaf_error())
         or _unknown_observed_page_refusal(vault_root, arguments, budget)
-        or _unreviewed_profile_observation_refusal(vault_root, arguments, budget)
+        or _observed_page_refusal(vault_root, arguments, budget)
     )
 
 
@@ -20958,7 +21129,8 @@ def declared_refusal_before_queueing(
     `refusal_before_queueing` decides from the arguments alone. This one reads the vault, so the intake runs it only for a save
     that is about to queue. Every read shares one budget, and an answer after it queues the save. It checks
     the target that the commit refuses first (`_TARGET_REFUSALS`: a page or collection title that names nothing, an
-    observation of a profile page sent without its reviewed preview), then what a collection or the note types
+    observation of a profile page sent without its reviewed preview, of a page without front matter, or of a kind
+    that the page's registry does not admit), then what a collection or the note types
     declare (`_declared_value_refusal`), then the generic relation that a `remember` or an `observe_memory` save
     names in its own lines (`_generic_line_refusal`), then what the save's own preview refuses (`_added_relation_refusal`):
     the generic relation or plain link that a `remember` or an `edit_memory` save adds, a cited source that
@@ -21120,6 +21292,7 @@ _SPEC: tuple[tuple, ...] = (
     ("inspect_captured_sources", op_inspect_captured_sources, 1, False, False, None, _MCRC),
     ("inspect_source_url", op_inspect_source_url, 1, False, False, None, _MCRC),
     ("search_public_transcripts", op_search_public_transcripts, 1, False, False, None, _MCRC),
+    ("read_public_page", op_read_public_page, 1, False, False, None, _MCRC),
     ("inspect_name_drift", op_inspect_name_drift, 1, False, False, None, _MCRC),
     ("bootstrap", op_bootstrap, 1, False, False, None, _MCRC),
     ("search", op_search, 1, False, False, "query", _MCRC),
@@ -21252,6 +21425,16 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
             "public_title": "Find Sources saved under a web address",
             "surface": "advanced",
             "actions": ("review",),
+            "first_run_safe": True,
+        },
+    ),
+    (
+        "read_public_page", op_read_public_page, 1, False, False, None, _MCRC,
+        ("read_public_page",),
+        {
+            "public_title": "Read a public page",
+            "surface": "primary",
+            "actions": ("ask",),
             "first_run_safe": True,
         },
     ),
@@ -22174,6 +22357,11 @@ CLOUD_SURFACE_EXCLUSIONS = MappingProxyType(
                 lifted_when="a later change adds search through the Cloud supplier",
             ),
             SurfaceExclusion(
+                command="read_public_page",
+                reason="A Cloud cell holds no key for the outside service, and the broker does not read for it yet.",
+                lifted_when="the artifact broker does the reads of public pages",
+            ),
+            SurfaceExclusion(
                 command="read_media",
                 reason=(
                     "This cell has not selected the on-demand frame or image-view engine."
@@ -22312,10 +22500,11 @@ def product_commands_for(
 
 
 def _unsearchable() -> set[str]:
-    """`search_public_transcripts` where no provider row of this deployment has its search on."""
-    from . import video_research
+    """The tools for public sites that this deployment cannot serve: no search is on, or no page can be read."""
+    from . import public_pages, video_research
 
-    return set() if video_research.available() else {"search_public_transcripts"}
+    served = {"search_public_transcripts": video_research, "read_public_page": public_pages}
+    return {name for name, module in served.items() if not module.available()}
 
 
 def _without_cloud_withheld_actions(command: Command) -> Command:

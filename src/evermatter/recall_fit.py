@@ -77,6 +77,8 @@ _STEPS: tuple[tuple[str, str | int], ...] = (
 )
 #: The steps that take a find or an owed line: the notices on earlier saves take a shorter form for these.
 _WANTED = (*_STEPS[_STEPS.index((_STANCE, _HALF)):], ("records", _LEAD))
+#: The sentence that counts the missing lines: its long form, above its short one and none.
+_LONG = 2
 #: The blocks that hold what this turn reached.
 _REACHED = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the activation reply.
     "records", "subject_records", "positions", "task_context", "standing_rules", "anchors", "ambiguity", "turn_slice",
@@ -98,10 +100,11 @@ _LISTS: Mapping[str, tuple[str, ...]] = {
     "records": ("entries",), "subject_records": ("entries",),
 }
 
-#: The forms of the status, each shorter than the one before and holding its changes too: whole, the agenda as its
-#: counts, and one short sentence each for summary, limits and next step. A shorter one serves only when it lets the
-#: reply hold more of what `_Cutting._held` counts.
-_WHOLE, _COUNTS, _SHORT = _FORMS = range(3)
+#: The forms of the status, each shorter than the one before and holding its changes too: whole, the agenda without the
+#: dated rows that carry no mark, then without its agreed follow-ups too, then as its counts, and one short sentence each
+#: for summary, limits and next step. A shorter one serves only when it lets the reply hold more of what `_Cutting._held`
+#: counts. The two forms with marked rows exist only for an agenda that marks some: nothing else warns of what ends.
+_WHOLE, _MARKED, _RAISED, _COUNTS, _SHORT = _FORMS = range(5)
 #: What the agenda keeps as counts.
 _AGENDA_COUNTS = ("available", "reason", "day", "counts", "cut", "unchecked")  # nosemgrep: ep-word-set -- closed fields of the agenda block.
 #: Its rows for the day, and what each keeps in its short form.
@@ -137,6 +140,7 @@ _LIMIT_AGENDA_SOME = "The agenda shows only some items of <names>, and counts fo
 #: What both leave out where all agreed follow-ups left with their count. No sentence names them without their rule: an
 #: agent took a count alone as leave to mention the items in a crisis.
 _AGENDA_REST = ", and counts for the rest"
+_LIMIT_AGENDA_MARKED = "The agenda shows only the most urgent items of <names>, and counts the rest."
 _SHORT_LEADS = "Memory found <n>."
 _SHORT_LIMIT = "More may still be in memory."
 #: The same after a recall that was incomplete, where the fit itself cut no rows.
@@ -226,6 +230,8 @@ def fit(
     best: Fitted | None = None
     held, kept = (0 if work.reached else -1, False, False), {}
     for form in _FORMS:
+        if form in (_MARKED, _RAISED) and not work.marks:
+            continue
         found = work.fitted(form)
         if found is None:
             continue
@@ -270,13 +276,14 @@ class _Cutting:
         self.steps: list[tuple[str, str | int]] = [(name, _GONE) for name in self.named if name not in ordered] + [
             step for step in _STEPS if step[0] in self.full]
         if "records" in self.forms:
-            # Rows that hold a name from the turn are what it asks for: they stand above every owed line, and the call that
-            # reads them above everything.
+            # A row that the message names by its title is worth every owed line and every lead but the first, and
+            # its call goes last of all.
             self.steps[self.steps.index(("records", _GONE))] = ("records", _NAMED)
-            later = _STEPS[_STEPS.index((_LEADS, 1)):]
-            place = next((at for at, step in enumerate(self.steps) if step in later), len(self.steps))
+            first = (_LEADS, _GONE)
+            place = self.steps.index(first) if first in self.steps else len(self.steps)
             self.steps.insert(place, ("records", _LEAD))
         self.reached = [name for name in self.named if name in _REACHED and _items(packet[name], name)]
+        self.marks = _marks(packet.get("agenda"))
         self.leads = _LEADS in self.reached and _items(packet[_LEADS], _LEADS)[0] != _APPROACHES
         #: The steps of the shortest status, where the first lead yields last: no shorter form is left to make it room.
         gone = (_LEADS, _GONE)
@@ -309,7 +316,7 @@ class _Cutting:
         if part == _DETAILS:
             return int(_day_in_short(block) != block)
         if part == _COUNTED:
-            return _SHORT if self.owed or _STANCE in self.named else 0
+            return _LONG if self.owed or _STANCE in self.named else 0
         if part == _DURABLE:
             return int(_POLICY in self.named and prominence.CAPTURE_DURABLE_KEY in block)
         items = max(len(_items(block, part)), 1)
@@ -338,8 +345,8 @@ class _Cutting:
         """How much a reply holds of what it should, the most wanted first, to compare the forms of the status by.
 
         That is how many of four it holds: something that the turn reached, the first lead, a rule in force, a row found
-        by its name. Then the lead before the row, and the row before the rule. A standing line is none of them: it answers
-        no question.
+        by its name. Then the lead before the others, and the row before the rule. A standing line is none of them: it
+        answers no question.
         """
         reached = [name for name in self.reached if levels[name]]
         # The first lead is the block's first item, so any level holds it.
@@ -505,8 +512,9 @@ class _Cutting:
             counted = _follow_ups_counted(block) if levels.get(_AGREED) else None
             if form >= _COUNTS:
                 return _agenda_less(block, _AGENDA_COUNTS, counted=counted)
-            less = _agenda_less(block, _AGENDA_DAY, _later_rows(block)[:levels.get(_LATER, 0)], counted)
-            return less if levels.get(_DETAILS, 1) else _day_in_short(less)
+            less = _agenda_less(block, _AGENDA_DAY, _later_rows(block)[:levels.get(_LATER, 0)], counted, marked=True)
+            less = less if levels.get(_DETAILS, 1) else _day_in_short(less)
+            return less if form == _WHOLE else _agenda_in(less, form)
         if name == _PROFILES and name in self.named:
             return self._profiles(block, levels)
         if name not in self.full or levels[name] == self.full[name]:
@@ -540,7 +548,7 @@ class _Cutting:
 
     def _missing(self, levels: Mapping[str, int], form: int) -> list[str]:
         """The sentence that counts the standing lines which the reply lacks; nothing where it lacks none or has no room."""
-        level = min(levels.get(_COUNTED, 0), _SHORT - form)
+        level = min(levels.get(_COUNTED, 0), 0 if form == _SHORT else 1 if form == _COUNTS else _LONG)
         lines = self.stance[levels.get(_STANCE, 0):]
         entries = [self.profiles[place] for place in self.owed[levels.get(_PROFILES, 0):]]
         gone = [*lines, *(line for entry in entries for line in entry["lines"])]
@@ -549,7 +557,7 @@ class _Cutting:
             return []
         subjects = ", ".join([*(str(entry["label"]) for entry in entries), *([_EVERY_CHAT] if lines else [])])
         pages = [] if self.grows else list(dict.fromkeys(_page(line) for line in gone))
-        return [_lines_missing(len(gone), bound, subjects, pages, short=level < _SHORT)]
+        return [_lines_missing(len(gone), bound, subjects, pages, short=level < _LONG)]
 
     def _at(self, name: str, block: Any, level: int) -> Any:
         """`block` in its form of this `level`, or with its first `level` items."""
@@ -764,6 +772,29 @@ def _points_nowhere(action: Mapping[str, Any], trimmed: Mapping[str, Any]) -> bo
     return bool(blocks) and not any(holds(name) for name in blocks)
 
 
+def _marks(block: Any) -> bool:
+    """Whether the agenda marks rows for the agent to raise."""
+    return isinstance(block, Mapping) and "raise_rule" in block
+
+
+def _agenda_in(block: Any, form: int) -> Any:
+    """The agenda in a form that keeps the rows to raise: without the other dated rows, then without the agreed
+    follow-ups too."""
+    if not _marks(block):
+        return block
+    dated = {part: [row for row in block[part] if row.get("raise")] for part in agenda.PARTS if isinstance(block.get(part), list)}
+    gone = sum(len(block[part]) - len(rows) for part, rows in dated.items())
+    if form == _MARKED:
+        short = {key: value for key, value in block.items() if key not in dated}
+    else:
+        short = {**_agenda_less(block, _AGENDA_COUNTS), "raise_rule": block["raise_rule"]}
+    short.pop("cut", None)
+    if cut := {**(block.get("cut") or {}), **({"rows": int((block.get("cut") or {}).get("rows") or 0) + gone} if gone else {})}:
+        short["cut"] = cut
+    short |= {part: rows for part, rows in dated.items() if rows}
+    return short if short != dict(block) else block
+
+
 def _later_rows(block: Any) -> list[tuple[str, int]]:
     """The places of the agenda's rows beyond the day, in the order in which they come back: that of the block's own parts.
     A part without rows is one place, and the first follow-up brings the rule on when to raise them. Follow-ups that the
@@ -773,7 +804,11 @@ def _later_rows(block: Any) -> list[tuple[str, int]]:
     for name, part in block.items() if isinstance(block, Mapping) else ():
         if name not in _AGENDA_DAY and part != counted:
             rows = part.get("rows") if isinstance(part, Mapping) else part
-            places += [(name, index) for index in range(len(rows) if isinstance(rows, list) and rows else 1)]
+            if not isinstance(rows, list) or not rows:
+                places.append((name, 0))
+                continue
+            # A row to raise never leaves by a step, so it takes no place.
+            places += [(name, index) for index in range(sum(not row.get("raise") for row in rows))]
     return places
 
 
@@ -781,7 +816,9 @@ def _day_in_short(block: Any) -> Any:
     """The agenda with its rows for the day in their short form."""
     if not isinstance(block, Mapping):
         return block
-    return {name: [{key: row[key] for key in _DAY_ROW if key in row} for row in part] if name in _DAY_ROWS else part
+    return {name: [
+                row if row.get("raise") else {key: row[key] for key in _DAY_ROW if key in row} for row in part
+            ] if name in _DAY_ROWS else part
             for name, part in block.items()}
 
 
@@ -797,6 +834,7 @@ def _follow_ups_counted(block: Any) -> dict[str, Any] | None:
 
 def _agenda_less(
     block: Any, kept: Collection[str], later: Sequence[tuple[str, int]] = (), counted: Mapping[str, Any] | None = None,
+    *, marked: bool = False,
 ) -> Any:
     """The agenda with only the fields in `kept` and the rows in `later`, or as it is when it has no other. The rows that
     leave join its count of cut rows. Agreed follow-ups without a row stay as `counted`, or leave with their count, which
@@ -808,8 +846,13 @@ def _agenda_less(
         count = stay[name]
         if name in kept:
             short[name] = part
+        elif isinstance(part, list):
+            raised = marked and any(row.get("raise") for row in part)
+            if count or raised:
+                others = itertools.count()
+                short[name] = [row for row in part if (marked and row.get("raise")) or next(others) < count]
         elif count:
-            short[name] = part[:count] if isinstance(part, list) else _fewer_follow_ups(part, count)
+            short[name] = _fewer_follow_ups(part, count)
         if name in agenda.PARTS and isinstance(part, list):
             rows += len(part) - len(short.get(name, ()))
     if counted and agenda.AGREED_UNDATED not in short:
@@ -838,18 +881,28 @@ def _fewer_follow_ups(part: Any, count: int) -> Any:
 
 def _agenda_shows(was: Mapping[str, Any], now: Mapping[str, Any], form: int) -> str:
     """What a reply says of the agenda that it cut from `was` to `now`, in place of the engine's sentence on its items."""
-    short = form == _WHOLE and any(now.get(name) != was.get(name) for name in _DAY_ROWS)
-    if form == _COUNTS:
+    if form >= _COUNTS:
         shows = _LIMIT_AGENDA_COUNTS
-    elif not (later := _later_rows(now)):
-        shows = _LIMIT_AGENDA_TITLES if short else _LIMIT_AGENDA_DAY
     else:
-        # Where every row is there, the engine's sentence holds.
-        shows = recall_summary._LIMIT_PLANNING_AGENDA if later == _later_rows(was) and short else _LIMIT_AGENDA_SOME  # noqa: SLF001
-        shows += _LIMIT_AGENDA_NO_DATES * short
+        short = any(now.get(name) != was.get(name) for name in _DAY_ROWS)
+        later = _later_rows(now)
+        if _marks(now):
+            lost = _dated_rows(now) < _dated_rows(was)
+            shows = _LIMIT_AGENDA_MARKED if lost else recall_summary._LIMIT_PLANNING_AGENDA + _LIMIT_AGENDA_NO_DATES * short  # noqa: SLF001
+        elif not later:
+            shows = _LIMIT_AGENDA_TITLES if short else _LIMIT_AGENDA_DAY
+        else:
+            # Where every row is there, the engine's sentence holds.
+            shows = recall_summary._LIMIT_PLANNING_AGENDA if later == _later_rows(was) and short else _LIMIT_AGENDA_SOME  # noqa: SLF001
+            shows += _LIMIT_AGENDA_NO_DATES * short
     if len({bool((block.get("counts") or {}).get(agenda.AGREED_UNDATED)) for block in (was, now)}) > 1:
         shows = shows.replace(_AGENDA_REST, "")
     return shows
+
+
+def _dated_rows(block: Mapping[str, Any]) -> int:
+    """How many dated rows the agenda shows."""
+    return sum(len(block[part]) for part in agenda.PARTS if isinstance(block.get(part), list))
 
 
 def _agenda_said(sentence: str, shows: str) -> str:

@@ -155,6 +155,8 @@ The rows, the two ends and the pages whose links a page counts follow the Python
 
 **A caller with limited access.** The engine refuses such a caller before it opens the snapshot, whatever the page holds. It refuses in the same way when an access rule or a policy hides any page. So no count, order, notice, size or time of an engine reply can depend on a link that the caller may not see. Python answers these callers under D2 and D5.
 
+**One unit.** A read of one unit shows the links that start from it in `stored_relationships`, or says that it could not look, as `_unasked_stored_relationships` does. The same rules for an end decide, and the same cases below stay with Python.
+
 **What stays with Python.** Each of these cases has a reason of its own, and the engine gives no shorter list in place of it:
 
 | Reason | The case | Why |
@@ -163,7 +165,7 @@ The rows, the two ends and the pages whose links a page counts follow the Python
 | `link_place` | An end of a link lies outside the folders whose pages the engine serves | The store does not say which rules hold there |
 | `link_page` | A page at an end holds text or frontmatter that the engine does not read as Python does, or its line has a name that an address reads in another way | The engine cannot tell whether the line stands |
 | `link_correction` | The corrections of a Source do not form one plain line of intact receipts | Python then finds the one that speaks |
-| `unit_links` | The read of one unit that has stored links | That reply names links in another form, which this change does not alter |
+| `unit_links` | The read of one unit, of a store that has no table of stored links | Python says that it could not look |
 
 A page at an end that still waits for the parser is no such case. Its direction is unchecked, as in Python.
 
@@ -222,7 +224,7 @@ An undo of the Python part removes the field and leaves no trace in the store.
 
 ## Coverage
 
-G is the `get-payload-shape` delta, E is `epistemic-graph` and S is `semantic-write-contract`.
+G is the `get-payload-shape` delta, E is `epistemic-graph`, S is `semantic-write-contract` and B is `agent-bootstrap-contract`.
 
 | Requirement | Scenario | Task |
 |---|---|---|
@@ -329,6 +331,10 @@ G is the `get-payload-shape` delta, E is `epistemic-graph` and S is `semantic-wr
 | | A source link to a note that is no captured material still needs a rich kind | 5.1 |
 | | A mixed call does not half-apply | 5.1 |
 | | A rich unit edited without its kind keeps its relations on the unit | 5.1 |
+| B: Bootstrap Teaches The Semantic Unit Language | Bootstrap covers the whole language | unchanged |
+| | Generic agent can author and retrieve observations | unchanged |
+| | Bootstrap does not teach automatic semantics | unchanged |
+| | Bootstrap names the provenance exception | 5.3 |
 
 ## Existing names
 

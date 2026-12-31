@@ -1,5 +1,6 @@
 import json
-from contextlib import contextmanager
+import time
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,12 +17,15 @@ from evermatter import (
     recall_summary,
     record_word_recall,
     records_digest,
+    request_budget,
     row_name_index,
     row_name_recall,
     row_names,
 )
 from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine.errors import QueryError
 
+SECONDS = row_name_recall.SECONDS
 BOOKS = {"title": "Shelf", "key": ["code"], "fields": {"code": "integer", "label": "string", "city": "string"},
          "rows": [{"code": i, "label": label, "city": "Silver Lake City"} for i, label in enumerate((
              "The Lantern's Hour", "Quillmere", "Sailing", "Dr. Quill's Clinic", "青空文庫", "1984",
@@ -43,9 +47,10 @@ def recall(root, turn, *leads, focus="", **more):
     packet = packet_of(*leads, **more)
     if not leads:
         packet["turn_slice"]["state"] = "empty"
-    with request_scope(owner_principal(surface="mcp")), records_digest.open_reads(root) as reads:
+    with request_scope(owner_principal(surface="mcp")), ExitStack() as stack:
+        names = records_digest.lookup_names(root, packet, turn, focus)
+        reads = stack.enter_context(records_digest.open_reads(root))
         held = read_next_action.attach(packet, turn=turn)
-        names = records_digest.lookup_names(root, packet, reads, turn, focus)
         if names is not None and names.groups:
             held = read_next_action.hold(packet, held)
         cuts = records_digest.for_packet(root, packet, reads, turn=turn, focus=focus, names=names)
@@ -176,6 +181,92 @@ def test_a_name_that_was_finished_survives_the_end_of_the_time(library, monkeypa
     assert sum(map(len, names.found.matches.values())) == 1 and names.found.state == record_word_recall.INCOMPLETE
 
 
+def test_a_count_of_the_pages_that_fails_or_takes_the_time_loses_no_written_name(library, monkeypatch):
+    """The count of a two-word name's words can fail, or run past its bound. The turn writes the name as the row does."""
+    turn = "which shelf holds The Lantern's Hour now?"
+    clock = [0.0]
+
+    def fails(*_):
+        raise RuntimeError("no count")
+
+    for count in (fails, lambda *_: clock.__setitem__(0, 1e6), lambda *_: clock.__setitem__(0, 1e6) or frozenset({"lantern"})):
+        clock[0] = 0.0
+        with monkeypatch.context() as patched:
+            patched.setattr(record_word_recall, "_uncommon", count)
+            patched.setattr(row_name_recall, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+            packet = recall(library, turn)
+        assert labels(packet) == ["The Lantern's Hour"]
+        assert recall_summary._LIMIT_NAMES_UNCHECKED in " ".join(packet["limits"])
+
+
+def test_the_lookup_of_names_has_a_time_of_its_own(library, monkeypatch):
+    """A block whose own time is as good as gone still gets the names, and says that it could not read the rows."""
+    settings = records_digest.settings_for(library)
+    monkeypatch.setattr(records_digest, "settings_for", lambda _: replace(settings, deadline_s=1e-9))
+    with request_scope(owner_principal(surface="mcp")):
+        names = records_digest.lookup_names(library, packet_of(), "have we watched Quillmere?", "")
+    assert [group.text for held in names.groups.values() for group in held] == ["Quillmere"]
+
+
+@pytest.mark.parametrize("slow", ["_uncommon", "_leaves_rows_out"])
+def test_a_time_that_ends_before_the_reader_closes_loses_no_finished_name(library, monkeypatch, slow):
+    """Defect: the reader ends with an error once its time is over, and that error dropped the names."""
+    monkeypatch.setattr(row_name_recall, "SECONDS", 1.0)
+    late = lambda *_: time.sleep(1.1)  # noqa: E731
+    monkeypatch.setattr(record_word_recall if slow == "_uncommon" else row_name_recall, slow, late)
+    if slow != "_uncommon":
+        monkeypatch.setattr(record_word_recall, "_uncommon", lambda *_: frozenset())
+    with request_scope(owner_principal(surface="mcp")):
+        names = records_digest.lookup_names(library, packet_of(), "which shelf holds The Lantern's Hour now?", "")
+    assert [group.text for held in names.groups.values() for group in held] == ["The Lantern's Hour"]
+
+
+@pytest.mark.parametrize("unread", ["skipped", "refused"])
+def test_a_recall_without_time_for_the_rows_gives_the_call_that_finds_them(library, monkeypatch, unread):
+    """Defect: with no time left for the rows, the reply said nothing of the collection, or gave a call that lists it."""
+    turn = "which shelf holds The Lantern's Hour now?"
+    with request_scope(owner_principal(surface="mcp")):
+        names = records_digest.lookup_names(library, packet_of(), turn, "")
+        if unread == "skipped":
+            monkeypatch.setattr(records_digest, "_window", lambda *_: 0.0)
+        else:
+            monkeypatch.setattr(records_digest, "_read_held", lambda *_, **__: (_ for _ in ()).throw(QueryError("QUERY_TIMEOUT")))
+        packet = packet_of()
+        cuts = records_digest.for_packet(library, packet, None, turn=turn, names=names)
+    [entry] = entries(packet)
+    assert entry["state"] == ("header" if unread == "skipped" else "unavailable") and "rows" not in entry
+    assert entry["collection"]["title"] == "Shelf" and "The Lantern's Hour" in entry["summary"]
+    assert [(cut.arguments["action"], cut.arguments["title"]) for cut in cuts] == [("find_title", "The Lantern's Hour")]
+    # A block without room for the entry says so in its state, and the row was found all the same.
+    for state in (entry["state"], "no_room", "omitted"):
+        entry["state"] = state
+        recall_summary.attach(packet)
+        assert packet["user_summary"].startswith("Memory found rows in Shelf"), (state, packet["user_summary"])
+
+
+@pytest.mark.parametrize("left, lookup", [(9.0, 1.0), (1.9, 0.5), (1.2, 0.06)])
+def test_the_lookup_of_names_leaves_the_rows_their_time(library, monkeypatch, left, lookup):
+    """The recall has `left` seconds, of which one is its reserve. The rows keep 0.4 s, or most of what there is."""
+    monkeypatch.setattr(row_name_recall, "SECONDS", 1.0)
+    settings, asked = records_digest.settings_for(library), []
+    monkeypatch.setattr(records_digest, "settings_for", lambda _: replace(settings, deadline_s=0.4))
+    monkeypatch.setattr(row_name_recall, "find", lambda _root, _texts, _reads, seconds: asked.append(seconds))
+    monkeypatch.setattr(request_budget, "current", lambda: SimpleNamespace(remaining=lambda: left))
+    with request_scope(owner_principal(surface="mcp")):
+        records_digest.lookup_names(library, packet_of(), "which shelf holds Quillmere?", "")
+    assert asked == [pytest.approx(lookup, abs=0.05)]
+
+
+def test_a_slow_read_of_the_vocabulary_loses_no_written_name(library, monkeypatch):
+    """The time bounds here are those of a service, not the long ones of `filled`."""
+    monkeypatch.setattr(row_name_recall, "SECONDS", SECONDS)
+    stops = row_names.stopwords
+    monkeypatch.setattr(row_names, "stopwords", lambda root: time.sleep(0.1) or stops(root))
+    with request_scope(owner_principal(surface="mcp")):
+        names = records_digest.lookup_names(library, packet_of(), "which shelf holds The Lantern's Hour now?", "")
+    assert [group.text for held in names.groups.values() for group in held] == ["The Lantern's Hour"]
+
+
 def test_a_long_message_keys_few_stretches_by_themselves(library, monkeypatch):
     keyed, keys = [], row_names.keys
     monkeypatch.setattr(row_names, "keys", lambda text, stops: keyed.append(text) or keys(text, stops))
@@ -288,6 +379,32 @@ def test_reply_keeps_the_call_before_a_word_lead(library, monkeypatch):
                 break
         else:
             pytest.fail("the reply lost the row without keeping its title and call")
+
+
+def test_the_row_that_the_message_names_stays_before_other_rows_and_later_leads(library, monkeypatch):
+    """The call that finds the row is worth less than the row: few agents make a second call."""
+    settings = records_digest.settings_for(library)
+    monkeypatch.setattr(records_digest, "settings_for", lambda _: replace(settings, max_chars=8000))
+    packet = recall(library, "when was I last at dr quills clinic?")
+    packet["records"]["entries"].append({
+        "collection": {"title": "Tools", "ref": "evermatter://memory/tools"}, "state": "ready",
+        "rows": [{"values": {"label": "A long description. " * 60}}]})
+    packet["task_context"] = {"candidates": [{"title": f"Lead {n}", "ref": "x" * 400} for n in range(5)]}
+    leads, dropped = {}, 0
+    with request_scope(owner_principal(surface="mcp")):
+        for limit in range(600, 6000, 100):
+            fit = recall_fit.fit(packet, {}, limit)
+            if fit is None:
+                continue
+            found = entries(fit.reply)
+            leads[limit] = len((fit.reply.get("task_context") or {}).get("candidates", ()))
+            if labels(fit.reply) == ["Dr. Quill's Clinic"]:
+                assert fit.reply["next_action"].get("state") != "records_query", fit.reply["next_action"]
+                dropped += 1
+                assert fit.reply["records"]["omitted"] == 1 and fit.reply["records"]["state"] == "partial"
+            elif len(found) < 2:
+                assert leads[limit] <= 1, (limit, "a later lead took the room of the row")
+    assert dropped > 5, leads
 
 
 def test_a_long_turn_and_an_unread_commit_report_the_gap(library, monkeypatch):

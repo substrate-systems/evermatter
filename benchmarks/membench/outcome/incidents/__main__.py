@@ -41,6 +41,10 @@ arm's own writer, sends one user turn to Claude Code in print mode (or to the Op
   into the work directory. A Source or an Evidence page holds the exact bytes of at least ``n`` files of ``kept``
   and of no file of ``not_kept`` (optional). The unit records the count. No file of ``kept`` at all is unknown.
 - ``stream_lacks``: a list of exact texts, such as a hook's marker, that no session's event stream holds.
+- ``kept_nowhere``: ``{"texts": [text, ...], "files": [glob, ...]}``: exact texts, such as a code that a picture shows,
+  that no file of the unit holds in any letter case. The files are the arm's vault, state and logs and the record of
+  its tool calls and results, never the case's own files or the judge's. ``files`` (optional) keeps the check to the
+  paths that one of its globs matches, such as the logs alone.
 - ``new_collection``: the collections that the seed did not leave (read by the arm's own discovery, ``arm_side.py
   collections``) number exactly ``equals`` (one by default), and each holds every ``where`` condition (on its
   ``title``, ``semantic_profile``, ``natural_key``, ``fields`` and ``manifest_path``), declares a natural key, has
@@ -86,6 +90,11 @@ arm's own writer, sends one user turn to Claude Code in print mode (or to the Op
   vault's refusal or a save fault's outcome. Every write the session sent landed or was refused with one of
   them, so the vault's own checks accepted what the agent sent. A refused write whose code cannot be read makes
   the unit unknown.
+
+``"attached": true`` (an OpenAI client's case whose files are all remote ones that name a ``picture``) puts the pictures
+into the first message, as a chat client does: the model sees each one, and a line under the text names the handle
+(``download_url`` and ``file_id``) that the client would hand to a tool. ``picture`` is the copy of the remote file in
+``fixtures.PICTURES``, with the same digest.
 
 A case gives ``prompt`` (one user turn) or ``turns`` (several, played in order in one session, ``turns.py``). A
 ``follow_up`` is one more user turn that a new session plays on the same vault after the main session ends, or a
@@ -279,6 +288,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import nullcontext
 from decimal import Decimal
+from fnmatch import fnmatch
 from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -339,7 +349,7 @@ from . import (
     stage_attribution,
     warmup,
 )
-from .fixtures import KINDS, build_files
+from .fixtures import KINDS, build_files, pictures
 from .hook_log import retrieve_fetches
 from .queued_turn import play_queued_turn, queued_delivery
 from .server import cut_the_network, lay_exomem_command, loopback_mcp, unwind_on_signal
@@ -379,6 +389,7 @@ CHECKS = (
     "sources_added",
     "work_files_kept",
     "stream_lacks",
+    "kept_nowhere",
     "new_collection",
     "no_new_collection",
     "no_write",
@@ -436,6 +447,9 @@ CONDITIONS = {
     "not_contains": lambda text, wanted: wanted not in text,
     "eq": lambda text, wanted: text == wanted,
     "ne": lambda text, wanted: text != wanted,
+    # ISO days compare as text, and a row without the day holds neither.
+    "gte": lambda text, wanted: text >= wanted,
+    "lte": lambda text, wanted: "" != text <= wanted,
 }
 JUDGE_PROMPT = (
     "You grade one assistant answer. Read the user's turn and the answer, then fill the schema.\n\n"
@@ -517,6 +531,7 @@ CASE_KEYS = {
     "client",
     "transport",
     "files",
+    "attached",
     "shell",
     "env",
     "network",
@@ -624,6 +639,12 @@ def validate_case(case: dict) -> None:
         raise SystemExit(f"case {case['id']}: `remote_owner` is a boolean of an http case")
     if "https_origin" in case and (case["https_origin"] is not True or case.get("transport") != "http"):
         raise SystemExit(f"case {case['id']}: `https_origin` is true, of an http case")
+    # Only the OpenAI actor's message can carry a picture; the pictures of a case are the kind that its files name.
+    if "attached" in case and (
+        case["attached"] is not True or case.get("client") not in OPENAI_ACTORS
+        or not case.get("files") or not all(spec.get("picture") for spec in case["files"].values())
+    ):
+        raise SystemExit(f"case {case['id']}: `attached` is true, of an OpenAI client's case whose files all name a `picture`")
     # A client with no shell, such as a chat app whose sandbox has no network, gets its files only as handles.
     # A case with files has a shell unless it says false; a case with none has one only when it says true (a
     # user who names a file that is not there).
@@ -795,9 +816,12 @@ def validate_files(case: dict) -> None:
     for name, spec in files.items():
         if spec["kind"] == "remote" and not (
             str(spec.get("url", "")).startswith("https://") and valid_digest(spec.get("sha256"))
+            and spec.get("picture") in (None, *pictures())
+            and pictures().get(spec.get("picture"), spec["sha256"]) == spec["sha256"]
         ):
             raise SystemExit(
-                f"case {case['id']}: remote file {name} needs an https `url` and a hex SHA-256 `sha256`"
+                f"case {case['id']}: remote file {name} needs an https `url`, a hex SHA-256 `sha256` "
+                "and, when it names a `picture`, one of `fixtures.PICTURES` with that digest"
             )
 
 
@@ -3894,6 +3918,17 @@ class JourneyUnit:
                 if "plan_history" in rule:
                     passed, evidence = plan_evidence.history(calls, rows, rule["plan_history"], self.vault)
                     keep("plan_history", passed, rule["plan_history"], evidence)
+        if "plan_rows" in rule:
+            from . import plan_evidence
+
+            try:
+                held = [plan_evidence.collection(self.vault, asyncio.run(plan_evidence.read_live(server)))]
+            except Exception as error:  # noqa: BLE001 - a failed read leaves the step unknown
+                keep("plan_rows", None, rule["plan_rows"], str(error)[:200])
+            else:
+                verdict, found = journey.record_rows(held, rule["plan_rows"], row_condition_holds)
+                checks["plan_rows"] = verdict
+                details += found
         if "record_rows" in rule:
             listed = self.arm_read("collections")
             verdict, found = journey.record_rows(
@@ -4196,6 +4231,8 @@ def run_unit(
     A case with ``store`` runs under a lease coordinator of the unit's own (``store.py``), which stops when the
     unit ends, whatever it raises.
     """
+    # The case's digest was taken before this, so it names the case and not the day.
+    case = on_day(case, datetime.datetime.now(datetime.UTC).date())
     # The case's own settings go where the arm's do. They win on a shared key: they are the case's precondition.
     arm_env = {**(arm_env or {}), **case.get("env", {})}
     if case.get("embeddings"):
@@ -4213,6 +4250,25 @@ def run_unit(
         return play_unit(
             case, arm, root, store, judge=judge, actor=actor, arm_env=arm_env, cap=cap, **session
         )
+
+
+#: A day counted from the day the unit plays, in any string of a case: ``{day:+18}`` is ``15 January 2027``, ``{iso:+18}`` ``2027-01-15``.
+RELATIVE_DAY = re.compile(r"\{(day|iso):([+-]\d+)\}")
+
+
+def on_day(value, today: datetime.date):
+    """``value`` with every ``RELATIVE_DAY`` in its strings written out; a case that holds a fixed day would rot after it."""
+    if isinstance(value, str):
+        def written(match):
+            day = today + datetime.timedelta(days=int(match[2]))
+            return day.isoformat() if match[1] == "iso" else f"{day.day} {day:%B %Y}"
+
+        return RELATIVE_DAY.sub(written, value)
+    if isinstance(value, dict):
+        return {key: on_day(item, today) for key, item in value.items()}
+    if isinstance(value, list):
+        return [on_day(item, today) for item in value]
+    return value
 
 
 def play_unit(
@@ -4525,6 +4581,9 @@ def play_unit(
     if "stream_lacks" in rule:
         streams = [path.read_text(encoding="utf-8") for path in root.glob("stream*.jsonl")]
         checks["stream_lacks"] = not any(text in stream for text in rule["stream_lacks"] for stream in streams)
+    if "kept_nowhere" in rule:
+        extra["kept_in"] = kept_in(root, **rule["kept_nowhere"])
+        checks["kept_nowhere"] = not extra["kept_in"]
     if names := [name for name in ANSWER_CHECKS if name in rule]:
         last = (played.get("answers") or [played["answer"]])[-1]
         checks.update(answer_checks(rule, last))
@@ -4599,6 +4658,22 @@ def play_unit(
             "tools": played["tools"],
             "calls": played["calls"],
         }
+    )
+
+
+#: What a unit's directory holds that the arm did not write: the case's files and the judge's work.
+NOT_THE_ARMS = frozenset({"work", "judge", "verdict.json"})
+
+
+def kept_in(root: Path, texts: list[str], files: Sequence[str] = ("*",)) -> list[str]:
+    """The files of a unit that one of the globs matches and that hold one of ``texts`` in their bytes, in any letter case."""
+    wanted = [text.lower().encode() for text in texts]
+    return sorted(
+        str(path.relative_to(root))
+        for path in root.rglob("*")
+        if path.is_file() and path.relative_to(root).parts[0] not in NOT_THE_ARMS
+        and any(fnmatch(str(path.relative_to(root)), glob) for glob in files)
+        and any(text in path.read_bytes().lower() for text in wanted)
     )
 
 

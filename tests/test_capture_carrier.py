@@ -382,6 +382,8 @@ def test_a_hookless_client_learns_how_to_save_a_stated_commitment() -> None:
     assert "without a date" in block["rules"]
     assert "plans.create" in block["rules"]
     assert "in waiting" in block["rules"]
+    # An extension keeps the time to act before the new last day; the same move of both dates would lose it.
+    assert "date as long before it as the text says" in block["rules"]
     # Past the installed hook's bound the whole rule would be omitted, the route with it.
     assert hook._capture_rules_text(block) == block["rules"]
 

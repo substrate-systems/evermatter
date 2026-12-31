@@ -217,7 +217,7 @@ cellctl:
   # The chart refuses a cell that sourceErasureCellIds names, because store mode refuses every erasure.
   storeMigrationCellIds: []
   # Check the store in each backup and restore on images that support the check. The chart refuses a listed
-  # migration cell or creation image without it.
+  # migration cell, a creation image or storeCreationAllImages without it.
   storeBackupChecks: false
   # A nonempty list lets the first start of a new cell create a store. Include only qualified, digest-pinned images.
   # Keep it empty until a release says that its cell image can create a store; an older image comes up on files.
@@ -225,6 +225,11 @@ cellctl:
   # ready and reports STORE_CREATION_WRONG_MODE. An empty list accepts it on files, and starts a new cell on files
   # that still waits for its first pod. A new cell whose first pod already exists waits until its image is listed again.
   storeCreationImages: []
+  # true lets every image that cellctl starts a new cell on create a store, so a release needs no new digest here.
+  # The list above then has no effect. Set it only when no new cell can start on an image from before the creation
+  # record, also through a pin or a paused rollout: such a cell comes up on files and reports STORE_CREATION_WRONG_MODE.
+  # Where the text above says "an empty list", this must be false too.
+  storeCreationAllImages: false
   # Map each admitted cell ID to {pages: <count>, millisecondsPerPage: <budget>}.
   # Keep the estimate in place through the hold. The rebuild deadline remains the absolute cap.
   storeMigrationEstimates: {}
