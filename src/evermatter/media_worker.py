@@ -4075,17 +4075,20 @@ class MediaWorker:
     def scan_pending(self, stop: threading.Event | None = None) -> int:
         """Restart recovery: re-enqueue pending OCR + CLIP-index un-indexed images.
 
-        ``stop`` is the runtime's shutdown: it ends the two walks between two files.
+        ``stop`` is the runtime's shutdown: it ends every step between two files, and no later step starts.
         """
         from . import media_store
 
-        queued = media_store.enqueue_offloads(self._vault_root)
-        # The walks cover every managed file and every unplaced original: as a bulk pass their per-file
-        # yields park for a recall in flight. The offload queue, eviction and drain keep their own passes.
-        with foreground_priority.bulk(stop=stop):
-            queued += self._scan_pending_ocr() + self._scan_unindexed_images()
-        media_store.evict_to_target(self._vault_root)
-        _drain(self._vault_root)
+        with foreground_priority.cancellable(stop):
+            queued = media_store.enqueue_offloads(self._vault_root)
+            # The walks cover every managed file and every unplaced original: as a bulk pass their per-file
+            # yields park for a recall in flight. The offload queue, eviction and drain keep their own passes.
+            with foreground_priority.bulk():
+                queued += self._scan_pending_ocr() + self._scan_unindexed_images()
+            foreground_priority.check_stopped()
+            media_store.evict_to_target(self._vault_root)
+            foreground_priority.check_stopped()
+            _drain(self._vault_root)
         return queued
 
     def _scan_pending_ocr(self) -> int:

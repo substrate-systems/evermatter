@@ -1463,6 +1463,7 @@ def _offload_candidates(vault: Path, *, limit: int | None = None) -> Iterator[Or
     archive = originals.ArchiveReads(root)  # one read of the store binding for the pass's resolutions
     examined = 0
     for binary_rel, companion_rel in rows:
+        foreground_priority.check_stopped()  # a run of rows that offer no candidate never reaches the caller's yield
         examined += 1
         after = binary_rel
         binary = root / binary_rel
@@ -1487,6 +1488,7 @@ def _offload_candidates(vault: Path, *, limit: int | None = None) -> Iterator[Or
     # once at the end of each rotation so a full page of bindings cannot starve them.
     rotation_ended = limit is None or examined < limit
     for companion_rel in media_bindings.flagged_companions(root) if rotation_ended else ():
+        foreground_priority.check_stopped()
         sidecar = root / companion_rel
         if not sidecar.is_relative_to(managed) or any(
                 part in VAULT_SCAN_SKIP_DIRS for part in sidecar.parent.relative_to(managed).parts):
@@ -5750,6 +5752,7 @@ def _physical_drain_census(vault: Path, conn: sqlite3.Connection, *,
             stored = view.held_pages(key for key, serves in owned.items() if serves) if view else ()
             updates = []
             for row in batch:
+                foreground_priority.check_stopped()  # checking one stored file can read it whole
                 key = row["object_key"]
                 if row["verify_local"]:
                     present = _verified_pool_bytes(vault, row["sha256"], row["size"])
