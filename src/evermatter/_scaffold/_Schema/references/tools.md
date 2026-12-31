@@ -150,9 +150,11 @@ or link. Evermatter answered the call, so it is up; never report it as down.
 
 A client with no shell and no networked sandbox cannot send bytes. On a personal server, give the
 person the `page` link from the evidence call of step 3; they pick the file on the device that holds
-it. Otherwise tell the person the original was not kept. Only an attached file reaches a sandbox; an
-image pasted inline does not. A local client with a local token can run
-`evermatter attach <file> --lane source` (CLI only) and pass the printed handle in `files`.
+it. On Evermatter Cloud, give the `home_url` of the reply's `no_send` step: they choose "Add files"
+there, and the file is kept only when the filing reads `done`. Otherwise tell the person the original
+was not kept. Only an attached file reaches a sandbox; an image pasted inline does not. A local client
+with a local token can run `evermatter attach <file> --lane source` (CLI only) and pass the printed
+handle in `files`.
 
 A chat app often sends a re-encoded copy of a photo without its camera metadata. Send the original
 file when the capture time or place matters.
