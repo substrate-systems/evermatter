@@ -1,8 +1,8 @@
 """One call over two crashes is saved once, and each start of the service tells the truth about it.
 
 The engine is killed at a step of its commit. The call comes again, and the service ends before it can answer. The
-service starts, and the call comes a third time. `tests/second_writer_process.py` runs the processes: a page's save
-stops in the engine's own transaction, and a row's in Python's, which has the same four points around its outcome.
+service starts, and the call comes a third time. `tests/second_writer_process.py` runs the processes: each save stops in
+the engine's own transaction. Python plans a page, and the engine plans a row itself.
 
 Run it as ``native/test_save_commit.py``: ``PYTHONPATH=src:tests:benchmarks:native pytest -p conftest native/test_save_chain.py``.
 """
@@ -38,6 +38,10 @@ TEXT = "Kelp was counted along the breakwater."
 #: The first recap of a vault makes its folder and the lines of its index. The stand-in for the engine makes no such plan.
 EARLIER = ("save_episode", {"subject": "Mussel survey", "summary": "Mussels were counted.", "worked_on": ["Counted them"]}, "mussels")
 PLANS = cases.plans("root")
+AIM = ("add_plan_item", {"collection": PLANS[1]["arguments"]["manifest_path"], "why": "An invented aim.",
+                         "item": {"title": "Count the kelp"}}, "kelp-plan")
+OLDER = ("create_note", {"title": "Mussel method", "type": "insight", "unlinked_reason": "An invented remark stands alone.",
+                         "content": "Count them twice.\n\n## Observations\n- [finding] Two counts agree.\n"}, "mussel-method")
 CALLS = {
     "note": NOTE,
     "remark": OBSERVE,
@@ -47,62 +51,81 @@ CALLS = {
                            "new_text": f"{TEXT} Tides were logged", "why": "An invented addition.",
                            "unlinked_reason": "An invented remark stands alone."}, "kelp-edit"),
     "row": RECORD,
-    "plan item": ("add_plan_item", {"collection": PLANS[1]["arguments"]["manifest_path"], "why": "An invented aim.",
-                                    "item": {"title": "Count the kelp"}}, "kelp-plan"),
+    "plan item": AIM,
+    "replaced note": ("supersede_note", {
+        "note": OLDER[1]["title"], "title": "Kelp method", "why": "An invented change.",
+        "content": f"{TEXT}\n\n## Observations\n- [finding] One count is enough.\n",
+        "unlinked_reason": "An invented remark stands alone."}, "kelp-method"),
+    # `arrange` adds the id of the row that the call changes.
+    "changed row": ("edit_record", {
+        "collection": RECORD[1]["collection"], "changes": {"quantity": 5}, "why": "An invented miscount."}, "kelp-miscount"),
+    "changed plan item": ("edit_plan_item", {
+        "collection": AIM[1]["collection"], "changes": {"due": "2030-05-01"}, "why": "An invented delay."}, "kelp-delay"),
 }
-READS = {"add_record": "query_records", "add_plan_item": "query_plan_items"}
-#: The steps of `save/txn.rs`, and those of `second_writer_process.end_at`. The core has made the save from ``committed`` on.
-PAGE_STEPS = ("journal", "boundary", "before", "after", "pages", "whole", "committed", "advanced")
-ROW_STEPS = ("before", "after", "whole", "committed")
+#: The calls that make what a call needs in the vault, which holds nothing of its own yet.
+BEFORE = {"recap": (EARLIER,), "plan item": (PLANS,), "replaced note": (OLDER,), "changed row": (RECORD,),
+          "changed plan item": (PLANS, AIM)}
+READS = {"add_record": "query_records", "edit_record": "query_records",
+         "add_plan_item": "query_plan_items", "edit_plan_item": "query_plan_items"}
+#: The argument with the id of the row that a call changes.
+CHANGES = {"edit_record": "record", "edit_plan_item": "plan_item"}
+#: The steps of `save/txn.rs`. The core has made the save from ``committed`` on.
+STEPS = ("journal", "boundary", "before", "after", "pages", "whole", "committed", "advanced")
+#: The steps around a save's own statements. The others are the same code for every save, and the first four kinds have them.
+OWN_STEPS = ("before", "after", "whole", "committed")
 MADE = ("committed", "advanced")
 #: The saves that may leave a part of their input out, which only their reply says. The note names a project.
 MAY_LEAVE_OUT = ("note", "recap")
 CHAINS = pytest.mark.parametrize(("kind", "step"), [
     pytest.param(kind, step, id=f"{kind}-{step}")
-    for kind, call in CALLS.items() for step in (ROW_STEPS if call[0] in READS else PAGE_STEPS)])
+    for kind in CALLS for step in (STEPS if kind in ("note", "remark", "recap", "edit") else OWN_STEPS)])
 
 
-def times(running: Process, kind: str) -> int:
-    """How often the store holds what the call of ``kind`` saves: its text in every page, or its row."""
+def stands(running: Process, kind: str) -> dict[str, int]:
+    """How often the store holds what the call of ``kind`` saves. For a row that is the row with its values, and each
+    change of the records under the reason of the call. For a page it is the text in every page, and each page that names
+    the new note as the one in its place."""
     tool, arguments, _key = CALLS[kind]
     assert running.ask("settle")
     if tool in READS:
+        values = (arguments.get("item") or arguments["changes"]).items()
         reply = running.ask("call", READS[tool], {"collection": arguments["collection"]})["reply"]
-        return str(reply).count(repr(next(iter(arguments["item"].values()))))
+        ((changes,),) = running.ask("rows", "SELECT count(*) FROM txns WHERE why = ?", arguments["why"])
+        return {"rows": sum(values <= row.items() for row in reply["rows"]), "changes": changes}
     held = running.ask("rows", "SELECT CAST(body AS TEXT) FROM store_pages WHERE instr(CAST(body AS TEXT), ?)", TEXT)
-    return sum(body.count(TEXT) for (body,) in held)
+    ((replaced,),) = running.ask("rows", "SELECT count(*) FROM store_pages WHERE instr(CAST(body AS TEXT), ?)",
+                                 "superseded_by: \"[[Insights/Kelp method")
+    return {"texts": sum(body.count(TEXT) for (body,) in held), "replaced": replaced}
 
 
 @pytest.fixture(scope="module")
-def counted() -> dict[str, int]:
+def counted() -> dict[str, dict[str, int]]:
     return {}
 
 
 @pytest.fixture
-def once(template, counted, kind) -> int:  # noqa: F811
-    """What `times` says after the call of ``kind`` was made once, by a service that nothing stopped."""
+def once(template, counted, kind) -> dict[str, int]:  # noqa: F811
+    """What `stands` says after the call of ``kind`` was made once, by a service that nothing stopped."""
     if kind not in counted:
         with arranged(template) as (root, url):
             running = serve(root, url)
             try:
-                arrange(running, kind)
-                reply = sent_after_a_start(running, CALLS[kind])
+                call = arrange(running, kind)
+                reply = sent_after_a_start(running, call)
                 assert refusal(reply) is None, reply
-                counted[kind] = times(running, kind)
+                counted[kind] = stands(running, kind)
             finally:
                 running.child.kill()
                 running.child.wait(60)
-    assert counted[kind]
+    assert any(counted[kind].values())
     return counted[kind]
 
 
 @pytest.fixture
-def core_dies(request, monkeypatch, once, kind) -> None:
-    """The process that dies is the engine for a page. The commands are on, so that the service asks for the core at
-    each call. None runs, as after its process ended, and each save of the service passes it by."""
-    monkeypatch.delenv(planned.BINARY, raising=False)
-    if CALLS[kind][0] not in READS:
-        monkeypatch.setenv(planned.BINARY, request.getfixturevalue("save_binary"))
+def core_dies(save_binary, monkeypatch, once) -> None:  # noqa: F811
+    """The process that dies is the engine. The commands are on, so that the service asks for the core at each call. None
+    runs, as after its process ended, and each save of the service passes it by."""
+    monkeypatch.setenv(planned.BINARY, save_binary)
     monkeypatch.setenv("EVERMATTER_SAVE_AUDIT", "on")
     monkeypatch.setenv(read_engine_client.SWITCH_ENV, "on")
     monkeypatch.setenv(runtime_resources.READ_ENGINE_MEMORY_ENV, "1")
@@ -110,12 +133,17 @@ def core_dies(request, monkeypatch, once, kind) -> None:
         monkeypatch.setenv(f"{save_route.SETTING_PREFIX}{command.upper()}", "on")
 
 
-def arrange(running: Process, kind: str) -> None:
-    """What the call of ``kind`` needs in the vault, which holds nothing of its own yet."""
-    for call in {"plan item": (PLANS,), "recap": (EARLIER,)}.get(kind, ()):
+def arrange(running: Process, kind: str) -> tuple[str, dict[str, Any], str]:
+    """Make what the call of ``kind`` needs in the vault. Gives the call as its client sends it each time: a changed row
+    is named by the id that it had before the change."""
+    tool, arguments, key = CALLS[kind]
+    for call in BEFORE.get(kind, ()):
         reply = sent_after_a_start(running, call)
         assert refusal(reply) is None, reply
-    assert times(running, kind) == 0
+    if tool in CHANGES:
+        arguments = {**arguments, CHANGES[tool]: reply["reply"]["id"]}
+    assert not any(stands(running, kind).values())
+    return tool, arguments, key
 
 
 def second_end(step: str) -> str:
@@ -129,8 +157,8 @@ def ends_as(kind: str, step: str) -> str:
     return "reply lost" if kind in MAY_LEAVE_OUT and step not in MADE else "applied"
 
 
-def held(running: Process, kind: str, token: str) -> tuple[int, list[Any]]:
-    return times(running, kind), outcome(running, token)
+def held(running: Process, kind: str, token: str) -> tuple[dict[str, int], list[Any]]:
+    return stands(running, kind), outcome(running, token)
 
 
 @CHAINS
@@ -138,10 +166,10 @@ def test_a_call_that_comes_three_times_over_two_crashes_is_saved_once(core_dies,
     """Catches a service that saves the retry under a token that its claim does not name. It ends before it answers, so
     its next start reads the claim's own token as ``cancelled`` and tells the person that nothing was saved. The third
     call then saves again: the note, the remark or the recap is there twice, or the edit is refused as one that does not
-    fit the page any more. A row is there once by its key, with the same false answer."""
+    fit the page any more. A row is there once by its key, with the same false answer, and a change of a row is refused as
+    one of an older row, or made twice."""
     running, restarted = service
-    call, token = CALLS[kind], save_protocol.new_token()
-    arrange(running, kind)
+    call, token = arrange(running, kind), save_protocol.new_token()
     assert running.ask("core", step, token, None, *call) == {"died": KILLED}
     assert outcome(running, token) == (["saved"] if step in MADE else [])
     assert running.ask("end at", second_end(step))
@@ -160,8 +188,7 @@ def test_a_queued_save_over_two_crashes_is_made_once(core_dies, service, once, k
     """Catches the same fault in the queue's turns, which send the save again by themselves: a save that the queue makes
     twice, and one that it reports as failed although the store holds it."""
     running, restarted = service
-    call, token = CALLS[kind], save_protocol.new_token()
-    arrange(running, kind)
+    call, token = arrange(running, kind), save_protocol.new_token()
     earlier = running.ask("states")  # a slow machine may queue a save that builds the vault
     assert running.ask("queue", *call)["reply"].get("state") == "queued"
     assert running.ask("turn", step, token, None, *call) == {"died": KILLED}

@@ -201,15 +201,15 @@ def named(vault: Path, reply: dict[str, Any]) -> dict[str, Any]:
     return reply
 
 
-def row_state(vault: Path, arguments: dict[str, Any]) -> dict[str, Any]:
-    """What the worker states of the vault with a save of a row."""
+def row_state(vault: Path, arguments: dict[str, Any], *, plans: bool = False) -> dict[str, Any]:
+    """What the worker states of the vault with a save of a row, or with ``plans`` of a plan item."""
     from evermatter import capabilities, save_state_records
     from evermatter.governance.principal import owner_principal, request_scope
 
     surface = capabilities.ActiveSurfaceDescriptor(
         surface="mcp", profile="product", tier2_enabled=True, product_commands=(), tool_shape="public")
     with request_scope(owner_principal(surface="mcp")), capabilities.active_surface(surface):
-        return save_state_records.state(vault, plans=False, call=arguments)
+        return save_state_records.state(vault, plans=plans, call=arguments)
 
 
 def files_before_advice(vault: Path) -> None:
@@ -401,8 +401,11 @@ def end_at(point: str, reached: Any = kill_self) -> None:
     save_settle.turn, connection.WriterConnection.transaction = turning, ending
 
 
-def _become_the_engine(vault: Path, point: str, token: str, call: list[Any], terminal: dict[str, Any]) -> None:
-    """Turn this process into the engine at the save's commit, with the plan that was made here.
+def _become_the_engine(
+    vault: Path, point: str, token: str, call: list[Any], terminal: dict[str, Any],
+) -> Callable[[], None] | None:
+    """Turn this process into the engine at the save's commit, with the plan that was made here. The engine plans a row
+    itself, so for one this gives the function that does so in place of Python's save.
 
     The exec closes this process's locks. Its record of the boundary's holder stays, as a holder that dies leaves it.
     Three calls name no point. ``unkept`` is a plan without the entry that keeps the old text, ``unplaced`` one without
@@ -411,7 +414,8 @@ def _become_the_engine(vault: Path, point: str, token: str, call: list[Any], ter
     """
     from write_conformance import planned
 
-    from evermatter import mutation_lock, save_protocol, writer_lease
+    from evermatter import mutation_lock, save_protocol, save_route, writer_lease
+    from evermatter.collection_store import connection
     from evermatter.vault_store import write
 
     manager = writer_lease.get_manager()
@@ -423,20 +427,32 @@ def _become_the_engine(vault: Path, point: str, token: str, call: list[Any], ter
     private = vault.parent / f"core-{token}"
     private.mkdir(mode=0o700)
 
-    def commit(writer: Any, change: Any, **_options: Any) -> None:
-        plan = planned.plan(vault, writer.connection, change)
+    def become(conn: sqlite3.Connection, change: Any, **row: Any) -> None:
+        plan = planned.plan(vault, conn, change)
         if point == "unkept":
             plan["writes"] = [each for each in plan["writes"] if each["kind"] != "history"]
         if point == "unplaced":
             plan["inputs"]["places"]["paths"] = {}
-        save = {"token": token, "command": call[0], "args": call[1], "point": point, "terminal": terminal}
-        frame = planned.frame(store_file(vault), writer.connection, plan, boundary, private, save=save)
+        save = {"token": token, "command": call[0], "args": call[1], "point": point, "terminal": terminal, **row}
+        frame = planned.frame(store_file(vault), conn, plan, boundary, private, save=save)
         frame["grant"]["coordinated"] = point == "unconfirmed"
         arguments, env = planned.command(frame, private, REPLIES)
         os.set_inheritable(REPLIES, True)
         os.execve(arguments[0], arguments, env)
 
-    write.commit = commit
+    def commit_row() -> None:
+        given = save_protocol.Given.here(request_id=token, receipt_id=None, idempotency_key=call[2])
+        row = {"tool": call[0], "args": call[1], "given": vars(given),
+               "state": row_state(vault, call[1], plans="plans" in save_route._PORTED[call[0]])}
+        with closing(connection.open_reader(store_file(vault), governed=False)) as conn:
+            # The frame has to hold a plan of a page too. With a ``row`` the engine reads nothing of it.
+            unread = write.StoreChange(write.Origin.GOVERNED, "governed write: a row", puts=(write.PagePut("Insights/Unread.md", b"Unread.\n"),))
+            become(conn, unread, row=row, again=True)
+
+    if "record" in save_route._PORTED[call[0]]:
+        return commit_row
+    write.commit = lambda writer, change, **_options: become(writer.connection, change)
+    return None
 
 
 def core(workdir: Path) -> None:
@@ -452,6 +468,7 @@ def core(workdir: Path) -> None:
     manager = writer_lease.get_manager()
     vault = workdir / "vault"
     engine = bool(os.environ.get("EVERMATTER_SAVE_TEST_BINARY"))
+    commit_row: Callable[[], None] | None = None
 
     def stop() -> None:
         answer(point)
@@ -473,12 +490,12 @@ def core(workdir: Path) -> None:
         if point == "late" and not engine:
             stop()
         with manager.mutation_guard(vault, operation="second_writer"), save_settle.serving(token):
-            return operation()
+            return operation() if commit_row is None else commit_row()
 
     save_settle.turn = insert
     writer_lease.IdempotencyStore.run = run
     if engine:
-        _become_the_engine(vault, point, token, call, terminal() if replies else {})
+        commit_row = _become_the_engine(vault, point, token, call, terminal() if replies else {})
     elif point == "held":
         end_at("after", stop)
     elif point != "late":

@@ -1,0 +1,391 @@
+"""Each kind of save that the core makes, in the real service, when the core and the worker die in it or the caller hangs up.
+
+A person sends a save and the service ends in the middle of it, or the answer never comes. The same call comes again, as
+an agent sends it, with a key of its own and without one. Then the store has the save once, and the answer says so.
+`native/test_save_chain.py` ends each kind at named steps, in processes of its own. Here the engine is the installed one,
+which knows no steps, and the moment is drawn from the time that the last save of the kind took.
+
+Run it as ``native/test_save_route.py``: ``PYTHONPATH=tests:src:benchmarks:native pytest -p conftest native/test_save_kills.py``.
+``SAVE_KILL_SEEDS=5,6`` draws other moments. A failure names its seed in the id of the test.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import random
+import sqlite3
+import time
+from collections import Counter
+from collections.abc import Callable, Iterator
+from contextlib import closing
+from typing import Any
+from unittest import mock
+
+import httpx
+import pytest
+from read_door_service import Service
+from test_read_door_service import created, store_mode_service
+from test_read_engine import built_engine  # noqa: F401
+from test_save_route import CHECK, INTAKE, _confirmed, _made, _until_none_waits
+from test_store_save_settling import LOST_REPLY
+from write_conformance import cases
+
+from evermatter import save_route
+from evermatter.collection_store import connection
+
+pytestmark = pytest.mark.timeout(1200)
+
+SEEDS = [int(seed) for seed in os.environ.get("SAVE_KILL_SEEDS", "20270101").split(",")]
+ALONE = {"unlinked_reason": "An invented remark stands alone."}
+MOORINGS, PLANS = "Invented moorings", cases.plans("root")
+OUTINGS = PLANS[1]["arguments"]["manifest_path"]
+#: How many saves of a kind may miss the drawn moment, which a busy machine moves, before the test says so.
+TRIES = 6
+#: The worker takes one order at a time from the file ``order``, for the next save of its command that it puts to the core.
+#: ``sent`` and ``confirmed`` say from when the time ``after`` runs until the core is killed: from the first question of the
+#: save, or from the worker's last word before the commit. The worker kills itself ``then`` later. While ``hang`` is there it
+#: keeps its answer. ``told`` holds how long each save of the core took from both points, for each kill whether the core
+#: had yet to answer when it was dead, and each order whose moment never came.
+FAULTS = """
+import json, os, signal, threading, time
+from pathlib import Path
+from evermatter import read_engine_supervisor, save_check, save_protocol, service_manager
+
+# The processes come back at once and as often as they are killed, and a save is checked right after it.
+read_engine_supervisor.ReadEngineSupervisor.__init__.__kwdefaults__.update(backoff_first=0.1, backoff_max=0.1, probe_seconds=0.5)
+service_manager.Supervisor.__init__.__kwdefaults__.update(restart_limit=1000)
+save_check.GATHER_SECONDS = 1.0
+save_check.BEHIND_SAVES = 1 << 30  # the worker dies more often than the checks can follow, and `_is_sound` waits for them
+order, told, hang = (Path(os.environ["EVERMATTER_LOG_DIR"]).with_name(name) for name in ("order", "told", "hang"))
+put, saves = save_protocol.SaveClient.save, {}
+
+def tell(**said):
+    with told.open("a") as log:
+        log.write(json.dumps(said) + "\\n")
+
+class Save:
+    def __init__(self, command, engine):
+        self.command, self.engine, self.began, self.confirmed = command, engine, time.perf_counter(), None
+        self.answered, self.order = threading.Event(), {}
+        if order.exists() and json.loads(order.read_text())["command"] == command:
+            self.order = json.loads(order.read_text())
+            order.unlink()
+
+    def reached(self, point):
+        if self.order.get("from") == point:
+            threading.Thread(target=self.kill, args=(self.order["after"], self.order["then"])).start()
+            self.order = {}
+
+    def kill(self, after, then):
+        time.sleep(after)
+        try:
+            os.kill(self.engine, signal.SIGKILL)
+        except ProcessLookupError:  # another one runs by now
+            tell(missed=self.command)
+            return
+        tell(killed=self.command, inside=not self.answered.is_set())
+        time.sleep(then)
+        os.kill(os.getpid(), signal.SIGKILL)
+
+def asking(self, command, args, *, token, confirm, **options):
+    if (save := saves.get(token)) is None:  # a core that lacks the place of a page is asked again for the same save
+        saves.clear()
+        save = saves[token] = Save(command, self._engine[0])
+        save.reached("sent")
+
+    def confirming(fencing_token):
+        said = confirm(fencing_token)
+        save.confirmed = time.perf_counter()
+        save.reached("confirmed")
+        return said
+
+    reply = put(self, command, args, token=token, confirm=confirming, **options)
+    if reply.reason != save_protocol.UNPLACED:
+        save.answered.set()
+        if save.order:  # the core gave the save back before the point
+            save.order = {}
+            tell(missed=command)
+    if reply.status == save_protocol.SAVED:
+        now = time.perf_counter()
+        tell(saved=command, sent=now - save.began, confirmed=now - save.confirmed)
+        while hang.exists():
+            time.sleep(0.02)
+    return reply
+
+save_protocol.SaveClient.save = asking
+"""
+#: What the checks of the saves say, and the failed saves that a person is told of.
+SAID = """
+import json, os
+from pathlib import Path
+from evermatter import save_check, write_intake
+from evermatter.governance.principal import library_scope
+vault = Path(os.environ["EVERMATTER_VAULT_PATH"])
+with library_scope():
+    print(json.dumps({"checks": save_check.status(vault), "failed": write_intake.read(vault, limit=100)["items"]}, default=str))
+"""
+ROWS = {"add_record": "query_records", "edit_record": "query_records",
+        "add_plan_item": "query_plan_items", "edit_plan_item": "query_plan_items"}
+
+
+def _calls(service: Service) -> dict[str, Callable[[str], dict[str, Any]]]:
+    """For each command, a save that holds ``mark`` and that would show in the store if it were made twice."""
+    pump, winch, _gauge = (created(service, title, f"The invented {title.lower()} is green.")["path"]
+                           for title in ("Pump care", "Winch care", "Gauge sheet"))
+
+    def replaced(mark: str) -> dict[str, Any]:
+        """A note in the place of the last one of its row."""
+        (last,) = [path for path, body in _pages(service, "\ntitle: Gauge sheet").items() if "superseded_by:" not in body]
+        return {"note": last, "title": f"Gauge sheet {mark}", "why": "An invented change.", **ALONE,
+                "content": f"The gauge said {mark}.\n\n## Observations\n- [finding] The gauge is steel.\n"}
+
+    return {
+        "add_observation": lambda mark: {"note": pump, "category": "finding", "text": f"The gauge said {mark}.", **ALONE},
+        "create_note": lambda mark: {"title": f"Buoy {mark}", "type": "insight", **ALONE,
+                                     "content": f"The gauge said {mark}.\n\n## Observations\n- [finding] The buoy floats.\n"},
+        "edit_note": lambda mark: {
+            "note": winch, "action": "replace_text", "old_text": "## Observations", "why": "An invented change.",
+            "new_text": f"The gauge said {mark}.\n\n## Observations", **ALONE},
+        "supersede_note": replaced,
+        "save_episode": lambda mark: {"subject": f"Round {mark}", "summary": f"The gauge said {mark}.", "worked_on": ["Read it"]},
+        "add_record": lambda mark: {"collection": MOORINGS, "why": f"Read {mark}.", "item": {"buoy": mark, "note": "new"}},
+        "edit_record": lambda mark: {
+            "collection": MOORINGS, "why": f"Read {mark}.", "changes": {"note": mark},
+            "record": _row(service, "query_records", MOORINGS, buoy="kept")["id"]},
+        "add_plan_item": lambda mark: {"collection": OUTINGS, "why": f"Read {mark}.", "item": {"title": mark}},
+        "edit_plan_item": lambda mark: {
+            "collection": OUTINGS, "why": f"Read {mark}.", "changes": {"area": mark},
+            "plan_item": _row(service, "query_plan_items", OUTINGS, title="kept")["id"]},
+    }
+
+
+def _rows(service: Service, tool: str, collection: str) -> list[dict[str, Any]]:
+    """The rows as a reader gets them."""
+    return service.mcp(tool, {"collection": collection, "limit": 100}, service.owner)["rows"]
+
+
+def _row(service: Service, tool: str, collection: str, **values: str) -> dict[str, Any]:
+    (row,) = [row for row in _rows(service, tool, collection) if values.items() <= row.items()]
+    return row
+
+
+def _store(service: Service) -> closing[sqlite3.Connection]:
+    return closing(sqlite3.connect(f"file:{service.state() / connection.STORE_FILENAME}?mode=ro", uri=True))
+
+
+def _pages(service: Service, text: str) -> dict[str, str]:
+    """The pages that hold the text, without the entries that keep an earlier text of a page."""
+    with _store(service) as store:
+        found = store.execute("SELECT path, CAST(body AS TEXT) FROM store_pages WHERE instr(CAST(body AS TEXT), ?)", (text,))
+        return {path: body for path, body in found if "/history/" not in path}
+
+
+@pytest.fixture(scope="module")
+def service(tmp_path_factory, built_engine) -> Iterator[Service]:  # noqa: F811
+    with store_mode_service(tmp_path_factory.mktemp("kills"), built_engine, layout="root") as found:
+        packages = next((found.root / "release").glob("lib/python*/site-packages"))
+        (packages / "save_kills.py").write_text(FAULTS)
+        (packages / "z_save_kills.pth").write_text("import os, sys; 'EVERMATTER_LOG_DIR' in os.environ and __import__('save_kills')\n")
+        # The commands that a release can switch on, by its own settings. A caller waits for its save in place of a receipt.
+        found.running(**{f"{save_route.SETTING_PREFIX}{command.upper()}": "on" for command in save_route._OPEN},
+                      EVERMATTER_SAVE_AUDIT="on", EVERMATTER_BUSY_INTAKE_AFTER_SECONDS="600")
+        found.owner, found.intake, found.number, found.lost = found.token(), found.run(INTAKE), 0, []
+        for tool, arguments in (
+            ("add_record", {"collection": MOORINGS, "why": "An invented round.", "new_collection": {"natural_key": ["buoy"]},
+                            "item": {"buoy": "kept", "note": "none"}}),
+            PLANS, ("add_plan_item", {"collection": OUTINGS, "why": "An invented aim.", "item": {"title": "kept"}}),
+        ):
+            reply = _answered(found, tool, arguments, None)
+            assert "error" not in reply, (reply, found.tail())
+        found.calls = _calls(found)
+        assert {*found.calls} == {*save_route._OPEN}, "a kind of save that a release can switch on has no case here"
+        yield found
+
+
+def _answered(service: Service, command: str, arguments: dict[str, Any], key: str | None) -> dict[str, Any]:
+    """The answer to the call, sent again as long as the service is away or says that it is busy."""
+    until, last = time.monotonic() + 180, None
+    while time.monotonic() < until:
+        try:
+            last = _confirmed(lambda: service.mcp(command, arguments, service.owner, key=key))
+        except (httpx.HTTPError, AssertionError, KeyError, ValueError, TimeoutError) as error:
+            last = repr(error)[:2000]
+        else:
+            if last.get("state") != "queued" and not (last.get("error") or {}).get("retryable"):
+                return last
+        time.sleep(0.2)
+    raise AssertionError(f"{command} was never answered: {last}\n{service.tail()}")
+
+
+class Kind:
+    """The saves of one command, each with a mark of its own."""
+
+    def __init__(self, service: Service, command: str, *, keyed: bool) -> None:
+        self.service, self.command, self.keyed = service, command, keyed
+        self.rows_of = (ROWS[command], MOORINGS if command.endswith("record") else OUTINGS) if command in ROWS else None
+        #: What the store holds of a save that nothing stopped, and how long the core took for it.
+        self.once, self.took = self._undisturbed()
+
+    def new(self) -> tuple[str, dict[str, Any], str | None]:
+        self.service.number += 1
+        mark = f"zq{self.service.number}z"
+        return mark, self.service.calls[self.command](mark), f"key-{mark}" if self.keyed else None
+
+    def told(self) -> list[dict[str, Any]]:
+        file = self.service.root / "told"
+        return [json.loads(line) for line in file.read_text().splitlines()] if file.exists() else []
+
+    def held(self, mark: str) -> dict[str, Any]:
+        """What the store holds of the save with this mark."""
+        if self.rows_of is None:
+            return {"pages": sorted(body.count(mark) for body in _pages(self.service, mark).values())}
+        with _store(self.service) as store:
+            ((changes,),) = store.execute("SELECT count(*) FROM txns WHERE why = ?", (f"Read {mark}.",))
+        return {"rows": sum(mark in row.values() for row in _rows(self.service, *self.rows_of)), "changes": changes}
+
+    def _undisturbed(self) -> tuple[dict[str, Any], dict[str, float]]:
+        """The first save that the core makes: the first ones after a start of the worker or of the core may be Python's."""
+        until = time.monotonic() + 180
+        while time.monotonic() < until:
+            before = len(self.told())
+            mark, arguments, key = self.new()
+            _answered(self.service, self.command, arguments, key)
+            if made := [each for each in self.told()[before:] if each.get("saved") == self.command]:
+                return self.held(mark), made[-1]
+        raise AssertionError(f"the core makes no {self.command}: {dict(_made(self.service, self.command))}\n{self.service.tail()}")
+
+    def is_true(self, mark: str, answer: dict[str, Any], *, of_the_core: bool) -> None:
+        """The save stands once, and the answer says so and names what stands."""
+        _until_none_waits(self.service)
+        said = (self.command, self.keyed, mark, answer)
+        assert self.held(mark) == self.once, (said, self.service.tail())
+        if (code := (answer.get("error") or {}).get("code")) is not None:
+            # The answer of a save by Python can be lost with it. The core keeps the answer in the save's own commit.
+            assert code == LOST_REPLY and not of_the_core, (said, self.service.tail())
+            self.service.lost.append(said)
+        elif self.rows_of is not None:
+            (row,) = [row for row in _rows(self.service, *self.rows_of) if mark in row.values()]
+            assert answer["id"] == row["id"], (said, row)
+        else:
+            # The answer to a replacement names both notes, and only the new one has the mark in its place.
+            named = {answer.get("path"), *(answer.get("paths") or ())}
+            assert named & {path for path, body in _pages(self.service, mark).items() if "superseded_by:" not in body}, said
+
+
+def _by_core(service: Service) -> set[str]:
+    """The saves of the core, by the answers that it keeps. Python keeps none for a save that it made under a claim of the core."""
+    with _store(service) as store:
+        return {key for key, value in store.execute("SELECT key, value FROM store_meta WHERE key GLOB 'core.result.*'")
+                if json.loads(value).get("by") != "python"}
+
+
+def _die_in(kind: Kind, chance: random.Random) -> tuple[bool, bool]:
+    """One save in which the core and then the worker are killed, and the same call again. Whether the core had yet to
+    answer when it was dead, and whether its commit stood by then."""
+    service, before, made = kind.service, len(kind.told()), _by_core(kind.service)
+    mark, arguments, key = kind.new()
+    point, order, worker, first = chance.choice(("sent", "confirmed")), service.root / "order", service.pid("worker"), None
+    order.write_text(json.dumps({"command": kind.command, "from": point, "after": chance.uniform(0, kind.took[point]),
+                                 "then": chance.uniform(0, 0.3)}))
+    try:
+        first = service.mcp(kind.command, arguments, service.owner, key=key)
+    except (httpx.HTTPError, AssertionError, KeyError, ValueError, TimeoutError):
+        pass  # the worker took the answer with it
+    if order.exists():
+        order.unlink()  # the core was not asked
+    else:  # the answer can come before the kill
+        service.until(lambda: any({"killed", "missed"} & {*each} for each in kind.told()[before:]), 30)
+    inside = [each["inside"] for each in kind.told()[before:] if "killed" in each]
+    if inside:
+        service.until(lambda: service.pid("worker") not in (None, worker), 120)
+    stood = bool(_by_core(service) - made)
+    answer = _answered(service, kind.command, arguments, key)
+    print(f"{kind.command}: killed from {point}, inside {inside}, committed {stood}, said {str(first)[:80]}, then {str(answer)[:80]}")
+    kind.is_true(mark, answer, of_the_core=stood)
+    return any(inside), any(inside) and stood
+
+
+def _hang_up_in(kind: Kind) -> bool:
+    """One save whose caller goes away between the commit and the answer, and the same call again. Whether the core made it."""
+    service, before = kind.service, len(kind.told())
+    mark, arguments, key = kind.new()
+    hang = service.root / "hang"
+
+    def hung_up(method: str, url: str, **request: Any) -> bool:
+        """Send the request, and close its connection once the save stands."""
+        async def whole() -> bool:
+            async with httpx.AsyncClient(timeout=None, trust_env=False) as client:
+                call = asyncio.create_task(client.request(method, url, **request))
+                while not call.done() and not any("saved" in each for each in kind.told()[before:]):
+                    await asyncio.sleep(0.01)
+                return call.cancel()
+
+        return asyncio.run(asyncio.wait_for(whole(), 120))
+
+    hang.touch()
+    try:
+        with mock.patch.object(service, "ask", hung_up):
+            is_lost = service.post_mcp(kind.command, arguments, service.owner, key=key)
+    finally:
+        hang.unlink()
+    kind.is_true(mark, _answered(service, kind.command, arguments, key), of_the_core=is_lost)
+    return is_lost
+
+
+def _is_sound(service: Service) -> None:
+    """The store, the files of its pages and the checks of the saves agree, and nobody is told of a save that failed
+    other than one whose answer Python lost."""
+    found: dict[str, Any] = {}
+
+    def written() -> bool:
+        found.update(service.run(CHECK))
+        return found["owed"] == 0
+
+    service.until(written, 60)
+    assert found.pop("pages") > 4
+    assert found == {"integrity": ["ok"], "references": 0, "records": True, "receipts": [True, []], "hashes": [],
+                     "files": [], "owed": 0}
+
+    def checked() -> bool:
+        found.update(service.run(f"import os\nos.environ.update({service.settings!r})\n{SAID}"))
+        return found["checks"].get("waiting") == 0
+
+    service.until(checked, 180)
+    checks = found["checks"]
+    assert (checks["differences"], checks["withdrawn"], checks["given_up"]) == ([], {}, []), checks
+    judged = {command for command, share in checks["judged_by_request"].items() if share["judged"]}
+    assert judged == {*save_route._OPEN}, checks
+    # Python's own save can lose its answer with the worker. The list then says that it is in the store.
+    assert len(found["failed"]) <= len(service.lost), (found["failed"], service.lost)
+
+
+@pytest.mark.parametrize("keyed", [True, False], ids=["with-key", "without-key"])
+@pytest.mark.parametrize("seed", SEEDS)
+def test_a_save_in_which_the_core_and_the_worker_die_is_made_once(service: Service, seed: int, keyed: bool) -> None:
+    """Catches a save of any kind that is lost, made twice or half there after the service died in it, and an answer to the
+    repeated call that says otherwise than the store. A run in which no kill met a save of some kind proves nothing."""
+    chance, met = random.Random(f"{seed} {keyed}"), Counter[str]()
+    for command in service.calls:
+        for _ in range(TRIES):
+            is_inside, is_committed = _die_in(Kind(service, command, keyed=keyed), chance)
+            met[command] += is_inside
+            met["after the commit"] += is_committed
+            if is_inside:
+                break
+        assert met[command], (f"seed {seed}: no kill fell inside a save of {command}", met, service.tail())
+    print(f"seed {seed}: the kills that fell inside a save: {dict(met)}")
+    for command in service.calls:
+        Kind(service, command, keyed=keyed)  # the core saves on after it
+    _is_sound(service)
+
+
+@pytest.mark.parametrize("keyed", [True, False], ids=["with-key", "without-key"])
+def test_a_save_whose_caller_hangs_up_before_the_answer_is_made_once(service: Service, keyed: bool) -> None:
+    """Catches a second save for a caller that lost its connection after the commit and sends the call again, and an answer
+    that then does not name the first one."""
+    for command in service.calls:
+        kind = Kind(service, command, keyed=keyed)
+        assert any(_hang_up_in(kind) for _ in range(TRIES)), f"the core made no {command} whose caller hung up"
+    _is_sound(service)
