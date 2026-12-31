@@ -26,6 +26,7 @@ EXPECTED_WORKFLOW_SKILLS = [
     "evermatter-merge",
     "evermatter-review",
     "evermatter-media",
+    "evermatter-social-research",
 ]
 
 

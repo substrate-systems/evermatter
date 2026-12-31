@@ -824,6 +824,11 @@ def test_openai_submission_icons_are_contained_square_pngs(tmp_path: Path) -> No
             assert data == (ROOT / "plugins/cloud" / relative).read_bytes()
 
 
+def _cloud_workflow_skills() -> list[str]:
+    """The workflow skills that a Cloud package carries: one that needs a tool Cloud does not list stays out."""
+    return [str(item["name"]) for item in workflow_skills.list_skills() if "needs" not in item]
+
+
 def test_cloud_packages_share_complete_canonical_skill_bytes(tmp_path: Path) -> None:
     release = cloud_plugins.build_packages(ROOT, tmp_path)
 
@@ -837,7 +842,7 @@ def test_cloud_packages_share_complete_canonical_skill_bytes(tmp_path: Path) -> 
         == hashlib.sha256((ROOT / "plugins/cloud/evals/cases.json").read_bytes()).hexdigest()
     )
     assert release["profile"] == "product-cloud"
-    for name in ("evermatter", *(str(item["name"]) for item in workflow_skills.list_skills())):
+    for name in ("evermatter", *_cloud_workflow_skills()):
         for relative, content in package_skills.skill_payload(name).items():
             # OpenAI's rules bind Codex too in its own package, so that one sentence differs there.
             expected = cloud_plugins.name_codex_beside_chatgpt(content)[0].encode()
@@ -864,8 +869,8 @@ def test_cloud_packages_share_complete_canonical_skill_bytes(tmp_path: Path) -> 
 def test_directory_edition_workflow_skills_link_the_core_references(tmp_path: Path) -> None:
     cloud_plugins.build_packages(ROOT, tmp_path)
     package = tmp_path / "claude"
-    for item in workflow_skills.list_skills():
-        skill = package / "skills" / str(item["name"])
+    for name in _cloud_workflow_skills():
+        skill = package / "skills" / name
         assert not (skill / "references").exists()
         text = (skill / "SKILL.md").read_text()
         # A link to the skill's own folder would dangle, as no copy ships there.

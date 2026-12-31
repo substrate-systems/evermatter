@@ -91,6 +91,7 @@ _SHIPPED_SCHEMA_GLOBS = (
     "_Schema/examples/**/*.md",
     "_Schema/references/*.md",
     "_Schema/workflow-skills/*/SKILL.md",
+    "_Schema/workflow-skills/*/LICENSE.txt",
     # The registry of those skills. Product-owned for the same reason they are,
     # and it has to travel with them: a reader resolving a skill path relative to
     # this file would otherwise look in the directory the skills just left. It

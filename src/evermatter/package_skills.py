@@ -273,6 +273,9 @@ def _workflow_payload(
         text = _retarget_shared_references(text)
         return {"SKILL.md": text}
     payload = {"SKILL.md": text}
+    if (notice := source / "LICENSE.txt").is_file():
+        # The licence of the text that the skill adapts travels with every copy.
+        payload["LICENSE.txt"] = notice.read_text(encoding="utf-8")
     for reference in sorted((_SKILL_SRC / "references").glob("*.md")):
         payload[f"references/{reference.name}"] = render_shipped_markdown(
             reference.read_text(encoding="utf-8"), release
