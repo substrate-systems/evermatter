@@ -2609,10 +2609,11 @@ def _warm_main(argv: list[str]) -> int:
 
     failed = False
     missing_extra = False
+    short_of_memory = False
     optional_unavailable: list[str] = []
 
     def _step(label: str, fn, *, required: bool = True) -> None:
-        nonlocal failed, missing_extra
+        nonlocal failed, missing_extra, short_of_memory
         t0 = time.perf_counter()
         try:
             fn()
@@ -2631,6 +2632,7 @@ def _warm_main(argv: list[str]) -> int:
             print(f"  {label}: FAILED ({e})", file=sys.stderr)
         except Exception as e:  # noqa: BLE001 — report every model, then exit non-zero
             failed = True
+            short_of_memory = short_of_memory or isinstance(e, MemoryError)
             print(f"  {label}: FAILED ({e})", file=sys.stderr)
 
     print("evermatter warm — downloading/loading search models (first run can take minutes)")
@@ -2668,7 +2670,8 @@ def _warm_main(argv: list[str]) -> int:
                 file=sys.stderr,
             )
             return 1
-        print("warm: one or more models failed — check network/proxy and retry.", file=sys.stderr)
+        remedy = "free some memory" if short_of_memory else "check network/proxy"
+        print(f"warm: one or more models failed — {remedy} and retry.", file=sys.stderr)
         return 1
     if optional_unavailable:
         print(
@@ -3349,8 +3352,8 @@ def _store_mode_main(argv: list[str]) -> int:
         prog="evermatter store-mode",
         description=(
             "Owner operations that move this vault's pages, lexical rows and graph rows into the "
-            "collection store and back. File mode is the default. The explicit migrate command "
-            "enables store mode without rewriting vault files. "
+            "collection store and back. A managed upgrade on Linux moves a vault by itself when its "
+            "conditions hold; the migrate command moves it by hand. Neither rewrites vault files. "
             "`relayout --plan` reads the vault and writes nothing."
         ),
     )

@@ -172,10 +172,14 @@ def _visible_manifests(session, proof, selector, files):
     if not found and (selector is not None or named):
         if any(_names(original, *row) for row in files()):  # Swept only once the store has no match.
             raise QueryError("TITLE_LOOKUP_UNSUPPORTED")
-        # A withheld collection answers as an absent one.
-        raise QueryError("COLLECTION_NOT_FOUND", "No Records collection with that name is available. "
-                         "Check the name, or leave out collection to search all Records.")
+        raise no_collection()
     return found
+
+
+def no_collection() -> QueryError:
+    """The refusal of a lookup in a collection that is not there. A withheld collection answers as an absent one."""
+    return QueryError("COLLECTION_NOT_FOUND", "No Records collection with that name is available. "
+                      "Check the name, or leave out collection to search all Records.")
 
 
 def _scope(session, request, store_path, stack):
@@ -816,6 +820,10 @@ def lookup(writer, values, *, private, until=None):
             refs += tuple((("shared", i, "collection", "ref"), item["collection"]["ref"])
                           for i, item in enumerate(payload.get("shared", ())))
             evidence = operation._inspection_proof(writer.handle, (), refs, title_lookup=request)
+            # `revalidate` proves the whole scope once more before the release. On what the search left of one CPU budget,
+            # a finished answer over many collections was refused as a timeout.
+            session.check()
+            query_deadline.renew_cpu()
             return governance._seal_metadata_projection(payload, evidence)
     except (QueryError, typed_storage.TypedStorageError, collections.CollectionError, OpError) as error:
         if error.code in ("QUERY_CURSOR_INVALID", "QUERY_CURSOR_STALE", "AMBIGUOUS_COLLECTION", "COLLECTION_NOT_FOUND"):

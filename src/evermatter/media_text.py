@@ -390,8 +390,11 @@ def reply_details(details: Details) -> dict[str, Any]:
              "duration": None if details.duration is None else clock(details.duration)}
     reply: dict[str, Any] = {key: value for key, value in shown.items() if value}
     if details.description:
-        reply["description"] = details.description[:REPLY_DESCRIPTION_CHARS]
+        reply["description"] = details.description
         if len(details.description) > REPLY_DESCRIPTION_CHARS:
+            from .preserve import cut_between_words
+
+            reply["description"] = cut_between_words(details.description, REPLY_DESCRIPTION_CHARS)
             reply["description_cut"] = True
     return reply
 

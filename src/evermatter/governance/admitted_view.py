@@ -191,17 +191,18 @@ class AdmittedView:
             over: dict[str, int] = {}
             unproven: frozenset[str] = frozenset()
             classes_decide = True
+            if fill is None and not egress.caller_restricted(self._root, principal=basis.who):
+                # A bound store filters the owner too, but withholds nothing from it: a page that no row places takes
+                # the per-path chain's level, which a read of that page reports to this caller.
+                unproven = scope_sets.unresolved_paths(conn)
             if fill is None and basis.policy.class_scope_ids:
                 from ..vault_store import sensitivity_lineage
 
                 # The stored scope sets read stored lineage; what a pending change may grow is withheld past them.
                 lineage = sensitivity_lineage.request_gate(self._root)
                 if not lineage.filtering:
-                    # A bound store filters the owner too, but withholds nothing from it: a page that no row places
-                    # because its classes are unproven takes the per-path chain's level, which reads it as
-                    # unclassified for this caller.
+                    # The chain reads a page whose classes are unproven as unclassified for this caller.
                     classes_decide = False
-                    unproven = scope_sets.unresolved_paths(conn)
                 elif lineage.overlay.unsettled is not None:
                     lineage.refuse()
                     fill = egress.DISCLOSURE_MIN

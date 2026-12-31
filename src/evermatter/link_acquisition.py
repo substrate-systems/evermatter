@@ -527,14 +527,16 @@ class Acquirer:
         event, token = self._leave_index(record["id"])
         # Only a comments record opens again after it closed, so only its drop is compared under the mutex.
         comments = record.get("kind") == COMMENTS
-        with _record_mutex(self.vault_root, record["id"]) if comments else contextlib.nullcontext():
-            latest = (_read(self.vault_root, record["id"]) if comments else None) or record
-            if latest.get("owner") in (None, token) or latest["state"] != _OPEN:
-                # The job settled, or this process still owns it: no owner needs the lease any more. A job that
-                # another process adopted, or that a repeat save opened again, keeps the lease of its new owner.
-                _drop_lease(self.vault_root, record["id"])
-        if event is not None:
-            event.set()
+        try:
+            with _record_mutex(self.vault_root, record["id"]) if comments else contextlib.nullcontext():
+                latest = (_read(self.vault_root, record["id"]) if comments else None) or record
+                if latest.get("owner") in (None, token) or latest["state"] != _OPEN:
+                    # The job settled, or this process still owns it: no owner needs the lease any more. A job that
+                    # another process adopted, or that a repeat save opened again, keeps the lease of its new owner.
+                    _drop_lease(self.vault_root, record["id"])
+        finally:
+            if event is not None:
+                event.set()
 
     def _work(self, job_id: str) -> None:
         try:
@@ -610,8 +612,11 @@ class Acquirer:
             existing = read_record(self.vault_root, job_id)
             if existing is not None and existing["state"] == _OPEN and not _lease_stale(self.vault_root, job_id):
                 return  # another process of this service runs it; beside a closed record, a lease says nothing
-            record = link_comments.reopened(existing, fresh)
             with self._lock:
+                # Another save can open and close the record while this one waits for the mutex.
+                if job_id in self._open:
+                    return
+                record = link_comments.reopened(existing, fresh)
                 if record["state"] == _OPEN and len(self._comments) >= link_comments.MAX_OPEN:
                     record.update(state=_CLOSED, result=link_comments.over_the_limit())
                 if record["state"] == _OPEN:
@@ -1745,6 +1750,9 @@ class _Job:
         result = self._file_original(
             principal, _Fetched(staged, row, {}, None), supplied=supplied,
             text_state=TEXT_READY if supplied else TEXT_PENDING, extra=extra)
+        for answer in (result, result.get("pending")):  # a queued save gives its answer once the write lands
+            if answer is not None:
+                answer["details"] = media_text.reply_details(read.details)
         if notes:
             result["diagnostics"] = {"left_out": notes}
         return result

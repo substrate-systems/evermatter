@@ -37,6 +37,7 @@ from evermatter import (
     __version__,
     activation_conventions,
     call_ledger,
+    capabilities,
     cli_ops,
     command_surface,
     commands,
@@ -369,7 +370,8 @@ def test_a_recall_that_the_engine_never_answers_does_not_wait(ask, recall, monke
     is framed by state that the worker already replaced."""
     assert recall()[0] == "served" and len(ask.frames) == 1
     monkeypatch.setattr(read_door_serve, "_slot", lambda *_: pytest.fail("it took a slot"))
-    for more in ({"anchor": PAGE}, {"pending_write_refs": ["x"]}, {"include_timings": True},
+    for more in ({"anchor": 7}, {"pending_write_refs": ["x"]}, {"include_timings": True},
+                 {"purpose": "planning"}, {"purpose": ""},
                  {"turn": " ", "trigger": "task_refresh"}, {"turn": "", "conversation": {"working_set": ["x"]}}):
         assert recall(arguments=more)[0] == "args_unported", more
     for state in (5, None):
@@ -379,6 +381,47 @@ def test_a_recall_that_the_engine_never_answers_does_not_wait(ask, recall, monke
     monkeypatch.setattr(read_door_state, "COPY", None)
     assert recall()[0] == "recall_state_behind"
     assert len(ask.frames) == 1
+
+
+def over(surface: str):
+    """The scope of a call that arrived at this surface."""
+    return capabilities.active_surface(capabilities.ActiveSurfaceDescriptor(surface, "full", True, ("activate_context",)))
+
+
+@pytest.mark.parametrize(("surface", "more", "way"), [
+    ("mcp", {"include_timings": True}, "served"),
+    ("mcp", {"include_timings": True, "response_detail": "compact"}, "served"),
+    ("mcp", {"include_timings": True, "response_detail": "full"}, "args_unported"),
+    ("mcp", {"include_timings": 1}, "args_unported"),
+    ("mcp", {"include_timings": "yes"}, "args_unported"),
+    ("mcp", {"include_timings": ""}, "args_unported"),
+    ("rest", {"include_timings": True}, "args_unported"),
+])
+def test_a_recall_with_times_is_the_engines_only_where_the_reply_drops_them(ask, recall, surface, more, way):  # noqa: F811
+    """Catches a reply that lacks the times that its caller asked for and would see, and an engine that is asked for them
+    although it has none."""
+    with over(surface):
+        assert read_door_recall.known_refusal({"turn": TURN, **more}) == (None if way == "served" else way)
+        if surface == "mcp":
+            assert recall(arguments=more)[0] == way
+    assert [frame["args"].get("include_timings") for frame in ask.frames] == ([None] if way == "served" else [])
+
+
+def test_a_recall_with_an_anchor_is_the_engines(ask, recall):  # noqa: F811
+    """Catches a door that hands back an anchor, of which the maps packet reads nothing, and one that changes it on its way
+    to the engine."""
+    assert recall(arguments={"anchor": PAGE})[0] == "served"
+    assert [frame["args"]["anchor"] for frame in ask.frames] == [PAGE]
+
+
+def test_a_recall_with_times_leaves_the_fit_that_one_without_them_leaves(monkeypatch):
+    """Catches a comparison of two cut replies that calls them different in their input only because one reader timed it."""
+    monkeypatch.setattr(read_door, "marking", lambda: True)
+    plain = packet()
+    timed = packet(timings={"total_ms": 12.5}, budget={**plain["budget"], "serialized_chars": 900})
+    other = packet(user_summary="Memory found two leads for this message.")
+    bases = [read_door.fit_basis(one, {}, 6000) for one in (plain, timed, other)]
+    assert bases[0] == bases[1] != bases[2]
 
 
 def test_a_closed_page_behind_a_line_of_the_map_keeps_the_packet_back(recall, vault):
@@ -558,6 +601,8 @@ def test_a_line_that_both_releases_took_out_is_no_leak_of_a_cut_recall():
     ({"generation": {"semantic_evidence": "warming"}}, True),
     ({"turn_slice": {"state": "ready", "items": [], "semantic_evidence": "busy"}}, True), ({"generation": {"semantic_evidence": "unavailable"}}, False),
     (context_views.unavailable_map_packet(summary_packet()), True), ({"abstained": True, "abstention": {"reason": "unresolved"}}, False),
+    ({"generation": {"record_words": "incomplete"}}, True), ({"generation": {"row_names": "incomplete"}}, True),
+    ({"generation": {"record_words": "uncovered", "row_names": "complete"}}, False),
     ({}, False),
 ])
 def test_the_worker_marks_a_recall_that_it_cut_short(said, cut):
@@ -839,20 +884,25 @@ def test_a_hooks_fetch_is_served_under_a_name_of_its_own(over_rest, recall, monk
     assert recall()[0] == "served" and over_rest(**HOOK)[0] == read_door.NOT_A_READ
 
 
-@pytest.mark.parametrize(("mcp_mode", "rest_mode", "tools", "paths", "copied_tools", "copied_paths"), [
-    ("on", "off", 1, 0, 0, 0), ("off", "on", 0, 2, 0, 0), ("shadow", "off", 0, 0, 1, 0), ("off", "shadow", 0, 0, 0, 2),
-    ("on", "shadow", 1, 0, 0, 2), ("shadow", "on", 0, 2, 1, 0),
+@pytest.mark.parametrize(("command", "tool", "named"), [
+    (read_door.RECALL, "recall_context", ("activate_context", "recall_context")),
+    (read_door.RECORDS, "query_records", ("record_memory",)),
 ])
-def test_the_two_paths_of_a_recall_belong_to_the_name_for_rest(
-    monkeypatch, mcp_mode, rest_mode, tools, paths, copied_tools, copied_paths,
+@pytest.mark.parametrize(("mcp_mode", "rest_mode", "tools", "paths", "copied_tools", "copied_paths"), [
+    ("on", "off", 1, 0, 0, 0), ("off", "on", 0, 1, 0, 0), ("shadow", "off", 0, 0, 1, 0), ("off", "shadow", 0, 0, 0, 1),
+    ("on", "shadow", 1, 0, 0, 1), ("shadow", "on", 0, 1, 1, 0),
+])
+def test_the_paths_of_a_recall_and_of_a_records_query_belong_to_the_name_for_rest(
+    monkeypatch, command, tool, named, mcp_mode, rest_mode, tools, paths, copied_tools, copied_paths,
 ):
-    """Catches a REST recall that counts for the MCP command, and with it for that command's switch."""
-    monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT", mcp_mode)
-    monkeypatch.setenv(OVER_REST, rest_mode)
-    both = {"/api/recall_context": read_door.RECALL_REST, "/api/activate_context": read_door.RECALL_REST}
-    one = {"recall_context": read_door.RECALL}
-    assert read_door_serve.routes() == read_door.Routes(one if tools else {}, both if paths else {})
-    assert read_door_serve.shadowed() == read_door.Routes(one if copied_tools else {}, both if copied_paths else {})
+    """Catches a REST read that counts for the MCP command, and with it for that command's switch."""
+    monkeypatch.setenv(read_door._SWITCH_PREFIX + command.upper(), mcp_mode)  # noqa: SLF001
+    monkeypatch.setenv(f"{read_door._SWITCH_PREFIX}{command.upper()}_REST", rest_mode)  # noqa: SLF001
+    assert read_door.name_of(command, rest=True) == f"{command}_rest" and read_door.command_of(f"{command}_rest") == command
+    over_rest = {f"/api/{name}": f"{command}_rest" for name in named}
+    one = {tool: command}
+    assert read_door_serve.routes() == read_door.Routes(one if tools else {}, over_rest if paths else {})
+    assert read_door_serve.shadowed() == read_door.Routes(one if copied_tools else {}, over_rest if copied_paths else {})
 
 
 def test_a_recall_that_an_earlier_release_gave_back_runs_in_the_shadow_on_its_own_surface(monkeypatch):
@@ -918,7 +968,7 @@ def unrecorded(monkeypatch, tmp_path):
     ("not_owner", None, "recall_context", HOOK, another_reader),
     ("surface", {"path": PAGE}, "read_memory", {}, another_command),
     ("level_alone", None, "recall_context", {**HOOK, hook_cadence_carrier.ONLY_HEADER: "1"}, None),
-    ("args_unported", {"turn": TURN, "anchor": PAGE}, "recall_context", {}, None),
+    ("args_unported", {"turn": TURN, "include_timings": True}, "recall_context", {}, None),
     ("authorization_session", None, "recall_context", "a credential", None),
     ("not_dispatched", {"turn": TURN, "no_such_field": 1}, "recall_context", HOOK, None),
 ], ids=["a scoped caller", "another command", "the level alone", "an argument", "an authorization session", "a refused argument"])
@@ -1154,7 +1204,7 @@ def whole(over_rest, vault, monkeypatch, tmp_path):
 
 @pytest.mark.parametrize(("mode", "more", "way", "implementation"), [
     ("on", {}, "served", "core"),
-    ("on", {"anchor": PAGE}, "args_unported", "fallback"),
+    ("on", {"include_timings": True}, "args_unported", "fallback"),
     ("shadow", {}, None, "python"),
 ], ids=["served", "passed", "in the shadow"])
 def test_one_request_of_the_hook_leaves_one_row_of_each_kind(

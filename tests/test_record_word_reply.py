@@ -549,7 +549,7 @@ def test_no_limit_on_what_was_not_looked_up_is_dropped_without_a_word(words):
 def test_an_unfinished_move_does_not_deny_the_rows():
     packet = {"budget": {"limit_chars": 6000, "used_chars": 0}}
     with request_scope(owner_principal()):
-        read_next_action.attach_unfinished(packet, found_rows=True)
+        read_next_action.attach_unfinished(packet)
         said = packet.get("next_action", {}).get("say", "Recall did not finish searching")
     assert said.startswith("Recall did not finish searching") and "found no lead" not in said
 
@@ -782,7 +782,8 @@ def test_a_call_that_can_return_more_than_a_page_says_so():
 )
 def test_an_entry_says_what_its_call_returns_and_whether_one_page_holds_it(route, where, whole, wide, said):
     matched = records_rows.Matched(2, ("strap",), ({"column": "code", "op": "in", "value": ["S1"]},) if where else (), whole, wide)
-    assert records_digest._how_to_read(SimpleNamespace(reach=SimpleNamespace(route=route)), matched) == said
+    item = records_digest._Item(records_digest.Reach(route, "Stock"), records_rows.Read(records_rows.READY, matched=matched), records_rows.READY)
+    assert records_digest._how_to_read(item, matched) == said
 
 
 def test_a_text_field_that_refers_to_another_row_is_not_indexed():

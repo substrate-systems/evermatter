@@ -376,9 +376,15 @@ _OPENAPI_ERROR_SCHEMA = {
             "required": ["label", "address", "vault_id"],
             "additionalProperties": False,
         },
+        # What the server kept of a refused save (`cli_ops._with_kept`).
+        "fate": {"type": "string"},
+        # The kept input's reference, or one word when nothing was kept (`write_intake_kept.mark`).
+        "kept": {"type": ["object", "string"]},
+        "kept_diagnostics": {"type": "object"},
+        "kept_lead": {"type": "string"},
     },
     "required": ["code", "message", "remediation"],
-    "additionalProperties": False,
+    # Open: a refusal adds its own details, such as the values that it accepts (`OpError.details`).
 }
 #: The owner's reporting choice that an outcome reply carries: how the agent tells the person about it.
 _OPENAPI_REPORTING_DETAIL = {"type": "string"}
@@ -1128,6 +1134,7 @@ def register_rest_facade(
                             "content": {"application/json": {"schema": success_schema}},
                         },
                         "400": _OPENAPI_ERROR_RESPONSE,
+                        "404": _OPENAPI_ERROR_RESPONSE,
                         "409": _OPENAPI_ERROR_RESPONSE,
                         "401": {"description": "missing/invalid API key"},
                         "503": {

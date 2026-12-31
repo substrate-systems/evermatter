@@ -24,7 +24,7 @@ const RECORDS: &str = "records";
 const DATES: &[&str] = &["date", "datetime"];
 /// `structured_collections._DATED_STATE_TYPES`.
 const STATES: &[&str] = &["enum", "string"];
-/// `structured_collections._FOLLOW_UP_NOTE_TYPES`.
+/// `structured_collections.FOLLOW_UP_ROLE_TYPES["deferral_note"]`.
 const NOTES: &[&str] = &["string"];
 /// `structured_collections._SUBJECT_MEASURE_TYPES`.
 const MEASURES: &[&str] = &["integer", "number"];

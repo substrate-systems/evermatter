@@ -57,6 +57,7 @@ a tick that leaves nothing else has done its work.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import sqlite3
@@ -167,6 +168,13 @@ class _State:
     achieved_at: float | None = None
     achieved_mono: float | None = None
     ledger: CpuLedger = field(default_factory=CpuLedger)
+    #: Whether the last tick on record left pages of the backlog that no tick has tried yet.
+    reseeding: bool = False
+    #: What the ticks of such a backlog spent. It has its own bound, so upkeep goes on after it.
+    reseed_ledger: CpuLedger = field(default_factory=CpuLedger)
+
+    def hour_cpu_used(self, now: float) -> float:
+        return self.ledger.used(now) + self.reseed_ledger.used(now)
     #: The waiting reason last written to the sidecar, and when (monotonic).
     recorded_reason: str | None = None
     recorded_mono: float | None = None
@@ -187,6 +195,10 @@ _STATE = _State()
 #: precompute: delivery stops at once rather than on the next pass. Bounded.
 _DISPOSED: dict[tuple[str, str], None] = {}
 _DISPOSED_LIMIT = 512
+
+#: The link resolver's maps between ticks (`dreamer_families.RESOLVER_MEMO`). Only the worker
+#: uses it. It empties it when no untried page is left, when it may not run, and when it stops.
+_RESOLVER: dict[str, Any] = {}
 
 
 def setting() -> str:
@@ -239,6 +251,7 @@ def reset_for_tests() -> None:
     with _LOCK:
         _STATE = _State()
         _DISPOSED.clear()
+        _RESOLVER.clear()
 
 
 # ----------------------------------------------------------------------
@@ -411,6 +424,7 @@ def _run(vault_root: Path, stop_event: threading.Event) -> None:
                 break
         # What this process delivered since the last write outlives the thread.
         _flush_deliveries(vault_root)
+        _RESOLVER.clear()
 
 
 def _wait(vault_root: Path, clock: Clock, stop_event: threading.Event, sleep: float) -> bool:
@@ -457,6 +471,8 @@ def _loop_once(vault_root: Path, clock: Clock, stop_event: threading.Event | Non
     sensor_worker.supervise(vault_root, gate_run=sensor.run, gate_reason=sensor.reason)
     if not decision.run:
         _note_waiting(decision.reason, clock)
+        if signals.setting != "on" or signals.standby or signals.pressure:
+            _RESOLVER.clear()
         if signals.setting == "on" and not signals.standby:
             # Off and paused create no sidecar, and a standby owns no state.
             _record_waiting(vault_root, clock)
@@ -471,7 +487,12 @@ def _loop_once(vault_root: Path, clock: Clock, stop_event: threading.Event | Non
                 _STATE.waiting_reason = None
                 _STATE.waiting_since = None
         should_stop = stop_event.is_set if stop_event is not None else None
-        result = run_once(vault_root, clock=clock, should_stop=should_stop)
+        budget = (
+            Budget(cpu=policy.RESEED_TICK_CPU_SECONDS, wall=policy.RESEED_TICK_WALL_SECONDS)
+            if signals.reseeding
+            else None
+        )
+        result = run_once(vault_root, clock=clock, budget=budget, should_stop=should_stop)
         # A tick that moved nothing forward (nothing to do, or only pages that
         # cannot run yet) waits a full poll, not a duty cycle.
         sleep = policy.sleep_after_tick(result.wall) if result.processed else policy.POLL_SECONDS
@@ -553,7 +574,8 @@ def gather_signals(vault_root: Path, clock: Clock | None = None) -> policy.TickS
             0.0,
             now - (_STATE.started_mono if _STATE.last_tick_mono is None else _STATE.last_tick_mono),
         )
-        hour_cpu = _STATE.ledger.used(now)
+        reseeding = _STATE.reseeding
+        hour_cpu = (_STATE.reseed_ledger if reseeding else _STATE.ledger).used(now)
     try:
         from . import epistemic_graph
 
@@ -574,6 +596,7 @@ def gather_signals(vault_root: Path, clock: Clock | None = None) -> policy.TickS
         consecutive_failures=failures,
         seconds_since_failure=since_failure,
         seconds_since_tick=since_tick,
+        reseeding=reseeding,
     )
     if not policy.decide(signals).run:
         return signals
@@ -633,7 +656,7 @@ def run_once(
     from . import state_paths
 
     #: One tick's memo, shared by every page it processes.
-    shared: dict[str, Any] = {}
+    shared: dict[str, Any] = {dreamer_families.RESOLVER_MEMO: _RESOLVER}
     try:
         conn = store.connect()
         # One tick is one unit of placement: resolve the state directory once.
@@ -676,7 +699,7 @@ def run_once(
                     with dreamer_delta.one_view(vault_root):
                         _process(store, conn, vault_root, rel, now=clock.time(), shared=shared)
                 except dreamer_families.Deferred as deferred:
-                    # Not now: the page stays pending, behind the pages that can run.
+                    # Not now: the page stays pending, behind the untried pages of its kind.
                     with store.write(conn):
                         store.pending_hold(conn, rel)
                     held.append(rel)
@@ -771,6 +794,12 @@ def run_once(
             if store.is_damaged():
                 log.warning("dreamer: sidecar damaged; wiping it for a reseed")
                 store.wipe()
+    more = False
+    if conn is not None:
+        with contextlib.suppress(sqlite3.Error):
+            more = store.pending_untried(conn)
+    if not more:
+        _RESOLVER.clear()
     if conn is not None:
         try:
             # Pruned rows and replaced contributions leave free pages: hand
@@ -886,7 +915,7 @@ def _record_tick(
     now_mono = clock.monotonic()
     with _LOCK:
         state = _STATE
-        state.ledger.add(now_mono, cpu)
+        (state.reseed_ledger if state.reseeding else state.ledger).add(now_mono, cpu)
         # A tick cut off at page 0 by a request or a vault change did no upkeep,
         # so it must not restart the bound that keeps upkeep from going stale.
         if processed or stop not in {"foreground", "generation"}:
@@ -932,6 +961,11 @@ def _record_tick(
         # with nothing pending has drained.
         reseeding = bool(store.get_meta(conn, "reseeding")) and pending > 0
         health["reseed_remaining"] = pending if reseeding else 0
+        # The larger budget follows the pages of the backlog that no tick has tried: a page that
+        # can never run keeps the flag, and an older release left a backlog without the flag.
+        larger = store.pending_untried(conn, backlog_only=True)
+        with _LOCK:
+            _STATE.reseeding = larger
         # A global family's membership is incomplete while a reseed drains and
         # once the size cap stops it recording; nothing of it is delivered then.
         partial = (
@@ -965,7 +999,7 @@ def _health_locked(now_mono: float) -> dict[str, Any]:
         "last_error_code": state.last_error_code,
         "consecutive_failures": state.consecutive_failures,
         "failed_since": state.failed_since,
-        "hour_cpu_used": state.ledger.used(now_mono),
+        "hour_cpu_used": state.hour_cpu_used(now_mono),
         "ticks": state.ticks,
         "pages_processed": state.pages_processed,
     }
@@ -999,7 +1033,7 @@ def status(vault_root: Path | None = None) -> dict[str, Any]:
             "last_tick_at": state.last_tick_at,
             "last_stop_reason": state.last_stop_reason,
             "last_error_code": state.last_error_code,
-            "hour_cpu_used": state.ledger.used(_time.monotonic()),
+            "hour_cpu_used": state.hour_cpu_used(_time.monotonic()),
             "ticks": state.ticks,
             "pages_processed": state.pages_processed,
         }

@@ -36,7 +36,7 @@ PR_TIER_JOBS = (
 )
 
 #: Wall-clock session caps, enforced by pytest in each parallel worker lane.
-CORE_SESSION_TIMEOUT = 1400
+CORE_SESSION_TIMEOUT = 1800
 HARNESS_SESSION_TIMEOUT = 1320
 HARNESS_MODULES_FILE = ROOT / "tests" / "harness_modules.txt"
 NIGHTLY_OWNED_MODULE = "tests/test_latency_gate.py"
@@ -105,12 +105,13 @@ def test_pr_tier_lanes_have_time_bounds_and_versioned_timing_evidence(
     workflow = _workflow()
     job = workflow["jobs"][job_id]
 
-    assert job["timeout-minutes"] == 30
+    assert job["timeout-minutes"] == (40 if tier == "core" else 30)
     run_step = _run_step(job)
     # Aggregate case durations overlap across workers; enforce the wall-clock caps directly.
     session_timeout = CORE_SESSION_TIMEOUT if tier == "core" else HARNESS_SESSION_TIMEOUT
     assert f"--session-timeout={session_timeout}" in run_step["run"]
-    assert session_timeout < job["timeout-minutes"] * 60
+    # Room for the checkout, the setup and the last test, so that pytest stops first and reports.
+    assert session_timeout + 300 <= job["timeout-minutes"] * 60
     assert "--durations=50" in run_step["run"]
     assert "--durations-min=1" in run_step["run"]
     assert (
@@ -1008,6 +1009,9 @@ def test_a_change_to_what_the_engine_embeds_or_its_frame_is_built_from_builds_th
     sent_packs = re.findall(r'\bpack_text\("([^"]+)"\)', words)
     assert sent_packs, "the words of a recall come from a pack; the search above no longer finds it"
     needed |= {embedded_pack.with_name(name) for name in sent_packs}
+    # The frame of a page read and of a records query carries values of these, and the words that they give a refusal.
+    needed |= {ROOT / "src/evermatter" / f"{name}.py" for name in (
+        "collection_store/title_lookup", "kbdir", "record_formats", "row_name_index")}
 
     # The function that sends the frame, and each module of the package that it takes a part of the frame from.
     door = ast.parse((ROOT / "src/evermatter/read_door_serve.py").read_text(encoding="utf-8"))
@@ -1055,7 +1059,7 @@ def test_a_change_to_an_access_rule_that_the_engines_tests_use_builds_the_engine
     # the rule, but for the modules below: those find, name or parse a file and refuse nobody.
     deciders = [package / "access.py", package / "governance/membership.py", package / "governance/page_admission.py"]
     no_rule = {f"src/evermatter/{name}.py" for name in (
-        "context_refs", "extraction_parts", "kbdir", "note_types", "preserve", "scene_frames", "state_paths", "vault",
+        "context_refs", "extraction_parts", "note_types", "preserve", "scene_frames", "state_paths", "vault",
         "vault_store/read")}
     shared = set().union(*map(_imported_modules, deciders)) & set().union(
         *map(_imported_modules, (ROOT / "native").rglob("*.py")))

@@ -18,6 +18,7 @@ from test_automatic_collection import file_vault as file_vault  # noqa: F401 - t
 from test_automatic_collection import (
     silent_capture as silent_capture,  # noqa: F401 - autouse: capture is silent
 )
+from test_collection_field_admission import GUEST, OWNER
 from test_collection_store_governance import _record_writer
 from test_collection_store_s1_gate import A_PATH
 from test_collection_store_service import _retitle
@@ -67,6 +68,21 @@ def create_child(root, item, references=None, collection=CHILD):
     declared = {"natural_key": ["run"], **({"references": references} if references is not None else {})}
     return served_call(root, "record_memory", action="append", collection=collection, item=item, why=WHY,
                        new_collection=declared)
+
+
+def after_setup(call) -> dict:
+    """What `call` answers once the create before it has set up its collection, which refuses writes as busy until then."""
+    for _ in range(200):
+        try:
+            answer = call()
+        except OpError as busy:
+            if busy.as_public_dict().get("code") != "COLLECTION_STORE_BUSY":
+                raise
+        else:
+            if answer.get("code") != "COLLECTION_STORE_BUSY":
+                return answer
+        time.sleep(0.1)
+    raise AssertionError("the collection stayed busy")
 
 
 @pytest.fixture
@@ -1115,16 +1131,10 @@ def titles(root) -> set[str]:
 def batches(served):
     """A parent whose natural key has two fields, so that naming it alone does not say which row a child means."""
     for batch, out in (("A", 600), ("B", 250)):
-        for _ in range(200):  # the write after a create retries as `weighed` does
-            try:
-                served_call(served, "record_memory", action="append", collection=BATCHES, why=WHY,
-                            item={"fruit": "pear", "batch": batch, "dried": out},
-                            new_collection={"natural_key": ["fruit", "batch"]})
-                break
-            except OpError as busy:
-                if busy.as_public_dict().get("code") != "COLLECTION_STORE_BUSY":
-                    raise
-                time.sleep(0.1)
+        item = {"fruit": "pear", "batch": batch, "dried": out}
+        after_setup(lambda item=item: served_call(
+            served, "record_memory", action="append", collection=BATCHES, why=WHY, item=item,
+            new_collection={"natural_key": ["fruit", "batch"]}))
     return served
 
 
@@ -1236,8 +1246,8 @@ def test_a_key_field_that_no_field_of_the_row_is_named_after_is_left_for_the_cal
 def test_a_new_field_links_by_every_part_of_its_parents_key(batches):
     created = create_child(batches, {"run": "r1", "fruit": "pear"})
     row = {"run": "r2", "fruit": "pear", "batch": "B"}
-    refused = refusal(batches, action="append", collection=CHILD, item=row, why=WHY, new_fields=["batch"],
-                      references={"batch": BATCHES})
+    refused = after_setup(lambda: refusal(batches, action="append", collection=CHILD, item=row, why=WHY,
+                                          new_fields=["batch"], references={"batch": BATCHES}))
     assert json.dumps(MAPPED["batch"]["key"]) in refused["message"]
 
     served_call(batches, "record_memory", action="append", collection=CHILD, item=row, why=WHY, new_fields=["batch"],
@@ -1253,9 +1263,40 @@ def test_a_new_field_whose_link_cannot_work_is_refused_before_the_person_is_aske
     call = {"action": "append", "collection": CHILD, "item": {"run": "r2", "fruit": "pear", "batch": "B"}, "why": WHY,
             "new_fields": ["batch"]}
 
-    assert refusal(batches, **call, references={"batch": BATCHES})["code"] == "UNSUPPORTED_REFERENCE_TARGET"
+    refused = after_setup(lambda: refusal(batches, **call, references={"batch": BATCHES}))
+    assert refused["code"] == "UNSUPPORTED_REFERENCE_TARGET"
     asked = refusal(batches, **call, references=MAPPED)
     assert asked["code"] == "AUTOMATIC_FIELDS_REFUSED" and asked["retry_call"]["action"] == "revise"
+
+
+def test_a_link_sent_for_a_new_collection_that_exists_already_links_the_added_field(batches):
+    """Defect: the reference in `new_collection` was dropped without a word, and the field became plain text."""
+    created = create_child(batches, {"run": "r1", "fruit": "pear"})
+
+    after_setup(lambda: served_call(
+        batches, "record_memory", action="append", collection=CHILD, why=WHY, new_fields=["batch"],
+        item={"run": "r2", "fruit": "pear", "batch": "B"}, new_collection={"natural_key": ["run"], "references": MAPPED}))
+
+    assert [link["reference"] for link in inspected(batches, created["collection_id"])["references"]] == ["batch"]
+
+
+@pytest.mark.parametrize(("kind", "start", "end"), [
+    ("string", "2026-03-01", "2026-03-02"), ("datetime", "2026-03-01T08:00:00Z", "2026-03-02T08:00:00Z")])
+def test_a_filled_link_takes_the_types_of_the_parents_key_fields(served, kind, start, end):
+    """Defect: a text key that reads as a date became a date in the child, so the shown link was refused when filled."""
+    text = SQLITE_MANIFEST.replace("natural_key: [title]", "natural_key: [start, end]").replace(
+        "    count: {type: integer}\n",
+        f"    count: {{type: integer}}\n    start: {{type: {kind}, required: true}}\n    end: {{type: {kind}, required: true}}\n")
+    served_call(served, "record_memory", action="create", manifest_path=SQLITE_PATH, manifest_text=text, why=WHY)
+    link = after_setup(lambda: described(served, READINGS))["link"]
+
+    receipt = after_setup(lambda: create_child(
+        served, {"run": "r1", "start": start, "end": end},
+        references={"start": {**link, "key": {"start": "start", "end": "end"}}}))
+
+    child = inspected(served, receipt["collection_id"])
+    assert [entry["reference"] for entry in child["references"]] == ["start"]
+    assert child["fields"]["end"]["type"] == kind
 
 
 @pytest.mark.parametrize("target", [
@@ -1274,3 +1315,59 @@ def test_a_key_that_names_a_field_the_row_does_not_carry_creates_nothing(batches
 
     assert "'species'" in refused["message"] and READINGS_OF not in titles(batches)
 
+
+def described(root, collection, reader=OWNER) -> dict:
+    """The parent as an agent reads it, through the public tool that carries `records.describe`."""
+    command, leaf = public_surface.public_surface().resolve(
+        "inspect_memory", {"operation": "records.describe", "arguments": {"collection": collection}},
+        commands.product_commands_for("mcp"), strict=True, passthrough=frozenset())
+    with request_scope(reader):
+        return writer_lease.invoke_command(command, root, **leaf)
+
+
+def test_a_described_parent_shows_the_link_that_the_next_call_uses(batches):
+    """Defect: describe refused a collection, so an agent learned the parent's key only from its first refused link."""
+    parent, read = described(batches, BATCHES), inspected(batches, BATCHES)
+
+    # The views of the last append may finish publishing between the two reads.
+    settling = {"diagnostics", "projection"}
+    assert parent.keys() == read.keys()
+    assert {name: parent[name] for name in parent.keys() - settling} == {name: read[name] for name in read.keys() - settling}
+    assert parent["natural_key"] == ["fruit", "batch"]
+    assert parent["fields"] == {"fruit": {"type": "string", "required": True},
+                                "batch": {"type": "string", "required": True}, "dried": {"type": "number"}}
+    assert parent["link"] == {"collection": id_of(batches, BATCHES), "key": {
+        "fruit": "<your field for fruit, type string>", "batch": "<your field for batch, type string>"}}
+    receipt = add_reading(batches, {"batch": {**parent["link"], "key": {name: name for name in parent["link"]["key"]}}})
+    assert [link["reference"] for link in inspected(batches, receipt["collection_id"])["references"]] == ["batch"]
+
+
+def test_the_link_of_a_parent_with_one_key_field_is_used_as_it_is(served):
+    parent = described(served, create_child(served, {"run": "r1", "mass": {"value": 2, "unit": "g"}})["collection_id"])
+
+    assert parent["fields"]["mass"] == {"type": "number", "unit": "gram"}
+    receipt = add_reading(served, {"batch": parent["link"]})
+    assert [link["reference"] for link in inspected(served, receipt["collection_id"])["references"]] == ["batch"]
+
+
+def test_a_parent_that_no_link_can_match_shows_its_key_and_no_link(served):
+    served_call(served, "record_memory", action="append", collection=BATCHES, why=WHY,
+                item={"fruit": "pear", "batch": 1}, new_collection={"natural_key": ["fruit", "batch"]})
+
+    parent = described(served, BATCHES)
+
+    assert parent["natural_key"] == ["fruit", "batch"] and "link" not in parent
+
+
+def test_a_reader_who_may_not_read_a_key_field_sees_no_key_no_name_of_it_and_no_link(served):
+    front = yaml.safe_load(SQLITE_MANIFEST.split("---\n")[1])
+    front["item_schema"]["natural_key"].append("orchard")
+    front["item_schema"]["fields"]["orchard"] = {"type": "string", "required": True, "classification": "location"}
+    served_call(served, "record_memory", action="create", manifest_path=SQLITE_PATH, why=WHY,
+                manifest_text="---\n" + yaml.safe_dump(front, sort_keys=False) + "---\n")
+    assert "orchard" in described(served, SQLITE_PATH)["natural_key"]
+
+    shown = described(served, SQLITE_PATH, GUEST)
+
+    assert shown["fields"] and not {"natural_key", "link", "lifecycle_guards"} & set(shown)
+    assert "orchard" not in json.dumps(shown)

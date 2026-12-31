@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from . import held_fs, memory_refs, reserved_paths, state_paths
+from . import held_fs, memory_refs, private_state, reserved_paths, state_paths
 from .kbdir import managed_join, managed_root
 
 SCHEMA_VERSION = 1
@@ -110,8 +110,21 @@ _INELIGIBLE = {
 
 _UNAVAILABLE_FIX = (
     "Check the Approvals folder in the vault and the vault's state directory. If the key file is "
-    "damaged, restore it from your backup. Without a backup, remove it and approve each page again."
+    "damaged, restore it from your backup. If another account owns it and you put it there yourself, "
+    "give it to the account that runs Evermatter. Without a backup, remove it and approve each page again."
 )
+
+_KEY_NOT_PRIVATE = "The approval key's file is not private to the account that runs Evermatter"
+
+
+def _key_repair(command: str) -> str:
+    return (
+        "If anyone else uses this computer, remove the key file from the vault's state directory and "
+        f"approve each page again. Otherwise run `{command}` in that directory, with administrator "
+        "rights and in PowerShell on Windows. `evermatter doctor` prints the directory for the "
+        "account that runs Evermatter."
+    )
+
 
 # What the owner reads for each of the three finding kinds. They are closed and carry no customer vocabulary.
 _FINDING_TEXT = {
@@ -144,7 +157,11 @@ class ApprovalRefused(Exception):
         self.condition = condition
 
 
-def _unavailable() -> ApprovalRefused:
+def _unavailable(key_repair: str | None = None) -> ApprovalRefused:
+    if key_repair is not None:
+        return ApprovalRefused(
+            "key_not_private", f"{_KEY_NOT_PRIVATE}, so nothing changed.", _key_repair(key_repair)
+        )
     return ApprovalRefused(
         "ledger_unavailable",
         "The approvals ledger or the approval key cannot be read now, so nothing changed.",
@@ -200,6 +217,8 @@ class RefLedger:
     foreign: tuple[str, ...] = ()
     unreadable: tuple[str, ...] = ()
     unavailable: bool = False
+    #: The command that makes the key's file private again, when that is why the ledger is unavailable.
+    key_repair: str | None = None
 
     @property
     def latest(self) -> Entry | None:
@@ -217,7 +236,10 @@ class RefLedger:
     def findings(self) -> tuple[Finding, ...]:
         found: list[Finding] = []
         if self.unavailable:
-            found.append(Finding(self.ref, UNAVAILABLE, (), _FINDING_TEXT[UNAVAILABLE]))
+            text = _FINDING_TEXT[UNAVAILABLE]
+            if self.key_repair is not None:
+                text = f"{_KEY_NOT_PRIVATE}, so the page reads unapproved. {_key_repair(self.key_repair)}"
+            found.append(Finding(self.ref, UNAVAILABLE, (), text))
         if self.unreadable:
             found.append(Finding(self.ref, UNREADABLE, self.unreadable, _FINDING_TEXT[UNREADABLE]))
         if self.foreign:
@@ -295,12 +317,13 @@ def _relative(*parts: str) -> str:
 
 
 def _read_key(vault_root: Path) -> bytes | None:
-    """The key, or None when this host holds none. A key that cannot be read raises OSError."""
+    """The key, or None when this host holds none. A key that cannot be read raises OSError, and one
+    whose file is not private to this account raises `private_state.NotOwnerOnly`, which is an OSError."""
     root = Path(vault_root)
     with reserved_paths._subsystem_authority_scope(KEY_OWNER):  # noqa: SLF001 - owner-bound read
         try:
             raw = reserved_paths._read_owner_bytes(  # noqa: SLF001
-                root, key_path(root), KEY_DESCRIPTOR, limit=_KEY_BYTES
+                root, key_path(root), KEY_DESCRIPTOR, limit=_KEY_BYTES, owner_only=True
             )
         except FileNotFoundError:
             return None
@@ -314,12 +337,14 @@ def _ensure_key(vault_root: Path) -> bytes:
     root = Path(vault_root)
     try:
         key = _read_key(root)
+    except private_state.NotOwnerOnly as error:
+        raise _unavailable(error.repair) from error
     except OSError as error:
         raise ApprovalRefused(
             "key_unavailable",
             "The approval key is damaged or unreadable.",
-            "Restore the key file from your backup. Without a backup, remove it from the vault's "
-            "state directory and approve each page again; earlier entries read as foreign until then.",
+            "Restore the key file from your backup, or give it to the account that runs Evermatter if "
+            "you put it there from another account. Without a backup, remove it from the vault's state directory and approve each page again; earlier entries read as foreign until then.",
         ) from error
     if key is not None:
         return key
@@ -501,15 +526,20 @@ def ledgers(vault_root: Path, refs: Iterable[str]) -> dict[str, RefLedger]:
                 unreadable_dirs.add(ref)
     key: bytes | None = None
     key_failed = False
+    key_repair: str | None = None
     if any(listed.values()):
         try:
             key = _read_key(root)
-        except OSError:
+        except OSError as error:
             key_failed = True
+            if isinstance(error, private_state.NotOwnerOnly):
+                key_repair = error.repair
     result: dict[str, RefLedger] = {}
     for ref in wanted:
-        if ref in unreadable_dirs or (key_failed and listed[ref]):
+        if ref in unreadable_dirs:
             result[ref] = RefLedger(ref, unavailable=True)
+        elif key_failed and listed[ref]:
+            result[ref] = RefLedger(ref, unavailable=True, key_repair=key_repair)
         else:
             result[ref] = _classify(ref, listed[ref], key)
     return result
@@ -680,7 +710,7 @@ def _quarantine_ref(vault_root: Path, ref: str, *, include_foreign: bool) -> tup
     root = Path(vault_root)
     current = ledger(root, ref)
     if current.unavailable:
-        raise _unavailable()
+        raise _unavailable(current.key_repair)
     wanted = [(name, UNREADABLE) for name in current.unreadable]
     if include_foreign:
         wanted += [(name, FOREIGN) for name in current.foreign]
@@ -801,7 +831,7 @@ def approve(
     moved = _quarantine_ref(vault_root, ref, include_foreign=False)
     current = ledger(vault_root, ref)
     if current.unavailable:
-        raise _unavailable()
+        raise _unavailable(current.key_repair)
     previous = current.latest_approve
     latest = current.latest
     if latest is not None and latest.action == APPROVE and latest.version == facts.version:
@@ -856,7 +886,7 @@ def revoke(
     moved = _quarantine_ref(vault_root, ref, include_foreign=False)
     current = ledger(vault_root, ref)
     if current.unavailable:
-        raise _unavailable()
+        raise _unavailable(current.key_repair)
     approved = current.latest_approve
     if approved is None:
         return Outcome(

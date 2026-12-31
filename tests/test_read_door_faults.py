@@ -116,6 +116,18 @@ def test_a_broken_reply_reaches_nobody_and_the_reads_after_it_get_their_own(engi
         assert (got.reason, got.reply) == (reason, None if reason else {"page": page})
 
 
+@pytest.mark.parametrize("name", ["turn", "anchor", "session"])
+def test_a_text_that_utf8_cannot_carry_goes_to_python_and_leaves_no_connection_behind(engine, name):
+    """Catches a request with half of a surrogate pair whose connection is neither closed nor given back, and one that
+    rests the engine for every other caller."""
+    client = ReadEngineClient(engine().path, grants=False, connect_timeout=30, retry_after=600)
+    assert asks(client, "first").served
+    [held] = client._idle
+    got = asks(client, "second", **{name: "\ud800"})
+    assert (got.status, got.reason, held.sock.fileno(), client._idle) == ("fallback", "bad_frame", -1, [])
+    assert asks(client, "third").served
+
+
 def test_an_engine_that_stops_reading_ends_a_read_for_lack_of_time(engine):
     """Catches a frame over the socket's buffer whose send waits as long as the read before it could have, and an end that
     counts as no lack of time, so that no rest ever begins."""

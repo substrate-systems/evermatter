@@ -38,6 +38,7 @@ from evermatter import (
     service_manager,
     source_custody,
     vault_backup,
+    writer_lease,
 )
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
@@ -83,6 +84,10 @@ def vault_root(tmp_path, monkeypatch, coordinator_url):  # noqa: F811
     with library_scope():
         yield tmp_path / "vault"
     stop_writer()
+
+
+def _fail(error, *_args, **_kwargs):
+    raise error
 
 
 def _backup_result():
@@ -450,6 +455,59 @@ def test_init_creates_a_new_vault_in_store_mode_when_the_default_capability_is_o
         assert store.execute("SELECT COUNT(*) FROM collections").fetchone() == (0,)
 
 
+@pytest.mark.parametrize(("known_by", "named"), [
+    ("the vault path in the environment", "EVERMATTER_VAULT_PATH"),
+    ("the lease that it saved under", "EVERMATTER_WRITER_LEASE_VAULT_ID"),
+])
+def test_init_of_a_second_vault_leaves_the_first_one_able_to_save(vault_root, monkeypatch, capsys, known_by, named):
+    """Defect: a new vault took the fence of a lease id that a file-mode vault saves under, which then never saved again."""
+    init_vault(vault_root)
+    stop_writer()
+    second = vault_root.with_name("second")
+    first_vaults_lease = writer_lease.LeaseCoordinatorClient(writer_lease.LeaseConfig.from_env())
+    if known_by == "the lease that it saved under":
+        monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(second))
+        first_vaults_lease.release(first_vaults_lease.acquire().fencing_token)
+    monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
+
+    assert cli._dispatch_main(["init", "--vault", str(second)]) == 0
+
+    shown = capsys.readouterr().out
+    assert named in shown and "file mode" in shown
+    assert mode.state(second) == mode.FILE_MODE and not connection.store_path(second).exists()
+    assert first_vaults_lease.acquire().granted
+
+
+def test_a_vault_that_moved_without_collections_returns_to_files_and_moves_again(
+        vault_root, monkeypatch, tmp_path, capsys):
+    """Defect: the export of an empty collection store wrote a record that no command could read back, so the vault
+    could neither finish the export, nor give it up, nor move again."""
+    monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
+    assert init_vault(vault_root)["store_mode"] is True
+    stop_writer()
+    rollback.apply_route(vault_root, export_to=tmp_path / "audit", why="back to files")
+    stop_writer()
+
+    def exported(*flags):
+        capsys.readouterr()
+        code = cli._collections_main(["export", "--vault", str(vault_root), *flags])
+        stop_writer()
+        return code, capsys.readouterr().out
+
+    code, shown = exported("--dry-run")
+    assert code == 0
+    plan = json.loads(shown)["plan_id"]
+    with monkeypatch.context() as stopped:
+        stopped.setattr(export, "_write_and_verify", partial(_fail, CollectionStoreError("STOPPED", "a stop")))
+        assert exported("--plan-id", plan, "--why", "a downgrade")[0] == 1
+    code, shown = exported("--plan-id", plan, "--why", "a downgrade")
+    assert code == 0 and json.loads(shown)["status"] == "exported"
+    assert not connection.store_path(vault_root).exists()
+
+    default_migration.migrate_for_owner(vault_root, why="the owner moves it")
+    assert mode.store_mode_active(vault_root)
+
+
 def test_init_keeps_file_mode_while_the_default_capability_stays_unreleased(vault_root):
     """The new fence is not in RELEASED, so ordinary init behavior cannot change by accident."""
     report = init_vault(vault_root)
@@ -732,7 +790,7 @@ def test_the_owner_keeps_referent_counts_after_the_default_migration_enrols_an_e
 ):
     """Design D8: an enrolled collection store that routes no collection owns no path, so the release
     gate stays open for the owner, who still receives the counts that only the owner may see."""
-    from evermatter import commands, writer_lease
+    from evermatter import commands
 
     init_vault(vault_root)
     for folder, entity_type, title in (("People", "person", "Jane Zephyr"), ("Organizations", "organization", "Acme Corp"),

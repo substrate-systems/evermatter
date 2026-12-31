@@ -71,7 +71,7 @@ Unknown headings remain normal Markdown and are not validation errors.
 
 ## Replace a compact claim
 
-Use `edit_note(action="supersede_observation", ...)` to replace one compact claim. Omit `kind` to
+Use `add_observation(replaces=...)` to replace one compact claim. Omit `kind` to
 use the shipped replacement kind, or name a governed rich kind to choose another.
 
 When you assess or link a compact claim, provide a governed rich kind so it can hold the new
@@ -179,9 +179,11 @@ Add parser, validation, claim extraction, and context-pack tests.
 ## Integration
 
 Rich blocks are governed semantic units and may carry typed relations. Compact
-`- [category] ... ^anchor` observations remain ordinary one-line Markdown and
-cannot imply typed graph edges; use rich form or a canonical note-level
-relation when direction matters.
+`- [category] ... ^anchor` observations remain ordinary one-line Markdown with
+no `relations:` line. Links that are all provenance are recorded on the page.
+Other links sent with a compact observation are stored where stored links are
+supported (a store-mode vault); where they are refused (a file-mode vault), use
+a rich kind or a canonical note-level relation.
 
 `claims.extract_claim_text` prefers the first semantic `claim` block when one is
 present, then falls back to the legacy section-based extraction.

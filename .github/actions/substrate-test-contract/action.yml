@@ -9,7 +9,7 @@ runs:
       run: |
         jq -r '"repository=\(.repository)", "ref=\(.ref)", "migration=\(.migration)", "grants=\(.grants)", "exports_migration=\(.exports_migration)", "custody_migration=\(.custody_migration)", "imports_migration=\(.imports_migration)", "media_keys_migration=\(.media_keys_migration)", "operation_grants_migration=\(.operation_grants_migration)", "deletion_grants_migration=\(.deletion_grants_migration)", "media_usage_migration=\(.media_usage_migration)"' \
           infra/cellctl/tests/fixtures/substrate-contract.json >> "$GITHUB_OUTPUT"
-    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       with:
         repository: ${{ steps.contract.outputs.repository }}
         ref: ${{ steps.contract.outputs.ref }}

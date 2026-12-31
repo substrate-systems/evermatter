@@ -236,13 +236,22 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # With the text of `download_files` as well it is 45,171 bytes.
 # `create_note.fields` says which fields a skill takes, 78 B on 2026-12-28: agents sent a skill without its summary,
 # then with fields that a skill refuses. The wire is 45,249 bytes.
-# With `voice_prints.answer` as well it is 45,271 bytes.
-TOTAL_BUDGET = 45_271
+# `save_source` says what to do with a voucher, a ticket, a password or a payment card (let-the-person-decide-on-codes), and
+# `save_evidence` points to it: each kind of code has its own rule. It also says how to hide a code and
+# what to do without a file. The wire is 45,951 bytes.
+# `add_observation` corrects a line with `replaces` (a-correction-adds-a-line), and `edit_note` lists that action no more: a
+# client that refuses marked tools stopped every correction. `replaces` also says when to
+# leave it out: an agent named the nearest older line for something that memory did not hold. The wire is 46,138 bytes.
+# The plan tools and `save_source` name the day to act by, the true last day in the title and what an extension changes
+# (2026-12-28, warn-before-things-end): a chat app without the skill reads nothing else. The longer rule is in
+# read_instructions, which costs no wire. The wire is 46,352 bytes.
+# With `voice_prints.answer` as well it is 46,358 bytes.
+TOTAL_BUDGET = 46_358
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
-    "add_observation": 2690,
-    "add_plan_item": 770,
+    "add_observation": 2970,
+    "add_plan_item": 890,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
     "add_record": 2200,
@@ -253,7 +262,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # Claim-level supersede/assess/link actions joined edit_note on 2026-11-24
     # (add-unit-level-supersession).
     "edit_note": 3760,
-    "edit_plan_item": 780,
+    "edit_plan_item": 860,
     "edit_record": 1300,
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
@@ -288,10 +297,10 @@ TOOL_CEILINGS: dict[str, int] = {
     # description (rename-stored-identifiers-to-evermatter): 1,601 B. `about` naming the page-ref shape and the refs
     # it refuses took it to 1,627 B on 2026-12-09.
     "save_episode": 1700,
-    "save_evidence": 2720,
+    "save_evidence": 2790,
     # The one-call fetch sentence (acquire-sources-from-links), `options.link` (add-link-capture-local-file)
     # and `upload` (keep-a-sandbox-file-in-one-step), and when to keep a file unasked (keep-shown-files-unasked).
-    "save_source": 3020,
+    "save_source": 3700,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
     "search_memory": 1450,
     # A pointer to edit_note's supersede_observation joined 2026-11-24
