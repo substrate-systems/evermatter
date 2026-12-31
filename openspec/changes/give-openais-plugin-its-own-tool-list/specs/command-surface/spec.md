@@ -141,6 +141,20 @@ The tool texts of the short list SHALL tell an agent to keep no payment card, pa
 - **WHEN** a person shows a laboratory result with a question about it and does not ask to keep it
 - **THEN** the agent answers and does not keep the file
 
+### Requirement: No Cloud list holds the operations for faces
+
+Evermatter Cloud SHALL list no operation that shows, names, switches or deletes faces, for any client, and SHALL refuse a call to one. No reply of a Cloud server SHALL name such an operation. A personal server SHALL keep them.
+
+#### Scenario: An app on Cloud asks about people in pictures
+
+- **WHEN** an app on Cloud calls a face operation, or searches for a person in pictures on a server that does not run faces
+- **THEN** the call is refused or answered without people, the reply says that people in pictures are not recognised here, and it names no operation for faces
+
+#### Scenario: A personal server
+
+- **WHEN** an app lists the operations of a personal server
+- **THEN** the four operations for faces are there as before
+
 ### Requirement: A tool that discards or replaces says so
 
 `cancel_uploads` and `memory_settings` SHALL be marked destructive in every list.

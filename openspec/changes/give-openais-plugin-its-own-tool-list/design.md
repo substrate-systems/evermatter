@@ -13,7 +13,7 @@ ChatGPT and Codex sign in with a client id that is the address of a document on 
 5. **The server refuses a door for these logins, and does not only hide it.** OpenAI's rule is about what a model can call. An app can still hold the old list. When the refused operation has a tool of its own on the short list, the refusal names that tool. Otherwise it says where a person can do it. In both cases it says to refresh the connection.
 6. **The retired address keeps the full list.** An older public listing uses the address that Evermatter Cloud had before its rename. Its tools were served there with the doors. OpenAI holds back new tools of a published plugin until it has approved them, so the short list there would take tools from people and give none. The signed login names its address, so the server knows. A request without a valid proof does not name it, so during a signing fault these logins lose the doors as well. The exception ends when the older listing is withdrawn, which follows the approval of the new one.
 7. **The added tools are rows of the existing table type.** A second instance of the public surface holds them and claims their operations. Listing, spelling, help and annotations then work as for the other tools, and no code branches on a tool's name.
-8. **A request that a person makes in a conversation has a tool on the first day.** The table below names the request for each. A plugin that loses what the product does is worth less to a person than a few more tools cost. The list is the shortest one that keeps every such request. What is left out is upkeep, a step between programs, or an operation that Cloud does not serve.
+8. **A request that a person makes in a conversation has a tool on the first day, with few exceptions.** The table below names the request for each. A plugin that loses what the product does is worth less to a person than a few more tools cost. The list is the shortest one that keeps these requests. What is left out is upkeep, a step between programs, an operation that Cloud does not serve, and the ones that the proposal names for a later update: a new sharing rule, an app's standing access, and the import of a whole table.
 9. **Every text names only what its caller can call.** That covers replies, refusals, field descriptions, prompts and resources. Where the short list has no tool for an operation, the text says in words where the person does it. It never fails a call that has finished.
 10. **`read_instructions` is held to the list.** The guideline also bars fetching a schema that enables an unlisted operation.
 11. **Free fields are published, except a person's own columns.** The `options` bags of the short list name their keys, and the server refuses any other key there. The row fields of `add_record`, `edit_record` and the plan items hold the columns that the person's own collection declares, `set_fields` of `edit_note` holds the page's own front matter, and `change` of `memory_settings` names every setting. Their texts say that, and the server checks them as today.
@@ -27,14 +27,14 @@ A tool covers one subject. Where a person's request is one action with a few fix
 
 | Tool | Operations | Requests that fail without it | Reads only | Destructive |
 |---|---|---|---|---|
-| `check_progress` | `uploads.status`, `review.queued_write`, `media.status`, `imports.status`, the state of `records.import` | "Did my file arrive?", "Did that get saved?", "Is the transcript ready?", "How far is my import?" | yes | no |
+| `check_progress` | `uploads.status`, `review.queued_write`, `media.status`, `imports.status` | "Did my file arrive?", "Did that get saved?", "Is the transcript ready?", "How far is my import?" | yes | no |
 | `find_entity` | `connections.resolve_entity` | "Save Anna's new phone number", before a second page for the same person | yes | no |
 | `list_pages` | `files.list`, `files.trash` | "What is in my recipes folder?", "What did I delete last week?" | yes | no |
 | `find_linked_pages` | `connections.inbound_links`, `connections.suggest_links` | "Which notes mention this project?", "What does this belong with?" | yes | no |
 | `show_history` | `review.evolution`, `records.history`, `plans.history` | "How did my view of this change?", "What did this row say before?" | yes | no |
 | `describe_collection` | `records.inspect`, `plans.inspect` | "What do I track about coffee?", "How is this plan set up?" | yes | no |
 | `query_data_file` | `dataset.query` | "What was the average in that CSV file?" | yes | no |
-| `show_sharing` | `governance.list`, `governance.explain`, `governance.simulate` | "Who can see what?", "Why can that app not see this page?", "Which of these pages can it see?" | yes | no |
+| `show_sharing` | `governance.list`, `governance.explain`, `governance.simulate` | "Who can see what?", "Why can that app not see this page?", "How many of these pages can it see?" | yes | no |
 | `read_review_item` | `review.item_context` | "What is this item about?", before `decide_review_item` | yes | no |
 | `create_entity` | `connections.create_entity` | "Remember my new dentist" | no | no |
 | `create_plan` | `plans.create` | the first commitment of a person who has no plan yet | no | no |
@@ -42,34 +42,28 @@ A tool covers one subject. Where a person's request is one action with a few fix
 | `delete_page` | `files.delete` | "Delete that page" | no | yes |
 | `restore_page` | `files.recover` | "Bring it back" | no | no |
 | `set_page_sensitivity` | `files.classify` | "Treat this page as private" | no | yes |
-| `change_collection` | `records.revise`, `plans.revise`, `records.save_view` | "Add a column for the price", "Keep this overview for next time" | no | yes |
+| `change_collection` | `records.revise`, `plans.revise` | "Add a column for the price", "Keep this overview for next time" | no | yes |
 | `add_records` | `records.bulk_upsert` | "Add these twelve rows" | no | yes |
-| `import_table` | the trial and the start of `records.import` | "Put this CSV file in my expenses" | no | yes |
-| `cancel_import` | `imports.cancel`, the cancellation of `records.import` | "Stop that import" | no | yes |
+| `cancel_import` | `imports.cancel` | "Stop that import" | no | yes |
 | `remove_record` | `records.retract`, `records.discard` | "That purchase was a mistake, take it out" | no | yes |
 | `transcribe_recording` | `media.process`, `media.retry`, `media.reprocess` | "Transcribe this", "Try again", "It is in the wrong language" | no | yes |
 | `name_speakers` | `media.rename_speakers` | "Speaker 1 is Anna" | no | yes |
 | `file_import` | `imports.file` | "File what I uploaded" | no | no |
 | `finish_kept_save` | `review.redeem_save` | a save that was kept while the store was busy | no | yes |
-| `propose_sharing_change` | `governance.propose` | "Keep my health pages from that app" | no | no |
 | `change_sharing` | `governance.commit`, `governance.undo`, `governance.suspend`, `governance.resume` | "Yes, do it", "Undo that rule", "Pause it" | no | yes |
-| `allow_app_access` | `governance.grant_standing` | "This app may always read my recipes" | no | yes |
-| `end_app_access` | `governance.revoke_standing` | "Not any more" | no | yes |
 | `save_skill_file` | `files.create` for a file of a skill | "Add this checklist to my recipe skill" | no | yes |
-
-The two access tools stay apart because their risks differ: one opens pages to an app and the other closes them, and an app can store a person's approval for each tool.
 
 A write tool whose operation has a trial run takes `preview`. The fields that a trial run hands to the write are published.
 
-`create_plan` takes a title and an optional purpose, and the server writes the default planning manifest. `change_collection` takes the changes as typed fields: a column to add, a column to retire, a title, a purpose, the allowed values of a column, a saved overview. The store refuses to retire a column while a row still holds a value in it, and the text says so. There is no rename of a column, because that would rewrite the rows. The server writes the manifest from the one that it holds. The general operations take a free manifest text, which no listed tool teaches. No tool offers what its operation cannot do: `allow_app_access` says that the access has no end date and no limit to a purpose, `import_table` names the kinds of file it reads, and `delete_page` refuses a page that others link to until the person accepts it. `import_table` and `propose_sharing_change` publish the keys of their request and of a rule document. A new collection of records needs no tool, because `add_record` makes one.
+`create_plan` takes a title and an optional purpose, and the server writes the default planning manifest. `change_collection` takes the changes as typed fields: a column to add, a column to retire, a title, a purpose, the allowed values of a column, a saved overview. The store refuses to retire a column while a row still holds a value in it, and the text says so. There is no rename of a column, because that would rewrite the rows. The server writes the manifest from the one that it holds. The general operations take a free manifest text, which no listed tool teaches. No tool offers what its operation cannot do: `delete_page` refuses a page that others link to until the person accepts it. `change_sharing` confirms a rule that another app proposed, and takes back, pauses or resumes one. An overview is saved with the collection's own change. A new collection of records needs no tool, because `add_record` makes one.
 
-Fields of an operation that would be a job of their own are not published: the page type that `files.move` can set, and the release of a protected original by a standing grant. None of the tools reaches outside the person's memory. A tool is marked destructive when a call can replace or remove what is there, rewrites other pages, or can open a page to somebody.
+The page type that `files.move` can set would be a job of its own, so that field is not published. None of the tools reaches outside the person's memory. A tool is marked destructive when a call can replace or remove what is there, rewrites other pages, or can open a page to somebody.
 
 ## The size of the list
 
 Codex gives a plugin of this format 64,000 bytes for all its tools and 8,000 for one. It cuts a description at 1,000 bytes. It counts the instructions of the server once for each tool. Release 0.180.0 hides a tool that does not fit, without an error. A later version lets a search find it. Codex sorts the tools by name before it counts, so the order of our list protects nothing: `search_memory` would go before `cancel_import`.
 
-A draft of all added tools, with the fields that their operations take, was counted this way next to today's fixtures. The numbers imitate the count of Codex and are estimates.
+A draft of 29 added tools, with the fields that their operations take, was counted this way next to the fixtures of that day. The numbers imitate the count of Codex and are estimates. Four of the drafted tools are left out since, as the proposal says.
 
 | Part | Bytes |
 |---|---|
@@ -117,6 +111,7 @@ The undo is one release that removes the rule. A server that is rolled back to a
 ## Risk
 
 - **People who connected ChatGPT or Codex to Cloud by hand lose the doors.** They have no package, so they also lose the rest of today's server instructions, such as to follow a fitting listed skill and to name what memory could not check. They keep every typed tool and gain the tools of the table. Codex with our hooks also loses the check that an episode's candidates were all decided. A Codex package that is pinned to an older release, and hooks that a person installed by hand, still ask for a door. The refusal answers them. What is left out is rare in a conversation: page types of their own, packs, moving a single line, folding copies of a file, a connected service, the view of a kept file in the conversation and the upkeep of the store. Another app does it, and the refusal says so. A personal server is not affected.
+- **The operations for faces leave Cloud for every client.** Only a server that the operator names in a setting runs faces, and the setting names none by default. The owner of such a server names and deletes faces with another way to that server, not with an app. A personal server keeps the four operations.
 - **`edit_note` holds several actions in one tool.** Each action is published, with typed fields, and all of them change one page. A strict reviewer can still ask for a tool for each. The answer then is to split it on the short list alone, which the second surface allows.
 - **A reviewer can refuse a grouped tool.** The choices are fixed, published and of one subject, but rule 6.2b asks for a tool for each operation. The answer is ready: the grouped tool is split, on the short list alone.
 - **More tools make an app choose wrong more often.** Each description says what the tool is for and names its neighbour when two are close. Before the plugin is submitted, a model gets each request of the table with this list and with one tool for each operation, and the wrong choices are counted. A pair that is mixed up gets a better text or becomes one tool.
