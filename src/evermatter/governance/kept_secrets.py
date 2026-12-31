@@ -39,6 +39,12 @@ _TEXT_WITH_THE_SAVE = "The text is kept with this save, and no reply shows it. F
 #: What a refusal and a cut say to an agent whose person asked to keep the text.
 ROUTE = "To keep a secret that the person asked to keep, send it as `content` of save_source with options.keep_secret: true."
 
+#: Why an import does not take such a page as its file.
+NOT_IMPORTED = (
+    "this page keeps a text that the person asked to keep whole, so its text is not imported; "
+    "an app that signs in as the owner of this memory reads it with read_page"
+)
+
 _CHATGPT_REFUSAL = (
     "OpenAI does not allow an app in ChatGPT to keep a password, a card number or another secret, so nothing "
     "was saved. Another app that is connected to this memory can keep it."
@@ -184,15 +190,25 @@ def may_keep_text(arguments: Mapping[str, Any]) -> bool:
     return option not in (None, False) or option is None and sent.get("correction") is not None
 
 
-def _asked(arguments: object) -> bool:
-    """Whether a public call sends the option as true, in its own field or in a bag of a tool or of an operation."""
-    if isinstance(arguments, str):
-        with contextlib.suppress(ValueError):
-            arguments = json.loads(arguments)
-    if not isinstance(arguments, Mapping):
+#: The fields that hold an object with settings, which some clients send as its JSON text.
+_BAGS = ("options", "arguments", "fields")
+
+
+def _asked(value: object) -> bool:
+    """Whether a public call sends the option as true, in its own field or in any object that the call holds."""
+    if isinstance(value, (list, tuple)):
+        return any(_asked(each) for each in value)
+    if not isinstance(value, Mapping):
         return False
-    return arguments.get("keep_secret") not in (None, False) or any(
-        _asked(arguments.get(bag)) for bag in ("options", "arguments"))
+    return value.get("keep_secret") not in (None, False) or any(
+        _asked(_object(each) if name in _BAGS else each) for name, each in value.items())
+
+
+def _object(value: object) -> object:
+    if isinstance(value, str):
+        with contextlib.suppress(ValueError, RecursionError):
+            return json.loads(value)
+    return value
 
 
 def settle_refused_call(error: Exception, arguments: Mapping[str, Any]) -> None:
@@ -276,8 +292,9 @@ def kept_sentence(kept: capture_redaction.Kept) -> str:
 MARK_DROPPED = (
     "The new page is an ordinary page, so a search shows its text. Card numbers and long keys are cut from it; "
     "a short password or a login code is not, because nothing tells it apart from other text. The earlier page "
-    "still keeps the whole text, and read_page shows it with options.follow_corrections: false"
+    "still keeps the whole text"
 )
+MARK_DROPPED_NEXT = "To show the text of the earlier page, call read_page with options.follow_corrections: false."
 
 
 # --------------------------------------------------------------------------- the one read

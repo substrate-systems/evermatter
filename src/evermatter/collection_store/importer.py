@@ -70,7 +70,7 @@ from .. import (
 )
 from .. import structured_collections as collections
 from ..cli_ops import OpError
-from ..governance import background_principal
+from ..governance import background_principal, kept_secrets
 from ..governance import principal as principal_module
 from ..query_engine import reference_report, scalars
 from ..query_engine.buckets import NUMERIC
@@ -867,6 +867,7 @@ def resolve_source(
     digest and size are the original's. ``fenced`` is a bound job's own answer; None decides from the page.
     """
     found: list[tuple[Source, str, int]] = []
+    kept_on_request: list[str] = []
 
     def guarded(relative: str, path: Path) -> Source | None:
         try:
@@ -906,8 +907,11 @@ def resolve_source(
 
         try:
             with _open_source(root, source) as stream:
-                header = vault.read_frontmatter_header(stream, 64 * 1024)
-            canonical_ref = memory_refs.ref_from_markdown(header.decode("utf-8"))
+                header = vault.read_frontmatter_header(stream, 64 * 1024).decode("utf-8")
+            if kept_secrets.marked_text(relative, header):
+                kept_on_request.append(relative)
+                return False
+            canonical_ref = memory_refs.ref_from_markdown(header)
         except (UnicodeDecodeError, vault.FrontmatterError):
             # A legacy or binary input stays importable; it cannot supply incarnation coverage.
             canonical_ref = None
@@ -934,6 +938,10 @@ def resolve_source(
         if error.code != stored_pages.NOT_ACTIVE:
             raise
         raise records.import_source_unsettled("import_request.source_ref") from error
+    if kept_on_request:
+        # Every mode shows or copies cells: a preview in its reply, a start into rows that a search finds. The caller
+        # may read the file, so the refusal can say why.
+        _invalid("import_request.source_ref", kept_secrets.NOT_IMPORTED)
     if resolved is None:
         _source_not_found()
     return found[0]

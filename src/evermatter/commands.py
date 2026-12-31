@@ -12088,6 +12088,12 @@ def op_capture_source(
     keeping = bool(keep_secret) or was_kept and keep_secret is None
     kept_text: capture_redaction.Kept | None = None
     if keeping:
+        if files:
+            # The file would lie beside the page as it came, where every app that reads files can open it.
+            raise ValueError(
+                "INVALID_KEEP_SECRET: this corrects a page that keeps its text on request, and a file cannot keep "
+                "one; send the text as `content`, or send options.keep_secret: false to save the file as it is"
+            )
         if passages is not None:
             raise ValueError(
                 "INVALID_KEEP_SECRET: this corrects a page that keeps its text on request, and passages cannot keep "
@@ -12327,6 +12333,8 @@ def op_capture_source(
     # presentation step. A custody_only Source is safekeeping, not material a note cites.
     if out.get("mutated") is not False and custody_only is not True:
         out["next_action"] = _SAVE_SOURCE_PRESENTED_NEXT
+    if was_kept:  # and dropped, because a save that keeps the text has returned above
+        out["next_action"] = " ".join(filter(None, (kept_secrets.MARK_DROPPED_NEXT, out.get("next_action"))))
     return out
 
 

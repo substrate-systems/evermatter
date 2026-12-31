@@ -84,6 +84,24 @@ Every command except `read_page` SHALL show a marked page by its title and refer
 - **WHEN** a graph or a review reply gives the hash of a kept page that holds a code of four digits
 - **THEN** a reader who tries every code finds no match
 
+### Requirement: A file corrects no marked page
+
+A correction of a marked page that sends a file SHALL be refused unless it sends `keep_secret: false`, because a file cannot keep the mark.
+
+#### Scenario: A file corrects a marked page
+
+- **WHEN** a correction of a marked page sends a file and leaves `keep_secret` out
+- **THEN** the call is refused, nothing is stored, and the refusal names both ways on: the text as `content`, or `keep_secret: false`
+
+### Requirement: An import takes no marked page
+
+An import of records SHALL refuse a marked page as its file, in a preview and in a start, from every client. The refusal SHALL say why and show no text of the page.
+
+#### Scenario: A kept table is previewed
+
+- **WHEN** an app asks for a preview of an import and names a marked page that holds a table
+- **THEN** the call is refused, and the refusal holds no cell of the table
+
 ### Requirement: The mark stays with the text
 
 A correction of a marked page SHALL carry the mark to its successor and keep the new text whole, unless the call sends `keep_secret: false`. With that value the correction SHALL cut the known shapes, leave the mark out, and say that a short password or a login code is not cut, and that the earlier page keeps the whole text. A save with the option SHALL make a page of its own, also when the same text is stored already.
