@@ -1,0 +1,108 @@
+# Design: save a note without links
+
+## Context
+
+`semantic_contract._disposition_finding` gives `RELATION_DISPOSITION_MISSING` or `RELATION_DISPOSITION_STALE` as an error when a page has no connection to a page that exists, and the commit blocks on it. The page is refused whole.
+
+What this change needs exists already. `list_review_items(queue="unlinked")` lists each active compiled page that has no relation and no link in its text. It is computed from the pages on each read, and the finding is part of the default review since 2026-07-10 (#190). A page leaves the queue when it gains a link.
+
+## The rule
+
+1. A page is never refused because it links to no page that exists.
+2. The page is stored as sent. The server adds no link and writes no decision that the caller did not give.
+3. The finding is a warning at the write and in every later check. The `unlinked` queue holds the page while it has no link at all.
+4. The reply is that of an ordinary save, with at most one optional next step for the agent.
+
+There is one rule for a create, a replacement, an edit, an activation, a status change, a move and a recovery, because all of them read the same finding.
+
+## What changes in the code
+
+**The finding.** Its severity is `warning`. The branch that blocks an edit because it ends an accepted disposition then has nothing to do. Removing it is cleanup: with the severity alone nothing blocks.
+
+**The receipt.** A create commits with a receipt of the existing kind `qualifying`, which already means "transaction state only, no review". A release before this one reads such a receipt. The disposition keeps its honest value, `missing` or `stale`.
+
+**The fields that other code reads.** `reviewed_none_required` becomes false and `committable_without_review` true for such a page. Two things hang on them today:
+
+- `relation_review_hash` is derived from `reviewed_none_required`, so it would become null, and no caller could record a decision for a previewed draft. It must be derived from the disposition instead: set when the disposition is `missing` or `stale`, else null.
+- Adoption reads `committable_without_review` to know that it must record the approver's reason. It must read `relation_review_hash` instead.
+
+**An incomplete decision.** A decision without its reason or its hash is dropped with one warning that names the field. This is the rule for a page that needs no review today, now for every page. A hash of other content is still refused, because the text is not the text that was reviewed. A `generic` disposition keeps its validated route.
+
+## The reply
+
+The outcome sentence is that of an ordinary save. `not_linked_yet: true` stands in the reply when all of these hold: the finding is there, the page has no relation and no link in its text, and this write created or activated the page or took its last link. A later edit does not repeat it. The one `next_action` reads:
+
+> Optional. The page is saved and links to no other page yet. When its text names a related page, edit the saved page: add a link to that page in the text, or a line `- <kind> [[page]]` under `## Relations`. Do not send the page again. Do not ask the person.
+
+The finding's own text gives the same advice with the registry's first three kinds. Today it says to send the note again with a reason. On a saved note that would make a second note, so this text must change in the same commit as the severity.
+
+A page whose links all go to pages that do not exist yet, or stand on lines with an unknown kind, gets the warning only. Its text is "No link of this page reaches a page that counts as a connection yet", which is true in both cases. The audit lists the first page under forward references and the second under unregistered relations.
+
+## Cases, for two implementations
+
+`Hub` exists, `Later` does not. Every case saves in the first call unless the last column says otherwise. The contract result of a preview holds the same warning and the same `not_linked_yet` as its commit; a preview has no outcome sentence and no next step.
+
+| # | Write | Warning | `not_linked_yet` | Then |
+|---|---|---|---|---|
+| 1 | new note without a link | missing | yes | in `unlinked` |
+| 2 | new note without a link, with a decision and a reason | none | no | in `unlinked`, as today |
+| 3 | new note, a decision with a reason, from a named draft, no hash | missing, and the dropped decision | yes | in `unlinked` |
+| 4 | as 3, with a hash of other content | | | refused, nothing written |
+| 5 | new note, only link `[[Later]]` | missing | no | in forward references |
+| 6 | as 5, and `Later` exists but is hidden from the writer | as 5, byte for byte | no | for a reader who sees it, linked |
+| 7 | new note, only link `- applies_to [[Hub]]` with an unknown kind | missing, and the unknown kind | no | in the audit's unregistered relations |
+| 8 | edit that removes the last link | missing, or stale after an older decision | yes | in `unlinked` |
+| 9 | edit of another line of page 1 | missing | no | in `unlinked` |
+| 10 | edit that adds `[[Hub]]` to page 1 | none of these | no | leaves `unlinked` |
+| 11 | draft page without a link | none | no | nothing |
+| 12 | page 11 becomes active | missing | yes | in `unlinked` |
+| 13 | new note without a link, of a type whose schema requires a relation | | | refused by the schema, as today |
+| 14 | queued save of 1 | as 1 | as 1 | its row closes as done |
+| 15 | first page of an empty vault | none | no | as today |
+
+## What this reverses
+
+- **The rule that a new page is linked or carries a reason.** It becomes a queue. Its reason still holds: an unlinked page is hard to find through the graph. "Who pays" below says who carries that now.
+- **`land-every-valid-save`, decision 10, for this refusal.** It made the refusal name kinds and a link, so that a corrected retry lands. The retry itself is the fault. The kinds stay in the finding.
+- **`land-every-valid-save`, "Not built: the relation disposition refusal at the call".** There is no refusal left to move there.
+- **Two archived repairs taught agents the round trip** that clears a stale decision on an edit. The fields still work. No edit needs them.
+
+## Texts that say the opposite
+
+Six changes that are not archived yet hold texts that contradict this one. A delta cannot change a requirement of another change, and the longer ones are over the size that the gate accepts for a new text. So the build corrects these files in the commit that changes the code. If one of them is archived by then, the correction becomes a delta of this change.
+
+| Place | It says | It must say |
+|---|---|---|
+| `replace-agent-tool-surface`, semantic-write-contract, "An Unlinked Reason Replaces The Relation Review Triple" | a write without a reason that links nothing is refused, with a retry | it saves with the warning; the reason is optional |
+| `return-minimal-agent-replies`, command-surface, "An MCP refusal names what happened to the data and the exact retry" | three scenarios refuse a create, an edit and an observation change for the disposition | the three scenarios go |
+| `return-minimal-agent-replies`, mutation-terminal-contract, "Compact Success Is The Default Projection" | a closed list of fields; `next_action` only when the agent must act | the list holds `not_linked_yet`; the sentence points to the optional step |
+| `measure-real-note-connectivity`, semantic-write-contract, "Current Relation Review Disposition" | a copy of the text before this change | the copy goes, or takes this change's text |
+| `judge-relocations-by-what-they-change`, semantic-write-contract, "A Relocation Refuses Only The Debt It Adds" | a relocation refuses a page whose disposition it breaks | the page moves with the warning |
+| `land-every-valid-save`, relation-vocabulary-evolution, "A disposition refusal names what links the page" | the refusal names the retry | removed by this change's delta, so that change archives first |
+
+In the current specifications, "Reviewed-None Compatibility Alias" in command-surface says that a missing reason writes nothing, and "Existing Edit Remediation Matches Its Public Schema" wants the advice to describe a second call. This change's delta corrects both.
+
+`land-every-valid-save`, `add-guarded-note-operations` and `judge-relocations-by-what-they-change` archive before this change, because its deltas build on their texts.
+
+One scenario title of "Current Relation Review Disposition" reads "Removing the last connection is refused despite an old decision". The specification tool cannot rename a scenario, and the requirement is too long to be added again under a new name. So the title stays, and the scenario describes the refusal that remains: a review that sends the hash of the old decision.
+
+## Who pays
+
+| Cost | Who pays | What limits it |
+|---|---|---|
+| More unlinked pages | The owner, whose queue grows, and a reader whose recall follows links | Search by words and by meaning does not need links. The graph also derives a `mentions` edge where a text names an entity that has a page. A note that names no such entity stays unconnected until someone links it. |
+| Nobody works the queue today | The owner | The queue sends no reminder and no agent is assigned to it. It is in the default review, up to 25 open pages for each read. An agent that works the review for the owner sees it there. Making the product connect old pages by itself is later work. |
+| A dismissed page returns | The owner | It returns when its text or any field of its head changes, not only when its text changes. That is so today. |
+| An older release after a rollback | The agent there: an edit of an unlinked page asks for a reason again. | Pages and receipts stay valid there. Task 4.3 checks it. |
+
+## Shapes that were considered
+
+| Shape | Verdict |
+|---|---|
+| Better refusals, so that the first retry lands | Built. It needs a second call, and the loss happens when there is none. |
+| Record "no link applies" for the agent | A decision that nobody made, which later reads as a real one. |
+| Remove the disposition and its stored decisions | The queue does not need them, so this may be the right end state. It deletes a large contract with stored files, which this outcome does not need. Follow-up. |
+
+## Follow-ups
+
+The newest page first in `unlinked`. Retiring the "no link applies" decision. A source that is captured without a kind is refused whole for its filing, which is the same loss; the kind `unclassified` and its folder exist, but the refusal of an agent's capture was a decision with reasons (#1616, 2026-10-07), and naming the kind later moves an append-only page. It needs its own design.
