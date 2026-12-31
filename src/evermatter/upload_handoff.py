@@ -892,10 +892,10 @@ def _send_step(what: str, *, lane: bool = True) -> dict:
              if lane else "`send.url`, `send.ticket` and the file's path, and no lane or file name")
     return {
         "step": "send",
-        "text": (f"Send {what} once with {_BLOCK_PLACE}. With no shell or no such skill, take the next step instead. "
-                 f"Give it {words}. "
+        "text": (f"Send {what} once with {_BLOCK_PLACE}. Give it {words}. "
                  f"A send that keeps nothing leaves this upload usable for up to {MAX_SENDS} sends; a send that "
-                 f"fails after the file arrives uses it up. Tell the person only the outcome that the block prints."),
+                 f"fails after the file arrives uses it up. Tell the person only the outcome that the block prints. "
+                 f"With no shell or no such skill, take the next step instead."),
     }
 
 

@@ -1397,9 +1397,12 @@ def _propose(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
         return {**proposal, "operation": "propose_policy", "outcome": "Nothing to refresh, so nothing changed"}
     if proposal["canonical_yaml"]:
         pages = proposal["membership_preview"]["count"]
-        effect = ("may open more than now" if proposal["consequences"]["direction"] == "widening" else
-                  "would open nothing more than now")
-        outcome = f"these proposed rules concern {pages} page{'' if pages == 1 else 's'} and {effect}"
+        if pages:
+            effect = ("may open more than now" if proposal["consequences"]["direction"] == "widening" else
+                      "would open nothing more than now on them")
+            outcome = f"these proposed rules concern {pages} page{'' if pages == 1 else 's'} and {effect}"
+        else:  # With no page to compare, the direction proves nothing about the pages that come later.
+            outcome = "these proposed rules concern no page yet; pages added later follow them, and that may open more"
     else:
         outcome = "this would prepare the pages for search again and change no rule"
     return {

@@ -101,12 +101,27 @@ def test_an_app_cannot_choose_the_id_of_a_standing_grant(vault: Path) -> None:
 
 
 @pytest.mark.parametrize(("level", "opens"), [
-    (6, "which opens whole pages"), (3, "which opens no title and no text of a page"),
+    (6, "which opens whole pages"), (3, "no title and no text of a page, only a notice that something is withheld"),
     (0, "which opens no title and no text of a page")])
 def test_a_standing_grant_says_what_its_level_opens(vault: Path, level, opens) -> None:
     """Level 5 and level 6 look alike, though only one of them opens the whole page."""
     _committed_policy(vault)
-    assert opens in _grant(vault, ceiling=level)["outcome"]
+    outcome = _grant(vault, ceiling=level)["outcome"]
+    assert opens in outcome and ("notice" in outcome) == (level == 3)
+
+
+def test_a_rule_on_an_empty_folder_never_says_that_it_opens_nothing(vault: Path) -> None:
+    """No page to compare read as "narrower", so a person consented to a grant that opened every page filed later."""
+    empty = {"governance_version": 1, "id": "01ARZ3NDEKTSV4RRFFQ69G5FB7", "name": "Later",
+             "paths": ["Knowledge Base/Notes/Later/**"]}
+    grant = {"governance_version": 1, "id": CHOSEN_ID, "scope_ids": [empty["id"]], "audience": "external",
+             "ceiling": 6}
+    reply = op_govern_memory(
+        vault, operation="propose", principal=owner_principal(), intent="Open what comes later",
+        documents={"scopes/later.yaml": yaml.safe_dump(empty), "grants/later.yaml": yaml.safe_dump(grant)})
+    assert reply["membership_preview"]["count"] == 0
+    assert "concern no page yet" in reply["outcome"] and "may open more" in reply["outcome"]
+    assert "nothing more" not in reply["outcome"]
 
 
 def test_a_proposed_change_is_never_reported_as_saved(vault: Path) -> None:
