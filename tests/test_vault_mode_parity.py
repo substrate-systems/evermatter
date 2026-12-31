@@ -183,11 +183,16 @@ def recall(root, word):
     return call(root, "activate_context", turn=word)
 
 
-def settle_views(root):
-    """Wait until the store has written its row pages, then read the folder as the service's file watcher does."""
+def settle_views(root, moved=None):
+    """Wait until the store has written its row pages, then read the folder as the service's file watcher does. The page
+    of a ``moved`` row is queued a moment after the service starts, so the queue alone does not show it."""
     def written():
-        if "exomem_view:" not in (root / ITEM).read_text(encoding="utf-8"):
-            return False  # A page that came with the move is queued a moment after the service starts.
+        if moved is not None:
+            try:
+                if "exomem_view:" not in (root / moved).read_text(encoding="utf-8"):
+                    return False
+            except FileNotFoundError:  # between the two renames that put a new page in place
+                return False
         with closing(sqlite3.connect(f"file:{connection.store_path(root)}?mode=ro", uri=True)) as store:
             return store.execute("SELECT 1 FROM projection_state WHERE state='pending' LIMIT 1").fetchone() is None
 
@@ -379,7 +384,7 @@ def test_generated_vault_has_the_same_answers(seed, pair, tmp_path, capsys, monk
         export = exported(root, tmp_path / f"before-{root.name}")
         with serve(root, monkeypatch) as stored:
             if stored:
-                settle_views(root)  # The store writes a moved row's page again soon after the move.
+                settle_views(root, moved=ITEM)
             before.append(observe(root, word, files))
             changed.append(mutations(root, stored=stored))
             if stored:
