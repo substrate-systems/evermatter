@@ -225,4 +225,4 @@ def test_the_way_on_stays_short():
              for lane in ("source", "evidence", "import") for home in (None, HOME_URL)]
     steps += [file_routes.page_step(), file_routes.batch_page_step()]
 
-    assert max(len(step["text"]) for step in steps) <= 600
+    assert max(len(step["text"]) for step in steps) <= 630

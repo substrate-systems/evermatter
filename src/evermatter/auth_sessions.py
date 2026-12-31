@@ -2034,7 +2034,7 @@ def background_login_state(who: Any) -> OriginLogin:
     from .governance import principal
 
     if not cloud_cell.is_cloud_issuer_family(who.issuer_family):
-        return origin_login_state_sync(who)
+        return origin_login_state_sync(who) if origin_revalidates_in_background(who) else OriginLogin.VALID
     cell = who.issuer_family.removeprefix(cloud_cell.issuer_family(""))
     return OriginLogin.VALID if principal.cloud_owner_binding_matches(cell) else OriginLogin.NOT_VALID
 

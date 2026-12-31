@@ -13,7 +13,8 @@ ON_HOME = 'signed-in Home page, where they choose "Add files", or "Add", and pic
 WHEN_FILED = "kept only when the filing reads `done`"
 
 _WHO = "No shell, no network or no Evermatter skill here?"
-_CANNOT = f"{_WHO} Then do not look for a sender. A refused send is not this case."
+_REFUSED = "A send that the client or the person refused is not this case."
+_CANNOT = f"{_WHO} Then do not look for a sender. {_REFUSED}"
 #: The save that takes a text file's words in the call itself, for each lane that keeps one file.
 _AS_TEXT = {"source": "`content` of save_source, with a title",
             "evidence": "`text` of save_evidence, with the file name in `name`"}
@@ -40,7 +41,7 @@ def no_send_step(lane: str, *, home: str | None, page_call: bool = True, picture
     meaning = " Save what the picture means now, as capture allows." if picture else ""
     if lane not in _AS_TEXT:
         return {"step": "no_send", "text": (
-            f"{_WHO} Then this app cannot send the archive, so do not look for a sender. "
+            f"{_WHO} Then this app cannot send the archive, so do not look for a sender. {_REFUSED} "
             "Say that nothing is imported yet. What works: the person imports the folder on the computer that runs "
             "this memory, with Evermatter's own import, or you save single files by their handle or as text.")}
     as_text = f"the whole text unchanged in {_AS_TEXT[lane]}"
