@@ -3838,7 +3838,7 @@ def _dropped_relations_outcome(dropped: tuple[tuple[str, str], ...], *, compact:
     count = f"{len(dropped)} relation{'s' if len(dropped) > 1 else ''}"
     if compact:
         return (
-            f"This update makes the unit a compact observation, which carries no relations, so "
+            f"This update makes the unit a compact observation, which has no `relations:` line, so "
             f"it loses {count} ({named})."
         )
     # `edit_note` carries `links` but no `kind`, and an update that sends relations must name its

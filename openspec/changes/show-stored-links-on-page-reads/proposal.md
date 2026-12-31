@@ -33,6 +33,7 @@ None.
 - `get-payload-shape`: owns the field on a page read, the sentence for an unchecked page and the duty of every route. It also owns the rule for both ends and for an earlier version.
 - `epistemic-graph`: owns stored links on the inbound read, in the reply to a delete, in the graph and in link suggestions.
 - `semantic-write-contract`: says in which mode an observation refuses links that are not source citations, and what the store does with them.
+- `agent-bootstrap-contract`: teaches agents the same two cases for a compact observation.
 
 ## Impact
 

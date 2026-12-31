@@ -131,6 +131,9 @@ pub fn gather(
     }
     let shown = |(id, placed): &(&str, &Placed)| shown(read[id].0, placed, &names, day);
     reading.live = chosen.live.iter().map(shown).collect::<Result<_, _>>()?;
+    for (row, (_, placed)) in reading.live.iter_mut().zip(&chosen.live) {
+        row.raised = chosen.raised.contains(&placed.row.row);
+    }
     reading.agreed = chosen.agreed.iter().map(shown).collect::<Result<_, _>>()?;
     let ended: Vec<Shown> = chosen.ended.iter().map(shown).collect::<Result<_, _>>()?;
     reading.ended = ended.into_iter().map(|row| row.title).filter(|title| !title.is_empty()).collect();

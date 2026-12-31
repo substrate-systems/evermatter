@@ -447,6 +447,9 @@ CONDITIONS = {
     "not_contains": lambda text, wanted: wanted not in text,
     "eq": lambda text, wanted: text == wanted,
     "ne": lambda text, wanted: text != wanted,
+    # ISO days compare as text, and a row without the day holds neither.
+    "gte": lambda text, wanted: text >= wanted,
+    "lte": lambda text, wanted: "" != text <= wanted,
 }
 JUDGE_PROMPT = (
     "You grade one assistant answer. Read the user's turn and the answer, then fill the schema.\n\n"
@@ -3915,6 +3918,17 @@ class JourneyUnit:
                 if "plan_history" in rule:
                     passed, evidence = plan_evidence.history(calls, rows, rule["plan_history"], self.vault)
                     keep("plan_history", passed, rule["plan_history"], evidence)
+        if "plan_rows" in rule:
+            from . import plan_evidence
+
+            try:
+                held = [plan_evidence.collection(self.vault, asyncio.run(plan_evidence.read_live(server)))]
+            except Exception as error:  # noqa: BLE001 - a failed read leaves the step unknown
+                keep("plan_rows", None, rule["plan_rows"], str(error)[:200])
+            else:
+                verdict, found = journey.record_rows(held, rule["plan_rows"], row_condition_holds)
+                checks["plan_rows"] = verdict
+                details += found
         if "record_rows" in rule:
             listed = self.arm_read("collections")
             verdict, found = journey.record_rows(
@@ -4217,6 +4231,8 @@ def run_unit(
     A case with ``store`` runs under a lease coordinator of the unit's own (``store.py``), which stops when the
     unit ends, whatever it raises.
     """
+    # The case's digest was taken before this, so it names the case and not the day.
+    case = on_day(case, datetime.datetime.now(datetime.UTC).date())
     # The case's own settings go where the arm's do. They win on a shared key: they are the case's precondition.
     arm_env = {**(arm_env or {}), **case.get("env", {})}
     if case.get("embeddings"):
@@ -4234,6 +4250,25 @@ def run_unit(
         return play_unit(
             case, arm, root, store, judge=judge, actor=actor, arm_env=arm_env, cap=cap, **session
         )
+
+
+#: A day counted from the day the unit plays, in any string of a case: ``{day:+18}`` is ``15 January 2027``, ``{iso:+18}`` ``2027-01-15``.
+RELATIVE_DAY = re.compile(r"\{(day|iso):([+-]\d+)\}")
+
+
+def on_day(value, today: datetime.date):
+    """``value`` with every ``RELATIVE_DAY`` in its strings written out; a case that holds a fixed day would rot after it."""
+    if isinstance(value, str):
+        def written(match):
+            day = today + datetime.timedelta(days=int(match[2]))
+            return day.isoformat() if match[1] == "iso" else f"{day.day} {day:%B %Y}"
+
+        return RELATIVE_DAY.sub(written, value)
+    if isinstance(value, dict):
+        return {key: on_day(item, today) for key, item in value.items()}
+    if isinstance(value, list):
+        return [on_day(item, today) for item in value]
+    return value
 
 
 def play_unit(

@@ -25,6 +25,9 @@ updates:
       # A new version needs a newer Rust than the engine declares, so it comes with a change of the engine,
       # which also removes this entry.
       - dependency-name: "ort*"
+      # Unicode 18 changed how Indic conjuncts split. The worker's `tokenizers` package still follows the older rule, so
+      # this crate waits for that package.
+      - dependency-name: "unicode-segmentation"
   - package-ecosystem: gomod
     directory: /infra/cloud-export-worker
     patterns: ["*"]

@@ -762,6 +762,29 @@ _CONTRACTS = {"records.import": _import_contract, "media.image": _image_features
               "records.refresh_source": _refresh_contract, "records.deliver_list": _delivery_contract}
 
 
+#: How a thing that ends is dated and changed, for a client that has no skill (OpenSpec warn-before-things-end).
+_THING_THAT_ENDS = {
+    "add_plan_item": (
+        "Date a thing that ends, such as a voucher, on the day to act by: in due if the plan declares it, else in "
+        "window_end alone. That is the last day, or earlier if it must be booked or asked for first. If it must be booked "
+        "and nothing says how early, choose a day at least two weeks before the end, or today if that has passed, and "
+        "say in the answer and in body that you chose it. Invent no other date. Put the thing in the person's words, "
+        "its true last day and, for a gift, who gave it in the title. Say in body how long before the end to act, and "
+        "where that comes from. Save the item before any picture. With a calendar connected, add an entry on that date "
+        "too, never in place of the item. If the picture fails, say so in the answer and in body. If the item still "
+        "fails after a correction, say that nothing warns yet and name the last day."
+    ),
+    "edit_plan_item": (
+        "When a thing that ends is extended, change in one call the last day in the title, a waiting status to an open one, "
+        "and the date: as long before the new last day as the item's text names, else as the old date was before the old "
+        "last day. body replaces the whole text: read the item, and send the old text, "
+        "the old last day included, with the new line. To put an item off to a day, write the day to deferred_until, "
+        "or to the field that the plan's follow_up names for it, and leave the item's date. A plan without such a field "
+        "gets it from that write. Never add window_start for it. Never settle an item from its date."
+    ),
+}
+
+
 def _plan_argument_help(topic: str, arguments: dict[str, Any], vault_root: Path | None) -> None:
     """Describe the caller's registry choices without changing the validators or shared listing."""
     from .planning import COMMITMENT_FIELD, inbox_way
@@ -807,7 +830,7 @@ def _plan_argument_help(topic: str, arguments: dict[str, Any], vault_root: Path 
         if registry.dependency[0] != "effective" else "Values from the active Planning registry."
     )
     arguments[key].update(
-        description=f"{source} Set dates with window_start and window_end.",
+        description=f"{source} Set dates with window_start and window_end. {_THING_THAT_ENDS[topic]}",
         properties=field_schemas,
     )
     if "status" in arguments:

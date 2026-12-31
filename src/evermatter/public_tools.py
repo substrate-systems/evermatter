@@ -646,7 +646,7 @@ class AddObservation(Wire):
     context: str | None = None
     links: list[Link] | None = Field(
         default=None,
-        description="Links to other pages. A plain observation may only cite its Source or Evidence; other links need kind.",
+        description="Links to other pages, also from a plain observation. If this vault refuses that, set kind.",
     )
     kind: str | None = Field(default=None, description="Set it, such as hypothesis, for a claim with a verdict or dates.")
     verdict: str | None = Field(default=None, description="Your judgement in words, such as refuted; never a number. Needs kind.")
@@ -1827,7 +1827,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("read_memory", reverse=_spell_read)], idempotent=True,
           claims=(("read_memory", "page"),)),
     _tool("read_instructions", "Read instructions",
-          "Read how to use this memory: the user's rules, or the arguments and one example for a tool or operation.",
+          "Read how to use this memory: the user's rules, or help on one tool or operation. It runs nothing.",
           ReadInstructions, "read", _read_instructions, [Route("bootstrap")], idempotent=True,
           claims=(("bootstrap", "instructions"),)),
     _tool("search_public_transcripts", "Search what public videos say",
@@ -1902,8 +1902,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           # choice has to say that a shown file is kept without being asked.
           # Each kind of code needs its own words: one rule against files with a "secret" also covers a gift voucher.
           "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document); "
-          "never a repository file you work on. A kept voucher, ticket or booking stays whole, code too. In the same turn "
-          "save what it is, from whom and its value, and add its last day as a plan item; repeat the code only if asked. A "
+          "never a repository file you work on. A kept voucher, ticket or booking stays whole, code too; repeat the code only if asked. First "
+          "add its plan item, dated the day to act by: title what it is, from whom and its last day, body its value. A "
           "password, secret key, payment card or login code stays out until the user asks to keep it: then keep it, and say "
           "in your answer that every app signed in to this memory as its owner can read it. Codex and other apps "
           "follow that request. Only ChatGPT, or an app whose plugin says so, keeps none: OpenAI forbids it, so say "
@@ -1960,9 +1960,10 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("transfer_artifact", when={"operation": "download"}, reverse=_spell_download)],
           claims=(("transfer_artifact", "download"),)),
     _tool("cancel_uploads", "Cancel waiting uploads",
-          "Cancel files you sent in this session that were never saved, and free their space. The reply gives an outcome for each.",
+          "Delete waiting files you sent in this session that were never saved. Saved files stay. The reply gives an outcome for each.",
           CancelUploads, "write", _cancel_uploads,
           [Route("transfer_artifact", when={"operation": "cancel"}, inverse={"response_detail": "detail"})],
+          destructive=True,
           claims=(("transfer_artifact", "cancel"),)),
     _tool("query_records", "Query records",
           "Find a stored title across Records, query one collection, or list collections with no arguments. Check here before saying what the person owns or bought.",
@@ -1995,14 +1996,16 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
            Route("plan_memory", when={"action": "inspect"}, reverse=_spell_collection_list)], idempotent=True,
           claims=(("plan_memory", "query"),)),
     _tool("add_plan_item", "Add plan item",
-          "Add to a plan. Dates use window_start/window_end.",
+          "Add to a plan. Dates: window_start/window_end. Date a thing that ends (a voucher) on the day to act by, "
+          "in due or window_end alone; title: the true last day.",
           AddPlanItem, "write", _add_plan_item,
           [Route("plan_memory", when={"action": "add"}, inverse={"response_detail": "detail"})],
           claims=(("plan_memory", "add"),),
           captures=True,
           new_content=True),
     _tool("edit_plan_item", "Edit plan item",
-          "Edit a plan item. Dates use window_start/window_end.",
+          "Edit a plan item. Dates: window_start/window_end. Extended: new last day in title, date as long before it as "
+          "body says. body replaces all text.",
           EditPlanItem, "write", _edit_plan_item,
           [Route("plan_memory", when={"action": "update"}, inverse={"item_id": "plan_item", "response_detail": "detail"},
                  derived=frozenset({"plan_id", "expected_item_version", "expected_container_hash"})),

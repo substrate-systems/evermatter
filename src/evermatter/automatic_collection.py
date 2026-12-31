@@ -24,10 +24,11 @@ import datetime as dt
 import json
 import textwrap
 import unicodedata
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Never
 
@@ -616,24 +617,41 @@ def with_rollup(manifest_text: str, name: str, spec: Mapping[str, Any]) -> str:
     return with_entry(manifest_text, "rollups", name, spec, "a rollup")
 
 
-def with_entry(manifest_text: str, key: str, name: str, spec: Mapping[str, Any], what: str) -> str:
-    """`manifest_text` with `<key>.<name>` set to `spec`, every byte outside the value of `key` kept.
+def with_follow_up(manifest_text: str, roles: Mapping[str, str]) -> str:
+    """`manifest_text` whose `follow_up` also names each field of `roles`, every byte outside that key's value kept."""
+    flow = partial(yaml.safe_dump, default_flow_style=True, sort_keys=False, allow_unicode=True, width=float("inf"))
+    return _with_members(manifest_text, collections.FOLLOW_UP_KEY, roles, "a deferral field",
+                         lambda merged: flow(merged).strip())
 
-    The value is written again as one JSON flow mapping, which YAML reads as it reads the block form, and a manifest
+
+def with_entry(manifest_text: str, key: str, name: str, spec: Mapping[str, Any], what: str) -> str:
+    """`manifest_text` with `<key>.<name>` set to `spec`, every byte outside the value of `key` kept."""
+    return _with_members(manifest_text, key, {name: dict(spec)}, what, partial(json.dumps, ensure_ascii=False))
+
+
+def _with_members(manifest_text: str, key: str, members: Mapping[str, Any], what: str,
+                  render: Callable[[dict[str, Any]], str]) -> str:
+    """`manifest_text` with `members` in the mapping `key`, every byte outside the value of `key` kept.
+
+    The value is written again as one flow mapping, which YAML reads as it reads the block form, and a manifest
     without `key` gains it at the end of its frontmatter. The edit is checked against the document it edits.
     """
     _front, _body, front_text = vault.parse_frontmatter(manifest_text, strict=True)
     document = bounded_yaml.compose(front_text or "")
     current = bounded_yaml.safe_load(front_text) or {}
-    merged = {**(current.get(key) or {}), name: dict(spec)}
-    value = json.dumps(merged, ensure_ascii=False)
-    node = next((value_node for key_node, value_node in document.value
-                 if getattr(key_node, "value", None) == key), None) if isinstance(document, yaml.MappingNode) else None
+    merged = {**(current.get(key) or {}), **members}
+    value = render(merged)
+    named, node = next((pair for pair in document.value if getattr(pair[0], "value", None) == key),
+                       (None, None)) if isinstance(document, yaml.MappingNode) else (None, None)
     newline = "\r\n" if "\r\n" in front_text else "\n"
     if node is None:
         revised = (front_text if front_text.endswith("\n") else front_text + newline) + f"{key}: {value}{newline}"
     else:
         start, end = node.start_mark.index, node.end_mark.index
+        # The value takes the line of its key: the read engine reads no flow mapping below it (`yaml.rs`).
+        if front_text[named.end_mark.index:start].strip() == ":":
+            start = named.end_mark.index
+            value = f": {value}"
         # A block mapping ends where the next key starts, so its own trailing line break stays in place.
         tail = front_text[start:end]
         kept = tail[len(tail.rstrip()):]
