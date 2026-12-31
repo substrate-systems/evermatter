@@ -14,6 +14,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA, vault  # noqa: F401
 from test_vault_store_read_write import rows, stored, stored_body, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
+from test_vault_store_served import store_thread
 from test_vault_store_write_path import served  # noqa: F401
 
 from evermatter import (
@@ -31,6 +32,7 @@ from evermatter import (
     read_engine_unit_state,
     request_budget,
     reserved_paths,
+    schema,
     semantic_index,
     semantic_writes,
     session_units,
@@ -39,6 +41,7 @@ from evermatter import (
     unit_corrections,
     unit_edges,
     vault_portability,
+    writer_lease,
 )
 from evermatter import vault as vault_module
 from evermatter.cli_ops import OpError
@@ -1534,12 +1537,21 @@ _CLOSED_LINKS = (
     "[[Quiet Ledger]]", f"[[{_LEDGER}|the book]]", "[[Dusk Book]]", "[[quiet-ledger#^one]]", _LEDGER,
     f"exomem://memory/{_LEDGER_ID}", "[[No Such Page]]",
 )
+_HARBOUR = "Knowledge Base/Notes/Observations/harbour.md"
 _LINKED_PAGES = {
     _TIDE: (
         "---\ntitle: Tide\ntype: insight\nstatus: active\n"
         "exomem_id: 00000000-0000-4000-8000-000000000102\n---\n\n# Tide\n\n## Claim\n- id: pier\n"
         + "".join(f"- relations: supports: {link}\n" for link in ("[[Open Chart]]", *_CLOSED_LINKS))
         + "\nThe pier floods.\n\n## Relations\n\n- links_to [[Open Chart]]\n"
+    ),
+    _HARBOUR: (
+        "---\ntitle: Harbour\ntype: insight\nstatus: active\nsupersedes: \"[[Quiet Ledger|the year]]\"\n"
+        "exomem_id: 00000000-0000-4000-8000-000000000177\n---\n\n# Harbour\n\n## Claim\n- id: quay\n"
+        f"- relations: supports: [[quiet-ledger#^one|the book]]\n- relations: supports: exomem://memory/{_LEDGER_ID}\n"
+        "\nThe quay floods.\n\n## Observations\n\n- [finding] The tide is high.\n\n## Relations\n\n"
+        f"- links_to [[Open Chart]]\n- supports [[{_LEDGER}]]\n- supports [[Dusk Book|the book]]\n"
+        f"- extends [[quiet-ledger#^one]]\n- supports [[Quiet Ledger {'x' * 300}]]\n"
     ),
     _LEDGER: (
         "---\ntitle: Quiet Ledger\naliases: [Dusk Book]\ntype: insight\nstatus: active\ntags: [secret]\n"
@@ -1552,30 +1564,52 @@ _LINKED_PAGES = {
 }
 
 
+def _record_linked_pages(root, bound):
+    write.commit(bound, write.StoreChange(
+        write.Origin.GOVERNED, "Record the pages.",
+        puts=tuple(write.PagePut(rel, text.encode()) for rel, text in _LINKED_PAGES.items()),
+    ))
+    projector.Projector(root, run=lambda work: work(bound)).run_pass()
+
+
 @pytest.fixture(params=["file", "store"])
 def guest_editor(request, tmp_path, monkeypatch):
-    """A vault in each mode, and a caller that may edit its notes and may not read the page tagged `secret`."""
+    """A vault in each mode, and a caller that may edit its notes and may not read the page tagged `secret`.
+
+    `service` is the store mode with the service's own store thread, so that a write goes through the dispatcher.
+    """
     from granted_writer import grant_writer
 
-    if request.param == "file":
+    from evermatter.collection_store.writer import CollectionWriter
+
+    if request.param == "service":
+        root = request.getfixturevalue("stored")
+        with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
+            _record_linked_pages(root, CollectionWriter(root, handle))
+    elif request.param == "file":
         root = request.getfixturevalue("vault")
         for rel, text in _LINKED_PAGES.items():
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_bytes(text.encode())
     else:
         root = request.getfixturevalue("served")
-        bound = request.getfixturevalue("writer")
-        write.commit(bound, write.StoreChange(
-            write.Origin.GOVERNED, "Record the pages.",
-            puts=tuple(write.PagePut(rel, text.encode()) for rel, text in _LINKED_PAGES.items()),
-        ))
-        projector.Projector(root, run=lambda work: work(bound)).run_pass()
+        _record_linked_pages(root, request.getfixturevalue("writer"))
     restrict_external(root, 'tags: ["secret"]')
     inbox = "Knowledge Base/Notes/Inbox"
     (root / inbox).mkdir(parents=True, exist_ok=True)
     guest = grant_writer(root, tmp_path, monkeypatch, writable_paths=["Notes/**"], capture_paths=[inbox],
                          protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"], assign_public_vocabulary=True)("external")
-    return root, guest
+    if request.param == "service":
+        with store_thread(root):
+            yield root, guest
+    else:
+        yield root, guest
+
+
+def _dispatched(root, name, **arguments):
+    command = next(item for item in commands.PRODUCT_COMMANDS if item.name == name)
+    injected = (root, schema.load_source_schema(root)) if command.needs_schema else (root,)
+    return writer_lease.invoke_command(command, *injected, **arguments)
 
 
 def _pier_update(root, **fields):
@@ -1613,16 +1647,13 @@ def test_an_update_reply_names_in_dropped_links_only_the_pages_that_the_caller_r
     assert [reply["mutated"] for reply in replies] == [False, False, True]
 
 
-@pytest.mark.parametrize("guest_editor", ["file"], indirect=True)
+@pytest.mark.parametrize("guest_editor", ["file", "service"], indirect=True)
 def test_a_replayed_update_shows_the_dropped_links_as_the_first_reply_did(guest_editor):
-    from evermatter import writer_lease
-
     root, guest = guest_editor
-    command = next(item for item in commands.PRODUCT_COMMANDS if item.name == "observe_memory")
     with request_scope(guest):
         update = _pier_update(root)
         first, again = (
-            writer_lease.invoke_command(command, root, **update, idempotency_key="pier", response_detail="legacy")
+            _dispatched(root, "observe_memory", **update, idempotency_key="pier", response_detail="legacy")
             for _ in range(2)
         )
     assert again["relations_dropped"] == first["relations_dropped"] == [
@@ -1630,6 +1661,78 @@ def test_a_replayed_update_shows_the_dropped_links_as_the_first_reply_did(guest_
         for target in ("[[Open Chart]]", *[egress.UNAVAILABLE_REFERENCE] * len(_CLOSED_LINKS))
     ]
     assert again["outcome"] == first["outcome"]
+
+
+def _relation_facts(value):
+    if isinstance(value, dict):
+        if "raw_target" in value and "target_status" in value:
+            yield value
+        for item in value.values():
+            yield from _relation_facts(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _relation_facts(item)
+
+
+_CLOSED_WORDS = ("Ledger", "ledger", "Dusk", _LEDGER_ID, "^one", "the book", "the year")
+
+
+@pytest.mark.timeout(110)
+@pytest.mark.parametrize("guest_editor", ["file", "service"], indirect=True)
+def test_a_write_reply_describes_only_links_that_the_caller_reads(guest_editor):
+    root, guest = guest_editor
+    edit = dict(path=_HARBOUR, why="Correct the tide.",
+                operation={"kind": "replace_string", "old_string": "tide is high", "new_string": "tide is low"})
+    note = dict(title="Pier Note", validate_only=True, content=(
+        "## Observations\n\n- [finding] A pier.\n\n## Relations\n\n- supports [[Dusk Book|the book]]\n"))
+    with request_scope(owner_principal(surface="mcp")):
+        owned = _dispatched(root, "edit_memory", **edit, validate_only=True, response_detail="full")
+    assert {fact["raw_target"] for fact in _relation_facts(owned)} >= {
+        "Dusk Book|the book", "quiet-ledger#^one", "[[quiet-ledger#^one|the book]]", "Quiet Ledger|the year"}
+
+    with request_scope(guest):
+        replies = [
+            *(_dispatched(root, "edit_memory", **edit, validate_only=True, response_detail=detail)
+              for detail in ("compact", "full")),
+            *(_dispatched(root, "edit_memory", **edit, idempotency_key="tide", response_detail=detail)
+              for detail in ("legacy", "legacy", "compact", "full")),
+            _dispatched(root, "remember", **note, response_detail="full"),
+            _dispatched(root, "observe_memory", path=_HARBOUR, operation="add", kind="observation", category="finding",
+                        content="A gull sat.", response_detail="full"),
+        ]
+    for reply in replies:
+        shown = json.dumps(reply)
+        assert not [word for word in _CLOSED_WORDS if word in shown]
+    described = [list(_relation_facts(reply)) for reply in replies]
+    assert [bool(facts) for facts in described] == [True, True, True, True, False, True, True, True]
+    # A link that the caller follows keeps its name, and the page's own side of each relation too.
+    assert "Open Chart" in {fact["raw_target"] for fact in described[1]}
+    assert {fact["authored_path"] for fact in described[1]} == {_HARBOUR}
+
+
+def test_each_field_of_a_relation_fact_is_marked_or_names_no_page():
+    from dataclasses import fields
+
+    from evermatter import relation_review, semantic_contract
+
+    by_link = {"raw_target", *egress._LINK_SIDES, *egress._LINK_PARTS}
+    # A target is resolved over the pages that the writer sees, so these are empty or tell of such a page. The path
+    # and reference rules decide the paths and references again.
+    of_a_resolved_target = {
+        "resolved_target_path", "logical_source_ref", "logical_target_ref", "target_page_type", "target_kind",
+        "target_unit_status", "target_unit_fingerprint",
+    }
+    of_the_page_that_holds_the_link = {
+        "authored_path", "authored_line", "authored_anchor", "authored_projects", "authored_page_type", "source_kind",
+        "raw_relation", "canonical_relation", "family", "registry_status", "registry_instance", "origin", "authored",
+        "reviewer_accepted", "direction",
+    }
+    verdicts = {"identity", "fact_identity", "target_status", "qualifies", "reasons", "target_truncated"}
+    for kind in (semantic_contract.RelationFact, relation_review.RelationCandidate):
+        names = {field.name for field in fields(kind)}
+        assert names <= by_link | of_a_resolved_target | of_the_page_that_holds_the_link | verdicts, (
+            "decide in `egress._marked_fact` whether the new field repeats words of the link")
+        assert by_link & names >= {"raw_target", *egress._LINK_SIDES}
 
 
 def _correction(root, anchor="log", content="Read the log."):

@@ -8004,6 +8004,49 @@ def _name_lists(value: Any) -> Iterator[list[Any]]:
             yield from _name_lists(item)
 
 
+#: The fields of a relation fact (`semantic_contract.RelationFact`, `relation_review.RelationCandidate`) that repeat
+#: words of the authored link: the link itself, a side of the relation that resolved to no page, and the link's parts.
+# nosemgrep: ep-word-set -- the closed field names of our own answers, a protocol and no vocabulary.
+_LINK_SIDES = ("logical_source_path", "logical_target_path")
+# nosemgrep: ep-word-set -- the closed field names of our own answers, a protocol and no vocabulary.
+_LINK_PARTS = ("target_anchor", "target_alias")
+
+
+def _is_relation_fact(value: Mapping[str, Any]) -> bool:
+    return "target_status" in value and isinstance(value.get("raw_target"), str)
+
+
+def _as_link(target: str) -> str:
+    """`target` as the link that a page holds. A fact can hold it without brackets, or cut before the last ones."""
+    return f"[[{target.strip().removeprefix('[[').removesuffix(']]')}]]"
+
+
+def _fact_links(value: Any) -> Iterator[str]:
+    if isinstance(value, Mapping):
+        if _is_relation_fact(value):
+            yield from (_as_link(text) for name in ("raw_target", *_LINK_SIDES) if isinstance(text := value.get(name), str))
+        for item in value.values():
+            yield from _fact_links(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _fact_links(item)
+
+
+def _marked_fact(fact: Mapping[str, Any], gate: _ArtifactReferenceGate) -> dict[str, Any]:
+    """`fact` with the marker in each field that repeats a link the caller may not follow, as a read of its page shows
+    that link. A side of a resolved relation is a path, which the path rules have decided."""
+
+    def hidden(name: str) -> bool:
+        text = fact.get(name)
+        return isinstance(text, str) and bool(text) and (
+            UNAVAILABLE_REFERENCE in text or UNAVAILABLE_REFERENCE in gate.gate_text(_as_link(text)))
+
+    names = {name for name in _LINK_SIDES if fact["target_status"] != "resolved" and hidden(name)}
+    if hidden("raw_target"):
+        names.update(name for name in ("raw_target", *_LINK_PARTS) if fact.get(name))
+    return {name: UNAVAILABLE_REFERENCE if name in names else item for name, item in fact.items()}
+
+
 def _marked_fields(value: Any, gate: _ArtifactReferenceGate) -> Any:
     """`value` with the marker in each reference field that repeats an entry of a page's own, with or without the
     link's brackets, where the caller may not follow it. `_name_lists` covers the fields whose entries go instead."""
@@ -8011,6 +8054,8 @@ def _marked_fields(value: Any, gate: _ArtifactReferenceGate) -> Any:
         fields = _frontmatter_reference_fields()
         if "line_number" in value and isinstance(value.get("context"), str):
             value = {**value, "context": gate.page_line(value.get("path"), value["context"])}
+        if _is_relation_fact(value):
+            value = _marked_fact(value, gate)
         return {name: _marked_page_fields(item, gate) if name == "frontmatter"
                 else _marked_names(item, gate) if _repeats_field(name, fields) else _marked_fields(item, gate)
                 for name, item in value.items()}
@@ -8153,7 +8198,7 @@ def _gate_whole_answer(
     gate.name_owners(result)
     links = [f"[[{name}]]" for names in _name_lists(result) for name in names if isinstance(name, str)]
     # One probe for every text of the answer, so its parts cost one store batch together.
-    gate.prepare_text([*_artifact_texts(result, True), *links, *_entry_paths(result)])
+    gate.prepare_text([*_artifact_texts(result, True), *links, *_fact_links(result), *_entry_paths(result)])
     gate.read_pages(path for path in gate.named_paths(_answer_pages(result))
                     if sealed.isdisjoint(_reference_keys(frozenset({path}))))
     gate.read_parts((path, number) for name, number in _answer_parts(result)
