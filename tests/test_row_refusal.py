@@ -183,6 +183,22 @@ def test_a_refused_text_edit_says_to_read_the_text_first(served, service, monkey
     _serve(run, monkeypatch, service)
 
 
+def test_a_text_edit_that_waits_in_the_queue_lands(served, service, monkeypatch) -> None:  # noqa: F811
+    async def run(client):
+        old = (await _row(client, "Canonical"))["id"]
+        with _store_thread_held_with_intake_on(service, monkeypatch):
+            queued = await _tool(client, "edit_record", {
+                **EDIT, "record": old, "changes": {}, "body": "Three crates.\n"})
+            assert queued.get("state") == "queued", queued
+        deadline = time.monotonic() + 60
+        while (await _row(client, "Canonical"))["id"] == old and time.monotonic() < deadline:
+            await asyncio.sleep(0.1)
+        assert "Three crates." in str(await _tool(client, "record_memory", {
+            "action": "query", "collection": CID, "item_key": ROW}))
+
+    _serve(run, monkeypatch, service)
+
+
 def test_a_cut_value_is_read_before_the_edit_is_sent_again(served, service, monkeypatch) -> None:  # noqa: F811
     async def run(client):
         long = "Panel shipment " + "with a long name " * 30 + "for the hall"
