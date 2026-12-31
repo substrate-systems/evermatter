@@ -75,7 +75,7 @@ impl Conversation {
         let mut phrases = HashSet::new();
         let mut take = |said: &Turn| {
             let plain = said.tokens.iter().map(|word| language.unpossessed(word).to_owned());
-            phrases.extend(said.phrases.iter().chain(&said.tokens).cloned().chain(plain));
+            phrases.extend(said.phrases.iter().chain(&said.embedded).chain(&said.tokens).cloned().chain(plain));
         };
         take(turn);
         if let Some(focus) = self.focus(language)? {

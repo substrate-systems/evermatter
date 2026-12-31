@@ -186,6 +186,7 @@ def _language_basis(root: Path) -> dict[str, Any]:
     return {
         "phrases": list(vocabulary.phrases),
         "filler": sorted(vocabulary.filler),
+        "particles": working_set_resolve._PARTICLES_LONGEST_FIRST,
         "stopwords": sorted(working_set_resolve._STOPWORDS),
         "hosts": working_set_index._HOST_TLDS,
         "roots": list(managed_root_parts()),

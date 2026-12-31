@@ -37,7 +37,7 @@ const GLUED: [(u32, u32, &str); 16] = [
     (0xAA60, 0xAA7F, "myanmar"), (0xF900, 0xFAFF, "cjk"), (0xFF66, 0xFF9F, "cjk"), (0x20000, 0x323AF, "cjk"),
 ];
 
-fn glued(c: char) -> Option<&'static str> {
+pub(super) fn glued(c: char) -> Option<&'static str> {
     let point = c as u32;
     GLUED.iter().find(|(low, high, _)| (*low..=*high).contains(&point)).map(|(.., script)| *script)
 }
@@ -350,7 +350,7 @@ mod tests {
         assert_eq!((unpossessed("gamma's"), unpossessed("gammas'"), unpossessed("x's")), ("gamma", "gammas", "x's"));
     }
 
-    /// A name inside a run of words would be missed in silence, so only a word that can hold none is read.
+    /// Only words that could hold another need a search for boundaries.
     #[test]
     fn a_word_that_may_hold_another_is_told_from_one_that_cannot() {
         for alone in ["tide", "s\u{f5}le", "\u{6e2f}\u{53e3}", "\u{30ab}\u{30ab}", "\u{ac00}\u{ac00}", "\u{e01}\u{e32}"] {
