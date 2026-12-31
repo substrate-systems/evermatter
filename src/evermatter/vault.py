@@ -9852,26 +9852,30 @@ def _frontmatter_line(mark: yaml.Mark | None) -> str:
     return f" at line {mark.line + 2}"
 
 
-def serialize_frontmatter(fm: dict[str, Any]) -> str:
+def serialize_frontmatter(fm: dict[str, Any], *, typed: bool = True) -> str:
     """YAML-serialize a frontmatter dict into the inner block (no `---` fences).
 
     Uses block-flow style consistent with the rest of the codebase: scalars
     are inline, lists are inline `[a, b, c]` for short lists.
+
+    `typed=False` keeps the spelling from before lists kept their types. It is for a file that is served only while
+    its bytes equal a new render of it, so that a file which an earlier release wrote still matches.
     """
     if not fm:
         return ""
     lines: list[str] = []
     for key, value in fm.items():
-        lines.append(_format_yaml_line(key, value))
+        lines.append(_format_yaml_line(key, value, typed=typed))
     return "\n".join(lines)
 
 
-#: The lists of words that the page format itself defines. Their readers match text and some of them pass over any other
-#: item, so a tag `2024` or an alias `300` is written as text.
-_WORD_LISTS = frozenset({"aliases", "projects", "tags", "topics"})
+#: The lists of names and words that the page format itself defines. Their readers match text and some of them pass over
+#: any other item, so a tag `2024` or an alias `300` is written as text.
+# nosemgrep: ep-word-set -- the page format's own header fields, not vocabulary.
+_WORD_LISTS = frozenset({"aliases", "learned_aliases", "projects", "speakers", "tags", "topics"})
 
 
-def _yaml_number(value: int | float) -> str:
+def yaml_number(value: int | float) -> str:
     """A number in a spelling that YAML 1.1 reads back as the same number.
 
     Python writes `1e-05`, `inf` and `nan`, which YAML reads as text: it wants a point before an exponent, and names
@@ -9892,10 +9896,19 @@ def _yaml_typed_list(values: Iterable[Any]) -> str:
     return "[" + ", ".join(
         "null" if value is None
         else ("true" if value else "false") if isinstance(value, bool)
-        else _yaml_number(value) if isinstance(value, (int, float))
+        else yaml_number(value) if isinstance(value, (int, float))
         else yaml_flow_list([value])[1:-1]
         for value in values
     ) + "]"
+
+
+def yaml_block(fields: Mapping[str, Any]) -> str:
+    """The lines of these header fields as PyYAML writes them, with each text reading back as it is."""
+    written = yaml.safe_dump(dict(fields), sort_keys=False, allow_unicode=True)
+    if "\x85" in written:
+        # PyYAML writes this line break as it is and reads it back as a space, so only its escape keeps the text.
+        written = yaml.safe_dump(dict(fields), sort_keys=False)
+    return written
 
 
 def holds_non_finite(value: Any) -> bool:
@@ -9907,20 +9920,20 @@ def holds_non_finite(value: Any) -> bool:
     return isinstance(value, (list, tuple)) and any(map(holds_non_finite, value))
 
 
-def _format_yaml_line(key: str, value: Any) -> str:
+def _format_yaml_line(key: str, value: Any, *, typed: bool = True) -> str:
     """Format a single `key: value` line matching add/note/link style."""
     if value is None:
         return f"{key}:"
     if isinstance(value, bool):
         return f"{key}: {'true' if value else 'false'}"
     if isinstance(value, (int, float)):
-        return f"{key}: {_yaml_number(value)}"
+        return f"{key}: {yaml_number(value) if typed else value}"
     if isinstance(value, list):
         if not value:
             return f"{key}: []"
         # Inline form for a list without a list or a mapping in it; matches add.py's tags rendering.
         if all(not isinstance(item, (dict, list)) for item in value):
-            return f"{key}: {yaml_flow_list(value) if key in _WORD_LISTS else _yaml_typed_list(value)}"
+            return f"{key}: {_yaml_typed_list(value) if typed and key not in _WORD_LISTS else yaml_flow_list(value)}"
         block = yaml.safe_dump({key: value}, default_flow_style=False, sort_keys=False)
         return block.rstrip("\n")
     if isinstance(value, dict):

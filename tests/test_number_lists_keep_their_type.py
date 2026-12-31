@@ -8,9 +8,11 @@ from pathlib import Path
 
 import pytest
 
+from evermatter import automatic_collection, entity_candidates, planning, preserve
 from evermatter import create_file as create_module
 from evermatter import set_frontmatter_field as set_module
 from evermatter import vault as vault_module
+from evermatter.collection_store import views
 
 TODAY = dt.date(2026, 8, 17)
 PAGE = "Knowledge Base/Notes/Drafts/harbour.md"
@@ -46,9 +48,34 @@ def test_every_other_value_is_written_as_before(line: str) -> None:
     assert vault_module.serialize_frontmatter({line.split(":")[0]: UNCHANGED[line]}) == line
 
 
-@pytest.mark.parametrize("name", ["aliases", "projects", "tags", "topics"])
+@pytest.mark.parametrize("name", ["projects", "speakers", "tags", "topics", *entity_candidates.alias_fields()])
 def test_the_word_lists_of_a_page_stay_words(name: str) -> None:
     assert vault_module.serialize_frontmatter({name: [2024, "ebb", True]}) == f'{name}: ["2024", ebb, "True"]'
+
+
+def test_a_manifest_file_that_an_earlier_release_wrote_is_still_the_current_one() -> None:
+    """The store serves the file only while its bytes equal a new render, so the spelling of a further property stays."""
+    manifest = ("---\ntitle: Tides\nyears: [2024, 2025]\nopen: [true, null]\nratio: 1.0e-05\nbig: 1.0e+16\nend: .inf\n"
+                "day: [2026-08-17]\ntags: [7]\n---\nTide table.\n")
+    assert views._manifest_view(manifest, {"s": "a"}) == (
+        '---\ntitle: Tides\nyears: ["2024", "2025"]\nopen: ["True", None]\nratio: 1e-05\nbig: 1e+16\nend: inf\n'
+        'day: ["2026-08-17"]\ntags: ["7"]\nexomem_view:\n  s: a\n---\n\nTide table.\n')
+
+
+def test_every_writer_of_a_manifest_keeps_a_next_line_character() -> None:
+    front = {"title": "tide\x85table", "semantic_profile": "planning", "item_schema": {"fields": {}}}
+    kept, added = planning._with_core_fields(automatic_collection.manifest_text(front))
+    assert added
+    assert vault_module.parse_frontmatter(kept, strict=True)[0]["title"] == front["title"]
+
+
+def test_a_move_with_fields_refuses_an_endless_number_too(vault: Path) -> None:
+    with pytest.raises(set_module.SetFrontmatterError, match="`depth` holds"):
+        set_module.governed_value("depth", math.inf, page_type="note", page=(vault, PAGE, {}))
+
+
+def test_a_kept_extraction_field_keeps_a_small_number() -> None:
+    assert vault_module.yaml_safe_load(preserve._one_line(1e-05)) == 1e-05
 
 
 @pytest.mark.parametrize("written", TYPED)

@@ -20,8 +20,6 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from typing import BinaryIO
 
-import yaml
-
 from . import archive_members, originals, recall_request, reserved_paths, state_paths, vault
 from .vault import (
     MISSING_CONTENT_HASH,
@@ -211,12 +209,7 @@ def container_of(path: str) -> str | None:
 
 
 def annotate(markdown: str, field_name: str, value: Mapping) -> str:
-    field = {field_name: dict(value)}
-    written = yaml.safe_dump(field, sort_keys=False, allow_unicode=True)
-    if "\x85" in written:
-        # PyYAML writes this line break as it is and reads it back as a space, so only its escape keeps the text.
-        written = yaml.safe_dump(field, sort_keys=False)
-    return markdown.replace("---\n", "---\n" + written, 1)
+    return markdown.replace("---\n", "---\n" + vault.yaml_block({field_name: dict(value)}), 1)
 
 
 @dataclass

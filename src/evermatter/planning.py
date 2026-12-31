@@ -930,7 +930,7 @@ def _with_core_fields(manifest_text: str) -> tuple[str, tuple[str, ...]]:
         return manifest_text, ()
     declared.update(missing)
     newline = "\r\n" if "\r\n" in front_text else "\n"
-    rebuilt = yaml.safe_dump(frontmatter, sort_keys=False, allow_unicode=True).rstrip("\n")
+    rebuilt = vault.yaml_block(frontmatter).rstrip("\n")
     return manifest_text.replace(front_text, rebuilt.replace("\n", newline), 1), tuple(missing)
 
 
