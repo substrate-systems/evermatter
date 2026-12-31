@@ -24,8 +24,9 @@ from pathlib import Path
 
 from cellctl.manifests import CellManifestSpec, render_backup_job, render_restore_job
 
+from .mcp_client import MeasuredSession, ToolResult
 from .shell import run
-from .store_measure import held, mcp
+from .store_measure import held, mcp, refusal, retried
 from .store_measure_docker import Arm, Docker, Volumes, run_wrapped, translate
 
 # Read the current grant without opening another coordinator or requesting a lease.
@@ -56,15 +57,29 @@ class Cell(Arm):
                        enforce_pod_templates=True)
 
 
+async def save(session: MeasuredSession, stage: str, note: dict[str, str], *, seconds: float = 60.0) -> None:
+    """Save `note`. The store can answer busy just after a cell is ready, so a refused save is sent again for `seconds`."""
+    began, attempts = time.monotonic(), 0
+
+    async def attempt() -> ToolResult:
+        nonlocal attempts
+        attempts += 1
+        return await session.governed_write(note)
+
+    result = await retried(attempt, seconds=seconds)
+    if result.is_error or result.error_code:
+        raise RuntimeError(f"{stage} failed to save: {refusal(result)}")
+    if attempts > 1:
+        print(f"{stage} saved after {attempts - 1} refusals in {time.monotonic() - began:.1f} s", flush=True)
+
+
 async def start_and_save(cell: Cell, stage: str, pages: dict[str, str]) -> tuple[str, int, int]:
     if cell.start(ready_timeout=600)["mode"] != "store":
         raise RuntimeError(f"{stage} did not reach store readiness")
     async with mcp(cell) as session:
         title = f"Sample {stage}"
         marker = secrets.token_hex(16)
-        result = await session.governed_write({"title": title, "content": f"# {title}\n\n## Observations\n\n- [sample] {marker} #sample\n"})
-        if result.is_error or result.error_code:
-            raise RuntimeError(f"{stage} failed to save")
+        await save(session, stage, {"title": title, "content": f"# {title}\n\n## Observations\n\n- [sample] {marker} #sample\n"})
         pages[title] = marker
         for page, expected in pages.items():
             # A cell that has just started can refuse a title until its index is built.
