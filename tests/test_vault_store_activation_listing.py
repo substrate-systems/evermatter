@@ -187,8 +187,8 @@ def test_a_background_built_index_follows_the_store_revision_while_the_projectio
     write.commit(writer, put(DELTA, DELTA_LINKING_ALPHA))
     assert mode.projections_queued(stored) and not (stored / DELTA).exists()
 
-    state, _index, stale = ensure()
-    assert (state, stale) == (working_set_runtime.READY, True)  # the build has not landed: stale says so
+    state, _index, _stale = ensure()
+    assert state == working_set_runtime.READY  # stale until the build lands, which can be before this call
     working_set_runtime.join_builds(stored)
 
     state, index, stale = ensure()

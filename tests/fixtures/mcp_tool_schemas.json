@@ -1,6 +1,6 @@
 {
   "add_observation": {
-    "description": "Add one line (an observation) to an existing note. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "Add one line (an observation) to an existing note. To correct a line, name the old one in replaces. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "note": {
@@ -19,11 +19,19 @@
               "type": "array"
             }
           ],
-          "description": "Observation category, such as decision or finding. A list, primary first, files it under each."
+          "description": "One observation can need several keys. Check each clause, including conditions. If it both states something and sets a limit, list the two keys, primary first. Choose the best key for each distinct role. Use one key for one role. decision, fact (a line that states a fact and draws a limit from it lists fact then constraint), finding, insight, constraint (a line that states a fact and draws a limit from it lists fact then constraint), requirement, assumption, risk, problem, question, action, technique, preference, goal (has an end; a lasting direction is not a goal), code, design, config. For local keys call schema.inspect for categories."
         },
         "text": {
           "description": "The observation, on one line. Wikilink each person or thing the text names that could have an Entity page, even with no page yet; if the text is about one with no page, resolve it and create its Entity, as capture allows.",
           "type": "string"
+        },
+        "replaces": {
+          "type": "string",
+          "description": "The line this one corrects: its unit id, anchor or full text. It stays readable. Omit if what the user means is not stored."
+        },
+        "why": {
+          "type": "string",
+          "description": "With replaces."
         },
         "tags": {
           "items": {
@@ -52,7 +60,7 @@
             "type": "object"
           },
           "type": "array",
-          "description": "Links to other pages. A plain observation may only cite its Source or Evidence; other links need kind."
+          "description": "Links to other pages, also from a plain observation. If this vault refuses that, set kind."
         },
         "kind": {
           "type": "string",
@@ -106,7 +114,7 @@
     }
   },
   "add_plan_item": {
-    "description": "Add to a plan. Dates use window_start/window_end. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing.",
+    "description": "Add to a plan. Dates: window_start/window_end. Date a thing that ends (a voucher) on the day to act by, in due or window_end alone; title: the true last day. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -165,9 +173,6 @@
               "type": "array"
             },
             "references": {
-              "additionalProperties": {
-                "type": "string"
-              },
               "type": "object",
               "description": "Field: title or ref of the collection whose row it names, such as {\"recipe\": \"Recipes\"}."
             }
@@ -219,7 +224,7 @@
     }
   },
   "cancel_uploads": {
-    "description": "Cancel files you sent in this session that were never saved, and free their space. The reply gives an outcome for each.",
+    "description": "Delete waiting files you sent in this session that were never saved. Saved files stay. The reply gives an outcome for each.",
     "inputSchema": {
       "properties": {
         "uploads": {
@@ -290,7 +295,7 @@
         },
         "fields": {
           "type": "object",
-          "description": "Type-specific metadata, such as severity or hypothesis."
+          "description": "Type-specific metadata, such as severity or hypothesis. A skill takes only title, content and summary (what it does, when to use it)."
         },
         "unlinked_reason": {
           "type": "string",
@@ -428,7 +433,7 @@
     }
   },
   "download_files": {
-    "description": "Get the original files of pages back out of memory. The reply gives a link for each, for the person or the skill's download step.",
+    "description": "Get the original files of pages back out of memory. The reply gives a link for each, for the person. When present, `fetch` holds an address and a short-lived ticket for one file, for the skill's fetch command.",
     "inputSchema": {
       "properties": {
         "pages": {
@@ -455,7 +460,7 @@
     }
   },
   "edit_note": {
-    "description": "Change a note with one action. To change a conclusion, supersede it so the old one stays readable: supersede_observation, or supersede_note for a whole note. Fields by action: replace_text takes old_text, new_text, replace_all or edits; replace_section takes heading, new_text, position and create_missing; replace_body takes note (the page id from a fresh read_page) and body; set_tags takes tags; set_fields takes fields; fill_row takes row, take and overwrite; edit_observation and remove_observation take observation; supersede_observation, assess_observation and link_observation take unit or span. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "Change a note with one action. For a changed conclusion use add_observation with replaces, or supersede_note for a whole note. Fields by action: replace_text takes old_text, new_text, replace_all or edits; replace_section takes heading, new_text, position and create_missing; replace_body takes note (the page id from a fresh read_page) and body; set_tags takes tags; set_fields takes fields; fill_row takes row, take and overwrite; edit_observation and remove_observation take observation; assess_observation and link_observation take unit or span. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "note": {
@@ -475,7 +480,6 @@
             "fill_row",
             "edit_observation",
             "remove_observation",
-            "supersede_observation",
             "assess_observation",
             "link_observation",
             "revert"
@@ -605,7 +609,7 @@
               "type": "array"
             }
           ],
-          "description": "Omit to keep the categories."
+          "description": "Omit to keep categories. Choose keys as add_observation's category says."
         },
         "text": {
           "type": "string"
@@ -661,7 +665,7 @@
     }
   },
   "edit_plan_item": {
-    "description": "Edit a plan item. Dates use window_start/window_end.",
+    "description": "Edit a plan item. Dates: window_start/window_end. Extended: new last day in title, date as long before it as body says. body replaces all text.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -1244,7 +1248,7 @@
     }
   },
   "read_instructions": {
-    "description": "Read how to use this memory: the user's rules, or the arguments and one example for a tool or operation.",
+    "description": "Read how to use this memory: the user's rules, or help on one tool or operation. It runs nothing.",
     "inputSchema": {
       "properties": {
         "topic": {
@@ -1521,7 +1525,7 @@
     }
   },
   "save_evidence": {
-    "description": "Keep proof as append-only evidence in the turn it arrives: text with a name, files, or upload={path}. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "Keep proof as append-only evidence in the turn it arrives: text with a name, files, or upload={path}. For one that shows a code, key or password, do as save_source says. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "scope": {
@@ -1641,7 +1645,7 @@
     }
   },
   "save_source": {
-    "description": "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document); never a repository file you work on, nor one holding a secret such as a key, token or card code. Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. To fetch a web page, document or audio file, or to save a video's captions and comments, send only title and its https url. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document); never a repository file you work on. A kept voucher, ticket or booking stays whole, code too; repeat the code only if asked. First add its plan item, dated the day to act by: title what it is, from whom and its last day, body its value. A password, secret key, payment card or login code stays out until the user asks to keep it: then keep it, and say in your answer that every app signed in to this memory as its owner can read it. Codex and other apps follow that request. Only ChatGPT, or an app whose plugin says so, keeps none: OpenAI forbids it, so say another app can. To hide a code, send a copy with it covered or save the facts alone: a kept file cannot be taken back. No file to attach? Save the facts and say the picture was not kept. Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. To fetch a web page, document or audio file, or to save a video's captions and comments, send only title and its https url. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "title": {
@@ -1812,7 +1816,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare settings: mode, rerank, scope, relations, categories, kinds, pending_write_refs."
+          "description": "Rare settings: mode, rerank, scope, relations, categories, widen_categories, kinds, list_categories, pending_write_refs."
         },
         "deep": {
           "type": "boolean",
@@ -1836,13 +1840,51 @@
       "type": "object"
     }
   },
+  "search_public_transcripts": {
+    "description": "What a maker or other people say in public videos, when no link was given. Also look in saved transcripts with search_memory: this tool does not see them. Sends topic and maker to the site; saves nothing.",
+    "inputSchema": {
+      "properties": {
+        "topic": {
+          "type": "string",
+          "description": "A speaker's words for it, with other names: fridge refrigerator leaks. Nothing personal."
+        },
+        "maker": {
+          "type": "string",
+          "description": "Name or nickname as the person said it, @handle or channel link."
+        },
+        "read": {
+          "type": "boolean",
+          "description": "false: only list videos."
+        },
+        "link": {
+          "type": "string",
+          "description": "With at: an earlier reply's link."
+        },
+        "at": {
+          "type": "string",
+          "description": "Minute to read around: 16:02."
+        },
+        "platform": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    }
+  },
   "supersede_note": {
-    "description": "Replace a changed conclusion, keeping the old note linked and readable. For one claim inside a note, use edit_note. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "Replace a changed conclusion, keeping the old note linked and readable. For one line, use add_observation. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "note": {
           "description": "The note to replace.",
           "type": "string"
+        },
+        "by": {
+          "type": "string",
+          "description": "Existing note that replaces it: path, reference or short id, no title."
         },
         "title": {
           "type": "string"
@@ -1923,8 +1965,6 @@
       },
       "required": [
         "note",
-        "title",
-        "content",
         "why"
       ],
       "type": "object"

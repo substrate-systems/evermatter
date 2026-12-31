@@ -297,6 +297,131 @@ def test_file_page_identity_refuses_paths_outside_the_vault(vault, tmp_path):  #
     )
 
 
+def test_the_listing_of_repeated_names_decides_its_stored_pages_in_one_read(vault, monkeypatch):  # noqa: F811
+    """Fails when the listing asks for a release decision for each page, so that a large vault runs out of time."""
+    from test_vault_store_readers import EXTERNAL, restrict_external
+
+    from evermatter import entity_evidence
+    from evermatter.governance import egress
+    from evermatter.governance.principal import request_scope
+    from evermatter.writer_lease import invoke_command
+
+    bodies = ("{} is an organization.", "organization: {}.", "Membership: {}.")
+    generated = {
+        f"Knowledge Base/Notes/{slug}-{number}.md": (
+            f"---\ntype: insight\ntitle: {slug} {number}\nstatus: active\ntags: [{tag}]\n"
+            f"sources:\n  - Report {slug} {number}\n---\n# {slug} {number}\n\n{body.format(name)}\n"
+        )
+        for slug, name, tag in (("cobalt", "Cobalt Works", "open"), ("violet", "Violet Circle", "secret"))
+        for number, body in enumerate(bodies)
+    }
+    restrict_external(vault, 'tags: ["secret"]')
+    write_pages(vault, generated)
+    build_indexes(vault)
+    command = next(item for item in commands.PRODUCT_COMMANDS if item.name == "review_memory")
+
+    def listed(principal=None):
+        def ask():
+            return invoke_command(command, vault, mode="attention", categories=["entity_recurrence"], limit=20)
+
+        if principal is None:
+            answer = ask()
+        else:
+            with request_scope(principal):
+                answer = ask()
+        return json.dumps(answer["items"], sort_keys=True, default=str).casefold()
+
+    expected = {"owner": listed(), "external": listed(EXTERNAL)}
+    assert "cobalt works" in expected["owner"] and "violet circle" in expected["owner"]
+    assert "cobalt works" in expected["external"] and "violet circle" not in expected["external"]
+    assert migrate_apply(vault) == 0
+
+    walking, decided = [], []
+    walk = entity_evidence._walk
+
+    def watched_walk(*args):
+        walking.append(True)
+        try:
+            return walk(*args)
+        finally:
+            walking.clear()
+
+    def watched(name):
+        decide = getattr(egress, name)
+
+        def ask(root, path, *args, **kwargs):
+            if walking and path in generated:
+                decided.append((name, path))
+            return decide(root, path, *args, **kwargs)
+
+        monkeypatch.setattr(egress, name, ask)
+
+    monkeypatch.setattr(entity_evidence, "_walk", watched_walk)
+    watched("_decide_path")
+    watched("_container_parents_permit")
+    actual = {"owner": listed(), "external": listed(EXTERNAL)}
+    assert "cobalt works" in actual["external"] and "violet circle" not in actual["external"]
+    assert actual == expected
+    assert decided == []
+
+
+def test_the_listing_of_repeated_names_withholds_a_member_whose_container_changed(vault):  # noqa: F811
+    """Fails when the owner's list reads a stored page that its container's changed original withholds from everyone."""
+    from test_document_containers import _capture, container_bytes
+
+    from evermatter import document_containers, entity_evidence, find, state_paths
+    from evermatter.governance import egress
+    from evermatter.governance.principal import effective_principal
+
+    source = _capture(vault, container_bytes([("one.pdf", b"neutral document")]))
+    member = source.document_container["payloads"][0] + ".md"
+    (vault / member).write_text((vault / member).read_text() + "\nCobalt Works is an organization.\n")
+    claim = "Knowledge Base/Notes/claim.md"
+    head = "---\ntype: insight\ntitle: {0}\nstatus: active\nsources:\n  - Report {0}\n{1}---\n# {0}\n\n{2}\n"
+    write_pages(vault, {
+        **{f"Knowledge Base/Notes/cobalt-{number}.md": head.format(f"Cobalt {number}", "", body)
+           for number, body in enumerate(
+               ("Cobalt Works is an organization.", "organization: Cobalt Works.", "Membership: Cobalt Works."))},
+        claim: head.format("Claim", "container_member: {version: 2}\n", "Cobalt Works is an organization."),
+        "Knowledge Base/Notes/names-it.md": head.format("Names it", "topic: container_member\n", "Plain text."),
+    })
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+
+    def released():
+        """The pages the list may read, the pages the content floors permit, and the pages decided by one read."""
+        with state_paths.resolution_scope(), read.request_snapshot(vault), read.snapshot(vault) as view:
+            assert read.caller_unfiltered(vault)
+            admits, who = entity_evidence._release(vault), effective_principal()
+            held = view.page_paths()
+            return (
+                {rel for rel in held if admits(rel)},
+                {rel for rel in held if egress.content_permits(vault, rel, who)},
+                document_containers.stored_unclaimed_pages(vault),
+            )
+
+    def findings():
+        find.clear_cache()
+        kb = kb_root(vault)
+        with read.request_snapshot(vault):
+            swept = audit._check_entity_recurrence_from_store(vault, kb)
+            whole = audit._entity_recurrence_findings(vault, audit._parse_all(kb, vault))
+        assert swept == whole
+        return json.dumps([vars(item) for item in swept], default=str)
+
+    listed, permitted, unclaimed = released()
+    assert listed == permitted and member in listed and claim not in listed
+    assert "Knowledge Base/Notes/cobalt-0.md" in unclaimed and not {member, claim} & unclaimed
+    findings()
+
+    (vault / source.path).write_bytes(b"different original")
+
+    listed, permitted, _ = released()
+    assert listed == permitted and member not in listed
+    after = findings()
+    assert "Cobalt Works" in after and member not in after
+
+
 def test_tag_preview_batches_canonical_metadata_and_bodies(vault, record_property):  # noqa: F811
     """Tag maintenance must not issue one metadata or body query per candidate page."""
     from test_vault_store_readers import EXTERNAL, restrict_external

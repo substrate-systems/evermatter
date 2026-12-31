@@ -4,10 +4,12 @@ Two vaults differ in the files of the closed folders alone. Each reading mode mu
 owner and for a restricted caller, when the folders were closed from the start and when they are closed after every mode
 has read them. The commands and their modes come from the registry. A new mode is asked without arguments, and the test
 fails until one of its questions gives another answer while the folders are open, or `UNMOVED` says why none does.
+`test_reading_modes_are_named.py` asks each pull request to name a new mode here, so that this module runs with it.
 """
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import re
@@ -36,14 +38,17 @@ from evermatter import (
     bootstrap_core,
     commands,
     context_views,
+    domain_profiles,
     due_state,
     epistemic_graph,
     find,
     find_corpus,
     freshness,
     graph_sync,
+    layout,
     lexstore,
     media_jobs,
+    review_pass,
     schema,
     semantic_contract,
     unit_corrections,
@@ -157,7 +162,12 @@ QUESTIONS: dict[str, list[dict[str, Any]]] = {
     "ask_memory": [
         {"query": SECRET}, {"query": "harbour quay", "detail": "full"}, {"query": SECRET, "result_level": "unit"},
         {"query": "words", "relation_of": OPEN}, {"query": "words", "tags": ["quays"]}, {"query": "words", "projects": ["tides"]},
-        {"query": "loose words", "scope": "all", "widen_outside_kb": True}, {"query": "Shared Title"}],
+        {"query": "loose words", "scope": "all", "widen_outside_kb": True}, {"query": "Shared Title"},
+        # The counts of a list of statements: whole, widened, and by the categories in use.
+        {"query": "", "result_level": "unit", "list_categories": True},
+        {"query": "", "result_level": "unit", "categories": ["decision"], "limit": 1},
+        {"query": "", "result_level": "unit", "categories": ["decision"], "limit": 1, "widen_categories": True},
+        {"query": "", "result_level": "unit", "categories": ["decisoin"]}],
     "bootstrap": _sections(),
     "activate_context trigger=user_turn": _each("turn", TURNS),
     "activate_context trigger=task_refresh": _each("turn", TURNS[:1]),
@@ -179,6 +189,7 @@ QUESTIONS: dict[str, list[dict[str, Any]]] = {
         "attention", "activation", "stale", "contradiction", "unprocessed-sources", "relation-debt", "relation-queue", "adoption",
         "plan-progress", "procedure_approvals", "held", "vocabulary")},
     "review_memory mode=audit": [{"detail": "full"}],
+    **{f"{command} detail=counts": [{}] for command in ("audit", "maintain_memory", "review_memory")},
     "review_memory mode=item": _each("ref", ("<review>",)),
     "review_memory mode=evolution": [{"query": "harbour"}, *_each("path", (SHUT, f"{NOTES}/old.md"))],
     "review_memory mode=provenance": [{"tag": "quays"}, {"key": "project", "value": "tides"}, {"path": SHUT}, {"path": OPEN}],
@@ -227,11 +238,23 @@ def _of(command: str, name: str, *values: str) -> tuple[str, ...]:
     return tuple(f"{command} {name}={value}" for value in values)
 
 
+#: The modes that need no argument to answer from the pages.
+PLAIN = {
+    "attention", "inspect_name_drift", "list_trash", "manage_memory_file operation=trash-list", "memory_settings", "overview",
+    "read_agenda", "record_memory detail=full", "review_memory mode=dispositions", "viewer_map",
+    *(f"{command} detail={value}" for command in ("audit", "maintain_memory", "review_memory") for value in ("actionable", "full")),
+    *_of("maintain_memory", "mode", "backfill-ids", "capture-metadata", "collections-cutover", "collections-store", "fix",
+         "reconcile", "rewrite-identity", "rollback-identity", "tag-variants"),
+    *(f"{command} output_format={value}" for command in ("plan_memory", "record_memory") for value in ("csv", "json", "markdown")),
+    *_of("plan_memory", "hierarchy_mode", "ancestors", "descendants", "none"),
+    *_of("plan_memory", "lifecycle", "active", "all", "archived"),
+    *_of("schema_memory", "detail", "counts", "keys"), *_of("schema_memory", "operation", "census", "inspect"),
+}
 #: The modes that answer alike while the folders are open, with the reason. The test asks them after the closing too.
 UNMOVED = {
     **_all("it previews or checks a write, and test_access_doors.py asks the writes for each kind of place",
            "create_guarded_note", "supersede_guarded_note", "remember", "edit_memory", "replace_memory",
-           *_of("observe_memory", "operation", "validate", "assess", "move", "supersede", "embed"),
+           *_of("observe_memory", "operation", "validate", "assess", "move", "remove", "supersede", "embed"),
            *_of("manage_memory_file", "operation", "move", "append", "classify", "create"),
            *_of("record_memory", "action", "validate", "import"), *_of("record_memory", "on_reject", "abort", "skip"),
            "plan_memory action=validate"),
@@ -251,6 +274,8 @@ UNMOVED = {
     **_all("it needs a part that no test machine has: a signing key, vectors, a store of originals or a model of faces",
            "transfer_artifact operation=download", "review_memory mode=contradiction", "manage_faces action=status",
            *_of("maintain_memory", "mode", "convert-originals", "markdown-originals")),
+    "search_public_transcripts": "it asks a public site, which no test does; test_video_research.py closes the folder of a saved video",
+    "read_public_page": "it reads a page of a public site and never one of the vault, and a test server holds no key for it",
     "record_memory action=find_title": "it looks up only a collection that indexes its titles",
 }
 #: The same for a vault with a store.
@@ -312,6 +337,20 @@ def _modes() -> dict[str, tuple[str, dict[str, Any]]]:
     return modes
 
 
+#: The commands that a case of its own asks, so that the shards of a run share the work. The last case asks every other command.
+CASES = {
+    "registries": {"schema_memory"},
+    # A recall comes before the reviews, because it finds the topics that the review of the vocabulary lists.
+    "reviews": {"activate_context", "adoption_studio", "audit", "bootstrap", "connect_memory", "maintain_memory", "review_memory"},
+    "the rest": None,
+}
+
+
+def _in_case(case: str, command: str) -> bool:
+    named = CASES[case]
+    return command in named if named is not None else not any(command in names for names in CASES.values() if names)
+
+
 def _questions() -> Iterator[tuple[str, str, dict[str, Any]]]:
     modes = _modes()
     assert not (unknown := set(QUESTIONS) - set(modes)), f"no such reading mode: {sorted(unknown)}"
@@ -340,11 +379,13 @@ def _schema(command: str) -> dict[str, Any]:
     return {"source_schema": schema.load_source_schema(Path(__file__).parent / "fixtures")} if _COMMANDS[command].needs_schema else {}
 
 
-def _answers(vaults: tuple[Path, Path], held: tuple[dict[str, str], dict[str, str]], caller: str) -> dict[str, list[tuple[str, dict[str, Any], str, str]]]:
+def _answers(vaults: tuple[Path, Path], held: tuple[dict[str, str], dict[str, str]], case: str, caller: str) -> dict[str, list[tuple[str, dict[str, Any], str, str]]]:
     """The two answers to each question, by mode. `held` gives each vault's own value of a `<name>`."""
     principal = _principal(caller) if caller else owner_principal(surface="mcp")
     told: dict[str, list[tuple[str, dict[str, Any], str, str]]] = {}
     for mode, command, arguments in _questions():
+        if not _in_case(case, command):
+            continue
         present, absent = (json.dumps(_ask(vault, principal, command, _schema(command) | {
             name: own.get(value, value) if isinstance(value, str) else value for name, value in arguments.items()}), sort_keys=True)
             for vault, own in zip(vaults, held, strict=True))
@@ -360,10 +401,10 @@ def _held(vaults: tuple[Path, Path]) -> tuple[dict[str, str], dict[str, str]]:
     return tuple({"<run>": run, "<review>": review} for run in runs)
 
 
-def _faults(when: str, vaults: tuple[Path, Path], held: tuple[dict[str, str], dict[str, str]]) -> list[str]:
+def _faults(when: str, vaults: tuple[Path, Path], held: tuple[dict[str, str], dict[str, str]], case: str) -> list[str]:
     faults = []
     for caller in ("", "external"):
-        for mode, answers in _answers(vaults, held, caller).items():
+        for mode, answers in _answers(vaults, held, case, caller).items():
             for _command, arguments, present, absent in answers:
                 if _plain(present) != _plain(absent) or SECRET in present.replace(json.dumps(arguments), "").replace(json.dumps(arguments, sort_keys=True), ""):
                     faults.append(f"{when}, {caller or 'owner'}: {mode} {arguments}\n  present: {_from_the_difference(_plain(present), _plain(absent))}"
@@ -397,6 +438,13 @@ def _seen_by_the_service(vault: Path) -> None:
         semantic_contract.build_corpus_context(vault)
 
 
+def _count(vaults: tuple[Path, Path]) -> None:
+    """The kept counts of the audit, which the worker of a running service makes. Without them `detail=counts` says "unavailable"."""
+    for vault in vaults:
+        counted = review_pass._compute_counts(vault)
+        assert counted is not None and review_pass._publish_counts(review_pass._Worker(vault), counted)
+
+
 def _set(vaults: tuple[Path, Path], rules: str, *, derived: bool) -> None:
     for vault in vaults:
         (vault / KB / "_access.yaml").write_text(rules, encoding="utf-8")
@@ -415,24 +463,32 @@ def _set(vaults: tuple[Path, Path], rules: str, *, derived: bool) -> None:
 
 
 @pytest.mark.timeout(900)
+@pytest.mark.parametrize("case", CASES)
 def test_no_reading_mode_tells_a_closed_folder_from_none(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vault_backend: str,  # noqa: F811
+    case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vault_backend: str,  # noqa: F811
 ) -> None:
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     monkeypatch.setattr(calls, "_reset", lambda: None)  # A running service keeps what it holds between two calls.
     monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
-    monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 30.0)  # A busy machine overruns the shipped limit.
+    monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 30.0)  # A busy machine overruns the shipped limits.
+    monkeypatch.setattr(domain_profiles, "SESSION_REPLACEMENT_SECONDS", 30.0)
     vaults = _twins(tmp_path, "readonly: []\n", _shut(vault_backend), _beside())
     _with_pictures(vaults)
+    # The layout of a vault stays as it is from here, so it is read once: each look at it opens the store, and a call takes many.
+    monkeypatch.setattr(layout, "managed_of", functools.cache(layout.managed_of))
     _set(vaults, "readonly: []\n", derived=True)
     held = _held(vaults)
-    open_answers = _answers(vaults, held, "")
+    if _in_case(case, "audit"):
+        _count(vaults)
+    open_answers = _answers(vaults, held, case, "")
     moved = {mode for mode, answers in open_answers.items() if any(_plain(one) != _plain(other) for *_, one, other in answers)}
     _set(vaults, RULES, derived=False)
-    faults = _faults("closed later", vaults, held)
+    faults = _faults("closed later", vaults, held, case)
     _set(vaults, RULES, derived=True)
-    faults += _faults("closed before the indexes were made", vaults, held)
+    if _in_case(case, "audit"):
+        _count(vaults)
+    faults += _faults("closed before the indexes were made", vaults, held, case)
     assert not faults, f"{len(faults)} answers\n" + "\n\n".join(faults)
-    unmoved = set(UNMOVED) | (set(UNMOVED_IN_A_STORE) if vault_backend == "store" else set())
+    unmoved = {mode for mode in {*UNMOVED, *(UNMOVED_IN_A_STORE if vault_backend == "store" else ())} if _in_case(case, mode.split()[0])}
     assert not (blind := set(open_answers) - moved - unmoved), f"ask what tells the open folder, or say why nothing does: {sorted(blind)}"
     assert not (gone := unmoved - set(open_answers)), f"no such reading mode: {sorted(gone)}"

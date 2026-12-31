@@ -10,6 +10,7 @@ from typing import Any, Literal
 import yaml
 
 from . import (
+    bounded_yaml,
     epistemic_graph,
     find,
     freshness,
@@ -223,7 +224,7 @@ def classify(
         project_path = managed_join("_Schema/project-keys.yaml")
         try:
             project_text, guard = vault.read_guarded_text(root, root / project_path)
-            project_data = yaml.safe_load(project_text)
+            project_data = bounded_yaml.safe_load(project_text)
             projects = project_data.get("projects", {}) if isinstance(project_data, dict) else {}
             if not isinstance(projects, dict):
                 projects = {}

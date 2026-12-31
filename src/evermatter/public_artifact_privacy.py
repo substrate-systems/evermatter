@@ -278,6 +278,14 @@ DEFAULT_BINARY_PROVENANCE: tuple[BinaryProvenance, ...] = (
         )
         for name in ("label.png", "card.png")
     ),
+    # The voucher-picture replay's invented images, which voucher_pictures.py draws from fixed text.
+    *(
+        BinaryProvenance(
+            f"benchmarks/membench/outcome/incidents/pictures/{name}",
+            "invented image fixture that voucher_pictures.py draws from fixed text",
+        )
+        for name in ("bank-card.png", "climbing-voucher.png", "secret-key.png", "train-ticket.png")
+    ),
     # The picture-recall replay's invented images, which picture_phase_images.py draws as plain shapes.
     *(
         BinaryProvenance(

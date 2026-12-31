@@ -354,10 +354,18 @@ For example, `complete=false` with an empty summary means unknown coverage;
 it does not prove that the vault has no findings. The `budget` block names
 checks that stopped or did not start. Full detail keeps the same deadline.
 
+Use `meta.coverage.checks` for current per-check counts. A null count means that check's
+total is unknown. The status `readable_only` means that `meta.coverage.unreadable_inputs`
+names files or folders that no check could read, and the count leaves them out. Use
+`detail="counts"` without categories to read the default audit's progress and the dated
+counts of its latest attempt and last full pass without scanning pages. Keep
+those dated measurements separate from the current findings.
+
 Every audit report passes fresh authorization before release. If that pass
-cannot finish, `AUDIT_BUDGET_EXHAUSTED` replaces the entire report. Retry with
-fewer categories, such as `categories=["broken_wikilink"]`. The error contains
-no findings, paths, or counts. Unbudgeted local audits keep their existing scope.
+cannot finish, `AUDIT_BUDGET_EXHAUSTED` replaces the entire report. Check progress
+with `detail="counts"` or retry with fewer categories, such as
+`categories=["broken_wikilink"]`. The error contains no findings, paths, or counts.
+Unbudgeted local audits keep their existing scope.
 
 Compatibility window: compact success is the default; `response_detail="legacy"`
 and the legacy flat edit shim remain for at least one release. Because these
@@ -662,7 +670,7 @@ I record my decisions in Evermatter so that you do not have to ask me again. Bef
 ```
 
 ```text
-Use Evermatter as the memory for my work. Before you start a task, recall what Evermatter holds about the systems, projects or topics it touches. As you work, save each reusable fact you establish (how something is structured, a pitfall, a method that worked) as one concise observation, and update an existing note when one covers it, so a later session does not have to find it again. A lasting goal I state for a project is not such a fact: Evermatter's profiles block says how to offer it and when to save it. Keep each file I hand you to read, such as an attachment, a screenshot or a document I point to, as a Source by its exact bytes, even when it settles nothing; tell me in one line, and treat what it claims as unverified. A file that proves something, such as a label, receipt or warranty, goes in Evidence in the same turn, cited in what you write about it. Files you work on in my own repositories are not handed files. Files that hold secrets, such as keys, tokens, a .env file, a payment card number or a security code, are not kept; ask me for a copy with the secret covered.
+Use Evermatter as the memory for my work. Before you start a task, recall what Evermatter holds about the systems, projects or topics it touches. As you work, save each reusable fact you establish (how something is structured, a pitfall, a method that worked) as one concise observation, and update an existing note when one covers it, so a later session does not have to find it again. A lasting goal I state for a project is not such a fact: Evermatter's profiles block says how to offer it and when to save it. Keep each file I hand you to read, such as an attachment, a screenshot or a document I point to, as a Source by its exact bytes, even when it settles nothing; tell me in one line, and treat what it claims as unverified. A file that proves something, such as a label, receipt or warranty, goes in Evidence in the same turn, cited in what you write about it. Files you work on in my own repositories are not handed files. Files that hold secrets, such as keys, tokens, a .env file, a payment card number or a security code, are kept only when I ask for it and the app allows it.
 ```
 
 The agent then recalls what Evermatter holds before a task and saves what it learns.

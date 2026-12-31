@@ -18,6 +18,7 @@ import inspect
 import json
 import os
 import types
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,7 @@ class OverlayMoved(RuntimeError):
 def _overlays(root: Path) -> list[dict[str, str | None]]:
     """Each selected vocabulary overlay with the digest of its stored bytes, or None when the vault has none."""
     from . import (
+        category_ties,
         entity_types,
         lifecycle_statuses,
         note_types,
@@ -46,7 +48,7 @@ def _overlays(root: Path) -> list[dict[str, str | None]]:
         instances.selected_overlay(root, spec)
         for spec in (
             note_types.SPEC, lifecycle_statuses.SPEC, relation_registry.SPEC, entity_types.SPEC,
-            semantic_language_registry.CATEGORY_SPEC,
+            semantic_language_registry.CATEGORY_SPEC, category_ties.SPEC,
         )
     })
     # One read of the store for all of them: a search pays for this each time.
@@ -146,6 +148,7 @@ def _vocabulary(root: Path) -> dict[str, Any]:
         note_types,
         ranking_config,
         relation_registry,
+        working_set_index,
     )
 
     ranking = find._active_ranking()  # noqa: SLF001
@@ -155,6 +158,7 @@ def _vocabulary(root: Path) -> dict[str, Any]:
     fields = {field.name: getattr(ranking, field.name) for field in dataclasses.fields(ranking)}
     return {
         "function_stems": sorted(find_policy._function_word_stems()),  # noqa: SLF001
+        "question_stops": sorted(working_set_index.STOPWORDS),
         "referents": _referents(root, statuses),
         "policy": {
             "temporal": find_policy.TEMPORAL_MARKERS.pattern,
@@ -202,14 +206,156 @@ def _vocabulary(root: Path) -> dict[str, Any]:
         },
         "quoted": sorted(basis.keys(note_types.raw)),
         "captured": sorted(basis.keys(note_types.captured_source)),
+        "category_counts": _category_counts(root),
     }
 
 
-#: Each vault's vocabulary with the basis that it was read from. Reading the registries costs far more than a search.
-_KEPT: dict[Path, tuple[tuple[Any, ...], dict[str, Any]]] = {}
+def _category_counts(root: Path) -> dict[str, Any]:
+    """The names of the category registry, and the replies to a request for the numbers of the categories that need no
+    count. Python words its refusals before it reads a page."""
+    from . import category_counts, cli_ops, commands, semantic_language_registry, structured_filters
+    from .vocabulary import registry
+
+    def refused(refuse: Callable[..., object], *arguments: Any, **options: Any) -> dict[str, Any]:
+        try:
+            refuse(*arguments, **options)
+        except (cli_ops.OpError, ValueError) as error:
+            return _refused(error)
+        raise AssertionError(f"nothing refuses {options or arguments}")
+
+    many = category_counts.POOL_CAP + 1
+    too_many = refused(commands._category_list_pool, root, [f"zzzz {name}" for name in range(many)], "kb")  # noqa: SLF001
+    return {
+        "registered": sorted(registry.load(semantic_language_registry.CATEGORY_SPEC, root).entries),
+        "not_countable": commands._CATEGORY_LIST_NOT_COUNTABLE,  # noqa: SLF001
+        "widen_line": category_counts.WIDEN_LINE,
+        "limits": {
+            name.lower(): getattr(category_counts, name)
+            for name in (  # nosemgrep: ep-word-set -- the limits that the engine reads, by constant name
+                "POOL_CAP", "MAX_NEAR", "MOST_USED", "SHARED_PART_CHARS", "ONE_EDIT_CHARS",
+            )
+        },
+        "refused": {
+            "widens_nothing": refused(commands.op_ask_memory, root, widen_categories=True),
+            "widens_passages": refused(
+                commands.op_ask_memory, root, widen_categories=True, categories=["zzzz"], result_level="passage"),
+            "widens_list": refused(
+                commands.op_ask_memory, root, widen_categories=True, categories=["zzzz"], list_categories=True),
+            "query": refused(commands._refuse_category_list, "zzzz", None),  # noqa: SLF001
+            "more": refused(commands._refuse_category_list, "", "zzzz"),  # noqa: SLF001
+            "too_many": {"code": too_many["code"], "message": too_many["message"].split(str(many))},
+            "nameless": refused(commands._category_list_pool, root, [""], "kb"),  # noqa: SLF001
+            "invalid": refused(
+                structured_filters.compile_filter, None, shortcuts=structured_filters.FilterShortcuts(categories=("7",))),
+        },
+    }
 
 
-def _kept_vocabulary(root: Path) -> tuple[list[dict[str, str | None]], dict[str, Any]]:
+def _listing(root: Path) -> dict[str, Any]:
+    """How a complete list of units is cut, and what its categories and kinds mean (`unit_listing`,
+    `semantic_language_registry.unit_query_plan`). A label that no map names stands for itself."""
+    from . import (
+        category_counts,
+        find,
+        semantic_kinds,
+        semantic_labels,
+        semantic_language_registry,
+        semantic_units,
+        structured_filters,
+        unit_listing,
+    )
+    from .vault_store import rederive
+
+    language = semantic_language_registry.load_registry(root)
+    core_headings = semantic_language_registry._core_heading_aliases()  # noqa: SLF001
+    named = language._kind_labels()[1]  # noqa: SLF001
+    categories = {
+        label: language.resolve_category(label)
+        for label in sorted({
+            *language.core_categories, *language.core_category_aliases, *language.categories, *language.category_aliases,
+        })
+    }
+    kinds = {
+        label: language.resolve_kind(label)
+        for label in sorted({*language.core_kinds, *core_headings, *language.kinds, *language.kind_aliases, *named})
+    }
+
+    def spelled(spell: Callable[..., set[str]], keys: set[str]) -> dict[str, list[str]]:
+        found = {key: sorted(spell(language, frozenset({key}))) for key in sorted(keys)}
+        return {key: labels for key, labels in found.items() if labels != [key]}
+
+    return {
+        "page_cap": unit_listing.PAGE_CAP,
+        "widened_whole": unit_listing.WIDENED_WHOLE_MAX,
+        "undated": unit_listing.UNDATED,
+        "short_total": category_counts.SHORT_TOTAL,
+        "limit_pass": rederive.CATEGORY_LIMIT_PASS,
+        "excerpt": find._UNIT_EXCERPT_MAX,  # noqa: SLF001
+        "compact_kind": semantic_kinds.compact_kind(),
+        "invalid": language._has_error_findings(),  # noqa: SLF001
+        # Under its own name a category of some projects means the same on every page. An alias of it does not.
+        "scoped": [
+            label for label, found in categories.items()
+            if found.status == "scope_violation" and language.category_aliases.get(label, label) != label
+        ],
+        "categories": {label: found.resolved or found.key for label, found in categories.items()},
+        "kinds": {label: found.resolved or found.key for label, found in kinds.items()},
+        "category_labels": spelled(
+            semantic_language_registry._category_labels,  # noqa: SLF001
+            {*language.core_categories, *language.categories,
+             *language.core_category_aliases.values(), *language.category_aliases.values()},
+        ),
+        "heading_labels": spelled(
+            semantic_language_registry._heading_labels,  # noqa: SLF001
+            {*language.core_kinds, *core_headings.values(), *language.kinds, *language.heading_aliases.values(),
+             *named.values()},
+        ),
+        "verdicts": dict(language._labels(semantic_labels.VERDICTS)[1]),  # noqa: SLF001
+        "most_values": structured_filters.MAX_LIST_VALUES,
+        "most_chars": semantic_units.CATEGORY_MAX_CHARS,
+        "ties": _category_ties(root),
+    }
+
+
+def _category_ties(root: Path) -> dict[str, Any]:
+    """The accepted ties between the vault's categories, by the tie kinds that code follows, and what a search says that
+    adds none (`category_ties.expand_categories`)."""
+    from . import category_ties, commands, unit_listing
+    from .vocabulary import registry
+
+    kinds = category_ties._kinds()  # noqa: SLF001
+    resolve = category_ties._resolver(root)  # noqa: SLF001
+    try:
+        entries = registry.load(category_ties.SPEC, root).entries
+    except Exception:  # noqa: BLE001 - only the searches that follow ties then go to Python
+        followed = None
+    else:
+        accepted = category_ties._active_ties(entries, include_proposed=False)  # noqa: SLF001
+        ties = sorted(accepted, key=lambda tie: tie.key)
+        followed = [
+            {
+                "label": found.label,
+                "directed": found.attributes["direction"] == category_ties.DIRECTED,
+                "ties": [[resolve(tie.source), resolve(tie.target)] for tie in ties if tie.kind == kind],
+            }
+            for kind, found in sorted(kinds.items())
+        ]
+    ranked = commands._unwidened_reason("zzzz", "hybrid", "auto", None, None, None, None)  # noqa: SLF001
+    said = "Related categories were not added because {}."
+    return {
+        "kinds": followed,
+        "ranked": said.format(ranked),
+        "too_long": said.format(unit_listing.WidenedListTooLong.reason()),
+        "most_categories": category_ties.MAX_CATEGORIES,
+    }
+
+
+#: Each vault's vocabulary and the part of it that a list of units reads, with the basis that both were read from.
+#: Reading the registries costs far more than a search.
+_KEPT: dict[Path, tuple[tuple[Any, ...], tuple[dict[str, Any], dict[str, Any]]]] = {}
+
+
+def _kept_vocabulary(root: Path) -> tuple[list[dict[str, str | None]], tuple[dict[str, Any], dict[str, Any]]]:
     """The overlays of the vault and what they say, read again only when an overlay's bytes or a setting changed."""
     from . import epistemic_graph, find, referent_runtime
 
@@ -219,7 +365,7 @@ def _kept_vocabulary(root: Path) -> tuple[list[dict[str, str | None]], dict[str,
         kept = _KEPT.get(root)
         if kept is not None and kept[0] == basis:
             return overlays, kept[1]
-        vocabulary = _vocabulary(root)
+        vocabulary = _vocabulary(root), _listing(root)
         if overlays == _overlays(root):
             _KEPT[root] = (basis, vocabulary)
             return overlays, vocabulary
@@ -413,6 +559,92 @@ def _moves(_surface: Any) -> dict[str, Any]:
     }
 
 
+#: What decides a ranking and so goes into the digest that a `more` value carries, by the argument's own name
+#: (`listing_request` in `commands.op_find`, and what `ranked_paging.request_digest` is given beside it there).
+_DIGESTED = (  # nosemgrep: ep-word-set -- parameter names of `op_find`, which builds the digest from a literal
+    "query", "types", "projects", "tags", "speakers", "file_types", "exclude_file_types", "categories", "kinds",
+    "source_kinds", "domains", "relations", "relation_of", "relation_direction", "filters", "people", "result_level",
+    "limit", "scope", "mode", "prefer_compiled", "prefer_active", "prefer_used", "widen_outside_kb", "purpose",
+    "temporal", "graph", "rerank", "rerank_max_candidates", "explain",
+)
+#: How many hits the sample of a cut page holds. No other number in the step's text is the same.
+_SHOWN = 97
+
+
+def _refused(error: Exception) -> dict[str, Any]:
+    """The `error` of the reply that an agent gets when a search raises this one."""
+    from . import agent_refusal, cli_ops
+
+    return agent_refusal.reply(
+        cli_ops.error_dict(error), error,
+        command="ask_memory", called={}, parameters=(), write=False, full=False, envelope={},
+    )["error"]
+
+
+def _naming(refuse: Callable[[str], object]) -> dict[str, Any]:
+    """`_refused` for the error that `refuse` raises about a word of the caller's, its message cut at each place of it."""
+    word = "zzzz"
+    try:
+        refuse(word)
+    except ValueError as error:
+        refused = _refused(error)
+        return {"code": refused["code"], "message": refused["message"].split(word)}
+    raise AssertionError(f"nothing refuses {word}")
+
+
+@functools.lru_cache(maxsize=8)
+def _paging(_surface: Any) -> dict[str, Any]:
+    """The depth of a continued page's ranking, what a request that names nothing digests, the next step of a cut page, and
+    the answers to a value that no page follows from.
+
+    A step is a JSON text, or None when the surface cannot call the search. The text of a ranked page's next one is cut
+    where the count of the hits stands.
+    """
+    from . import commands, ranked_paging, read_next_action, unit_listing
+
+    asked = inspect.signature(commands.op_ask_memory).parameters
+    defaults = {name: asked[name].default for name in _DIGESTED}
+    # `op_ask_memory` hands these three on in another form.
+    prefer_compiled = defaults["prefer_compiled"]
+    defaults |= {
+        "prefer_compiled": prefer_compiled is not False,
+        "prefer_source_passages": prefer_compiled is None,
+        "mode": inspect.signature(commands.op_find).parameters["mode"].default,
+    }
+
+    def step(shown: int = 1, **fields: Any) -> str | None:
+        move = read_next_action.move({"hits": [{}] * shown, **fields}, search=True)
+        return None if move is None else json.dumps(move)
+
+    def more(**fields: Any) -> list[str] | None:
+        text = step(_SHOWN, more_may_match=True, continuation="", **fields)
+        if text is None:
+            return None
+        parts = text.split(str(_SHOWN))
+        if len(parts) != 2:
+            # The engine puts the count in each place between the parts: the text must name it once.
+            raise ValueError("the text of the next page names its count more than once")
+        return parts
+
+    listed = {"total": 1, "total_exact": True}
+    return {
+        "depth": ranked_paging.POOL_DEPTH,
+        "defaults": defaults,
+        "more": more(),
+        "more_changed": more(list_changed=True),
+        "narrow": step(more_may_match=True),
+        "list_more": step(**listed, continuation=""),
+        "list_more_changed": step(**listed, continuation="", list_changed=True),
+        "list_changed": step(**listed, list_changed=True),
+        "list_changed_summary": unit_listing.CHANGED_SUMMARY,
+        "refused": {
+            "not_returned": _refused(unit_listing.not_returned()),
+            "different_search": _refused(unit_listing.different_search()),
+            "not_continuable": _refused(unit_listing.not_continuable()),
+        },
+    }
+
+
 def _pictures() -> dict[str, Any]:
     """How a picture's label reads, and how many linked pictures the hits of a search may point at."""
     from . import picture_pointers, picture_terms, preserve
@@ -508,6 +740,7 @@ def _constants() -> dict[str, Any]:
         ocr_facts,
         page_citations,
         structured_collections,
+        structured_filters,
         vault,
         vault_skills,
     )
@@ -517,7 +750,9 @@ def _constants() -> dict[str, Any]:
 
     return {
         "stemmer": importlib.metadata.version("snowballstemmer"),
+        "unicode": unicodedata.unidata_version,
         "default_limit": inspect.signature(commands.op_ask_memory).parameters["limit"].default,
+        "unknown_field": _naming(lambda name: structured_filters.compile_filter({name: {}})),
         "derived": {
             "overlay_revision_key": rederive.OVERLAY_REVISION,
             "registry_revision_key": rederive.REGISTRY_REVISION,
@@ -528,6 +763,10 @@ def _constants() -> dict[str, Any]:
             "catalogue_schema": str(lexstore.SCHEMA_VERSION),
         },
         "behind": store_read._DERIVED_BEHIND_NOTICE,  # noqa: SLF001
+        "unit_notices": {
+            "failed": commands._SEARCH_NOTICE_DEGRADED,  # noqa: SLF001
+            "words_only": commands._SEARCH_NOTICE_WORDS_ONLY,  # noqa: SLF001
+        },
         "pages": {
             "navigation": sorted(find_corpus.NAVIGATION_BASENAMES),
             "sources": vault.APPEND_ONLY_KB_SUBPATHS[0].lower(),
@@ -561,7 +800,7 @@ def reranks(query: str, asked: bool | None) -> bool:
     so each search that may need one counts: a long query, and any where vectors rank (``find_policy.should_rerank``)."""
     from . import find_policy
 
-    if asked is not None or not _may_rerank():
+    if asked is not None or not query.strip() or not _may_rerank():
         return bool(asked)
     return not os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS") or find_policy.query_word_count(query) >= 5
 
@@ -590,6 +829,12 @@ def _settings(root: Path) -> dict[str, Any]:
 
 def search_frame_state(vault_root: str | os.PathLike[str]) -> dict[str, Any]:
     """The frame's ``state.search``."""
+    from . import capabilities
+
     root = Path(vault_root)
-    overlays, vocabulary = _kept_vocabulary(root)
-    return {"overlays": overlays, **vocabulary, **_constants(), **_settings(root)}
+    overlays, (vocabulary, listing) = _kept_vocabulary(root)
+    return {
+        "overlays": overlays, **vocabulary, **_constants(), **_settings(root),
+        "paging": _paging(capabilities.current_active_surface()),
+        "listing": listing,
+    }

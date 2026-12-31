@@ -212,8 +212,8 @@ _MCP_ACTIVATION_TAIL = (
 # `balanced` and `maximal` carry it (`light` captures only on request): the full capture rule reaches the agent only through a recall it may no
 # longer hold after a compaction, so this sentence states the rule itself rather than pointing at it.
 _MCP_CAPTURE = (
-    "Whatever the task, save lasting facts the user mentions about their aims, priorities, people they know, belongings "
-    "or past at true strength that turn as capture allows, skipping momentary reactions; a goal you offer as a "
+    "Whatever the task, save lasting facts the user mentions or shows, also in a picture, about their aims, priorities, "
+    "people they know and how to reach them, belongings or past at true strength that turn as capture allows, skipping momentary reactions; a goal you offer as a "
     "profile line is saved when the profiles block says."
 )
 # The balanced/maximal text; `light` uses `_mcp_activation_text()`.
@@ -331,8 +331,8 @@ _COMPAT_NEXT_ACTION = {'ambiguous': 'These candidates need a choice. Call `recal
               'its scope and exclusions before applying it within existing authority.',
  'task_refresh': 'Recall ran out of time before it finished its context. Call `recall_context` '
                  'again with the same turn and `trigger` set to `task_refresh`.',
- 'unfinished': 'Recall did not finish searching and found no lead. Use `search_memory` with the '
-               'names or key words in the message as the query before you say what memory holds.'}
+ 'unfinished': 'Recall did not finish searching. Use `search_memory` with the names or key words '
+               'in the message as the query before you say what memory holds.'}
 KIND_SKILL = 'skill'
 
 
@@ -836,6 +836,14 @@ def _prompt(data: dict) -> str:
     return ""
 
 
+#: How Claude Code hands a helper's report to the session that started it, with or without the client's line above it.
+#: A message from another session has an envelope of its own and may bring a task, so it is not one of these.
+# nosemgrep: ep-regex-over-markup -- the client's flat envelope in plain text, only recognised, never read as markup.
+_HELPER_REPORT = re.compile(
+    r"\A\s*(?:Another Claude session sent a message[^\n<]*\n\s*)?<agent-message from=[^>\n]+>.*</agent-message>", re.DOTALL,
+)
+
+
 def _is_task_control_event(data: dict) -> bool:
     """Recognize hook control envelopes without filtering ordinary questions."""
     event_name = str(
@@ -850,7 +858,7 @@ def _is_task_control_event(data: dict) -> bool:
     if data.get("stop_hook_active") is True or data.get("stopHookActive") is True:
         return True
     prompt = _prompt(data).strip()
-    return bool(re.match(
+    return bool(_HELPER_REPORT.match(prompt) or re.match(
         r"^\s*(?:[<\[](?:task[-_ ]notification|stop[-_ ]hook)[>\]:]|stop hook feedback:)",
         prompt,
         re.IGNORECASE,
@@ -1207,6 +1215,43 @@ def _mcp_activation_text() -> str:
     if level == "light":
         return " ".join((_MCP_ACTIVATION_HEAD, _MCP_ACTIVATION_TAIL))
     return _MCP_ACTIVATION
+
+
+#: How Claude Code and Codex mark a picture that the person pasted into a prompt.
+_PASTED_PICTURE = re.compile(r"\[Image #\d+\]")
+#: Where that mark is only quoted, such as in a report about pictures: code, a pasted text, a line that quotes another
+#: message, and the mark in quotation marks. No picture comes with it. A fence or a paste without its end hides nothing.
+# nosemgrep: ep-regex-over-markup -- quoted stretches of a plain-text prompt; the one tag is the client's flat paste mark.
+_QUOTED_TEXT = re.compile(
+    r"```.*?```|~~~.*?~~~|`[^`\n]*`|<pasted_content\b.*?</pasted_content\b[^>\n]{0,200}>|^[ \t]*>[^\n]*|[\"'“‘«]\[Image #\d+\]",
+    re.DOTALL | re.MULTILINE,
+)
+#: Sent only with a prompt that carries a pasted picture: the client keeps the file in a temporary folder, so a picture
+#: that nobody saves is lost, and its text alone does not say why the person showed it.
+_PICTURE_CAPTURE = (
+    "This message carries a picture that only a temporary folder holds. As capture allows, unless it shows a "
+    "password, secret key, payment card or login code that the user did not ask to keep: 1. Keep its exact bytes: call "
+    "save_source with title, source_kind, why and upload {path}, or, for proof such as a receipt or label, "
+    "save_evidence with title, scope, category and upload {path}. Then send it as the answer says; until that send "
+    "reports it, it is not kept. No path? Do only 2 and say the picture was not kept. 2. When it says something a "
+    "later session needs, save what it means on the page of each person and work it concerns: who is in it, when, "
+    "why the user showed it, what was decided or promised and what followed; for a voucher, ticket or booking, "
+    "what it is, its value and, as a plan item, its last day. Put a [[link]] to the kept picture's page into that "
+    "text."
+)
+
+
+def _picture_capture(prompt: str) -> str:
+    """The line for a prompt with a pasted picture, or `""`. `light` captures only on request, so it gets none.
+
+    A level that is not known gets it too. The line asks only for what capture allows, and an agent that learned
+    afterwards that it may save can no longer get the picture.
+    """
+    if _prominence() in ("off", "light") or not _PASTED_PICTURE.search(prompt):
+        return ""
+    if not _PASTED_PICTURE.search(_QUOTED_TEXT.sub("", prompt)):
+        return ""
+    return _PICTURE_CAPTURE
 
 
 def _mcp_activation_context() -> str:
@@ -2882,7 +2927,7 @@ def _recent_lines(packet: dict) -> list[str]:
 
 
 def _upkeep_lines(packet: dict) -> list[str]:
-    """The packet's upkeep block as whole lines: a failing-pass status, then the
+    """The packet's upkeep block as whole lines: the worker's health, then the
     one item a session start may carry.
 
     The item line names its label, subject title and closed-template reason,
@@ -2899,9 +2944,11 @@ def _upkeep_lines(packet: dict) -> list[str]:
     if not isinstance(block, dict):
         return []
     lines: list[str] = []
+    since = " ".join(str(block.get("since") or "an unknown time").split())
     if block.get("status") == "failed":
-        since = " ".join(str(block.get("since") or "an unknown time").split())
         lines.append(f"- upkeep: the background pass is failing since {since}; see evermatter status.")
+    elif block.get("status") == "late":
+        lines.append(f"- upkeep: the background pass has made no progress since {since}.")
     for item in block.get("items") or ():
         if not isinstance(item, dict):
             continue
@@ -3595,6 +3642,7 @@ _AGENDA_ENDED = "ended_open"
 _AGENDA_AGREED = "agreed_undated"
 #: What each line of the rendered agenda is, so the cut counts row lines only and names follow-ups apart.
 _AGENDA_HEAD, _AGENDA_PART, _AGENDA_MOVE, _AGENDA_FOLLOW, _AGENDA_DATED = "head", "part", "move", "follow-up", "dated"
+_AGENDA_RAISE = "raise"
 
 
 def _agenda_row_text(row: dict) -> str:
@@ -3610,6 +3658,8 @@ def _agenda_row_text(row: dict) -> str:
         if row.get(key)]
     if row.get("deferral_note"):
         facts.append(f"their words {json.dumps(str(row['deferral_note']), ensure_ascii=False)}")
+    if row.get("raise"):
+        facts.append("raise")
     return (f"{title}{place}" + (f" ({'; '.join(facts)})" if facts else "")
             + (f" [{row['id']}]" if row.get("id") else ""))
 
@@ -3700,18 +3750,22 @@ def _agenda_follow_up_header(block: dict, part: dict, *, compact: bool = False) 
 def _agenda_lines(block: dict) -> tuple[list[str], list[str], int]:
     """The agenda's lines, what each line is, and the number of dated items the server did not include.
 
-    The heading leads, then the dated lines, then the follow-ups' header, `move`, the first follow-up, the owner ask
-    and the other follow-ups. The dated lines come first because the session context cuts this text again from the
-    end. `_format_agenda_block` cuts the dated lines and the follow-ups' lines apart.
+    The heading leads, then the lines marked `raise` and their rule, then the other dated lines, then the follow-ups'
+    header, `move`, the first follow-up, the owner ask and the other follow-ups. The session context cuts this text
+    again from the end, so what comes first stays longest. `_format_agenda_block` cuts the dated lines and the
+    follow-ups' lines apart.
     """
     lines, kinds = [_agenda_heading(block)], [_AGENDA_HEAD]
     if block.get("available") is False:
         return lines, kinds, 0
-    for name in _AGENDA_PARTS:
-        for row in block.get(name) or ():
-            if isinstance(row, dict):
-                lines.append(_packet_line(f"agenda {name.replace('_', ' ')}", _agenda_row_text(row), ""))
-                kinds.append(_AGENDA_DATED)
+    dated = [(name, row) for name in _AGENDA_PARTS for row in block.get(name) or () if isinstance(row, dict)]
+    marked = [named for named in dated if named[1].get("raise")]
+    for name, row in marked + [named for named in dated if not named[1].get("raise")]:
+        lines.append(_packet_line(f"agenda {name.replace('_', ' ')}", _agenda_row_text(row), ""))
+        kinds.append(_AGENDA_DATED)
+    if marked and block.get("raise_rule"):
+        lines.insert(1 + len(marked), _packet_line("agenda raise rule", str(block["raise_rule"]), ""))
+        kinds.insert(1 + len(marked), _AGENDA_RAISE)
     ended = [str(title) for title in block.get(_AGENDA_ENDED) or ()]
     if ended:
         lines.append(_packet_line("agenda ended but open", "; ".join(json.dumps(title, ensure_ascii=False) for title in ended), ""))
@@ -3745,17 +3799,20 @@ def _agenda_not_shown(follow_ups: int, dated: int) -> str:
 
 
 def _agenda_in_room(packet: dict, max_chars: int, room: int) -> str:
-    """The packet's agenda at its share of ``max_chars``, with the follow-ups' own share on top, inside ``room``."""
+    """The packet's agenda at its share of ``max_chars``, inside ``room``. The follow-ups have their own share on top,
+    and the marks with their rule take at most the agenda's share again."""
     share = max_chars // _AGENDA_SHARE
     limit = min(share, max(room, 0))
-    return _format_agenda_block(packet.get("agenda"), limit, min(share * _AGENDA_FOLLOW_UP_TENTHS // 10, max(room - limit, 0)))
+    follow_ups = min(share * _AGENDA_FOLLOW_UP_TENTHS // 10, max(room - limit, 0))
+    return _format_agenda_block(packet.get("agenda"), limit, follow_ups, min(share, max(room - limit - follow_ups, 0)))
 
 
-def _format_agenda_block(block: object, max_chars: int, follow_up_chars: int = 0) -> str:
+def _format_agenda_block(block: object, max_chars: int, follow_up_chars: int = 0, raise_chars: int = 0) -> str:
     """`_agenda_lines` cut to whole lines under ``max_chars``, with a last line counting the row lines none shows.
 
     The heading and the dated lines fit first, as if no follow-up existed. The follow-ups' lines then take the room
-    they leave, and at least ``follow_up_chars`` even past ``max_chars``, as the server's block does.
+    they leave, and at least ``follow_up_chars`` even past ``max_chars``. The marks and the raise rule add their own
+    size to both, up to ``raise_chars``, as in the server's block; past it the rule takes the follow-ups' room.
 
     The server has already cut the block to its reserve; this is the hook's own render ceiling. `move` goes with the
     first follow-up, since a rule for rows the reader cannot see is noise. When no whole line fits, one short line
@@ -3770,19 +3827,30 @@ def _format_agenda_block(block: object, max_chars: int, follow_up_chars: int = 0
                                  kinds.count(_AGENDA_DATED) - kept.count(_AGENDA_DATED) + unlisted)
 
     worst = unseen([])
+    # The marked lines stand between the heading and the rule.
+    marks = kinds.index(_AGENDA_RAISE) - 1 if _AGENDA_RAISE in kinds else 0
+    marks = min(raise_chars, marks * len("; raise"))
 
     def marker(text: str) -> int:
         return len(f"- … {text} not shown.") + 1 if text else 0
 
     def fit(dated_marker: int) -> list[tuple[str, str]]:
-        """The heading and dated lines that fit ``max_chars``, then the follow-ups' lines that fit their room."""
+        """The heading and dated lines that fit ``max_chars``, then the rule and the follow-ups' lines that fit theirs."""
         dated = [number for number, kind in enumerate(kinds) if kind in (_AGENDA_HEAD, _AGENDA_DATED)]
-        dated = dated[:_whole_lines_kept([lines[number] for number in dated], max_chars, dated_marker)]
+        dated = dated[:_whole_lines_kept([lines[number] for number in dated], max_chars + marks, dated_marker)]
         if not dated:
             return []
         own = [number for number, kind in enumerate(kinds) if kind not in (_AGENDA_HEAD, _AGENDA_DATED)]
-        left = max(max_chars - sum(len(lines[number]) + 1 for number in dated), follow_up_chars)
-        own = own[:_whole_lines_kept([lines[number] for number in own], left, marker(worst))]
+        left = max(max_chars + marks - sum(len(lines[number]) + 1 for number in dated), follow_up_chars)
+        if len(dated) == 1:  # the heading alone: no marked line shows, so its rule has nothing to rule
+            own = [number for number in own if kinds[number] != _AGENDA_RAISE]
+        elif own and kinds[own[0]] == _AGENDA_RAISE:
+            left += min(raise_chars - marks, len(lines[own[0]]) + 1)
+        room = _whole_lines_kept([lines[number] for number in own], left, marker(worst))
+        if own and not room and kinds[own[0]] == _AGENDA_RAISE:
+            del own[0]  # a rule that does not fit must not take the follow-ups with it
+            room = _whole_lines_kept([lines[number] for number in own], left, marker(worst))
+        own = own[:room]
         return [(lines[number], kinds[number]) for number in sorted([*dated, *own])]
 
     kept: list[tuple[str, str]] = []
@@ -6185,6 +6253,8 @@ def _fetch_context(
         client_room = HOOK_CONTEXT_MAX_CHARS if client_limit is None else client_limit
         if start_budget is None:
             client_room -= _HOOK_CONTEXT_EXTRAS_CHARS
+            if picture := _picture_capture(_prompt(data)):
+                client_room -= _client_size(picture) + 1
             if session_only:
                 client_room -= _client_size(_mcp_activation_context()) + 2
 
@@ -6677,7 +6747,7 @@ def _prompt_context(data: dict, *, client_limit: int | None = None) -> str:
     # Explicit env still wins; the prominence level only moves the default.
     mode = _inject_mode()
     if level is None and mode != _MCP_MODE:
-        return ""  # only native activation has a text for a level that is not known
+        return _picture_capture(prompt)  # the other texts of this mode need a level that is known
     preset = _PROMINENCE_PRESETS.get(level) or (0, 0, 0, 0)  # native activation reads no thresholds
     min_chars = _env_int(
         "EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS", 0 if mode == _MCP_MODE else preset[0]
@@ -6693,7 +6763,9 @@ def _prompt_context(data: dict, *, client_limit: int | None = None) -> str:
     # gates below drop them — and they are precisely the turns a compiled
     # packet's recent-context block answers. Direct and native activation both
     # include them; the legacy reminder and routing-stub modes stay quiet.
-    referential = mode in {_WORKING_SET_MODE, _MCP_MODE} and _is_referential_prompt(prompt)
+    # A pasted picture is a short prompt too, and the only words of a turn that shows one can be its mark.
+    picture = _picture_capture(prompt)
+    referential = bool(picture) or (mode in {_WORKING_SET_MODE, _MCP_MODE} and _is_referential_prompt(prompt))
 
     length_gate = not referential or (
         mode == _MCP_MODE and "EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS" in os.environ
@@ -6713,21 +6785,22 @@ def _prompt_context(data: dict, *, client_limit: int | None = None) -> str:
         # reminder, so a second tab opened inside the window does not repeat what
         # another session was just told; that session stays eligible and is reminded
         # once the window passes.
+        # A pasted picture gets its line each time: it says what to do with this one.
         reminded_ok, reminded = _cooldown_ok(session_id, 10**9)
         global_ok, global_stamp = _global_cooldown_ok(global_cooldown)
         if reminded_ok:
             if not global_ok:
-                return ""
+                return picture
             text = REMINDER
         elif _prominence() == "maximal":
             text = REMINDER_POINTER
         else:
-            return ""
+            return picture
         _touch(reminded)
         if text == REMINDER and global_cooldown > 0:
             _touch(global_stamp)
         _log(prompt, "off", 0)
-        return text
+        return f"{text}\n{picture}" if picture else text
     ok, stamp = _cooldown_ok(session_id, cooldown)
     # Native activation is per turn; reminder cooldowns do not apply. Direct
     # working-set mode also exempts referential turns carrying recent context.
@@ -6742,7 +6815,7 @@ def _prompt_context(data: dict, *, client_limit: int | None = None) -> str:
     # turn; legacy reminder/stub modes stay silent here exactly as before.
     global_ok, global_stamp = _global_cooldown_ok(global_cooldown)
     if not global_ok and mode not in {_WORKING_SET_MODE, _MCP_MODE}:
-        return ""
+        return picture
 
     additional_context = REMINDER
     lane, hit_count, session, policy_text = "off", 0, "", ""
@@ -6796,6 +6869,8 @@ def _prompt_context(data: dict, *, client_limit: int | None = None) -> str:
         # First, before any retrieved material or reminder: the agent reads its authority before its
         # context, and whatever would have followed is unchanged.
         additional_context = f"{policy_text}\n{additional_context}" if additional_context else policy_text
+    if picture and _picture_capture(prompt):  # asked again: the fetch may have just stored `off` or `light`
+        additional_context = f"{additional_context}\n{picture}" if additional_context else picture
     # Stamped after the transport ran: a hook the client kills mid-ladder must
     # not also burn the session's cooldown and the client-wide one. The session
     # stamp moves after every fetch, printed or not, so an unreachable service

@@ -12,9 +12,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-import yaml
-
-from . import semantic_authoring
+from . import bounded_yaml, semantic_authoring
 from .vault import SHIPPED_SCHEMA_DIRNAME
 
 #: The core skill's name, and the prefix of every workflow skill's name in the index.
@@ -31,7 +29,7 @@ def _schema_root(schema_root: Path | None = None) -> Path:
 
 def _skill_names(schema_root: Path) -> list[str]:
     index = schema_root / "workflow-skills" / "index.yaml"
-    data = yaml.safe_load(index.read_text(encoding="utf-8")) or {}
+    data = bounded_yaml.safe_load(index.read_text(encoding="utf-8")) or {}
     skills = data.get("skills")
     if not isinstance(skills, list):
         raise ValueError("workflow skill index must contain a skills list")
@@ -95,7 +93,7 @@ def validate_skill_contract(schema_root: Path | None = None) -> None:
         if source.name != "SKILL.md":
             continue
         text = source.read_text(encoding="utf-8").replace("\r\n", "\n")
-        frontmatter = yaml.safe_load(_frontmatter_parts(text, source)[1]) or {}
+        frontmatter = bounded_yaml.safe_load(_frontmatter_parts(text, source)[1]) or {}
         metadata = frontmatter.get("metadata") if isinstance(frontmatter, dict) else None
         if not isinstance(metadata, dict) or metadata.get("skill_contract") != RELEASE_PLACEHOLDER:
             raise ValueError(f"{source}: metadata.skill_contract must be {RELEASE_PLACEHOLDER}")
@@ -108,7 +106,7 @@ def load_index() -> dict[str, Any]:
             f"workflow skill index missing at {WORKFLOW_SKILLS_INDEX} "
             "(is the Evermatter install intact?)"
         )
-    data = yaml.safe_load(WORKFLOW_SKILLS_INDEX.read_text(encoding="utf-8")) or {}
+    data = bounded_yaml.safe_load(WORKFLOW_SKILLS_INDEX.read_text(encoding="utf-8")) or {}
     skills = data.get("skills")
     if not isinstance(skills, list):
         raise ValueError("workflow skill index must contain a skills list")

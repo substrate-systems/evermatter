@@ -41,6 +41,7 @@ from evermatter import (  # noqa: E402
     readiness,
     semantic_contract,
     semantic_writes,
+    state_paths,
     vault,
     working_set_runtime,
     writer_lease,
@@ -485,10 +486,12 @@ def _immediate_reads(
     The searches carry the foreground mark that every dispatched command
     carries, so the background builds that a write starts give way to them as
     they do to a caller's request.
+    Each also has the request scope of a dispatched search, which reads host
+    configuration once and not once per page.
     """
     marker = f"Synthetic write latency version {version} "
     keyword_started = time.perf_counter()
-    with foreground_priority.request_foreground():
+    with foreground_priority.request_foreground(), state_paths.resolution_scope():
         keyword_hits = find.find(
             vault_root, query=marker.strip(), scope="kb", mode="keyword", limit=5
         )
@@ -499,7 +502,7 @@ def _immediate_reads(
         )
 
     hybrid_started = time.perf_counter()
-    with foreground_priority.request_foreground():
+    with foreground_priority.request_foreground(), state_paths.resolution_scope():
         hybrid_hits = find.find(
             vault_root, query=marker.strip(), scope="kb", mode="hybrid", limit=5
         )

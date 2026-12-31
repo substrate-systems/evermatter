@@ -87,7 +87,7 @@ def disclosure_lines(lines: dict[str, str], notes: dict[str, str]) -> list[str]:
             raise ValueError(f"The Cloud server gives {tool.name} no description for its listing line")
         effects = [does]
         if tool.destructive:
-            effects.append("can overwrite, supersede or delete saved content")
+            effects.append("can overwrite, supersede or delete content")
         if tool.open_world:
             effects.append("can send data to or fetch data from outside your memory")
         if tool.name in notes:

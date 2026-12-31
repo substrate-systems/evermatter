@@ -6,6 +6,7 @@ Every test compares twins: the page that a text names is withheld in A, absent i
 from __future__ import annotations
 
 import html
+import itertools
 import json
 import os
 import re
@@ -29,6 +30,7 @@ from test_derived_identifier_egress import (
     _materialize,
     _page,
     _principal,
+    _reset,
     _text,
     _twins,
     _writer,
@@ -574,6 +576,33 @@ def test_a_marker_that_the_page_holds_or_that_lost_its_quotes_pays_for_no_refere
     assert page_bytes(vault, PROBE).decode() == page
 
 
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_a_visible_page_with_a_hidden_path_as_its_title_does_not_answer_for_that_path(tmp_path: Path, audience: str) -> None:
+    """Catches a link in `.md` that shows because a visible page has the path that it spells as its title.
+
+    The path stays hidden in each read, and no read tells whether a page is there.
+    """
+    hidden = f"Notes/Withheld/{NAME}.md"
+    decoy = f"{NOTES}/decoy.md"
+    link = f"[[{hidden}]]"
+    pages = {
+        decoy: _page("Decoy", "Decoy text.", type="insight", title=f'"{hidden}"'),
+        PROBE: _page("Probe", f"Probe cites {link} here.\n\n- [decision] probe cites {link}\n\n## Relations\n\n- supports {link}",
+                     type="insight", title="Probe", sources=json.dumps([link])),
+    }
+    vaults = _twins(tmp_path, {**_filler(), **pages}, {f"{WITHHELD_DIR}/{NAME}.md": _SECRET}, audience)
+    reads = _READS | {
+        "read-decoy": ("read_memory", {"path": decoy, "links": True, "units": True, "include_raw": True}),
+        "find-decoy": ("find", {"query": "decoy text", "limit": 5, "pack": True}),
+        "inbound-decoy": ("connect_memory", {"operation": "inbound-links", "path": decoy}),
+        "graph-decoy": ("connect_memory", {"operation": "graph-context", "path": decoy, "depth": 2}),
+    }
+    _ask(vaults, audience, "activate_context", turn="What does the probe page cite?")  # Builds the index of names.
+    wrong = {label: error for label, (command, kwargs) in reads.items()
+             if (error := _wrong_read(vaults, audience, label, command, kwargs))}
+    assert wrong == {}
+
+
 @pytest.mark.parametrize("caller", [_principal, _writer])
 def test_a_withheld_page_with_the_name_of_a_visible_one_changes_no_answer(
     tmp_path: Path, caller: Callable[[str], Any], request: pytest.FixtureRequest,
@@ -1106,7 +1135,8 @@ def _long_source() -> tuple[dict[str, str], str]:
              f"{_LINK[16:]} at the end.\n\n{prose}The cormorant cites {_PATH} now and {_LINK} today.\n\n{prose}See {_PATH[:35]}",
              f"{_PATH[35:]} once more.\n\n{prose}"]
     fields = {"type": "source", "source_type": "talk", "extraction_parts": len(parts), "next_part": ".talk.parts/part-02.md"}
-    pages = {_TALK: _page("Talk", f"## Extracted text\n\n{parts[0]}", **fields)}
+    notes = f"<!-- exomem:sidecar-preserved-notes -->\n## Preserved notes\n\nThe notes cite {_LINK} and {_PATH}."
+    pages = {_TALK: _page("Talk", f"## Extracted text\n\n{parts[0]}\n\n{notes}", **fields)}
     for number, text in enumerate(parts[1:], 2):
         pages[f"Knowledge Base/Sources/Talks/.talk.parts/part-{number:02d}.md"] = extraction_parts.render_part(
             artifact_name="talk", source_name="talk.md", inherited=fields, number=number, total=len(parts), text=text,
@@ -1129,6 +1159,7 @@ def test_no_offset_and_no_passage_of_a_long_source_shows_a_part_of_a_name(tmp_pa
         given = _same(_ask(vaults, audience, "read_memory", path=_TALK, offset=offset), offset)
         _tells_nothing(given["body"], (offset, whole[offset:offset + 30]), told)
         assert given["window"]["offset"] == offset
+        assert given.get("notes") == (None if offset else f"The notes cite {GONE} and {GONE}.")
     # Positions count the stored text, so a walk still ends at its end.
     offset, read = 0, []
     while offset is not None:
@@ -1315,3 +1346,128 @@ def test_the_answer_and_the_error_of_every_command_pass_the_gate(tmp_path: Path,
             if not given["A"] == given["B"] == given["C"] or any(word in json.dumps(given["A"]) for word in told):
                 wrong.append((name, kind, given["A"]))
     assert wrong == [], wrong[:3]
+
+
+def test_the_owner_reads_every_reference_that_leads_to_no_hidden_page(tmp_path):
+    """An entry that names no file, or names an open one in another spelling, is no hidden page. A list that is read
+    without it is written back without it. A page that a rule withholds from the owner's session, or whose folder
+    `_access.yaml` closes, is in no reply, so no list names it."""
+    kept = [
+        "Notes/lonely.md", "[[Notes/lonely]]", "[[Notes/lonely#part|Lonely]]", f"{NOTES}/lonely.md", "lonely.md",
+        "Notes/never.md", "[[Notes/never]]", "docs/setup.md", "../setup.md", "https://example.org/a.md",
+        "Elsewhere/quiet-otter.md", "see docs/setup.md now",
+    ]
+    hidden = [
+        "Notes/Withheld/quiet-otter.md", "[[Notes/Withheld/quiet-otter]]", "[[Notes/Withheld/quiet-otter#part|Plan]]",
+        f"{NOTES}/Withheld/quiet-otter.md", "Notes/Withheld/quiet-otter.md#part", r"Notes\Withheld\quiet-otter.md",
+        "Notes/Withheld/quiet%2Dotter.md",
+        # What the link rule opens, or a reader from the folder of the page.
+        "Withheld/quiet-otter.md", "[[Withheld/quiet-otter]]", "./Withheld/quiet-otter.md", "../Notes/Withheld/quiet-otter.md",
+        "see Notes/Withheld/quiet-otter.md now", "see Withheld/quiet-otter now", f"see {NOTES}/Withheld/quiet-otter.md now",
+        f"see Notes/Withheld/{SPACED}.md now", f"/srv/vault/{NOTES}/Withheld/quiet-otter.md",
+        "obsidian://open?vault=v&file=Notes%2FWithheld%2Fquiet-otter.md",
+        f"evermatter://memory/{_ID}", f"see evermatter://memory/{_ID} now", "See Notes/Withheld/quiet-otter.md.",
+        "**Withheld/quiet-otter**", f"see [[Withheld/{SPACED}]] now", f"[c](Withheld/{SPACED}.md)",
+        "Withheld/quiet-otter.png",
+    ]
+    listed = [entry for pair in itertools.zip_longest(kept, hidden) for entry in pair if entry is not None]
+    pages = {
+        PROBE: _page("Probe", "Probe cites.", type="insight", title="Probe", sources=json.dumps(listed), transcripts=json.dumps(kept)),
+        f"{NOTES}/one.md": _page("One", "One cites.", type="insight", title="One", superseded_by=json.dumps(kept[0])),
+    }
+    vault = _twins(tmp_path, {**_filler(), **pages}, WITHHELD, "owner")["A"]
+    owner = owner_principal(surface="mcp")
+
+    assert "__error__" in _call(vault, owner, "read_memory", path=f"{WITHHELD_DIR}/{NAME}.md")
+    read = _call(vault, owner, "read_memory", path=PROBE)["frontmatter"]
+    assert read["sources"] == kept
+    assert read["transcripts"] == kept
+    assert _call(vault, owner, "read_memory", path=f"{NOTES}/one.md")["frontmatter"]["superseded_by"] == kept[0]
+
+
+@pytest.mark.parametrize("vault_backend", ["store"], indirect=True)
+def test_the_owner_keeps_the_sources_whose_file_is_not_written_yet(tmp_path: Path) -> None:
+    """Catches `sources` that leave the owner's read while the store holds the page and the disk does not yet."""
+    kept = ["[[Notes/lonely]]", "Notes/lonely.md", f"{NOTES}/lonely.md"]
+    page = _page("Probe", "Probe cites.", type="insight", title="Probe", sources=json.dumps(kept))
+    vault = _twins(tmp_path, {**_filler(), PROBE: page}, WITHHELD, "owner")["A"]
+    (vault / NOTES / "lonely.md").unlink()
+
+    read = _call(vault, owner_principal(surface="mcp"), "read_memory", path=PROBE)
+    assert read["frontmatter"]["sources"] == kept
+
+
+def _sealed() -> dict[str, str]:
+    """A policy that withholds each page with the tag `sealed`, wherever it is."""
+    scope = "01ARZ3NDEKTSV4RRFFQ69G5FD0"
+    return {
+        "Knowledge Base/_Governance/scopes/sealed.yaml": f"governance_version: 1\nid: {scope}\nname: Sealed\ntags: [sealed]\n",
+        "Knowledge Base/_Governance/rules/sealed.yaml":
+            f'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FD1\nscope_ids: ["{scope}"]\naudience: external\nceiling: 0\n',
+    }
+
+
+@pytest.mark.parametrize("vault_backend", ["store"], indirect=True)
+def test_a_page_that_cannot_be_judged_is_withheld_before_its_file_is_written(tmp_path: Path) -> None:
+    """Catches a recalled statement that names a page with unproven classes, because the page's file is not written yet."""
+    hidden = f"{NOTES}/ferry-draft.md"
+    pages = {**_filler(), **_sealed(), PROBE: _page("Probe", "Probe cites.", type="insight", title="Probe")}
+    unreadable = "---\ntitle: [\ntags: sealed\n---\n# Ferry Draft\n\nWithheld body text.\n"
+    vault = _twins(tmp_path, pages, {hidden: unreadable}, "external")["A"]
+    units = [
+        {"ref": f"{hidden}#crew", "text": "The crew rests.", "provenance": {"path": hidden}},
+        {"ref": f"{PROBE}#crew", "text": "The crew follows [[Notes/ferry-draft]].", "provenance": {"path": PROBE}},
+    ]
+
+    def verdicts() -> list[str]:
+        _reset()
+        with request_scope(_principal("external")):
+            return egress.classify_units(vault, units)
+
+    written = verdicts()
+    (vault / hidden).unlink()
+    assert verdicts() == written
+    assert egress.UNIT_KEPT not in written
+
+
+@pytest.mark.parametrize("vault_backend", ["store"], indirect=True)
+def test_a_whole_page_is_judged_by_its_text_before_its_file_is_written(tmp_path: Path) -> None:
+    """Catches a page that its own tag withholds and that reads as open, because the page's file is not written yet."""
+    pages = {**_filler(), **_sealed(), PROBE: _page("Probe", "Probe cites.", type="insight", title="Probe")}
+    hidden = f"{NOTES}/ferry-draft.md"
+    vault = _twins(tmp_path, pages, {hidden: _page("Ferry Draft", "Withheld body text.", type="insight", tags=["sealed"])}, "external")["A"]
+
+    def readable() -> dict[str, bool]:
+        _reset()
+        with request_scope(_principal("external")):
+            test = egress.whole_page_test(vault)
+            return {path: test(path) for path in (hidden, PROBE)}
+
+    written = readable()
+    assert written == {hidden: False, PROBE: True}
+    for path in written:
+        (vault / path).unlink()
+    assert readable() == written
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_a_waiting_source_names_no_page_that_the_caller_cannot_see(tmp_path: Path, audience: str) -> None:
+    """Catches the review of a Source that repeats, in the entry of a note made from it, the name of a withheld page."""
+    source = "Knowledge Base/Sources/Articles/report.md"
+    entries = [form.replace("{n}", NAME).replace("{s}", SPACED) for form in FORMS if form.startswith(("[[", "Knowledge Base/", "Notes/"))]
+    page = _page("Report", "The full text of the report.", type="source", source_type="article", title="Report",
+                 captured="2026-01-01", ingested_into=json.dumps([*entries, "[[Notes/lonely]]"]))
+    vaults = _twins(tmp_path, {**_filler(), source: page}, WITHHELD, audience)
+    asked: list[tuple[str, dict[str, Any]]] = [
+        ("review_memory", {"mode": "attention", "limit": 100}),
+        ("review_memory", {"mode": "upkeep"}), ("review_memory", {"mode": "attention", "sources": [source]}),
+        ("propose_compilation", {"sources": [source]}),
+    ]
+    answers = {
+        name: [re.sub(r'"first_surfaced_at": "[^"]*"', "", _text(_call(vault, _principal(audience), command, **arguments)))
+               for command, arguments in asked]
+        for name, vault in vaults.items()}
+    assert any(source in answer for answer in answers["A"]), answers["A"]
+    for (command, _arguments), withheld, absent in zip(asked, answers["A"], answers["B"], strict=True):
+        assert not [told for told in _TOLD if told in withheld], (command, withheld)
+        assert withheld == absent, command

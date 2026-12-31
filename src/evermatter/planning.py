@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -14,6 +14,7 @@ from typing import Any, Never
 import yaml
 
 from . import (
+    bounded_yaml,
     collection_refs,
     context_refs,
     memory_refs,
@@ -62,6 +63,14 @@ TRIAGE_FIELDS = frozenset({"kind", "status", "priority", "commitment", "horizon"
 WINDOW_START = "window_start"
 WINDOW_END = "window_end"
 WINDOW_FIELDS = (WINDOW_START, WINDOW_END)
+#: Planning's own deferral fields: the day until which the person put an item off, and their words for it. A write that
+#: puts an item off adds them to a plan whose `follow_up` names no such day (`plan_memory`), with the owner field that
+#: every `follow_up` needs. That field holds no value, so it says of no item whose it is.
+DEFERRED_UNTIL = "deferred_until"
+DEFERRAL_NOTE = "deferral_note"
+OWNER = "owner"
+#: Each is a role of `follow_up` of the same name, with the type that the field gets.
+_DEFERRAL_FIELDS = {OWNER: "string", DEFERRED_UNTIL: "date", DEFERRAL_NOTE: "string"}
 #: The fields that every plan item carries and the agenda reads: its status, its title and its commitment.
 STATUS_FIELD = "status"
 TITLE_FIELD = "title"
@@ -99,15 +108,84 @@ def default_dated(schema: collections.ItemSchema) -> collections.DatedDeclaratio
 WINDOW_FIELD_TYPE = "date"
 
 
-def window_fields_to_add(schema: collections.ItemSchema, supplied: Mapping[str, Any]) -> tuple[str, ...]:
-    """The window fields a write adds to ``schema``: both, when it sets either and the plan lacks one of them.
+@dataclass(frozen=True, slots=True)
+class Addition:
+    """What a write adds to a plan that lacks it: Planning's own fields with their types, and roles of `follow_up`."""
 
-    The pair is fixed and optional in Planning, so adding it is purely additive; any other undeclared field stays
+    fields: Mapping[str, str]
+    follow_up: Mapping[str, str]
+
+    def __bool__(self) -> bool:
+        return bool(self.fields or self.follow_up)
+
+    def missing(self) -> str:
+        """What the plan lacks, for a refusal that cannot add it."""
+        return " and no ".join(self.fields or ["deferral field in follow_up"])
+
+    def remedy(self) -> str:
+        """The revision that gives the plan what it lacks."""
+        parts = [f"{name} as a {kind} field" for name, kind in self.fields.items()]
+        if self.follow_up:
+            parts.append("follow_up: {" + ", ".join(f"{role}: {name}" for role, name in self.follow_up.items()) + "}")
+        return "add " + " and ".join(parts)
+
+
+def fields_to_add(manifest: collections.CollectionManifest, supplied: Mapping[str, Any]) -> Addition:
+    """What a write adds to its plan: both window fields when it sets either, and the deferral when it puts an item off.
+
+    These fields are fixed and optional in Planning, so adding them is purely additive; any other undeclared field stays
     refused. A value that is None clears a field, so it sets nothing.
     """
-    if all(supplied.get(name) is None for name in WINDOW_FIELDS):
-        return ()
-    return tuple(name for name in WINDOW_FIELDS if name not in schema.fields)
+    declared = manifest.schema.fields
+    fields: dict[str, str] = {}
+    if any(supplied.get(name) is not None for name in WINDOW_FIELDS):
+        fields.update(dict.fromkeys((name for name in WINDOW_FIELDS if name not in declared), WINDOW_FIELD_TYPE))
+    roles = _deferral_to_declare(manifest) if supplied.get(DEFERRED_UNTIL) is not None else {}
+    fields.update((name, _DEFERRAL_FIELDS[name]) for name in roles if name not in declared)
+    return Addition(fields, roles)
+
+
+def sets_an_own_field(supplied: Mapping[str, Any]) -> bool:
+    """Whether a write sets a field that `fields_to_add` may add, so that no other write reads the manifest for it."""
+    return any(supplied.get(name) is not None for name in (*WINDOW_FIELDS, DEFERRED_UNTIL))
+
+
+def _deferral_to_declare(manifest: collections.CollectionManifest) -> dict[str, str]:
+    """The roles that a plan's `follow_up` lacks for a put-off, each with the field of the same name.
+
+    A plan that names its own field for the day keeps it. Nothing is declared over an invalid `follow_up`, or where a
+    field of one of these names has another type: only the person can say what that one means.
+    """
+    follow_up, fields = manifest.follow_up, manifest.schema.fields
+    if manifest.follow_up_refusal is not None or (follow_up is not None and follow_up.deferred_until):
+        return {}
+    roles = [name for name in _DEFERRAL_FIELDS if name != OWNER or follow_up is None]
+    fits = [name for name in roles
+            if name not in fields or fields[name].type in collections.FOLLOW_UP_ROLE_TYPES[name]]
+    return {name: name for name in fits} if {*roles} - {*fits} <= {DEFERRAL_NOTE} else {}
+
+
+def deferral_refusal(manifest: collections.CollectionManifest, supplied: Mapping[str, Any]) -> CollectionError | None:
+    """The refusal of a put-off in a field that the plan does not declare and `fields_to_add` does not add, or None.
+
+    The plain refusal of an undeclared field would not say that the plan has its own field for the day, or what stands
+    in the way of a new one. A write with another undeclared field gets that plain one.
+    """
+    undeclared = supplied.keys() - manifest.schema.fields.keys()
+    if (supplied.get(DEFERRED_UNTIL) is None or DEFERRED_UNTIL not in undeclared
+            or undeclared - {DEFERRED_UNTIL, DEFERRAL_NOTE} or _deferral_to_declare(manifest)):
+        return None
+    follow_up = manifest.follow_up
+    if follow_up is not None and follow_up.deferred_until:
+        note = follow_up.deferral_note
+        return CollectionError(
+            "INVALID_PLAN", f"this plan keeps the day of a put-off in {follow_up.deferred_until}"
+            + (f" and the person's words in {note}" if note else " and declares no field for the person's words")
+            + "; write them there")
+    return CollectionError(
+        "INVALID_PLAN", f"this plan names no field for the day of a put-off, and Planning cannot add {DEFERRED_UNTIL} "
+        "beside what the plan declares; revise the plan to add a date field, and name it in follow_up as "
+        "deferred_until, beside the string field that says who acts as owner")
 
 
 def require_valid_window(supplied: Mapping[str, Any]) -> None:
@@ -132,7 +210,7 @@ def require_valid_item(
     It runs those writes' checks in their order, short of the guards and the plan's other items: an add's whole
     item, or an update's item as ``stored`` holds it with the changes applied. Without ``stored``, an update's
     changes are judged field by field (`supplied_value_refusal`). `plan_memory` runs it under the manifest that the
-    window fields will give the plan, before it declares them, so a write that would be refused changes nothing.
+    added fields will give the plan, before it declares them, so a write that would be refused changes nothing.
     """
     if body is not None:
         _validate_public_text(body, "body")
@@ -323,7 +401,7 @@ def _item_refusal(
             if len(longer.encode("utf-8")) > collections.REFUSAL_MESSAGE_MAX_BYTES:
                 break
             text = longer
-    return CollectionError("INVALID_PLAN", text)
+    return _about(text, refused)
 
 
 def _next_parent_rule(planning_values: PlanningValues, values: Mapping[str, Any]) -> tuple[str, ...]:
@@ -365,6 +443,69 @@ def _missing_parent_rule(
     return rule, f"with lifecycle archived and a finished status ({finished}) it needs none"
 
 
+def _parent_refusal_rule(
+    planning_values: PlanningValues, values: Mapping[str, Any], parents: Sequence[str],
+    stored: Mapping[str, Any] | None,
+) -> str:
+    """What the refusal of a committed item without a parent says beside its base, in whole reasons.
+
+    The inbox comes first, because there the item stays the promise that the person made.
+    """
+    rule, *way = _missing_parent_rule(planning_values, values, parents)
+    room = collections.REFUSAL_MESSAGE_MAX_BYTES - len(f"{_RELATION_REFUSAL}; ".encode())
+    for reason in (
+        *_inbox_reason(planning_values, values, stored), *_commitment_cause(planning_values, values, stored), *way,
+    ):
+        if len(f"{rule}; {reason}".encode()) <= room:
+            rule = f"{rule}; {reason}"
+    return rule
+
+
+def inbox_way(
+    planning_values: PlanningValues, values: Mapping[str, Any], stored: Mapping[str, Any] | None = None,
+) -> tuple[str, tuple[str, ...]] | None:
+    """The horizon and up to two open statuses with which an item of these values stands without a parent, or None."""
+    horizon = next((name for name in planning_values.values("horizon") if _in_inbox({"horizon": name})), None)
+    if horizon is None:
+        return None
+    statuses = tuple(
+        name for name in planning_values.values("status") if planning_values.planning_class(name) == "open"
+        and not _status_needs(planning_values, {**values, "horizon": horizon, "status": name}, {}, stored)
+    )
+    return (horizon, statuses[:2]) if statuses else None
+
+
+def _inbox_reason(
+    planning_values: PlanningValues, values: Mapping[str, Any], stored: Mapping[str, Any] | None,
+) -> tuple[str, ...]:
+    """The way into the inbox for an open item. One that is finished does not open again for want of a parent."""
+    try:
+        if planning_values.planning_class(values.get("status")) != "open":
+            return ()
+        way = inbox_way(planning_values, values, stored)
+    except (Unavailable, CollectionError):
+        return ()
+    return (f"with horizon {way[0]} and status {' or '.join(way[1])} it needs none",) if way else ()
+
+
+def _commitment_cause(
+    planning_values: PlanningValues, values: Mapping[str, Any], stored: Mapping[str, Any] | None,
+) -> tuple[str, ...]:
+    """That an edit made the item committed, when its other fields stand with the commitment that is stored.
+
+    An add gets no such reason: another commitment would store a promise as something that nobody agreed.
+    """
+    if stored is None:
+        return ()
+    before = {**values, COMMITMENT_FIELD: stored.get(COMMITMENT_FIELD)}
+    try:
+        lands = not _committed(before) and not _status_needs(planning_values, before, {}, stored)
+    except (Unavailable, CollectionError):
+        return ()
+    cause = f"{COMMITMENT_FIELD} {values.get(COMMITMENT_FIELD)} needs a parent here"
+    return (f"{cause}; without that field the change saves",) if lands else ()
+
+
 def _governed(
     planning_values: PlanningValues,
     values: Mapping[str, Any],
@@ -379,11 +520,12 @@ def _governed(
     if entry is None:
         _invalid(
             f"{name} must be one of: "
-            + collections.listed_within(planning_values.values(name))
+            + collections.listed_within(planning_values.values(name)),
+            name,
         )
     if entry.status != "active":
         replacement = (entry.replaced_by or "").partition(".")[2]
-        _invalid(f"{name} is deprecated" + (f"; use {replacement}" if replacement else ""))
+        _invalid(f"{name} is deprecated" + (f"; use {replacement}" if replacement else ""), name)
 
 
 def supplied_value_refusal(
@@ -531,7 +673,7 @@ def new_item_parent_refusal(
     except Unavailable:
         return None
     parents = () if definition is None else tuple(definition.attributes.get("parents") or ())
-    return _rule_refusal(True, "; ".join(_missing_parent_rule(planning_values, values, parents))) if parents else None
+    return _rule_refusal(True, _parent_refusal_rule(planning_values, values, parents, None)) if parents else None
 
 
 def _governed_refusal(
@@ -883,7 +1025,7 @@ def _yaml_scalar(value: str) -> str:
     A registered value such as `off` or `null` is a boolean or null to YAML.
     A JSON string is a valid double-quoted YAML scalar.
     """
-    return value if yaml.safe_load(value) == value else json.dumps(value)
+    return value if bounded_yaml.safe_load(value) == value else json.dumps(value)
 
 
 def add(
@@ -935,16 +1077,18 @@ def prepare(vault_root: Path, action: str, args: Mapping[str, Any], *, _validate
         raise _NativePrepared(value)
 
     supplied = args.get("item") if action == "add" else args.get("changes") if action == "update" else None
-    if isinstance(supplied, Mapping) and any(supplied.get(name) is not None for name in WINDOW_FIELDS):
+    if isinstance(supplied, Mapping) and sets_an_own_field(supplied):
         # A sealed step binds the plan's container hash and manifest, so declaring the fields here or at apply
         # would break its own seal: the step names the remedy instead of refusing the dates as undeclared.
         manifest, _ = plan_memory._current_manifest(vault_root, args.get("collection"), action)  # noqa: SLF001
-        if added := window_fields_to_add(manifest.schema, supplied):
+        if refused := deferral_refusal(manifest, supplied):
+            raise refused
+        if added := fields_to_add(manifest, supplied):
             raise CollectionError(
                 "INVALID_PLAN",
-                "this plan declares no " + " and no ".join(added) + ", and a curation step cannot add fields to a "
-                "plan; save this item with add_plan_item or edit_plan_item, which add them, or revise the plan to "
-                f"declare {' and '.join(WINDOW_FIELDS)} as date fields first",
+                f"this plan declares no {added.missing()}, and a curation step cannot add fields to a plan; save this "
+                "item with add_plan_item or edit_plan_item, which add them, or revise the plan first to "
+                + added.remedy(),
             )
     with vocabulary_gate.preparation_context(vault_root):
         try:
@@ -2459,8 +2603,8 @@ def validate_hierarchy(
                 _rule_error(own, _item_parent_rule(write, key, values, allowed, own))
         elif parent is None:
             if required_parent:
-                _rule_error(
-                    own, "; ".join(_missing_parent_rule(_kind_values(write, key, values), values, allowed)) if own else "")
+                _rule_error(own, _parent_refusal_rule(
+                    _kind_values(write, key, values), values, allowed, write.stored) if own else "")
         else:
             target = plans.get(parent)
             if (
@@ -2528,7 +2672,7 @@ def _validate_declared_text(
     if results is not None and results.type == "array":
         listed = values.get("results")
         if isinstance(listed, list) and len(listed) > _MAX_RESULTS:
-            _invalid(f"results holds at most {_MAX_RESULTS} links")
+            _invalid(f"results holds at most {_MAX_RESULTS} links", "results")
 
 
 def completion_advisory(
@@ -2576,7 +2720,7 @@ def _validate_authored_text(value: Any, name: str) -> None:
         except UnicodeEncodeError:
             valid = False
         if not valid:
-            _invalid(f"{name} is invalid")
+            _invalid(f"{name} is invalid", name)
     elif isinstance(value, list):
         for item in value:
             _validate_authored_text(item, name)
@@ -2609,7 +2753,7 @@ def _relation_target_or_unknown(manifest: collections.CollectionManifest, value:
 
 
 def _relation_error() -> Never:
-    raise CollectionError("INVALID_PLAN_RELATION", _RELATION_REFUSAL)
+    raise _about(_RELATION_REFUSAL, ("area", "parent"), "INVALID_PLAN_RELATION")
 
 
 def _item_parent_rule(
@@ -2671,7 +2815,10 @@ def _rule_error(own: bool, rule: str) -> Never:
 
 
 def _rule_refusal(own: bool, rule: str) -> CollectionError:
-    return CollectionError("INVALID_PLAN_RELATION", _RELATION_REFUSAL, {"rule": rule} if own else {})
+    refusal = _about(_RELATION_REFUSAL, ("area", "parent"), "INVALID_PLAN_RELATION")
+    if own:
+        refusal.details["rule"] = rule
+    return refusal
 
 
 def relation_refusal_message(error: CollectionError) -> str:
@@ -2687,7 +2834,7 @@ def _validate_optional(values: Mapping[str, Any], *, validate_motivation: bool =
     start = _date(values.get(WINDOW_START), WINDOW_START) if WINDOW_START in values else None
     end = _date(values.get(WINDOW_END), WINDOW_END) if WINDOW_END in values else None
     if start is not None and end is not None and start > end:
-        _invalid("window_start must not be after window_end")
+        _invalid("window_start must not be after window_end", WINDOW_START, WINDOW_END)
     for name in ("area", "parent"):
         if name in values and (
             type(values[name]) is not str or parse_plan_ref(values[name]) is None
@@ -2695,12 +2842,14 @@ def _validate_optional(values: Mapping[str, Any], *, validate_motivation: bool =
             if name == "area":
                 _invalid(
                     "area must be evermatter://plan/<collection-uuid>/<plan-uuid>; "
-                    "query this collection for collection_id and plan_id"
+                    "query this collection for collection_id and plan_id",
+                    name,
                 )
             _invalid(
                 f"{name} must be a Planning reference "
                 "(evermatter://plan/<collection-uuid>/<plan-uuid>); "
-                "query this collection for collection_id and plan_id"
+                "query this collection for collection_id and plan_id",
+                name,
             )
     if "tags" in values:
         tags = values["tags"]
@@ -2710,9 +2859,9 @@ def _validate_optional(values: Mapping[str, Any], *, validate_motivation: bool =
             or not all(type(tag) is str for tag in tags)
             or len(set(tags)) != len(tags)
         ):
-            _invalid("tags must be a distinct bounded list")
+            _invalid("tags must be a distinct bounded list", "tags")
         for tag in tags:
-            _bounded_string(tag, "tag", 128)
+            _bounded_string(tag, "tag", 128, field="tags")
     _validate_evidence(values.get("progress_evidence"))
     _validate_execution(values.get("execution"))
     if validate_motivation:
@@ -2732,41 +2881,42 @@ def _validate_motivation(value: Any) -> None:
     if value is None:
         return
     if not isinstance(value, list) or len(value) > 16:
-        _invalid("motivation must be a bounded list")
+        _invalid("motivation must be a bounded list", "motivation")
     for ref in value:
         if memory_refs.parse_memory_ref(ref) is None:
-            _invalid("motivation reference is invalid")
+            _invalid("motivation reference is invalid", "motivation")
 
 
 def _validate_evidence(value: Any) -> None:
     if value is None:
         return
     if not isinstance(value, list) or len(value) > 16:
-        _invalid("progress_evidence must be a bounded list")
+        _invalid("progress_evidence must be a bounded list", "progress_evidence")
     for descriptor in value:
         if not isinstance(descriptor, Mapping) or set(descriptor) != {"collection", "role", "view"}:
             _invalid(
                 "each progress_evidence entry must be an object with exactly collection (a collection ref), "
-                f"role ({' or '.join(EVIDENCE_ROLES)}) and view (a view name); progress notes go in why or body"
+                f"role ({' or '.join(EVIDENCE_ROLES)}) and view (a view name); progress notes go in why or body",
+                "progress_evidence",
             )
         if memory_refs.parse_memory_ref(descriptor["collection"]) is None:
-            _invalid("progress evidence collection is invalid")
+            _invalid("progress evidence collection is invalid", "progress_evidence")
         if descriptor["role"] not in EVIDENCE_ROLES:
-            _invalid(f"progress evidence role must be one of: {', '.join(EVIDENCE_ROLES)}")
-        _bounded_string(descriptor["view"], "progress evidence view", 128)
+            _invalid(f"progress evidence role must be one of: {', '.join(EVIDENCE_ROLES)}", "progress_evidence")
+        _bounded_string(descriptor["view"], "progress evidence view", 128, field="progress_evidence")
 
 
 def _validate_execution(value: Any) -> None:
     if value is None:
         return
     if not isinstance(value, list) or len(value) > 16:
-        _invalid("execution must be a bounded list")
+        _invalid("execution must be a bounded list", "execution")
     for descriptor in value:
         if not isinstance(descriptor, Mapping) or set(descriptor) not in (
             {"kind", "ref"},
             {"kind", "ref", "label"},
         ):
-            _invalid("each execution entry must be an object with kind and ref, and optionally label")
+            _invalid("each execution entry must be an object with kind and ref, and optionally label", "execution")
         kind = descriptor.get("kind")
         if (
             not isinstance(kind, str)
@@ -2774,33 +2924,33 @@ def _validate_execution(value: Any) -> None:
             or len(kind) > 64
             or not _EXECUTION_KIND.fullmatch(kind)
         ):
-            _invalid("execution kind is invalid")
-        _bounded_string(descriptor.get("ref"), "execution ref", 2048)
+            _invalid("execution kind is invalid", "execution")
+        _bounded_string(descriptor.get("ref"), "execution ref", 2048, field="execution")
         if "label" in descriptor:
-            _bounded_string(descriptor["label"], "execution label", 256)
+            _bounded_string(descriptor["label"], "execution label", 256, field="execution")
 
 
 def _date(value: Any, name: str) -> dt.date:
     if type(value) is not str:
-        _invalid(f"{name} must be an ISO date")
+        _invalid(f"{name} must be an ISO date", name)
     try:
         return dt.date.fromisoformat(value)
     except ValueError:
-        _invalid(f"{name} must be an ISO date")
+        _invalid(f"{name} must be an ISO date", name)
 
 
 def _enum(value: Any, allowed: set[str] | frozenset[str], name: str) -> None:
     if type(value) is not str or value not in allowed:
-        _invalid(f"{name} must be one of: {', '.join(sorted(allowed))}")
+        _invalid(f"{name} must be one of: {', '.join(sorted(allowed))}", name)
 
 
-def _bounded_string(value: Any, name: str, maximum: int) -> None:
+def _bounded_string(value: Any, name: str, maximum: int, *, field: str | None = None) -> None:
     try:
         valid = type(value) is str and bool(value) and len(value.encode("utf-8")) <= maximum
     except UnicodeEncodeError:
         valid = False
     if not valid:
-        _invalid(f"{name} is invalid")
+        _invalid(f"{name} is invalid", field or name)
 
 
 def _validate_public_text(value: Any, name: str) -> None:
@@ -2809,11 +2959,16 @@ def _validate_public_text(value: Any, name: str) -> None:
         try:
             value.encode("utf-8")
         except UnicodeEncodeError:
-            _invalid(f"{name} is invalid")
+            _invalid(f"{name} is invalid", name)
 
 
-def _invalid(reason: str) -> Never:
-    raise CollectionError("INVALID_PLAN", reason)
+def _invalid(reason: str, *fields: str) -> Never:
+    raise _about(reason, fields)
+
+
+def _about(reason: str, fields: Iterable[str], code: str = "INVALID_PLAN") -> CollectionError:
+    """A refusal of the values of `fields`. The kept row of the refused save records them (`write_intake_refused`)."""
+    return CollectionError(code, reason, {"issues": [{"field": name, "code": code, "reason": reason} for name in fields]})
 
 
 egress.register_projector("planning_query", _QUERY_EGRESS_KEYS, validator=_validate_query_egress)

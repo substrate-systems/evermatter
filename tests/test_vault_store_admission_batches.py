@@ -8,7 +8,9 @@ import json
 import multiprocessing
 import os
 import shutil
+import sqlite3
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,6 +29,7 @@ from test_vault_store_readers import EXTERNAL, restrict_external
 
 from evermatter import (
     document_containers,
+    epistemic_graph,
     find,
     find_corpus,
     find_types,
@@ -34,6 +37,7 @@ from evermatter import (
     preserve,
     published_admission,
     recall_policy,
+    relation_list_measures,
     state_paths,
     warmup,
 )
@@ -41,8 +45,9 @@ from evermatter.collection_store import connection, preview
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance import connector_boundary, egress, lifecycle, page_admission, policy
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
+from evermatter.query_engine import packed
 from evermatter.structured_collections import CollectionError
-from evermatter.vault_store import ownership, read, write
+from evermatter.vault_store import derivation, directory, ownership, read, write
 
 
 def test_single_page_content_check_does_not_read_unrelated_metadata(stored, writer, monkeypatch):  # noqa: F811
@@ -80,6 +85,94 @@ def test_single_page_content_check_does_not_read_unrelated_metadata(stored, writ
         # These are closed SQL command tokens; count queries without parsing their implementation.
         counts.append(sum(sql.lstrip().upper().startswith(("SELECT", "WITH")) for sql in statements))
     assert counts[0] > 0 and counts[1] == counts[0], counts
+
+
+def test_each_query_for_the_held_pages_returns_one_row(stored, writer, monkeypatch):  # noqa: F811
+    """Python gives up the interpreter lock at every row, so a row per page waits once per page under load."""
+    held = [f'Knowledge Base/Notes/Held {n} "é".md' for n in range(5)]
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "pages to look up",
+        puts=tuple(write.PagePut(rel, b"---\ntitle: Held\ntype: note\n---\nText.\n") for rel in held),
+    ))
+    monkeypatch.setattr(read, "KEYS_PER_QUERY", 3)
+    returned = []
+
+    class Counting:
+        """The connection, with every row that a statement returns written down."""
+
+        def __init__(self, inner):
+            self.inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+        def execute(self, *args):
+            found = self.inner.execute(*args).fetchall()
+            returned.extend(found)
+            return SimpleNamespace(fetchone=lambda: found[0], fetchall=lambda: found)
+
+    asked = [*held, held[0], "Knowledge Base/Notes/None.md"]
+    with read.request_snapshot(stored), read.snapshot(stored) as view:
+        assert replace(view, connection=Counting(view.connection)).held_pages(asked) == frozenset(held)
+        assert len(returned) == 2, returned
+        assert view.held_pages([]) == frozenset()
+
+
+def test_a_folder_gives_its_stored_children_in_one_step(stored, writer, monkeypatch):  # noqa: F811
+    """A step per child waits once per child under load. A folder too large for one value is read row by row."""
+    folder = "Knowledge Base/Notes/Children"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "a folder to list",
+        puts=tuple(write.PagePut(f"{folder}/{rel}", b"---\ntitle: Child\ntype: note\n---\nText.\n")
+                   for rel in ("b.md", "A.md", "é.md", "inner/one.md", "inner/two.md")),
+    ))
+    steps, rows = [], packed.rows
+
+    def counted(*args, **kwargs):
+        found = rows(*args, **kwargs)
+        steps.append(len(found))
+        return found
+
+    monkeypatch.setattr(packed, "rows", counted)
+    whole = directory.stored_children(stored, folder)
+    assert steps == [4] and set(whole) == {"A.md", "b.md", "é.md", "inner"} and whole["inner"].directory
+    assert set(directory.Reader(stored)._stored_entries(folder, 2)) == {"A.md", "b.md"}
+
+    def too_large(*_args, **_kwargs):
+        error = sqlite3.DataError("string or blob too big")
+        error.sqlite_errorcode = sqlite3.SQLITE_TOOBIG
+        raise error
+
+    monkeypatch.setattr(packed, "rows", too_large)
+    assert directory.stored_children(stored, folder) == whole
+
+
+def test_the_suggested_links_list_asks_for_its_pages_in_blocks(stored, writer, monkeypatch):  # noqa: F811
+    """A question to the store for each page waits once per page under load, on the first list after a start."""
+    names = [f"Block {n}" for n in range(6)]
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "pages to list",
+        puts=tuple(write.PagePut(
+            f"Knowledge Base/Notes/Insights/{name}.md",
+            f"---\ntitle: {name}\ntype: insight\nstatus: active\n---\n# {name}\n\nSee [[{names[n - 1]}]].\n".encode(),
+        ) for n, name in enumerate(names)),
+    ))
+    derivation.drain(stored, writer)
+    asked = []
+    metas = read.StoreSnapshot.page_metas
+
+    def counted(self, rels):
+        wanted = tuple(rels)
+        asked.append(sum("/Block " in rel for rel in wanted))
+        return metas(self, wanted)
+
+    monkeypatch.setattr(read.StoreSnapshot, "page_metas", counted)
+    monkeypatch.setattr(epistemic_graph, "_RELATION_PAGES_PER_STEP", 500)
+    relation_list_measures.clear()
+    with read.request_snapshot(stored):
+        first = epistemic_graph.EpistemicGraphIndex(stored).relation_review_batch(limit_pages=50, limit_per_page=50)
+    assert first["status"] == "available" and first["coverage"]["eligible_pages"] >= 6
+    assert max(asked) == 6 and sum(asked) == 6, asked
 
 
 def exception_corpus(vault):  # noqa: F811
@@ -594,9 +687,9 @@ def test_equal_ranking_metadata_decodes_once_without_sharing_mutable_frontmatter
 
     load = vault_module.yaml_safe_load
 
-    def counted(raw):
+    def counted(raw, **options):
         decoded.append(raw)
-        return load(raw)
+        return load(raw, **options)
 
     monkeypatch.setattr(vault_module, "yaml_safe_load", counted)
     with read.request_snapshot(stored), read.snapshot(stored) as view:
@@ -746,3 +839,31 @@ def test_a_bound_set_decided_by_scope_class_answers_as_each_page_does_for_every_
                         assert bool(classed) == (by_class and route == "class"), (
                             "a set is decided by class exactly for a caller that the write carries", case,
                         )
+
+
+@pytest.mark.parametrize("name", ["edge_view", "visible_page_filter", "restricted_release_filter", "release_walk_filter"])
+def test_a_set_decision_asks_the_name_of_a_page_as_the_decision_of_one_page_does(stored, writer, name):  # noqa: F811
+    """Some pages are decided by their name and not by a scope; a set gives each of them the verdict that it gets alone."""
+    restrict_external(stored, 'tags: ["secret"]')
+    plain, tagged, record = (
+        f"Knowledge Base/{rest}" for rest in ("Notes/Plain.md", "Notes/Tagged.md", "_Adoption/2026-01-02-adoption-run-a1.md")
+    )
+    for path, tags in ((plain, ""), (tagged, "tags: [secret]\n"), (record, "")):
+        write.commit(writer, put(path, f"---\ntitle: A page\ntype: note\n{tags}---\nOrdinary words.\n".encode()))
+    for who, expected in (
+        (EXTERNAL, {plain: True, tagged: False, record: False}),
+        (owner_principal(surface="library"), {plain: True, tagged: True, record: True}),
+    ):
+        with request_scope(who), read.request_snapshot(stored):
+            if name == "edge_view":
+                keep = egress.edge_view(stored, egress.content_admission(stored, who))
+            else:
+                keep = getattr(egress, name)(stored)
+            if keep is None:
+                assert who is not EXTERNAL  # nothing is withheld from the owner here
+                continue
+            paths = list(expected)
+            decided = published_admission.admission_of(keep).decide_many(paths)
+            assert {path: verdict for path, (verdict, _local) in decided.items()} == expected
+            assert {path: bool(keep(path)) for path in paths} == expected
+            assert egress.admitted(keep, paths) == {path for path in paths if expected[path]}

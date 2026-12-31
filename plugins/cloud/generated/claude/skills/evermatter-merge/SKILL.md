@@ -2,7 +2,7 @@
 name: evermatter-merge
 description: 'Merge duplicate, stale or conflicting notes in Evermatter while keeping history: fold together, supersede or leave alone. Use when the user asks to merge, reconcile, deduplicate or defrag notes, or asks what is stale or contradictory on a topic.'
 metadata:
-  skill_contract: 0.262.0
+  skill_contract: 0.267.0
   version: "0.2.0"
 ---
 
@@ -25,14 +25,19 @@ The user asks to merge or reconcile notes on a topic, find what is stale, or res
 2. Find the candidates: `list_review_items(queue="stale")` and `list_review_items(queue="contradiction")`, then `search_memory(query=...)` on the topic, with `deep=true` when the state needs synthesis.
 3. Read each candidate with `read_page`, and its history with `inspect_memory(operation="review.evolution", arguments={...})` when it matters.
 4. Group the findings into keep, merge, supersede or leave alone.
-5. A changed conclusion: `supersede_note`. One outdated claim inside a note: `edit_note(action="supersede_observation", ...)`. A minor correction: `edit_note`.
-6. Two notes that say the same: keep one and archive the other, after the user agrees which one stays. In every link to the kept note, write its path without `.md`, never its title: equal notes often share a title, and a title link can then open the archived one.
-   1. Add to the kept note what only the other holds, its sources and links included (`edit_note`, `add_observation`).
-   2. List the pages that link to the other with `inspect_memory(operation="connections.inbound_links", arguments={"target": "<other note>"})`, and point their links at the kept note.
-   3. Link the other to the kept note with `add_observation(note="<other note>", category="fact", text="Merged into [[<kept note's path>]].")`.
-   4. Move the other into an `_archive` folder beside it with `manage_memory(operation="files.move", arguments={"old_path": ..., "new_path": ...})`, then set its status with `edit_note(action="set_fields", fields={"status": "archived"}, ...)`.
+5. A changed conclusion: `supersede_note`, with `by` when the note that holds the newer one exists already. One outdated claim inside a note: `add_observation` with the old one in `replaces`. A minor correction: `edit_note`.
+6. Two notes that say the same: keep one and replace the other by it, after the user agrees which one stays. In every link to the kept note, write its path without `.md`, never its title: equal notes often share a title, and a title link can then open the other one.
+   1. Add to the kept note what only the other holds, its sources and links included (`edit_note`, `add_observation`). Do this first: the next step moves no text, and a replaced note takes no further edit. If the other has `sensitivity` classes that the kept note lacks, add them to the kept note before its text moves (`edit_note(action="set_fields", fields={"sensitivity": [...]}, ...)`): text takes the classes of the note that holds it.
+   2. `supersede_note(note="<other note>", by="<kept note>", why="Says the same as the kept note.")`. Name both by path. The other stays readable, and links to it still lead to the kept note.
 
-   Do not use `supersede_note` here: it always writes a third note. Copies of one Source or Evidence file take another route: a `fold-duplicate` step in the curation flow (`curation.work_item`, `curation.propose`, preview, one confirmation, `curation.apply`). That step refuses notes.
+   When that call says that this pair cannot replace one another, as for two entity pages or a kept note that is a draft, archive the other instead:
+   1. List the pages that link to it with `inspect_memory(operation="connections.inbound_links", arguments={"target": "<other note>"})`, and point their links at the kept note.
+   2. Link it to the kept note with `add_observation(note="<other note>", category="fact", text="Merged into [[<kept note's path>]].")`.
+   3. Move it into an `_archive` folder beside it with `manage_memory(operation="files.move", arguments={"old_path": ..., "new_path": ...})`, then set its status with `edit_note(action="set_fields", fields={"status": "archived"}, ...)`.
+
+   After any other refusal, do what it says and repeat the call.
+
+   Copies of one Source or Evidence file take another route: a `fold-duplicate` step in the curation flow (`curation.work_item`, `curation.propose`, preview, one confirmation, `curation.apply`). That step refuses notes.
    Afterwards, check `list_review_items(queue="unlinked")` for the page you kept.
 7. Close the review items you resolved with `decide_review_item(review_item=..., decision=..., why=...)`.
 

@@ -10,7 +10,7 @@ from typing import Any
 
 import yaml
 
-from . import relation_registry, vault
+from . import bounded_yaml, relation_registry, vault
 from .kbdir import managed_root
 from .vocabulary import registry as vocabulary_registry
 
@@ -171,7 +171,7 @@ def builtin_profiles(
 @lru_cache(maxsize=1)
 def _shipped_profiles() -> dict[str, TraversalProfile]:
     """The profiles of `packs/core/traversal-profiles.yaml`. A malformed pack is a build defect."""
-    data = yaml.safe_load(vocabulary_registry.pack_text("traversal-profiles.yaml"))
+    data = bounded_yaml.safe_load(vocabulary_registry.pack_text("traversal-profiles.yaml"))
     if data.get("schema_version") != SCHEMA_VERSION:
         raise ValueError(f"traversal-profiles pack schema_version must be {SCHEMA_VERSION}")
     core_families = relation_registry.core_registry().families
@@ -218,7 +218,7 @@ def load_profiles(
     if cached and cached[0] == digest:
         return cached[1]
     try:
-        data = yaml.safe_load(raw)
+        data = bounded_yaml.safe_load(raw)
     except yaml.YAMLError as exc:
         result = ProfileRegistry(
             builtins, digest, (_finding("invalid_yaml", "profiles", str(exc)),)
@@ -242,6 +242,7 @@ def save_profiles(
     previous: str | None = None
     if path.exists():
         current, _guard = vault.read_guarded_text(vault_root, path)
+        vocabulary_registry.require_readable(path.name, current, versions_kept=False)
         previous = _hash(current)
         if expected_hash is None:
             raise ValueError("TRAVERSAL_PROFILES_EXIST: provide current expected_hash")

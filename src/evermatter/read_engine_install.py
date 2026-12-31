@@ -189,7 +189,7 @@ def try_later(stop: threading.Event) -> None:
             return
         try:
             step = subprocess.run(
-                # From a fixed folder, because the step takes a uv that lies in its working directory first.
+                # From a fixed folder, so a relative entry of `PATH` leads to no uv in the service's working directory.
                 [sys.executable, "-I", "-m", "evermatter.read_engine_install"], env=environment, cwd=sys.prefix,
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=READ_ENGINE_SECONDS,
                 check=False)

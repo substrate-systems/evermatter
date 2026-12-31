@@ -24,6 +24,7 @@ from pathlib import Path
 import yaml
 
 from . import access as access_module
+from . import bounded_yaml
 from . import overview as overview_module
 from .kbdir import is_in_managed_root, managed_join, managed_root, managed_root_label
 from .vault_store import cli_fence
@@ -169,7 +170,7 @@ def merge_access_yaml(existing_text: str | None, add_readonly: list[str], add_ex
             raise PersonalizeError(
                 "ACCESS_FILE_UNUSABLE", f"the access file has a fault: {reading.fault}. Correct it first; nothing was written.")
         try:
-            data = yaml.safe_load(existing_text) or {}
+            data = bounded_yaml.safe_load(existing_text) or {}
         except ValueError as error:  # YAML reads a name such as 2024-31-12 as a date, and there is no such day.
             raise PersonalizeError(
                 "ACCESS_FILE_UNUSABLE", "the access file has a name that looks like a date. Put it in quotes; nothing was written."

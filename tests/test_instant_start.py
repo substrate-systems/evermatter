@@ -1704,14 +1704,17 @@ def test_warm_cli_success_with_faked_models_clip_left_disabled(
     assert "CLIP" in out and "skipped" in out
 
 
+@pytest.mark.parametrize(("failure", "remedy"), [
+    (RuntimeError("network unreachable"), "check network/proxy"), (MemoryError("not enough memory"), "free some memory"),
+])
 def test_warm_cli_exit_1_when_a_model_fails(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, failure: Exception, remedy: str
 ) -> None:
-    """A raising model loader makes `evermatter warm` report FAILED and exit 1."""
+    """A raising model loader makes `evermatter warm` report FAILED, name the remedy and exit 1."""
     monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
 
     def _boom() -> None:
-        raise RuntimeError("network unreachable")
+        raise failure
 
     monkeypatch.setattr(embeddings, "get_model", _boom)
     monkeypatch.setattr(embeddings, "get_reranker", lambda: object())
@@ -1720,7 +1723,7 @@ def test_warm_cli_exit_1_when_a_model_fails(
     err = capsys.readouterr().err
 
     assert code == 1
-    assert "FAILED" in err
+    assert "FAILED" in err and remedy in err
 
 
 def test_warm_cli_vault_flag_also_warms_lexical_caches(

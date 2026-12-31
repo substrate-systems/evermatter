@@ -48,6 +48,7 @@ from . import (
     access,
     capabilities,
     corpus_aware,
+    header_links,
     indexes,
     layout,
     memory_refs,
@@ -80,7 +81,6 @@ from . import project_keys as project_keys_module
 from .governance.membership import MembershipUnresolved
 from .kbdir import managed_join, managed_relative, managed_root, managed_split_parts
 from .vault import (
-    MISSING_CONTENT_HASH,
     InvalidSlugError,
     LogEntry,
     PlannedWrite,
@@ -90,7 +90,6 @@ from .vault import (
     batch_atomic_write,
     canonical_outcome,
     canonical_vault_rel,
-    content_hash,
     ensure_canonical_h1,
     escape_wikilinks_for_log,
     filename_adjusted_warning,
@@ -113,6 +112,7 @@ from .vault import (
     unique_path,
     writer_link_visibility,
     yaml_flow_list,
+    yaml_json,
     yaml_scalar,
 )
 from .vocabulary.registry import RegistryError
@@ -135,78 +135,19 @@ def _plan_project_registrations(
     PlannedWrite | None,
     list[str],
 ]:
-    """Build registry updates for a composed write without mutating the vault."""
-    registry = _load_keys(vault_root)
-    folders = dict(registry.project_to_folder)
-    categories = dict(registry.project_to_category)
-    registry_path = Path(vault_root) / project_keys_module.registry_relpath(vault_root)
-    if registry_path.exists():
-        original = registry_path.read_bytes().decode("utf-8")
-        text = original
-        expected_hash = content_hash(original)
-    else:
-        bootstrap_lines = [
-            "# Project keys for research-notes and cross-cutting projects: list.",
-            "# Evermatter loads this at startup and auto-appends new keys on use.",
-            "",
-            "projects:",
-        ]
-        for key, folder in folders.items():
-            bootstrap_lines.append(f"  {key}:")
-            bootstrap_lines.append(f"    folder: {folder}")
-            bootstrap_lines.append(f"    category: {categories.get(key, 'uncategorized')}")
-        text = "\n".join(bootstrap_lines) + "\n"
-        expected_hash = MISSING_CONTENT_HASH
-
-    warnings: list[str] = []
-    required_project_dirs: list[Path] = []
-    changed = False
-    for candidate in candidates:
-        if candidate in folders:
-            continue
-        if not project_keys_module._SLUG_RE.match(candidate):
-            continue
-        close = project_keys_module._closest_existing_key(candidate, list(folders))
-        if close is not None:
-            raise project_keys_module.ProjectKeyTypoError(candidate, close[0], close[1])
-        parent = project_keys_module.project_folder_parent(vault_root)
-        on_disk = [] if parent is None else project_keys_module.child_folder_names(
-            vault_root, parent, [project_keys_module._title_case_slug(candidate)])
-        folder = project_keys_module._title_case_slug(candidate, [*folders.values(), *on_disk])
-        if not text.endswith("\n"):
-            text += "\n"
-        text += (
-            "\n  # auto-registered by evermatter\n"
-            f"  {candidate}:\n"
-            f"    folder: {folder}\n"
-            f"    category: {category}\n"
-        )
-        folders[candidate] = folder
-        categories[candidate] = category
-        if parent is not None:
-            required_project_dirs.append(parent / folder)
-        changed = True
-        warnings.append(
-            f"Auto-registered project key {candidate!r} (folder: {folder!r}"
-            + (f", category: {category!r}" if category != "uncategorized" else "")
-            + ")."
-        )
-
-    planned_write = (
-        PlannedWrite(
-            path=registry_path,
-            content=text,
-            expected_hash=expected_hash,
-            ensure_directories=tuple(required_project_dirs),
-        )
-        if changed
-        else None
+    """Build registry updates for a composed write without mutating the vault. The validation refuses a bad slug."""
+    plan = project_keys_module.plan_project_keys(
+        vault_root,
+        [candidate for candidate in candidates if project_keys_module._SLUG_RE.fullmatch(candidate)],
+        category=category,
     )
-    planned_registry = project_keys_module.ProjectRegistry(
-        project_to_folder=folders,
-        project_to_category=categories,
-    )
-    return planned_registry, planned_write, warnings
+    warnings = [
+        f"Auto-registered project key {item.key!r} (folder: {item.folder!r}"
+        + (f", category: {item.category!r}" if item.category != "uncategorized" else "")
+        + ")."
+        for item in plan.introductions
+    ]
+    return plan.registry, plan.writes[0] if plan.writes else None, warnings
 
 
 def _sources_required(vault_root: Path, note_type: str) -> bool:
@@ -250,11 +191,14 @@ class NoteResult:
     # and the resulting relation fails to resolve. Declared last so the
     # positional NoteResult(...) construction below stays valid.
     slug: str = ""
+    input_omitted: tuple[str, ...] = ()
 
     def as_dict(self) -> dict:
         out: dict = {"path": self.path, "ref": self.ref, "warnings": self.warnings}
         if self.slug:
             out["slug"] = self.slug
+        if self.input_omitted:
+            out["input_omitted"] = list(self.input_omitted)
         if self.suggestions:
             out["suggestions"] = self.suggestions
         if self.write_feedback:
@@ -336,6 +280,7 @@ class _PreparedNote:
     finish: _NoteFinish | None = None
     #: The domains this note registers; the committer records them as promotions.
     topic_plan: source_taxonomy.TaxonomyPlan | None = None
+    input_omitted: tuple[str, ...] = ()
 
 
 def _plan_navigation(root: Path, entries: Sequence[_NavigationEntry]) -> _NavigationPlan:
@@ -617,6 +562,8 @@ def _legacy_note(
 
     # Apply the type's default status if the caller didn't specify one.
     type_definition = _definition_for_write(vault_root, note_type)
+    if type_definition.key != note_type.strip().casefold():
+        note_type = type_definition.key
     if status is None:
         status = type_definition.statuses[0]
 
@@ -653,6 +600,8 @@ def _legacy_note(
                     missing=["project" if e.key == project else "projects"],
                     reason=str(e),
                 ) from e
+            except ValueError as e:
+                raise NoteError("INVALID_NOTE", ["project"], str(e)) from e
         else:
             registry = _load_keys(vault_root)
             for cand in candidates:
@@ -678,6 +627,11 @@ def _legacy_note(
                         missing=["project" if cand == project else "projects"],
                         reason=str(e),
                     ) from e
+                except (
+                    project_keys_module.UnreadableProjectKeysError,
+                    project_keys_module.NoPlaceForProjectKeyError,
+                ) as e:
+                    raise NoteError("INVALID_NOTE", ["project"], str(e)) from e
                 except ValueError:
                     # Invalid slug — fall through to validation which will reject.
                     pass
@@ -1006,6 +960,7 @@ def _legacy_note(
         suggestions=corpus_suggestions,
         write_feedback=write_feedback,
         slug=filename_slug,
+        input_omitted=adjusted_arguments.get("input_omitted", ()),
     )
 
 
@@ -1031,7 +986,7 @@ def _definition_for_write(vault_root: Path, note_type: Any) -> note_types.NoteTy
     and a deprecated type's refusal names the type to write instead.
     """
     basis = note_types.Basis(vault_root)
-    definition = basis.resolve(note_type).require()
+    definition = basis.resolve_input(note_type).require()
     reason = note_types.write_refusal(basis, note_type, definition)
     if reason is not None or definition is None:
         raise NoteError("INVALID_NOTE", ["note_type"], reason or "")
@@ -1087,7 +1042,7 @@ def _validate(
     reasons: list[str] = []
 
     basis = basis or note_types.Basis(vault_root)
-    resolution = basis.resolve(note_type)
+    resolution = basis.resolve_input(note_type)
     if not resolution.available:
         raise note_types.unavailable_error(unassigned=resolution.unassigned)
     refusal = note_types.write_refusal(basis, note_type, resolution.note_type)
@@ -1162,6 +1117,8 @@ def _validate(
                 ),
             )
         if projects:
+            if adjust is not None and any(named != project for named in projects):
+                adjust["input_omitted"] = ("projects",)
             reasons.append(
                 f"{note_type} uses singular `project`, not `projects`; "
                 "the `projects` arg was ignored"
@@ -1175,6 +1132,8 @@ def _validate(
                 f"{note_type} takes plural `projects`; `project` was applied as projects: [{project}]"
             )
         elif project:
+            if adjust is not None and project not in (projects or ()):
+                adjust["input_omitted"] = ("project",)
             reasons.append(
                 f"{note_type} uses plural `projects`, not `project`; the `project` arg was ignored"
             )
@@ -1608,15 +1567,15 @@ def _medium_folder(medium: str) -> str:
 _FIELD_LINES: Mapping[str, Callable[[Any], str | None]] = MappingProxyType(
     {
         "started": lambda value: f"started: {value}",
-        "duration": lambda value: f'duration: "{value}"',
+        "duration": lambda value: f"duration: {yaml_json(str(value))}",
         "concluded": lambda value: f"concluded: {value}" if value else None,
         "outcome": lambda value: f"outcome: {yaml_scalar(value)}" if value else None,
         "n": lambda value: f"n: {value if value is not None else 1}",
-        "hypothesis": lambda value: f'hypothesis: "{value}"' if value else None,
+        "hypothesis": lambda value: f"hypothesis: {yaml_json(str(value))}" if value else None,
         "recorded": lambda value: f"recorded: {value}" if value else None,
         "published": lambda value: f"published: {value if value else 'null'}",
-        "host": lambda value: f'host: "{value}"' if value else None,
-        "editor": lambda value: f'editor: "{value}"' if value else None,
+        "host": lambda value: f"host: {yaml_json(str(value))}" if value else None,
+        "editor": lambda value: f"editor: {yaml_json(str(value))}" if value else None,
         "severity": lambda value: f"severity: {value}" if value else None,
         "pattern_type": lambda value: f"pattern_type: {value}" if value else None,
     }
@@ -1679,7 +1638,7 @@ def _render_note(
     if summary is not None:
         lines.append(f"summary: {yaml_scalar(summary)}")
     if topics is not None:
-        lines.append("topics: [" + ", ".join(yaml_scalar(topic) for topic in topics) + "]")
+        lines.append("topics: " + yaml_flow_list(topics))
     if sensitivity:
         lines.append(f"{sensitivity_classes.FIELD}: {yaml_flow_list(sensitivity)}")
 
@@ -1717,7 +1676,7 @@ def _render_note(
     if sources:
         lines.append("sources:")
         for s in sources:
-            lines.append(f'  - "[[{s}]]"')
+            lines.append(f"  - {header_links.link_value(s)}")
     else:
         lines.append("sources: []")
 
@@ -2054,7 +2013,7 @@ def _frontmatter_lines(fields: Mapping[str, str | Sequence[str]]) -> str:
         if isinstance(value, str):
             lines.append(f"{key}: {yaml_scalar(value)}")
         else:
-            lines.append(f"{key}: [" + ", ".join(yaml_scalar(item) for item in value) + "]")
+            lines.append(f"{key}: " + yaml_flow_list(value))
     return "\n".join(lines)
 
 
@@ -2237,7 +2196,9 @@ def note(
         # The replaced page already holds these keys, so they register nothing and ask for no decision.
         topics = list(_carried_topics)
     type_basis = note_types.Basis(root)
-    type_definition = type_basis.resolve(note_type).require()
+    type_definition = type_basis.resolve_input(note_type).require()
+    if type_definition is not None and type_definition.key != note_type.strip().casefold():
+        note_type = type_definition.key
     if status is None:
         status = type_definition.statuses[0] if type_definition is not None else "active"
 
@@ -2375,6 +2336,7 @@ def note(
         resolver=link_snapshot if has_links else None,
         title=title,
         identity=identity,
+        planned=_path_date is not None and draft_id is not None,
     )
     if token_value is None:
         note_path = _resolve_path(
@@ -2485,7 +2447,7 @@ def note(
         verbatim_body=_verbatim_body,
     )
     if _supersedes_target is not None:
-        marker = f'supersedes: "[[{_supersedes_target}]]"'
+        marker = f"supersedes: {header_links.link_value(_supersedes_target)}"
         if marker not in source:
             boundary = source.find("\n---\n", 4)
             if boundary == -1:
@@ -2649,6 +2611,7 @@ def note(
                 destination,
                 encoded_token,
                 topic_plan=topic_plan,
+                input_omitted=adjusted_arguments.get("input_omitted", ()),
             )
     # Feedback shares the candidate's selected definitions, without a post-commit page reread.
     feedback_registry = semantic_contract._authored_relations(
@@ -2691,6 +2654,7 @@ def note(
             navigation,
             finish,
             topic_plan,
+            adjusted_arguments.get("input_omitted", ()),
         )
     commit_started = time.perf_counter()
     from . import writer_lease
@@ -2723,6 +2687,7 @@ def note(
         committed=committed,
         commit_ms=(time.perf_counter() - commit_started) * 1000.0,
         total_started=write_started,
+        input_omitted=adjusted_arguments.get("input_omitted", ()),
     )
 
 
@@ -2737,6 +2702,7 @@ def _finish_note(
     committed: semantic_writes.CreationCommit,
     commit_ms: float,
     total_started: float,
+    input_omitted: tuple[str, ...] = (),
 ) -> NoteResult:
     """Answer for one committed note: the advisory sweep, the write feedback and the result."""
     from . import writer_lease
@@ -2816,6 +2782,7 @@ def _finish_note(
         feedback,
         committed.as_dict(),
         slug=finish.slug,
+        input_omitted=input_omitted,
     )
 
 
@@ -2880,6 +2847,7 @@ def commit_prepared_notes(
                     committed=outcome,
                     commit_ms=commit_ms,
                     total_started=started,
+                    input_omitted=item.input_omitted,
                 )
             )
         except Exception as error:  # noqa: BLE001 - after the write a failure is this note's own outcome

@@ -4,6 +4,11 @@ The lock file is runtime coordination state, not authority or durable vault
 content.  A process-local ``RLock`` handles threads and nested command helpers;
 an OS lock on the stable file handles separate processes.  The operating system
 releases the latter when a process exits, so a leftover file is harmless.
+
+A server removes the files of a lock that nothing uses (`mutation_lock_sweep`).
+A lock therefore counts as taken only while the locked file is still the file at
+its path (`_lock_file_in_place`): a waiter may hold the handle of a removed file,
+whose lock excludes nobody that opens the path afterwards.
 """
 
 from __future__ import annotations
@@ -40,6 +45,11 @@ else:
 
 _DEFAULT_TIMEOUT_SECONDS = 5.0
 _DEFAULT_POLL_INTERVAL_SECONDS = 0.025
+#: A hold refreshes the modification time of its lock file once that time is older than this. It must stay well below
+#: `mutation_lock_sweep.IDLE_SECONDS`, so that a lock in use never looks idle.
+LOCK_FILE_REFRESH_SECONDS = 24 * 60 * 60.0
+#: How often a probe opens a lock file again when each one it locked had left its path.
+_REOPEN_LIMIT = 5
 _BUSY_ERRNOS = frozenset({errno.EACCES, errno.EAGAIN, errno.EDEADLK})
 _SAFE_LABEL = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 DEFAULT_LONG_HOLDER_SECONDS = 30.0
@@ -2168,6 +2178,25 @@ def _note_acquire_attempt(state: _LocalLockState) -> None:
         state.acquire_attempts += 1
 
 
+def lock_folder(state_root: Path) -> Path:
+    """The folder of every mutation lock under one runtime state root."""
+    return state_root / "mutation-locks"
+
+
+def lock_name(identity: str) -> str:
+    """The digest that names the lock files of one canonical identity (`canonical_mutation_identity`)."""
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+def companion_paths(lock_path: Path) -> tuple[Path, Path, Path]:
+    """The metadata mutex, the holder record and the waiters sidecar beside one lock file."""
+    return (
+        lock_path.with_name(f"{lock_path.stem}.metadata.lock"),
+        lock_path.with_name(f"{lock_path.stem}.holder.json"),
+        _waiters_lock_path(lock_path),
+    )
+
+
 def _waiters_lock_path(lock_path: Path) -> Path:
     """The sidecar that carries a boundary's cross-process waiter signal."""
     return lock_path.with_name(f"{lock_path.stem}.waiters.lock")
@@ -2190,8 +2219,13 @@ def _raise_waiter_signal(state: _LocalLockState) -> None:
         return
     handle = None
     try:
-        handle = _open_lock_handle(_waiters_lock_path(state.lock_path))
+        sidecar = _waiters_lock_path(state.lock_path)
+        handle = _open_lock_handle(sidecar)
         fcntl.flock(handle.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+        if not _lock_file_in_place(handle, sidecar):
+            # No probe would find this signal. The next poll raises it on a new file.
+            handle.close()
+            return
     except OSError:
         if handle is not None:
             handle.close()
@@ -2217,20 +2251,22 @@ def _another_process_waits(lock_path: Path) -> bool:
     The caller holds no shared lock of its own, so an exclusive try fails only for
     another process. A success is released at once by closing the descriptor. A
     sidecar that does not exist or cannot be probed reports no waiter, which keeps
-    today's behaviour for an advisory signal.
+    today's behaviour for an advisory signal. A sidecar that left its path says
+    nothing about the waiters of the file that is there now, so it is opened again.
     """
-    try:
-        descriptor = os.open(
-            _waiters_lock_path(lock_path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-        )
-    except OSError:
-        return False
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError as exc:
-        return exc.errno in _BUSY_ERRNOS
-    finally:
-        os.close(descriptor)
+    sidecar = _waiters_lock_path(lock_path)
+    for _ in range(_REOPEN_LIMIT):
+        try:
+            probe = open(sidecar, "rb", opener=lambda name, flags: os.open(name, flags | getattr(os, "O_NOFOLLOW", 0)))
+        except OSError:
+            return False
+        with probe:
+            try:
+                fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if _lock_file_in_place(probe, sidecar):
+                    return False
+            except OSError as exc:
+                return exc.errno in _BUSY_ERRNOS
     return False
 
 
@@ -2413,6 +2449,12 @@ def _state_for(lock_path: Path) -> _LocalLockState:
         return state
 
 
+def lock_names_used_here() -> frozenset[str]:
+    """The lock names that this process has held, waited for or probed since it started."""
+    with _LOCAL_STATES_GUARD:
+        return frozenset(path.stem for path in _LOCAL_STATES)
+
+
 def current_thread_holds_boundary() -> bool:
     """Whether this thread holds any mutation boundary in this process.
 
@@ -2467,6 +2509,42 @@ def _open_lock_handle(path: Path) -> BinaryIO:
     return handle
 
 
+def _lock_file_in_place(handle: BinaryIO, path: Path, *, refresh: bool = False) -> bool:
+    """Whether the file that ``handle`` just locked is still the file at ``path``.
+
+    Ask after each lock that was taken, before it counts: a sweep can remove the file between the
+    open and the lock, and then the lock excludes nobody that opens the path afterwards. A true
+    answer stays true while the lock is held, because a sweep removes only a file that it locked.
+
+    On POSIX the device and the inode decide, for one `fstat` and one `stat`. On Windows the
+    operating system gives the guarantee and nothing is compared: Python opens a file without
+    FILE_SHARE_DELETE, so a file with an open handle can be neither removed nor renamed.
+
+    ``refresh`` renews a modification time older than `LOCK_FILE_REFRESH_SECONDS`, so that a lock
+    in use never becomes idle. Windows needs none, because nothing is swept there.
+    """
+    if os.name == "nt":
+        return True
+    held = os.fstat(handle.fileno())
+    try:
+        current = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    if not os.path.samestat(held, current):
+        return False
+    if refresh and time.time() - held.st_mtime > LOCK_FILE_REFRESH_SECONDS:
+        try:
+            os.utime(handle.fileno())
+        except OSError:
+            # The lock stands without it, and the sweep still removes no lock that is held.
+            logger.debug("could not refresh a mutation lock file", exc_info=True)
+    return True
+
+
+class _LockFileReplaced(Exception):
+    """The locked file is no longer the file at its path, so its lock counts for nothing."""
+
+
 class _Contended(Exception):
     """A `try_hold` found the boundary held by someone else."""
 
@@ -2505,11 +2583,8 @@ class VaultMutationCoordinator:
         self.vault_path = (
             state_paths.resolved_vault_path(vault_or_cell) if isinstance(vault_or_cell, os.PathLike) else None
         )
-        digest = hashlib.sha256(self.identity.encode("utf-8")).hexdigest()
-        lock_root = self.state_root / "mutation-locks"
-        self.lock_path = lock_root / f"{digest}.lock"
-        self.metadata_lock_path = lock_root / f"{digest}.metadata.lock"
-        self.metadata_path = lock_root / f"{digest}.holder.json"
+        self.lock_path = lock_folder(self.state_root) / f"{lock_name(self.identity)}.lock"
+        self.metadata_lock_path, self.metadata_path, _waiters = companion_paths(self.lock_path)
         self.timeout_seconds = timeout_seconds
         self.poll_interval_seconds = poll_interval_seconds
         self.long_holder_seconds = long_holder_seconds
@@ -2843,13 +2918,30 @@ class VaultMutationCoordinator:
             try:
                 with _waiting(state, holder_kind):
                     try:
-                        self._acquire_boundary(
-                            handle, metadata_handle, deadline, request_id, operation, holder_kind,
-                            wait_start=wait_start,
-                            publish_holder_metadata=publish_holder_metadata,
-                            waiter_state=state,
-                            probe=probe,
-                        )
+                        reopened = False
+                        while True:
+                            try:
+                                self._acquire_boundary(
+                                    handle, metadata_handle, deadline, request_id, operation, holder_kind,
+                                    wait_start=wait_start,
+                                    publish_holder_metadata=publish_holder_metadata,
+                                    waiter_state=state,
+                                    probe=probe,
+                                )
+                                break
+                            except _LockFileReplaced:
+                                handle.close()
+                                metadata_handle.close()
+                            if reopened:
+                                # The first new pair is tried at once, also past the deadline: a try
+                                # waits for nothing. Later ones keep to the wait's own bound and pace.
+                                remaining = deadline - time.monotonic()
+                                if remaining <= 0:
+                                    raise _Contended() if probe else self._refused(wait_start)
+                                time.sleep(min(self.poll_interval_seconds, remaining))
+                            reopened = True
+                            handle = self._open_lock_file(self.lock_path)
+                            metadata_handle = self._open_lock_file(self.metadata_lock_path)
                     finally:
                         # Before `_waiting` ends, so the signal never outlives the count.
                         _drop_waiter_signal(state)
@@ -3076,7 +3168,16 @@ class VaultMutationCoordinator:
         local = _snapshot_state(state, emit_warning=True)
         if local["state"] == "held":
             return local
+        for _ in range(_REOPEN_LIMIT):
+            try:
+                return self._probe_os_boundary()
+            except _LockFileReplaced:
+                continue
+        # Each file it locked had left its path, so nothing proves that the boundary is free.
+        return _unknown_external_holder()
 
+    def _probe_os_boundary(self) -> dict[str, object]:
+        """Probe the lock files once; `_LockFileReplaced` when one of them left its path."""
         metadata_handle = self._open_lock_file(self.metadata_lock_path)
         try:
             mutation_handle = self._open_lock_file(self.lock_path)
@@ -3107,8 +3208,12 @@ class VaultMutationCoordinator:
                     )
                     return _holder_snapshot(holder, verified=False)
                 return _unknown_external_holder()
+            if not _lock_file_in_place(metadata_handle, self.metadata_lock_path):
+                raise _LockFileReplaced()
             mutation_locked = _try_os_lock(mutation_handle)
             if mutation_locked:
+                if not _lock_file_in_place(mutation_handle, self.lock_path):
+                    raise _LockFileReplaced()
                 _clear_holder_metadata(self.metadata_path)
                 return {"state": "free"}
             holder = _read_holder_metadata(self.metadata_path)
@@ -3165,6 +3270,10 @@ class VaultMutationCoordinator:
         waits here, and the caller drops it. Only the thread that polls the OS lock can raise it, so
         a machine hold that polls with a writer queued behind it on the local guard raises it for
         that writer. A signal always means a writer.
+
+        Raises `_LockFileReplaced`, with both locks released, when a file it locked is no longer the
+        one at its path; the caller opens the files again. While the boundary is held, a sweep can
+        take neither file away, so the release needs no such check.
         """
         while True:
             try:
@@ -3178,7 +3287,12 @@ class VaultMutationCoordinator:
             acquired = False
             try:
                 try:
+                    if not _lock_file_in_place(metadata_handle, self.metadata_lock_path):
+                        raise _LockFileReplaced()
                     acquired = _try_os_lock(handle)
+                    if acquired and not _lock_file_in_place(handle, self.lock_path, refresh=True):
+                        # The caller closes the handle, which releases the lock.
+                        raise _LockFileReplaced()
                 except OSError as exc:
                     raise self._lock_unavailable(exc) from None
                 if acquired:
@@ -3351,21 +3465,26 @@ def lock_file_is_held(path: Path) -> bool:
     """Whether a process holds the OS lock on an existing lock file. It never creates the file.
 
     A file that cannot be opened or probed counts as held: the caller moves state only on proof that nothing holds it.
+    A free lock on a file that left its path proves nothing about the file that is there now, so that one is asked.
     """
-    try:
-        handle = path.open("r+b")
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
-    with handle:
+    for _ in range(_REOPEN_LIMIT):
         try:
-            if not _try_os_lock(handle):
-                return True
-            _release_os_lock(handle)
+            handle = path.open("r+b")
+        except FileNotFoundError:
+            return False
         except OSError:
             return True
-    return False
+        with handle:
+            try:
+                if not _try_os_lock(handle):
+                    return True
+                in_place = _lock_file_in_place(handle, path)
+                _release_os_lock(handle)
+            except OSError:
+                return True
+        if in_place:
+            return False
+    return True
 
 
 #: The label a holder record carries when its value was not recorded; readers treat it as absent.

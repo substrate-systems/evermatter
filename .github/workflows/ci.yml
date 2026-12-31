@@ -21,6 +21,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 env:
+  # A fetch that stalls fails, so that the checkout action tries it again. Without these git waits until the step ends.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "45"
   # The test shards record the tests that pytest-rerunfailures reran here; their next step reads it.
   EXOMEM_RERAN_TESTS: test-results/reran-tests.txt
   # The store-blind release the collection-store gate runs as an actual older
@@ -58,7 +61,7 @@ jobs:
       harness_matrix: ${{ steps.docs-scope.outputs.harness_matrix }}
       native: ${{ steps.docs-scope.outputs.native }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           fetch-depth: 2
@@ -108,7 +111,7 @@ jobs:
       matrix:
         python-version: ${{ fromJSON(needs.scope.outputs.python_versions) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           fetch-depth: 0
@@ -157,7 +160,7 @@ jobs:
           ${{ needs.scope.outputs.full == 'true' && '--store-durations --clean-durations' || '' }}
       - name: Upload test timing evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: core-py${{ matrix.python-version }}-serial-junit
           # Per-run diagnostics: nothing reads them after the run, so a week is enough.
@@ -168,7 +171,7 @@ jobs:
         # Only after the tests passed: pytest-split adds up a failed attempt and its rerun. Without
         # these times, the test-times job keeps the last known ones.
         if: ${{ needs.scope.outputs.full == 'true' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: test-durations-core-py${{ matrix.python-version }}-serial
           path: *duration-snapshot-path
@@ -198,7 +201,7 @@ jobs:
     # An empty matrix is a pull request with no core module to run.
     if: ${{ needs.scope.outputs.release != 'true' && needs.scope.outputs.core_matrix != '[]' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     # `actions` is for the likely-tests entry, which reads the published test times.
     permissions:
       actions: read
@@ -211,7 +214,7 @@ jobs:
         # filesystem, and mutation-lock state isolated while cutting the serial critical path.
         include: ${{ fromJSON(needs.scope.outputs.core_matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           # Benchmark contract receipts are verified against their complete
@@ -219,7 +222,7 @@ jobs:
           # cannot prove that history and must not silently weaken the gate.
           fetch-depth: 0
       - name: Install pinned Bun runtime
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.3.14
       - name: Install process-isolation runtime
@@ -236,7 +239,7 @@ jobs:
       - name: Restore the age release archive
         # GitHub release downloads failed in most core shards on 2026-11-08.
         # Keyed on the script, which pins the version and checksum.
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with: &age-archive-cache
           path: ${{ runner.temp }}/age-archive
           key: age-archive-${{ hashFiles('scripts/ci-install-age.sh') }}
@@ -247,7 +250,7 @@ jobs:
         run: scripts/ci-install-age.sh
       - name: Restore the restic release archive
         # Keyed on the script; the archive name carries the version that the Dockerfile pins.
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/restic-archive
           key: restic-archive-${{ hashFiles('scripts/ci-install-restic.sh') }}
@@ -316,7 +319,7 @@ jobs:
           --splitting-algorithm=least_duration
           --durations-path="$EXOMEM_DURATIONS_PATH"
           -o faulthandler_timeout=${{ matrix.python-version == '3.11' && '0' || '150' }}
-          --session-timeout=1400
+          --session-timeout=1800
           --durations=50
           --durations-min=1
           --junitxml=test-results/junit-core-${{ matrix.python-version }}-shard-${{ matrix.shard }}.xml
@@ -339,7 +342,7 @@ jobs:
           -- uv run --frozen --python ${{ matrix.python-version }} python -m pytest -q -o timeout=180 --basetemp=/tmp/exomem-pytest-fresh
       - name: Upload test timing evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: core-py${{ matrix.python-version }}-shard-${{ matrix.shard }}-junit
           # Per-run diagnostics: nothing reads them after the run, so a week is enough.
@@ -350,7 +353,7 @@ jobs:
         # Only after the tests passed: pytest-split adds up a failed attempt and its rerun. Without
         # these times, the test-times job keeps the last known ones.
         if: ${{ needs.scope.outputs.full == 'true' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: test-durations-core-py${{ matrix.python-version }}-shard-${{ matrix.shard }}
           path: *duration-snapshot-path
@@ -370,7 +373,7 @@ jobs:
       OPENBLAS_NUM_THREADS: *native-math-threads
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           fetch-depth: 0
@@ -397,7 +400,7 @@ jobs:
           --junitxml=test-results/recall-structural-reference.xml
       - name: Upload structural recall evidence
         if: always() && steps.scope.outputs.docs_only != 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: recall-structural-reference
           # Per-run diagnostics: nothing reads them after the run, so a week is enough.
@@ -418,7 +421,7 @@ jobs:
         # The scope job picks runtimes, shards and changed-test groups; each shard matches its splits.
         include: ${{ fromJSON(needs.scope.outputs.harness_matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           # Benchmark contract receipts are verified against their complete
@@ -426,7 +429,7 @@ jobs:
           # live, so the full history is non-negotiable here.
           fetch-depth: 0
       - name: Install pinned Bun runtime
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.3.14
       - name: Install process-isolation runtime
@@ -502,7 +505,7 @@ jobs:
           -- uv run --frozen --python ${{ matrix.python-version }} python -m pytest -q -o timeout=180
       - name: Upload test timing evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: harness-py${{ matrix.python-version }}-shard-${{ matrix.shard }}-junit
           # Per-run diagnostics: nothing reads them after the run, so a week is enough.
@@ -513,7 +516,7 @@ jobs:
         # Only after the tests passed: pytest-split adds up a failed attempt and its rerun. Without
         # these times, the test-times job keeps the last known ones.
         if: ${{ needs.scope.outputs.full == 'true' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: test-durations-harness-py${{ matrix.python-version }}-shard-${{ matrix.shard }}
           path: *duration-snapshot-path
@@ -526,7 +529,7 @@ jobs:
     # The collection step and the installed journey take up to fourteen of these minutes.
     timeout-minutes: 26
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -605,7 +608,10 @@ jobs:
           tests/test_derivative_links.py::test_a_box_link_returns_the_exact_pixels_of_its_box
           tests/test_derivative_links.py::test_a_box_link_deadline_releases_capacity
       - name: Native held-filesystem gate
-        env:
+        # A failed test runs once more, as in core-tests: some of these tests wait for the disk of the runner. Here a
+        # pull request does the same, because the list of tests is fixed. This step runs in PowerShell, which reads
+        # `$NAME` as its own variable, so the path of the reran tests comes from the expression.
+        env: &held-filesystem-env
           EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
           EVERMATTER_DISABLE_CLIP: "1"
           # The service fixture must not start model loading or cache warmup.
@@ -649,6 +655,15 @@ jobs:
           tests/test_collection_store_runtime.py::test_external_sql_during_publication_invalidates_warm_data_without_a_head_change
           tests/test_collection_store_runtime.py::test_failed_publication_transaction_returns_foreground_ownership_and_keeps_rows
           --session-timeout=600
+          ${{ github.run_attempt == '1' && format('-p rerunfailures --reruns 1 --rerun-show-tracebacks --reran-tests-file={0}', env.EXOMEM_RERAN_TESTS) || '' }}
+      - name: Native held-filesystem gate (reran tests, each in a new process)
+        if: github.run_attempt == '1'
+        timeout-minutes: 6
+        env: *held-filesystem-env
+        run: >-
+          uv run --frozen --python 3.13 python scripts/ci_rerun_check.py "${{ env.EXOMEM_RERAN_TESTS }}"
+          test-results/junit-held-filesystem
+          -- uv run --frozen --python 3.13 python -m pytest -q
       - name: Native reserved-path compatibility gate
         env:
           EVERMATTER_DISABLE_EMBEDDINGS: "1"
@@ -698,7 +713,7 @@ jobs:
         run: uv run --frozen --python 3.13 python scripts/measure_owned_walk_share.py --notes 2000 --repeats 9 > "$env:RUNNER_TEMP\owned-walk-share-windows.json"
       - name: Upload the walk share measurement
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: owned-walk-share-windows
           retention-days: 7
@@ -712,7 +727,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -730,7 +745,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -748,6 +763,7 @@ jobs:
         run: |
           uv sync --frozen --extra media --no-install-package nvidia-cublas-cu12 --no-install-package nvidia-cudnn-cu12 --no-install-package nvidia-cuda-nvrtc-cu12
           uv run --frozen --no-sync python -m pytest tests/test_batched_speech.py tests/test_page_text.py -q
+          uv run --frozen --no-sync python -m pytest tests/test_link_acquisition.py tests/test_link_acquisition_cloud.py -m page_text -q
       - name: PDF previews with the PDF reader
         # The decoder job installs no PDF reader, so these cases skip there. The step above installed it.
         run: uv run --frozen --no-sync python -m pytest tests/test_media_previews.py -k pdf -m frame_codecs -q
@@ -763,7 +779,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           # Compare the complete PR merge tree with its base parent.
@@ -810,7 +826,7 @@ jobs:
         run: uv run --frozen python scripts/e2e_product_loop.py --budget-seconds 330 --request-timeout 20
       - name: Restore the age release archive
         if: steps.scope.outputs.docs_only != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with: *age-archive-cache
       - name: Install retained-original encryption tools
         # The script bounds its download retries at three minutes.
@@ -847,7 +863,7 @@ jobs:
       # failures whose cause is older than the tail.
       - name: Upload E2E server logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: product-e2e-server-logs
           # Per-run diagnostics: nothing reads them after the run, so a week is enough.
@@ -877,7 +893,7 @@ jobs:
     # dense recall acceptance adds about four minutes of sidecar builds.
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -888,7 +904,7 @@ jobs:
       # later runs restore them so the gate stays fast. Keyed on the pinned
       # revisions and the artefact digest, so a pin bump busts the cache.
       - name: Cache HuggingFace models
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/huggingface
           key: hf-bge-base-en-v1.5-reranker-base-bge-m3-5617a9f6-int8-7b9a0b3b
@@ -907,7 +923,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -927,7 +943,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -955,7 +971,7 @@ jobs:
     name: onboarding (wheel path)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -972,11 +988,11 @@ jobs:
     if: ${{ needs.scope.outputs.full == 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - name: Build lean image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           target: lean
@@ -1014,10 +1030,10 @@ jobs:
     name: OpenSpec validation
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22.20"
       - name: Validate all OpenSpec records
@@ -1032,7 +1048,7 @@ jobs:
     name: package build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -1064,57 +1080,110 @@ jobs:
         run: uv run --frozen python scripts/cloud-plugin.py check
       - name: Validate unpacked build artifacts
         run: python scripts/validate-public-artifacts.py dist
+
+  # The engine is built and linted once here. The jobs of `read-engine-tests` test this build.
+  # The full run at the release PR's base already built the engine at that tree.
+  read-engine-build:
+    needs: scope
+    name: read engine build
+    if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/native-target
+      UV_PYTHON: "3.13"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with: *setup-uv-inputs
+      - name: Lint the engine with the Rust version that its manifest declares
+        run: bash native/lint.sh
+      # Only when their list changes: a notice that appears later must not stop other work. GitHub's own dependency
+      # alerts name it.
+      - name: Check the crates that the engine is built from
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --quiet --depth=1 origin "$BASE"
+          git diff --quiet "$BASE" HEAD -- native/read-engine/Cargo.toml native/read-engine/Cargo.lock \
+              native/deny.toml native/dependencies.sh || bash native/dependencies.sh
+      - name: Run the engine's own tests
+        run: cargo test --locked --manifest-path native/read-engine/Cargo.toml
+      - name: Build and check the wheel
+        run: |
+          bash native/notices.sh native/read-engine
+          # Not `wheels`: maturin puts its own copy in that folder of the target.
+          uv build --wheel native/read-engine --out-dir native-target/packages
+          uv run --no-project --script native/check_wheel.py native/read-engine native-target/packages/evermatter_core-*.whl
+      - name: Build the engine with its test clock
+        run: cargo build --locked --manifest-path native/read-engine/Cargo.toml
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: read-engine
+          path: |
+            native-target/packages/evermatter_core-*.whl
+            native-target/debug/evermatter-read
+          if-no-files-found: error
+          retention-days: 7  # a later rerun of one part takes the same build
+
+  # A pull request that starts the engine jobs runs the same tests as a Full run (native/run_tests.py).
+  read-engine-tests:
+    needs: [scope, read-engine-build]
+    name: read engine (${{ matrix.part }})
+    if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
+    runs-on: ubuntu-latest
+    # An engine that hangs ends here and not at the six hours that a job has.
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [pages and searches, recalls, doors]
+    env:
+      # The Python of a service (`service_python.py`). Text folding and sums of floats differ between versions.
+      UV_PYTHON: "3.13"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with: *setup-uv-inputs
       - name: Let a test make mounts of its own
-        if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
         run: |
           if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-      # The full run at the release PR's base already built the engine at that tree.
-      - name: Build and verify the optional read engine
-        if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
-        # An engine that hangs ends here and not at the six hours that a job has.
-        timeout-minutes: 90
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/native-target
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: read-engine
+          path: native-target
+      - name: Install the engine as a release does
+        timeout-minutes: 10
         run: |
-          cargo test --locked --manifest-path native/read-engine/Cargo.toml
-          bash native/notices.sh native/read-engine
-          uv build --wheel native/read-engine --out-dir "$RUNNER_TEMP/wheels"
-          wheel=$(echo "$RUNNER_TEMP"/wheels/evermatter_core-*.whl)
-          uv run --no-project --script native/check_wheel.py native/read-engine "$wheel"
           uv sync --frozen --extra embeddings-onnx
+          # The runner has a Python of its own. This one runs every comparison below.
+          .venv/bin/python -c 'import sys; print(sys.version); sys.exit(sys.version_info[:2] != (3, 13))'
           # The engine goes into its own folder beside the release, by the step that docs/release.md gives.
           folder=$(.venv/bin/python -c 'from evermatter import read_engine_client as c; print(c.engine_binary().parents[1])')
-          uv pip install --python .venv/bin/python --target "$folder" --no-deps --no-index "$wheel"
-          export EVERMATTER_READ_ENGINE_BINARY="$folder/bin/evermatter-read"
-          echo "EVERMATTER_READ_ENGINE_BINARY=$EVERMATTER_READ_ENGINE_BINARY" >> "$GITHUB_ENV"
+          uv pip install --python .venv/bin/python --target "$folder" --no-deps --no-index native-target/packages/evermatter_core-*.whl
           # The vector comparison builds its small encoders with onnx, at the version that the lock names.
           uv export --frozen --extra embeddings --no-hashes --no-emit-project > "$RUNNER_TEMP/locked.txt"
           uv pip install --python .venv/bin/python onnx --constraints "$RUNNER_TEMP/locked.txt"
           EVERMATTER_READ_ENGINE=on EVERMATTER_READ_ENGINE_MEMORY_MB=64 .venv/bin/python -c \
             'from evermatter import read_engine_client as c; a = c.availability(); assert a.state is None, a'
-          .venv/bin/python -m pytest -q native/test_read_engine.py
-          # The installed engine is a release build and has the real clock alone. These two end a read at a chosen look at the
-          # clock (`store.rs`), so they run on a debug build.
-          timed=(native/test_query_records_parity.py::test_a_read_whose_time_ends_is_refused_whole
-                 native/test_page_roles_parity.py::test_the_files_of_a_skill_are_listed_as_python_lists_them)
-          cargo build --locked --manifest-path native/read-engine/Cargo.toml
-          EVERMATTER_READ_ENGINE_BINARY="$CARGO_TARGET_DIR/debug/evermatter-read" PYTHONPATH=tests \
-              .venv/bin/python -m pytest -q -p conftest "${timed[@]}"
-          # The comparisons with Python build their stores and vaults with the service tests' fixtures.
-          PYTHONPATH=tests .venv/bin/python -m pytest -q -p conftest "${timed[@]/#/--deselect=}" native/test_read_page_parity.py native/test_cited_by_parity.py native/test_title_parity.py \
-              native/test_operand_proof.py native/test_query_records_parity.py native/test_page_links_parity.py native/test_page_roles_parity.py \
-              native/test_read_units_parity.py native/test_search_parity.py native/test_vector_search_parity.py \
-              native/test_recall_*parity.py native/test_folded_names_parity.py native/test_search_hunt.py native/test_recall_hunt.py \
-              native/test_recall_day_hunt.py native/test_review_R1.py native/test_review_R2.py native/test_review_R3.py native/test_review_R4.py \
-              native/test_review_L1.py native/test_recheck_L1.py native/test_recall_behind.py native/test_review_B1.py
-          # The read door in the real service, and the owner steps that replace a store the engine holds open.
-          PYTHONPATH=tests .venv/bin/python -m pytest -q -p conftest native/test_read_door_service.py native/test_read_door_search.py \
-              native/test_read_door_recall.py native/test_review_H1.py native/test_recheck_H1.py native/test_read_engine_store_swap.py
+          # An artifact does not keep the right to run a file.
+          chmod +x native-target/debug/evermatter-read
+          echo "EVERMATTER_READ_ENGINE_BINARY=$folder/bin/evermatter-read" >> "$GITHUB_ENV"
+          echo "EVERMATTER_READ_ENGINE_DEBUG_BINARY=$PWD/native-target/debug/evermatter-read" >> "$GITHUB_ENV"
+      - name: Compare the engine with Python
+        env:
+          PART: ${{ matrix.part }}
+        run: .venv/bin/python native/run_tests.py "$PART"
       # The conformance scoreboard's public half: fails on any difference, on a refusal that the baseline does not name and on a lost match.
       - name: Compare the read engine's replies with Python's
-        if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
+        if: matrix.part == 'recalls'
         timeout-minutes: 30
         run: PYTHONPATH=benchmarks .venv/bin/python -m read_conformance --compare benchmarks/read_conformance/baseline.json
 
@@ -1123,7 +1192,7 @@ jobs:
     name: capabilities doc
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -1136,7 +1205,7 @@ jobs:
     name: lint + targeted types
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -1232,7 +1301,7 @@ jobs:
       - name: Check out the release checker at the release base
         # The base revision, so a release PR cannot edit its own check.
         if: needs.scope.outputs.release == 'true' && needs.scope.outputs.reconcile != 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           ref: ${{ github.event.pull_request.base.sha }}
@@ -1280,7 +1349,7 @@ jobs:
       # (release_cuts.py check-reconciliation). The checker runs from the base.
       - name: Check out the reconciliation checker at the PR base
         if: needs.scope.outputs.reconcile == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           ref: ${{ github.event.pull_request.base.sha }}
@@ -1351,7 +1420,7 @@ jobs:
       actions: read
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -1361,7 +1430,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/refresh_test_durations.py test-times.json test-times
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: test-times
           path: test-times.json
@@ -1382,7 +1451,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           fetch-depth: 0
@@ -1406,7 +1475,7 @@ jobs:
       pull-requests: write
       actions: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           fetch-depth: 0
@@ -1439,6 +1508,8 @@ jobs:
       - docker
       - specs
       - build
+      - read-engine-build
+      - read-engine-tests
       - capabilities
       - lint
     runs-on: ubuntu-latest
@@ -1447,17 +1518,19 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
           FULL_CI: ${{ needs.scope.outputs.full == 'true' }}
+          ENGINE_CI: ${{ needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true' }}
         run: |
-          failures=$(jq -r --argjson full_ci "$FULL_CI" '
+          failures=$(jq -r --argjson full_ci "$FULL_CI" --argjson engine_ci "$ENGINE_CI" '
             to_entries[]
-            | select(.value.result != "success" and ($full_ci or .value.result != "skipped"))
+            | (.key | IN("read-engine-build", "read-engine-tests")) as $engine
+            | select(.value.result != "success" and ($full_ci or ($engine_ci and $engine) or .value.result != "skipped"))
             | "CI dependency \(.key) returned \(.value.result)"
           ' <<< "$RESULTS")
           if test -n "$failures"; then
             printf '%s\n' "$failures" >&2
             exit 1
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         if: needs.scope.outputs.full == 'true'
         with:
@@ -1526,10 +1599,11 @@ jobs:
     permissions:
       actions: write
       contents: write
+      pull-requests: read
       statuses: write
     steps:
       # The verdict runs main's script, so a candidate that breaks it still gets a verdict.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           ref: main

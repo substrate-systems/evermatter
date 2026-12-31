@@ -1,0 +1,73 @@
+{
+  "about": "A category search with three matches, as the tree before this change answers it; the change must give the same bytes.",
+  "base": "c933be818d",
+  "reply": {
+    "hits": [
+      {
+        "category": "shop_goal",
+        "excerpt": "shopgoals statement 0",
+        "kind": "observation",
+        "parent_path": "Knowledge Base/Notes/shop-goals.md",
+        "parent_status": "active",
+        "parent_title": "shop-goals",
+        "parent_type": "insight",
+        "parent_updated": "2026-11-03",
+        "result_type": "semantic_unit",
+        "source_anchor": "shopgoals0",
+        "unit_ref": "evermatter://memory/2c58cc27-a6bf-5250-9d4a-0292302b36c0#shopgoals0"
+      },
+      {
+        "category": "shop_goal",
+        "excerpt": "shopgoals statement 1",
+        "kind": "observation",
+        "parent_path": "Knowledge Base/Notes/shop-goals.md",
+        "parent_status": "active",
+        "parent_title": "shop-goals",
+        "parent_type": "insight",
+        "parent_updated": "2026-11-03",
+        "result_type": "semantic_unit",
+        "source_anchor": "shopgoals1",
+        "unit_ref": "evermatter://memory/2c58cc27-a6bf-5250-9d4a-0292302b36c0#shopgoals1"
+      },
+      {
+        "category": "shop_goal",
+        "excerpt": "shopgoals statement 2",
+        "kind": "observation",
+        "parent_path": "Knowledge Base/Notes/shop-goals.md",
+        "parent_status": "active",
+        "parent_title": "shop-goals",
+        "parent_type": "insight",
+        "parent_updated": "2026-11-03",
+        "result_type": "semantic_unit",
+        "source_anchor": "shopgoals2",
+        "unit_ref": "evermatter://memory/2c58cc27-a6bf-5250-9d4a-0292302b36c0#shopgoals2"
+      }
+    ],
+    "total": 3,
+    "total_exact": true,
+    "user_summary": "Found 3 matches."
+  },
+  "request": {
+    "categories": [
+      "shop_goal"
+    ],
+    "query": ""
+  },
+  "vault": {
+    "aims": [
+      "aim",
+      12,
+      null
+    ],
+    "rules": [
+      "rule",
+      4,
+      null
+    ],
+    "shop-goals": [
+      "shop_goal",
+      3,
+      null
+    ]
+  }
+}
