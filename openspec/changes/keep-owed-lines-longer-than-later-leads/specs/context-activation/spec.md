@@ -535,3 +535,13 @@ part, in that order, whose rule it meets.
 #### Scenario: An item retracted from its plan
 - **WHEN** a dated item or row is retracted
 - **THEN** the next agenda does not list it
+
+### Requirement: A row to raise outlives the owed lines
+
+A cut reply SHALL keep every agenda row that the agenda marks to raise, with its dates, in each form of the agenda that still shows rows. The unmarked rows SHALL give up their dates and leave before such a row does.
+
+#### Scenario: A busy day in a reply that is cut
+
+- **WHEN** the agenda marks some rows to raise and holds others without a mark, and the reply is cut
+- **THEN** each marked row stands whole beside the rule on raising it
+- **AND** an unmarked row may stand without its dates or be counted

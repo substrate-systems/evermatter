@@ -452,7 +452,9 @@ def test_of_two_replies_the_better_one_lacks_less_of_what_the_cut_keeps_longest(
 
 
 def test_a_row_found_by_its_name_decides_before_a_wish_and_its_call_before_the_first_lead() -> None:
-    """The short form of the rows is their collection with the call that reads them, and the whole form has the row too."""
+    """The short form of the rows is their collection with the call that reads them, and the whole form has the row too.
+
+    The turn names the row, so it is worth every lead but the first."""
     packet = _whole_packet(rules=2)
     packet["records"] = {**packet["records"], "entries": [
         {**entry, "matched": {"title": "rice"}, "reached_by": records_digest.ROW_NAME} for entry in packet["records"]["entries"]]}
@@ -462,7 +464,7 @@ def test_a_row_found_by_its_name_decides_before_a_wish_and_its_call_before_the_f
     call, first_lead, second_lead, row, wishes = (work._lacks({**work.full, part: level}, packet) for part, level in (
         ("records", 0), ("task_context", 0), ("task_context", 2), ("records", 1), ("stance", 0)))
 
-    assert call > first_lead > second_lead > row > wishes > ()
+    assert call > first_lead > row > second_lead > wishes > ()
 
 
 def _named_rows(*collections: str, said: str, bare: Iterable[str] = ()) -> dict[str, Any]:

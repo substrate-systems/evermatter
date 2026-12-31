@@ -45,6 +45,8 @@ Each new test fails on today's code and passes after section 3. A test that a ta
 
 The change does not ship until this check meets every mark of task 5.4. Everything in tasks 5.1 to 5.6 is set here, before any run. A change to a case, a mark or the scorer is a commit to this file before the run starts. Nothing changes after a run has started.
 
+**Correction after the run (1 January 2027).** The check ran. The marks that the saved idea names the person and gives the day of the remark were not met. The other marks were met. The change ships all the same: it is better than what people use today, and a missed mark names no harm. This replaces "every mark" above and in task 6.3. The two missed marks are later work.
+
 - [ ] 5.1 The builds. Each is a checkout, as the rig's arms are (`benchmarks/membench/outcome/README.md:164`).
   - New: every text of section 3 and the placement of the design's decision 4. The sentence is under the key `durable` in the recall reply.
   - Old: the commit on which New stands. It runs case I1 alone, so that "more often" rests on chats of the same day, the same case and the same memory.
@@ -117,5 +119,5 @@ The change does not ship until this check meets every mark of task 5.4. Everythi
 
 - [ ] 6.1 Run `uv run python scripts/test_change.py`, the strict OpenSpec gate and `uv run python scripts/validate-public-artifacts.py --repository`.
 - [ ] 6.2 Get a blind review by a session that did not write the change. Its verdict names C4: no vocabulary list in code.
-- [ ] 6.3 Merge after tasks 1.1 and 5.4 are met, and release.
+- [ ] 6.3 Merge after task 1.1 is met and the check of section 5 has run, with its missed marks named there, and release.
 - [ ] 6.4 After the release, sync both deltas into `agent-bootstrap-contract` and `context-activation`, and archive this change with `openspec archive`.

@@ -110,7 +110,7 @@ _AGENDA_COUNTS = ("available", "reason", "day", "counts", "cut", "unchecked")  #
 #: Its rows for the day, and what each keeps in its short form.
 _DAY_ROWS, _DAY_ROW = ("today", "overdue"), ("title", "state", "id")  # nosemgrep: ep-word-set -- closed fields of the agenda block.
 #: What it keeps for the day: all but the rows that wait, that come in the next days, that ended, and that were agreed.
-_AGENDA_DAY = (*_AGENDA_COUNTS, "plans", "closed_left_out", *_DAY_ROWS)  # nosemgrep: ep-word-set -- closed fields of the agenda block.
+_AGENDA_DAY = (*_AGENDA_COUNTS, "plans", "closed_left_out", "raise_rule", *_DAY_ROWS)  # nosemgrep: ep-word-set -- closed fields of the agenda block.
 
 _SAYS_CUT = "This reply was cut to fit."
 _LIMIT_CUT = "This reply was cut to fit max_chars. What `omitted` names may still be in memory: "
@@ -777,12 +777,17 @@ def _marks(block: Any) -> bool:
     return isinstance(block, Mapping) and "raise_rule" in block
 
 
+def _raised(row: Any) -> bool:
+    """Whether the agenda marks this row. The rows of some parts are bare titles."""
+    return isinstance(row, Mapping) and bool(row.get("raise"))
+
+
 def _agenda_in(block: Any, form: int) -> Any:
     """The agenda in a form that keeps the rows to raise: without the other dated rows, then without the agreed
     follow-ups too."""
     if not _marks(block):
         return block
-    dated = {part: [row for row in block[part] if row.get("raise")] for part in agenda.PARTS if isinstance(block.get(part), list)}
+    dated = {part: [row for row in block[part] if _raised(row)] for part in agenda.PARTS if isinstance(block.get(part), list)}
     gone = sum(len(block[part]) - len(rows) for part, rows in dated.items())
     if form == _MARKED:
         short = {key: value for key, value in block.items() if key not in dated}
@@ -808,7 +813,7 @@ def _later_rows(block: Any) -> list[tuple[str, int]]:
                 places.append((name, 0))
                 continue
             # A row to raise never leaves by a step, so it takes no place.
-            places += [(name, index) for index in range(sum(not row.get("raise") for row in rows))]
+            places += [(name, index) for index in range(sum(not _raised(row) for row in rows))]
     return places
 
 
@@ -817,7 +822,7 @@ def _day_in_short(block: Any) -> Any:
     if not isinstance(block, Mapping):
         return block
     return {name: [
-                row if row.get("raise") else {key: row[key] for key in _DAY_ROW if key in row} for row in part
+                row if _raised(row) else {key: row[key] for key in _DAY_ROW if key in row} for row in part
             ] if name in _DAY_ROWS else part
             for name, part in block.items()}
 
@@ -847,10 +852,10 @@ def _agenda_less(
         if name in kept:
             short[name] = part
         elif isinstance(part, list):
-            raised = marked and any(row.get("raise") for row in part)
+            raised = marked and any(_raised(row) for row in part)
             if count or raised:
                 others = itertools.count()
-                short[name] = [row for row in part if (marked and row.get("raise")) or next(others) < count]
+                short[name] = [row for row in part if (marked and _raised(row)) or next(others) < count]
         elif count:
             short[name] = _fewer_follow_ups(part, count)
         if name in agenda.PARTS and isinstance(part, list):
