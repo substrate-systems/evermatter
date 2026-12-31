@@ -29,6 +29,7 @@ A keep-secret save SHALL be a `save_source` call with `keep_secret: true`, or a 
 
 - **WHEN** an agent sends the option to another save, or a save cuts a value out of typed text
 - **THEN** the reply names `save_source` with the option as the call that keeps it
+- **AND** a call that was refused for the option keeps no copy of the text
 
 #### Scenario: The secret stands in the title too
 
@@ -61,7 +62,7 @@ A Markdown file whose front matter sets `kept_on_request` SHALL be refused as Ev
 
 ### Requirement: Only the owner's read of the page shows a kept secret
 
-Every command except `read_page` SHALL show a marked page by its title and reference, and no text from it. A `read_page` by a restricted caller SHALL do the same. A page that a keep-secret save makes SHALL hold a random value that no reply shows, and no digest of its text, so that no hash tells its text.
+Every command except `read_page` SHALL show a marked page by its title and reference, and no text from it. A `read_page` by a restricted caller SHALL do the same. A page that a keep-secret save makes SHALL hold a random value that no reply shows, and no digest of its text, so that no hash tells its text. No reply SHALL show a digest that was made from the page without that value.
 
 #### Scenario: A search finds the page
 
