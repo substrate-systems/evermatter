@@ -180,6 +180,7 @@ def test_a_cloud_memory_offers_no_face_operation_and_names_none(cell):
     assert help_for("faces.set", local, vault_root=vault)
 
 
+@pytest.mark.reads_repository_docs
 def test_the_public_page_lists_every_operation_that_the_list_leaves_out_with_its_reason():
     page = (Path(__file__).parents[1] / "docs" / "openai-tool-list.md").read_text(encoding="utf-8")
     listed = {}
