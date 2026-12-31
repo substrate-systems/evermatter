@@ -395,8 +395,11 @@ def require_free_for_new_vault(vault_root: Path) -> None:
     """Refuse a new vault that this process or its path cannot give a store of its own, before ``init`` writes a file.
 
     The store keeps the pages of a vault whose folder a person removed. A new vault at that path would take over
-    a store that does not match it. An install with a configured coordinator keeps the answers it had.
+    a store that does not match it. An `init` that a kill ended before it made a store leaves only its lease
+    database, which the next one goes on with. An install with a configured coordinator keeps the answers it had.
     """
+    from .collection_store import connection
+
     database = database_path(vault_root)
     if _LOCAL is None and os.environ.get("EVERMATTER_WRITER_LEASE_URL", "").strip():
         return
@@ -404,10 +407,13 @@ def require_free_for_new_vault(vault_root: Path) -> None:
         raise OpError(
             OTHER_VAULT, "This Evermatter process already has another vault open, so it cannot create one.",
             "Restart Evermatter, then create the new vault.")
-    if fenced_vault(database) is not None:
+    if fenced_vault(database) is not None and (
+            fenced_vaults(database) or connection.store_path(vault_root).exists()):
         raise OpError(
             LEFTOVER_STORE, "An earlier vault in this folder left its saved pages in Evermatter's store.",
-            f"Choose another folder for the new vault, or first move {database.parent} away, which holds those pages.")
+            "If you moved or renamed that vault's folder, open it in its new place first with "
+            "`EVERMATTER_VAULT_PATH=NEW_FOLDER evermatter read_memory index.md`, and then create this one. Otherwise "
+            f"choose another folder for the new vault, or first move {database.parent} away, which holds those pages.")
 
 
 @contextmanager

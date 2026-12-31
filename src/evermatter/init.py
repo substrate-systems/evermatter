@@ -420,10 +420,13 @@ def _existing_layout(vault_root: Path) -> Layout | None:
     is absent. A `_Schema/` at the vault root with no record refuses (`LayoutError`).
     """
     resolved = layout.inspect(vault_root)
-    wrapper = managed_root(vault_root, layout=Layout.NESTED)
-    if resolved.record is not None or wrapper.exists() or _store_mode(vault_root):
+    if _files_hold_a_vault(vault_root, resolved) or _store_mode(vault_root):
         return resolved.layout
     return None
+
+
+def _files_hold_a_vault(vault_root: Path, resolved: layout.Resolved) -> bool:
+    return resolved.record is not None or managed_root(vault_root, layout=Layout.NESTED).exists()
 
 
 def layout_for(vault_root: Path) -> tuple[Layout, bool]:
@@ -504,7 +507,11 @@ def init_vault(
     The process is bound to the vault's layout from here on, so the callers that
     follow read the same managed root.
     """
+    from . import embedded_lease
+
     vault_root = Path(vault_root)
+    if own_coordinator and not _files_hold_a_vault(vault_root, layout.inspect(vault_root)):
+        embedded_lease.require_free_for_new_vault(vault_root)
     existing = _existing_layout(vault_root)
     wanted = None if vault_layout is None else Layout(vault_layout)
     if existing is not None and wanted is not None and wanted is not existing:
@@ -517,10 +524,6 @@ def init_vault(
     chosen = NEW_VAULT_LAYOUT if existing is None and wanted is None else existing or wanted
     if force and _store_mode(vault_root):
         return _overlay_in_store(vault_root)
-    from . import embedded_lease
-
-    if own_coordinator and existing is None:
-        embedded_lease.require_free_for_new_vault(vault_root)
     vault_root.mkdir(parents=True, exist_ok=True)
     fresh_vault = existing is None
     if fresh_vault and chosen is Layout.ROOT:

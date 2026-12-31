@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -22,6 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 from test_managed_collections_migration import OPERATOR_SECRET, coordinator_url  # noqa: F401
+from test_setup_wizard import Recorder, _setup
 
 from evermatter import __main__ as cli
 from evermatter import adoption_run, embedded_lease, state_paths, writer_lease
@@ -494,15 +496,30 @@ def test_a_failed_move_to_the_store_leaves_a_usable_vault_on_files_and_says_so(c
     availability.require_servable(clean)
 
 
-def test_init_refuses_a_folder_whose_earlier_vault_left_its_store(clean, monkeypatch, capsys):
-    """Defect: init wrote a scaffold over an earlier vault that had gone back to files, and stopped with an internal code."""
-    monkeypatch.setattr(embedded_lease, "fenced_vault", lambda database: "local-earlier")
+@pytest.mark.parametrize("left", ["nothing", "an empty folder"])
+def test_init_refuses_a_folder_whose_earlier_vault_left_its_store(clean, tmp_path, capsys, left):
+    """Defect: where a person had deleted the vault's folder, init said that it "already holds a vault" and to use
+    --force, which refused too. The refusal now names what it found, and what it says to do works."""
+    assert cli._init_main(["--vault", str(clean)]) == 0
+    shutil.rmtree(clean)
+    if left == "an empty folder":
+        clean.mkdir()
+    capsys.readouterr()
+    state = state_paths.vault_state_dir(clean)
 
-    assert cli._init_main(["--vault", str(clean)]) == 1
+    for flags in ([], ["--force"]):
+        assert cli._init_main(["--vault", str(clean), *flags]) == 1
+        said = capsys.readouterr().err
+        assert "earlier vault" in said and str(state) in said and "--force" not in said
+    assert not clean.exists() or not any(clean.iterdir())
 
-    said = capsys.readouterr().err
-    assert "earlier vault" in said and str(state_paths.vault_state_dir(clean)) in said
-    assert not clean.exists()
+    code, said = _setup(clean, tmp_path / "home", Recorder(), skip_claude_register=True)
+    assert code == 1 and "earlier vault" in said
+
+    embedded_lease.reset_local_for_tests()  # setup ended, and the owner moves the folder that the refusal names
+    state.rename(state.with_name("kept-by-the-owner"))
+    assert cli._init_main(["--vault", str(clean)]) == 0
+    assert mode.store_mode_active(clean)
 
 
 def test_the_process_that_asked_first_takes_the_lease_first_and_a_dead_one_stops_asking(tmp_path, monkeypatch):
