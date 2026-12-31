@@ -706,13 +706,20 @@ def test_a_look_up_runs_each_unfinished_check_once(
     _serve(vault, warm_managed_cell)
     _keep(monkeypatch)
     ran: list[str] = []
+    real = audit.audit
+
+    def run(*args, **kwargs):
+        if threading.current_thread().name != "exomem-review-pass":
+            ran.extend(kwargs["categories"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(audit, "audit", run)
     cut = {"relation_debt", "stale_review", "question_aging"}
     with request_scope(OWNER), _a_pass_that_cannot_finish(monkeypatch, cut):
         _hold(vault)
         # Two of the unfinished checks flag the page, so the look-up needs both, and the default union lacks the third.
         shown = _item(_list(vault, categories=["relation_debt", "stale_review"]), old)
-        real = audit.audit
-        monkeypatch.setattr(audit, "audit", lambda *args, **kwargs: ran.extend(kwargs["categories"]) or real(*args, **kwargs))
+        ran.clear()
         decided = _decide(vault, surface, shown)
 
     assert decided["state"] == "dismissed"
@@ -732,7 +739,7 @@ def test_a_list_that_is_not_complete_gives_no_number_of_all_its_items(
 
     assert listed["shown"] == 2 and listed["total"] is None and listed["truncated"] is None
     assert "More are not shown; raise `limit`" in listed["note"]
-    assert " of " not in listed["note"]
+    assert not any(character.isdigit() for character in listed["note"].replace("top 2 review", ""))
 
 
 def test_a_list_that_no_background_review_covers_does_not_send_the_person_to_the_next_one(
