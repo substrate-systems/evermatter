@@ -15,8 +15,10 @@ pauses the job as ``partial``/``authority_lost``. The bound login stays valid
 past its first access token (openspec ``import-job-login-grant``): only the end
 of the login ends the job, and a session store that cannot be read, or collection
 rows that wait for their lineage proof, pause it as ``store_unavailable``, never as
-a loss. The deadlines are a governance authorization session's expiry and, where
-the service cannot recheck a login without a live request, a one-hour window; each
+a loss. A Cloud login can be rechecked only inside a request, so its job rests on
+the serving cell and the one-hour window, and a continuation needs a live login.
+The deadlines are a governance authorization session's expiry and, where the
+service cannot recheck a login without a live request, a one-hour window; each
 pauses the job as ``time_cap``.
 Ambient service or owner authority never imports for a job, another principal
 never inherits a job, and a deadline is renewed only by the bound principal's
@@ -62,6 +64,7 @@ from .. import (
     __version__,
     archive_members,
     auth_sessions,
+    cloud_cell,
     item_keys,
     mutation_lock,
     records,
@@ -2768,14 +2771,18 @@ _WINDOW, _SESSION = "window", "authorization_session"
 
 
 def _message(
-    state: str, reason: str | None, deadline: tuple[int, str] | None, code: str | None = None
+    state: str, reason: str | None, deadline: tuple[int, str] | None, code: str | None = None, *, cloud: bool = False
 ) -> str | None:
-    """What an agent repeats to the person: a running job without a deadline, and each pause the job's own limits cause.
+    """What an agent repeats to the person: a running job without a deadline or with the Cloud window, and each pause
+    the job's own limits cause.
 
     `code` is the code of the pause's recorded error, if any.
     """
     if state == "running" and deadline is None:
         return "This import runs until it finishes, while the login that started it stays valid."
+    if state == "running" and cloud and deadline[1] == _WINDOW:
+        return ("This import stops after one hour if it is not finished. "
+                "Any connected app can continue it from the same row.")
     if reason == "authority_lost" and code == governance.RowsUnassessed.CODE:
         return (f"Rows already in this collection have unknown sensitivity classes, so this login cannot add rows "
                 f"there. To resume, {governance.RowsUnassessed.REPAIR}; then a continuation resumes it from the same "
@@ -2868,7 +2875,8 @@ def _status(writer, job: _Job, mode: str, **extra: Any) -> dict[str, Any]:
         position.update(member=checkpoint["member"], member_row=checkpoint["member_row"])
     if "members" in bound:
         exported["members"] = {"selected": len(bound["members"]["sha256"]), **progress["members"]}
-    message = _message(state, reason, deadline, (error or {}).get("code"))
+    message = _message(state, reason, deadline, (error or {}).get("code"),
+                       cloud=cloud_cell.is_cloud_issuer_family(job.binding["principal"]["issuer_family"]))
     total = bound["members"]["bytes"] if "members" in bound else bound["bytes"]
     if deadline:
         limit = {"expires_at": _iso(deadline[0])}
@@ -3017,8 +3025,9 @@ def _snapshot(writer):
 def _grant(writer, job: _Job, operation) -> None:
     """The bound principal's authority now, short of proving the source bytes; else _Lost.
 
-    The checks are the bound login (``origin_login_state``: its access token's own
-    expiry does not count), a live (never extended) authorization session, the
+    The checks are the bound login (``background_login_state``: its access token's own
+    expiry does not count, and a Cloud login holds while its cell serves), a live
+    (never extended) authorization session, the
     collection's complete-state mutation rule, the bound store and declaration
     (``_holds``) and release of the exact bound source digest. A session store that
     cannot be read raises ``_Unreadable``, and collection rows that wait for their
@@ -3027,13 +3036,9 @@ def _grant(writer, job: _Job, operation) -> None:
     ``_RowsUnassessed`` after the other losses, which name the more basic repair.
     """
     bound = job.binding
-    login = auth_sessions.origin_login_state_sync(job.principal())
+    login = auth_sessions.background_login_state(job.principal())
     if login is auth_sessions.OriginLogin.NOT_VALID:
         raise _Lost
-    issuer = bound["principal"]["issuer_family"]
-    if issuer and issuer.startswith("cloud-cell:"):
-        if not principal_module.cloud_owner_binding_matches(issuer.removeprefix("cloud-cell:")):
-            raise _Lost
     session = bound["principal"]["session"]
     if session is not None and _now() >= session["expires_at"]:
         raise _Lost
@@ -4694,6 +4699,11 @@ def _continue(root: Path, writer, collection: str, request: _Request) -> dict[st
     }
     _proofs(writer).pop(job.id, None)
     try:
+        who = job.principal()
+        # A batch cannot recheck this login, so without a live proof here a stored binding could renew itself forever.
+        if (not auth_sessions.origin_revalidates_in_background(who)
+                and auth_sessions.origin_login_state_sync(who) is not auth_sessions.OriginLogin.VALID):
+            raise _Lost
         with _snapshot(writer):
             _authorize(writer, job, prove=True)
     except _RowsUnassessed:

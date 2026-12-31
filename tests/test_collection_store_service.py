@@ -2795,6 +2795,29 @@ def test_an_import_started_before_a_restart_completes_on_the_restarted_service(s
                     database=tmp_path / "coordinator.sqlite") == ("complete", 60)
 
 
+def test_a_running_import_writes_nothing_while_the_vault_serves_read_only(service, monkeypatch):
+    """Defect: the mode refuses new calls only, so a job that began before it kept adding rows to the vault."""
+    root = service.root
+    monkeypatch.setattr(capability, "RELEASED", ON)
+    write_source(root, ndjson({"title": f"Imported {i}", "count": i} for i in range(60)), SOURCE)
+    advance, ticked = runtime.StoreServer._import_tick, threading.Event()
+    monkeypatch.setattr(runtime.StoreServer, "_import_tick", lambda self: runtime.IMPORT_IDLE_SECONDS)
+    job = imported(root, mode="start", source_ref=SOURCE, format="ndjson", mapping=MAPPING)
+
+    def observed(self):
+        due = advance(self)
+        ticked.set()
+        return due
+
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+    monkeypatch.setattr(runtime.StoreServer, "_import_tick", observed)
+    assert ticked.wait(30)
+    held = imported(root, mode="status", continuation=job["continuation"])
+    monkeypatch.delenv("EVERMATTER_VAULT_READ_ONLY")
+    _until(lambda: imported(root, mode="status", continuation=job["continuation"])["state"] == "complete")
+    assert (held["state"], held["rows"]["imported"]) == ("running", 0)
+
+
 def test_import_status_polling_does_not_restart_blocked_summary_publication(service, monkeypatch):
     """Progress checks must not make the store actor repeatedly wait on a busy vault."""
     import threading

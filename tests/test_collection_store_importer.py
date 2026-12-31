@@ -8,6 +8,7 @@ reference for which rows carry a source-local day and which are flagged.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import json
@@ -2225,48 +2226,133 @@ def test_a_job_without_a_login_the_service_can_recheck_keeps_the_one_hour_window
     assert call(store, who, mode="start", continuation=job["continuation"])["state"] == "running"
 
 
-def test_a_cloud_cells_login_keeps_the_one_hour_window(store, monkeypatch):
-    """A job keyed on having an origin session drops the window for a login only the gateway can vouch for."""
-    from evermatter import cloud_cell, cloud_origin
+_CELL = "abcdefghijklmnop"
 
-    setup(store)
-    small(monkeypatch, rows=2)
-    cell = "abcdefghijklmnop"
+
+def _cloud_cell(monkeypatch, cell=_CELL):
+    """Serve as this Cloud cell."""
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", cell)
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", "example-credential-" * 3)
-    request = cloud_origin.RequestOrigin(cloud_origin.Origin(
-        tenant_id="tenant-1", cell_id=cell, client_id="gateway-client", grant_id="grant-1",
-        family_id="family-1", resource="https://cloud.example.test"), None)
-    with cloud_origin.bound(request):
-        who = cloud_origin.with_origin(RequestPrincipal(
-            audience_id="owner", surface="mcp", issuer_family=cloud_cell.issuer_family(cell)))
+
+
+@contextlib.contextmanager
+def _cloud_call(client="gateway-client"):
+    """One forwarded request of an app, as the principal its proof gives; the proof ends with the request."""
+    from evermatter import cloud_cell, cloud_origin
+
+    with cloud_origin.bound(cloud_origin.RequestOrigin(cloud_origin.Origin(
+        tenant_id="tenant-1", cell_id=_CELL, client_id=client, grant_id=f"grant-of-{client}",
+        family_id=f"family-of-{client}", resource="https://cloud.example.test"), None)):
+        yield cloud_origin.with_origin(RequestPrincipal(
+            audience_id="owner", surface="mcp", issuer_family=cloud_cell.issuer_family(_CELL)))
+
+
+def test_a_cloud_import_finishes_after_the_request_that_started_it(store, monkeypatch):
+    """A batch runs with no request, so a job that asks for a request's login proof stops at its first batch."""
+    setup(store)
+    small(monkeypatch)
+    _cloud_cell(monkeypatch)
+    with _cloud_call() as who:
         job = start(store, who)
-        run(store, max_batches=1)
-        assert "expires_at" in status(store, job, who)["window"]
-        _hours_later(monkeypatch, 1.1)
-        run(store)
-        paused = status(store, job, who)
+    run(store, max_batches=1)
+    with _cloud_call("another-client") as other:
+        seen = status(store, job, other)
+    assert (seen["state"], seen["reason"]) == ("running", None)
+    assert seen["authority"] == "current" and seen["rows"]["imported"] > 0
+    assert seen["message"] == (
+        "This import stops after one hour if it is not finished. Any connected app can continue it from the same row.")
+    run(store)
+    with _cloud_call() as who:
+        done = status(store, job, who)
+    assert (done["state"], done["rows"]["imported"]) == ("complete", len(valid(iter_exercises())))
+    assert count(store.connection) == len(valid(iter_exercises()))
+
+
+def test_a_cloud_cells_login_keeps_the_one_hour_window(store, monkeypatch):
+    """A job keyed on having an origin session drops the window for a login only the gateway can vouch for."""
+    setup(store)
+    small(monkeypatch, rows=2)
+    _cloud_cell(monkeypatch)
+    with _cloud_call() as who:
+        job = start(store, who)
+    run(store, max_batches=1)
+    with _cloud_call() as who:
+        before = status(store, job, who)
+    path = store.handle.path
+    store.handle.close()
+    _hours_later(monkeypatch, 1.1)
+    with connection.open_writer(path, lease_check=lambda: True) as handle:  # a restart does not extend the window
+        run(store, handle=handle)
+        with _cloud_call() as who:
+            paused = status(store, job, who, handle=handle)
+    assert before["state"] == "running"
     assert (paused["state"], paused["reason"]) == ("partial", "time_cap")
+    assert paused["window"]["expires_at"] == before["window"]["expires_at"]
+    assert paused["rows"]["imported"] == before["rows"]["imported"]
+
+
+def test_a_cloud_import_continues_only_from_a_live_login(store, monkeypatch):
+    """Each continuation opens a new hour, so one that rests on the stored binding alone would never end."""
+    setup(store)
+    small(monkeypatch, rows=2)
+    _cloud_cell(monkeypatch)
+    with _cloud_call() as who:
+        job = start(store, who)
+    run(store, max_batches=1)
+    _hours_later(monkeypatch, 1.1)
+    run(store)
+    unproven = refused(call, store, who, mode="start", continuation=job["continuation"])
+    with _cloud_call("another-client") as other:
+        # One app's proof vouches for no other app's login.
+        borrowed = refused(call, store, who, mode="start", continuation=job["continuation"])
+        resumed = call(store, other, mode="start", continuation=job["continuation"])
+    assert [unproven.code, borrowed.code] == ["IMPORT_AUTHORITY_UNAVAILABLE"] * 2
+    assert resumed["state"] == "running"
+    run(store)
+    with _cloud_call() as who:
+        assert status(store, job, who)["state"] == "complete"
+
+
+def test_a_stored_cloud_login_vouches_for_background_work_only(store, monkeypatch):
+    """An upload or a session check that accepts the stored login would accept it after the person signed out."""
+    from evermatter import auth_sessions, cloud_origin
+
+    _cloud_cell(monkeypatch)
+    with _cloud_call() as who:
+        assert auth_sessions.origin_login_state_sync(who) is auth_sessions.OriginLogin.VALID
+    assert not cloud_origin.matches(who)
+    assert auth_sessions.origin_login_state_sync(who) is auth_sessions.OriginLogin.NOT_VALID
+    assert auth_sessions.origin_login_state_sync(who, require_owner=True) is auth_sessions.OriginLogin.NOT_VALID
+    assert auth_sessions.background_login_state(who) is auth_sessions.OriginLogin.VALID
+
+
+def test_a_cloud_import_with_a_login_gains_nothing_in_another_cell(store, monkeypatch):
+    """A stored login that vouches for itself would let a copied job write in the cell that received the copy."""
+    setup(store)
+    small(monkeypatch)
+    _cloud_cell(monkeypatch)
+    with _cloud_call() as who:
+        job = start(store, who)
+    run(store, max_batches=1)
+    before = count(store.connection)
+    _cloud_cell(monkeypatch, "ponmlkjihgfedcba")
+    run(store)
+    assert count(store.connection) == before > 0
+    _cloud_cell(monkeypatch)
+    with _cloud_call() as who:
+        lost = status(store, job, who)
+    assert (lost["state"], lost["reason"]) == ("partial", "authority_lost")
 
 
 def test_a_batch_that_loses_authority_as_its_window_closes_stays_authority_lost(store, monkeypatch):
     """A run window names the pause only when the clock itself ended the job, not a real loss."""
-    from evermatter import cloud_cell, cloud_origin
     from evermatter.governance import principal as principal_module
 
     setup(store)
     small(monkeypatch, rows=2)
-    cell = "abcdefghijklmnop"
-    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
-    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", cell)
-    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_TOKEN", "example-credential-" * 3)
-    request = cloud_origin.RequestOrigin(cloud_origin.Origin(
-        tenant_id="tenant-1", cell_id=cell, client_id="gateway-client", grant_id="grant-1",
-        family_id="family-1", resource="https://cloud.example.test"), None)
-    with cloud_origin.bound(request):
-        who = cloud_origin.with_origin(RequestPrincipal(
-            audience_id="owner", surface="mcp", issuer_family=cloud_cell.issuer_family(cell)))
+    _cloud_cell(monkeypatch)
+    with _cloud_call() as who:
         job = start(store, who)
         run(store, max_batches=1)
         batch = importer()._batch

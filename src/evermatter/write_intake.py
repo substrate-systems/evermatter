@@ -817,22 +817,6 @@ def restore_principal(record: Mapping[str, Any]) -> Any:
     )
 
 
-def login_state(principal: Any) -> Any:
-    """The background recheck of the login behind a save, as the collection importer runs it."""
-    from .governance import principal as principal_module
-
-    login = auth_sessions.OriginLogin.VALID
-    # A Cloud cell's gateway proves its login per request, so outside one only the binding below applies.
-    if auth_sessions.origin_revalidates_in_background(principal):
-        login = auth_sessions.origin_login_state_sync(principal)
-    issuer = principal.issuer_family
-    if login is not auth_sessions.OriginLogin.NOT_VALID and cloud_cell.is_cloud_issuer_family(issuer):
-        # A Cloud owner's authority holds only while this process serves the cell that granted it.
-        if not principal_module.cloud_owner_binding_matches(issuer.removeprefix(cloud_cell.issuer_family(""))):
-            return auth_sessions.OriginLogin.NOT_VALID
-    return login
-
-
 def surface_record() -> dict[str, Any] | None:
     from . import capabilities
 
@@ -2495,7 +2479,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
             raise OpError("INTAKE_COMMAND_UNKNOWN", f"no command named {claim.command}",
                           "Send the save again through a current tool.")
         principal = stack.enter_context(replay_scope(claim.principal))
-        login = login_state(principal)
+        login = auth_sessions.background_login_state(principal)
         if login is auth_sessions.OriginLogin.UNREADABLE:
             return (QUEUED, LOGIN_UNREADABLE)
         if login is auth_sessions.OriginLogin.NOT_VALID:
@@ -3800,7 +3784,8 @@ class Admission:
 
         try:
             record = json.loads(row["principal"])
-            if not isinstance(record, Mapping) or login_state(restore_principal(record)) is not sessions.OriginLogin.NOT_VALID:
+            if (not isinstance(record, Mapping)
+                    or sessions.background_login_state(restore_principal(record)) is not sessions.OriginLogin.NOT_VALID):
                 return False
         except Exception:  # noqa: BLE001 - an unreadable login keeps the earlier save queued
             log.debug("write intake could not read the login of an earlier queued save", exc_info=True)
@@ -6023,7 +6008,7 @@ def _admit_login(principal: RequestPrincipal) -> bool:
     """Admit a new save from this login: True when the issuer verified it, False when its check could not finish.
 
     A login found not valid is refused. One whose check could not finish is admitted all the same, because the
-    drainer verifies it before the replay (`login_state`) and a refusal here drops the save.
+    drainer verifies it before the replay (`auth_sessions.background_login_state`) and a refusal here drops the save.
     """
     state = _admission_state(principal)
     if state is auth_sessions.OriginLogin.UNREADABLE:

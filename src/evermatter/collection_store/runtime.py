@@ -5117,10 +5117,14 @@ class StoreServer:
 
     def _import_tick(self):
         """Advance running import jobs for one step budget; returns the seconds until the next tick."""
+        from .. import serving_vault
         from . import capability, derived_rows, importer
         from .preview import preview_store
 
         if self.runtime is None or self._idle_released() or not capability.records_summary_enabled(self.root):
+            return IMPORT_IDLE_SECONDS
+        if serving_vault.read_only(self.root):
+            # A batch is new vault content, so a running job waits for a process that serves writes.
             return IMPORT_IDLE_SECONDS
         try:
             # A plain read first: an idle store takes no lease and no checkout.
