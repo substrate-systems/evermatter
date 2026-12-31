@@ -2269,6 +2269,22 @@ def test_a_cloud_import_finishes_after_the_request_that_started_it(store, monkey
     assert count(store.connection) == len(valid(iter_exercises()))
 
 
+def test_another_app_stops_a_cloud_import_whose_app_is_gone(store, monkeypatch):
+    """No batch can ask whether the first app is still connected, so its owner needs another way to stop the import."""
+    setup(store)
+    small(monkeypatch)
+    _cloud_cell(monkeypatch)
+    with _cloud_call() as who:
+        job = start(store, who)
+    run(store, max_batches=1)
+    kept = count(store.connection)
+    with _cloud_call("another-client") as other:
+        stopped = call(store, other, mode="cancel", continuation=job["continuation"])
+    run(store)
+    assert (stopped["state"], stopped["reason"]) == ("partial", "cancelled")
+    assert count(store.connection) == kept > 0
+
+
 def test_a_cloud_cells_login_keeps_the_one_hour_window(store, monkeypatch):
     """A job keyed on having an origin session drops the window for a login only the gateway can vouch for."""
     setup(store)
@@ -2343,6 +2359,42 @@ def test_a_cloud_import_with_a_login_gains_nothing_in_another_cell(store, monkey
     with _cloud_call() as who:
         lost = status(store, job, who)
     assert (lost["state"], lost["reason"]) == ("partial", "authority_lost")
+
+
+def clock_passes_while_a_batch_waits(monkeypatch, hours=1.1):
+    """The next batch reads in time, and gets the write lock only after ``hours``."""
+    phase = importer()._phase
+
+    def waits(writer, job, name):
+        phase(writer, job, name)
+        if name == "waiting":
+            _hours_later(monkeypatch, hours)
+
+    monkeypatch.setattr(importer(), "_phase", waits)
+
+
+def test_a_batch_that_waits_past_the_hour_does_not_commit(store, monkeypatch):
+    """A deadline checked only before the read lets a job write long after its hour, behind a slow writer."""
+    setup(store)
+    small(monkeypatch, rows=2)
+    _cloud_cell(monkeypatch)
+    with _cloud_call() as who:
+        job = start(store, who)
+    run(store, max_batches=1)
+    before = _rows_and_checkpoint(store)
+    with monkeypatch.context() as patched:
+        clock_passes_while_a_batch_waits(patched)
+        run(store)
+        with _cloud_call() as who:
+            paused = status(store, job, who)
+    assert _rows_and_checkpoint(store) == before
+    assert (paused["state"], paused["reason"]) == ("partial", "time_cap")
+    with _cloud_call() as who:
+        assert call(store, who, mode="start", continuation=job["continuation"])["state"] == "running"
+    run(store)
+    with _cloud_call() as who:
+        assert status(store, job, who)["state"] == "complete"
+    assert count(store.connection) == len(valid(iter_exercises()))
 
 
 def test_a_batch_that_loses_authority_as_its_window_closes_stays_authority_lost(store, monkeypatch):

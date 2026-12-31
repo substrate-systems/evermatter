@@ -19,7 +19,7 @@ a loss. A Cloud login can be rechecked only inside a request, so its job rests o
 the serving cell and the one-hour window, and a continuation needs a live login.
 The deadlines are a governance authorization session's expiry and, where the
 service cannot recheck a login without a live request, a one-hour window; each
-pauses the job as ``time_cap``.
+pauses the job as ``time_cap``, and a batch that waited past one does not commit.
 Ambient service or owner authority never imports for a job, another principal
 never inherits a job, and a deadline is renewed only by the bound principal's
 explicit continuation. A batch is
@@ -465,6 +465,14 @@ def _ordered_location_keys(writer, manifest, request: _Request) -> list[str]:
 
 class _Lost(Exception):
     """Authority, source release or lineage no longer holds; the batch must not commit."""
+
+    outcome = "authority_lost"
+
+
+class _TimeUp(_Lost):
+    """The job's deadline passed while its batch was read or waited for the write lock; the batch must not commit."""
+
+    outcome = "time_cap"
 
 
 class _RowsUnassessed(_Lost):
@@ -2828,6 +2836,11 @@ def _deadline_passed(job: _Job) -> bool:
     return deadline is not None and _now() >= deadline[0]
 
 
+def _require_time(job: _Job) -> None:
+    if _deadline_passed(job):
+        raise _TimeUp
+
+
 def _status(writer, job: _Job, mode: str, **extra: Any) -> dict[str, Any]:
     progress, checkpoint, warnings = job.progress, job.checkpoint, {}
     derived = derived_rows.is_derived(writer.connection, job.collection_id)
@@ -3079,11 +3092,15 @@ def _authorize(writer, job: _Job, *, prove: bool) -> Source:
     """Re-resolve the bound principal's authority now; raise _Lost when any part fails.
 
     Beyond ``_grant``, the bytes must match the bound digest: a host without its
-    own proof of them re-hashes them when ``prove`` allows.
+    own proof of them re-hashes them when ``prove`` allows. A commit does not prove
+    them again, and it holds the job to its deadline, which the wait for the write
+    lock can outlast; a loss of authority is named before the deadline.
     """
     operation = writer._fresh_authorization()
     try:
         _grant(writer, job, operation)
+        if not prove:
+            _require_time(job)
         proof = _proofs(writer).get(job.id)
         if proof is None:
             if not prove:
@@ -3839,8 +3856,8 @@ def _lost_now(writer, job: _Job) -> str | None:
         return None
     except _RowsUnassessed:
         return _UNASSESSED
-    except _Lost:
-        return "authority_lost"
+    except _Lost as lost:
+        return lost.outcome
 
 
 def _unassessed(checkpoint: dict) -> dict[str, Any]:
@@ -4007,9 +4024,10 @@ def _step(root: Path, writer, job_id: str) -> str:
             _between(writer, job.id)
     if outcome == _UNASSESSED:
         return _pause(root, writer, job, "authority_lost", _unassessed(job.checkpoint))
+    if outcome == _TimeUp.outcome:
+        return _pause(root, writer, job, outcome)
     if outcome == "authority_lost":
-        # An expired authorization session is the only deadline that also fails a batch's grant
-        # check; a run window that closed mid-batch keeps the reason at the authority actually lost.
+        # An expired authorization session is the only deadline that also fails a batch's grant check.
         session = job.binding["principal"]["session"]
         capped = session is not None and _now() >= session["expires_at"]
         return _pause(root, writer, job, "time_cap" if capped else "authority_lost")
@@ -4027,7 +4045,8 @@ def _step(root: Path, writer, job_id: str) -> str:
 
 
 def _batch(root: Path, writer, job: _Job) -> str:
-    """One batch as the bound principal: ``batch``, ``paused`` (a stop), ``authority_lost`` or ``_UNASSESSED``."""
+    """One batch as the bound principal: ``batch``, ``paused`` (a stop), ``authority_lost``, ``time_cap`` or
+    ``_UNASSESSED``."""
     from .preview import _mutate
 
     _phase(writer, job, "reading")
@@ -4062,6 +4081,8 @@ def _batch(root: Path, writer, job: _Job) -> str:
         batch.columns = None if cells is None else cells.report()
     except _RowsUnassessed:
         return _UNASSESSED
+    except _TimeUp as late:
+        return late.outcome
     except (_Lost, OSError, vault.PathGuardError):
         return "authority_lost"
     sequence = job.checkpoint["batch"]
@@ -4095,8 +4116,8 @@ def _batch(root: Path, writer, job: _Job) -> str:
         return "batch"
     except _RowsUnassessed:
         return _UNASSESSED
-    except _Lost:
-        return "authority_lost"
+    except _Lost as lost:
+        return lost.outcome
     except (collections.CollectionError, vault.PathGuardError):
         if (lost := _lost_now(writer, job)) is not None:
             return lost
@@ -4243,6 +4264,7 @@ def _derived_batch(root: Path, writer, job: _Job, manifest, proof: Source) -> st
 
     def work(conn):
         _phase(writer, job, "writing")
+        _require_time(job)
         undo = None if "row_floor" not in record else derived_rows.Undo(record["row_floor"])
         started = time.perf_counter()
         applied = _derived_apply(conn, goal, batch, manifest, proof.ref, shas, scope=store.write_scope, undo=undo)
