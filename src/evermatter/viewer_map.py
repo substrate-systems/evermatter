@@ -39,6 +39,8 @@ _SECONDS = 3.5
 _DELIVERY_SECONDS = 0.5
 # The inspection leaves this share of the budget to the drawing, so a map cut short still has its nodes.
 _DRAWING_SHARE = 0.3
+# The page list leaves this share of the inspection to the links, so a map cut short still has lines between its nodes.
+_LINKS_SHARE = 0.5
 _MAX_PAGES = 8000
 _MAX_EDGES = 32000
 _BATCH = 64
@@ -318,6 +320,9 @@ def _viewer_map(
         # The released views serve the map only where the caller's view decides each page; otherwise the map reads
         # the trusted sources and `view.allowed` decides each page, as in file mode.
         store_nodes = store_conn and _decides_by_page(vault_root, purpose)
+        after_the_pages = kept_back
+        if not restricted_store_read:
+            kept_back += max(0.0, budget.remaining() - kept_back) * _LINKS_SHARE
         with cut_at_the_deadline("inspection_pages"):
             while not expired("inspection_pages"):
                 if store_nodes:
@@ -366,6 +371,7 @@ def _viewer_map(
                 if any(t["stage"] == "inspection_pages" for t in result["truncation"]):
                     break
 
+        kept_back = after_the_pages
         # Retain degrees, not a materialized graph. A second bounded read draws only selected edges.
         observed_edges = 0
         edge_after = ("", 0)

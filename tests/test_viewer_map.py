@@ -25,6 +25,7 @@ from test_private_vocabulary_instances import private_instances as private_insta
 from evermatter import (
     commands,
     epistemic_graph,
+    extraction_parts,
     find,
     freshness,
     memory_refs,
@@ -669,6 +670,35 @@ def test_stopped_inspection_never_claims_exact_totals(
     assert result["truncation"]
     assert result["counts"]["drawn_nodes"] == len(result["nodes"])
     assert result["counts"]["drawn_edges"] == len(result["edges"])
+
+
+def test_a_page_list_that_runs_out_of_time_leaves_time_for_the_links(
+    tmp_path: Path, vault_backend, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: counting the pages of a large library used the whole inspection, so its map had nodes and no line."""
+    root = tmp_path / "vault"
+    _small(root)
+    monkeypatch.setattr(viewer_map, "_SECONDS", 60)
+    made, budgets, listed = request_budget.RequestBudget, [], []
+    real = extraction_parts.source_page_for
+
+    def remember(*args, **kwargs):
+        budgets.append(made(*args, **kwargs))
+        return budgets[-1]
+
+    def slow(path):
+        listed.append(path)
+        if len(listed) == 3:  # the last page of `_small`
+            # Half of the time is left: less than the page list must leave, and more than the drawing keeps.
+            budgets[-1].deadline = time.monotonic() + 30
+        return real(path)
+
+    monkeypatch.setattr(viewer_map.request_budget, "RequestBudget", remember)
+    monkeypatch.setattr(extraction_parts, "source_page_for", slow)
+    drawn = commands.op_viewer_map(root)
+    assert {"stage": "inspection_pages", "reason": "deadline", "limit": 60} in drawn["truncation"]
+    assert not [cut for cut in drawn["truncation"] if cut["stage"] == "inspection_edges"]
+    assert drawn["counts"]["observed_edges"] and drawn["edges"]
 
 
 @pytest.mark.parametrize("spent", ["before the inspection", "in the inspection"])
