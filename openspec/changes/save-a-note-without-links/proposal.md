@@ -7,15 +7,16 @@ A person should have to say something once. Today a new or changed note is refus
 - **A page that links to no existing page saves as sent, in the first call.** Its missing link is a warning. The server adds no link and records no decision in anyone's name.
 - **The page shows in the existing `unlinked` review queue** while it has no link at all. There is no new queue and no new switch.
 - **The reply says that the page is saved.** When the page has no link at all, it adds `not_linked_yet` and one optional next step: how to add a link to the saved page. It never says to send the page again or to ask the person.
-- **A "no link applies" decision becomes optional.** An incomplete one no longer refuses a save: the page saves without the decision, with one warning. A decision for other content is still refused.
+- **A "no link applies" decision becomes optional.** An incomplete one no longer refuses a save: the page saves without the decision, with one warning. A decision for other content is still refused. A complete one for a page without an id of its own is dropped in the same way, because it is stored under that id.
 - **BREAKING for a caller that waits for the refusal:** `RELATION_DISPOSITION_MISSING` and `RELATION_DISPOSITION_STALE` are warnings on a saved page. The codes stay.
+- **A move, its undo and a recovery name what they disconnect.** The preview and the reply warn of each page whose last connection the operation takes, over the pages that the caller may see.
 - The guidance to agents says to save first.
 
 This reverses the part of `land-every-valid-save` that made this refusal name what to write, so that a corrected retry lands. The design says what stays of it.
 
 ## What Does Not Change
 
-- A generic relation, a plain link and a malformed relation line are refused as today. The change `save-the-note-first` deals with them after this one.
+- A generic relation, a plain link and a malformed relation line are refused as today. The change `save-the-note-first`, a change on another branch, deals with them after this one.
 - A saved schema that requires a relation for a type still refuses a page without it.
 - What an agent may see: a link to a page that is hidden from the writer reads as a link to a page that does not exist.
 - An approved adoption page still records the approver's reason as its decision.

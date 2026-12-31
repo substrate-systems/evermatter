@@ -1564,51 +1564,12 @@ def test_bound_mcp_tool_returns_public_operation_error_as_failure_content(
     assert full["diagnostics"]["error"] == public_error.as_public_dict()
 
 
-def test_bound_mcp_legacy_review_refusal_explains_confirmed_backfill(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from evermatter.semantic_writes import SemanticWriteError
-
-    def leaf(vault):  # noqa: ANN001, ARG001
-        raise AssertionError("invoke seam should replace the leaf")
-
-    command = SimpleNamespace(name="mutate", leaf=leaf, read_only=False, executor="cell")
-    bound = command_surface.bind_vault(leaf, object(), command=command)
-    refusal = SemanticWriteError(
-        "RELATION_REVIEW_STABLE_ID_REQUIRED",
-        "lifecycle reviewed-none requires one unique stable page identity",
-    )
-    monkeypatch.setattr(
-        "evermatter.writer_lease.invoke_command",
-        lambda *args, **kwargs: (_ for _ in ()).throw(refusal),
-    )
-
-    result = bound()
-    full = bound(response_detail="full")
-
-    assert result["error"]["code"] == "RELATION_REVIEW_STABLE_ID_REQUIRED"
-    # With no structured retry, the message carries the first sentence of the fix.
-    message = result["error"]["message"]
-    assert message.startswith(
-        f"{refusal.reason.capitalize()}. Send the edit without the optional relation review."
-    )
-    assert message.endswith(f" Nothing was saved. {serving_vault.FAILED_WRITE_RULE}")
-    remediation = full["diagnostics"]["error"]["remediation"]
-    assert "maintain_memory(mode='backfill-ids')" in remediation
-    assert "confirm" in remediation
-    assert "plan_id" in remediation
-    assert remediation.index("identity issues") < remediation.index("confirm")
-    assert "re-read and validate" in remediation
-
-
 def test_typed_mcp_remediations_name_tools_the_client_lists(
     vault: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from fastmcp import Client
-
-    from evermatter.semantic_writes import SemanticWriteError
 
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
     monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
@@ -1623,38 +1584,22 @@ def test_typed_mcp_remediations_name_tools_the_client_lists(
             {"operation": {"kind": "page", "path": "Knowledge Base/Notes/absent.md"}}),
             raise_on_error=False,
         )
-        monkeypatch.setattr(
-            "evermatter.writer_lease.invoke_command",
-            lambda *args, **kwargs: (_ for _ in ()).throw(SemanticWriteError(
-                "RELATION_REVIEW_STABLE_ID_REQUIRED",
-                "lifecycle reviewed-none requires one unique stable page identity",
-            )),
-        )
-        legacy = await client.call_tool(
-            "edit_note",
-            {"note": "Knowledge Base/Notes/legacy.md", "why": "test", "detail": "full",
-             "action": "set_tags", "tags": ["a"]},
-            raise_on_error=False,
-        )
-        return listed, missing.structured_content, legacy.structured_content
+        return listed, missing.structured_content
 
     async def run():
         async with Client(server) as client:
             return await scenario(client)
 
     try:
-        listed, missing, legacy = asyncio.run(run())
+        listed, missing = asyncio.run(run())
     finally:
         writer_lease.reset_managers_for_tests()
 
     assert {"search_memory", "inspect_memory", "manage_memory"} <= listed
     assert {"ask_memory", "maintain_memory"}.isdisjoint(listed)
     assert missing["error"]["code"] == "NOT_FOUND"
-    remediation = legacy["diagnostics"]["error"]["remediation"]
-    assert legacy["error"]["code"] == "RELATION_REVIEW_STABLE_ID_REQUIRED"
-    assert "inspect_memory(operation='maintenance.backfill_ids')" in remediation
-    assert "run manage_memory with dry_run=false, its plan_id" in remediation
-    assert "maintain_memory" not in remediation
+    assert "search_memory" in str(missing["error"])
+    assert "ask_memory" not in str(missing)
 
 
 def test_an_entity_page_accepts_a_compact_observation_through_the_public_route(

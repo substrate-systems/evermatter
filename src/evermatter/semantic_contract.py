@@ -913,6 +913,8 @@ class SemanticContractResult:
     #: Whether this write leaves the page with no link and it was not so before: a create, an activation, or an
     #: edit that takes the last link. A later edit of the page does not say it again.
     not_linked_yet: bool = False
+    #: Whether this write takes the page's last connection to another page.
+    lost_connection: bool = False
 
     def __post_init__(self) -> None:
         for name in (
@@ -9554,6 +9556,7 @@ def evaluate(
     if mode == "posthoc":
         blocking = ()
     should_block = bool(blocking) and mode == "precommit"
+    disconnected = mode == "precommit" and any(item.resolved_rule == RELATION_DISPOSITION_RULE for item in warnings)
     kind_counts = tuple(sorted(Counter(unit.kind for unit in after.document.units).items()))
     category_counts = tuple(sorted(Counter(
         category for unit in after.document.units for category in unit.resolved_categories
@@ -9581,9 +9584,11 @@ def evaluate(
         category_feedback=category_feedback,
         category_feedback_omitted=category_feedback_omitted,
         not_linked_yet=bool(
-            mode == "precommit"
-            and any(item.resolved_rule == RELATION_DISPOSITION_RULE for item in warnings)
+            disconnected
             and not has_outbound_link(after.document, after.body)
             and (before is None or not before.eligible_compiled or has_outbound_link(before.document, before.body))
+        ),
+        lost_connection=(
+            disconnected and before_disposition is not None and before_disposition.kind == "qualifying_relation"
         ),
     )

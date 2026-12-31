@@ -44,13 +44,33 @@ A create, replacement, edit, activation, move or recovery SHALL commit when its 
 - **WHEN** the saved schema of the page's type requires a relation and the page has none
 - **THEN** the write is refused by the saved schema, as before this rule
 
+### Requirement: A relocation names the pages it disconnects
+
+A move, its undo and their previews SHALL give one warning when they take the last current connection of a page. The warning SHALL give the number of those pages and SHALL name at most three. It SHALL NOT name or count a page that had no connection before, or one that the caller may not see. A recovery and its validation SHALL warn of each recovered page without a connection.
+
+#### Scenario: A move makes another page's link ambiguous
+- **WHEN** a move gives a page the name that the only connection of another page uses
+- **THEN** the move commits, and its preview and its reply name the other page in `warnings`
+
+#### Scenario: The other page is hidden from the caller
+- **WHEN** the caller of that move may not see the other page
+- **THEN** no warning names it or counts it
+
+#### Scenario: A recovered page has no connection
+- **WHEN** a page that links to nothing is recovered from the trash
+- **THEN** the validation and the reply hold the warning that any save of such a page gives
+
 ### Requirement: An incomplete unlinked decision never refuses a save
 
-When a caller's reviewed-none decision lacks a valid reason, or lacks the hash of the draft or the transition that the call names, the write SHALL commit without the decision and SHALL return one warning that names the missing field. A decision with a hash that does not match SHALL still be refused, because the content is not the content that was reviewed. A `generic` disposition SHALL keep its validated route.
+When a caller's reviewed-none decision lacks a valid reason, lacks the hash of the draft or the transition that the call names, or comes with an edit of a page without one stable id, the write SHALL commit without the decision and SHALL return one warning that says what is missing. A decision with a hash of other content SHALL still be refused. A `generic` disposition SHALL keep its validated route.
 
 #### Scenario: A decision without its hash
 - **WHEN** a commit from a named draft gives reviewed-none and a reason but no hash
 - **THEN** the page saves without a decision, and one warning names `relation_review_hash`
+
+#### Scenario: A decision on a page without an id
+- **WHEN** an edit of a page without a stable id gives reviewed-none and a reason
+- **THEN** the edit saves without a decision, and one warning says that the page needs an id to hold one
 
 #### Scenario: A decision with the wrong hash
 - **WHEN** a commit gives reviewed-none with a hash of other content
@@ -438,6 +458,31 @@ After an ordinary publication failure, rollback SHALL restore only exact unchang
 #### Scenario: Deleted identity cannot be stolen
 - **WHEN** a stable-ID page is trashed or deleted while conforming lifecycle state remains and a new creation attempts to reuse that UUID
 - **THEN** creation fails as identity-in-use, while exact guarded recovery of the original trashed bytes remains allowed
+
+### Requirement: An Existing Page That Takes No Link Review Ignores The Review Fields
+
+A write to an existing page that takes no relation review, such as an entity page, SHALL accept
+`relation_disposition`, `relation_review_hash`, `relation_review_reason` and `unlinked_reason` as a
+no-op. It SHALL record no decision. A preview SHALL list the fields the caller sent under
+`relation_review_fields`, and a commit SHALL return one warning. A page that
+takes a review SHALL refuse a hash that does not match, and SHALL save without a decision that is incomplete.
+
+#### Scenario: An unlinked reason on an entity page is ignored and the reply says so
+- **WHEN** `add_observation` or `edit_note` sends `unlinked_reason` for an entity page
+- **THEN** the write commits and no review decision is recorded
+- **AND** the reply says that no link review applies to the page, so the unlinked reason was not
+  recorded
+
+#### Scenario: A preview names the ignored review fields
+- **WHEN** a preview of an observation on an entity page carries `relation_disposition` and
+  `relation_review_reason`
+- **THEN** the preview lists both under `relation_review_fields.ignored`
+- **AND** a typed tool's preview that sent `unlinked_reason` lists only `unlinked_reason`
+
+#### Scenario: A page that needs review keeps its checks
+- **WHEN** a write to an active compiled page that needs a review carries `reviewed_none` with a
+  hash that does not match the validated transition
+- **THEN** it refuses with `LIFECYCLE_TRANSITION_REVIEW_MISMATCH`
 
 ### Requirement: Canonical Relation Authoring And Validation
 

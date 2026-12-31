@@ -6,7 +6,7 @@ A governed move runs one preflight for each step. The preflight builds the corpu
 
 ### A relocation passes its own flag, not `grandfathered`
 
-`evaluate` takes `non_worsening` beside `grandfathered`. Both turn on the same subset rule: keep each error key that the before state had and refuse each new one. A relation disposition that the operation breaks is a warning, never a block. The two flags answer different questions. `grandfathered` says that the page belongs to the activation baseline. `non_worsening` says that the operation cannot change what the page says. Setting `grandfathered` for a page outside the baseline would make that flag mean two things.
+`evaluate` takes `non_worsening` beside `grandfathered`. Both turn on the same subset rule: keep each error key that the before state had and refuse each new one. A relation disposition that the operation breaks is a warning, never a block: the preview and the reply name the page (`save-a-note-without-links`). The two flags answer different questions. `grandfathered` says that the page belongs to the activation baseline. `non_worsening` says that the operation cannot change what the page says. Setting `grandfathered` for a page outside the baseline would make that flag mean two things.
 
 `_evaluate_relocation` sets the flag for every page that it judges. `ProjectedMoves.refuse_blocked` calls the same function, so a relocation and its undo pass or refuse by one rule.
 

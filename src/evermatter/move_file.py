@@ -199,6 +199,8 @@ class MoveFileValidation:
     #: The moved page's bytes at its new path, for a Markdown page; curation seals them so a later
     #: step of its plan can bind that page and its compensation can restore the pre-step bytes.
     after_text: str | None = None
+    #: The pages whose last connection the move takes, over those the caller may see.
+    disconnected: tuple[str, ...] = ()
 
 
 def _in_episode_folder(vault_root: Path, rel: str) -> bool:
@@ -2072,8 +2074,10 @@ def _move_file_local(
             and old_rel.lower().endswith(".md")
             and new_rel.lower().endswith(".md"),
             after_text,
+            tuple(disconnected),
         )
 
+    disconnected: list[str] = []
     today = today or dt.date.today()
 
     def plan_activity_log() -> tuple[str, str, LogWritePlan]:
@@ -2230,6 +2234,8 @@ def _move_file_local(
                 item.after.path: semantic_index.from_semantic_page_state(item.after)
                 for item in preflight.evaluations
             }
+            disconnected = semantic_writes.disconnected_pages(preflight.evaluations, visible)
+            warnings.extend(semantic_writes.disconnected_warnings("This move", disconnected))
             if kind_change is not None:
                 # Reported, not refused: the move commits, and each page that holds such a link
                 # is the agent's to edit. A page the mover may not see is never named.
@@ -3085,7 +3091,9 @@ def adopt_move(
         new_path=new_rel,
         wikilinks_updated=0,
         files_touched=[],
-        warnings=[],
+        warnings=semantic_writes.disconnected_warnings("This move", semantic_writes.disconnected_pages(
+            preflight.evaluations, mover_view(vault_root).visible
+        )),
         semantic=committed.as_dict(),
     )
 

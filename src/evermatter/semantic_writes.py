@@ -1415,12 +1415,53 @@ class MovePreflight:
         }
 
 
+#: How many pages a relocation's warning names; it gives the number of all of them first.
+_DISCONNECTED_NAMED = 3
+
+
+def disconnected_pages(
+    evaluations: Iterable[MovePageEvaluation], visible: Callable[[str], bool] | None
+) -> list[str]:
+    """The pages whose last connection a relocation takes, over those the caller may see (None: all of them).
+
+    A page is judged by its path before the relocation, where it stands both for a preview and until the commit.
+    """
+    return [
+        item.after.path for item in evaluations
+        if item.contract_result.lost_connection and (visible is None or visible(item.before.path))
+    ]
+
+
+def disconnected_warnings(what: str, pages: Sequence[str]) -> list[str]:
+    """The warning that `what` leaves `pages` without a connection: none for no page."""
+    if not pages:
+        return []
+    more = len(pages) - _DISCONNECTED_NAMED
+    return [
+        f"{what} leaves {len(pages)} page(s) without a link that counts as a connection: "
+        f"{', '.join(pages[:_DISCONNECTED_NAMED])}{f' and {more} more' if more > 0 else ''}."
+    ]
+
+
+def recovery_warnings(preflight: RecoveryPreflight, visible: Callable[[str], bool] | None) -> list[str]:
+    """What a recovery and its preview say of recovered pages without a connection: a lone page gets the sentence
+    of any save, and a folder names its pages that the caller may see in the trash."""
+    unlinked = [item for item in preflight.evaluations if _unlinked(item.contract_result)]
+    if len(preflight.entries) == 1:
+        return [semantic_contract.UNLINKED_DETAIL] if unlinked else []
+    return disconnected_warnings("This recovery", [
+        item.after.path for item in unlinked if visible is None or visible(item.before.path)
+    ])
+
+
+def _unlinked(result: semantic_contract.SemanticContractResult) -> bool:
+    return any(finding.resolved_rule == semantic_contract.RELATION_DISPOSITION_RULE for finding in result.findings)
+
+
 def _receipt_warnings(commit: CreationCommit | ExistingCommit) -> list[str]:
     """What a commit adds to its receipt's warnings: a page that links to nothing, a review it did not record, and a page that is no skill."""
     result = commit.contract_result
-    unlinked = result is not None and any(
-        finding.resolved_rule == semantic_contract.RELATION_DISPOSITION_RULE for finding in result.findings
-    )
+    unlinked = result is not None and _unlinked(result)
     return [
         *([semantic_contract.UNLINKED_DETAIL] if unlinked else ()),
         *relation_review.review_field_warnings(commit.review_fields),
@@ -2796,20 +2837,17 @@ def _preflight_existing(
     unrecordable = [
         name for name in review_fields.missing if not (validate_only and name == "relation_review_hash")
     ]
-    if relation_disposition == "reviewed_none" and not unrecordable:
-        if (
-            after.identity_kind != "exomem_id"
-            or after.review_fingerprint is None
-            or not semantic_contract.identity_owners_match(
-                after_corpus.identity_owners(after.identity),
-                after.path,
-                folds=vault.vault_casefolds(root),
-            )
-        ):
-            raise SemanticWriteError(
-                "RELATION_REVIEW_STABLE_ID_REQUIRED",
-                "lifecycle reviewed-none requires one unique stable page identity",
-            )
+    if relation_disposition == "reviewed_none" and not unrecordable and (
+        after.identity_kind != "exomem_id"
+        or after.review_fingerprint is None
+        or not semantic_contract.identity_owners_match(
+            after_corpus.identity_owners(after.identity),
+            after.path,
+            folds=vault.vault_casefolds(root),
+        )
+    ):
+        review_fields = replace(review_fields, missing=(relation_review.PAGE_ID,))
+    elif relation_disposition == "reviewed_none" and not unrecordable:
         try:
             requested_decision = relation_review.build_lifecycle_decision(
                 page_identity=after.identity,
@@ -5088,8 +5126,8 @@ class ProjectedMoves:
         source: str,
         moved_source: str,
         projection: Mapping[str, str | None],
-    ) -> None:
-        """Refuse the move of `old_path` at `source` to `new_path` at `moved_source` when its
+    ) -> list[MovePageEvaluation]:
+        """Judge, and refuse the move of `old_path` at `source` to `new_path` at `moved_source` when its
         contract blocks once the earlier steps have run.
 
         `projection` maps each page those steps leave to its text, or to None where they
@@ -5097,7 +5135,7 @@ class ProjectedMoves:
         """
         before_corpus, _held = self._at({**projection, old_path: source})
         after_corpus, held = self._at({**projection, old_path: None, new_path: moved_source})
-        _refuse_blocked_evaluations(_evaluate_relocation(
+        evaluations = _evaluate_relocation(
             self._root,
             pairs=_move_evaluation_pairs(
                 old_path=old_path,
@@ -5112,7 +5150,9 @@ class ProjectedMoves:
             after_corpus=after_corpus,
             loaded_contracts=self._contracts,
             language=self._language,
-        ))
+        )
+        _refuse_blocked_evaluations(evaluations)
+        return evaluations
 
     def _at(
         self, pages: Mapping[str, str | None]

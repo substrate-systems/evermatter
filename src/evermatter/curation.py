@@ -2653,6 +2653,7 @@ def _prepare_step(
                     # The inverse move's bytes: the line delta back to the pre-step page.
                     "restore": duplicate_fold._delta(source, after_text),  # noqa: SLF001
                 }
+                disconnected = list(validation.disconnected)
             else:
                 current = chain.text(vault_root, path)
                 before_hash = text_content_hash(current)
@@ -2669,7 +2670,7 @@ def _prepare_step(
                 # this one names its old path again by then.
                 if chain.inverse_moves is None:
                     chain.inverse_moves = semantic_writes.ProjectedMoves(vault_root)
-                chain.inverse_moves.refuse_blocked(
+                judgements = chain.inverse_moves.refuse_blocked(
                     old_path=path,
                     new_path=destination,
                     source=current,
@@ -2677,6 +2678,11 @@ def _prepare_step(
                     projection=chain.projection(),
                 )
                 prepared = {"destination": destination}
+                disconnected = semantic_writes.disconnected_pages(
+                    judgements, move_module.mover_view(vault_root).visible
+                )
+            if disconnected:
+                prepared["disconnected"] = disconnected
             expected_absent = True
             after_hash = text_content_hash(after_text)
             exact[destination] = after_text
@@ -2738,6 +2744,8 @@ def _prepare_step(
             effect_after = [{"path": path, "absent": True}]
         else:
             assert kind == "recover"
+            from . import semantic_contract
+
             path = args["trash_path"]
             # The undo deletes the restored path again, so no preimage.
             _source, before_hash = _read_target(vault_root, path)
@@ -2756,6 +2764,8 @@ def _prepare_step(
                 )
             expected_absent = True
             prepared = {"destination": destination}
+            if semantic_contract.UNLINKED_DETAIL in validation.warnings:
+                prepared["disconnected"] = [destination]
             after_hash = before_hash
             effect_before = [
                 {"path": path, "content_hash": before_hash},
@@ -3228,17 +3238,25 @@ def seal_proposal(
 
     if "plan" in created and egress.caller_restricted(root):
         created = {**created, "plan": {**created["plan"], "binding_manifest": [
-            _without_neighbours(item) for item in created["plan"]["binding_manifest"]]}}
+            _without_neighbours(item, _caller_view(root)) for item in created["plan"]["binding_manifest"]]}}
     warnings = _plan_warnings(prepared.binding_manifest)
     return {**created, "warnings": warnings} if warnings else created
 
 
-def _without_neighbours(item: Mapping[str, Any]) -> Mapping[str, Any]:
+def _without_neighbours(item: Mapping[str, Any], keep: Callable[[str], bool] | None) -> Mapping[str, Any]:
     """A binding as a restricted caller reads it. Each sealed rename lists endings of the names of files beside it,
-    which nothing judged for that caller."""
-    if not isinstance(prepared := item.get("prepared"), Mapping) or "renames" not in prepared:
+    which nothing judged for that caller, and a sealed move names the pages it disconnects as its proposer saw them."""
+    return _named_pages_kept({
+        **item, "prepared": {key: value for key, value in prepared.items() if key != "renames"}
+    } if isinstance(prepared := item.get("prepared"), Mapping) else item, keep)
+
+
+def _named_pages_kept(item: Mapping[str, Any], keep: Callable[[str], bool] | None) -> Mapping[str, Any]:
+    """A binding that names, of the pages its move disconnects, those that `keep` admits."""
+    prepared = item.get("prepared")
+    if keep is None or not isinstance(prepared, Mapping) or "disconnected" not in prepared:
         return item
-    return {**item, "prepared": {key: value for key, value in prepared.items() if key != "renames"}}
+    return {**item, "prepared": {**prepared, "disconnected": list(filter(keep, prepared["disconnected"]))}}
 
 
 def _plan_warnings(binding_manifest: Iterable[Mapping[str, Any]]) -> list[str]:
@@ -3246,9 +3264,10 @@ def _plan_warnings(binding_manifest: Iterable[Mapping[str, Any]]) -> list[str]:
 
     A repoint step whose catalogue lookup could not answer leaves prose mentions of the old
     paths unchecked (`repoint_links.prepare`). A create-entity step saves its entity without the
-    edges the relation barrier refuses (`link`). A page without a link commits all the same.
+    edges the relation barrier refuses (`link`). A page without a link commits all the same, and so does a
+    move, an undo or a recovery that leaves one without a connection.
     """
-    from . import path_mentions, relation_barrier
+    from . import path_mentions, relation_barrier, semantic_writes
 
     items = [item for item in binding_manifest if isinstance(item.get("prepared"), Mapping)]
     warnings = (
@@ -3263,6 +3282,9 @@ def _plan_warnings(binding_manifest: Iterable[Mapping[str, Any]]) -> list[str]:
         if item["prepared"].get("not_linked_yet"):
             page = item["effect_after"][0]["path"]
             warnings.append(f"Step {item['step_id']}: the plan leaves {page} without a link to another page.")
+        warnings += semantic_writes.disconnected_warnings(
+            f"Step {item['step_id']}", item["prepared"].get("disconnected", ())
+        )
     return warnings
 
 
@@ -3562,9 +3584,10 @@ def _shown_steps(
     for index, item in enumerate(bindings):
         if readable is None:
             if all(map(opened, _bound_pages(item))):
+                bindings[index] = _named_pages_kept(item, opened)
                 continue
         elif item["step_id"] not in committed and _reads_binding(root, item, readable):
-            bindings[index] = _without_neighbours(item)
+            bindings[index] = _without_neighbours(item, readable)
             continue
         named = {"step_id": item["step_id"], "kind": item["kind"]}
         steps[kinds[item["step_id"]]] = {**named, "args": marker}
@@ -7675,11 +7698,13 @@ def _propose_compensation(root: Path, *, run_id: str) -> dict[str, Any]:
             raise _error(blockers[0]["code"], blockers[0]["reason"])
         store._create_plan_at(store.plan_path(run_id), sealed)
         run = _sealed_run(store, run_id, projection)
+    # An undo puts back the text that the steps which ran took out, so its own steps count as steps that ran.
+    steps, bindings = _shown_steps(root, sealed, lambda: {step["step_id"] for step in sealed["steps"]})
+    if warnings := _plan_warnings(bindings):
+        run = {**run, "warnings": warnings}
     if derived_by is not None:
         # The undo of a derived run is as large as the run: the person approves its summary.
         return {**run, "summary": derived_summary(sealed)}
-    # An undo puts back the text that the steps which ran took out, so its own steps count as steps that ran.
-    steps, bindings = _shown_steps(root, sealed, lambda: {step["step_id"] for step in sealed["steps"]})
     return {**run, "plan": {**sealed, "steps": steps, "binding_manifest": bindings}}
 
 

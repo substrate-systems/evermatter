@@ -354,6 +354,7 @@ def _recover_from_trash_local(
         _materialize(vault_root, originals_context, trash_rel, trash_kind)
 
     semantic: dict | None = None
+    unlinked: list[str] = []
     lifecycle_operation: lifecycle.LifecycleOperation | None = None
     retained_companion: tuple[str, reserved_paths.GenericFileSnapshot] | None = None
     retention_unresolved = False
@@ -459,6 +460,7 @@ def _recover_from_trash_local(
                 catalog_publication_now=catalog_now,
                 relation_reviews=relation_reviews,
             )
+            unlinked = _unlinked_warnings(vault_root, preflight)
             semantic_states = {
                 item.after.path: semantic_index.from_semantic_page_state(item.after)
                 for item in preflight.evaluations
@@ -468,7 +470,7 @@ def _recover_from_trash_local(
                     trash_path=entry_rel or trash_rel,
                     restored_path=restored_original or restore_rel,
                     kind=trash_kind,
-                    warnings=[],
+                    warnings=unlinked,
                     semantic=preflight.as_dict(),
                 )
             if trash_kind == "file":
@@ -687,7 +689,7 @@ def _recover_from_trash_local(
                 ) from error
             catalog_published = True
 
-    warnings: list[str] = []
+    warnings = [*unlinked]
     keep_metadata = retention_unresolved
     if retained_companion is not None:
         companion_path, companion_snapshot = retained_companion
@@ -903,6 +905,12 @@ def _admit_restore_destination(vault_root: Path, restore_rel: str) -> None:
         connector_boundary.require_create(vault_root, restore_rel)
     except ValueError:
         raise RecoverError("WRITE_REFUSED", "target is unavailable") from None
+
+
+def _unlinked_warnings(vault_root: Path, preflight: semantic_writes.RecoveryPreflight) -> list[str]:
+    from .governance import egress
+
+    return semantic_writes.recovery_warnings(preflight, egress.restricted_release_filter(vault_root))
 
 
 def _admit_inside(vault_root: Path, trash_rel: str, restore_rel: str, restored: Iterable[str]) -> None:
@@ -1565,6 +1573,7 @@ def _recover_in_store(
                 and view.binary(sidecar_rel) is not None
             )
         preflight = None
+        unlinked: list[str] = []
         if recovery_entries:
             try:
                 preflight = semantic_writes.preflight_recovery(
@@ -1579,6 +1588,7 @@ def _recover_in_store(
                     catalog_publication_now=int(time.time()),
                     relation_reviews=relation_reviews,
                 )
+                unlinked = _unlinked_warnings(root, preflight)
                 if validate_only:
                     # The commit prepares this batch again after its rechecks, as file mode's does.
                     semantic_writes.prepare_recovery_catalog(root, preflight)
@@ -1599,7 +1609,7 @@ def _recover_in_store(
                 trash_path=entry_rel or trash_rel,
                 restored_path=restored_original or restore_rel,
                 kind=trash_kind,
-                warnings=[],
+                warnings=unlinked,
                 semantic=None if preflight is None else preflight.as_dict(),
             )
 
@@ -1699,7 +1709,7 @@ def _recover_in_store(
     if trash_kind == "directory":
         binaries.prune_empty(trash_abs)
 
-    warnings: list[str] = [f"{rel}: {binaries.LEFT}" for rel in left]
+    warnings = [*unlinked, *(f"{rel}: {binaries.LEFT}" for rel in left)]
     if keep_metadata:
         warnings.append(
             "recovered bytes; retained the changed or unreadable Trash companion and its "

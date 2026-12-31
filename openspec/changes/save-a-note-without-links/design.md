@@ -26,7 +26,9 @@ There is one rule for a create, a replacement, an edit, an activation, a status 
 - `relation_review_hash` is derived from `reviewed_none_required`, so it would become null, and no caller could record a decision for a previewed draft. It must be derived from the disposition instead: set when the disposition is `missing` or `stale`, else null.
 - Adoption reads `committable_without_review` to know that it must record the approver's reason. It must read `relation_review_hash` instead.
 
-**An incomplete decision.** A decision without its reason or its hash is dropped with one warning that names the field. This is the rule for a page that needs no review today, now for every page. A hash of other content is still refused, because the text is not the text that was reviewed. A `generic` disposition keeps its validated route.
+**An incomplete decision.** A decision without its reason or its hash is dropped with one warning that names the field. This is the rule for a page that needs no review today, now for every page. A decision on an edit of a page without an id of its own is dropped with a warning too: the decision is stored under that id. A hash of other content is still refused, because the text is not the text that was reviewed. A `generic` disposition keeps its validated route.
+
+**A relocation.** A move can take the last connection of a page that nobody wrote to: a second page with the name that its link uses makes that link ambiguous. So a move and its undo compare the page before and after, and put one sentence in `warnings`, in the preview and in the reply. It gives the number of those pages and names three. A page that had no connection before is not among them, and a page that the caller may not see is neither named nor counted. A curation plan seals the names with the step, and shows a caller only those that it may see. A recovered page without a connection gets the sentence of any save; a recovered folder names its pages. A recovery does not judge pages outside the trash, as before.
 
 ## The reply
 
@@ -59,10 +61,13 @@ A page whose links all go to pages that do not exist yet, or stand on lines with
 | 13 | new note without a link, of a type whose schema requires a relation | | | refused by the schema, as today |
 | 14 | queued save of 1 | as 1 | as 1 | its row closes as done |
 | 15 | first page of an empty vault | none | no | as today |
+| 16 | move that makes `[[Hub]]` ambiguous, the only connection of another page | that page by name, in the preview and in the reply | no | that page has a link in its text, so it is not in `unlinked` |
+| 17 | recovery of page 1 from the trash | as any save, in the validation and in the reply | no | in `unlinked` |
 
 ## What this reverses
 
 - **The rule that a new page is linked or carries a reason.** It becomes a queue. Its reason still holds: an unlinked page is hard to find through the graph. "Who pays" below says who carries that now.
+- **The refusal of a move that takes another page's last connection.** It protected a page that the caller did not write to, and a refused move lost no text. The move now goes through, and its preview and its reply name that page.
 - **`land-every-valid-save`, decision 10, for this refusal.** It made the refusal name kinds and a link, so that a corrected retry lands. The retry itself is the fault. The kinds stay in the finding.
 - **`land-every-valid-save`, "Not built: the relation disposition refusal at the call".** There is no refusal left to move there.
 - **Two archived repairs taught agents the round trip** that clears a stale decision on an edit. The fields still work. No edit needs them.
@@ -91,6 +96,7 @@ One scenario title of "Current Relation Review Disposition" reads "Removing the 
 | Cost | Who pays | What limits it |
 |---|---|---|
 | More unlinked pages | The owner, whose queue grows, and a reader whose recall follows links | Search by words and by meaning does not need links. The graph also derives a `mentions` edge where a text names an entity that has a page. A note that names no such entity stays unconnected until someone links it. |
+| A move can leave another page without a connection | The owner of that page | The preview and the reply name it, and moving the page back restores the link. |
 | Nobody works the queue today | The owner | The queue sends no reminder and no agent is assigned to it. It is in the default review, up to 25 open pages for each read. An agent that works the review for the owner sees it there. Making the product connect old pages by itself is later work. |
 | A dismissed page returns | The owner | It returns when its text or any field of its head changes, not only when its text changes. That is so today. |
 | An older release after a rollback | The agent there: an edit of an unlinked page asks for a reason again. | Pages and receipts stay valid there. Task 4.3 checks it. |

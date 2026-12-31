@@ -204,11 +204,15 @@ class AuxiliaryGuardMoved(RelationReviewError):
 REVIEW_FIELDS = ("relation_disposition", "relation_review_hash", "relation_review_reason")
 
 
+#: What a page lacks when it holds no id that it alone has: a decision is stored under that id.
+PAGE_ID = "exomem_id"
+
+
 @dataclass(frozen=True, slots=True)
 class ReviewFieldCheck:
     """What a write finds wrong with the review fields a caller sent."""
 
-    #: Fields that a decision needs and the caller left out, or a reason that is no valid text.
+    #: Fields that a decision needs and the caller left out, a reason that is no valid text, or `PAGE_ID`.
     missing: tuple[str, ...] = ()
     #: Fields the caller sent for a page that needs no review.
     ignored: tuple[str, ...] = ()
@@ -241,6 +245,8 @@ def review_field_warnings(fields: ReviewFieldCheck) -> list[str]:
         return [ignored_review_fields_warning(fields.ignored)]
     if not fields.missing:
         return []
+    if PAGE_ID in fields.missing:
+        return ["The page was saved without the reason for having no link: a page needs an id of its own to hold one."]
     if semantic_contract.spells_unlinked_reason():
         return [f"The unlinked reason was not recorded: it must be text of 1 to {_MAX_REASON_POINTS} characters."]
     return [
