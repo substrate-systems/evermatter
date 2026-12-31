@@ -82,12 +82,14 @@ def _file_count(
 
 
 def list_trash(
-    vault_root: Path, *, date: str | None = None
+    vault_root: Path, *, date: str | None = None, every_entry: bool = False
 ) -> ListTrashResult:
     """List trash entries, most recent first.
 
     Args:
         date: Optional YYYY-MM-DD filter. If None, returns all dates.
+        every_entry: For Evermatter's own lookup, whose answer the caller never sees: a restricted
+            caller's release filter leaves nothing out.
 
     Returns: {entries, count, orphan_sidecars, orphan_files}. Orphans are
     drift hints — sidecars without files (means someone moved/deleted the
@@ -111,7 +113,9 @@ def list_trash(
     from .vault_store import mode
 
     # The record of a deletion shows to a restricted caller only with what was deleted.
-    keep = egress.restricted_release_filter(vault_root) if egress.caller_restricted(vault_root) else None
+    keep = egress.restricted_release_filter(vault_root) if (
+        not every_entry and egress.caller_restricted(vault_root)
+    ) else None
     indexable = access.indexable_filter(vault_root)[1]
     stored_mode = mode.store_mode_for_reads(vault_root)
     entries: list[TrashEntry] = []

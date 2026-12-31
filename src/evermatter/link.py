@@ -32,6 +32,7 @@ from . import (
     life_dates,
     markdown_relations,
     memory_refs,
+    needed_pages,
     note_types,
     origin_bindings,
     page_fields,
@@ -56,7 +57,7 @@ from .entity_types import (
     EntityTypeRegistry,
     load_entity_types,
 )
-from .kbdir import managed_join, managed_relative
+from .kbdir import managed_relative
 from .vault import (
     InvalidSlugError,
     PlannedWrite,
@@ -71,7 +72,6 @@ from .vault import (
     parse_frontmatter,
     plan_log_writes,
     read_guarded_text,
-    relative_posix,
     render_wikilink_target,
     resolve_filename_slug,
     sibling_name_variants,
@@ -1381,6 +1381,7 @@ def link(
         + list(summary_warnings)
         + list(why_warnings)
         + tag_variants.advise_authored(vault_root, _clean_tags(tags))
+        + project_keys_module.missing_list_warnings(key_plan.writes)
     )
     auxiliary: list[PlannedWrite] = list(key_plan.writes)
     derived_auxiliaries: list[tuple[str, PlannedWrite]] = []
@@ -1394,13 +1395,10 @@ def link(
         project=project,
     )
     top_index = kb / "index.md"
-    # A store-mode top index is a stored page that may have no file yet, so the store answers first.
-    from .vault_store import read as store_read
-
-    if not store_read.holds_file(vault_root, relative_posix(top_index, vault_root)):
-        warnings.append(f"{managed_join('index.md')} missing; skipped Recent activity bump")
-    elif connector_boundary.effect_admission(vault_root)(top_index):
-        top_text, top_guard = read_guarded_text(vault_root, top_index)
+    if connector_boundary.effect_admission(vault_root)(top_index):
+        top_text, top_guard, rebuilt = needed_pages.read_listing(vault_root, top_index)
+        if rebuilt is not None:
+            warnings.append(rebuilt)
         new_top, _ = indexes._prepend_recent_activity(
             top_text, date_iso=date_iso, summary=activity
         )

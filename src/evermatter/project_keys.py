@@ -825,6 +825,29 @@ def _with_entries(text: str, entries: Sequence[ProjectKeyIntroduction], relative
     return updated
 
 
+def _trashed_registry(root: Path) -> tuple[str, ProjectRegistry] | None:
+    """The newest copy of a missing registry in the trash, with the projects it declares, or None."""
+    from . import needed_pages
+
+    copy = needed_pages.trash_copy(root, registry_relpath(root))
+    if copy is None:
+        return None
+    try:
+        declared = _registry_from_data(bounded_yaml.safe_load(copy[0]) or {})
+    except yaml.YAMLError:
+        return None
+    return None if declared is None else (copy[0], declared)
+
+
+def missing_list_warnings(writes: Iterable[PlannedWrite]) -> list[str]:
+    """What the reply of a save says when `writes`, a project plan's, put a missing registry back or start a new one."""
+    return [
+        f"The vault's list of projects was missing, so Evermatter wrote it again at {write.guard.target}. "
+        "Check the folder names in it, and put your own file back if they are wrong."
+        for write in writes if write.guard is not None and write.guard.expects_absence
+    ]
+
+
 def plan_project_keys(
     vault_root: Path,
     keys: list[str] | tuple[str, ...],
@@ -838,6 +861,7 @@ def plan_project_keys(
         raise ValueError("project key plan must contain at most 64 keys")
     root = Path(vault_root)
     path = root / registry_relpath(root)
+    restored: tuple[str, ProjectRegistry] | None = None
     try:
         text, guard = read_guarded_text(root, path)
         path_exists = True
@@ -851,12 +875,13 @@ def plan_project_keys(
         stands_in = declared is None
         current = declared or _fallback_registry()
     except FileNotFoundError:
-        text = _bootstrap_registry_text()
         guard = PathGuard.capture(
             root, path.relative_to(root).as_posix(), leaf_policy="absent"
         )
-        path_exists = stands_in = False
-        current = _fallback_registry()
+        path_exists = False
+        restored = _trashed_registry(root)
+        stands_in = False
+        text, current = restored or (_bootstrap_registry_text(), _fallback_registry())
     proposed_folders = dict(current.project_to_folder)
     proposed_categories = dict(current.project_to_category)
     introductions: list[ProjectKeyIntroduction] = []
@@ -917,7 +942,7 @@ def plan_project_keys(
         proposed_categories[raw] = item_category
 
     registry = ProjectRegistry(proposed_folders, proposed_categories)
-    if not introductions:
+    if not introductions and (restored is None or not keys):
         return ProjectKeyPlan(registry, (), ())
 
     entries = [item for item in introductions if item.key not in current.project_to_folder]
@@ -928,7 +953,7 @@ def plan_project_keys(
             for key, folder in current.project_to_folder.items()
             if key in seen
         ]
-    text = _with_entries(text, entries, registry_relpath(root))
+    text = _with_entries(text, entries, registry_relpath(root)) if introductions else text
     project_directories = (
         ()
         if parent is None

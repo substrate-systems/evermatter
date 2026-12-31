@@ -613,8 +613,6 @@ def save_contract(
             operation_token="workflow-contract:"
             + hashlib.sha256(content.encode("utf-8")).hexdigest(),
         )
-        if log_plan.warning is not None:
-            raise WorkflowContractError("WORKFLOW_CONTRACT_AUDIT_UNAVAILABLE")
         batch_atomic_write(
             [
                 PlannedWrite(path=path, content=content, create_only=name is None, guard=guard),

@@ -1216,12 +1216,14 @@ def keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: Bas
     """Keep one refused covered save's input, mark its refusal with what was kept, return it.
 
     The refusal returned is `error`, except for a partly saved capture that the dispatch reported
-    as an uncertain outcome (`_partial`): the capture's own refusal names each file it stored.
+    as an uncertain outcome (`_partial`): the capture's own refusal names each file it stored. An unexpected
+    error that ended the save before its commit answers as `SAVE_FAILED`, with the input kept.
 
     The seam's one writer for a synchronous exit. It keeps nothing inside an intake replay (the replay's own row is
     the entry), for a caller whose authority the intake may not replay (a delegated session has no stored
-    principal, so no scope), for a fault without a code, for a refusal that wrote a held candidate, and for a save
-    whose outcome is committed or not yet known, nor on a Cloud cell that serves read-only. A save whose outcome
+    principal, so no scope), for a fault without a code unless it came before the commit (`_unexpected`),
+    for a refusal that wrote a held candidate, and for a save whose outcome is committed or not yet known, nor on a
+    Cloud cell that serves read-only. A save whose outcome
     nobody can tell (`MUTATION_OUTCOME_UNKNOWN`) keeps its input too, as a row that no redeem runs
     (`_settle_unknown`). Authority refusals come before this seam (the credential and owner checks in the
     transport, the Cloud read-only guard outside it), so a refusal that reaches it is the owner's own. Never raises.
@@ -1534,6 +1536,42 @@ def _fill_field(command: Any, leaf: Mapping[str, Any], custody: Any, form: Argum
     return PAGE_FILL if version is not None and version.is_required() else None
 
 
+def _unexpected(error: Exception) -> Exception:
+    """The refusal for a save that an unexpected error ended before its commit; any other error as it is.
+
+    The dispatch marks an error that no commit preceded (`nothing_committed`). The message names no cause: the
+    error's own text can carry a disk path.
+    """
+    from . import cli_ops, write_intake_pins
+
+    if (getattr(error, "nothing_committed", False) is not True or cli_ops.public_refusal(error) is not None
+            or write_intake_pins.stored()):
+        return error
+    log.error("a save ended in an unexpected error before its commit", exc_info=error)
+    refusal = cli_ops.OpError(
+        "SAVE_FAILED", "Not saved: Evermatter met an unexpected error.", details={"committed": False})
+    refusal.__cause__ = error
+    return refusal
+
+
+def _say_where_the_text_is(error: Any, keeping: Keeping, title: str | None) -> None:
+    """Tell the person, in one sentence, what became of a save that failed through no fault of its input, and the
+    agent how to read the kept text again."""
+    from . import capabilities, write_intake
+    from .write_intake_settle import named
+
+    subject = named(title) if title else "This"
+    if keeping.intake_id is None:
+        error.kept_summary = f"{subject} is not saved, and Evermatter could not keep its text."
+        return
+    error.kept_summary = (
+        f"{subject} is not saved, but its whole text is kept{' under that name' if title else ''} in Evermatter's "
+        "list of failed saves.")
+    read = capabilities.active_call_text(
+        "review_memory", {"mode": "queued-write", "ref": write_intake.ref_for(keeping.intake_id)})
+    error.kept_fate += f" To read its whole text, call {read}."
+
+
 def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: BaseException,
                resend: Callable[[], str | None] | None = None) -> Exception | None:
     """Keep one exit's input. A refusal that is no certain, uncommitted one of the owner's own keeps nothing:
@@ -1546,6 +1584,9 @@ def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: Ba
         return None
     if getattr(error, "nothing_to_keep", False) is True:
         return None
+    from .vault import PathGuardError
+
+    raised, error = error, _unexpected(error)
     refusal = cli_ops.public_refusal(error)
     if refusal is not None and refusal.get("code") == OUTCOME_UNKNOWN:
         if arrival_session.get() is None:
@@ -1571,6 +1612,13 @@ def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: Ba
         kept = keep_with_files(Path(vault_root), attempt)
         mark(error, kept, fill=captured.fill, places=place_slots(
             captured.arguments, captured.tool, attempt.refused, write_intake_refused.missing(error)))
+        if error is not raised or isinstance(error, PathGuardError):
+            _say_where_the_text_is(error, kept, captured.title)
+        if error is not raised:
+            error.remediation = "Report the problem." if kept.intake_id is None else (
+                "Redeem the kept save once. If it fails again, report the problem and do not send the save again.")
+            return error
+    return None
 
 
 def _resend_claim(resend: Callable[[], str | None] | None) -> str | None:

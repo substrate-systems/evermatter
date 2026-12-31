@@ -43,7 +43,7 @@ from evermatter import find as find_module
 from evermatter import replace as replace_module
 from evermatter.cli_ops import OpError
 from evermatter.governance import principal
-from evermatter.vault import parse_frontmatter, read_log_entries
+from evermatter.vault import LogWritePlan, parse_frontmatter, read_log_entries
 
 FOLDER = "Knowledge Base/Notes/Insights"
 OLD, NEW, THIRD, EXTRA = (f"{FOLDER}/{name}.md" for name in ("Retry policy", "Retry budget", "Retry ladder", "Retry count"))
@@ -193,21 +193,25 @@ def test_a_field_name_in_yaml_s_long_form_is_changed_too(notes: Path, agent: Cal
     assert all((notes / path).read_text().count("updated") == 1 for path in (OLD, NEW))
 
 
-def test_a_reason_that_is_kept_nowhere_is_said_to_be_lost(notes: Path, agent: Callable[..., dict]) -> None:  # noqa: F811
-    """The newer note lists the older one already, so its history stays as it is, and there is no log."""
+def test_a_reason_that_is_kept_nowhere_is_said_to_be_lost(
+    notes: Path, agent: Callable[..., dict], monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    """The newer note lists the older one already, so its history stays as it is, and the log takes no entry."""
     _write(notes, NEW, extra=f'supersedes: "{_link(OLD)}"\n')
-    (notes / "Knowledge Base/log.md").unlink()
+    monkeypatch.setattr(replace_module, "plan_log_writes", lambda *_args, **_fields: LogWritePlan(()))
 
     for call in ({**CALL, "preview": True}, CALL):
         assert "the reason is not kept" in json.dumps(_done(agent("supersede_note", call)))
     assert _front(notes, OLD)["status"] == "superseded"
 
 
-def test_a_vault_without_a_log_says_that_no_entry_was_written(notes: Path, agent: Callable[..., dict]) -> None:  # noqa: F811
+def test_a_vault_without_a_log_gets_one_with_the_entry_and_says_so(notes: Path, agent: Callable[..., dict]) -> None:  # noqa: F811
     (notes / "Knowledge Base/log.md").unlink()
 
     for call in ({**CALL, "preview": True}, CALL):
-        assert "skipped log entry" in json.dumps(_done(agent("supersede_note", call)))
+        assert not (notes / "Knowledge Base/log.md").exists()
+        assert "log.md was missing, so Evermatter built it again" in json.dumps(_done(agent("supersede_note", call)))
+    assert WHY in (notes / "Knowledge Base/log.md").read_text(encoding="utf-8")
     assert WHY in json.dumps(_revisions(agent, "Retry budget"))
 
 

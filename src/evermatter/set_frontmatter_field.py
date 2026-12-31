@@ -309,6 +309,7 @@ def set_frontmatter_field(
         warnings.append(log_plan.warning)
     if log_plan.rotation_note is not None:
         warnings.append(log_plan.rotation_note)
+    warnings.extend(project_keys.missing_list_warnings(project_plan))
 
     # A pack records the status it wrote in the same commit, so a retry can distinguish it from a manual edit.
     auxiliaries = [*project_plan, *prepared.writes, *log_plan.writes, *_auxiliary_writes]

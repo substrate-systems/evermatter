@@ -115,6 +115,11 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
     "BAD_JSON": "Pass valid JSON for this field.",
     "BINARY_BLOB_REJECTED": "Don't push binaries through text fields; use the /upload endpoint.",
     "NOT_FOUND": _not_found_remediation,
+    # The same words whether the collection is withheld or absent, so they tell a caller nothing about which.
+    "COLLECTION_NOT_FOUND": (
+        "Check the collection's name or path. If its `_collection.md` page was deleted, find it with "
+        "files.trash on inspect_memory and put it back with files.recover on manage_memory."
+    ),
     "ENTITY_AMBIGUOUS": (
         "Review the returned active candidates and reconcile the identity before creating."
     ),
@@ -645,6 +650,8 @@ def _with_kept(payload: dict[str, Any], exc: BaseException) -> dict[str, Any]:
     lead = getattr(exc, "kept_lead", None)
     return {**payload, "kept": kept, "fate": exc.kept_fate,  # type: ignore[attr-defined]
             "kept_diagnostics": exc.kept_diagnostics, **({"kept_lead": lead} if lead else {}),  # type: ignore[attr-defined]
+            # The sentence for the person of a save that failed through no fault of its input.
+            **({"user_summary": summary} if (summary := getattr(exc, "kept_summary", None)) else {}),
             # The answer budget ended this save (`save_answer.busy_answer`): the reply gives it the busy form.
             **({"busy_answer": True} if getattr(exc, "busy_answer", False) else {})}
 

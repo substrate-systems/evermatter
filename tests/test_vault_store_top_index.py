@@ -38,7 +38,7 @@ def test_adoption_manifest_keeps_unprojected_recent_activity(served, writer, pro
         assert view.page(result["manifest"]["path"]) is not None
     assert earlier in actual
     assert "adoption manifest" in actual
-    assert not any("index.md missing" in warning for warning in result["manifest"]["warnings"])
+    assert not any("missing" in warning for warning in result["manifest"]["warnings"])
 
 
 def test_preserve_updates_a_stored_top_index_without_a_projection(served):  # noqa: F811
@@ -53,7 +53,7 @@ def test_preserve_updates_a_stored_top_index_without_a_projection(served):  # no
 
     with read.snapshot(served) as view:
         assert result.path.removeprefix("Knowledge Base/") in view.page(rel).body.decode("utf-8")
-    assert not any("index.md missing" in warning for warning in result.warnings)
+    assert not any("missing" in warning for warning in result.warnings)
 
 
 @pytest.mark.parametrize("creation", ["entity", "note"])
@@ -78,7 +78,7 @@ def test_creation_records_activity_in_a_stored_top_index_without_a_projection(se
 
     with read.snapshot(served) as view:
         assert view.page(rel).body != before
-    assert not any("index.md missing" in warning for warning in result.warnings)
+    assert not any("missing" in warning for warning in result.warnings)
 
 
 def test_adoption_manifest_refuses_a_top_index_changed_before_commit(served, writer, monkeypatch):  # noqa: F811

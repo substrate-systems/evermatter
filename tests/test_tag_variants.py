@@ -458,17 +458,16 @@ def test_apply_logs_a_rollback_record(tmp_path):
     assert pages["Knowledge Base/Notes/variant-0.md"]["after_hash"] == vault.content_hash(after)
 
 
-def test_apply_refuses_when_the_log_cannot_be_written(tmp_path):
+def test_apply_builds_a_missing_log_again_and_says_so(tmp_path):
     _variant_vault(tmp_path)
     preview = _maintain(tmp_path, "preview", mode="tag-variants")
     (tmp_path / "Knowledge Base/log.md").unlink()
-    before = {p: p.read_bytes() for p in tmp_path.rglob("*.md")}
-    with pytest.raises(Exception, match="TAG_VARIANT_AUDIT_UNAVAILABLE"):
-        _maintain(
-            tmp_path, "apply", mode="tag-variants", apply=True,
-            plan_id=preview["plan_id"], why="Reconcile.",
-        )
-    assert {p: p.read_bytes() for p in tmp_path.rglob("*.md")} == before
+    applied = _maintain(
+        tmp_path, "apply", mode="tag-variants", apply=True,
+        plan_id=preview["plan_id"], why="Reconcile.",
+    )
+    assert "log.md was missing" in json.dumps(applied)
+    assert _logged_entry(tmp_path)["inverse"] == {"failures": ["failure"], "policies": ["policy"]}
 
 
 def test_apply_refuses_a_stale_plan(tmp_path):

@@ -55,6 +55,7 @@ from . import (
     indexes,
     media_capacity,
     memory_refs,
+    needed_pages,
     originals,
     privacy_log,
     semantic_contract,
@@ -65,7 +66,7 @@ from . import (
 from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, AsrFacts
 from .capture_metadata import CaptureFacts
 from .held_fs import vault_name_key
-from .kbdir import managed_join, managed_relative
+from .kbdir import managed_relative
 from .ocr_facts import OcrFacts, engine_with_ocr_text, incomplete_reason, ocr_text_incomplete
 from .source_inspection import Inspection, inspect_source, is_dataset_name
 from .vault import (
@@ -90,7 +91,6 @@ from .vault import (
     plan_log_content,
     prepend_log_entry,
     read_guarded_text,
-    relative_posix,
     respell_new_path,
     with_newline,
     yaml_flow_list,
@@ -1202,13 +1202,13 @@ def preserve(
             log_body += f" Description: {desc_one_line}"
 
         from .governance import connector_boundary
-        from .vault_store import read as store_read
 
         effect_admitted = connector_boundary.effect_admission(vault_root)
         top_index = kb / "index.md"
-        top_held = store_read.holds_file(vault_root, relative_posix(top_index, vault_root))
-        if top_held and not raw_protection and effect_admitted(top_index):
-            current_top, top_guard = read_guarded_text(vault_root, top_index)
+        if not raw_protection and effect_admitted(top_index):
+            current_top, top_guard, rebuilt = needed_pages.read_listing(vault_root, top_index)
+            if rebuilt is not None:
+                warnings.append(rebuilt)
             new_top, _trim_note = indexes._prepend_recent_activity(
                 with_newline(current_top, "\n"),
                 date_iso=date_iso,
@@ -1229,19 +1229,17 @@ def preserve(
                     path=top_index,
                     content=new_top,
                     # Keep the existing content-conflict exception before the guard checks.
-                    expected_hash=content_hash(current_top),
+                    expected_hash=None if rebuilt is not None else content_hash(current_top),
                     guard=top_guard,
                 )
             )
             writes.extend(sub_writes)
-        elif not raw_protection and not top_held:
-            warnings.append(f"{managed_join('index.md')} missing; skipped Recent activity bump")
 
         log_file = kb / "log.md"
-        # A store-mode log is a stored page that may have no file yet; the disk alone would call it missing.
-        log_held = store_read.holds_file(vault_root, relative_posix(log_file, vault_root))
-        if log_held and not raw_protection and effect_admitted(log_file):
-            current_log, live_guard = read_guarded_text(vault_root, log_file)
+        if not raw_protection and effect_admitted(log_file):
+            current_log, live_guard, rebuilt = needed_pages.read_listing(vault_root, log_file)
+            if rebuilt is not None:
+                warnings.append(rebuilt)
             new_log = _prepend_log_entry(
                 current_log,
                 date_iso=stamp_iso,
@@ -1250,8 +1248,6 @@ def preserve(
             )
             # The log write carries its rotation, as every other log writer's does.
             writes.extend(plan_log_content(vault_root, log_text=new_log, live_guard=live_guard).writes)
-        elif not raw_protection and not log_held:
-            warnings.append(f"{managed_join('log.md')} missing; skipped log entry")
 
         from .governance import catalog_publication, graph_producer
 

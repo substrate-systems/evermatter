@@ -1585,7 +1585,7 @@ def earlier_layout() -> Iterator[pytest.MonkeyPatch]:
     from evermatter import add as add_module
     from evermatter import episode_capture, episode_memory
 
-    def write(vault_root, source_schema, recap, when, audience, declared=None):
+    def write(vault_root, source_schema, recap, when, audience, declared=None, warnings=None):
         revisions = episode_memory._revisions(vault_root, recap.key, audience)  # noqa: SLF001
         live = [item for item in revisions if item.live]
         paths = [item.path for item in revisions]

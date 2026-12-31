@@ -49,6 +49,7 @@ from . import (
     indexes,
     lifecycle_statuses,
     markdown_relations,
+    needed_pages,
     page_ids,
     reserved_paths,
     semantic_contract,
@@ -86,8 +87,6 @@ from .vault import (
     log_failed_write,
     normalize_body_wikilinks,
     plan_log_writes,
-    read_guarded_text,
-    relative_posix,
     render_frontmatter_document,
     render_title_links,
     rewritable_link_ranges,
@@ -1403,17 +1402,16 @@ def commit_edit(
     # Read the navigation pages and counts at one revision. The snapshot ends
     # before preflight, and the commit still rechecks every write guard.
     with store_read.request_snapshot(vault_root):
-        if (
-            store_read.holds_file(vault_root, relative_posix(top_index, vault_root))
-            and connector_boundary.effect_admission(vault_root)(top_index)
-        ):
-            current_top, top_guard = read_guarded_text(vault_root, top_index)
+        if connector_boundary.effect_admission(vault_root)(top_index):
+            current_top, top_guard, rebuilt = needed_pages.read_listing(vault_root, top_index)
+            if rebuilt is not None:
+                warnings.append(rebuilt)
             sub_writes, new_top = indexes.compute_subindex_writes(
                 vault_root, top_index_text=current_top
             )
-            if new_top is not None and new_top != current_top:
+            if rebuilt is not None or new_top is not None and new_top != current_top:
                 writes.append(
-                    PlannedWrite(path=top_index, content=new_top, guard=top_guard)
+                    PlannedWrite(path=top_index, content=new_top or current_top, guard=top_guard)
                 )
                 derived_auxiliary_writes.append(("index", writes[-1]))
             writes.extend(sub_writes)

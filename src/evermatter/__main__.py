@@ -4263,7 +4263,7 @@ def _init_main(argv: list[str]) -> int:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Replace the scaffold files in an existing vault.",
+        help="Replace the scaffold files in an existing vault, except those in _Schema/.",
     )
     parser.add_argument(
         "--layout",

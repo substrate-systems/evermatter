@@ -33,7 +33,7 @@ from collections import deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import Context, ContextVar, copy_context
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import IO, TYPE_CHECKING, Any, BinaryIO, Literal
 
@@ -14152,16 +14152,18 @@ def plan_log_entries(
     the caller's ceiling and the write gate refuses a caller who may not write the log.
     """
     log_file = kb_root(vault_root) / "log.md"
+    from . import needed_pages
     from .governance import connector_boundary
-    from .vault_store import read as store_read
 
+    entries = tuple(entries)
     if not required and not connector_boundary.effect_admission(vault_root)(log_file):
         # A restricted writer's entry is skipped like every effect outside its ceiling, so the
         # plan neither reads the log nor reports a rotation that would not happen.
         return LogWritePlan(())
-    if not store_read.holds_file(vault_root, relative_posix(log_file, vault_root)):
-        return LogWritePlan((), warning=f"{managed_join('log.md')} missing; skipped log entry")
-    current, live_guard = read_guarded_text(vault_root, log_file)
+    current, live_guard, rebuilt = needed_pages.read_listing(vault_root, log_file)
+    if rebuilt is not None and any(entry.rel_path_no_ext == managed_join("log") for entry in entries):
+        # The operation puts the missing log itself at its path, so a rebuild beside it would write the page twice.
+        return LogWritePlan(())
     updated = current
     for entry in entries:
         provenance = entry.provenance
@@ -14183,13 +14185,14 @@ def plan_log_entries(
             provenance=provenance,
             machine_generated=machine_generated,
         )
-    return plan_log_content(
+    plan = plan_log_content(
         vault_root,
         log_text=updated,
         live_guard=live_guard,
         operation_token=operation_token,
         required=required,
     )
+    return plan if rebuilt is None else replace(plan, warning=rebuilt)
 
 
 def plan_log_writes(
@@ -14450,10 +14453,9 @@ def write_log_entry(
     rel_path_no_ext: str,
     body: str,
 ) -> str | None:
-    """Read, update, and write log.md in one go. Returns warning if missing.
+    """Read, update, and write log.md in one go, building it again when it is missing.
 
-    Returns None on success; a warning string if log.md was missing (so the
-    op can include it in its warnings list). Atomic via `replace`.
+    Returns None on success, or the warning that the op puts in its warnings list. Atomic via `replace`.
     """
     plan = plan_log_entry(
         vault_root,
@@ -14462,11 +14464,9 @@ def write_log_entry(
         rel_path_no_ext=rel_path_no_ext,
         body=body,
     )
-    if plan.warning is not None:
-        return plan.warning
     try:
         batch_atomic_write(plan.writes, vault_root=vault_root)
-        return None
+        return plan.warning
     except Exception as error:  # noqa: BLE001 — standalone logging is best-effort
         log.warning("log write skipped (%s)", error)
         return f"log entry skipped: {error}"

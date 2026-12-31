@@ -26,6 +26,7 @@ from .vault import (
     PathGuard,
     PathGuardError,
     PlannedWrite,
+    _is_vault,
     batch_atomic_write,
     find_body_wikilinks,
     read_guarded_bytes,
@@ -170,7 +171,31 @@ def _adapt_copy_to_layout(src: Path, dest: Path, vault_layout: Layout) -> None:
         dest.write_text(adapted, encoding="utf-8", newline="\n")
 
 
-def refresh_shipped_schema(vault_root: Path) -> list[str]:
+def restore_shipped_schema(vault_root: Path) -> list[str]:
+    """Put back the shipped files that a start reads, when they are missing from a folder known to be a vault.
+
+    Only this machine's completed state record for the folder proves that; without it the start answers as
+    it does for any folder that is no vault. A file that is there keeps its text.
+    """
+    from . import schema, state_migration
+
+    vault_root = Path(vault_root)
+    if not vault_root.is_dir():
+        return []
+    if _is_vault(vault_root):
+        layout.bind(vault_root)
+        try:
+            schema.load_source_schema(vault_root)
+            return []
+        except schema.SchemaParseError:
+            pass
+    if not state_migration.migration_completed(vault_root):
+        return []
+    layout.bind(vault_root)
+    return refresh_shipped_schema(vault_root, only_missing=True)
+
+
+def refresh_shipped_schema(vault_root: Path, *, only_missing: bool = False) -> list[str]:
     """Re-deploy the product-owned governance docs into an existing vault.
 
     Returns the vault-relative paths actually rewritten — empty when already
@@ -179,7 +204,9 @@ def refresh_shipped_schema(vault_root: Path) -> list[str]:
     churns mtimes for the file watcher.
 
     Deliberately NOT `init_vault(force=True)`: that overlays the whole scaffold,
-    including the per-vault YAML registries the user is expected to edit.
+    including the listings, and adds each settings file the vault lacks.
+
+    `only_missing` writes the absent files and leaves every file that is there as it is.
     """
     vault_root = Path(vault_root)
     vault_root.mkdir(parents=True, exist_ok=True)
@@ -201,7 +228,7 @@ def refresh_shipped_schema(vault_root: Path) -> list[str]:
         text = _shipped_text(src)
         try:
             current, guard = read_guarded_text(vault_root, dest)
-            if current == text:
+            if only_missing or current == text:
                 continue
         except FileNotFoundError:
             try:
@@ -297,6 +324,13 @@ def _scaffold_plan(
     return folders, plan
 
 
+def _is_owner_setting(rel: str) -> bool:
+    """Whether `rel` is one of the settings files in `_Schema/`: an overlay adds a missing one and never replaces one."""
+    from .vault_store import ownership
+
+    return ownership.is_schema_overlay(rel)
+
+
 def _overlay_in_store(vault_root: Path) -> dict:
     """``init --force`` on a store-mode vault, as the offline owner.
 
@@ -333,7 +367,7 @@ def _overlay_in_store(vault_root: Path) -> dict:
         puts: dict[str, bytes] = {}
         for rel, src in pages.items():
             data = _shipped_bytes(src, vault_layout)
-            if (rel == entity_index and rel in current) or current.get(rel) == data:
+            if rel in current and (rel == entity_index or _is_owner_setting(rel) or current[rel] == data):
                 continue
             puts[rel] = data
         index = puts.get(entity_index, current.get(entity_index))
@@ -487,7 +521,7 @@ def init_vault(
     folder that already is a vault keeps its layout: ``init`` never converts a vault, and an explicit
     `vault_layout` that differs from it raises ``LayoutError``. It raises ``FileExistsError`` for an
     existing vault unless ``force=True`` (which overlays the scaffold without deleting any existing
-    files). A genuinely new vault also receives its empty external state manifest, which records that
+    file or replacing one in `_Schema/`). A genuinely new vault also receives its empty external state manifest, which records that
     the vault starts in shared original storage. The layout is active at once when this process proves
     launcher support, and otherwise at the first service start that does (``original_storage`` in the
     result says which). Callers building a renameable staging vault must pass ``initialize_state=False``,
@@ -517,7 +551,7 @@ def init_vault(
     kb = managed_root(vault_root)
     if not fresh_vault and not force:
         raise FileExistsError(
-            f"{vault_root} already holds a vault. Use --force to replace its scaffold files, "
+            f"{vault_root} already holds a vault. Use --force to replace its scaffold files outside `_Schema/`, "
             "or choose an empty vault."
         )
 
@@ -530,7 +564,11 @@ def init_vault(
         folder.mkdir(parents=True, exist_ok=True)
     for src, dest in files:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.exists() and (not force or dest == kb / _entity_area(chosen) / "index.md"):
+        if dest.exists() and (
+            not force
+            or dest == kb / _entity_area(chosen) / "index.md"
+            or _is_owner_setting(dest.relative_to(vault_root).as_posix())
+        ):
             continue
         package_skills.copy_shipped_file(src, dest)
         _adapt_copy_to_layout(src, dest, chosen)

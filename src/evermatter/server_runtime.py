@@ -123,6 +123,25 @@ def resolve_managed_placement() -> tuple[Path, Path]:
     return resolve_vault().resolve(), state_paths.state_store_root().resolve()
 
 
+def _restore_shipped_schema() -> None:
+    """Before the vault check: put back shipped files that this start reads and that someone removed by hand.
+
+    A start that cannot do it goes on to the check, which refuses the folder as before.
+    """
+    from . import init, read_door
+
+    configured = os.environ.get("EVERMATTER_VAULT_PATH")
+    if not configured or read_door.in_door():
+        return
+    try:
+        restored = init.restore_shipped_schema(Path(configured).resolve())
+    except (OSError, ValueError, RuntimeError):
+        log.warning("The shipped instruction files of this vault are missing and could not be put back", exc_info=True)
+        return
+    if restored:
+        log.warning("Put back %d missing shipped instruction files: %s", len(restored), ", ".join(restored))
+
+
 def checked_managed_placement(paths: tuple[Path, Path], expected: str | None, *, before: str) -> str:
     from . import managed_stop
 
@@ -154,6 +173,7 @@ def initialize_runtime(
     if managed_socket is not None:
         if managed_stop.exact_cleanup_armed(managed_stop.read_intent(managed_socket.parent)):
             raise RuntimeError("an exact cleanup is armed for the managed unit")
+        _restore_shipped_schema()
         launch_placement = resolve_managed_placement()
         refresh_placement = managed_runtime.launcher_expected_placement(managed_socket.parent)
         if refresh_placement is not None and launch_placement != refresh_placement:
@@ -196,6 +216,7 @@ def initialize_runtime(
     refuse_unsupported_settings()
 
     if managed_socket is None:
+        _restore_shipped_schema()
         vault_root = resolve_vault()
     else:
         vault_root, state_root = launch_placement

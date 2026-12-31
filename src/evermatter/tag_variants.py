@@ -42,7 +42,6 @@ from typing import Any
 import yaml
 
 from . import access, vault
-from .kbdir import managed_join
 from .vocabulary_fold import fold_term
 
 log = logging.getLogger(__name__)
@@ -715,6 +714,7 @@ def apply(
     if plan["public"]["plan_id"] != plan_id:
         raise ValueError(_STALE)
     rewritten: list[str] = []
+    rebuilt: str | None = None
     with writer_lease.active_manager().mutation_guard(
         root,
         request_id=writer_lease.active_mutation_request_id(),
@@ -779,13 +779,9 @@ def apply(
                 body=summary,
                 operation_token=f"{MODE}:{plan_id}",
             )
-            if log_plan.warning is not None:
-                # The log entry is the rollback record; without it nothing is written.
-                raise ValueError(
-                    f"TAG_VARIANT_AUDIT_UNAVAILABLE: {managed_join('log.md')} is required "
-                    "to record the rollback"
-                )
+            # The log entry is the rollback record, so it commits in the batch of the pages it records.
             vault.batch_atomic_write([*writes, *log_plan.writes], vault_root=root)
+            rebuilt = log_plan.warning
     remaining = plan["public"]["pages_pending"] - len(rewritten)
     return {
         "mode": MODE,
@@ -794,4 +790,5 @@ def apply(
         "paths": rewritten,
         "pages_remaining": remaining,
         **({"next": {"tool": "maintain_memory", "args": {"mode": MODE}}} if remaining else {}),
+        **({"warnings": [rebuilt]} if rebuilt else {}),
     }

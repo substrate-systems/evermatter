@@ -37,6 +37,7 @@ from . import (
     graph_sync,
     kind_move,
     media_bindings,
+    needed_pages,
     original_pool,
     originals,
     page_lineage,
@@ -1389,6 +1390,7 @@ def _move_file_local(
     from .collection_store import authority as collection_authority
 
     collection_authority.refuse_view_paths(vault_root, (old_rel,), MoveFileError)
+    needed_pages.refuse_removal(vault_root, (old_rel,), MoveFileError)
     try:
         new_abs, new_rel = resolve_under_vault(vault_root, new_path)
     except VaultPathError as e:

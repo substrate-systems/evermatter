@@ -37,6 +37,7 @@ from . import (
     held_fs,
     media_bindings,
     media_types,
+    needed_pages,
     note_types,
     original_pool,
     originals,
@@ -281,6 +282,7 @@ def _delete_file_local(
 
     filing_paths = tuple(dict.fromkeys((rel_path, source_rel, binary_rel)))
     collection_authority.refuse_view_paths(vault_root, filing_paths, DeleteFileError)
+    needed_pages.refuse_removal(vault_root, filing_paths, DeleteFileError)
 
     try:
         for filing_path in filing_paths:

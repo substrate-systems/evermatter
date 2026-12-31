@@ -99,12 +99,22 @@ class IndexUpdate:
     sources_index_guard: PathGuard
     top_index_guard: PathGuard
     log_guard: PathGuard
+    #: What the reply says of each listing that was missing and is built again, by the page's path.
+    rebuilt: dict[Path, str]
 
 
 def read_guarded_universal_text(vault_root: Path, path: Path) -> tuple[str, PathGuard]:
     """Guarded text with universal newlines, the text `Path.read_text` returns."""
     text, guard = read_guarded_text(vault_root, path)
     return text.replace("\r\n", "\n").replace("\r", "\n"), guard
+
+
+def read_listing_universal_text(vault_root: Path, page: Path) -> tuple[str, PathGuard, str | None]:
+    """`needed_pages.read_listing` with universal newlines."""
+    from . import needed_pages
+
+    text, guard, note = needed_pages.read_listing(vault_root, page)
+    return text.replace("\r\n", "\n").replace("\r", "\n"), guard, note
 
 
 def _landing_resolver(vault_root: Path, landing: str):
@@ -155,17 +165,10 @@ def compute_updates(
     top_index = kb / "index.md"
     log_file = kb / "log.md"
 
-    from .vault_store import read as store_read
-
-    # A page that the store holds exists whether or not its projection has caught up with the commit.
-    for page, label in ((sources_index, "Sources/index.md"), (top_index, "top index.md"), (log_file, "log.md")):
-        if not store_read.page_exists(vault_root, page.relative_to(vault_root).as_posix()):
-            raise FileNotFoundError(f"{label} missing: {page}")
-
     counts = _count_sources(sources_dir, vault_root=vault_root) if source_counts is None else dict(source_counts)
-    sources_index_text, sources_index_guard = read_guarded_universal_text(vault_root, sources_index)
-    top_index_text, top_index_guard = read_guarded_universal_text(vault_root, top_index)
-    log_text, log_guard = read_guarded_universal_text(vault_root, log_file)
+    sources_index_text, sources_index_guard, sources_note = read_listing_universal_text(vault_root, sources_index)
+    top_index_text, top_index_guard, top_note = read_listing_universal_text(vault_root, top_index)
+    log_text, log_guard, log_note = read_listing_universal_text(vault_root, log_file)
 
     sources_index_new = _update_sources_index(
         sources_index_text,
@@ -201,6 +204,10 @@ def compute_updates(
         sources_index_guard=sources_index_guard,
         top_index_guard=top_index_guard,
         log_guard=log_guard,
+        rebuilt={
+            page: note
+            for page, note in ((sources_index, sources_note), (top_index, top_note), (log_file, log_note)) if note
+        },
     )
 
 

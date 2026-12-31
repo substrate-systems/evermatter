@@ -25,6 +25,7 @@ from typing_extensions import TypedDict
 
 from . import (
     automatic_collection,
+    needed_pages,
     record_formats,
     record_governance,
     relation_registry,
@@ -415,7 +416,6 @@ def append_record(
         adapter = record_formats.load_adapter(root, manifest)
         if not adapter.mutable:
             adapter.refuse_mutation("append")
-        _require_activity_log(root)
         directory_guards: tuple[vault.DirectoryCensusGuard, ...] = ()
         if manifest.storage.strategy == "markdown-log":
             source_path = root / manifest.storage.source
@@ -656,7 +656,7 @@ def append_record(
             audit_correlation=audit_correlation,
         )
         _release_held_file(root, resumed, warnings)
-        warnings.extend(_related_pages_not_looked_up(manifest, created=True))
+        warnings.extend([*_related_pages_not_looked_up(manifest, created=True), *_rebuilt_log(log_plan)])
         committed = _with_warnings(committed, warnings)
     # Outside the guard on purpose -- see `_due_state_carrier`.
     advisory = _due_state_carrier(
@@ -1550,7 +1550,6 @@ def bulk_upsert_records(
         adapter = record_formats.load_adapter(root, manifest)
         if not adapter.mutable:
             adapter.refuse_mutation("bulk_upsert")
-        _require_activity_log(root)
         is_log = manifest.storage.strategy == "markdown-log"
         directory_guards: tuple[vault.DirectoryCensusGuard, ...] = ()
         if is_log:
@@ -1992,10 +1991,6 @@ def bulk_upsert_records(
             machine_generated=True,
             required=True,
         )
-        if log_plan.warning is not None:
-            raise collections.CollectionError(
-                "RECORD_AUDIT_UNAVAILABLE", f"{managed_join('log.md')} is required"
-            )
         if not is_log:
             _require_item_bytes(snapshot, {write.path.relative_to(root).as_posix(): write.content for write in item_writes})
         writes = [
@@ -2033,7 +2028,7 @@ def bulk_upsert_records(
                 first_transition=by_index[plans[0].index]["transition_id"],
                 last_transition=by_index[plans[-1].index]["transition_id"],
             ),
-            _related_pages_not_looked_up(manifest, created=bool(inserts)),
+            [*_related_pages_not_looked_up(manifest, created=bool(inserts)), *_rebuilt_log(log_plan)],
         )
 
 
@@ -2060,7 +2055,6 @@ def _file_update_target(
     adapter = record_formats.load_adapter(root, manifest)
     if not adapter.mutable:
         adapter.refuse_mutation("update")
-    _require_activity_log(root)
     is_log = manifest.storage.strategy == "markdown-log"
     if is_log:
         source_bytes, source_guard = _read_record_bytes(root, manifest.storage.source)
@@ -2475,6 +2469,7 @@ def update_record(
         committed_path = record.source.path
         before_values = dict(record.values)
         _release_held_file(root, resumed, warnings)
+        warnings.extend(_rebuilt_log(log_plan))
         committed = _with_warnings(committed, warnings)
     # Outside the guard on purpose -- see `_due_state_carrier`.
     advisory = _due_state_carrier(
@@ -2589,7 +2584,6 @@ def create_collection(
         manifest_guard = vault.PathGuard.capture(
             root, path.relative_to(root).as_posix(), leaf_policy="absent"
         )
-        _require_activity_log(root)
         if automatic:
             automatic_collection.require_daily_room(root)
         proposed_manifest_hash = manifest.manifest_version.hash
@@ -2682,7 +2676,7 @@ def create_collection(
             outcome="committed",
             audit_correlation=audit_correlation,
         )
-        return {**receipt, "automatic": True} if automatic else receipt
+        return _with_warnings({**receipt, "automatic": True} if automatic else receipt, _rebuilt_log(log_plan))
 
 
 def validate_collection_create(
@@ -2786,7 +2780,6 @@ def _validate_collection_create_for_profile(
             collections.profile_route_reason(manifest, semantic_profile, "validate", authoring=True),
         )
     (require or _refuse_store_only_features)(manifest)
-    _require_activity_log(root)
     if not all(
         record_governance.full_release_filter(root)(path)
         for path in (manifest.path, manifest.storage.source, managed_join("log.md"))
@@ -6477,15 +6470,6 @@ def _portable_absence_guards(root: Path, *targets: Path) -> tuple[vault.Director
     )
 
 
-def _require_activity_log(root: Path) -> None:
-    from .vault_store import read as store_read
-
-    if not store_read.holds_file(root, managed_join("log.md")):
-        raise collections.CollectionError(
-            "RECORD_AUDIT_UNAVAILABLE", f"{managed_join('log.md')} is required"
-        )
-
-
 def _plan_required_audit(
     root: Path,
     manifest: collections.CollectionManifest,
@@ -6494,7 +6478,7 @@ def _plan_required_audit(
     token_hash: str,
 ) -> vault.LogWritePlan:
     profile = profile_for(manifest.semantic_profile)
-    plan = vault.plan_log_writes(
+    return vault.plan_log_writes(
         root,
         date_iso=dt.date.today().isoformat(),
         op="record_memory" if profile.name == "records" else "plan_memory",
@@ -6504,11 +6488,11 @@ def _plan_required_audit(
         machine_generated=True,
         required=True,
     )
-    if plan.warning is not None:
-        raise collections.CollectionError(
-            "RECORD_AUDIT_UNAVAILABLE", f"{managed_join('log.md')} is required"
-        )
-    return plan
+
+
+def _rebuilt_log(plan: vault.LogWritePlan) -> list[str]:
+    """The warning of a write whose event starts a log that was missing."""
+    return [] if plan.warning is None else [plan.warning]
 
 
 def _collection_archive_token(
@@ -6526,12 +6510,12 @@ def _collection_archive_token(
     commit draws its transition id inside the commit. The live log's bytes give two rotations of
     one unchanged request two archives, because each earlier event changed the log.
     """
+    log_page = vault.kb_root(root) / "log.md"
     try:
-        log_bytes, _guard = vault.read_guarded_bytes(root, vault.kb_root(root) / "log.md")
-    except FileNotFoundError as error:
-        raise collections.CollectionError(
-            "RECORD_AUDIT_UNAVAILABLE", f"{managed_join('log.md')} is required"
-        ) from error
+        log_bytes, _guard = vault.read_guarded_bytes(root, log_page)
+    except FileNotFoundError:
+        # The event starts a missing log again, from the same text here and in the event's plan.
+        log_bytes = needed_pages.read_listing(root, log_page)[0].encode("utf-8")
     return hashlib.sha256(
         _canonical_json(
             [

@@ -9589,6 +9589,10 @@ class LeaseManager:
                 owed.details["idempotency_key"] = effective_public_idempotency_key
             raise
         except BaseException as error:
+            if isinstance(error, Exception) and not commit_state["observed"]:
+                # The intake reads it: an unexpected error before the commit is a certain failure
+                # (`write_intake_kept._unexpected`).
+                error.nothing_committed = True  # type: ignore[attr-defined]
             if isinstance(error, OpError):
                 if error.code == "MUTATION_BUSY":
                     error.details.update(status="retryable", committed=False)

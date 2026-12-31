@@ -29,6 +29,7 @@ from . import (
     indexes,
     lifecycle_statuses,
     memory_refs,
+    needed_pages,
     note_types,
     relation_review,
     semantic_contract,
@@ -418,13 +419,15 @@ def create_file(
         auxiliary: list[PlannedWrite] = []
         derived_auxiliaries: list[tuple[str, PlannedWrite]] = []
         top_index = kb_root(vault_root) / "index.md"
-        # A store-mode top index is a stored page that may have no file yet, so the store answers first.
         if (
-            store_read.holds_file(vault_root, relative_posix(top_index, vault_root))
+            # The create of a missing index is its own rebuild.
+            rel_path != relative_posix(top_index, vault_root)
             and preflight.applicability in {"full", "structural"}
             and connector_boundary.effect_admission(vault_root)(top_index)
         ):
-            top_text, top_guard = read_guarded_text(vault_root, top_index)
+            top_text, top_guard, rebuilt = needed_pages.read_listing(vault_root, top_index)
+            if rebuilt is not None:
+                warnings.append(rebuilt)
             new_top, _ = indexes._prepend_recent_activity(
                 top_text,
                 date_iso=date_iso,

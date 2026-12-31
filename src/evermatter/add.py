@@ -157,6 +157,8 @@ class AddResult:
     path_withheld: bool = False
     # The classes the page records, their basis and the disclosure in force (`sensitivity_classes.report`).
     sensitivity: dict[str, Any] | None = None
+    # What `warnings` says of each missing listing that this capture built again, for a caller that keeps no others.
+    rebuilt_pages: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict:
         out = {"path": self.path, "ref": self.ref, "warnings": self.warnings}
@@ -1189,6 +1191,7 @@ def add(
             # An erasable Source's paths name its content, so no call ledger row keeps them.
             call_ledger.withhold_targets(path.relative_to(vault_root).as_posix() for path in core_paths)
         # An enrolled Source stays off the shared index and log pages; the captured-Source inventory lists it.
+        rebuilt_pages: list[str] = []
         if not raw_protection and not custody_started:
             activity_summary = _activity_summary(
                 rel_source_no_ext=rel_source_no_ext,
@@ -1235,6 +1238,8 @@ def add(
                     else update.top_index_content
                 )
             derived = _derived_index_writes(vault_root, update, top_index_content=top_index_final)
+            rebuilt_pages.extend(_rebuilt_notes(update, derived))
+            warnings.extend(rebuilt_pages)
             derived.extend(("index", write) for write in sub_writes)
             writes[1:1] = [write for _role, write in derived]
         # Activated vocabulary classifies only the page; its originals and derived outputs bind to it.
@@ -1411,6 +1416,7 @@ def add(
         path=source_path.relative_to(vault_root).as_posix(),
         ref=memory_refs.memory_ref(exomem_id),
         warnings=warnings,
+        rebuilt_pages=rebuilt_pages,
         artifact_path=(
             artifact_path.relative_to(vault_root).as_posix()
             if artifact_path is not None
@@ -1649,6 +1655,7 @@ def _vocabulary_warnings(
         )
     for key in project_plan.introduced_keys:
         warnings.append(f"NEW_PROJECT_KEY: registered {key!r}")
+    warnings.extend(project_keys.missing_list_warnings(project_plan.writes))
     if domain is not None and domain.close_match:
         warnings.append(
             f"DOMAIN_NEAR_MISS: {domain.key!r} closely resembles existing domain "
@@ -2281,10 +2288,17 @@ def _derived_index_writes(
     return derived
 
 
+def _rebuilt_notes(update: indexes.IndexUpdate, derived: list[tuple[str, PlannedWrite]]) -> list[str]:
+    """What the reply says of each listing this write builds again; one outside the caller's ceiling stays missing."""
+    written = {write.path for _role, write in derived}
+    return [note for page, note in update.rebuilt.items() if page in written]
+
+
 def revision_activity_writes(
     vault_root: Path, *, path: str, title: str, source_type: str, now: dt.datetime
-) -> list[tuple[str, PlannedWrite]]:
-    """The index and log writes that a revision of the Source at `path` makes, with their roles.
+) -> tuple[list[tuple[str, PlannedWrite]], list[str]]:
+    """The index and log writes that a revision of the Source at `path` makes, with their roles, and what the
+    reply says of a missing one that they build again.
 
     They are the writes `add` makes for a new Source, so a revision shows up in
     the recent-activity lists and the log as a new page did. A revision adds no
@@ -2308,7 +2322,8 @@ def revision_activity_writes(
             title=title, source_type=source_type, url=None, tags=[], why_captured=None
         ),
     )
-    return _derived_index_writes(vault_root, update, top_index_content=update.top_index_content)
+    derived = _derived_index_writes(vault_root, update, top_index_content=update.top_index_content)
+    return derived, _rebuilt_notes(update, derived)
 
 
 def _log_entry_body(

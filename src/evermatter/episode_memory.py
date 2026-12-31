@@ -305,7 +305,7 @@ def _revised_text(
 @call_spans.timed("episode.revise")
 def revise_page(
     vault_root: Path, recap: episode_capture.Recap, *, path: str, expected_hash: str, when: dt.datetime
-) -> None:
+) -> list[str]:
     """Rewrite the episode's recap page at `path` to `recap`, keeping its previous bytes in compiled history.
 
     The page, its history entry and the index and log lines that a new recap
@@ -313,6 +313,8 @@ def revise_page(
     without its previous text retained, and a failed history write leaves the
     page as it was. `expected_hash` is the page's content hash as the
     caller read it; a page another writer changed since fails the call.
+
+    Returns what the reply says of each missing index or log page that the batch built again.
 
     This is the one place a Source is rewritten. The target check is closed
     (Source tokens here are the recorder's protocol, not vault vocabulary): a recap Source in
@@ -342,7 +344,7 @@ def revise_page(
     after = _revised_text(before, current, body, recap, when)
     primary = PlannedWrite(path=target, content=after, expected_hash=expected_hash, guard=guard)
     history = compiled_history.plan_episode_entry(root, path=path, before_source=before, after_source=after)
-    activity = add_module.revision_activity_writes(
+    activity, rebuilt_pages = add_module.revision_activity_writes(
         root, path=path, title=recap.subject, source_type=source_taxonomy.EPISODE_KIND, now=when
     )
     manifest = vocabulary_auxiliaries.seal(
@@ -373,6 +375,7 @@ def revise_page(
     add_module.deferred_fanout(root, committed, created_paths=[history.path], publication_intents=intents)
     with call_spans.span("source.due_state"):
         due_state.refresh_after_writes(root, [due_state.PageWrite(path, prior_markdown=before)])
+    return rebuilt_pages
 
 
 @call_spans.timed("episode.write")
@@ -383,8 +386,11 @@ def _write(
     when: Any,
     audience: str,
     declared: tuple[str, ...] | None,
+    warnings: list[str],
 ) -> tuple[dict[str, str], bool, list[str], dict[str, Any] | None]:
     """The committed recap page for `recap`, writing it only when it is new, the episode's recap paths and its `sensitivity` report.
+
+    `warnings` takes what the reply says of a missing index or log page that the write built again.
 
     A new page records the `declared` classes. A revision keeps the classes its page holds, because the rewrite
     changes only the recap's own fields; a different declaration refuses and names the classify route.
@@ -424,7 +430,7 @@ def _write(
             return _source(head.path, head.frontmatter), True, paths, kept_report
         try:
             if head is not None:
-                revise_page(vault_root, recap, path=head.path, expected_hash=head.hash, when=when)
+                warnings += revise_page(vault_root, recap, path=head.path, expected_hash=head.hash, when=when)
                 source = {**_source(head.path, head.frontmatter), "title": recap.subject}
             else:
                 # Never before the newest file on disk, whatever the clock says.
@@ -445,6 +451,7 @@ def _write(
                 )
                 source = {"ref": result.ref, "path": result.path, "title": recap.subject}
                 kept_report = result.sensitivity
+                warnings += result.rebuilt_pages
                 paths.append(result.path)
         except add_module.AddError as error:
             raise ValueError(f"{error.code}: {error.reason} (missing: {error.missing})") from error
@@ -556,6 +563,7 @@ def record(
         )
 
     source = None
+    rebuilt_pages: list[str] = []
     # These causes name the two closed preparation failures, never user meaning.
     cause = "preparation_changed"
     attempt = 0
@@ -643,7 +651,7 @@ def record(
                 if preparation is not None and not preparation.current(vault_root, diagnostics=diagnostics):
                     continue
                 source, idempotent, revision_paths, sensitivity_report = _write(
-                    vault_root, source_schema, recap, when, audience, declared
+                    vault_root, source_schema, recap, when, audience, declared, rebuilt_pages
                 )
                 revision: int | None
                 ledger_warnings: list[str] = []
@@ -706,7 +714,7 @@ def record(
 
     if not defer_housekeeping_until_terminal_persisted(record_housekeeping):
         record_housekeeping()
-    warnings = [*about_warnings, *ledger_warnings]
+    warnings = [*about_warnings, *ledger_warnings, *rebuilt_pages]
     omitted = ["about"] if about_skipped else []
     if client is not None and recap.client is None:
         omitted.append("client")

@@ -52,6 +52,7 @@ from . import (
     indexes,
     layout,
     memory_refs,
+    needed_pages,
     note_types,
     one_line,
     relation_registry,
@@ -104,7 +105,6 @@ from .vault import (
     numbered_stem,
     parse_frontmatter,
     plan_log_entries,
-    read_guarded_text,
     render_wikilink_target,
     resolve_filename_slug,
     respell_new_path,
@@ -292,15 +292,14 @@ def _plan_navigation(root: Path, entries: Sequence[_NavigationEntry]) -> _Naviga
     """
     from .governance import connector_boundary
     from .relation_census import operation_provenance
-    from .vault_store import read as store_read
 
     writes: list[PlannedWrite] = []
     warnings: list[str] = []
     top_index = kb_root(root) / "index.md"
-    if not store_read.holds_file(root, top_index.relative_to(root).as_posix()):
-        warnings.append(f"{managed_join('index.md')} missing; skipped Recent activity bump")
-    elif connector_boundary.effect_admission(root)(top_index):
-        top_text, top_guard = read_guarded_text(root, top_index)
+    if connector_boundary.effect_admission(root)(top_index):
+        top_text, top_guard, rebuilt = needed_pages.read_listing(root, top_index)
+        if rebuilt is not None:
+            warnings.append(rebuilt)
         new_top = top_text
         for entry in entries:
             new_top, _ = indexes._prepend_recent_activity(
@@ -2544,6 +2543,7 @@ def note(
             f"Auto-registered project key {item.key!r} (folder: {item.folder!r}, "
             f"category: {item.category!r})."
         )
+    warnings.extend(project_keys_module.missing_list_warnings(key_plan.writes))
     auxiliary: list[PlannedWrite] = [*key_plan.writes, *topic_writes]
     # Source closure and the guarded source→note back-reference writes live in
     # the shared semantic commit boundary. Keeping that plan here would give
