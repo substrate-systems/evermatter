@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import re
 import time
 from contextlib import contextmanager
 from dataclasses import replace
@@ -1525,6 +1526,50 @@ def test_an_operator_can_finish_cancellations_without_a_launcher_deadline(upload
     ]) == 0
     assert json.loads(capsys.readouterr().out) == {"success": True, "data": {"completed": 0}}
     assert state_migration.HELD_UPLOAD_CANCELLATION_COMPATIBILITY_ID not in state_migration.recorded_descriptor_ids(vault)
+
+
+@pytest.mark.parametrize("tool, arguments, held", [
+    ("save_source", {"title": "Trip photo", "source_kind": "other"}, None),
+    ("save_evidence", {"scope": "Trip", "category": "Photos"}, None),
+    ("upload_files", {"lane": "evidence", "scope": "Trip", "category": "Photos"}, False),
+    ("upload_files", {"lane": "source"}, True),
+])
+def test_a_client_without_the_skill_can_send_a_file_from_the_replies_alone(
+        upload_env, tmp_path, monkeypatch, tool, arguments, held):
+    """Defect: the reply sent such a client to the skill's upload block, so its picture was never kept."""
+    from fastmcp import Client
+
+    from evermatter import server
+    _, who, *_, receiver = upload_env
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: who)
+    picture = tmp_path / "harbour.jpg"
+    picture.write_bytes(b"\xff\xd8\xff\xe0 invented picture")
+    digest = hashlib.sha256(picture.read_bytes()).hexdigest()
+    after_upload_files = held is not None
+    arguments = {**arguments, **({"expected_sha256": digest} if after_upload_files else {"upload": {"path": str(picture)}})}
+
+    async def run():
+        async with Client(server.build_server(require_auth=False)) as client:
+            reply = (await client.call_tool(tool, arguments)).structured_content
+            [send] = [step for step in reply["next"] if step["step"] == "send"]
+            topic = re.search(r"read_instructions\(topic='([^']+)'\)", send["text"]).group(1)
+            described = (await client.call_tool("read_instructions", {"topic": topic})).structured_content["request"]
+            assert described["method"] == "POST" and list(described["headers"]) == ["Authorization"]
+            values = {"lane": arguments.get("lane"), "hold": "1"}
+            fields = {name: values[name] for name in described["fields"] if name in values} if after_upload_files else {}
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=receiver)) as http:
+                return await http.post(
+                    reply["send"]["url"], headers={"Authorization": "Bearer " + reply["send"]["ticket"]},
+                    data=fields, files={"file": (picture.name, picture.read_bytes(), "image/jpeg")})
+
+    sent = asyncio.run(run())
+    answer = sent.json()
+    assert sent.status_code == 201, sent.text
+    if held is None:
+        assert "saved" in answer["outcome"].lower() and "not" not in answer["outcome"].lower(), answer
+    else:
+        assert bool(answer.get("file")) is held and bool(answer.get("stored_path")) is not held, answer
 
 
 def test_a_source_reply_names_the_send_that_holds_the_file(upload_env, tmp_path, monkeypatch):

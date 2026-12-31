@@ -885,6 +885,10 @@ def help_for(topic: str | None, commands: Sequence[Any], *, vault_root: Path | N
         # and its teaching once.
         return {"operation": topic, "tools": [_door_help(surface, op, commands, teach=False) for op in served],
                 **_teaching(topic)}
+    from . import upload_handoff
+
+    if topic == upload_handoff.SEND_TOPIC and "upload_files" in listed:
+        return upload_handoff.send_request_help()
     names = sorted({*listed, *(op.name for door in DOORS.values()
                                for op in surface.door_operations(door, commands, listed=True))})
     raise OpError("INVALID_OPERATION", f"{topic!r} is not a tool or an operation of this server.",

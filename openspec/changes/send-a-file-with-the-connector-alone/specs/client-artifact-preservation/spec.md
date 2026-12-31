@@ -1,0 +1,29 @@
+## ADDED Requirements
+
+### Requirement: A client without the skill learns the upload request
+
+`read_instructions` with topic `uploads.request` SHALL describe the request that a ticket for one file in one request takes: its method, its authorization header, its form fields and the meaning of its answers. The send step of a reply that issues such a ticket SHALL name the topic for a client without the skill.
+
+#### Scenario: A picture from a client without the skill
+
+- **WHEN** a client without the skill asks `save_source` to upload a picture and sends it as the topic describes
+- **THEN** the server saves the picture, and the answer's `outcome` says so
+
+#### Scenario: A held file from a client without the skill
+
+- **WHEN** a client without the skill sends the file of an `upload_files` ticket as the topic describes
+- **THEN** the answer holds the `file` handle that the save takes
+
+### Requirement: The upload request is described as an interface
+
+The description of the upload request SHALL be the same for every caller, SHALL name no program or command, and SHALL hold no value of a ticket. It SHALL say that the skill's upload block is the way where the skill is installed.
+
+#### Scenario: An assistant that has the skill reads the topic
+
+- **WHEN** an assistant with the skill reads the topic
+- **THEN** the text's first statement sends it to the skill's upload block
+
+#### Scenario: A file too large for one request
+
+- **WHEN** a client reads the topic for a file above the limit of one request
+- **THEN** the text says that the file needs the plugin and that the person must be told that it is not saved

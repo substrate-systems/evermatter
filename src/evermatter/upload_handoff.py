@@ -874,6 +874,46 @@ def _public_call(command: str) -> tuple[str, dict]:
     return operation_entries.spell_call(command, {}, "public")
 
 
+#: The read_instructions topic that describes the send as an HTTP interface.
+SEND_TOPIC = "uploads.request"
+
+
+def send_request_help() -> dict:
+    """The request that a one-request ticket takes, for an agent that has no skill and so no upload block.
+
+    An interface and no command: a reader of the packaged text sees all of it, it is the same for every caller, and it
+    holds no value of a ticket. An agent with the skill uses the block, so no reply carries this text.
+    """
+    return {
+        "topic": SEND_TOPIC,
+        "use": ("Only for a client without the Evermatter skill. Where the skill is installed, use its upload block, which "
+                "also sends a large file in parts."),
+        "request": {
+            "method": "POST",
+            "address": "the reply's `send.url`",
+            "headers": {"Authorization": "the word Bearer, a space and the reply's `send.ticket`"},
+            "body": "multipart/form-data",
+            "fields": {
+                "file": "the file's bytes, with its file name",
+                "lane": "after upload_files only: the lane that you asked for",
+                "hold": "after upload_files only: 1",
+                "filename": "after upload_files only, and only if you gave a filename there: the same name",
+            },
+        },
+        "answer": {
+            "saved": ("After save_source or save_evidence, tell the person the answer's `outcome`. After upload_files, a "
+                      "`stored_path` says that the file is saved."),
+            "file": "The file is held and not saved yet: pass this value in `files` of the save that the reply's `next` names.",
+            "refused": "`reason` says why and what to do. A 413 means that the file is too large for one request.",
+            "none": ("The file may have been saved. Read inspect_memory operation uploads.status with the reply's "
+                     "`diagnostics.status` or `status` before you send again; with neither, say that the outcome is unknown."),
+        },
+        "limits": ("Send each ticket's file once, only to that reply's own address. The ticket is a secret: never show it to "
+                   "the person. A reply with `resumable`, and a file too large for one request, need the Evermatter "
+                   "plugin: tell the person that the file is not saved, and why."),
+    }
+
+
 #: Where the packaged block lives, named for an agent that has not loaded the skill: a place to read, never a command.
 _BLOCK_PLACE = "the upload block in the Evermatter skill's upload-block reference; load the skill first if it is not loaded"
 
@@ -1078,7 +1118,7 @@ def _bound_reply(
     return {
         "outcome": outcome_sentence("The file is not kept yet."),
         "send": _send(endpoint, credential),
-        "next": [_send_step("the file", lane=False),
+        "next": [_without_skill(_send_step("the file", lane=False)),
                  *([dict(_NO_SEND_STEP)] if media_types.media_type_for(filename) == "image" else [])],
         "diagnostics": {
             "status": status, "lane": lane, "upload_url": endpoint, "ttl_seconds": ttl, "max_bytes": cap,
@@ -1153,7 +1193,7 @@ def _import_steps(token: str) -> list[dict]:
 
 def _destination_steps(has_page: bool) -> list[dict]:
     """The steps after an evidence ticket that names its destination: the send saves the file, so nothing follows it."""
-    step = _send_step("the file")
+    step = _without_skill(_send_step("the file"))
     steps = [{**step, "text": step["text"] + " The server saves the file as Evidence on arrival and returns its "
                                               "stored_path, hash and `cite` wikilink."}]
     if has_page:
@@ -1164,10 +1204,19 @@ def _destination_steps(has_page: bool) -> list[dict]:
     return steps
 
 
-#: The way out for an agent whose client has no Evermatter skill: a short text file needs no send.
-_NO_SKILL = (" No Evermatter skill in this client? For a short text file whose whole text you have already read, pass "
-             "that text unchanged in `content` of save_source with a title instead. For any other file, tell the "
-             "person that it is not saved, and that sending it from disk needs the Evermatter plugin.")
+#: For an agent whose client has no Evermatter skill, and so no upload block: where the request is described.
+_NO_SKILL = (f" No Evermatter skill in this client? read_instructions(topic='{SEND_TOPIC}') describes the request that "
+             "sends the file, for a client that can reach the web.")
+#: A held Source needs no send when its text is short, so its reply names that way first.
+_NO_SKILL_TEXT = (" No Evermatter skill in this client? For a short text file whose whole text you have already read, pass "
+                  "that text unchanged in `content` of save_source with a title instead. For any other file, "
+                  f"read_instructions(topic='{SEND_TOPIC}') describes the request that sends it, for a client that can "
+                  "reach the web.")
+
+
+def _without_skill(send: dict) -> dict:
+    """A one-request send step that also names the way for a client without the skill."""
+    return {**send, "text": send["text"] + _NO_SKILL}
 
 
 def _file_steps(lane: str) -> list[dict]:
@@ -1177,8 +1226,7 @@ def _file_steps(lane: str) -> list[dict]:
     # The public tool that carries the command which commits this lane's hold; it raises when none does.
     tool, _ = operation_entries.spell_call(held_uploads.LANE_COMMANDS[lane], {}, "public")
     send = _send_step("the file")
-    if lane == "source":
-        send["text"] += _NO_SKILL
+    send["text"] += _NO_SKILL_TEXT if lane == "source" else _NO_SKILL
     return [
         send,
         {"step": "save", "tool": tool,
