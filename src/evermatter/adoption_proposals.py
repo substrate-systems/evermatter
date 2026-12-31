@@ -36,6 +36,7 @@ from . import (
     lifecycle_statuses,
     note_types,
     review_lookup,
+    semantic_contract,
 )
 from . import get_page as get_page_module
 from . import relation_registry as relation_registry_module
@@ -703,7 +704,7 @@ def _contract_validation(root: Path, kind: str, payload: dict, *, why: str) -> d
     Runs the create path's ``validate_only`` phase with the payload mapped EXACTLY as
     ``_route_apply`` maps it at apply time, so a contract violation surfaces in the
     review queue instead of failing after approval. Returns a compact record:
-    ``contract_findings`` (code/severity/detail per blocking finding) plus the
+    ``contract_findings`` (code/severity/detail per blocking finding, and the one for a page without a link) plus the
     ``committable_after_review``/``reviewed_none_required`` booleans, and an
     ``invalid_finding`` when the content carries a non-review blocker (the two-phase
     writer refuses those before any write — the existing ``invalid`` mechanism). The
@@ -771,9 +772,14 @@ def _contract_validation(root: Path, kind: str, payload: dict, *, why: str) -> d
         }
 
     contract_result = validation.get("contract_result") or {}
+    # A page without a link is only warned about, but approval records a decision on it, so the row names it too.
+    unlinked = [
+        f for f in contract_result.get("warnings") or []
+        if tuple(f.get("resolved_rule") or ()) == semantic_contract.RELATION_DISPOSITION_RULE
+    ]
     contract_findings = [
         {"code": f.get("code"), "severity": f.get("severity"), "detail": f.get("detail")}
-        for f in (contract_result.get("blocking_findings") or [])
+        for f in [*(contract_result.get("blocking_findings") or []), *unlinked]
     ]
     invalid_finding = None
     if validation.get("has_non_review_blockers"):
@@ -782,7 +788,7 @@ def _contract_validation(root: Path, kind: str, payload: dict, *, why: str) -> d
     return {
         "contract_findings": contract_findings,
         "committable_after_review": bool(validation.get("committable_after_review")),
-        "reviewed_none_required": bool(validation.get("reviewed_none_required")),
+        "reviewed_none_required": bool(validation.get("relation_review_hash")),
         "invalid_finding": invalid_finding,
     }
 
@@ -1301,7 +1307,7 @@ def _bullet(relation_type: str, to_path: str) -> str:
 def _reviewed_creation(op: Any, root: Path, base_kwargs: dict, why: str) -> dict:
     """Two-phase governed creation honoring the semantic write contract.
 
-    Validate first; when the contract requires an explicit relation review
+    Validate first; when a relation review applies to the page
     (an agent-compiled page rarely carries a typed relation yet), commit with
     the approver's reviewed-none disposition bound to the validated draft —
     the approval rationale IS the review reason, and the relation-debt queue
@@ -1309,10 +1315,10 @@ def _reviewed_creation(op: Any, root: Path, base_kwargs: dict, why: str) -> dict
     """
     validation = op(root, validate_only=True, **base_kwargs)
     review_kwargs: dict = {}
-    if not validation.get("committable_without_review"):
+    if review_hash := validation.get("relation_review_hash"):
         review_kwargs = {
             "relation_disposition": "reviewed_none",
-            "relation_review_hash": validation.get("draft_hash"),
+            "relation_review_hash": review_hash,
             "relation_review_reason": why,
         }
     return op(

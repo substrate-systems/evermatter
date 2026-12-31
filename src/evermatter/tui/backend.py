@@ -51,24 +51,6 @@ class BackendError(Exception):
         )
 
 
-class RelationReviewRequired(BackendError):
-    """The governed relation review needs an explicit user decision.
-
-    Raised by `remember_note` when the validated draft has no qualifying typed
-    relation: committing it demands a real reviewed-none decision, so the UI
-    must ask the user before `commit_unlinked_note` runs. Never auto-commit
-    this — fabricating a review the user did not make is a governance defect.
-    """
-
-    def __init__(self, draft: dict):
-        super().__init__(
-            "RELATION_REVIEW_REQUIRED",
-            "no qualifying typed relation connects this note yet",
-            "confirm saving it unlinked, or connect it first",
-        )
-        self.draft = draft
-
-
 @dataclass(frozen=True)
 class VaultState:
     """Where this session points and whether it is a usable vault yet."""
@@ -294,12 +276,9 @@ class EvermatterBackend:
     ) -> dict:
         """Validate-first governed note write.
 
-        Mirrors the adoption-proposal precedent: validate to obtain the
-        immutable draft, branch on `committable_without_review`, and let every
-        non-review blocker propagate as its own structured finding. When the
-        contract requires a relation disposition, this RAISES
-        `RelationReviewRequired` — the UI must put the question to the user;
-        `commit_unlinked_note` then records that explicit decision.
+        Validate to obtain the immutable draft, and let every blocker
+        propagate as its own structured finding. A note without a link saves
+        too; the reply then holds `not_linked_yet`.
         """
         raw = {
             "content": ensure_semantic_unit(content, title),
@@ -319,36 +298,7 @@ class EvermatterBackend:
         }
         if draft.get("has_non_review_blockers"):
             raise _blocking_error(draft)
-        if draft.get("committable_without_review"):
-            return self._call("remember", {**raw, **tokens})
-        if not draft.get("committable_after_review"):
-            raise _blocking_error(draft)
-        draft["_raw_args"] = raw
-        raise RelationReviewRequired(draft)
-
-    def commit_unlinked_note(self, draft: dict) -> dict:
-        """Commit a validated draft as explicitly unlinked (reviewed none).
-
-        Only called after the UI asked the user and they chose to save without
-        a relation — the recorded reason states exactly that.
-        """
-        raw = dict(draft.get("_raw_args") or {})
-        review_hash = draft.get("relation_review_hash") or draft.get("draft_hash")
-        return self._call(
-            "remember",
-            {
-                **raw,
-                "draft_id": draft["draft_id"],
-                "draft_hash": draft["draft_hash"],
-                "draft_token": draft["draft_token"],
-                "relation_disposition": "reviewed_none",
-                "relation_review_hash": review_hash,
-                "relation_review_reason": (
-                    "tui write-back: the dialog stated no typed relation connects this "
-                    "note and the user explicitly chose to save it unlinked"
-                ),
-            },
-        )
+        return self._call("remember", {**raw, **tokens})
 
     def attention(self, *, limit: int = 25, state: str = "open", categories: list[str] | None = None,
                   continuation: str | None = None) -> dict:

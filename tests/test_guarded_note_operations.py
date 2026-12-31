@@ -29,6 +29,7 @@ from evermatter import (
     commands,
     graph_sync,
     guarded_notes,
+    semantic_contract,
     server,
     state_migration,
     write_intake,
@@ -283,30 +284,26 @@ def test_a_supersede_of_a_changed_predecessor_refuses_in_preview_and_commit(vaul
     assert "status: active" in (vault / LINKED).read_text(encoding="utf-8")
 
 
-def test_a_create_commits_only_its_reviewed_draft_and_its_hash_guards_the_next_write(vault):
-    """A commit without a preview, a reviewed-none skipped, or a reply hash that the next write cannot use."""
+def test_a_create_commits_only_its_draft_and_its_hash_guards_the_next_write(vault):
+    """A commit without a preview, a create that needs a relation review, or a reply hash that the next write cannot use."""
 
     async def scenario(call, client):
         without_draft = await call("notes.create", {"title": "Tide tables", "text": TEXT})
         preview = await call("notes.create", {"title": "Tide tables", "text": TEXT, "validate_only": True}, key="k-1")
         draft = {name: preview[name] for name in ("draft_id", "draft_hash", "draft_token")}
         # The preview shared the commit's key, and the commit still runs.
-        without_review = await call("notes.create", {"title": "Tide tables", "text": TEXT, **draft}, key="k-1")
-        committed = await call("notes.create", {
-            "title": "Tide tables", "text": TEXT, **draft, "relation_disposition": "reviewed_none",
-            "relation_review_hash": preview["relation_review_hash"], "relation_review_reason": REVIEW_REASON,
-        }, key="k-2")
+        committed = await call("notes.create", {"title": "Tide tables", "text": TEXT, **draft}, key="k-1")
         parked = await call("notes.set_status", {"path": committed["path"], "expected_hash": committed["content_hash"],
                                                  "status": "draft", "why": "Park it until the survey."})
-        return without_draft, preview, without_review, committed, parked
+        return without_draft, preview, committed, parked
 
-    without_draft, preview, without_review, committed, parked = _serve(scenario)
+    without_draft, preview, committed, parked = _serve(scenario)
     assert _code(without_draft) == "INVALID_DRAFT_TOKEN", without_draft
     assert set(preview) == {"draft_id", "draft_hash", "draft_token", "path", "relation_disposition",
                             "reviewed_none_required", "relation_review_hash", "relation_candidates",
                             "candidates_truncated"}
-    assert preview["reviewed_none_required"] is True
-    assert _code(without_review) == "INVALID_RELATION_REVIEW", without_review
+    assert (preview["relation_disposition"], preview["reviewed_none_required"]) == ("missing", False)
+    assert preview["relation_review_hash"] == preview["draft_hash"]
     assert committed["path"] == preview["path"] and committed["already_committed"] is False, committed
     assert parked["status"] == "draft" and parked["content_hash"] == _hash(vault, committed["path"]), parked
     assert "status: draft" in (vault / committed["path"]).read_text(encoding="utf-8")
@@ -574,8 +571,8 @@ def test_a_status_change_sets_only_a_status_that_the_type_declares(vault):
     assert (vault / LINKED).read_bytes() == before
 
 
-def test_a_restore_runs_the_relation_review(vault):
-    """A retired note restored to live with no relation and no review, or a related note asked for one."""
+def test_a_restore_needs_no_relation_review(vault):
+    """A retired note without a link comes back with a warning, and its reviewed twin without one."""
 
     async def scenario(call, client):
         parked = await call("notes.set_status", {"path": LINKED, "expected_hash": _hash(vault, LINKED),
@@ -588,8 +585,10 @@ def test_a_restore_runs_the_relation_review(vault):
                                                    "status": "archived", "why": "The trial ended."})
         unreviewed = await call("notes.set_status", {"path": trial["path"], "expected_hash": archived["content_hash"],
                                                      "status": "active", "why": "Resume it."})
+        again = await call("notes.set_status", {"path": trial["path"], "expected_hash": unreviewed["content_hash"],
+                                                "status": "archived", "why": "The trial paused."})
         reviewed = await call("notes.set_status", {
-            "path": trial["path"], "expected_hash": archived["content_hash"], "status": "active",
+            "path": trial["path"], "expected_hash": again["content_hash"], "status": "active",
             "why": "Resume it.", "relation_disposition": "reviewed_none", "relation_review_reason": REVIEW_REASON,
         })
         return related, archived, unreviewed, reviewed
@@ -597,7 +596,9 @@ def test_a_restore_runs_the_relation_review(vault):
     related, archived, unreviewed, reviewed = _serve(scenario)
     assert related["status"] == "active", related
     assert archived["status"] == "archived", archived
-    assert _code(unreviewed) == "INVALID_RELATION_REVIEW", unreviewed
+    assert unreviewed["status"] == "active", unreviewed
+    assert semantic_contract.UNLINKED_DETAIL in unreviewed["warnings"], unreviewed
+    assert semantic_contract.UNLINKED_DETAIL not in reviewed.get("warnings", []), reviewed
     assert reviewed["status"] == "active", reviewed
 
 

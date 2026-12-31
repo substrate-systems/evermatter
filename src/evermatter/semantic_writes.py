@@ -406,6 +406,7 @@ def _bounded_semantic_feedback(
         # leaf; adapters carry it verbatim and never recompute it.
         "category_feedback": [entry.as_dict() for entry in result.category_feedback],
         "category_feedback_omitted": result.category_feedback_omitted,
+        **({"not_linked_yet": True} if result.not_linked_yet else {}),
         "relation_disposition": relation_value,
         "actions": items("actions", result.actions),
         "omitted_counts": dict(sorted(omitted.items())),
@@ -515,13 +516,9 @@ def _posthoc_finding_sort_key(item: dict[str, Any]) -> tuple[Any, ...]:
     resolved_rule = tuple(str(value) for value in item.get("resolved_rule") or ())
     rule = resolved_rule[2] if len(resolved_rule) >= 3 else ""
     namespace = resolved_rule[0] if resolved_rule else ""
-    legacy_backlog = bool(
-        code == "RELATION_DISPOSITION_MISSING" and item.get("grandfathered") is True
-    )
     current = item.get("activation") == "current"
     if (
-        not legacy_backlog
-        and current
+        current
         and item.get("grandfathered") is not True
         and item.get("severity") == "error"
     ):
@@ -530,7 +527,7 @@ def _posthoc_finding_sort_key(item: dict[str, Any]) -> tuple[Any, ...]:
         namespace in {"categories", "kinds"} and (rule == "registry" or "REGISTRY" in code.upper())
     ):
         priority = 1
-    elif legacy_backlog:
+    elif code == "RELATION_DISPOSITION_MISSING":
         priority = 3
     else:
         priority = 2
@@ -1127,8 +1124,8 @@ class CreationCommit:
     # strips it; no response detail exposes a local vault path.
     relation_advisory_context: dict[str, Any] | None = None
     vocabulary_resolution: dict[str, str] | None = None
-    #: Review fields the commit dropped because the page needs no relation review.
-    ignored_review_fields: tuple[str, ...] = ()
+    #: The review fields of a decision that the commit did not record.
+    review_fields: relation_review.ReviewFieldCheck = relation_review.ReviewFieldCheck()
     #: The hash of the page as this commit wrote it, as `ExistingCommit.after_hash` is for an edit.
     after_hash: str | None = None
     #: Whether the page this commit wrote is a `SKILL.md` page without the fields that make it a skill.
@@ -1137,8 +1134,7 @@ class CreationCommit:
     advice_slot: str | None = None
 
     def receipt_warnings(self) -> list[str]:
-        """What a commit adds to its receipt's warnings: the review fields it dropped, and a page that is no skill."""
-        return [*relation_review.review_field_warnings(self.ignored_review_fields), *_not_a_skill_warning(self)]
+        return _receipt_warnings(self)
 
     def as_dict(self) -> dict[str, Any]:
         value = {
@@ -1220,8 +1216,8 @@ class ExistingPreflight:
     provenance_server_at: str | None = None
     #: The page is a profile, so the preview tells the agent what a commit needs (`PROFILE_PREVIEW_NEXT_ACTION`).
     profile: bool = False
-    #: Review fields the caller sent for a page that takes no relation review; the write drops them.
-    ignored_review_fields: tuple[str, ...] = ()
+    #: The review fields of a decision that the write does not record.
+    review_fields: relation_review.ReviewFieldCheck = relation_review.ReviewFieldCheck()
     relationship_plan: unit_edges.StoredPlan | None = None
     store_expectations: Mapping[str, StoreExpectation] | None = None
     anchor_landings: tuple[AnchorLanding, ...] = ()
@@ -1262,7 +1258,7 @@ class ExistingPreflight:
         }
         if self.operation == "tier2_overwrite":
             value["draft_token"] = self.transition_token
-        if fields := relation_review.ReviewFieldCheck(ignored=self.ignored_review_fields).as_dict():
+        if fields := self.review_fields.as_dict():
             value["relation_review_fields"] = fields
         if next_action := _review_next_action(
             self.profile, self.weak_relations, profile_step or PROFILE_PREVIEW_NEXT_ACTION, commit,
@@ -1310,16 +1306,15 @@ class ExistingCommit:
     # Exact canonical write bytes, not the normalized semantic source hash.
     # Absent on legacy/replay results without an exact byte proof.
     after_hash: str | None = None
-    #: Review fields the commit dropped because the page takes no relation review.
-    ignored_review_fields: tuple[str, ...] = ()
+    #: The review fields of a decision that the commit did not record.
+    review_fields: relation_review.ReviewFieldCheck = relation_review.ReviewFieldCheck()
     #: Whether the page this commit wrote is a `SKILL.md` page without the fields that make it a skill.
     not_a_skill: bool = False
     #: Where the request worker puts the advice it computes for this commit (`write_advice`).
     advice_slot: str | None = None
 
     def receipt_warnings(self) -> list[str]:
-        """What a commit adds to its receipt's warnings: the review fields it dropped, and a page that is no skill."""
-        return [*relation_review.review_field_warnings(self.ignored_review_fields), *_not_a_skill_warning(self)]
+        return _receipt_warnings(self)
 
     def as_dict(self) -> dict[str, Any]:
         value = {
@@ -1420,8 +1415,17 @@ class MovePreflight:
         }
 
 
-def _not_a_skill_warning(commit: CreationCommit | ExistingCommit) -> list[str]:
-    return [vault_skills.NOT_A_SKILL] if commit.not_a_skill else []
+def _receipt_warnings(commit: CreationCommit | ExistingCommit) -> list[str]:
+    """What a commit adds to its receipt's warnings: a page that links to nothing, a review it did not record, and a page that is no skill."""
+    result = commit.contract_result
+    unlinked = result is not None and any(
+        finding.resolved_rule == semantic_contract.RELATION_DISPOSITION_RULE for finding in result.findings
+    )
+    return [
+        *([semantic_contract.UNLINKED_DETAIL] if unlinked else ()),
+        *relation_review.review_field_warnings(commit.review_fields),
+        *([vault_skills.NOT_A_SKILL] if commit.not_a_skill else ()),
+    ]
 
 
 def _leaves_no_skill(state: Any) -> bool:
@@ -1477,8 +1481,7 @@ def _recovery_result_reviewable(
     return (
         result.relation_disposition is not None
         and result.relation_disposition.kind == "missing"
-        and {finding.code for finding in result.blocking_findings}
-        == {"RELATION_DISPOSITION_MISSING"}
+        and not result.should_block
     )
 
 
@@ -1541,6 +1544,7 @@ def _recovery_feedback(
         and preflight.after_corpus.identity_owners(item.after.identity)
         == (item.after.path,)
     ]
+    retained_requests = review_requests[:_RECOVERY_REVIEW_LIMIT]
     retained_entries = preflight.entries[:_RECOVERY_FEEDBACK_ENTRY_LIMIT]
     retained_evaluations = preflight.evaluations[:_RECOVERY_FEEDBACK_ENTRY_LIMIT]
     retained_states = lifecycle_states[:_RECOVERY_FEEDBACK_ENTRY_LIMIT]
@@ -1548,6 +1552,7 @@ def _recovery_feedback(
         "restored_paths": len(preflight.entries) - len(retained_entries),
         "contract_results": len(preflight.evaluations) - len(retained_evaluations),
         "lifecycle_states": len(lifecycle_states) - len(retained_states),
+        "relation_review_requests": len(review_requests) - len(retained_requests),
     }
     value: dict[str, Any] = {
         "operation": "recover",
@@ -1557,7 +1562,7 @@ def _recovery_feedback(
             item.after.identity: _bounded_semantic_feedback(item.contract_result)
             for item in retained_evaluations
         },
-        "relation_review_requests": review_requests,
+        "relation_review_requests": retained_requests,
         "lifecycle_states": dict(retained_states),
         "omitted_counts": omitted,
         "truncation": {
@@ -1567,6 +1572,7 @@ def _recovery_feedback(
     }
     while _feedback_serialized_size(value) >= _FEEDBACK_BYTE_BUDGET:
         removed = 0
+        # A decision is optional, so the requests go last and a long list never refuses the recovery.
         for key in ("contract_results", "lifecycle_states"):
             container = value[key]
             if not container:
@@ -1583,12 +1589,15 @@ def _recovery_feedback(
             del paths[keep:]
             value["omitted_counts"]["restored_paths"] += removed_now
             removed += removed_now
+        if removed == 0:
+            requests = value["relation_review_requests"]
+            keep = len(requests) // 2
+            removed = len(requests) - keep
+            del requests[keep:]
+            value["omitted_counts"]["relation_review_requests"] += removed
         value["truncation"]["budget_items_omitted"] += removed
         if removed == 0:
-            raise SemanticWriteError(
-                "SEMANTIC_FEEDBACK_LIMIT",
-                "recovery review requests exceed the bounded feedback budget",
-            )
+            break
     return value
 
 
@@ -2056,27 +2065,6 @@ def creation_review_fields(review: str) -> tuple[str, str, str] | None:
     if not (isinstance(fields, list) and len(fields) == 3 and all(isinstance(f, str) and f for f in fields)):
         return None
     return fields[0], fields[1], fields[2]
-
-
-def _require_review_hash(review_hash: str | None, transition_token: str | None, token_hash: str) -> None:
-    """Refuse a reviewed-none commit whose hash does not bind the transition it names.
-
-    A commit that names no validated transition has no validate result to copy a hash from: the
-    server's own transition hash stands in for it.
-    """
-    if review_hash is None:
-        if transition_token is not None:
-            absent = relation_review.missing_review_fields_error(
-                ("relation_review_hash",),
-                validated="transition_token",
-                hash_source="semantic.relation_review_hash in the validate_only result",
-            )
-            raise SemanticWriteError(absent.code, absent.reason, missing=absent.missing)
-    elif review_hash != token_hash:
-        raise SemanticWriteError(
-            "LIFECYCLE_TRANSITION_REVIEW_MISMATCH",
-            "review hash does not match the validated transition",
-        )
 
 
 def _contract_blocked(
@@ -2787,20 +2775,28 @@ def _preflight_existing(
     # contract evaluation below: a page already in force (carried, or reviewed earlier) records
     # none, so repeating the request writes no new file, and asks for no hash.
     review_requested: semantic_contract.RelationReviewState | None = None
-    ignored_review_fields: tuple[str, ...] = ()
-    if applicability != "full":
-        # A page the review never reaches has no use for review fields: record no decision and
-        # report them dropped, as a creation does. A refusal would only make the caller resend.
-        ignored_review_fields = relation_review.check_review_fields(
-            {
-                "relation_disposition": relation_disposition,
-                "relation_review_hash": relation_review_hash,
-                "relation_review_reason": relation_review_reason,
-            },
-            False,
-        ).ignored
+    # A decision that the page never takes, or that lacks a field, is dropped and reported, as a creation
+    # does: a refusal would only make the caller resend. A call that names no validated transition has no
+    # validate result to copy a hash from, so the server's own transition hash stands in for it.
+    review_fields = relation_review.check_review_fields(
+        {
+            "relation_disposition": relation_disposition,
+            "relation_review_hash": relation_review_hash,
+            "relation_review_reason": relation_review_reason,
+        },
+        applicability == "full",
+    )
+    if review_fields.ignored:
         relation_disposition = None
-    if relation_disposition == "reviewed_none":
+    if review_fields.missing and transition_token is None:
+        review_fields = replace(review_fields, missing=tuple(
+            name for name in review_fields.missing if name != "relation_review_hash"
+        ))
+    # A preview records the decision that its commit can record once it has the hash.
+    unrecordable = [
+        name for name in review_fields.missing if not (validate_only and name == "relation_review_hash")
+    ]
+    if relation_disposition == "reviewed_none" and not unrecordable:
         if (
             after.identity_kind != "exomem_id"
             or after.review_fingerprint is None
@@ -2880,12 +2876,18 @@ def _preflight_existing(
 
     with mutation_timing_span(timings, "preflight.contract_eval"):
         result = evaluate_with(after_review)
+        disposition = result.relation_disposition
+        unreviewed = disposition is not None and not disposition.satisfied
+        if applicability == "full" and not unreviewed:
+            # The page already has a link or a standing decision, so nothing is missing.
+            review_fields = relation_review.ReviewFieldCheck()
+        elif not validate_only and relation_disposition is not None and relation_review_hash not in (None, token_hash):
+            raise SemanticWriteError(
+                "LIFECYCLE_TRANSITION_REVIEW_MISMATCH",
+                "review hash does not match the validated transition",
+            )
         if requested_decision is not None:
-            disposition = result.relation_disposition
-            if disposition is not None and not disposition.satisfied:
-                # The hash is checked only for a page that needs the decision, as its preview judged it.
-                if not validate_only:
-                    _require_review_hash(relation_review_hash, transition_token, token_hash)
+            if unreviewed:
                 after_review = review_requested
                 result = evaluate_with(after_review)
             elif replayed_decision_reference != requested_decision.reference:
@@ -2933,7 +2935,7 @@ def _preflight_existing(
         origin_inputs,
         provenance_server_at=provenance_server_at,
         profile=_is_profile(root, before.page_type, after.page_type, *planned_types),
-        ignored_review_fields=ignored_review_fields,
+        review_fields=review_fields,
         relationship_plan=relationship_plan,
         retire_units=retire_units,
         weak_relations=verdict.weak,
@@ -3327,7 +3329,7 @@ def _revalidate_existing_preflight(
         return replace(
             refreshed, read_dependency_guards=preflight.read_dependency_guards,
             provenance_server_at=preflight.provenance_server_at,
-            ignored_review_fields=preflight.ignored_review_fields,
+            review_fields=preflight.review_fields,
             store_expectations=preflight.store_expectations,
             anchor_landings=preflight.anchor_landings,
         )
@@ -3970,7 +3972,7 @@ def commit_existing(
         )
         return replace(
             committed,
-            ignored_review_fields=preflight.ignored_review_fields,
+            review_fields=preflight.review_fields,
             not_a_skill=_leaves_no_skill(preflight.after),
             relation_advisory_context=_relation_advisory_context(vault_root, preflight.after),
             advice_slot=collector.defer(advice),
@@ -4007,7 +4009,7 @@ def commit_existing(
     context = _relation_advisory_context(vault_root, preflight.after)
     return replace(
         committed,
-        ignored_review_fields=preflight.ignored_review_fields,
+        review_fields=preflight.review_fields,
         not_a_skill=_leaves_no_skill(preflight.after),
         structure_suggestion=suggestion,
         records_routing=delivered_routing,
@@ -5696,16 +5698,7 @@ def preflight_recovery(
             "LIFECYCLE_TRANSITION_REVIEW_MISMATCH",
             "recovery review mapping contains an unvalidated page identity",
         )
-    reviewable_count = sum(
-        item.requested_decision is None and _recovery_result_reviewable(item.contract_result)
-        for item in evaluations
-    )
-    if reviewable_count > _RECOVERY_REVIEW_LIMIT:
-        raise SemanticWriteError(
-            "RELATION_REVIEW_HISTORY_LIMIT",
-            "recovery requires too many reviewed-none decisions for one batch",
-        )
-    preflight = RecoveryPreflight(
+    return RecoveryPreflight(
         bound_entries,
         tuple(evaluations),
         before_corpus,
@@ -5718,8 +5711,6 @@ def preflight_recovery(
         tuple(catalog_content_paths),
         catalog_publication_now,
     )
-    preflight.as_dict()
-    return preflight
 
 
 def _plan_recovery_lifecycle(
@@ -6809,19 +6800,8 @@ def _refuse_blocked_creation(preflight: CreationPreflight) -> None:
         raise SemanticWriteError(
             edge.code, f"the draft still holds the edge {edge.relation} [[{edge.target}]] that it leaves out"
         )
-    non_review_blockers = tuple(
-        finding
-        for finding in preflight.contract_result.blocking_findings
-        if finding.resolved_rule != semantic_contract.RELATION_DISPOSITION_RULE
-    )
-    if non_review_blockers or (
-        preflight.applicability != "full" and preflight.contract_result.should_block
-    ):
-        raise SemanticWriteError(
-            "SEMANTIC_CONTRACT_BLOCKED",
-            _blocking_reason(preflight.contract_result),
-            preflight.contract_result.blocking_findings,
-        )
+    if preflight.contract_result.should_block:
+        raise _contract_blocked(preflight.contract_result)
 
 
 def _plan_creation(
@@ -7380,7 +7360,7 @@ def _commit_creation(
                 committed.written_paths,
                 committed.contract_result,
                 committed,
-                ignored_review_fields=committed.ignored_review_fields,
+                review_fields=committed.review_fields,
             )
         commits, failure = _commit_structural(
             root,
@@ -7392,12 +7372,12 @@ def _commit_creation(
         if failure is not None:
             raise failure
         # A page the review never reaches has no use for review fields: drop them too.
-        ignored = relation_review.check_review_fields(
+        dropped = relation_review.check_review_fields(
             {
                 "relation_disposition": relation_disposition,
                 "relation_review_hash": relation_review_hash,
                 "relation_review_reason": relation_review_reason,
             },
             False,
-        ).ignored
-        return replace(commits[0], ignored_review_fields=ignored) if ignored else commits[0]
+        )
+        return replace(commits[0], review_fields=dropped)

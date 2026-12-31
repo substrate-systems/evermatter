@@ -248,9 +248,10 @@ def test_posthoc_prioritizes_current_findings_before_bounds_and_full_is_unbounde
             f"Knowledge Base/Notes/Insights/legacy-{index:04d}.md",
             _posthoc_result(
                 "RELATION_DISPOSITION_MISSING",
+                severity="warning",
                 resolved_rule=("relations", "*", "disposition"),
             ),
-            True,
+            index % 2 == 0,
             "current",
         )
         for index in range(legacy_count)

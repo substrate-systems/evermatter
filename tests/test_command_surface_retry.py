@@ -1589,7 +1589,9 @@ def test_bound_mcp_legacy_review_refusal_explains_confirmed_backfill(
     assert result["error"]["code"] == "RELATION_REVIEW_STABLE_ID_REQUIRED"
     # With no structured retry, the message carries the first sentence of the fix.
     message = result["error"]["message"]
-    assert message.startswith(f"{refusal.reason.capitalize()}. Preview maintain_memory(mode='backfill-ids')")
+    assert message.startswith(
+        f"{refusal.reason.capitalize()}. Send the edit without the optional relation review."
+    )
     assert message.endswith(f" Nothing was saved. {serving_vault.FAILED_WRITE_RULE}")
     remediation = full["diagnostics"]["error"]["remediation"]
     assert "maintain_memory(mode='backfill-ids')" in remediation
@@ -1653,9 +1655,6 @@ def test_typed_mcp_remediations_name_tools_the_client_lists(
     assert "inspect_memory(operation='maintenance.backfill_ids')" in remediation
     assert "run manage_memory with dry_run=false, its plan_id" in remediation
     assert "maintain_memory" not in remediation
-    # The semantic finding prefixes this text and shares a 224-byte budget; the typed
-    # spelling is the longer one.
-    assert len(f"Add a qualifying typed relation. {remediation}".encode()) <= 224
 
 
 def test_an_entity_page_accepts_a_compact_observation_through_the_public_route(

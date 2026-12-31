@@ -1390,7 +1390,7 @@ def test_validate_then_reviewed_none_commit_round_trips_exact_transition(
 
     preview = commands.op_observe_memory(tmp_path, **proposal, operation="validate")
     semantic = preview["semantic"]
-    assert semantic["contract_result"]["should_block"] is True
+    assert semantic["contract_result"]["relation_disposition"]["kind"] == "missing"
 
     committed = commands.op_observe_memory(
         tmp_path,
@@ -1402,7 +1402,7 @@ def test_validate_then_reviewed_none_commit_round_trips_exact_transition(
         relation_review_reason="No honest relation exists for the first observation",
     )
     assert committed["mutated"] is True
-    assert committed["semantic"]["contract_result"]["should_block"] is False
+    assert committed["semantic"]["contract_result"]["relation_disposition"]["kind"] == "reviewed_none"
 
 
 def test_a_later_observation_commits_in_one_call_under_the_standing_decision(
@@ -2026,25 +2026,21 @@ def _first_observation(tmp_path: Path) -> dict:
     )
 
 
-def test_a_blocked_add_names_the_one_call_fix_and_no_other_route(tmp_path: Path) -> None:
-    _write_page_needing_review(tmp_path)
-    with pytest.raises(ValueError, match="SEMANTIC_CONTRACT_BLOCKED") as refusal:
-        commands.op_observe_memory(
-            tmp_path,
-            path=PAGE,
-            operation="add",
-            category="rule",
-            content="Disconnected observation",
-        )
+def test_an_add_to_a_page_without_a_link_saves_with_the_warning(tmp_path: Path) -> None:
+    page = _write_page_needing_review(tmp_path)
+    saved = commands.op_observe_memory(
+        tmp_path,
+        path=PAGE,
+        operation="add",
+        category="rule",
+        content="Disconnected observation",
+    )
 
-    message = str(refusal.value)
-    assert 'relation_disposition="reviewed_none"' in message
-    assert "validate_only" not in message
-    assert "operation=validate" not in message
-    assert "fix: Fix:" not in message
+    assert "Disconnected observation" in page.read_text(encoding="utf-8")
+    assert semantic_contract.UNLINKED_DETAIL in saved["warnings"]
 
 
-def test_validate_payload_remediation_names_the_one_call_fix(tmp_path: Path) -> None:
+def test_the_validate_payload_advises_an_edit_and_names_no_review_field(tmp_path: Path) -> None:
     _write_page_needing_review(tmp_path)
     payload = commands.op_observe_memory(
         tmp_path,
@@ -2055,12 +2051,12 @@ def test_validate_payload_remediation_names_the_one_call_fix(tmp_path: Path) -> 
     )
 
     remediation = payload["semantic"]["contract_result"]["findings"][0]["remediation"]
-    assert 'relation_disposition="reviewed_none"' in remediation
-    assert "validate_only" not in remediation
-    assert "operation=validate" not in remediation
+    assert "edit the saved page" in remediation
+    for word in ("relation_disposition", "validate_only", "operation=validate"):
+        assert word not in remediation
 
 
-def test_a_blocked_edit_names_the_one_call_fix_and_no_other_route(tmp_path: Path) -> None:
+def test_a_blocked_edit_is_refused_for_its_blocker_and_never_for_the_link(tmp_path: Path) -> None:
     _write_page_needing_review(tmp_path)
     with pytest.raises(Exception, match="SEMANTIC_CONTRACT_BLOCKED") as refusal:
         commands.op_edit(
@@ -2072,9 +2068,9 @@ def test_a_blocked_edit_names_the_one_call_fix_and_no_other_route(tmp_path: Path
         )
 
     message = str(refusal.value)
-    assert 'relation_disposition="reviewed_none"' in message
-    assert "validate_only" not in message
-    assert "operation=validate" not in message
+    assert "missing_semantic_unit" in message
+    assert "RELATION_DISPOSITION" not in message
+    assert "relation_disposition" not in message
     assert "fix: Fix:" not in message
 
 

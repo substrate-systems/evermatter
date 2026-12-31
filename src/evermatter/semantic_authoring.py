@@ -43,7 +43,7 @@ OBSERVATION_UPDATE_GUIDANCE = (
 EXISTING_VALIDATION_GUIDANCE = (
     "Validation evaluates the proposed result without saving content or review state; the request includes relation assessment. "
     "Inspect the current page and candidate evidence. "
-    "If no truthful link applies, preview again with a bounded evidence-based unlinked_reason. "
+    "A page without a link commits too. "
     "Missing edges prove nothing; preserve typed relations and metadata. "
     "Report insufficient evidence or unresolved material choices. "
     "Commit needs separate write authority."
@@ -442,7 +442,7 @@ def build_semantic_authoring_contract() -> SemanticAuthoringContract:
             "pending compiled notes may remain unit-free until activation."
         ),
         "independence_rule": (
-            "Semantic-unit coverage and relation-review disposition are independent obligations."
+            "A live compiled page needs a semantic unit; no save needs a link."
         ),
     }
     routes = {

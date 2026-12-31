@@ -35,7 +35,6 @@ from . import (
     capabilities,
     mutation_journal,
     mutation_lock,
-    relation_options,
     serving_vault,
     write_intake_kept,
 )
@@ -81,30 +80,6 @@ _COMPOSED_REFUSALS = {
         None,
     ),
 }
-
-#: The two findings the contract raises for a page without a link or a current decision to stand alone.
-#: The same reviewed-none call resolves both, so both name it as the retry.
-_RELATION_DECISION_MESSAGES = {
-    "RELATION_DISPOSITION_MISSING": (
-        "No link on this page leads to a page that exists, so it needs one that does or a reason it stands alone."
-    ),
-    "RELATION_DISPOSITION_STALE": (
-        "The reason this page stands alone no longer holds, so it needs a link or a new reason."
-    ),
-}
-_UNLINKED_REASON = "<why this page stands alone>"
-
-
-def _relation_routes(relations: Collection[str]) -> str:
-    """What settles a relation decision besides its retry, naming the relations the finding lists.
-
-    The retry carries only the reviewed-none decision, so without this sentence an agent whose page has a
-    relation would never learn which ones qualify, nor that a prose link counts too.
-    """
-    return (
-        "Link a related page with a prose link or a specific relation that the evidence states"
-        f"{relation_options.such_as(relations)}, or send the retry with the reason."
-    )
 
 
 def _sentence(text: object) -> str:
@@ -219,20 +194,6 @@ def _busy_diagnostics(refusal: Mapping[str, Any], error: BaseException | None) -
         if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
             diagnostics[name] = round(value / scale, 1)
     return diagnostics
-
-
-def _relation_decision(parameters: Collection[str], called: Mapping[str, Any]) -> dict[str, Any] | None:
-    """The arguments that record a reviewed-none decision, in the terms of the command that was called.
-
-    The command's own signature says where it takes the decision: a flat argument, or inside the
-    `operation` object of a call that carries one. A command that takes neither has no such retry.
-    """
-    decision = {"relation_disposition": "reviewed_none", "relation_review_reason": _UNLINKED_REASON}
-    if "relation_disposition" in parameters:
-        return decision
-    if isinstance(called.get("operation"), Mapping):
-        return {"operation": decision}
-    return None
 
 
 def _merged(base: Mapping[str, Any], patch: Mapping[str, Any]) -> dict[str, Any]:
@@ -360,7 +321,6 @@ def reply(
     """
     called = _plain(called)
     code = str(refusal.get("code") or "OP_ERROR")
-    relations: tuple[str, ...] = ()
     message = _located(_sentence(refusal.get("message")), refusal)
     patch, call = _mapping(refusal.get("retry_with")), _mapping(refusal.get("retry_call"))
     fix = _sentence(refusal.get("remediation"))
@@ -369,13 +329,6 @@ def reply(
         message = _sentence(finding.detail) or message
         # The finding names what to change when the refusing layer did not.
         fix = fix or _sentence(getattr(finding, "remediation", None))
-        if code in _RELATION_DECISION_MESSAGES:
-            message = _RELATION_DECISION_MESSAGES[code]
-            patch = _relation_decision(parameters, called)
-            relations = tuple(getattr(finding, "options", ()))
-            if patch is not None:
-                # A retry drops the remediation below, so the message keeps the other ways to settle the finding.
-                message = f"{message} {_relation_routes(relations)}"
     fate = _sentence(refusal.get("fate")) or _fate(refusal, write=write)
     kept_diagnostics = _mapping(refusal.get("kept_diagnostics")) or {}
     partly_saved = "files_saved" in kept_diagnostics
@@ -478,7 +431,7 @@ def reply(
         body["diagnostics"] = diagnostics
     if retry is not None:
         body["retry"] = retry
-    if candidates := _candidates(refusal) or list(relations):
+    if candidates := _candidates(refusal):
         body["candidates"] = candidates[:MAX_CANDIDATES]
     if code in serving_vault.READ_ONLY_CODES and isinstance(primary := refusal.get("primary"), Mapping):
         # Rule 1 of the read-only refusal needs the vault that takes writes; the agent resends its own call.

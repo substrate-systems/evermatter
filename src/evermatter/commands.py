@@ -1548,8 +1548,9 @@ def op_bootstrap(
         "preview": "call create_note with preview=true to read the semantic feedback without writing",
         "commit": "after review, call create_note again without preview; the write validates the same bytes again",
         "unlinked": (
-            "when no truthful link applies, send a bounded unlinked_reason; "
-            "never fabricate one or infer review from missing links"
+            "a note without a link saves and waits in the unlinked queue; link a related page that the text "
+            "names, with a specific kind when the text says it; never ask the person which "
+            "pages relate; unlinked_reason is optional and records why no link applies"
         ),
         "generic": (
             "a write that adds a generic relation is refused with GENERIC_RELATION_REFUSED, "
@@ -1568,8 +1569,7 @@ def op_bootstrap(
     }
     public_reviewed_existing_edit = {
         "rule": (
-            "if refused for relation review, send the edit again with unlinked_reason when no "
-            "truthful link applies; preview=true shows the review without writing"
+            "an edit needs no link to save; preview=true shows its review without writing"
         ),
     }
     if listed("record_memory"):
@@ -2299,11 +2299,11 @@ def op_bootstrap(
                     "draft_hash plus draft_token; changed drafts must be validated again"
                 ),
                 "reviewed_none": (
-                    "when no truthful relation applies, send "
+                    "optional: a note without a link saves and waits in the unlinked queue. Link a page that "
+                    "the text names, with a specific kind when it says one; never ask the person which "
+                    "pages relate. To record that none applies, send "
                     'relation_disposition="reviewed_none" and a bounded '
-                    "relation_review_reason; a validated draft also sends its "
-                    "relation_review_hash; "
-                    "never fabricate a none decision or infer review from missing relations"
+                    "relation_review_reason, never fabricated; a validated draft adds relation_review_hash"
                 ),
                 "generic": (
                     "a write that adds a generic relation is refused with GENERIC_RELATION_REFUSED, "
@@ -2325,50 +2325,9 @@ def op_bootstrap(
                 if public else
                 {
                     "rule": (
-                        "if refused for relation review, re-send the edit with "
-                        "relation_disposition reviewed_none and a reason when no truthful "
-                        "relation applies; a validated edit adds transition_token and "
-                        "relation_review_hash"
+                        "an edit needs no link to save; reviewed_none and a reason are optional; a validated "
+                        "edit adds transition_token and relation_review_hash, as generic always does"
                     )
-                }
-                if profile == "compact"
-                else {
-                    "validate_call": {
-                        "tool": "edit_note",
-                        "arguments": {
-                            "path": layout_module.example_note_path("Research", "example.md"),
-                            "why": "refresh relation review",
-                            "operation": {
-                                "kind": "replace_string",
-                                "old_string": "before",
-                                "new_string": "after",
-                                "validate_only": True,
-                            },
-                        },
-                    },
-                    "commit_call": {
-                        "tool": "edit_note",
-                        "arguments": {
-                            "path": layout_module.example_note_path("Research", "example.md"),
-                            "why": "refresh relation review",
-                            "operation": {
-                                "kind": "replace_string",
-                                "old_string": "before",
-                                "new_string": "after",
-                                "transition_token": "<returned transition_token>",
-                                "relation_disposition": "reviewed_none",
-                                "relation_review_hash": "<returned relation_review_hash>",
-                                "relation_review_reason": (
-                                    "No honest typed relation applies."
-                                ),
-                            },
-                        },
-                    },
-                    "rule": (
-                        "if refused, re-send the edit with reviewed_none and a bounded "
-                        "reason; a validated edit adds semantic.transition_token and "
-                        "semantic.relation_review_hash"
-                    ),
                 }
             ),
         },
@@ -6090,7 +6049,8 @@ def op_replace(
                     predecessor_hash=predecessor_hash,
                 ),
             )
-            value["relation_review_hash"] = value["draft_hash"]
+            if value["relation_review_hash"] is not None:
+                value["relation_review_hash"] = value["draft_hash"]
             return value
 
         effective_draft_hash = draft_hash
@@ -6785,8 +6745,8 @@ def op_note(
         draft_id: Draft identity returned by validate_only.
         draft_hash: Exact reviewed draft hash returned by validate_only.
         draft_token: Opaque destination/date token returned by validate_only.
-        relation_disposition: Reviewed relation outcome for commit, usually
-            reviewed_none when no honest relation exists.
+        relation_disposition: Optional reviewed relation outcome for commit;
+            reviewed_none records that no honest relation exists.
         relation_review_hash: Draft hash covered by the relation review.
         relation_review_reason: Audit reason for a reviewed-none disposition.
         vocabulary_decision: After a vocabulary_preparation response, submit its
@@ -20188,9 +20148,8 @@ def _added_relation_refusal(
     both resident and current: a preview that had to build either would hold the request thread for the whole
     vault, and the budget is spent before that build ends. A link to a page that does not resolve is allowed by
     the barrier, so the save queues. A preview that fails any other way, or runs out of `budget`, leaves the
-    save to its replay. So does a contract refusal such as a missing relation disposition: the preview of a
-    note returns a review for it and refuses only at the commit, and what satisfies it (a link into the page,
-    the vault's bootstrap state) is written by other saves.
+    save to its replay. So does a contract refusal, which the preview of a note returns as findings and which
+    refuses only at the commit.
 
     The barrier judges the page's status and the target's kind, and a queued or in-flight save that sets a
     frontmatter field (`Command.sets_any_frontmatter_field`, whichever page it names) can change either before

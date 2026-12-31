@@ -56,7 +56,7 @@ from . import (
     vault_skills,
 )
 from . import find as find_module
-from .cli_ops import OpError, relation_review_stable_id_remediation
+from .cli_ops import OpError
 from .kbdir import (
     Layout,
     is_in_managed_root,
@@ -910,6 +910,9 @@ class SemanticContractResult:
     rich_unit_count: int = 0
     category_feedback: tuple[CategoryFeedback, ...] = ()
     category_feedback_omitted: int = 0
+    #: Whether this write leaves the page with no link and it was not so before: a create, an activation, or an
+    #: edit that takes the last link. A later edit of the page does not say it again.
+    not_linked_yet: bool = False
 
     def __post_init__(self) -> None:
         for name in (
@@ -946,6 +949,7 @@ class SemanticContractResult:
             "actions": list(self.actions),
             "category_feedback": [entry.as_dict() for entry in self.category_feedback],
             "category_feedback_omitted": self.category_feedback_omitted,
+            **({"not_linked_yet": True} if self.not_linked_yet else {}),
         }
 
 
@@ -8975,6 +8979,8 @@ def _page_rule_findings(
 
 # The rule that owns a page's relation disposition; a review answers its findings.
 RELATION_DISPOSITION_RULE: tuple[str, str, str] = ("relations", "*", "disposition")
+#: True for a page without a link, for a link to an absent or hidden page, and for an unknown relation kind.
+UNLINKED_DETAIL = "No link of this page reaches a page that counts as a connection yet"
 
 
 def spells_unlinked_reason() -> bool:
@@ -8993,47 +8999,38 @@ def spells_unlinked_reason() -> bool:
 _REMEDIATION_RELATIONS = 3
 
 
+def has_outbound_link(document: SemanticUnitDocument, body: str) -> bool:
+    """Whether the page's text holds any relation or link, whatever it reaches: the `unlinked` queue holds the rest."""
+    return bool(
+        document.note_relations
+        or any(unit.relations for unit in document.rich_units)
+        or next(iter(vault.find_body_wikilinks(body)), None) is not None
+    )
+
+
 def _disposition_finding(
     page: SemanticPageState,
     disposition: RelationDisposition,
     corpus: SemanticCorpusContext,
-    *,
-    existing: bool = True,
 ) -> ContractFinding | None:
+    """Warn that a page links to no other page; it never blocks, because the page waits in the `unlinked` queue."""
     if disposition.satisfied or not page.eligible_compiled:
         return None
-    # The relations that settle the finding when they name a page that exists, so one corrected retry lands.
     named = relation_options.named_relations(corpus.registry_for(page.path))
-    decision_arguments = (
-        "unlinked_reason explaining your bounded review decision"
-        if spells_unlinked_reason()
-        else 'relation_disposition="reviewed_none" and relation_review_reason'
-    )
     return ContractFinding(
         code=(
             "RELATION_DISPOSITION_STALE"
             if disposition.kind == "stale"
             else "RELATION_DISPOSITION_MISSING"
         ),
-        severity="error",
+        severity="warning",
         path=page.path,
         span=None,
-        detail=_disposition_detail(page, disposition),
-        # Both routes resolve the finding, and neither names a validate call: a
-        # reviewed-none decision binds the page until it gains or loses a connection,
-        # so sending it with its reason commits in one call on every route. Findings
-        # share a bounded response budget, so this stays short; the size guard in
-        # test_legacy_edit_reports_identity_backfill_before_review_replay is the
-        # ceiling to respect when editing it.
+        detail=UNLINKED_DETAIL,
+        # The page is saved, so the advice is an edit of it: a second create would store the note twice.
         remediation=(
-            ("Add a qualifying typed relation. " + relation_review_stable_id_remediation())
-            if existing and page.identity_kind == "path"
-            else (
-                "Link a related page by a prose link or a specific relation that the evidence states"
-                f"{relation_options.such_as(named[:_REMEDIATION_RELATIONS])}, or re-issue the same "
-                f"{'edit' if existing else 'creation'} with "
-                f"{decision_arguments}."
-            )
+            "Optional. When the text names a related page, edit the saved page: add a prose link to that page, or "
+            f"a specific relation that the evidence states{relation_options.such_as(named[:_REMEDIATION_RELATIONS])}."
         ),
         governed_element_identity=("relations", "disposition"),
         resolved_rule=RELATION_DISPOSITION_RULE,
@@ -9137,17 +9134,6 @@ def _typed_edge_finding(
         governed_element_identity=("relations", "typed_edge"),
         resolved_rule=("relations", "*", "typed_edge"),
     )
-
-
-def _disposition_detail(page: SemanticPageState, disposition: RelationDisposition) -> str:
-    if disposition.kind == "stale":
-        return "the saved non-edge relation disposition is no longer current"
-    if page.document.canonical_section_present and page.document.canonical_bullet_count == 0:
-        return (
-            "the empty canonical Relations section requires a current "
-            "reviewed or bootstrap disposition"
-        )
-    return "the compiled page needs a qualifying relation or explicit current review"
 
 
 def _finding_sort_key(finding: ContractFinding) -> tuple[Any, ...]:
@@ -9410,12 +9396,7 @@ def _raw_findings(
     findings.extend(_registry_findings(page, corpus))
     findings.extend(_page_rule_findings(page, contracts, corpus))
     if disposition is not None:
-        disposition_finding = _disposition_finding(
-            page,
-            disposition,
-            corpus,
-            existing=before is not None or mode == "posthoc",
-        )
+        disposition_finding = _disposition_finding(page, disposition, corpus)
         if disposition_finding is not None:
             findings.append(disposition_finding)
         typed_edge_finding = _authored_generic_finding(page, disposition, corpus)
@@ -9552,13 +9533,6 @@ def evaluate(
             normalized.append(_migration_warning(finding))
         else:
             normalized.append(finding)
-    invalidated_disposition = bool(
-        use_subset_exception
-        and before_disposition is not None
-        and disposition is not None
-        and before_disposition.satisfied
-        and not disposition.satisfied
-    )
     new_error_keys = raw_after_error_keys - raw_before_error_keys
     errors = tuple(
         sorted(
@@ -9574,14 +9548,9 @@ def evaluate(
     )
     findings = tuple(sorted((*errors, *warnings), key=_finding_sort_key))
     subset_allowed = use_subset_exception and raw_after_error_keys <= raw_before_error_keys
-    blocking = () if subset_allowed and not invalidated_disposition else errors
+    blocking = () if subset_allowed else errors
     if new_error_keys and use_subset_exception:
         blocking = tuple(item for item in errors if item.key in new_error_keys)
-    if invalidated_disposition:
-        disposition_errors = tuple(
-            item for item in errors if item.resolved_rule == RELATION_DISPOSITION_RULE
-        )
-        blocking = tuple(sorted({*blocking, *disposition_errors}, key=_finding_sort_key))
     if mode == "posthoc":
         blocking = ()
     should_block = bool(blocking) and mode == "precommit"
@@ -9611,4 +9580,10 @@ def evaluate(
         rich_unit_count=rich_unit_count,
         category_feedback=category_feedback,
         category_feedback_omitted=category_feedback_omitted,
+        not_linked_yet=bool(
+            mode == "precommit"
+            and any(item.resolved_rule == RELATION_DISPOSITION_RULE for item in warnings)
+            and not has_outbound_link(after.document, after.body)
+            and (before is None or not before.eligible_compiled or has_outbound_link(before.document, before.body))
+        ),
     )

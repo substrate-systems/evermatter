@@ -1961,46 +1961,18 @@ def _read_target(vault_root: Path, path: str) -> tuple[str, str]:
     return read
 
 
-def _require_committable(
-    review: Mapping[str, Any], validation: Mapping[str, Any], *, relation_pending: bool
-) -> None:
-    """Refuse a create or supersede step the leaf would refuse at commit.
-
-    The review is held back from the leaf's validation, so the leaf cannot object
-    to it there. A review the page does not need is no refusal: the leaf drops it
-    at commit and says so in its warnings.
-    """
-    _refuse_blocked(
-        validation.get("contract_result"), relation_answered=bool(review) or relation_pending
-    )
-
-
-def _refuse_blocked(contract_result: Any, *, relation_answered: bool) -> None:
+def _checked_contract(contract_result: Any) -> dict[str, bool]:
     """Refuse at proposal a step whose leaf validation says its commit will block.
 
-    A relation-disposition finding is set aside when the step answers it with a
-    review the leaf could not see, and deferred to execution when the step links to
-    a page an earlier step creates, which the leaf can judge only once that page
-    exists. A truncated finding list cannot show that nothing else blocks.
+    For any other step, what the plan's preview says about the page: `not_linked_yet` when the step
+    leaves it without a link, which no step is refused for.
     """
-    from . import semantic_contract
-
     result = dict(contract_result or {})
     if not result.get("should_block"):
-        return
-    findings = list(result.get("blocking_findings") or [])
-    if relation_answered:
-        findings = [
-            finding
-            for finding in findings
-            if tuple(finding.get("resolved_rule") or ())
-            != semantic_contract.RELATION_DISPOSITION_RULE
-        ]
-        if not findings and not dict(result.get("omitted_counts") or {}).get("blocking_findings"):
-            return
+        return {"not_linked_yet": True} if result.get("not_linked_yet") is True else {}
     detail = "; ".join(
         f"{finding.get('code')} at {finding.get('path')}: {finding.get('detail')}"
-        for finding in findings
+        for finding in result.get("blocking_findings") or []
     )
     raise _error(
         "SEMANTIC_CONTRACT_BLOCKED",
@@ -2234,7 +2206,6 @@ def _prepare_step(
     step: Mapping[str, Any],
     ordinal: int,
     *,
-    relation_pending: bool = False,
     projection: Any = None,
     chain: _Chain | None = None,
 ) -> dict[str, Any]:
@@ -2299,7 +2270,7 @@ def _prepare_step(
                     canonical_json({"vocabulary_preparation": preflight.evidence}),
                 )
             validation = preflight.as_dict()
-            _require_committable(review, validation, relation_pending=relation_pending)
+            contract = _checked_contract(validation.get("contract_result"))
             path = normalize_target_path(validation["destination"], field="destination")
             if not _guarded_absent(vault_root, path):
                 raise _error("CURATION_BINDING_STALE", f"create destination {path!r} exists")
@@ -2309,6 +2280,7 @@ def _prepare_step(
                 "draft_hash": validation["draft_hash"],
                 "draft_token": validation["draft_token"],
                 "destination": validation["destination"],
+                **contract,
                 **review,
             }
             if review:
@@ -2372,8 +2344,8 @@ def _prepare_step(
                 vault_root, path=path, why=args["why"], operation=operation
             )
             semantic = dict(validation.get("semantic") or {})
-            _refuse_blocked(semantic.get("contract_result"), relation_answered=relation_pending)
             prepared = {
+                **_checked_contract(semantic.get("contract_result")),
                 "transition_token": semantic.get("transition_token"),
                 "relation_review_hash": semantic.get("relation_review_hash"),
             }
@@ -2428,12 +2400,13 @@ def _prepare_step(
                     "CURATION_VOCABULARY_PREPARATION_REQUIRED",
                     canonical_json({"vocabulary_preparation": preparation}),
                 )
-            _require_committable(review, validation, relation_pending=relation_pending)
+            contract = _checked_contract(validation.get("contract_result"))
             prepared = {
                 "draft_id": validation["draft_id"],
                 "draft_hash": validation["draft_hash"],
                 "draft_token": validation["draft_token"],
                 "destination": validation["destination"],
+                **contract,
                 **review,
             }
             if review:
@@ -2919,7 +2892,7 @@ def _prepare_manifest(
     and a step that gives a relation disposition while it links to a page an
     earlier step creates (that link is its relation once the page exists). A
     step whose leaf validation already blocks is refused too
-    (`_refuse_blocked`). Relocation steps, which remove pages, are refused
+    (`_checked_contract`). Relocation steps, which remove pages, are refused
     before any step runs (`_require_plan_relocation_history`).
 
     A step of `_CHAINED_STEP_KINDS` may bind a page that an earlier step leaves at
@@ -3022,7 +2995,6 @@ def _prepare_manifest(
                     vault_root,
                     step,
                     ordinal,
-                    relation_pending=bool(related),
                     projection=projection,
                     chain=chain,
                 )
@@ -3274,7 +3246,7 @@ def _plan_warnings(binding_manifest: Iterable[Mapping[str, Any]]) -> list[str]:
 
     A repoint step whose catalogue lookup could not answer leaves prose mentions of the old
     paths unchecked (`repoint_links.prepare`). A create-entity step saves its entity without the
-    edges the relation barrier refuses (`link`).
+    edges the relation barrier refuses (`link`). A page without a link commits all the same.
     """
     from . import path_mentions, relation_barrier
 
@@ -3288,6 +3260,9 @@ def _plan_warnings(binding_manifest: Iterable[Mapping[str, Any]]) -> list[str]:
         if left_out := item["prepared"].get("relations_left_out"):
             outcome = relation_barrier.left_out_outcome(left_out, preview=True)
             warnings.append(f"Step {item['step_id']}: {outcome}.")
+        if item["prepared"].get("not_linked_yet"):
+            page = item["effect_after"][0]["path"]
+            warnings.append(f"Step {item['step_id']}: the plan leaves {page} without a link to another page.")
     return warnings
 
 

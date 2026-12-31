@@ -499,8 +499,9 @@ def test_seed_notes_in_a_fresh_vault_commit_whether_or_not_the_draft_asks_for_a_
         if event.get("name") == "create_note" and event["arguments"].get("preview")
     ]
 
-    # The first note bootstraps the vault; the second one's draft asks for the review.
-    assert [draft["reviewed_none_required"] for draft in drafts] == [False, True]
+    # The first note bootstraps the vault; the second one's draft offers a review and requires none.
+    assert [draft["reviewed_none_required"] for draft in drafts] == [False, False]
+    assert [draft["relation_review_hash"] is None for draft in drafts] == [True, False]
     assert [note["title"] for note in build.notes if note["landed"]] == ["Note M", "Note N"]
 
 

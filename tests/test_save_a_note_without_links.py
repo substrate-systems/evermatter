@@ -1,0 +1,389 @@
+"""A note that links to no existing page saves in the first call, as sent, with one warning.
+
+The numbered cases are those of the change's design. They go through the public tools over an initialized vault,
+whose page `Anchor` is the existing page that a note can link.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+import test_write_intake
+from test_generic_relation_barrier import _anchored, _body, _create, _page, _shown, _source
+from test_relation_endpoints import _page_path, _served
+
+from evermatter import (
+    commands,
+    memory_schema,
+    semantic_contract,
+    write_intake,
+)
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+
+drainer = test_write_intake.drainer
+managers = test_write_intake.managers
+
+NO_LINK = "No link of this page reaches a page that counts as a connection yet"
+NEXT = (
+    "Optional. The page is saved and links to no other page yet. When its text names a related page, edit the saved "
+    "page: add a link to that page in the text, or a line `- <kind> [[page]]` under `## Relations`. Do not send the "
+    "page again. Do not ask the person."
+)
+#: The fields of a recorded decision that no link applies, as the note writers take them.
+DECISION = ("relation_disposition", "relation_review_hash", "relation_review_reason")
+
+
+@pytest.fixture
+def served(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    vault, call, anchor = _anchored(tmp_path, monkeypatch)
+    return vault, call, anchor, _source(call, "Common")
+
+
+def _saved(reply: dict, *, flag: bool, warned: bool = True) -> None:
+    """The reply of an ordinary save: the warning, and the flag with its optional step only when `flag`."""
+    assert "error" not in reply, reply
+    assert reply["user_summary"].startswith(("Saved ->", "Updated ->")), reply
+    assert (NO_LINK in reply.get("warnings", [])) is warned, reply
+    assert reply.get("not_linked_yet", False) is flag, reply
+    assert (reply.get("next_action") == NEXT) is flag, reply
+
+
+def _edit(call, page: str, old: str, new: str) -> dict:
+    return call("edit_memory", {
+        "path": page, "why": "correct it", "operation": {"kind": "replace_string", "old_string": old, "new_string": new}})
+
+
+def _unlinked(call) -> set[str]:
+    """The pages of the `unlinked` queue, as the paths that a write reply names."""
+    return {row["path"] for row in call("list_review_items", {"queue": "unlinked"})["items"]}
+
+
+def test_a_note_without_a_link_saves_and_waits_in_the_unlinked_queue(served) -> None:
+    """Case 1. Defect: the first call was refused, and an agent that did not send it again lost the text."""
+    vault, call, _anchor, source = served
+
+    reply = _create(call, "Crane", source)
+
+    _saved(reply, flag=True)
+    page = _page(vault, _page_path(reply))
+    assert "- [fact] Crane was settled." in page
+    assert "relation" not in page.lower()
+    assert _page_path(reply) in _unlinked(call)
+
+
+def test_a_recorded_decision_leaves_no_warning(served) -> None:
+    """Case 2."""
+    vault, call, _anchor, source = served
+
+    reply = _create(call, "Crane", source, relation_disposition="reviewed_none", relation_review_reason="stands alone")
+
+    _saved(reply, flag=False, warned=False)
+    assert _page_path(reply) in _unlinked(call)
+
+
+def test_a_link_to_a_page_that_does_not_exist_yet_gives_the_warning_only(served) -> None:
+    """Case 5."""
+    vault, call, _anchor, source = served
+
+    reply = _create(call, "Crane", source, "supports [[Later]]")
+
+    _saved(reply, flag=False)
+    assert "- supports [[Later]]" in _page(vault, _page_path(reply))
+    assert _page_path(reply) not in _unlinked(call)
+
+
+@pytest.mark.parametrize("appears", ["before", "between-preview-and-commit"])
+def test_a_hidden_page_gives_the_reply_of_an_absent_one(tmp_path: Path, appears: str) -> None:
+    """Case 6: the writer learns nothing about a page that it may not see."""
+    shown = []
+    for hidden in (False, True):
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            root = tmp_path / str(hidden)
+            root.mkdir()
+            vault, call, _anchor = _anchored(root, monkeypatch)
+            source, other = _source(call, "Crane"), _source(call, "Later")
+            later = "Knowledge Base/Notes/Insights/Later.md"
+
+            def write_later() -> None:
+                if hidden:  # noqa: B023 - called inside its own turn of the loop
+                    assert "error" not in _create(call, "Later", other)  # noqa: B023
+                    assert (vault / later).is_file()  # noqa: B023
+
+            draft: dict = {}
+            if appears == "before":
+                write_later()
+            monkeypatch.setattr(vault_module, "writer_link_visibility", lambda _root: lambda path: path != later)  # noqa: B023
+            if appears != "before":
+                preview = _create(call, "Crane", source, "supports [[Later]]", validate_only=True)
+                draft = {key: preview[key] for key in ("draft_id", "draft_hash", "draft_token")}
+                with monkeypatch.context() as owner:
+                    owner.setattr(vault_module, "writer_link_visibility", lambda _root: None)
+                    write_later()
+
+            reply = _create(call, "Crane", source, "supports [[Later]]", **draft)
+
+            _saved(reply, flag=False)
+            page = re.sub(r"\d{4}-\d\d-\d\dT[\d:]+Z", "<time>", _page(vault, _page_path(reply)))
+            assert reply.pop("id")  # A random short id.
+            shown.append((_shown(reply, vault), _shown({"page": page}, vault)))
+    assert shown[0] == shown[1]
+
+
+def test_a_line_with_an_unknown_kind_gives_the_warning_only(served) -> None:
+    """Case 7."""
+    _vault, call, anchor, source = served
+
+    reply = _create(call, "Crane", source, f"applies_to [[{anchor}]]")
+
+    _saved(reply, flag=False)
+    assert "applies_to" in str(reply), reply
+
+
+def test_an_edit_that_removes_the_last_link_saves_and_says_so(served) -> None:
+    """Case 8. Defect: the edit was refused, so the person's correction was not on the page."""
+    vault, call, anchor, source = served
+    linked = _create(call, "Crane", source, f"supports [[{anchor}]]")
+    _saved(linked, flag=False, warned=False)
+
+    reply = _edit(call, _page_path(linked), "\n## Relations\n\n- supports [[Anchor]]\n", "")
+
+    _saved(reply, flag=True)
+    assert "supports" not in _page(vault, _page_path(linked))
+    assert _page_path(linked) in _unlinked(call)
+
+
+def test_a_later_edit_does_not_repeat_the_step_and_an_edit_that_links_ends_the_warning(served) -> None:
+    """Cases 9 and 10."""
+    vault, call, anchor, source = served
+    page = _page_path(_create(call, "Crane", source))
+
+    _saved(_edit(call, page, "was settled", "was agreed"), flag=False)
+    assert page in _unlinked(call)
+    _saved(_edit(call, page, "was agreed", f"was agreed with [[{anchor}]]"), flag=False, warned=False)
+    assert page not in _unlinked(call)
+
+
+def test_a_draft_says_nothing_until_it_becomes_active(served) -> None:
+    """Cases 11 and 12."""
+    vault, call, _anchor, source = served
+    draft = _create(call, "Crane", source, status="draft")
+    _saved(draft, flag=False, warned=False)
+
+    reply = call("edit_note", {
+        "note": _page_path(draft), "why": "it is ready", "action": "set_fields", "fields": {"status": "active"}})
+
+    _saved(reply, flag=True)
+    assert _page_path(draft) in _unlinked(call)
+
+
+def test_the_first_page_of_an_empty_vault_says_nothing(tmp_path: Path, monkeypatch) -> None:
+    """Case 15."""
+    _vault, call = _served(tmp_path, monkeypatch)
+
+    _saved(_create(call, "Crane", _source(call, "Crane")), flag=False, warned=False)
+
+
+def test_a_file_created_with_the_file_tool_saves_too(served) -> None:
+    vault, call, _anchor, _source_ref = served
+    path = "Knowledge Base/Notes/Insights/Crane.md"
+
+    reply = call("manage_memory", {"operation": "files.create", "arguments": {
+        "path": path,
+        "content": f"---\ntype: insight\nstatus: active\nsources: []\n---\n\n# Crane\n\n{_body('Crane')}"}})
+
+    assert "error" not in reply, reply
+    assert reply["not_linked_yet"] is True
+    assert NO_LINK in reply["warnings"]
+    assert "- [fact] Crane was settled." in _page(vault, path)
+
+
+def test_a_preview_is_committable_and_names_no_missing_review(served) -> None:
+    vault, call, anchor, source = served
+
+    preview = _create(call, "Crane", source, validate_only=True)
+    linked = _create(call, "Heron", source, f"supports [[{anchor}]]", validate_only=True)
+
+    assert preview["committable_without_review"] is True
+    assert preview["reviewed_none_required"] is False
+    assert preview["relation_review_hash"] == preview["draft_hash"]
+    assert linked["relation_review_hash"] is None
+    assert not (vault / "Knowledge Base/Notes/Insights/Crane.md").exists()
+
+
+def _remember(vault: Path, title: str, source: str, **fields) -> dict:
+    return commands.op_remember(vault, content=_body(title), title=title, sources=[source], suggestions=False, **fields)
+
+
+def _replace(vault: Path, path: str, old: str, new: str, *, validate_only: bool = False, **fields) -> dict:
+    operation = {"kind": "replace_string", "old_string": old, "new_string": new, **fields}
+    return commands.op_edit_memory(vault, path=path, why="correct it", operation=operation, validate_only=validate_only)
+
+
+@pytest.mark.parametrize("missing", DECISION)
+@pytest.mark.parametrize("route", ["create", "edit"])
+def test_an_incomplete_decision_is_dropped_with_one_warning(served, route: str, missing: str) -> None:
+    """Case 3, for each field and each route. Defect: the save was refused for the field."""
+    vault, call, _anchor, source = served
+    if route == "create":
+        preview = _remember(vault, "Crane", source, validate_only=True)
+        named = {key: preview[key] for key in ("draft_id", "draft_hash", "draft_token")}
+        review = preview["relation_review_hash"]
+        send = lambda **fields: _remember(vault, "Crane", source, **fields)  # noqa: E731
+    else:
+        page = _page_path(_create(call, "Crane", source))
+        semantic = _replace(vault, page, "was settled", "was agreed", validate_only=True)["semantic"]
+        named, review = {"transition_token": semantic["transition_token"]}, semantic["relation_review_hash"]
+        send = lambda **fields: _replace(vault, page, "was settled", "was agreed", **fields)  # noqa: E731
+    decision = dict(zip(DECISION, ("reviewed_none", review, "stands alone"), strict=True))
+    assert decision.pop(missing)
+
+    saved = send(**named, **decision)
+
+    assert [warning for warning in saved["warnings"] if missing in warning], saved["warnings"]
+    assert NO_LINK in saved["warnings"]
+    assert "stands alone" not in _stored_reviews(vault)
+
+
+@pytest.mark.parametrize("route", ["create", "edit"])
+def test_a_complete_decision_is_recorded_and_a_hash_of_other_content_is_refused(served, route: str) -> None:
+    """Case 4, beside the decision that lands."""
+    vault, call, _anchor, source = served
+    if route == "create":
+        preview = _remember(vault, "Crane", source, validate_only=True)
+        named = {key: preview[key] for key in ("draft_id", "draft_hash", "draft_token")}
+        review = preview["relation_review_hash"]
+        send = lambda **fields: _remember(vault, "Crane", source, **fields)  # noqa: E731
+    else:
+        page = _page_path(_create(call, "Crane", source))
+        semantic = _replace(vault, page, "was settled", "was agreed", validate_only=True)["semantic"]
+        named, review = {"transition_token": semantic["transition_token"]}, semantic["relation_review_hash"]
+        send = lambda **fields: _replace(vault, page, "was settled", "was agreed", **fields)  # noqa: E731
+    decision = {**named, "relation_disposition": "reviewed_none", "relation_review_reason": "stands alone"}
+
+    with pytest.raises(ValueError, match="DRAFT_HASH_MISMATCH|LIFECYCLE_TRANSITION_REVIEW_MISMATCH"):
+        send(**decision, relation_review_hash="0" * 64)
+    assert "stands alone" not in _stored_reviews(vault)
+    saved = send(**decision, relation_review_hash=review)
+
+    assert NO_LINK not in saved["warnings"]
+    assert "stands alone" in _stored_reviews(vault)
+
+
+def _stored_reviews(vault: Path) -> str:
+    """Every stored review of the vault, as one text."""
+    return "".join(path.read_text(encoding="utf-8") for path in vault.rglob("*.json") if "relation-reviews" in str(path))
+
+
+def test_a_type_whose_schema_requires_a_relation_is_refused_by_its_schema(served) -> None:
+    """Case 13: the warning opens no way past another rule."""
+    vault, call, anchor, source = served
+    memory_schema.save_contract(vault, memory_schema.MemoryContract(
+        name="linked-insights", scope=memory_schema.ContractScope(project=None, page_type="insight"), sample_size=1,
+        fields={}, blocks={}, relations={"supports": {"required": True}}, validation="strict").as_dict())
+
+    refused = _create(call, "Crane", source)
+
+    assert "CONTRACT_REQUIRED_RELATION" in str(refused["error"]), refused
+    assert not (vault / "Knowledge Base/Notes/Insights/Crane.md").exists()
+    _saved(_create(call, "Heron", source, f"supports [[{anchor}]]"), flag=False, warned=False)
+
+
+def test_no_reply_about_a_saved_page_asks_for_the_note_again_or_for_the_person(served) -> None:
+    """Defect: the finding told the agent to send the note again, which makes a second note once the first is saved."""
+    _vault, call, _anchor, source = served
+
+    text = str(_create(call, "Crane", source))
+
+    assert "Do not send the page again" in text
+    # The full record names its own `relation_disposition` state; no text may ask for one.
+    for word in ("same call", "unlinked_reason", "relation_disposition=", *DECISION[1:]):
+        assert word not in text, word
+
+
+def test_a_queued_note_without_a_link_lands_and_its_row_closes_as_done(vault: Path, managers, drainer, monkeypatch) -> None:
+    """Case 14. Defect: the replay was refused after the caller had gone, so the note was lost to it."""
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", "0.3")
+    _writer, holder = managers
+    call = {"title": "Crane", "content": f"# Crane\n\n{_body('Crane')}", "suggestions": False}
+    first, paused = test_write_intake._queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        queued = test_write_intake._send(
+            test_write_intake._command("remember"), vault, call, scope="principal:session-b")
+    finally:
+        paused.set()
+    test_write_intake._wait_for_state(vault, first, "applied")
+
+    done = test_write_intake._wait_for_state(vault, queued["queued_write"]["ref"], "applied")
+
+    assert done["status"] == write_intake.COMMITTED
+    (page,) = (vault / "Knowledge Base/Notes/Insights").glob("[Cc]rane.md")
+    assert "- [fact] Crane was settled." in page.read_text(encoding="utf-8")
+
+
+def _as_an_earlier_release(monkeypatch) -> None:
+    """Refuse a page that links to no existing page, as the releases before this rule did."""
+    judged = semantic_contract._disposition_finding  # noqa: SLF001
+
+    def refused(*args):
+        finding = judged(*args)
+        return None if finding is None else replace(finding, severity="error")
+
+    monkeypatch.setattr(semantic_contract, "_disposition_finding", refused)
+
+
+def test_a_save_that_an_earlier_release_refused_lands_through_a_redeem(vault: Path, managers, drainer, monkeypatch) -> None:
+    call = {"title": "Crane", "content": f"# Crane\n\n{_body('Crane')}", "suggestions": False}
+    with monkeypatch.context() as earlier:
+        _as_an_earlier_release(earlier)
+        with pytest.raises((OpError, ValueError)) as refused:
+            test_write_intake._send(test_write_intake._command("remember"), vault, call)
+    assert "RELATION_DISPOSITION_MISSING" in str(refused.value)
+
+    redeemed = test_write_intake._send(
+        test_write_intake._command("triage_memory"), vault,
+        {"ref": refused.value.kept["ref"], "action": "redeem-save", "overrides": {}})
+
+    assert redeemed["redeemed"]["state"] == "applied", redeemed
+    assert list((vault / "Knowledge Base/Notes/Insights").glob("[Cc]rane.md"))
+
+
+def test_a_resend_of_a_queued_save_that_an_earlier_release_refused_writes_nothing(
+    vault: Path, managers, drainer, monkeypatch
+) -> None:
+    """The old key answers with the failed save and its reference; the same note under a new key lands."""
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", "0.3")
+    _writer, holder = managers
+    remember = test_write_intake._command("remember")
+    call = {"title": "Crane", "content": f"# Crane\n\n{_body('Crane')}", "suggestions": False}
+    folder = vault / "Knowledge Base/Notes/Insights"
+    with monkeypatch.context() as earlier:
+        _as_an_earlier_release(earlier)
+        first, paused = test_write_intake._queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+        try:
+            queued = test_write_intake._send(remember, vault, {**call, "idempotency_key": "crane-1"})
+        finally:
+            paused.set()
+        ref = queued["queued_write"]["ref"]
+        test_write_intake._wait_for_state(vault, first, "applied")
+        test_write_intake._failed_and_drained(vault, ref)
+
+    resent = test_write_intake._send(remember, vault, {**call, "idempotency_key": "crane-1"})
+    assert (resent["state"], resent["queued_write"]["ref"]) == ("failed", ref)
+    assert not list(folder.glob("[Cc]rane.md"))
+
+    test_write_intake._send(remember, vault, {**call, "idempotency_key": "crane-2"})
+    assert list(folder.glob("[Cc]rane.md"))
+
+
+def test_a_receipt_of_an_unlinked_page_holds_no_decision(served) -> None:
+    """The server records no review that nobody made."""
+    vault, call, _anchor, source = served
+
+    _create(call, "Crane", source)
+
+    assert '"reviewed_none"' not in _stored_reviews(vault)
+    assert '"qualifying"' in _stored_reviews(vault)

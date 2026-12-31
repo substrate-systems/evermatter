@@ -1841,7 +1841,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("read_public_page")], idempotent=True,
           claims=(("read_public_page", "read"),)),
     _tool("create_note", "Create note",
-          "Save a conclusion as a note, or a method assistants should follow as type skill. Use add_record for tracked items, save_source for originals and save_evidence for proof. Link a related page, or say in unlinked_reason why none fits.",
+          "Save a conclusion as a note, or a method assistants should follow as type skill. Use add_record for tracked items, save_source for originals and save_evidence for proof. Link a related page that the text names; a note saves without one.",
           CreateNote, "write", _create_note,
           # The wire `domain` names the page's topic; the leaf's own `domain` is an experiment's, which the bag carries.
           [Route("remember", inverse={"note_type": "type", "suggestions": "suggest_links", **_NOTE_INVERSE},

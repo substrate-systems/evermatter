@@ -124,7 +124,8 @@ def _reviewed_validation(root: Path) -> tuple[str, relation_review.CreationDraft
         draft_id=_ID_B,
         operation="create",
     )
-    assert validation.reviewed_none_required
+    assert validation.relation_review_hash == validation.draft_hash
+    assert validation.committable_without_review
     return source, validation
 
 
@@ -487,7 +488,7 @@ def test_first_page_records_a_complete_decision_and_refuses_no_other(
     payload = json.loads(relation_review.review_artifact_path(tmp_path, _ID_A).read_text("utf-8"))
     assert (payload["kind"], commit.relation_disposition) == (kind, kind)
     assert payload["reason"] == (reason if kind == "reviewed_none" else None)
-    assert bool(commit.ignored_review_fields) == (kind == "bootstrap")
+    assert bool(commit.review_fields.ignored) == (kind == "bootstrap")
 
 
 def test_qualifying_relation_drops_unnecessary_review_fields_and_needs_no_artifact(
@@ -524,7 +525,7 @@ def test_qualifying_relation_drops_unnecessary_review_fields_and_needs_no_artifa
     )
 
     assert commit.review_reference is None
-    assert commit.ignored_review_fields == (
+    assert commit.review_fields.ignored == (
         "relation_disposition",
         "relation_review_hash",
         "relation_review_reason",
@@ -1770,7 +1771,7 @@ def test_artifact_directory_swap_is_detected_even_when_file_inode_is_reused(
     assert exc.value.code == "RELATION_REVIEW_SWAPPED"
 
 
-def test_prepared_bootstrap_invalidated_by_corpus_growth_reports_contract_failure(
+def test_prepared_bootstrap_invalidated_by_corpus_growth_keeps_its_draft_reserved(
     tmp_path: Path,
 ) -> None:
     source = _source(_ID_B)
@@ -1806,12 +1807,8 @@ def test_prepared_bootstrap_invalidated_by_corpus_growth_reports_contract_failur
             operation="create",
         )
 
-    assert exc.value.code == "SEMANTIC_CONTRACT_BLOCKED"
-    # Only code and reason survive out to the MCP caller. A bare prefix forces a
-    # second validate_only round-trip purely to learn what blocked the write.
-    assert exc.value.reason != "semantic contract has blocking findings", (
-        "the blocked-commit error must name its blocking findings"
-    )
+    # The reserved draft claims a first page, which this page no longer is; a new draft saves it.
+    assert exc.value.code == "DRAFT_ID_IN_USE"
     assert artifact.read_bytes() == original_artifact
     assert not (tmp_path / _PAGE_B).exists()
     assert not activation_manifest.manifest_path(tmp_path).exists()

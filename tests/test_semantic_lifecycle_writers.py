@@ -1923,7 +1923,7 @@ def test_recovery_structural_failure_blocks_before_restore(
     assert relation_review.load_lifecycle_prepared(tmp_path, _ID) is None
 
 
-def test_legacy_recovery_requires_current_contract_and_cannot_request_review(
+def test_legacy_recovery_needs_no_link_and_cannot_request_review(
     tmp_path: Path,
 ) -> None:
     anchor = "Knowledge Base/Notes/Insights/legacy-anchor.md"
@@ -1974,12 +1974,9 @@ def test_legacy_recovery_requires_current_contract_and_cannot_request_review(
     )
     assert validation.semantic is not None
     assert validation.semantic["relation_review_requests"] == []
-    with pytest.raises(recover_module.RecoverError) as blocked:
-        recover_module.recover_from_trash(
-            tmp_path, trash_path=indebted.trash_path
-        )
-    assert blocked.value.code == "SEMANTIC_CONTRACT_BLOCKED"
-    assert (tmp_path / indebted.trash_path).exists()
+    recover_module.recover_from_trash(tmp_path, trash_path=indebted.trash_path)
+    assert (tmp_path / indebted_path).is_file()
+    assert not (tmp_path / indebted.trash_path).exists()
 
 
 def test_recovery_custom_destination_preserves_id_and_rejects_live_owner(
@@ -2224,7 +2221,7 @@ def test_existing_preflight_drops_reviewed_none_for_inactive_result(
 
     # An inactive page takes no review, so the fields are reported dropped and no decision is requested.
     assert dropped.requested_decision is None
-    assert dropped.ignored_review_fields == (
+    assert dropped.review_fields.ignored == (
         "relation_disposition", "relation_review_hash", "relation_review_reason",
     )
     assert not relation_review.lifecycle_prepared_path(tmp_path, _ID).exists()
@@ -2289,7 +2286,7 @@ def _decision_files(root: Path) -> list[str]:
     return sorted(p.name for p in directory.glob("*.json") if p.name != "prepared.json")
 
 
-def test_material_edit_requires_and_commits_exact_reviewed_none_transition(
+def test_material_edit_commits_exact_reviewed_none_transition(
     tmp_path: Path,
 ) -> None:
     before = _source(_semantic_body("Alpha"))
@@ -2303,7 +2300,7 @@ def test_material_edit_requires_and_commits_exact_reviewed_none_transition(
         operation="edit",
         expected_before_hash=vault.content_hash(before),
     )
-    assert preview.contract_result.should_block is True
+    assert preview.contract_result.relation_disposition.kind == "missing"
 
     reviewed = semantic_writes.preflight_existing(
         tmp_path,
@@ -2317,7 +2314,7 @@ def test_material_edit_requires_and_commits_exact_reviewed_none_transition(
         relation_review_reason="No honest relation exists for the revised page",
     )
 
-    assert reviewed.contract_result.should_block is False
+    assert reviewed.contract_result.relation_disposition.kind == "reviewed_none"
     assert reviewed.requested_decision is not None
     assert reviewed.requested_decision.after_fingerprint == reviewed.after.review_fingerprint
     committed = semantic_writes.commit_existing(tmp_path, preflight=reviewed)
@@ -2353,8 +2350,8 @@ def test_an_edit_that_names_no_validated_transition_commits_the_decision_in_one_
     assert _decision_files(tmp_path) == [f"{reviewed.after.review_fingerprint}.json"]
 
 
-def test_a_validated_transition_without_the_hash_is_refused_by_name(tmp_path: Path) -> None:
-    """Naming a transition token ties the call to a validate result, whose hash it must send."""
+def test_a_validated_transition_without_the_hash_drops_the_decision(tmp_path: Path) -> None:
+    """Naming a transition token ties the decision to a validate result; without its hash only the decision is dropped."""
     before = _source(_semantic_body("Alpha"))
     _write_page_needing_review(tmp_path, before)
     after = before.replace("Alpha", "Beta")
@@ -2366,20 +2363,20 @@ def test_a_validated_transition_without_the_hash_is_refused_by_name(tmp_path: Pa
         expected_before_hash=vault.content_hash(before),
     )
 
-    with pytest.raises(semantic_writes.SemanticWriteError) as refused:
-        semantic_writes.preflight_existing(
-            tmp_path,
-            path=_PAGE,
-            after_source=after,
-            operation="edit",
-            expected_before_hash=vault.content_hash(before),
-            transition_token=preview.transition_token,
-            relation_disposition="reviewed_none",
-            relation_review_reason="No honest relation exists for the revised page",
-        )
+    dropped = semantic_writes.preflight_existing(
+        tmp_path,
+        path=_PAGE,
+        after_source=after,
+        operation="edit",
+        expected_before_hash=vault.content_hash(before),
+        transition_token=preview.transition_token,
+        relation_disposition="reviewed_none",
+        relation_review_reason="No honest relation exists for the revised page",
+    )
 
-    assert refused.value.code == "INVALID_RELATION_REVIEW"
-    assert refused.value.missing == ("relation_review_hash",)
+    assert dropped.contract_result.should_block is False
+    assert dropped.requested_decision is None
+    assert dropped.review_fields.missing == ("relation_review_hash",)
 
 
 def test_a_reviewed_none_sent_with_an_edit_that_needs_none_records_no_decision(
@@ -2458,10 +2455,10 @@ def test_repeated_edits_of_a_reviewed_none_note_commit_in_one_call_and_record_no
 
 
 def test_a_decision_made_through_an_edit_stays_in_force_on_later_edits(tmp_path: Path) -> None:
-    """Bootstrap page, a second page, one refusal, one decision, then edits that ask nothing.
+    """Bootstrap page, a second page, one edit without a decision, one decision, then edits that keep it.
 
     The slot's `carried_from` is how the third edit finds a decision recorded for
-    bytes that no longer exist; without it that edit is refused as STALE again.
+    bytes that no longer exist; without it that edit reports a stale decision again.
     """
     observation = "## Observations\n\n- [operating constraint] Keep retries bounded #reliability\n"
     first = note_module.note(
@@ -2476,15 +2473,14 @@ def test_a_decision_made_through_an_edit_stays_in_force_on_later_edits(tmp_path:
     first_source = (tmp_path / first.path).read_text(encoding="utf-8")
     identity = memory_refs.read_identity(vault.parse_frontmatter(first_source)[0]).id
 
-    with pytest.raises(edit_module.EditError) as refused:
-        edit_module.edit(
-            tmp_path, path=first.path, why="reword", old_string="bounded", new_string="capped",
-            today=dt.date(2026, 7, 15),
-        )
-    assert "RELATION_DISPOSITION_STALE" in str(refused.value)
+    undecided = edit_module.edit(
+        tmp_path, path=first.path, why="reword", old_string="bounded", new_string="held",
+        today=dt.date(2026, 7, 15),
+    )
+    assert semantic_contract.UNLINKED_DETAIL in undecided.warnings
 
     edit_module.edit(
-        tmp_path, path=first.path, why="reword", old_string="bounded", new_string="capped",
+        tmp_path, path=first.path, why="reword", old_string="held", new_string="capped",
         today=dt.date(2026, 7, 15), relation_disposition="reviewed_none",
         relation_review_reason="Nothing in the vault fits the first page",
     )
@@ -3159,7 +3155,7 @@ def test_set_frontmatter_draft_to_active_commits_exact_reviewed_none(
     )
     assert preview.semantic is not None
     assert preview.semantic["applicability"] == "full"
-    assert preview.semantic["contract_result"]["should_block"] is True
+    assert preview.semantic["contract_result"]["relation_disposition"]["kind"] == "missing"
 
     reviewed = set_frontmatter_module.set_frontmatter_field(
         tmp_path,
@@ -3175,7 +3171,7 @@ def test_set_frontmatter_draft_to_active_commits_exact_reviewed_none(
         relation_review_reason="No honest relation exists for this activation",
     )
     assert reviewed.semantic is not None
-    assert reviewed.semantic["contract_result"]["should_block"] is False
+    assert reviewed.semantic["contract_result"]["relation_disposition"]["kind"] == "reviewed_none"
 
     committed = set_frontmatter_module.set_frontmatter_field(
         tmp_path,
@@ -5026,7 +5022,7 @@ def test_a_denied_writer_cannot_tell_how_the_owner_classed_a_recorded_label(
     # The owner keeps the class it recorded at activation: a page that was pending
     # then is not grandfathered, whatever the label means now.
     assert owner == {
-        "pending": (False, ("RELATION_DISPOSITION_MISSING", "missing_semantic_unit")),
+        "pending": (False, ("missing_semantic_unit",)),
         None: (True, ()),
         "live": (True, ()),
     }

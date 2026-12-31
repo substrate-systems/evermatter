@@ -125,12 +125,12 @@ Its `user_summary` says which links it left out. Its `next_action` names the `ed
 adds each one, with the listed relations. Tell the user, and add the relation the evidence states.
 An edge a page already carried is not judged again.
 
-Once the vault holds a compiled page, each new compiled page carries a typed relation or records
-that none applied. A page that cites its counterpart already satisfies the rule. A page that shares
-its subject with an existing page is related: name the relation, or link that page in prose in the body.
-For material that truly stands alone, send `unlinked_reason` with the creation call. Prefer the real
-relation over that reason. A later edit needs no new reason, but an edit that removes a page's last
-qualifying relation is refused.
+A page needs no link to save. A page that shares its subject with an existing page is related: name
+the relation, or link that page in prose in the body, in the same call. A page without a link saves
+with one warning and waits in the `unlinked` queue (`list_review_items(queue="unlinked")`), and the
+reply holds `not_linked_yet`. Its next step is optional: when the text names a related page, edit the
+saved page and add the link. Do not send the page again, and do not ask the person which pages
+relate. `unlinked_reason` is optional too: it records why no link applies.
 
 When a write lists `undeclared_referents`, each name is a link to nothing.
 

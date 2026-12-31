@@ -416,7 +416,7 @@ def test_a_dated_line_whose_kind_repeats_its_category_lands_and_a_contradiction_
     assert stored.count("Glaze firing takes twelve hours") == 1 and "2026-05-04" in stored
 
 
-def test_a_first_note_without_a_reason_goes_stale_when_a_second_page_exists(build, vault) -> None:
+def test_a_first_note_takes_another_line_when_a_second_page_exists(build, vault) -> None:
     shutil.rmtree(vault / "Knowledge Base" / "Notes", ignore_errors=True)
     shutil.rmtree(vault / "Knowledge Base" / "Entities", ignore_errors=True)
 
@@ -434,7 +434,8 @@ def test_a_first_note_without_a_reason_goes_stale_when_a_second_page_exists(buil
     created, added = _session(build(), scenario)
 
     assert "error" not in created, created
-    assert added.get("error", {}).get("code") == "RELATION_DISPOSITION_STALE", added
+    assert "error" not in added, added
+    assert "Glaze firing takes twelve hours" in _vault_text(vault, "Kiln schedule")
 
 
 def test_a_stale_unit_id_is_refused_and_leaves_the_page_unchanged(build, vault) -> None:
@@ -720,9 +721,8 @@ def test_a_note_without_an_observation_is_refused_with_the_syntax_to_add(build, 
     assert _vault_text(vault, "Plain prose") == ""
 
 
-def test_a_note_without_a_unit_or_a_link_is_refused_with_an_upper_case_code_and_both_fixes(build, vault) -> None:
-    """Defect: a new note with neither a unit nor a link was refused with the lower-case code `missing_semantic_unit`,
-    and its remediation named the unit only, so the corrected call was refused again for the link."""
+def test_a_note_without_a_unit_or_a_link_is_refused_for_its_unit_alone(build, vault) -> None:
+    """The refusal names the unit in upper case and never the link, because a corrected call saves without one."""
     async def scenario(client):
         return await _call(client, "create_note", {
             "title": "Bare prose", "type": "insight", "content": "# Bare prose\n\nJust prose.\n"})
@@ -730,7 +730,7 @@ def test_a_note_without_a_unit_or_a_link_is_refused_with_an_upper_case_code_and_
     error = _session(build(), scenario)["error"]
 
     assert error["code"] == "MISSING_SEMANTIC_UNIT"
-    assert "## Observations" in error["message"] and "unlinked_reason" in error["message"]
+    assert "## Observations" in error["message"] and "unlinked_reason" not in error["message"]
     assert _vault_text(vault, "Bare prose") == ""
 
 

@@ -191,7 +191,6 @@ from .structure_promotion import BREADTH_SLUG_SUFFIXES, BREADTH_TAGS
 from .vault import (
     _mask_code_spans,
     content_hash,
-    find_body_wikilinks,
     in_append_only_tree,
     kb_root,
     parse_frontmatter,
@@ -563,8 +562,7 @@ def _semantic_upstream_facts(metadata: dict | None) -> dict[str, Any]:
 
 
 def _is_legacy_backlog(finding: AuditFinding) -> bool:
-    meta = finding.meta or {}
-    return bool(meta.get("code") == _LEGACY_BACKLOG_CODE and meta.get("grandfathered") is True)
+    return (finding.meta or {}).get("code") == _LEGACY_BACKLOG_CODE
 
 
 def _finding_identity(finding: AuditFinding) -> str:
@@ -5261,6 +5259,8 @@ def _check_relation_debt(
     status_basis: lifecycle_statuses.Basis | None = None,
 ) -> list[AuditFinding]:
     """Surface active compiled pages with no explicit outbound Markdown edges."""
+    from . import semantic_contract
+
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     type_basis = note_types.Basis(vault_root)
     findings: list[AuditFinding] = []
@@ -5286,11 +5286,7 @@ def _check_relation_debt(
             relation_registry=relations,
             page_type=page.page_type,
         )
-        typed_count = len(document.note_relations) + sum(
-            len(unit.relations) for unit in document.rich_units
-        )
-        body_link_count = sum(1 for _ in find_body_wikilinks(page.body))
-        if typed_count or body_link_count:
+        if semantic_contract.has_outbound_link(document, page.body):
             continue
 
         findings.append(
@@ -5309,8 +5305,8 @@ def _check_relation_debt(
                 ),
                 meta={
                     "signal_version": _page_signal_version(page),
-                    "typed_relations": typed_count,
-                    "body_wikilinks": body_link_count,
+                    "typed_relations": 0,
+                    "body_wikilinks": 0,
                 },
             )
         )

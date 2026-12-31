@@ -80,57 +80,21 @@ async def test_saved_receipt_can_ask_for_the_note_it_just_wrote(make_app, fake_b
         assert asked and "queue backpressure" in asked[-1][1]["query"]
 
 
-async def test_unlinked_insight_asks_the_governed_question(make_app, fake_backend):
-    fake_backend.require_relation_review = True
-    app = make_app()
-    async with app.run_test(size=(80, 24)) as pilot:
-        await _open(app, pilot)
-        app.screen.query_one("#capture-content").text = "bounded queues shed load predictably"
-        await pilot.press("tab")  # thought -> insight
-        await pilot.press("ctrl+s")
-        await _settle(app, pilot)
-        assert app.screen.__class__.__name__ == "ConfirmModal"
-        body = " ".join(str(child.render()) for child in app.screen.query("Static"))
-        assert "No typed relation" in body
-        assert "governed review — recorded, not skipped" in body
-        assert "nothing saved yet" in body
-        assert not fake_backend.remembered
-
-
-async def test_declining_the_governed_question_writes_nothing(make_app, fake_backend):
-    fake_backend.require_relation_review = True
-    app = make_app()
-    async with app.run_test(size=(80, 24)) as pilot:
-        await _open(app, pilot)
-        app.screen.query_one("#capture-content").text = "bounded queues shed load"
-        await pilot.press("tab")
-        await pilot.press("ctrl+s")
-        await _settle(app, pilot)
-        await pilot.press("down")  # 'Back to editing'
-        await pilot.press("enter")
-        await _settle(app, pilot)
-        assert not fake_backend.remembered
-        assert "not saved" in _text(app, "#capture-receipt")
-        assert app.screen.query_one("#capture-content").text.strip() == "bounded queues shed load"
-
-
-async def test_confirming_records_the_review_and_says_so(make_app, fake_backend):
-    fake_backend.require_relation_review = True
+async def test_an_insight_without_a_link_saves_in_one_step_and_says_so(make_app, fake_backend):
     app = make_app()
     async with app.run_test(size=(80, 24)) as pilot:
         await _open(app, pilot)
         app.screen.query_one("#capture-content").text = (
             "bounded queues shed load\n\n## Observations\n- [finding] limits beat hope\n"
         )
-        await pilot.press("tab")
+        await pilot.press("tab")  # thought -> insight
         await pilot.press("ctrl+s")
         await _settle(app, pilot)
-        await pilot.press("enter")  # 'Save unlinked — records your review'
-        await _settle(app, pilot)
-        assert fake_backend.remembered and fake_backend.remembered[0]["unlinked"] is True
+        assert app.screen.__class__.__name__ == "CaptureScreen"
+        assert len(fake_backend.remembered) == 1
         receipt = _text(app, "#capture-receipt")
         assert "observation" in receipt and "[finding] limits beat hope" in receipt
-        assert "review" in receipt and "confirmed by you" in receipt
+        assert "not linked to another page yet" in receipt
 
 
 async def test_write_failure_keeps_the_text_and_offers_recoveries(make_app, fake_backend):

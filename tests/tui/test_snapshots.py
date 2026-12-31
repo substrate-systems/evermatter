@@ -206,22 +206,6 @@ def test_capture_narrow(snap_compare):
     assert snap_compare(_app(), terminal_size=(80, 24), run_before=run_before)
 
 
-def test_capture_governed_question(snap_compare):
-    backend = FakeBackend()
-    backend.require_relation_review = True
-
-    async def run_before(pilot) -> None:
-        await _goto(pilot, "capture")
-        pilot.app.screen.query_one("#capture-content").text = (
-            "bounded queues shed load predictably under pressure"
-        )
-        await pilot.press("tab")  # thought -> insight
-        await pilot.press("ctrl+s")
-        await _settle(pilot)
-
-    assert snap_compare(_app(backend), terminal_size=(80, 24), run_before=run_before)
-
-
 def test_capture_receipt(snap_compare):
     async def run_before(pilot) -> None:
         await _goto(pilot, "capture")

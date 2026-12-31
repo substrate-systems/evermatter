@@ -148,14 +148,10 @@ def test_an_existing_observation_preview_names_only_its_missing_public_field(
     assert reread["units"][0]["text"] == "The release ships on Monday."
 
 
-def test_a_refused_observe_commits_when_its_retry_is_followed_as_written(
+def test_an_observation_on_an_unlinked_page_commits_in_one_call(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """The retry names the tool and places its arguments where that tool takes them.
-
-    `add_observation` takes the reviewed-none decision as `unlinked_reason`, so the retry
-    spells that field and following it as written commits the observation.
-    """
+    """Defect: the first page of a vault took no further line once a second page existed, until its reason was sent."""
     _, call = _serve(tmp_path, monkeypatch)
 
     def note(title: str, **extra) -> dict:
@@ -183,14 +179,8 @@ def test_a_refused_observe_commits_when_its_retry_is_followed_as_written(
     note("Second", unlinked_reason="Nothing in the vault fits the second page.")
     arguments = {"note": "First", "category": "rule", "text": "Opens at nine."}
 
-    refused = call("add_observation", arguments)["error"]
+    result = call("add_observation", arguments)
 
-    assert refused["code"] == "RELATION_DISPOSITION_STALE"
-    retry = refused["retry"]
-    assert retry["tool"] == "add_observation"
-    followed = _merge_retry(arguments, retry["arguments"])
-    followed["unlinked_reason"] = "The page stands alone: no other page covers its opening hours."
-    result = call(retry["tool"], followed)
     assert "error" not in result, result
     written = tmp_path / "vault" / first["diagnostics"]["operational"]["path"]
     assert "Opens at nine." in written.read_text(encoding="utf-8")

@@ -57,7 +57,8 @@ def backfill_ids_route() -> tuple[str, str]:
 def relation_review_stable_id_remediation() -> str:
     preview, apply = backfill_ids_route()
     return (
-        f"Preview {preview}; resolve identity issues, then confirm: run "
+        "Send the edit without the optional relation review. To record one, first give the page an "
+        f"id: preview {preview}; resolve identity issues, then confirm: run "
         f"{apply} with dry_run=false, its plan_id and a why; re-read and validate."
     )
 
@@ -129,9 +130,9 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
         "owner to check the server log, which names the file."
     ),
     "INVALID_RELATION_REVIEW": (
-        "Send relation_disposition=reviewed_none and relation_review_reason alone to "
-        "commit in one call; with a validated transition_token or draft, add its "
-        "relation_review_hash. Send none when the page needs no relation review."
+        "The relation review is optional: send the write without it, or send "
+        "relation_disposition=reviewed_none and relation_review_reason; with a validated "
+        "transition_token or draft, add its relation_review_hash."
     ),
     "COMPACT_RELATIONS_REQUIRE_RICH_KIND": (
         "Select an explicit governed rich kind or author a canonical note-level relation; a provenance link, such as the Source it came from, is recorded on the page."

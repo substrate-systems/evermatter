@@ -3837,7 +3837,7 @@ _NOTHING_CHANGED_FIELDS = ("path", "mutated", "after_hash", "unit_ref", "unit_id
 
 def _unrecorded_review_warnings(preflight: semantic_writes.ExistingPreflight) -> list[str]:
     """What the reply to a call that changed nothing owes for the link review sent with it."""
-    warnings = relation_review.review_field_warnings(preflight.ignored_review_fields)
+    warnings = relation_review.review_field_warnings(preflight.review_fields)
     # Equal reviews before and after: the page's own record already holds this decision.
     decided = preflight.requested_decision is not None
     if decided and preflight.after_review != preflight.before_review:

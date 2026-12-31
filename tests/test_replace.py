@@ -17,6 +17,7 @@ from evermatter import edit as edit_module
 from evermatter import note as note_module
 from evermatter import replace as replace_module
 from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
 from evermatter.governance.principal import owner_principal, request_scope
 
 TODAY = dt.date(2026, 5, 25)
@@ -126,7 +127,7 @@ def test_replace_validate_only_binds_public_review_hash_to_predecessor(
         draft_hash = "a" * 64
 
         def as_dict(self) -> dict[str, str]:
-            return {"draft_hash": self.draft_hash}
+            return {"draft_hash": self.draft_hash, "relation_review_hash": self.draft_hash}
 
     monkeypatch.setattr(commands, "_resolve_memory_identifier", lambda _root, path: path)
     monkeypatch.setattr(commands.replace_module, "replace", lambda *_args, **_kwargs: Preview())
@@ -516,7 +517,7 @@ def test_concurrent_replace_has_exactly_one_winner(
     def supersede(label: str):
         try:
             return label, replace_module.replace(vault, **prepared[label])
-        except replace_module.ReplaceError as error:
+        except (replace_module.ReplaceError, OpError) as error:
             return label, error
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
@@ -530,12 +531,14 @@ def test_concurrent_replace_has_exactly_one_winner(
     losers = [
         (label, result)
         for label, result in outcomes
-        if isinstance(result, replace_module.ReplaceError)
+        if isinstance(result, (replace_module.ReplaceError, OpError))
     ]
     assert len(winners) == 1
     assert len(losers) == 1
     assert losers[0][1].code in {
         "ALREADY_SUPERSEDED",
+        # Nothing was written, and a retry plans the replacement again.
+        "MUTATION_BUSY",
         "PATH_GUARD_CHANGED",
         "SEMANTIC_CONTRACT_BLOCKED",
     }

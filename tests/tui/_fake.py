@@ -13,7 +13,6 @@ from pathlib import Path
 from evermatter.tui.backend import (
     AskOutcome,
     BackendError,
-    RelationReviewRequired,
     VaultState,
 )
 
@@ -97,8 +96,6 @@ class FakeBackend:
         self.pack_warnings: list[str] = []
         self.pack_cursor: str | None = None
         self.existing_vaults: set[str] = set()
-        #: When true, remember_note demands the governed relation review first.
-        self.require_relation_review = False
         self._fail: dict[str, BackendError] = {}
         self._release: threading.Event | None = None
 
@@ -182,20 +179,9 @@ class FakeBackend:
 
     def remember_note(self, content: str, title: str, *, note_type: str = "insight") -> dict:
         self._gate("remember_note", title=title)
-        if self.require_relation_review and "[[" not in content:
-            # Mirrors the real validate-first path: the draft exists, but the
-            # governed relation review has to be answered by a human.
-            raise RelationReviewRequired(
-                {
-                    "draft_id": "draft-1",
-                    "draft_hash": "hash-1",
-                    "draft_token": "token-1",
-                    "_raw_args": {"content": content, "title": title, "note_type": note_type},
-                }
-            )
-        record = {"content": content, "title": title, "note_type": note_type, "unlinked": False}
-        self.remembered.append(record)
-        return {"path": f"Knowledge Base/Notes/Insights/{title.lower().replace(' ', '-')}.md"}
+        self.remembered.append({"content": content, "title": title, "note_type": note_type})
+        saved: dict = {"path": f"Knowledge Base/Notes/Insights/{title.lower().replace(' ', '-')}.md"}
+        return saved if "[[" in content else {**saved, "not_linked_yet": True}
 
     def attention(self, *, limit: int = 25, state: str = "open", categories=None, continuation=None) -> dict:
         self._gate("attention", limit=limit, state=state, categories=categories, continuation=continuation)
@@ -332,17 +318,3 @@ class FakeBackend:
             f"client: {entry.get('client')}\nsession: {entry.get('session')}\n"
             "Reopen cited artifacts and continue from evidence."
         )
-
-    def commit_unlinked_note(self, draft: dict) -> dict:
-        self._gate("commit_unlinked_note")
-        raw = dict(draft.get("_raw_args") or {})
-        self.remembered.append(
-            {
-                "content": raw.get("content", ""),
-                "title": raw.get("title", "untitled"),
-                "note_type": raw.get("note_type", "insight"),
-                "unlinked": True,
-            }
-        )
-        title = str(raw.get("title", "untitled"))
-        return {"path": f"Knowledge Base/Notes/Insights/{title.lower().replace(' ', '-')}.md"}

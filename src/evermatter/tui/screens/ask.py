@@ -23,7 +23,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Input, OptionList, Static, TextArea
 
-from ..backend import AskOutcome, BackendError, RelationReviewRequired
+from ..backend import AskOutcome, BackendError
 from ..format import fit, truncate_path, wrap
 from ..theme import Skin
 from ..widgets import (
@@ -31,7 +31,6 @@ from ..widgets import (
     AppHeader,
     BarOptionList,
     BarRow,
-    ConfirmModal,
     EvermatterModal,
     RecoveryPanel,
     continuation,
@@ -576,46 +575,17 @@ class AskScreen(EvermatterScreen):
                     self._retrieved_line(f"{len(self._outcome.hits) if self._outcome else 0} results")
                     + [receipt(self.app.skin, "done", "saved", truncate_path(path, 44), budget=self.content_budget())]
                 )
-                self.app.notify(f"Saved: {path}", markup=False)
-
-            def failed(error: BackendError) -> None:
-                if isinstance(error, RelationReviewRequired):
-                    self._confirm_unlinked(error.draft, done)
-                    return
-                self._on_error(error)
+                unlinked = " (not linked to another page yet)" if saved.get("not_linked_yet") else ""
+                self.app.notify(f"Saved: {path}{unlinked}", markup=False)
 
             self.run_backend(
                 lambda: backend.remember_note(result["content"], result["title"]),
                 done,
-                failed,
+                self._on_error,
                 group="writeback",
             )
 
         self.app.push_screen(WriteBackModal(suggested), on_close)
-
-    def _confirm_unlinked(self, draft: dict, done) -> None:
-        """The governed relation review, put to the user rather than assumed."""
-        backend = self.app.backend
-
-        def on_close(choice: str | None) -> None:
-            if choice != "confirm":
-                self._set_header([Text("not saved — nothing was written", style=self.app.skin.dim)])
-                return
-            self.run_backend(
-                lambda: backend.commit_unlinked_note(draft), done, self._on_error, group="writeback"
-            )
-
-        self.app.push_screen(
-            ConfirmModal(
-                "Save unlinked?",
-                "No typed relation connects this note to the vault.\n"
-                "Confirming is a governed review — recorded, not skipped.",
-                "Save unlinked — records your review (reviewed_none)",
-                "Back to editing — add a [[link]] in the text",
-                "enter choose · esc back — nothing saved yet",
-            ),
-            on_close,
-        )
 
     def on_resize(self, _event) -> None:
         if self._outcome and self._outcome.hits:

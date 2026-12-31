@@ -5,15 +5,12 @@ your raw words as an immutable Source; an *insight* records a compiled
 conclusion with provenance. No folder choice and no ontology — the title comes
 from the first line and stays editable.
 
-Saving an insight with no `[[link]]` raises the real governed question rather
-than hiding it: the vault requires a relation disposition, so the modal asks,
-and confirming *is* the recorded review. Nothing is ever committed on the
-user's behalf, because a fabricated review is worse than a refused write.
+Saving an insight with no `[[link]]` commits it in one step and says that it is
+not linked yet. No review is recorded, because nobody made one.
 """
 
 from __future__ import annotations
 
-import datetime as _dt
 import re
 
 from rich.text import Text
@@ -22,7 +19,7 @@ from textual.binding import Binding
 from textual.containers import Vertical
 from textual.widgets import Input, OptionList, Static, TextArea
 
-from ..backend import BackendError, RelationReviewRequired
+from ..backend import BackendError
 from ..format import fit, truncate_path
 from ..widgets import (
     AppFooter,
@@ -210,46 +207,11 @@ class CaptureScreen(EvermatterScreen):
             return backend.capture_thought(content, title)
 
         def done(result: dict) -> None:
-            self._on_saved(kind, content, result, reviewed_unlinked=False)
+            self._on_saved(kind, content, result)
 
-        def failed(error: BackendError) -> None:
-            if isinstance(error, RelationReviewRequired):
-                self._confirm_unlinked(error.draft, kind, content)
-                return
-            self._on_save_error(error)
+        self.run_backend(job, done, self._on_save_error, group="capture-save")
 
-        self.run_backend(job, done, failed, group="capture-save")
-
-    def _confirm_unlinked(self, draft: dict, kind: str, content: str) -> None:
-        backend = self.app.backend
-
-        def on_close(choice: str | None) -> None:
-            if choice != "confirm":
-                self._set_receipt(
-                    [Text("not saved — your words are still here", style=self.app.skin.dim)]
-                )
-                self.query_one("#capture-content", TextArea).focus()
-                return
-            self.run_backend(
-                lambda: backend.commit_unlinked_note(draft),
-                lambda result: self._on_saved(kind, content, result, reviewed_unlinked=True),
-                self._on_save_error,
-                group="capture-save",
-            )
-
-        self.app.push_screen(
-            ConfirmModal(
-                "Save unlinked?",
-                "No typed relation connects this note to the vault.\n"
-                "Confirming is a governed review — recorded, not skipped.",
-                "Save unlinked — records your review (reviewed_none)",
-                "Back to editing — add a [[link]] in the text",
-                "enter choose · esc back — nothing saved yet",
-            ),
-            on_close,
-        )
-
-    def _on_saved(self, kind: str, content: str, result: dict, *, reviewed_unlinked: bool) -> None:
+    def _on_saved(self, kind: str, content: str, result: dict) -> None:
         skin = self.app.skin
         budget = self.content_budget()
         path = str(result.get("path") or result.get("source_path") or "saved")
@@ -261,12 +223,11 @@ class CaptureScreen(EvermatterScreen):
             detail.append("     observation  ", style=skin.secondary)
             detail.append(fit(f"[{category}] {unit}", budget - 18), style=skin.text)
             lines.append(detail)
-        if reviewed_unlinked:
-            stamp = _dt.datetime.now().strftime("%H:%M")
-            review = Text(no_wrap=True)
-            review.append("     review       ", style=skin.secondary)
-            review.append(f"unlinked — confirmed by you {skin.g('bullet')} {stamp}", style=skin.text)
-            lines.append(review)
+        if result.get("not_linked_yet"):
+            links = Text(no_wrap=True)
+            links.append("     links        ", style=skin.secondary)
+            links.append("not linked to another page yet", style=skin.text)
+            lines.append(links)
         self._set_receipt(lines)
         self._saved = True
         self.app.record_receipt("done", "captured", f'"{fit(derive_title(content), 34)}"')
