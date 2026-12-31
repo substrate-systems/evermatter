@@ -455,11 +455,19 @@ def test_an_index_with_headings_that_a_person_changed_stays_up_to_date(recent: s
         "- Notes: 1", "- Notes: 2")
 
 
-def test_the_exact_index_heading_wins_over_a_longer_one() -> None:
+@pytest.mark.parametrize("text", [
+    "## Counts of my own\n\n- Notes: 7\n\n## Counts\n\n- Notes: 1\n- Notes (insight): 1\n",
+    "## Counts of my books\n\n- books: 4\n\n## Overview\n\n### Counts\n\n- Notes: 1\n- Notes (insight): 1\n",
+    "## Counts of my books\n\n- books: 4\n\n## Totals\n\n- Notes: 1\n- Notes (insight): 1\n",
+    "## Counts\n\n## Totals\n\n- Notes: 1\n- Notes (insight): 1\n",
+    "## Countship\n\n- one\n\n## Totals\n\n- Notes: 1\n\n## More\n\n- Notes (insight): 1\n",
+    "## Counts\n\n- Notes: 1\n  - without the drafts\n",
+], ids=["longer", "deeper", "own-title", "empty", "other-word", "remark"])
+def test_a_count_row_is_kept_right_where_it_stands(text: str) -> None:
     from evermatter import indexes
 
-    text = "## Counts of my own\n\n- Notes: 7\n\n## Counts\n\n- Notes: 1\n"
-    assert indexes._patch_top_index(text, notes_counts={"insight": 2})[0] == text.replace("- Notes: 1", "- Notes: 2")
+    assert indexes._patch_top_index(text, notes_counts={"insight": 2})[0] == text.replace(
+        "- Notes: 1", "- Notes: 2").replace("- Notes (insight): 1", "- Notes (insight): 2")
 
 
 def test_note_refreshes_sources_only_in_counts_and_preserves_line_endings(vault: Path) -> None:

@@ -1277,7 +1277,10 @@ _CONTAINERS = _LISTS | {"list_item_open", "blockquote_open"}
 
 
 def _keeps_blocks(above: str, below: str) -> bool:
-    """Whether `below` reads as the same Markdown blocks under `above` as it does alone."""
+    """Whether `below` reads as the same Markdown blocks under `above` as it does alone.
+
+    `above` starts and `below` ends with a root heading or the page: no block goes on across one.
+    """
     skipped = len(_BLANK_LINES.match(below)[0])
     above, below = above + below[:skipped], below[skipped:]
     first = len(markdown_regions.line_bounds(above)[0]) - 1
@@ -1341,7 +1344,7 @@ def apply_section_edit(
         matches = [i for i in matches if headings[i].level == supplied.level] or matches
     if fixed_heading:
         # The relation reader reads every such section, so a reviewed relation goes to the first one.
-        matches = [i for i, item in enumerate(headings) if holds_relations(item)][:1] or matches[:1]
+        matches = [i for i, item in enumerate(headings) if holds_relations(item)][:1]
     if len(matches) > 1:
         spelled = [f"{'#' * headings[i].level} {readable[i]}" for i in matches]
         choices = ", ".join(f"'{name}' ({n} of {len(matches)})" for n, name in enumerate(spelled, start=1))
@@ -1382,14 +1385,6 @@ def apply_section_edit(
 
     index = matches[0]
     target = headings[index]
-    if fixed_heading and not holds_relations(target):
-        # A reviewed relation must land where the relation reader will recognize it.
-        read, replace_tool = _section_text_edit_tools()
-        raise EditError(
-            code="INVALID_EDIT", missing=[],
-            reason=f"{read} {replace_tool} and nearby text to change the heading to '## {want_title}'. "
-            "Reread the page, refresh the review item, and retry acceptance.",
-        )
     following = next((h for h in headings[index + 1:] if h.level <= target.level), None)
     section_end = following.start if following is not None else len(starts)
     while section_end > target.end and not body[starts[section_end - 1]:ends[section_end - 1]].strip(" \t"):
@@ -1403,14 +1398,17 @@ def apply_section_edit(
             inserted = newline + inserted
         if (after or body.endswith(("\r", "\n"))) and not inserted.endswith(newline):
             inserted += newline
-    if inserted and after.strip() and not _keeps_blocks(before + inserted, after):
+    if inserted and after.strip():
+        above = before[offset(target.start):]
+        below = body[stop:next((offset(h.end) for h in headings[index + 1:] if offset(h.start) >= stop), len(body))]
+    if inserted and after.strip() and not _keeps_blocks(above + inserted, below):
         # A blank line ends a paragraph or a list item that would take in the line below it.
         inserted += newline
-        if not _keeps_blocks(before + inserted, after):
+        if not _keeps_blocks(above + inserted, below):
             raise EditError(
                 code="INVALID_EDIT", missing=[],
                 reason="The new text leaves a Markdown block open that would take in the text below it. "
-                "Close the block, or end the new text with a line of ordinary text, and retry.",
+                "Close the block, or end the new text with a blank line and a line of ordinary text, and retry.",
             )
     return before + inserted + after, warnings
 

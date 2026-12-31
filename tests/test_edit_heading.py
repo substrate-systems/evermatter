@@ -333,6 +333,15 @@ def test_an_unclosed_replacement_cannot_absorb_the_next_section(vault) -> None:
     assert p.read_bytes() == before
 
 
+def test_the_advice_of_a_refused_block_works(vault) -> None:
+    body = "## Tasks\n\n  - Kept below.\n"
+    with pytest.raises(edit_module.EditError) as refused:
+        edit_module.apply_section_edit(body, "Tasks", "prepend", "- Call Ana", vault)
+    assert "end the new text with a blank line and a line of ordinary text" in refused.value.reason
+    written, _ = edit_module.apply_section_edit(body, "Tasks", "prepend", "- Call Ana\n\nMore:", vault)
+    assert written.endswith("- Call Ana\n\nMore:\n\n  - Kept below.\n")
+
+
 @pytest.mark.parametrize("position, text", [("replace", "```text\nUnclosed."), ("prepend", "<!-- Unclosed.")])
 def test_an_unclosed_block_cannot_take_in_the_text_below_the_last_section(vault, position, text) -> None:
     body = "## First\n\nHandwritten.\n\n## Last\n\nKept below.\n"
@@ -435,6 +444,13 @@ def test_an_adopted_relation_goes_to_the_first_of_two_relations_sections(vault) 
 
     first, second = p.read_text(encoding="utf-8").split("## relations", 1)[1].split("## RELATIONS")
     assert "- supports [[" in first and "supports" not in second
+
+
+def test_an_adopted_relation_gets_a_section_that_the_relation_reader_reads(vault) -> None:
+    body = "Relations\n---------\n\n- supports [[Alpha]]\n"
+    written, _ = edit_module.apply_section_edit(
+        body, "Relations", "append", "- supports [[Beta]]", vault, fixed_heading=True, create_missing=True)
+    assert written.startswith(body) and "\n## Relations\n\n- supports [[" in written
 
 
 def test_a_queued_relation_goes_to_the_first_of_two_relations_sections(vault) -> None:

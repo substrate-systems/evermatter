@@ -760,7 +760,7 @@ class _TopIndex:
         if not named:
             return None
         found, heading = min(named, key=lambda pair: (
-            pair[1].level != 2, pair[1].title != title, not pair[1].title.startswith(f"{title} ("), pair[0]))
+            pair[1].title != title, pair[1].level != 2, not pair[1].title.startswith(f"{title} ("), pair[0]))
         end = next((h.start for h in self.headings[found + 1:] if h.level <= heading.level), len(self.starts))
         return heading.end, end
 
@@ -854,8 +854,12 @@ def _count_edits(
     entities: Mapping[str, int] | None,
 ) -> list[_IndexEdit]:
     section = index.section(INDEX_COUNTS_HEADER)
-    # Without that heading, the rows that a person moved are still kept right, and none is added.
-    rows = section or (0, len(index.starts))
+    inside = list(index.items(section)) if section is not None else []
+    # A row that a person moved is kept right where it stands, unless the Counts section has one like it.
+    elsewhere = [item for item in index.items((0, len(index.starts))) if item not in inside]
+    in_section: set[str] = set()
+    # A sentence that goes on below the row is the person's own; a remark under the row is not part of it.
+    whole = {t.map[0] for t in index.structure.tokens if t.type == "paragraph_open" and t.map[1] == t.map[0] + 1}
     edits: list[_IndexEdit] = []
     by_label = {"Notes": notes, "Entities": entities}
     totals = {label: f"- {label}: {sum(counts.values())}" for label, counts in by_label.items() if counts is not None}
@@ -864,11 +868,8 @@ def _count_edits(
         suffix = f" ({parts})" if parts else ""
         totals = {"Sources": f"- Sources: {sum(sources.values())}{suffix}", **totals}
 
-    first_item = None
-    for line, stop, _ in index.items(rows):
-        if first_item is None:
-            first_item = line
-        if not index.unextended(line, stop):
+    for number, (line, _, _) in enumerate((*inside, *elsewhere)):
+        if line not in whole:
             continue
         raw = index.line(line)
         replacement = None
@@ -878,12 +879,16 @@ def _count_edits(
             replacement = totals.pop(match[1], None)
         elif match := _TYPE_COUNT_LINE.fullmatch(raw):
             counts = by_label[match[2]]
+            if number < len(inside):
+                in_section.add(match[1])
+            elif match[1] in in_section:
+                continue
             if counts is not None and (actual := counts.get(match[3])) is not None:
                 replacement = match[1] + str(actual)
         if replacement is not None and replacement != raw:
             edits.append((index.offset(line), index.ends[line], replacement))
     if totals and section is not None:
-        edits.insert(0, index.insert_rows(section, first_item, totals.values()))
+        edits.insert(0, index.insert_rows(section, inside[0][0] if inside else None, totals.values()))
     return edits
 
 
