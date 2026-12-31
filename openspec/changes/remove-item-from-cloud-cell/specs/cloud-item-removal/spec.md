@@ -64,7 +64,7 @@ Apply SHALL wait once in a case, from the first approval: 24 hours with a second
 
 ### Requirement: Only the account holder can read the words of the plan
 
-The titles, paths and words of the plan SHALL be encrypted inside the pod to the recipients in the request note, or for a replay to those in the case record, and only to those. The operator SHALL get line ids, kinds, counts, codes, digests and dates. The request, the pod logs and the termination message SHALL hold no title, path or word of the account.
+The titles, paths and words of the plan SHALL be encrypted inside the pod to the recipients in the request note, and only to those. The operator SHALL get line ids, kinds, counts, codes, digests and dates. The request, the pod logs and the termination message SHALL hold no title, path or word of the account.
 
 #### Scenario: The operator opens everything that a plan leaves
 
@@ -230,7 +230,12 @@ The run SHALL build the state without the item on a new volume and only read the
 #### Scenario: Remains of the run on a node's disk
 
 - **WHEN** a volume of the run on local storage held a word of the item
-- **THEN** it is overwritten and read back before it is deleted, also after a stop or a way back
+- **THEN** the key slots in its header are erased and checked before it is deleted, also after a stop or a way back
+
+#### Scenario: A local volume without a key of its own
+
+- **WHEN** the cell's volume, a retained volume or the storage class of the run on local storage does not encrypt each volume by itself
+- **THEN** the plan refuses, names the volume to the operator, and changes nothing
 
 #### Scenario: A large cell
 
@@ -311,14 +316,29 @@ Acceptance SHALL be the time at which apply starts, after the wait. The account 
 
 ### Requirement: Restores honour the private case record
 
-The operator SHALL retain the opaque item reference, a keyed digest, the public recipients, reason code, requester, dates and outcome in a private case record outside the cell, with an encrypted copy outside the cluster. The record SHALL exclude item titles, paths and text. A managed restore SHALL replay recorded removals, or prove them already applied, before reopening the cell.
+The operator SHALL retain the opaque item reference, reason code, requester, dates, outcome, and the id and time of the clean snapshot in a private case record outside the cell, with an encrypted copy outside the cluster. The record SHALL exclude item titles, paths and text. A copy that is older than the clean snapshot of a completed removal SHALL NOT be opened or delivered, unless the account holder agrees from the account's mail address that the item comes back.
 
 #### Scenario: An older recovery image contains the item
 
-- **WHEN** a managed recovery would bring back a removed item
-- **THEN** the restore stays closed until replay and verification succeed
+- **WHEN** a recovery, an original offer or a delivery would use a copy that is older than a removal
+- **THEN** it is refused before anything opens, and the operator is told to use a later copy
 
-#### Scenario: A replay has no request note
+#### Scenario: Every later copy is lost
 
-- **WHEN** the older copy has no request note, and nobody can save one because it is closed
-- **THEN** the item and the recipients come from the case record, the owner answers by mail with line ids, and the replay runs without a second wait
+- **WHEN** only a copy from before the removal is left, and the account holder agrees by mail that the item comes back
+- **THEN** the restore opens with the item, the case is recorded as undone by its owner, and a new request can remove the item again
+
+#### Scenario: The account holder does not agree
+
+- **WHEN** only a copy from before the removal is left, and the account holder refuses
+- **THEN** the copy stays closed until its lock ends, and the account holder has been told that it was the last one and when it ends
+
+#### Scenario: The account holder does not answer
+
+- **WHEN** only a copy from before the removal is left, and no answer has come before its lock ends
+- **THEN** the lock is extended, the copy stays closed, and the account holder is asked again
+
+#### Scenario: The case record cannot be read
+
+- **WHEN** a manual recovery starts and the case record is missing or unreadable
+- **THEN** the recovery is refused until the record is back

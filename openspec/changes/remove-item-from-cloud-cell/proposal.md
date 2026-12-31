@@ -9,7 +9,7 @@ Cloud operators need to remove a single saved item at the account holder's reque
 - Take the request and the answers from a note in the account, and the approval from the account holder's mail address. Encrypt the readable part of the plan to the account holder. The operator gets references, line ids, counts and digests, and no title, path or word.
 - Build the state without the item on a new volume, prove it there and destroy the old volume.
 - Make a clean backup, retire earlier snapshots and check when managed copies expire.
-- Replay recorded removals before any managed restore serves.
+- Keep a backup copy that is older than a removal closed, unless the account holder agrees by mail that the item comes back.
 
 ## Capabilities
 
@@ -27,6 +27,8 @@ The run stops one cell, and the plan says for how long. Each case has one wait a
 
 ## Out of scope
 
+- A cell on local storage whose volumes are not encrypted one by one. `make-cloud-cells-operator-resistant` brings that; until then the plan refuses and says so.
+- Repeating a removal inside an older copy. That copy stays closed, or the account holder takes the item back and asks again.
 - A page in the account that shows the plan and takes the answers. Until then the account holder needs an age key, and the runbook gives the steps.
 - Third-party notices. They need a separate decision and response process.
 - Blocking access while retaining the item. That keeps the underlying bytes.
