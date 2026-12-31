@@ -133,9 +133,14 @@ def is_canary(body: bytes) -> bool:
         return False
 
 
+def setting(command: str) -> str:
+    """The setting of one command as it is written."""
+    return os.environ.get(f"{_SWITCH_PREFIX}{command.upper()}", "")
+
+
 def switch(command: str) -> str:
     """``off`` (default), ``shadow`` or ``on`` for one command. Any other value is off."""
-    value = os.environ.get(f"{_SWITCH_PREFIX}{command.upper()}", "").strip().lower() or "off"
+    value = setting(command).strip().lower() or "off"
     return value if value in _SWITCH_MODES else "off"
 
 

@@ -81,7 +81,8 @@ _DOCS_TREES = ("docs", "openspec")
 # `test_a_change_to_an_access_rule_that_the_engines_tests_use_builds_the_engine` name a path that is missing.
 NATIVE_PATHS = (
     "native/", "benchmarks/read_conformance/", "scripts/ci_change_scope.py",
-    "src/evermatter/read_door", "src/evermatter/read_engine", "src/evermatter/read_gate.py", "src/evermatter/reply_",
+    "src/evermatter/cell_read_engine.py", "src/evermatter/read_door", "src/evermatter/read_engine",
+    "src/evermatter/read_gate.py", "src/evermatter/reply_",
     # Decides what a read may show.
     "src/evermatter/access.py", "src/evermatter/governance/", "src/evermatter/collection_store/governance.py",
     "src/evermatter/collection_store/ownership.py", "src/evermatter/find_corpus.py", "src/evermatter/provenance.py",

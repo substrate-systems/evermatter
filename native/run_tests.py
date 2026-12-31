@@ -36,7 +36,7 @@ PARTS = {
         "review_B1", "review_R1", "review_R2", "review_R3",
     )),
     "doors": ("loadfile", (
-        "read_door_faults", "read_door_recall", "read_door_search", "read_door_service", "read_engine",
+        "cell_read_engine", "read_door_faults", "read_door_recall", "read_door_search", "read_door_service", "read_engine",
         "read_engine_store_swap", "recheck_H1", "review_H1",
     )),
 }

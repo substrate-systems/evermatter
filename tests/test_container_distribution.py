@@ -52,6 +52,13 @@ def test_dockerfile_has_a_fixed_nonroot_immutable_cloud_target() -> None:
     assert "VOLUME" not in cell
 
 
+def test_the_image_builds_the_read_engine_with_a_compiler_that_its_crate_accepts() -> None:
+    """Catches a compiler older than the crate declares, which shows only when a release builds its image."""
+    declared = tomllib.loads(_read("native/read-engine/Cargo.toml"))["package"]["rust-version"]
+    [image] = re.findall(r"^ENV RUSTUP_TOOLCHAIN=(\d+\.\d+\.\d+)$", _read("Dockerfile"), re.M)
+    assert [int(part) for part in image.split(".")] >= [int(part) for part in declared.split(".")]
+
+
 def test_cell_images_bake_and_serve_the_model_their_cells_encode_with() -> None:
     """A cell can fetch nothing under its no-egress policy and read-only root,
     so the cloud image carries and names exactly the model its cells resolve:

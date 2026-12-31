@@ -9,6 +9,10 @@ the local writer lease) is the standalone path, unmodified.
 from __future__ import annotations
 
 import asyncio
+import os
+import signal
+import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
@@ -26,6 +30,139 @@ CELL_ID = "cell-abc123"
 TOKEN = "current-bearer-token-value-for-tests-32"  # noqa: S105 - test fixture, not a real secret
 PREVIOUS_TOKEN = "previous-bearer-token-value-for-tests-32"  # noqa: S105
 LEGACY_VERSION = "2025-11-25"
+
+
+def test_native_reads_require_an_explicit_cell_opt_in() -> None:
+    enabled = {cloud_cell.READ_ENGINE_ENV: "on"}
+    cell = {cloud_cell.CLOUD_MODE_ENV: "1"}
+    assert not cloud_cell.read_engine_enabled(enabled)
+    assert not cloud_cell.read_engine_enabled(cell)
+    assert not cloud_cell.read_engine_enabled({**cell, cloud_cell.READ_ENGINE_ENV: "off"})
+    assert not cloud_cell.read_engine_enabled({**cell, cloud_cell.READ_ENGINE_ENV: "unknown"})
+    assert cloud_cell.read_engine_enabled({**cell, **enabled})
+
+
+def test_a_cell_says_what_its_read_engine_settings_do(monkeypatch, tmp_path) -> None:
+    from evermatter import cell_read_engine, read_engine_client
+
+    for name in (cloud_cell.READ_ENGINE_ENV, "EVERMATTER_READ_DOOR_READ_MEMORY", "EVERMATTER_READ_DOOR_RECORD_MEMORY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(cloud_cell.CLOUD_MODE_ENV, "1")
+    assert not cell_read_engine.asked_for()
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_READ_MEMORY", "of")  # a value that nobody knows is shown, and it does nothing
+    assert cell_read_engine.asked_for()
+    inner = object()
+    absent = tmp_path / "evermatter-read"
+    monkeypatch.setattr(read_engine_client, "engine_binary", lambda *_: absent)
+    assert cell_read_engine.lifespan(inner, tmp_path) is inner
+    assert cell_read_engine.status() == {
+        "attached": False, "reason": "switched_off", "commands": {"read_memory": "off", "record_memory": "off"}}
+    monkeypatch.setenv(cloud_cell.READ_ENGINE_ENV, "on")
+    monkeypatch.setattr("sys.platform", "linux")
+    cell_read_engine.lifespan(inner, tmp_path)
+    assert cell_read_engine.status()["reason"] == "no_binary"
+    absent.write_text("")
+    absent.chmod(0o755)
+    assert cell_read_engine.lifespan(inner, tmp_path) is inner, "a vault of files has no store to read"
+    assert cell_read_engine.status()["reason"] == "no_store"
+
+
+def test_a_cell_without_room_for_the_engine_s_directory_still_serves(monkeypatch, tmp_path) -> None:
+    """Catches a worker that does not start because an optional part of it has no place for its socket."""
+    from evermatter import cell_read_engine
+
+    def full(**_options):
+        raise OSError(28, "No space left on device")
+
+    @asynccontextmanager
+    async def inner(_server):
+        yield "served"
+
+    async def run() -> str:
+        async with cell_read_engine.lifespan(inner, tmp_path)(None) as state:
+            assert cell_read_engine.status()["reason"] == "no_directory"
+            return state
+
+    monkeypatch.setattr(cell_read_engine, "_why_not", lambda *_: None)
+    monkeypatch.setattr(cell_read_engine.tempfile, "TemporaryDirectory", full)
+    assert asyncio.run(run()) == "served"
+
+
+def test_the_engine_of_another_release_is_named_as_the_reason(monkeypatch, tmp_path) -> None:
+    from evermatter import cell_read_engine, read_engine_client
+
+    def refuses(*_args, **_options):
+        raise read_engine_client.EngineFailure("engine_version")
+
+    engine = cell_read_engine.CellEngine(tmp_path / "engine", binary=lambda: None, memory_bytes=1)
+    monkeypatch.setattr(read_engine_client, "probe", refuses)
+    monkeypatch.setattr(cell_read_engine, "_running", engine)
+    with pytest.raises(read_engine_client.EngineFailure):
+        engine._probe()  # noqa: SLF001
+    said = cell_read_engine.status()
+    assert (said["attached"], said["reason"]) == (False, "engine_version")
+    engine._answered({"pid": None})  # noqa: SLF001
+    assert cell_read_engine.status()["reason"] != "engine_version", "an engine that answers is no longer of another release"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="no engine there")
+def test_the_log_gets_the_place_of_a_panic_and_nothing_else_of_what_the_child_says(
+    monkeypatch, tmp_path, caplog, capfd,
+) -> None:
+    """Catches page text in the platform's log, and a panic that leaves nothing to find it by."""
+    from evermatter import cell_read_engine, privacy_log
+    from evermatter.log_events import KeyValueFormatter
+
+    monkeypatch.setenv(cloud_cell.CLOUD_MODE_ENV, "1")
+    privacy_log.install_hosted_log_redaction()
+    child = tmp_path / "child"
+    (tmp_path / "said").write_text("""PRIVATE one
+
+thread 'main' (7) panicked at src/page.rs:12:5:
+PRIVATE two
+thread 'main' panicked at PRIVATE/three.rs:1:1:
+""")
+    child.write_text('#!/bin/sh\ncat "${0%/*}/said" >&2\nexec cat\n')
+    child.chmod(0o755)
+
+    async def run() -> None:
+        engine = cell_read_engine.CellEngine(tmp_path / "engine", binary=lambda: child, memory_bytes=1 << 30)
+        engine.start()
+        deadline = time.monotonic() + 20
+        while "read_engine_panicked" not in caplog.text and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        await engine.stop()
+
+    asyncio.run(run())
+    said = "\n".join(KeyValueFormatter().format(record) for record in caplog.records)
+    assert "read_engine_panicked" in said and "src/page.rs:12:5" in said, said
+    assert "PRIVATE" not in said + capfd.readouterr().err
+
+
+@pytest.mark.skipif(os.name == "nt", reason="no engine there")
+def test_a_child_that_outlasts_its_kill_does_not_hold_the_stop_of_the_worker(monkeypatch, tmp_path) -> None:
+    """Catches a worker that waits for a stuck child until the platform kills it in the middle of its own stop."""
+    from evermatter import cell_read_engine, read_engine_supervisor
+
+    monkeypatch.setattr(read_engine_supervisor, "STOP_SECONDS", 0.1)
+    child = tmp_path / "child"
+    child.write_text("#!/bin/sh\nexec sleep 60\n")
+    child.chmod(0o755)
+
+    async def run() -> None:
+        engine = cell_read_engine.CellEngine(tmp_path / "engine", binary=lambda: child, memory_bytes=1 << 30)
+        engine.start()
+        while engine.pid is None:
+            await asyncio.sleep(0.01)
+        pid, kill = engine.pid, os.killpg
+        monkeypatch.setattr(os, "killpg", lambda *_: None)  # as for a process that waits in the kernel
+        try:
+            await asyncio.wait_for(engine.stop(), 20)
+            assert engine.pid == pid, "a child that still runs is still named"
+        finally:
+            kill(pid, signal.SIGKILL)
+
+    asyncio.run(run())
 
 
 def _spy_dotenv(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:

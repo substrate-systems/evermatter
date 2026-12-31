@@ -27,6 +27,13 @@ on:
       - "infra/release-verifier/src/**"
       # The root image cross-compiles the export worker for each architecture with these tool pins.
       - "infra/cloud-export-worker/**"
+      # The read engine that the cell image compiles.
+      - "native/about.hbs"
+      - "native/about.toml"
+      - "native/notices.sh"
+      - "native/read-engine/Cargo.toml"
+      - "native/read-engine/Cargo.lock"
+      - "native/read-engine/src/**"
       - "infra/tool-versions.env"
       - "tests/test_cloud_image_container.py"
       - "scripts/check-image-licences.sh"
@@ -59,6 +66,13 @@ on:
       - "infra/release-verifier/src/**"
       # The root image cross-compiles the export worker for each architecture with these tool pins.
       - "infra/cloud-export-worker/**"
+      # The read engine that the cell image compiles.
+      - "native/about.hbs"
+      - "native/about.toml"
+      - "native/notices.sh"
+      - "native/read-engine/Cargo.toml"
+      - "native/read-engine/Cargo.lock"
+      - "native/read-engine/src/**"
       - "infra/tool-versions.env"
       - "tests/test_cloud_image_container.py"
       - "scripts/check-image-licences.sh"
@@ -99,7 +113,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           PULL: ${{ github.event.pull_request.number }}
-          ARM64_PATHS: '^(Dockerfile|\.dockerignore|pyproject\.toml|uv\.lock|infra/(cellctl|key-custodian|release-verifier)/(Dockerfile|pyproject\.toml|uv\.lock)|infra/cloud-export-worker/.*|infra/tool-versions\.env|tests/test_cloud_image_container\.py|scripts/(check-image-licences\.sh|ci-install-trivy\.sh|check-heif-codec\.py|check-media-samples\.py|check-speech-cache\.py|image-licences/.*)|tests/fixtures/media-samples/.*|\.github/workflows/cloud-images\.yml)$'
+          ARM64_PATHS: '^(Dockerfile|\.dockerignore|pyproject\.toml|uv\.lock|infra/(cellctl|key-custodian|release-verifier)/(Dockerfile|pyproject\.toml|uv\.lock)|infra/cloud-export-worker/.*|native/(about\.(hbs|toml)|notices\.sh|read-engine/Cargo\.(toml|lock))|infra/tool-versions\.env|tests/test_cloud_image_container\.py|scripts/(check-image-licences\.sh|ci-install-trivy\.sh|check-heif-codec\.py|check-media-samples\.py|check-speech-cache\.py|image-licences/.*)|tests/fixtures/media-samples/.*|\.github/workflows/cloud-images\.yml)$'
         run: |
           both='[{"arch":"amd64","runner":"ubuntu-24.04"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]'
           matrix=$both
