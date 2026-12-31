@@ -175,7 +175,7 @@ def record_memory(
             key; supplying a natural-key value here refuses. On query it selects
             that one row and returns its Markdown body as `body`.
         expected_container_hash: Exact current container hash for append or update.
-        body: Optional Markdown item body for append.
+        body: Optional Markdown item body for append. On update it replaces the whole body.
         delivery: Optional receipt-gated artifact-delivery validation envelope
             for append. The caller still authors every mapped item field.
         changes: Targeted changes for update.
@@ -656,7 +656,8 @@ def record_memory(
             )
         assert collection is not None
         assert item_key is not None
-        assert changes is not None or delete_fields is not None or refresh_presentation is True or held is not None
+        assert (changes is not None or delete_fields is not None or body is not None
+                or refresh_presentation is True or held is not None)
         assert expected_container_hash is not None
         assert expected_item_version is not None
         assert why is not None
@@ -671,6 +672,7 @@ def record_memory(
             item_key=item_key,
             changes={} if changes is None else changes,
             delete_fields=deleted,
+            body=body,
             expected_container_hash=expected_container_hash,
             expected_item_version=expected_item_version,
             why=why,
@@ -1939,11 +1941,12 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
         action == "update"
         and values["changes"] is None
         and values["delete_fields"] is None
+        and values["body"] is None
         and values["refresh_presentation"] is not True
         and values["held"] is None
         and values["corrects"] is None
     ):
-        _invalid_arguments("update requires changes, delete_fields, held, corrects, or refresh_presentation=true")
+        _invalid_arguments("update requires changes, delete_fields, body, held, corrects, or refresh_presentation=true")
     if action == "update" and values["delete_fields"] is not None:
         _validate_delete_fields(values["delete_fields"], values["changes"])
     if action in {"append", "update"} and values["hold"] is False and values["held"] is not None:

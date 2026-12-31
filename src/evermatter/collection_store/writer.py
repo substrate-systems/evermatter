@@ -3681,7 +3681,7 @@ class CollectionWriter:
                 # A prepared append always creates, as the file-mode preparation does.
                 raise record_resend.conflict(key, self._version(existing))
             if existing is not None:
-                insert = self.connection.execute(
+                insert = self.connection.execute(  # None for an imported row, which no add wrote
                     "SELECT t.transition_id, v.effective_at, e.version_after FROM audit_effects e "
                     "JOIN txns t ON t.txn_id = e.txn_id "
                     "LEFT JOIN version_effective v ON v.row_id = e.row_id AND v.row_version = e.version_after "
@@ -3689,15 +3689,16 @@ class CollectionWriter:
                     "ORDER BY e.txn_id DESC LIMIT 1",
                     (existing["row_id"],),
                 ).fetchone()
-                if insert is None:
-                    raise record_resend.conflict(key, self._version(existing))
-                recorded = insert[1]
                 if existing["payload_hash"] != payload:
                     # Not the first add word for word: the row may hold every sent value all the same.
                     self._require_held(manifest, existing, candidate, declared_before)
-                if insert[2] != existing["row_version"]:
+                if insert is not None and insert[2] == existing["row_version"]:
+                    correlation, recorded = insert[0], insert[1]
+                else:
                     # A later version may have given a sent value another time.
                     recorded = self._effective_now(existing, candidate, write)
+                    correlation = insert[0] if insert is not None else self.connection.execute(
+                        "SELECT transition_id FROM txns WHERE txn_id = ?", (existing["updated_txn"],)).fetchone()[0]
                 result = records._result(
                     operation="append",
                     manifest=manifest,
@@ -3709,7 +3710,7 @@ class CollectionWriter:
                     affected_paths=_affected(manifest, existing["view_path"]),
                     payload_hash=existing["payload_hash"],
                     outcome="replayed",
-                    audit_correlation=insert[0],
+                    audit_correlation=correlation,
                 )
                 if write.stated and write.effective.text != recorded:
                     result["input_omitted"] = ["effective_at"]
@@ -3787,7 +3788,8 @@ class CollectionWriter:
             self.root, existing["item_key"], self._version(existing), sent=sent,
             body=candidate.body if candidate.body_sent else None,
             held=json.loads(existing["values_json"]), held_body=existing["body"],
-            declared=[name for name in manifest.schema.fields if name not in declared_before])
+            declared=[name for name in manifest.schema.fields if name not in declared_before],
+            apart=record_resend.telling_apart(manifest, given_key=bool(candidate.arguments["item_key"])))
         if refused is not None:
             raise refused
 

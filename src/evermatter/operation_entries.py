@@ -784,7 +784,7 @@ RECORDS = CommandOperations(
         _entry(
             "update", CHANGE_RECORDS,
             (
-                "collection", "item_id", "item_key", "changes", "delete_fields", "expected_container_hash",
+                "collection", "item_id", "item_key", "changes", "delete_fields", "body", "expected_container_hash",
                 "expected_item_version", "why", "refresh_presentation", "held", "hold", "new_fields", "references",
                 "effective_at", "corrects",
             ),

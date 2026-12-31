@@ -123,6 +123,69 @@ def test_an_append_that_makes_a_collection_is_not_overtaken(vault: Path, manager
     assert _claims(vault, 3) == ["a-append", "a-new-collection", "b-append"]
 
 
+def _row_append(**arguments) -> tuple[str, dict]:
+    return "record_memory", {"action": "append", "collection": "Home gear", "item": {"name": "Desk lamp"}, **arguments}
+
+
+#: As `add_record` sends a row with its `sensitivity` argument.
+_LABELLED = _row_append(item={"name": "Desk lamp", "sensitivity": ["health"]}, new_fields=["sensitivity"])
+
+
+def test_a_labelled_row_takes_turns_as_any_new_row(vault: Path, managers, logins) -> None:
+    """Defect: the label's own field made the save count as an update, also where the collection has the field, so a
+    labelled row waited behind every save of another login and held each one of them."""
+    for number in range(3):
+        _queue(vault, logins["a"], f"a{number}", _LABELLED)
+    _queue(vault, logins["b"], "b0", _LABELLED)
+    _index_scopes(vault)
+
+    order = _claims(vault, 4)
+
+    assert order.index("b0") <= 1, order
+
+
+@pytest.mark.parametrize("ordered", [
+    _row_append(item={"name": "Desk lamp", "colour": "red", "sensitivity": ["health"]},
+                new_fields=["colour", "sensitivity"]),
+    _row_append(item={"name": "Desk lamp", "sensitivity": 3}, new_fields=["sensitivity"]),
+    _row_append(item={"name": "Desk lamp", "sensitivity": ["health"]}),
+    _row_append(item=None, held="22222222-2222-4222-8222-222222222222"),
+], ids=["another-field-too", "no-label", "label-that-needs-the-field", "held-row"])
+def test_a_row_whose_save_depends_on_the_fields_keeps_strict_order(vault: Path, managers, logins, ordered) -> None:
+    """Which of the two saves ran first would decide whether the collection has the field that the row needs."""
+    _queue(vault, logins["a"], "a0", _LABELLED)
+    _queue(vault, logins["a"], "a1", _LABELLED)
+    _queue(vault, logins["b"], "b0", ordered)
+    _queue(vault, logins["a"], "a2", _LABELLED)
+    _index_scopes(vault)
+
+    assert _claims(vault, 4) == ["a0", "a1", "b0", "a2"]
+
+
+@pytest.mark.parametrize("labelled_first", [True, False])
+def test_the_order_of_two_logins_rows_changes_nothing_but_their_order(tmp_path, labelled_first) -> None:
+    """The proof behind the turn: a plain and a labelled row, and two labelled ones, end the same in either order."""
+    from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
+
+    from evermatter import records
+    from evermatter.record_memory import record_memory
+
+    (tmp_path / "Knowledge Base").mkdir()
+    (tmp_path / "Knowledge Base/log.md").write_text("# Log\n")
+    records.create_collection(tmp_path, manifest_path(), manifest_text(), why="track gear")
+    label = {"new_fields": ["sensitivity"]}
+    saves = [(KEY, {"title": "One"}, {}), (OTHER, {"title": "Two", "sensitivity": ["health"]}, label),
+             (OTHER.replace("2", "3"), {"title": "Three", "sensitivity": ["identity"]}, label)]
+    for key, item, more in reversed(saves) if labelled_first else saves:
+        assert record_memory(tmp_path, "append", collection=CID, item=item, item_key=key, why="add it", **more)[
+            "outcome"] == "committed"
+    rows = record_memory(tmp_path, "query", collection=CID)["rows"]
+    assert {row["title"]: row.get("sensitivity") for row in rows} == {
+        "One": None, "Two": ["health"], "Three": ["identity"]}
+    declared = records.manifest_text(tmp_path, records.record_governance.resolve_collection(tmp_path, CID))
+    assert "sensitivity" in declared
+
+
 def test_an_append_that_pins_its_page_version_is_not_overtaken(vault: Path, managers, logins) -> None:
     """Defect it guards: an append that pins its page's hash refuses as stale, with no retry, when another
     login's later append to that page runs first."""

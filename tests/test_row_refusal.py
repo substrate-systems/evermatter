@@ -6,8 +6,10 @@ permanent key named neither, so each second try needed a query first.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
+import re
 import time
 
 import pytest
@@ -139,6 +141,112 @@ def test_a_file_row_and_a_plan_item_get_the_same_refusals(build) -> None:  # noq
     _session(build(), scenario)
 
 
+def _reading_call(error: dict) -> tuple[str, dict]:
+    """The tool and the arguments of the call that the refusal says to make first."""
+    (text,) = re.findall(r"First read the row with (\w+\(.*?\))\. ", error["message"])
+    call = ast.parse(text, mode="eval").body
+    return call.func.id, {word.arg: ast.literal_eval(word.value) for word in call.keywords}
+
+
+def test_a_refused_text_edit_says_to_read_the_text_first(served, service, monkeypatch) -> None:  # noqa: F811
+    """Defect: the refusal said to send the edit again and did not mention the text, which another session had
+    replaced in the meantime, so the advice led to its loss."""
+    async def run(client):
+        first = await _tool(client, "add_record", {
+            **EDIT, "item": {"title": "Panel shipment", "count": 1}, "body": "Two crates.\n"})
+        other = await _tool(client, "edit_record", {
+            **EDIT, "record": first["id"], "changes": {}, "body": "Two crates. One is broken.\n"})
+        assert other["outcome"] == "committed", other
+        key = (await _row(client, "Panel shipment"))["record_id"]
+        for named, code in ((first["id"], "STALE_ITEM"), (key, "ITEM_ID_IS_KEY")):
+            for changes in ({}, {"count": 2}):
+                reply = await _tool(client, "edit_record", {
+                    **EDIT, "record": named, "changes": changes, "body": "Three crates.\n"})
+                error = reply["error"]
+                assert error["code"] == code and "Not shown whole here: body." in error["message"], error
+                assert "broken" not in str(error) and error.get("current_values", {}) == dict.fromkeys(changes, 1)
+                tool, arguments = _reading_call(error)
+                assert "One is broken." in str(await _tool(client, tool, arguments))
+        assert "One is broken." in str(await _tool(client, tool, arguments)), "no refused edit wrote"
+        landed = await _tool(client, "edit_record", {
+            **EDIT, "record": other["id"], "changes": {}, "body": "Three crates. One is broken.\n"})
+        assert landed["outcome"] == "committed", landed
+        assert "Three crates. One is broken." in str(await _tool(client, tool, arguments))
+
+    _serve(run, monkeypatch, service)
+
+
+def test_a_cut_value_is_read_before_the_edit_is_sent_again(served, service, monkeypatch) -> None:  # noqa: F811
+    async def run(client):
+        long = "Panel shipment " + "with a long name " * 30 + "for the hall"
+        first = await _tool(client, "add_record", {**EDIT, "item": {"title": long, "count": 1}})
+        moved = await _tool(client, "edit_record", {**EDIT, "record": first["id"], "changes": {"title": long + " upstairs"}})
+        reply = await _tool(client, "edit_record", {
+            **EDIT, "record": first["id"], "changes": {"title": "Panels", "count": 2}})
+        error = reply["error"]
+        assert "Not shown whole here: title." in error["message"], error
+        assert "[cut:" in error["current_values"]["title"] and error["current_values"]["count"] == 1, error
+        tool, arguments = _reading_call(error)
+        assert "for the hall upstairs" in str(await _tool(client, tool, arguments))
+        assert moved["id"] in error["message"]
+
+    _serve(run, monkeypatch, service)
+
+
+def test_an_empty_field_is_shown_as_empty_and_needs_no_read(served, service, monkeypatch) -> None:  # noqa: F811
+    async def run(client):
+        first = await _tool(client, "add_record", {**EDIT, "item": {"title": "Panel shipment"}})
+        moved = await _tool(client, "edit_record", {**EDIT, "record": first["id"], "changes": {"title": "Panels"}})
+        key = (await _row(client, "Panels"))["record_id"]
+        by_key = await _tool(client, "edit_record", {**EDIT, "record": key, "changes": {"count": 2}})
+        error = _refused(by_key, "ITEM_ID_IS_KEY", {"count": None}, moved["id"])
+        assert "send it again" in error["message"] and "First read" not in error["message"], error
+
+    _serve(run, monkeypatch, service)
+
+
+def test_a_refused_text_edit_in_files_names_the_file_to_read(build) -> None:  # noqa: F811
+    async def scenario(client):
+        await _call(client, "manage_memory", {"operation": "records.create", "arguments": {
+            "manifest_path": record_fixtures.LEDGER_COLLECTION_PATH,
+            "manifest_text": record_fixtures.LEDGER_MANIFEST_TEXT, "why": "Track published entries", "scaffold": True}})
+        await _call(client, "manage_memory", {"operation": "plans.create", "arguments": {
+            "manifest_path": PLANNING_PATH, "manifest_text": planning_manifest(), "why": "Plan the delivery",
+            "scaffold": True}})
+        for add, edit, named, collection, item in (
+            ("add_record", "edit_record", "record", "Publications ledger", record_fixtures.ledger_item()),
+            ("add_plan_item", "edit_plan_item", "plan_item", "Delivery plan", {"title": "Ship the cutover"}),
+        ):
+            common = {"collection": collection, "why": "Keep the text"}
+            first = await _call(client, add, {**common, "item": item, "body": "The first text.\n"})
+            empty = {"changes": {}} if edit == "edit_record" else {}
+            other = await _call(client, edit, {**common, **empty, named: first["id"], "body": "The other text.\n"})
+            assert other["outcome"] == "committed", other
+            stale = await _call(client, edit, {**common, **empty, named: first["id"], "body": "My text.\n"})
+            error = stale["error"]
+            assert error["code"] == "STALE_ITEM" and "Not shown whole here: body." in error["message"], error
+            tool, arguments = _reading_call(error)
+            assert "The other text." in str(await _call(client, tool, arguments))
+            mine = await _call(client, edit, {**common, **empty, named: other["id"], "body": "My text.\n"})
+            assert mine["outcome"] == "committed", mine
+            assert "My text." in str(await _call(client, tool, arguments))
+
+    _session(build(), scenario)
+
+
+def test_a_differing_plan_item_shows_what_the_item_holds(store) -> None:  # noqa: F811
+    create(store, "planning")
+    def add(**item):
+        return fields_admission.tool(store, "plan_memory", action="add", collection=CID, why="plan it",
+                                     item={"title": "Paint the hall", **item}, body="Two coats.\n")
+    add()
+    with pytest.raises(OpError) as refused:
+        add(status="completed")
+    assert refused.value.code == "PLAN_ID_CONFLICT"
+    assert refused.value.details["current_values"] == {"status": "candidate"}
+    assert "If it is another one, save it with a value in title that tells the two apart." in refused.value.remediation
+
+
 def test_a_key_that_no_row_of_the_collection_has_names_no_id_and_no_value(served, service, monkeypatch) -> None:  # noqa: F811
     async def run(client):
         return [(await _tool(client, "edit_record", {**EDIT, "record": key, "changes": {"count": 3}}))["error"]
@@ -246,4 +354,8 @@ def test_a_row_that_cannot_be_read_leaves_the_refusal_as_it_was(store, monkeypat
     monkeypatch.setattr(write_intake_guard, "current_row", unreadable)
     refused = _refusal(store, fields_admission.OWNER, KEY, {"title": "x"})
     assert refused.code == "ITEM_ID_IS_KEY" and "current_values" not in refused.details
+    with pytest.raises(OpError) as text:
+        fields_admission.tool(store, "record_memory", action="update", collection=CID, item_id=KEY, body="Mine.\n",
+                              why="try")
+    assert "Read the row's text too" in text.value.remediation and "send it again" not in str(text.value)
     assert "row_id" in refused.message

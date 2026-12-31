@@ -24,7 +24,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from . import collection_refs, operation_entries, page_ids, structured_collections
+from . import (
+    collection_profiles,
+    collection_refs,
+    operation_entries,
+    page_ids,
+    structured_collections,
+)
 from .cli_ops import OpError
 
 log = logging.getLogger(__name__)
@@ -102,6 +108,8 @@ class Current:
     values: dict[str, Any]
     #: The fields that the read decision withheld from this caller, named with no value.
     withheld: list[str]
+    #: The row's key, which names it at every version; empty for another kind of target.
+    key: str = ""
 
 
 def current_row(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
@@ -128,7 +136,8 @@ def current_row(vault_root: Any, custody: operation_entries.Custody, leaf: Mappi
     if item_id is None:
         raise OpError("ITEM_SCAN_INCOMPLETE", "Evermatter could not read the target row's version.")
     values = {field: row[field] for field in fields if field in row}
-    return Current(item_id, values, [field for field in fields if field not in row])
+    key = row[collection_profiles.profile_for(custody.profile).item_id_property]
+    return Current(item_id, values, [field for field in fields if field not in row], key)
 
 
 def _fields(custody: operation_entries.Custody, leaf: Mapping[str, Any]) -> tuple[str, ...]:

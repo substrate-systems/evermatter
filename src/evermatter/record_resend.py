@@ -16,6 +16,8 @@ from . import structured_collections as collections
 
 #: What a difference in the row's text is called, beside the names of the row's fields.
 BODY = "body"
+#: How the advice of a differing add begins until its reader shows the row's values in the refusal (`row_refusal`).
+READ_FIRST = "Read the row first. "
 
 
 def differing_fields(
@@ -55,19 +57,19 @@ def _plain(value: Any) -> Any:
 
 def refusal(
     root: Path, key: str, version: str, *, sent: Mapping[str, Any], body: str | None,
-    held: Mapping[str, Any], held_body: str, declared: Collection[str] = (),
+    held: Mapping[str, Any], held_body: str, declared: Collection[str] = (), apart: str,
 ) -> collections.CollectionError | None:
     """The refusal of an add whose key the row `held` has at `version`, or None when the row is already saved as sent.
 
     Ask only for a caller who may read every field of the row: the refusal names fields of that caller's own add.
     `declared` names the fields that this add itself brings to the collection: no row holds one yet, so a replay adds
-    no field.
+    no field. `apart` is what tells another entry from this one (`telling_apart`).
     """
     differing = differing_fields(sent, body, held, held_body)
     names = [name for name in dict.fromkeys((*sent, *differing)) if name in differing or name in declared]
     unshown = _unreadable(root, {name: value for name, value in sent.items() if name not in names},
                           None if BODY in names else body)
-    return conflict(key, version, [*names, *unshown]) if names or unshown else None
+    return conflict(key, version, [*names, *unshown], apart=apart) if names or unshown else None
 
 
 def _unreadable(root: Path, sent: Mapping[str, Any], body: str | None) -> list[str]:
@@ -89,11 +91,25 @@ def _unreadable(root: Path, sent: Mapping[str, Any], body: str | None) -> list[s
     return [name for name, hidden in zip(texts, gone, strict=True) if hidden]
 
 
-def conflict(key: str, version: str, names: list[str] | None = None) -> collections.CollectionError:
+def telling_apart(manifest: collections.CollectionManifest, *, given_key: bool) -> str:
+    """How an add of another entry differs from one whose key a row has: what its caller changes, in words.
+
+    The key of an add that gives none comes from its natural key fields, so another value there is another row. An add
+    that gives its own key needs another one, and still another value there, since no two rows share those.
+    """
+    fields = f"a value in {collections.listed_within(manifest.schema.natural_key)}" if manifest.schema.natural_key else None
+    key = f"another {'plan_id' if manifest.semantic_profile == 'planning' else 'item_key'}"
+    return " and ".join(filter(None, (key, fields))) if given_key else fields or key
+
+
+def conflict(
+    key: str, version: str, names: list[str] | None = None, *, apart: str | None = None
+) -> collections.CollectionError:
     """The refusal of an add whose key the row at `version` has, with the id that an edit takes.
 
-    `names` are the fields in which the add differs. Without them the add may equal the row, and nothing proves that an
-    add wrote it.
+    `names` are the fields in which the add differs. An add that must create a row has none. The refusal shows no value
+    of the row: the text also stays with a queued save, and the reader of a direct refusal adds them for its caller.
+    The add may be the same thing with newer values, or another real entry, and only the caller knows which.
     """
     current = page_ids.part_id(key, version)
     if not names:
@@ -105,6 +121,10 @@ def conflict(key: str, version: str, names: list[str] | None = None) -> collecti
     return collections.CollectionError(
         "RECORD_ID_CONFLICT",
         f"This row is already saved with other data in {collections.listed_within(names)}. Nothing was changed. "
-        f"To change it, edit the row by its id {current}.",
-        {"current_id": current, "differing_fields": names},
+        f"Its id is {current}.",
+        {
+            "current_id": current, "differing_fields": names,
+            "remediation": f"{READ_FIRST}If it is the same thing, edit it by its id {current}. If it is another one, "
+                           f"save it with {apart} that tells the two apart.",
+        },
     )

@@ -362,6 +362,8 @@ def update(writer, row, manifest, declared, arguments):
         changes, delete_fields = records.resumed_update_fields(
             value.get("changes", {}), value.get("delete_fields", ()), {} if changes is None else changes, delete_fields)
         body = value.get("body") if body is None else body
+    if body and manifest.storage.strategy == "markdown-log":
+        raise collections.CollectionError("UNREPRESENTABLE_RECORD_BODY", "markdown-log storage cannot represent item bodies")
     if changes is None and corrects is not None:
         changes = {}  # A correction may only re-date the point it corrects.
     if not isinstance(changes, Mapping) or (not changes and not delete_fields and body is None and not refresh

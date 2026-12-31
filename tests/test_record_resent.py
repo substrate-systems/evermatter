@@ -126,9 +126,14 @@ def _is_refused(purchases, item, fields, **more):
         purchases.add(item, **more)
     named = page_ids.part_id(_key(current), current["after_item_hash"])
     assert refused.value.code == "RECORD_ID_CONFLICT"
-    assert refused.value.details == {"current_id": named, "differing_fields": fields}
+    assert (refused.value.details["current_id"], refused.value.details["differing_fields"]) == (named, fields)
     assert ", ".join(fields) in refused.value.reason and named in refused.value.reason
+    # The caller alone knows whether it is the same thing or another real entry, so the advice covers both.
+    advice = refused.value.details["remediation"]
+    assert f"If it is the same thing, edit it by its id {named}." in advice, advice
+    assert "If it is another one, save it with " in advice and "tells the two apart" in advice, advice
     assert purchases.rows() == before
+    return refused.value
     return refused.value
 
 
@@ -165,6 +170,86 @@ def test_an_add_that_was_true_before_an_edit_is_refused(purchases):
     purchases.add(SENT)
     purchases.edit({"amount": 14})
     _is_refused(purchases, SENT, ["amount"])
+
+
+def test_another_entry_is_told_apart_by_the_key_that_the_add_can_change(purchases):
+    purchases.add(SENT, key=None)
+    derived = _is_refused(purchases, {**SENT, "amount": 13}, ["amount"], key=None).details["remediation"]
+    assert "save it with a value in title that tells the two apart" in derived
+    given = _is_refused(purchases, {**SENT, "amount": 13}, ["amount"], key=_key(purchases.last)).details["remediation"]
+    assert "save it with another item_key and a value in title that tells the two apart" in given
+    other = purchases.add({**SENT, "title": "Desk lamp, second", "amount": 13}, key=None)
+    assert other["outcome"] == "committed" and len(purchases.rows()[0]) == 2
+
+
+def test_a_row_that_no_add_wrote_is_already_saved_all_the_same(tmp_path, request):
+    """A person wrote the row in its file, or an import brought it in: no add and no marker stands behind it."""
+    from test_collection_store_legacy_import import CONTEXT, _capture, _items
+
+    from evermatter.collection_store import legacy_import
+
+    store = request.getfixturevalue("store")
+    root, path = _items(tmp_path, text=TEXT, values=SENT, body="For the study.\n")
+    with _capture(tmp_path, root, path) as (audit, captured):
+        store.connection.execute("BEGIN")
+        legacy_import.import_legacy_collection(store.connection, captured, audit=audit, context=CONTEXT)
+        store.connection.commit()
+    replies = []
+    for purchases in (_Backend(root), _Backend(root, store)):
+        ((_key_of_row, *_rest),) = purchases.rows()[0]
+        again = purchases.add({"title": "Desk lamp", "amount": 12.5})
+        assert again["outcome"] == "replayed" and again["item_key"] == KEY
+        _is_already_saved(purchases, SENT, body="For the study.\n")
+        _is_refused(purchases, {**SENT, "amount": 13}, ["amount"])
+        purchases.edit({"shop": "Corner shop"})
+        _is_already_saved(purchases, SENT)
+        _is_refused(purchases, {**SENT, "shop": "Market"}, ["shop"])
+        replies.append(sorted(name for name, value in again.items() if value is None))
+    in_file, in_store = replies
+    # Only the reply of the file row has no transition to name.
+    assert set(in_file) - set(in_store) == {"audit_correlation"}
+
+
+def test_a_plan_item_in_files_is_already_saved_as_in_the_store(tmp_path):
+    from evermatter import planning
+
+    (tmp_path / "Knowledge Base").mkdir()
+    (tmp_path / "Knowledge Base/log.md").write_text("# Log\n")
+    path = manifest_path("planning")
+    records.create_collection(tmp_path, path, manifest_text("planning"), why="plan the work")
+
+    def add(item, **more):
+        return planning.add(tmp_path, path, item=item, plan_id=KEY, why="plan it", **more)
+
+    first = add({"title": "Paint the hall"}, body="Two coats.\n")
+    assert add({"title": "Paint the hall"})["outcome"] == "replayed"
+    planning.update(tmp_path, path, plan_id=KEY, changes={"status": "cancelled"}, why="not now",
+                    expected_container_hash=first["after_container_hash"],
+                    expected_item_version=first["after_item_hash"])
+    again = add({"title": "Paint the hall"})
+    assert again["outcome"] == "replayed" and mutation_terminal.valid_planning_receipt(again)
+    with pytest.raises(collections.CollectionError) as refused:
+        add({"title": "Paint the hall", "status": "candidate"})
+    assert refused.value.details["differing_fields"] == ["status"]
+
+
+def test_a_differing_add_with_a_new_field_declares_nothing_in_files(tmp_path):
+    """The refusal says that nothing was changed, so the field may not stay behind in the collection's file."""
+    from evermatter.record_memory import record_memory
+
+    (tmp_path / "Knowledge Base").mkdir()
+    (tmp_path / "Knowledge Base/log.md").write_text("# Log\n")
+    records.create_collection(tmp_path, manifest_path(), TEXT, why="track purchases")
+    _Backend(tmp_path).add(SENT)
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*.md")}
+    for key in ({"item_key": KEY}, {}):
+        with pytest.raises(OpError) as refused:
+            record_memory(tmp_path, "append", collection=CID, item={"title": "Desk lamp", "colour": "red"},
+                          new_fields=["colour"], why="record the purchase", **key)
+        assert refused.value.code == ("RECORD_ID_CONFLICT" if key else "RECORD_NATURAL_KEY_CONFLICT")
+        if key:
+            assert refused.value.details["differing_fields"] == ["colour"]
+            assert {path: path.read_bytes() for path in tmp_path.rglob("*.md")} == before
 
 
 def test_a_new_field_value_is_refused_and_not_dropped(purchases):
@@ -287,7 +372,7 @@ def test_an_add_never_confirms_a_link_that_its_caller_reads_as_a_marker(store, t
 
     def refused(root, body):
         return record_resend.refusal(root, KEY, "0" * 64, sent={"title": "Desk lamp"}, body=body,
-                                     held={"title": "Desk lamp", "count": 2}, held_body=body)
+                                     held={"title": "Desk lamp", "count": 2}, held_body=body, apart="another item_key")
 
     withheld, readable = "See [[Notes/Withheld/quiet-otter]].\n", "See [[Notes/Open/loud-otter]].\n"
     with preview_store(store.root, store.handle):
@@ -295,16 +380,17 @@ def test_an_add_never_confirms_a_link_that_its_caller_reads_as_a_marker(store, t
         with request_scope(limited):
             right = refused(store.root, withheld)
             wrong = record_resend.refusal(store.root, KEY, "0" * 64, sent={"title": "Desk lamp"}, body="See it.\n",
-                                          held={"title": "Desk lamp", "count": 2}, held_body=withheld)
+                                          held={"title": "Desk lamp", "count": 2}, held_body=withheld, apart="another item_key")
             assert refused(store.root, readable) is None
     assert (right.reason, right.details) == (wrong.reason, wrong.details)
     assert right.details["differing_fields"] == ["body"] and "otter" not in str(right)
 
 
-def test_the_advice_never_sends_the_agent_to_a_new_id():
-    for code in ("RECORD_ID_CONFLICT", "PLAN_ID_CONFLICT"):
+def test_the_general_advice_covers_the_same_thing_and_another_one():
+    for code, key in (("RECORD_ID_CONFLICT", "item_key"), ("PLAN_ID_CONFLICT", "plan_id")):
         advice = remediation_for(code)
-        assert "edit it by its current id" in advice and "Use a new" not in advice
+        assert "If it is the same thing, edit it by its current id." in advice, advice
+        assert "If it is another one" in advice and f"another {key}" in advice and "Do not" not in advice, advice
 
 
 def test_a_taken_file_name_has_advice_of_its_own(tmp_path):
@@ -351,6 +437,9 @@ def test_the_reply_says_already_saved_and_the_refusal_leads_to_one_edit(served) 
                 **add, "why": "Track the dispatch again", "item": {"title": "Panel shipment", "count": 4}})
             error = refused["error"]
             assert error["code"] == "RECORD_ID_CONFLICT" and "count" in error["message"], refused
+            assert error["current_values"] == {"count": 3}, "the caller decides from what the row holds"
+            assert "If it is another one, save it with a value in title" in error["message"], refused
+            assert "Read the row first" not in error["message"], "its values are there already"
             current = (await _row(client, "Panel shipment"))["id"]
             assert current in error["message"]
             edited = await _tool(client, "edit_record", {

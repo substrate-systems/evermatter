@@ -10,7 +10,7 @@ Compact result: `{"error": {"code", "message", "user_summary"?, "retry"?, "candi
 `user_summary`, when the producer states one, is the outcome in words the agent can repeat to the person.
 `message` says what was refused. When there is no `retry`, it carries the whole remediation next,
 because that text is the only fix the agent gets. A refused write ends it with what happened to the
-data. `current_values` holds what the refused edit's fields have now, from a producer that read them.
+data. `current_values` holds what the refused save's fields have now, from a producer that read them.
 `retry` is the call that can succeed, spelled for the serving surface. For the tool that was called,
 `retry.arguments` holds only the arguments to add or change, and `null` clears one; for another
 tool it holds the whole call. `retry` is absent when no retry can succeed. With

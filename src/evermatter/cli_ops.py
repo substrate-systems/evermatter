@@ -194,8 +194,8 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
     "PLAN_NOT_FOUND": "Re-read the collection and select one exact plan_id.",
     "AMBIGUOUS_PLAN": "Repair duplicate Planning IDs before mutating this collection.",
     "PLAN_ID_CONFLICT": (
-        "Read the plan item that has this ID. If your values are right, edit it by its current id. "
-        "Do not add it again under another plan_id."
+        "Read the plan item that has this ID. If it is the same thing, edit it by its current id. "
+        "If it is another one, add it with another plan_id that tells the two apart."
     ),
     "STALE_PLAN_CONTAINER": "Re-read the collection and retry with its current container hash.",
     "STALE_PLAN_ITEM": "Re-read the exact plan and retry with its current item version.",
@@ -219,8 +219,8 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
         "then retry the unchanged request."
     ),
     "RECORD_ID_CONFLICT": (
-        "Read the row that has this ID. If your values are right, edit it by its current id. "
-        "Do not save it again under another ID."
+        "Read the row that has this ID. If it is the same thing, edit it by its current id. "
+        "If it is another one, save it with another item_key that tells the two apart."
     ),
     "RECORD_NATURAL_KEY_CONFLICT": (
         "Update the named existing item instead of appending a second one for the same key. "

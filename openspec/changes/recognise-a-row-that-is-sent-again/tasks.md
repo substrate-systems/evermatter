@@ -12,6 +12,10 @@
 - [x] 2.4 Tests for each scenario in both forms.
 - [x] 2.5 Name the row's current id and the values of the sent fields when an edit is refused for its id, and let a permanent key reach that refusal.
 - [x] 2.6 Tests for a hidden row, a hidden field, a long value, a key of no row, a busy store and a Planning item.
+- [x] 2.7 Say "send it again" only when the refusal shows everything that the edit would replace, and else give the call that reads the row.
+- [x] 2.8 Let an edit of a record replace its text, in both forms.
+- [x] 2.9 Show the row's values on a differing add, and advise both the edit and another entry.
+- [x] 2.10 Compare imported and hand-written rows as any other, and compare before a new field is declared.
 
 ## 3. Delivery
 

@@ -15,7 +15,7 @@ The decision: **a refusal names every problem in one reply and points to where a
 
 - A typed tool's argument refusal names every missing field, every unknown field and the first other error of each field, in the tool's own field names. The error code stays `MISSING_ARGUMENT` when fields are only missing and `INVALID_ARGUMENT` otherwise.
 - An unknown field gets no `retry`, because a close spelling can be the opposite field (`no_overwrite` and `overwrite`, `ascending` and `descending`). The refusal names this tool's close spellings first, then the other typed tools that declare the exact name, three at most and then a count. With neither, `candidates` lists the missing required fields, then the other fields in declared order. A value's type never picks a field.
-- `edit_record` and `edit_plan_item` refuse a `record` or `plan_item` value shaped like a record key or another memory id (any UUID-form value) before the write is queued, and say so. The check refuses no other string: a well-formed row id, and any form that the commit binds, go on to the store, which decides whether the row exists. The stale-edit check stays.
+- `edit_record` and `edit_plan_item` refuse a `record` or `plan_item` value shaped like a record key or another memory id (any UUID-form value) before the write is queued, and say so. Where the caller may read the row, the refusal gives the row's current id and what the row has in the sent fields; a long value is cut, and the text is named but not shown. The check refuses no other string: a well-formed row id, and any form that the commit binds, go on to the store, which decides whether the row exists. The stale-edit check stays.
 - `add_record`, `edit_record`, `add_plan_item` and `edit_plan_item` replies carry the row's `id` at its committed version. The stale-edit check on that id is unchanged.
 
 ## Capabilities
@@ -27,7 +27,7 @@ The decision: **a refusal names every problem in one reply and points to where a
 
 ## Impact
 
-`src/exomem/public_surface.py` and `src/exomem/wire_refusal.py` (refusal formatting), the Records and Planning write receipts, and their tests. `src/exomem/public_tools.py` and `src/exomem/collection_refs.py` (the key refusal). Record identity binding at commit belongs to the keep-every-write-attempt change; this change adds only the key refusal. The published tool schemas and the tool-surface digest do not change: typed tools publish no output schema, so the added reply field `id` needs no connector refresh.
+`src/evermatter/public_surface.py` and `src/evermatter/wire_refusal.py` (refusal formatting), the Records and Planning write receipts, and their tests. `src/evermatter/public_tools.py`, `src/evermatter/collection_refs.py` and `src/evermatter/row_refusal.py` (the key refusal, and the row's id and values on it). Record identity binding at commit belongs to the keep-every-write-attempt change; this change adds only the key refusal. The published tool schemas and the tool-surface digest do not change: typed tools publish no output schema, so the added reply field `id` needs no connector refresh.
 
 This change also carries the plain-settings follow-ups that shipped on the same branch:
 

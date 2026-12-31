@@ -315,14 +315,28 @@ def test_a_file_collection_keeps_the_field_of_a_row_that_only_its_write_refuses(
     """A file collection has no transaction for both, so its field commits first; the save still ends as refused."""
     root = service.root
     save = {"action": "append", "collection": KEY, "item_key": LATER, "why": "add it"}
+
+    with pytest.raises(OpError) as refused:
+        _busy_save(root, "record_memory", item={"title": "Later", "colour": "red"}, new_fields=["colour"],
+                   expected_container_hash="0" * 64, **save)
+
+    assert refused.value.code == "STALE_RECORD"
+    assert refused.value.details.get("committed") is not True
+    call(root, "record_memory", action="append", collection=KEY, item={"title": "Next", "colour": "red"}, why="add it")
+
+
+def test_a_file_collection_declares_no_field_for_an_add_that_differs_from_its_row(service):
+    root = service.root
+    save = {"action": "append", "collection": KEY, "item_key": LATER, "why": "add it"}
     call(root, "record_memory", item={"title": "Later"}, **save)
 
     with pytest.raises(OpError) as refused:
         _busy_save(root, "record_memory", item={"title": "Later", "colour": "red"}, new_fields=["colour"], **save)
 
-    assert refused.value.code == "RECORD_ID_CONFLICT"
-    assert refused.value.details.get("committed") is not True
-    call(root, "record_memory", action="append", collection=KEY, item={"title": "Next", "colour": "red"}, why="add it")
+    assert refused.value.code == "RECORD_ID_CONFLICT" and refused.value.details["differing_fields"] == ["colour"]
+    with pytest.raises(OpError) as undeclared:
+        call(root, "record_memory", action="append", collection=KEY, item={"title": "Next", "colour": "red"}, why="add it")
+    assert "colour" in str(undeclared.value)
 
 
 def _sourced(original_service) -> tuple:

@@ -348,8 +348,12 @@ def append_record(
     | None = None,
     _prepare: Callable[[dict[str, Any]], None] | None = None,
     _validate_inputs: Callable[[], None] | None = None,
+    _sent: Collection[str] | None = None,
 ) -> dict[str, Any]:
-    """Append one structured item, or return a replay when its row already holds every value sent."""
+    """Append one structured item, or return a replay when its row already holds every value sent.
+
+    `_sent` names the fields of `item` that the caller gave, where the facade filled in others; None means all.
+    """
     root = Path(vault_root)
     _validate_why(why)
     hold = _validate_hold(hold)
@@ -493,26 +497,21 @@ def append_record(
             row = existing[0]
             row_hash = _payload_hash(manifest, key, row.values, row.body)
             if row_hash != payload_hash:
-                refused = record_resend.refusal(
-                    root, key, row.source.hash,
-                    sent={name: values.get(name) for name in item},
-                    body=_semantic_body(body, manifest, values) if body_sent else None,
-                    held=row.values, held_body=_semantic_body(row.body, manifest, row.values),
-                )
+                refused = _existing_row_refusal(
+                    root, manifest, row, values=values, sent=item if _sent is None else _sent,
+                    body=body if body_sent else None, given_key=bool(item_key))
                 if refused is not None:
                     raise refused
-            # File-mode Planning keeps its measured PLAN_ID_CONFLICT for an
-            # identical add; only the store replays it (Planning compatibility
-            # ruling, move-structured-collections-to-sqlite design).
-            correlation = None
-            if manifest.semantic_profile != "planning":
-                if row_hash == payload_hash:
-                    correlation = _replay_audit_correlation(root, manifest, snapshot, row, payload_hash)
-                if correlation is None and _prepare is None:
-                    # A later edit wrote the row as it stands: its own audit marker is the witness.
-                    correlation = _record_audit_correlation(manifest, snapshot, row)
-            if correlation is None:
-                raise record_resend.conflict(key, row.source.hash)
+            if _prepare is None:
+                # The row as it stands answers the add. A row that a person wrote in the file has no marker, so the
+                # reply names no transition.
+                correlation = _record_audit_correlation(manifest, snapshot, row)
+            else:
+                # A prepared append creates its row, or finds the very append that it prepares again.
+                correlation = (_replay_audit_correlation(root, manifest, snapshot, row, payload_hash)
+                               if row_hash == payload_hash and manifest.semantic_profile != "planning" else None)
+                if correlation is None:
+                    raise record_resend.conflict(key, row.source.hash)
             record_governance.precommit_authorize_mutation(
                 root,
                 manifest,
@@ -2130,6 +2129,35 @@ def _validate_append_body(manifest, body) -> None:
             )
 
 
+def _existing_row_refusal(root, manifest, row, *, values, sent, body, given_key, declared=()):
+    """The refusal of an add whose key the file row `row` has, or None when that row holds every value the add sent."""
+    return record_resend.refusal(
+        root, row.identity.key, row.source.hash, sent={name: values.get(name) for name in sent},
+        body=None if body is None else _semantic_body(body, manifest, values),
+        held=row.values, held_body=_semantic_body(row.body, manifest, row.values),
+        declared=declared, apart=record_resend.telling_apart(manifest, given_key=given_key))
+
+
+def _refuse_taken_key(root, stored, manifest, values, *, sent, body, item_key) -> None:
+    """Refuse an add of new fields whose key a row has, before the fields are declared.
+
+    `stored` is the manifest in the file, which the rows are read by, and `manifest` the one with the new fields. No
+    row holds a new field yet, so such an add always differs. An ambiguous key is left to the append.
+    """
+    key = item_key or collections.derived_item_key(manifest, values)
+    if key is None:
+        return
+    record_governance.require_mutation_visibility(root, stored)
+    found = [row for row in record_formats.load_adapter(root, stored).read().records if row.identity.key == key]
+    if len(found) != 1 or found[0].ambiguous:
+        return
+    added = [name for name in manifest.schema.fields if name not in stored.schema.fields]
+    refused = _existing_row_refusal(root, manifest, found[0], values=values, sent=sent, body=body,
+                                    given_key=bool(item_key), declared=added)
+    if refused is not None:
+        raise refused
+
+
 def file_save_value_refusal(root, manifest, action, arguments, *, declared=None):
     """Check a file-backed Records write as far as its row-value validation.
 
@@ -2157,21 +2185,27 @@ def file_save_value_refusal(root, manifest, action, arguments, *, declared=None)
         if held_id is None:
             deferred = _validate_append_values(manifest, values, hold=hold)
             _validate_append_body(manifest, body)
-            return deferred
-        _validate_append_body(manifest, body)
-        resumed = _load_held_candidate(root, stored, held_id)
-        values = _held_item(root, manifest, _held_mapping(resumed.candidate, "item"), values)
-        _refuse_excluded_authored_names(values)
-        _validate_append_body(manifest, _resumed_body(resumed, body))
+            if deferred is not None:
+                return deferred
+        else:
+            _validate_append_body(manifest, body)
+            resumed = _load_held_candidate(root, stored, held_id)
+            values = _held_item(root, manifest, _held_mapping(resumed.candidate, "item"), values)
+            _refuse_excluded_authored_names(values)
+            if body is not None or isinstance(resumed.candidate.get("body"), str):
+                body = _resumed_body(resumed, body)
+            _validate_append_body(manifest, body)
         try:
-            _validate_values(manifest, values)
+            checked = _validate_values(manifest, values)
         except collections.CollectionError as error:
             return error
+        if declared is not None:
+            _refuse_taken_key(root, stored, manifest, checked, sent=values, body=body,
+                              item_key=arguments.get("item_key"))
         return None
     deleted = tuple(arguments.get("delete_fields") or ())
     require_declared_deletions(manifest, deleted)
-    if body is not None:
-        _validate_body(body)
+    _validate_append_body(manifest, body)
     changes = {} if arguments["changes"] is None else arguments["changes"]
     key = _validate_update_item_key(root, stored, arguments.get("item_key"), changes)
     _refuse_excluded_authored_names(changes)

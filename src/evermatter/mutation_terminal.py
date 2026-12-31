@@ -3765,7 +3765,8 @@ def valid_record_receipt(value: Any) -> bool:
             or any(character not in "0123456789abcdef" for character in hash_value)
         ):
             return False
-    if not (
+    # A replayed append can find a row that a person wrote in the file, and no transition wrote that.
+    if not (correlation is None and operation == "append" and outcome == "replayed") and not (
         isinstance(correlation, str)
         and len(correlation) == 24
         and all(character in "0123456789abcdef" for character in correlation)
@@ -3946,7 +3947,8 @@ def valid_planning_receipt(value: Any) -> bool:
         if hash_value is not None and not _hash(hash_value):
             return False
     correlation = value.get("audit_correlation")
-    if not (
+    # As for a record: a replayed add can find an item that a person wrote in the file.
+    if not (correlation is None and operation == "add" and value.get("outcome") == "replayed") and not (
         isinstance(correlation, str)
         and len(correlation) == 24
         and all(character in "0123456789abcdef" for character in correlation)

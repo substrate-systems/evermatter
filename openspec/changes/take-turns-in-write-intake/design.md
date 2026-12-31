@@ -34,7 +34,11 @@ A row that another live process is applying still holds every claim, as today, s
 
 ### 3. Only appends are overtaken, and only by appends and creates
 
-At acceptance the intake records `turn_effect`, the effect that the save's operation entry declares (`Custody.effect`: `create`, `append` or `update`). It reads the effect from the registry and the arguments, with no vault read. A save that may change a declaration (`may_change_declaration`, which the intake already records as `declaration_change`) counts as an update. An `add_record` that makes a new collection or adds a field is such a save: a later save of another login may name what it declares. An append that pins its container's version also counts as an update. The operation entry declares those arguments as `Custody.pins`, such as `expected_hash` on an observation add and `expected_container_hash` on a row append. Another login's append there first would make it refuse as stale.
+At acceptance the intake records `turn_effect`, the effect that the save's operation entry declares (`Custody.effect`: `create`, `append` or `update`). It reads the effect from the registry and the arguments, with no vault read. A save that may change a declaration (`may_change_declaration`, which the intake already records as `declaration_change`) counts as an update. An `add_record` that makes a new collection or adds a field is such a save: a later save of another login may name what it declares.
+
+A row's privacy label is the exception. An append that declares only the label's field, with a list as its value, stays an append, also when the collection has the field already, which acceptance cannot see. Two such rows of two logins end the same in either order, because each declares the same optional list and no other row needs the field. An append that carries the label without declaring its field is saved only where the field exists, so it counts as an update. So does an append that resumes a held row, because its values cannot be read at acceptance.
+
+An append that pins its container's version also counts as an update. The operation entry declares those arguments as `Custody.pins`, such as `expected_hash` on an observation add and `expected_container_hash` on a row append. Another login's append there first would make it refuse as stale.
 
 A login head may run before the earlier open saves of other logins only when two conditions hold:
 
@@ -54,7 +58,7 @@ The rule gives up fairness wherever another login's earlier save is a create or 
 
 Two outcomes can still change:
 
-- When two logins add the same Records row key, which of the two saves the store refuses as a duplicate can flip.
+- When two logins add the same row key, the order decides which add makes the row. After the fuller add, a smaller add that sends only equal values is "already saved". After the smaller add, the fuller one is refused, with the fields named that the row does not have. Two adds with different values flip in the same way. No value is overwritten or dropped without an answer in either order.
 - A grouped `record_memory` or `plan_memory` call that names a row by its key, not through the agent tools, can run before another login's queued append of that row. It then refuses as missing, with its input kept.
 
 ### 4. The head wait and the refusal-lookup limit count per save

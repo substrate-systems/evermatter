@@ -2005,6 +2005,8 @@ def turn_effect(command: Any, arguments: Mapping[str, Any]) -> str | None:
     (`may_change_declaration`), such as an append that creates a collection or adds a field, counts as an update: a
     later save of another login may name what it declares. So does an append that pins its container's version
     (`Custody.pins`): another login's append there would make it refuse as stale.
+
+    A row's privacy label is the one field that an append may bring and stay an append (`_brings_its_label_alone`).
     """
     from .commands import save_custody
 
@@ -2015,9 +2017,50 @@ def turn_effect(command: Any, arguments: Mapping[str, Any]) -> str | None:
         return None
     if custody is None:
         return None
-    if may_change_declaration(command, arguments) or custody.pinned(arguments):
+    if custody.pinned(arguments) or _leans_on_the_label_field(custody, arguments):
+        return "update"
+    if may_change_declaration(command, arguments) and not _brings_its_label_alone(custody, arguments):
         return "update"
     return custody.effect
+
+
+def _row_label(custody: Any, arguments: Mapping[str, Any]) -> tuple[bool, Any]:
+    """Whether a new row carries the field of its privacy label, and the value there."""
+    from . import sensitivity_classes
+
+    item = arguments.get(custody.values) if custody.values else None
+    has = isinstance(item, Mapping) and sensitivity_classes.FIELD in item
+    return has, item[sensitivity_classes.FIELD] if has else None
+
+
+def _brings_its_label_alone(custody: Any, arguments: Mapping[str, Any]) -> bool:
+    """Whether an append declares the field of its row's privacy label and nothing else.
+
+    Any two rows of any two logins then end the same in either order. Every such append declares the same optional
+    list, whichever comes first, a row without the label is valid with the field and without it, and an append that
+    carries the label without declaring it keeps strict order (`_leans_on_the_label_field`).
+    """
+    from . import operation_entries, sensitivity_classes
+
+    declared = {name for name in operation_entries.DECLARATION_FIELDS if arguments.get(name) is not None}
+    _has, label = _row_label(custody, arguments)
+    return (custody.effect == _OVERTAKEN_EFFECT and declared == {"new_fields"}
+            and arguments["new_fields"] == [sensitivity_classes.FIELD]
+            and isinstance(label, list) and all(isinstance(key, str) for key in label))
+
+
+def _leans_on_the_label_field(custody: Any, arguments: Mapping[str, Any]) -> bool:
+    """Whether an append saves only where an earlier save declared the field of its row's privacy label.
+
+    A held row that it resumes may carry the label, and its values cannot be read here.
+    """
+    from . import sensitivity_classes
+
+    if custody.effect != _OVERTAKEN_EFFECT or custody.values is None:
+        return False
+    names = arguments.get("new_fields")
+    return (_row_label(custody, arguments)[0] or arguments.get("held") is not None) and not (
+        isinstance(names, list) and sensitivity_classes.FIELD in names)
 
 
 def _claim_head(vault_root: Path) -> _Claim | float | None:

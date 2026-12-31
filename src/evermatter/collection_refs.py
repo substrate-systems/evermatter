@@ -380,10 +380,12 @@ def stale_row(
     `moved` names what an edit by that id writes and a later change also wrote, where the store can tell. Without
     `reread`, the caller gives the row's values itself (`row_refusal`), so the reason asks for no query.
     """
+    from .structured_collections import listed_within
+
     retry = " Query it again and retry with the current id." if reread else ""
     if not moved:
         return f"id {item_id} is stale: the row has changed and now has id {current}.{retry}", {"current_id": current}
-    return (f"id {item_id} is stale: a later change also wrote {', '.join(moved)}, which this edit writes, and the "
+    return (f"id {item_id} is stale: a later change also wrote {listed_within(moved)}, which this edit writes, and the "
             f"row now has id {current}.{retry}"), {"current_id": current, "moved_fields": list(moved)}
 
 
