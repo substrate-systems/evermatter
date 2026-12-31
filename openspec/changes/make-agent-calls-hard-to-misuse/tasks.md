@@ -8,7 +8,7 @@
 ## 2. Row identity
 
 - [x] 2.1 Return the committed row id in Records and Planning write replies.
-- [x] 2.2 Refuse a bare record key as `record` or `plan_item` in edit_record and edit_plan_item before translation, reading no page.
+- [x] 2.2 Refuse a bare record key as `record` or `plan_item` in edit_record and edit_plan_item before the save can queue.
 
 ## 3. Proof
 

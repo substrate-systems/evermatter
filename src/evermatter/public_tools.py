@@ -20,7 +20,6 @@ from difflib import get_close_matches
 from typing import Annotated, Any, Literal, get_args
 
 from pydantic import (
-    AfterValidator,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -290,29 +289,6 @@ def _renamed(values: Mapping[str, Any], names: Mapping[str, str]) -> dict[str, A
 
 
 # --- Shared field types ---------------------------------------------------------------------
-
-
-def _not_a_record_key(written_by: str, queried_by: str) -> AfterValidator:
-    """Refuse a bare record key as a row id, before the call translates or queues.
-
-    A key names no version of its row, so no stale-edit check can guard an edit by it. The row id that
-    `written_by` returns, or that `queried_by` returns per row, carries the version the caller saw.
-    The check reads the value's shape only and no page; any other string is left to the commit.
-    """
-
-    def check(value: str) -> str:
-        # Deferred: collection_refs reads the whole Records stack.
-        from .collection_refs import ID_SLOT_RULE, is_record_key
-
-        if is_record_key(value):
-            raise PydanticCustomError(
-                "record_key",
-                "this looks like a record key or another memory id; pass the row `id` from the "
-                f"{written_by} reply, or the row's {ID_SLOT_RULE} from {queried_by}; nothing was saved",
-            )
-        return value
-
-    return AfterValidator(check)
 
 
 def _row_id_text(written_by: str, queried_by: str) -> BeforeValidator:
@@ -1512,8 +1488,7 @@ def _add_record(wire: dict[str, Any], ctx: Context) -> Translated:
 
 class EditRecord(Wire):
     collection: str
-    record: Annotated[str, _row_id_text("add_record or edit_record", "query_records"),
-                      _not_a_record_key("add_record or edit_record", "query_records")] = Field(
+    record: Annotated[str, _row_id_text("add_record or edit_record", "query_records")] = Field(
         description="The row id from query_records, or the row's own id when the collection has an id column.")
     changes: dict[str, Any] = Field(description="Columns to change, by name.")
     why: str
@@ -1622,7 +1597,6 @@ class EditPlanItem(Wire):
     plan_item: Annotated[
         str,
         _row_id_text("add_plan_item or edit_plan_item", "query_plan_items"),
-        _not_a_record_key("add_plan_item or edit_plan_item", "query_plan_items"),
     ] = Field(description="The item id that query_plan_items returned.")
     why: str
     changes: dict[str, Any] | None = Field(

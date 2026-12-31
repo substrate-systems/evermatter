@@ -9397,6 +9397,10 @@ def postfilter_error(
     if vars(type(error)).get("fixed_terminal") is True:
         return error
     vault_root = Path(vault_root)
+    # Every door's refusal passes here with its arguments, so the row's current values join it here, before the scan.
+    from ..row_refusal import add_row_now
+
+    add_row_now(command_name, error, vault_root, request_kwargs)
     # A file name in any argument is the caller's own word. The error shows it whether or not a file has it.
     own_words = frozenset(
         name for text in _strings(request_kwargs or {}) for name in _BARE_FILE_NAME.findall(text)

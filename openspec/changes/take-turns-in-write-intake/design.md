@@ -45,7 +45,7 @@ Both checks are seeks: on `intake_state` for any earlier open save, and on the p
 
 A save can be hurt by reordering in two ways, and the rule closes both without reading names:
 
-- A later save may depend on an earlier one. A create makes a thing that a later save could name, so no save runs before another login's earlier create. A Records or Planning append adds a row too. But an agent's edit through `edit_record` or `edit_plan_item` names a row by its versioned row id, which these tools require (`public_tools._not_a_record_key`). That id exists only after the append commits, so such an edit cannot depend on another login's queued append.
+- A later save may depend on an earlier one. A create makes a thing that a later save could name, so no save runs before another login's earlier create. A Records or Planning append adds a row too. But an agent's edit through `edit_record` or `edit_plan_item` names a row by its versioned row id, which these tools require (`collection_refs.unbindable_row_refusal`). That id exists only after the append commits, so such an edit cannot depend on another login's queued append.
 - A later save may break an earlier one. An update can make an earlier guarded edit stale, change text that an earlier edit expects, or move a page that an earlier append names. So an update never runs before another login's earlier save. A create, or an append that changes no declaration, changes nothing that an earlier unpinned append expects.
 
 A save whose operation declares no custody, such as a Records `discard`, and every row accepted before this change have no `turn_effect`. They keep strict order with every other login's saves.

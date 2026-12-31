@@ -74,7 +74,7 @@ def recorded(vault_root: Any, custody: operation_entries.Custody,
     values = _stated(custody, leaf)
     if values or not custody.names_row_by_key_alone(leaf):
         return values
-    current = _current(vault_root, custody, leaf, ())
+    current = current_row(vault_root, custody, leaf, ())
     item_ref = next(guard for guard in custody.guard if guard.reading == "item_ref")
     return {_name(item_ref): current.id} if current is not None else None
 
@@ -104,8 +104,8 @@ class Current:
     withheld: list[str]
 
 
-def _current(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
-             fields: tuple[str, ...]) -> Current | None:
+def current_row(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
+                fields: tuple[str, ...]) -> Current | None:
     """One read of the row that `leaf` names, by the profile's own query; None where it is absent.
 
     If the field projection is refused, ask for the readable projection and keep only the fields
@@ -118,7 +118,7 @@ def _current(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[
     try:
         row = write_intake_target.find_row(vault_root, custody, leaf,
                                            [collection_refs.ITEM_VERSION_COLUMN, *fields])
-    except structured_collections.CollectionError as error:
+    except (structured_collections.CollectionError, OpError) as error:  # the store's read, or the command's own query
         if not fields or error.code != "INVALID_RECORD_QUERY_FIELD":
             raise
         row = write_intake_target.find_row(vault_root, custody, leaf, None)
@@ -257,13 +257,13 @@ def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
         # later save wrote has changed since, and no version shows which values came after the keep.
         stated = None if kept.written_since else _stated(custody, leaf)
         if stated is None:
-            raise changed(vault_root, kept, _current(vault_root, custody, leaf, _fields(custody, kept.original)),
+            raise changed(vault_root, kept, current_row(vault_root, custody, leaf, _fields(custody, kept.original)),
                           unverified=True)
         holds = next((stated.get(_name(g)) for g in custody.guard if g.reading == "item_ref"), None)
         return Held(_named_by_id(custody, leaf), True, holds)
     if _states_another_version(custody, leaf, guards):
         fields = _fields(custody, kept.original)
-        raise changed(vault_root, kept, _current(vault_root, custody, leaf, fields))
+        raise changed(vault_root, kept, current_row(vault_root, custody, leaf, fields))
     holds = next((guards.get(_name(g)) for g in custody.guard if g.reading == "item_ref"), None)
     if custody.names_row_by_key_alone(kept.original):
         # A key states no version, so none is written: a merged call with no row id meets the
@@ -515,7 +515,7 @@ def has_changed(vault_root: Any, custody: operation_entries.Custody, held: Held,
     if held.holds is None or code not in (collection_refs.ROW_STALE, "STALE_RECORD"):
         return None
     try:
-        current = _current(vault_root, custody, held.leaf, _fields(custody, kept.original))
+        current = current_row(vault_root, custody, held.leaf, _fields(custody, kept.original))
     except Exception:  # noqa: BLE001 - a failed read cannot reveal any current values
         log.debug("a stale redeem could not read the target", exc_info=True)
         current = None
