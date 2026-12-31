@@ -1,4 +1,4 @@
 ---
 title: Clearer tools in ChatGPT and Codex
 ---
-With Evermatter Cloud, ChatGPT and Codex now have a separate tool for each thing you ask for in conversation. A few setup and upkeep tasks are done from another connected app.
+In ChatGPT and Codex, Evermatter Cloud now has one tool for each thing you ask. New sharing rules, table imports and some upkeep are not offered there yet.
