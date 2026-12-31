@@ -5,7 +5,12 @@ from __future__ import annotations
 import json
 
 import pytest
-from record_fixtures import LEDGER_COLLECTION_PATH, LEDGER_MANIFEST_TEXT, ledger_item, setup_ledger_collection
+from record_fixtures import (
+    LEDGER_COLLECTION_PATH,
+    LEDGER_MANIFEST_TEXT,
+    ledger_item,
+    setup_ledger_collection,
+)
 from test_cloud_upload_bridge import LOGIN_A, _mcp_origin, _run
 from test_cloud_upload_bridge import cell as cell  # noqa: F401 - the fixture, by name
 from test_openai_tool_list import _ask

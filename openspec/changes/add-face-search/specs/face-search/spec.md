@@ -47,6 +47,15 @@ On a Cloud or hosted deployment, faces SHALL be unavailable for every account un
 - **THEN** only that cell receives the setting and restarts, and every other cell keeps faces unavailable
 - **AND** a cluster-wide model environment entry for the setting is refused
 
+### Requirement: Evermatter Cloud lists no face operation
+
+No tool list on Evermatter Cloud SHALL hold a face operation. There the operator SHALL run `evermatter faces` for the owner of a listed cell. A refusal there SHALL say its true cause without the name of a face operation.
+
+#### Scenario: A cell that the operator lists
+
+- **WHEN** an app lists the tools of a cell that the operator lists for faces
+- **THEN** the list holds no face operation, and `evermatter faces` on that server turns faces on and deletes their data
+
 ### Requirement: Only the owner reaches face data
 
 Every face operation and the `people` restriction SHALL serve only the owner with unrestricted content authority. Any other caller, including an audience, a scoped or shared connector session, and projected or governed retrieval for another principal, SHALL be refused with `FACES_OWNER_ONLY`. The refusal SHALL be decided from the principal before the face store is opened.
@@ -194,7 +203,7 @@ A person restriction SHALL refuse with `FACES_OFF` while faces are off, `FACES_U
 #### Scenario: Faces are off
 
 - **WHEN** the owner searches with `people` while faces are off
-- **THEN** the call is refused with `FACES_OFF` and the outcome names `faces.set`
+- **THEN** the call is refused with `FACES_OFF`, and the outcome names `faces.set`, except on Evermatter Cloud
 
 #### Scenario: An unknown name
 

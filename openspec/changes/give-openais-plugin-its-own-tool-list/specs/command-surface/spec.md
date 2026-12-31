@@ -2,7 +2,7 @@
 
 ### Requirement: OpenAI's apps get a list without the doors on Cloud
 
-For a login at the current address whose signed OAuth client id is a document on `chatgpt.com`, Evermatter Cloud SHALL list the typed tools and the tools of a published table, and SHALL NOT list `inspect_memory` or `manage_memory`. It SHALL refuse a call to either. Every other client, the retired address and every personal server SHALL keep the full list.
+For a login at the current address whose signed OAuth client id is a document on `chatgpt.com`, Evermatter Cloud SHALL list the typed tools and a published table of tools. It SHALL NOT list `inspect_memory` or `manage_memory`, and SHALL refuse a call to either. Every other client, the retired address and every personal server SHALL keep the full list of their server. The requirements that give every operation a tool or a door bind the full list, not this one.
 
 #### Scenario: ChatGPT lists its tools
 
@@ -11,12 +11,12 @@ For a login at the current address whose signed OAuth client id is a document on
 
 #### Scenario: A person asks for something that a door does today
 
-- **WHEN** a person asks ChatGPT or Codex on Cloud to rename a page, file an import, query a data file, change a collection or say who may see a page
+- **WHEN** a person asks ChatGPT or Codex on Cloud to rename a page, file an import, query a data file, change a collection, or ask why the connected apps cannot see a page
 - **THEN** the list holds a tool for that request, whose name and description say what it does
 
 #### Scenario: A new operation is added to a door
 
-- **WHEN** an operation joins a door and is neither a tool of the short list nor named as left out with a reason
+- **WHEN** an operation joins a door and is neither a tool of the short list nor named as left out
 - **THEN** the check of the surface fails
 
 #### Scenario: ChatGPT calls a door
@@ -32,7 +32,7 @@ For a login at the current address whose signed OAuth client id is a document on
 #### Scenario: The older public listing
 
 - **WHEN** ChatGPT signs in at the retired address and its request carries a valid proof
-- **THEN** the list is the full one, and its tools answer as before
+- **THEN** the list is the full one of Cloud
 
 #### Scenario: A personal server
 
@@ -115,12 +115,12 @@ The short list SHALL stay within the size that Codex gives a plugin's tools, cou
 
 ### Requirement: Help and texts stay within the caller's list
 
-`read_instructions` SHALL explain only tools of the caller's list. Replies, refusals, field descriptions, prompts and resources SHALL name only tools that the caller can call. For an operation that the list does not hold, it SHALL say in words where the person can do it.
+`read_instructions` SHALL explain only tools of the caller's list. Replies, refusals, field descriptions, prompts and resources SHALL name only tools that the caller can call. For an operation that the list does not hold, it SHALL say in words where the person can do it, or that the list does not offer it yet.
 
 #### Scenario: Help is asked for an unlisted operation
 
 - **WHEN** a client with the short list asks `read_instructions` for a door operation
-- **THEN** the answer holds no schema, and says that another client or Home does it
+- **THEN** the answer holds no schema, and says that another client or Home does it, or that the list does not offer it yet
 
 #### Scenario: A finished call has a next step that the list does not hold
 
@@ -143,12 +143,22 @@ The tool texts of the short list SHALL tell an agent to keep no payment card, pa
 
 ### Requirement: No Cloud list holds the operations for faces
 
-Evermatter Cloud SHALL list no operation that shows, names, switches or deletes faces, for any client, and SHALL refuse a call to one. No reply of a Cloud server SHALL name such an operation. A personal server SHALL keep them.
+Evermatter Cloud SHALL list no operation that shows, names, switches or deletes faces, for any client, and SHALL refuse a call to one. This is an exception to the requirement that each operation has a home on a door. The short list SHALL have no field for a search by person. A search by person that cannot run SHALL be refused with its true cause and SHALL NOT be answered without the person. No reply of a Cloud server SHALL name a face operation. A personal server SHALL keep them.
 
-#### Scenario: An app on Cloud asks about people in pictures
+#### Scenario: A server that does not recognise people
 
-- **WHEN** an app on Cloud calls a face operation, or searches for a person in pictures on a server that does not run faces
-- **THEN** the call is refused or answered without people, the reply says that people in pictures are not recognised here, and it names no operation for faces
+- **WHEN** an app searches for a person in pictures on a Cloud server that the operator has not enabled for faces
+- **THEN** the search is refused, and the reply says that people in pictures are not recognised here
+
+#### Scenario: A server that the operator enabled
+
+- **WHEN** faces are off for the account, a name is unknown or the face data cannot be read
+- **THEN** the search is refused, and the reply says which of these it is and names no operation for faces
+
+#### Scenario: An app calls a face operation
+
+- **WHEN** an app on Cloud calls one
+- **THEN** the call is refused and nothing runs
 
 #### Scenario: A personal server
 
