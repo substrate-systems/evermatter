@@ -52,7 +52,7 @@ CASES = (
 )
 
 
-def test_compact_unit_hits(vault_root, engine, tmp_path):
+def test_compact_unit_hits(vault_root, engine, tmp_path):  # noqa: F811
     seeds = [int(value) for value in os.environ.get("SEARCH_HITS_SEEDS", "684731").split(",")]
     requests = int(os.environ.get("SEARCH_HITS_REQUESTS", "6"))
     rng = random.Random(seeds[0])

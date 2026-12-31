@@ -811,12 +811,12 @@ def test_every_page_of_a_list_of_units_has_pythons_bytes(service, monkeypatch, g
                 if "query" not in args:
                     await refused_alike(client, service, args)
             for args in (
-                {**facts, "detail": "full"}, {**facts, "file_types": ["image"]}, {**facts, "deep": True},
+                {**facts, "detail": "full"}, {**facts, "deep": True},
                 {**facts, "filters": {"unit.kind": "decision"}}, {**facts, "limit": 0}, {**facts, "limit": 2.0},
                 *({"options": {"categories": ["fact"], **options}} for options in (
                     {"mode": "graph"}, {"result_level": "page"}, {"relations": ["supports"]},
                     {"people": ["Ada"]}, {"kinds": []},
-                    {"scope": "yard"}, {"prefer_active": False}, {"file_types": ["image"]})),
+                    {"scope": "yard"}, {"prefer_active": False})),
                 *({"options": {"categories": categories}} for categories in (
                     [], ["fact"] * 65, ["fact", 1], ["1 fact"], [""], ["x" * 65], "fact", ["yard law"],
                     # Python checks a label again after its NFKC form and case fold.
@@ -829,6 +829,9 @@ def test_every_page_of_a_list_of_units_has_pythons_bytes(service, monkeypatch, g
                     unit_listing.decode(more, request), position=2**63 - 5), request)},
             ):
                 await refused(service, args)
+            # No unit is of a picture, and a list of nothing says so in Python's words.
+            for args in ({**facts, "file_types": ["image"]}, {"options": {"categories": ["fact"], "file_types": ["image"]}}):
+                assert (await same_page(client, service, args))["hits"] == [], args
             # Python counts as many units of no project as such a limit asks for, and the engine at most a hundred.
             await refused(service, {**facts, "limit": 101, "query": "quay", "projects": ["yard"], "options": {
                 "categories": ["fact"], "mode": "keyword"}})

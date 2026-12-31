@@ -100,7 +100,7 @@ def draw_request(rng, axes, term, values, days):
 
 
 @pytest.mark.parametrize("store", range(3))
-def test_search_filter_singles_and_pairs_agree(vault_root, engine, store):
+def test_search_filter_singles_and_pairs_agree(vault_root, engine, store):  # noqa: F811
     seed = int(os.environ.get("SEARCH_FILTER_SEED", "684193")) + store
     rounds = int(os.environ.get("SEARCH_FILTER_ROUNDS", "4"))
     assert rounds > 0
@@ -144,7 +144,7 @@ def test_search_filter_singles_and_pairs_agree(vault_root, engine, store):
     assert counts["equal"], summary
 
 
-def test_ordered_date_filters_compare_the_recorded_day(vault_root, engine):
+def test_ordered_date_filters_compare_the_recorded_day(vault_root, engine):  # noqa: F811
     engine_client = read_engine_client.ReadEngineClient(engine[1])
     engine_client.reopen_store(1)
     managed = kbdir.managed_root(vault_root).relative_to(vault_root)

@@ -29,7 +29,7 @@ from evermatter import access, kbdir, read_engine_client
 
 
 @pytest.mark.parametrize("case", ("spelling", "plan_size", "codepoints"))
-def test_search_filter_shortcuts(vault_root, engine, case):
+def test_search_filter_shortcuts(vault_root, engine, case):  # noqa: F811
     seed = int(os.environ.get("FILTER_SEED", "21847"))
     count = int(os.environ.get("FILTER_REQUESTS", "12"))
     rng = random.Random(seed)

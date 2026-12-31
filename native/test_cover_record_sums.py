@@ -31,7 +31,7 @@ MEASURE = "éclat d'argile"
 MANIFEST = HARBOR.replace("    note:", f'    "{MEASURE}": {{type: string}}\n    date: {{type: date}}\n    note:')
 
 
-def test_reductions(ask, monkeypatch):
+def test_reductions(ask, monkeypatch):  # noqa: F811
     rng = random.Random(int(os.environ.get("RECORD_SUMS_SEED", "60367")))
     rounds = int(os.environ.get("RECORD_SUMS_ROUNDS", "1"))
     assert rounds > 0

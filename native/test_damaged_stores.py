@@ -226,7 +226,7 @@ async def python_reply(client, op, args, packets):
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True, ids=["four-operations"])
 def test_damaged_store_reads_match_python_or_hand_back(
-    vault_root, tmp_path, engine, monkeypatch, wire_contract, subtests, record_property,
+    vault_root, tmp_path, engine, monkeypatch, wire_contract, subtests, record_property,  # noqa: F811
 ):
     process, socket = engine
     client = read_engine_client.ReadEngineClient(socket, hard_bound_ms=WAIT_MS, connect_timeout=2)
