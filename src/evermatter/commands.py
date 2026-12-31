@@ -9272,7 +9272,9 @@ def op_activate_context(
 
                         if store_preview.pages_unavailable(vault_root):
                             packet["generation"]["collection_store"] = activation_result_module.UNAVAILABLE
-                        if path_check.refused:
+                        # Owner only, as above: a read can be refused while a file is decided for a caller that may not
+                        # see it, and then the sentence would tell that caller that the file is there.
+                        if path_check.refused and not egress_module.caller_restricted(vault_root):
                             packet["generation"]["path_check"] = "running"
                     # Preserve the abstention's cause while recording any later omissions on budget-caused packets.
                     if packet.get("abstained") is False or "request_budget" in packet:

@@ -819,6 +819,46 @@ def test_recall_does_not_wait_for_the_file_identity_check_of_a_page_it_worked_on
     assert "a check that runs after each restart" not in " ".join(packet.get("limits", ())), "the short reply was kept"
 
 
+def test_a_guest_is_not_told_that_the_path_check_left_out_a_file_it_may_not_see(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    """The check refuses a read that only decides whether a guest may see a file. Saying so to the guest told it that the
+    owner had just worked on a file that is withheld from it.
+    """
+    from evermatter import readiness, request_budget, working_set_heat
+
+    restrict_external(stored, 'paths: ["Reference/**"]')
+    path, body = generated_page(0)
+    write.commit(writer, put(path, body))
+    project(writer, stored)
+    settle_to_the_end(stored, writer)
+    withheld = "Reference/only-a-file.md"
+    (stored / withheld).parent.mkdir(parents=True, exist_ok=True)
+    (stored / withheld).write_text("---\ntype: insight\nstatus: active\n---\n\n# Only a file\n\nWithheld words.\n")
+    _activate(stored, EXTERNAL, turn="the lantern at the lighthouse harbour", max_chars=8000)
+    assert working_set_heat.append(stored, [working_set_heat.HeatEvent(time.time_ns(), withheld, "work")])
+    started, release = threading.Event(), threading.Event()
+    real_build = reserved_paths._build_baseline_identity_catalogue
+
+    def held_build(root, **kwargs):
+        started.set()
+        assert release.wait(60)
+        return real_build(root, **kwargs)
+
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    monkeypatch.setattr(reserved_paths, "_build_baseline_identity_catalogue", held_build)
+    reserved_paths.schedule_identity_catalogue_warm(stored, defer_projections=True)
+    assert started.wait(10)
+    try:
+        with request_budget.bound_to(50):
+            packet = _activate(stored, EXTERNAL, turn="the lantern at the lighthouse harbour", max_chars=8000)
+        assert "path_check" not in (packet.get("generation") or {})
+        assert "a check that runs after each restart" not in " ".join(packet.get("limits") or ())
+    finally:
+        release.set()
+        reserved_paths.await_identity_catalogue_warm(stored, 30)
+
+
 def test_a_rule_that_names_a_unit_of_another_page_as_replaced_is_served(stored, writer, monkeypatch):  # noqa: F811
     """A store-mode service keeps its page-name resolver under the store's checkpoint. Recall asked for it under the
     file watcher's, found none, and so one such rule made every standing rule of the turn unavailable."""
