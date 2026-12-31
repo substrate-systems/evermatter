@@ -1216,6 +1216,22 @@ A later save SHALL supersede a kept row only for the same kind of save on the sa
 - **THEN** the kept row stays in `unsettled_writes`
 - **AND** the same command with every value of the row supersedes it
 
+### Requirement: A later new page may add to the refused one, but not bring its own content
+
+A save that creates a page or a file SHALL also supersede a kept row when it holds every value of the row and adds arguments. It SHALL NOT supersede the row when an added argument is a text, passages, files or an adopted file.
+
+#### Scenario: A corrected new page closes the refused one
+
+- **WHEN** a new page is refused because its type needs a summary
+- **AND** the same page with a summary lands
+- **THEN** the refused save is no longer listed as failed
+- **AND** a page of the same title with another text leaves it listed
+
+#### Scenario: A later Source brings its own content
+
+- **WHEN** a save of a link is refused, and a Source with the same title and link lands with a text, passages or a file of its own
+- **THEN** the refused save stays listed
+
 ### Requirement: A corrected value still says what was refused
 
 A kept row SHALL record the argument names from its refusal. At most one named value MAY change. It must be present and non-empty. A place, switch or whole object cannot change. A list keeps its length and order. A kept plain number, ISO date or run of letters may be corrected. Other text SHALL keep the same non-empty lines in order and may gain only a bullet, a label or link brackets on each line.
