@@ -77,6 +77,7 @@ Tasks 2.1 to 2.10 add tests to `tests/test_vault_store_relationships.py`, unless
 
 - [x] 5.1 Confirm that a test holds each scenario of the three `semantic-write-contract` requirements, except the one of task 5.2. Name those tests in the pull request. Add a test for each scenario that has none.
 - [x] 5.2 In `tests/test_vault_store_relationships.py`, add the test for "A rich unit edited without its kind in store mode".
+- [x] 5.3 Hold "Bootstrap names the provenance exception" with the pinned compact relation rule in `tests/test_semantic_authoring_contract.py`.
 
 ## 6. Read engine: build the field
 

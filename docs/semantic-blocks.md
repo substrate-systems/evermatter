@@ -179,9 +179,11 @@ Add parser, validation, claim extraction, and context-pack tests.
 ## Integration
 
 Rich blocks are governed semantic units and may carry typed relations. Compact
-`- [category] ... ^anchor` observations remain ordinary one-line Markdown and
-cannot imply typed graph edges; use rich form or a canonical note-level
-relation when direction matters.
+`- [category] ... ^anchor` observations remain ordinary one-line Markdown with
+no `relations:` line. Links that are all provenance are recorded on the page.
+Other links sent with a compact observation are stored where stored links are
+supported (a store-mode vault); where they are refused (a file-mode vault), use
+a rich kind or a canonical note-level relation.
 
 `claims.extract_claim_text` prefers the first semantic `claim` block when one is
 present, then falls back to the legacy section-based extraction.

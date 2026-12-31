@@ -224,7 +224,7 @@ An undo of the Python part removes the field and leaves no trace in the store.
 
 ## Coverage
 
-G is the `get-payload-shape` delta, E is `epistemic-graph` and S is `semantic-write-contract`.
+G is the `get-payload-shape` delta, E is `epistemic-graph`, S is `semantic-write-contract` and B is `agent-bootstrap-contract`.
 
 | Requirement | Scenario | Task |
 |---|---|---|
@@ -331,6 +331,10 @@ G is the `get-payload-shape` delta, E is `epistemic-graph` and S is `semantic-wr
 | | A source link to a note that is no captured material still needs a rich kind | 5.1 |
 | | A mixed call does not half-apply | 5.1 |
 | | A rich unit edited without its kind keeps its relations on the unit | 5.1 |
+| B: Bootstrap Teaches The Semantic Unit Language | Bootstrap covers the whole language | unchanged |
+| | Generic agent can author and retrieve observations | unchanged |
+| | Bootstrap does not teach automatic semantics | unchanged |
+| | Bootstrap names the provenance exception | 5.3 |
 
 ## Existing names
 

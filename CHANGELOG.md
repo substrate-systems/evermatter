@@ -5,6 +5,55 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.267.0](https://github.com/substrate-systems/evermatter/compare/v0.266.1...v0.267.0) (2026-12-30)
+
+
+### What's new
+
+- **Links in another letter case now count**
+
+  When your assistant opens a page and asks what links to it\, the list now also has links that write the page\'s place in other capital or small letters\.
+
+- **A warning before a voucher ends**
+
+  Show your assistant a voucher or anything else that ends on a day\, and it reminds you while there is still time to book or use it\, until you say it is used or ask it to wait until a later day\.
+
+
+### Features
+
+* **agenda:** warn a person before a voucher, a ticket or a warranty ends ([#4594](https://github.com/substrate-systems/evermatter/issues/4594)) ([4b90a66](https://github.com/substrate-systems/evermatter/commit/4b90a66a5c4eb2435454e3c5eb12b71f0da50cb4))
+
+
+### Bug Fixes
+
+* **reads:** count the links that write a page's name in another way ([#4641](https://github.com/substrate-systems/evermatter/issues/4641)) ([75c7feb](https://github.com/substrate-systems/evermatter/commit/75c7febbecb128f004aa7c720c308b67e2131318))
+
+Acceptance unavailable: it is turned off.
+
+
+## [0.266.1](https://github.com/substrate-systems/evermatter/compare/v0.266.0...v0.266.1) (2026-12-30)
+
+
+### What's new
+
+- **Public posts without a link\, on your own server**
+
+  When you run Evermatter on your own computer with a key for the reading service\, your assistant is now told to look for public posts and comments itself\, also when you give no link\.
+
+- **Suggested links show while it is busy**
+
+  The list of suggested links now also opens while Evermatter is busy with other work\, and it says so when a read runs out of time\.
+
+
+### Bug Fixes
+
+* **links:** show the list of suggested links while the service is busy ([#4633](https://github.com/substrate-systems/evermatter/issues/4633)) ([7e56a77](https://github.com/substrate-systems/evermatter/commit/7e56a777739edddc988fa87599d1df63215d702a))
+* **media:** lead questions about public posts to the page reader ([#4638](https://github.com/substrate-systems/evermatter/issues/4638)) ([b0a8c05](https://github.com/substrate-systems/evermatter/commit/b0a8c0514471f4278efc4a6bb6b2d2f1de7a1654))
+* **rest:** describe every refusal in the REST document ([#4626](https://github.com/substrate-systems/evermatter/issues/4626)) ([1b9121f](https://github.com/substrate-systems/evermatter/commit/1b9121f3805274d2770251a472735c215122e852))
+
+Acceptance unavailable: it is turned off.
+
+
 ## [0.266.0](https://github.com/substrate-systems/evermatter/compare/v0.265.0...v0.266.0) (2026-12-29)
 
 
