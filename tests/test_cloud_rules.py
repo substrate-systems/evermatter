@@ -78,7 +78,8 @@ def _app_rule_stored(vault: Path) -> None:
     {"operation": "propose", "documents": {"scopes/confidential-patterns.yaml": _scope("default_deny: true")}},
     {"operation": "grant", "scope": "standing", "grant_id": GRANT_ID, "scope_ids": [SCOPE_ID],
      "audience": "external", "ceiling": 5},
-], ids=["new rule", "changed rule", "new grant", "default_deny", "standing grant"])
+    {"operation": "grant", "scope": "standing", "scope_ids": [SCOPE_ID], "audience": "external", "ceiling": 5},
+], ids=["new rule", "changed rule", "new grant", "default_deny", "standing grant", "standing grant without an id"])
 def test_a_cloud_cell_refuses_policy_for_one_app_before_it_writes(vault: Path, monkeypatch, arguments) -> None:
     """A stored rule that no Cloud caller matches reads as protection, though each app still opens the pages."""
     _app_rule_stored(vault)
@@ -89,9 +90,20 @@ def test_a_cloud_cell_refuses_policy_for_one_app_before_it_writes(vault: Path, m
     with pytest.raises(GovernanceError) as refused:
         _call(vault, arguments["operation"], **{key: value for key, value in arguments.items() if key != "operation"})
     assert refused.value.code == cloud_rules.CODE
-    assert refused.value.reason.startswith(
-        "Nothing was changed. On Evermatter Cloud every app you connect signs in as you, so a rule for one app has no "
-        "effect. To stop one app, disconnect it on Home. A rule for `owner` closes the pages to all your apps.")
+    reason = refused.value.reason
+    if arguments["operation"] == "grant" or "grants/one-app.yaml" in arguments["documents"]:
+        # A grant opens pages, so the words about closing them to one app would answer another question.
+        assert reason.startswith("Nothing was changed. On Evermatter Cloud nobody but you signs in to your memory, "
+                                 "so a grant for another audience opens nothing.")
+        assert "disconnect" not in reason
+        # An id that the call made up means nothing to the person, so only a sent one is named.
+        sent = arguments["operation"] == "propose" or "grant_id" in arguments
+        assert ("Without effect here" in reason) is sent and (GRANT_ID in reason) is sent
+    else:
+        assert reason.startswith(
+            "Nothing was changed. On Evermatter Cloud every app you connect signs in as you, so a rule for one app has "
+            "no effect. To stop one app, disconnect it on Home. A rule for `owner` closes the pages to all your own "
+            "apps, this one included. Without effect here: ")
     assert _state(vault) == before
 
 
@@ -147,11 +159,14 @@ def test_list_marks_the_entries_without_effect_only_on_cloud(vault: Path, monkey
     personal = _call(vault, "list")
     _serve_cloud(monkeypatch)
     marked = _call(vault, "list")
-    assert marked.pop("without_effect") == {
-        "message": cloud_rules.WITHOUT_EFFECT, "rules": [RULE_ID], "grants": [GRANT_ID], "default_deny": [SCOPE_ID]}
+    found = marked.pop("without_effect")
+    assert found.pop("message").endswith(
+        "To withdraw them: suspend the rule; revoke the grant; propose the scope without `default_deny`.")
+    assert found == {"rules": [RULE_ID], "grants": [GRANT_ID], "default_deny": [SCOPE_ID]}
     assert marked == personal
     _call(vault, "suspend", rule_ids=[RULE_ID])
-    assert "rules" not in _call(vault, "list")["without_effect"]
+    left = _call(vault, "list")["without_effect"]
+    assert "rules" not in left and "suspend" not in left["message"]
 
 
 @pytest.mark.parametrize(("operation", "target"), [

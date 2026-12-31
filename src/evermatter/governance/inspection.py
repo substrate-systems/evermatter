@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import stat
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 from .. import access, cloud_cell
-from . import cloud_rules, egress
+from . import cloud_rules, egress, schema_v4, store
 from . import policy as policy_module
 from .principal import OWNER_AUDIENCE, RequestPrincipal, effective_principal
 
@@ -78,6 +79,11 @@ def _sensitivity(vault_root: Path, rel_path: str) -> dict[str, Any]:
     return sensitivity_lineage.explain(vault_root, rel_path)
 
 
+def _withdrawal_note(vault_root: Path, kinds: Iterable[str]) -> str:
+    version = store.authorization_session_schema_version_if_readable(vault_root)
+    return cloud_rules.withdrawal_note(kinds, revocable=version != schema_v4.SCHEMA_USER_VERSION)
+
+
 def inspect_operation(
     vault_root: Path, operation: str, **kwargs: Any
 ) -> dict[str, Any]:
@@ -114,7 +120,7 @@ def inspect_operation(
                 [grant.id for grant in pol.grants]
                 + [grant.id for grant in pol.release_grants]
             ) if owner else [],
-            **({"without_effect": {"message": cloud_rules.WITHOUT_EFFECT, **marked}} if marked else {}),
+            **({"without_effect": {"message": _withdrawal_note(vault_root, marked), **marked}} if marked else {}),
         }
     if pol.blocked:
         raise InspectionError("GOVERNANCE_BLOCKED", "current policy cannot be evaluated")

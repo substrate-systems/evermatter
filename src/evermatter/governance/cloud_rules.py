@@ -8,7 +8,7 @@ to add such policy, names what it already stores, and leaves every way to withdr
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 
 from .. import cloud_cell
@@ -19,11 +19,11 @@ from .transaction import GovernanceError
 CODE = "RULE_WITHOUT_EFFECT_ON_CLOUD"
 EXPLANATION = (
     "On Evermatter Cloud every app you connect signs in as you, so a rule for one app has no effect. "
-    "To stop one app, disconnect it on Home. A rule for `owner` closes the pages to all your apps."
+    "To stop one app, disconnect it on Home. A rule for `owner` closes the pages to all your own apps, this one "
+    "included."
 )
-WITHOUT_EFFECT = (
-    "These have no effect on Evermatter Cloud: every connected app can still read what you can read. "
-    "To withdraw them, suspend the rule, revoke the grant or propose the scope without `default_deny`."
+GRANT_EXPLANATION = (
+    "On Evermatter Cloud nobody but you signs in to your memory, so a grant for another audience opens nothing."
 )
 
 
@@ -53,8 +53,38 @@ def without_effect(policy: Policy) -> dict[str, list[str]]:
     return {kind: sorted(ids) for kind, ids in found.items()}
 
 
-def refuse_new(current: Callable[[], Policy], prospective: Callable[[], Policy]) -> None:
-    """On a Cloud cell, refuse a change that adds or alters an entry without effect; stored entries may stay."""
+def withdrawal_note(kinds: Iterable[str], *, revocable: bool) -> str:
+    """What the owner is told beside the stored entries: that they protect nothing, and how each kind goes away.
+
+    `revocable` says whether this store takes the revocation of a grant; one with published policy does not.
+    """
+    ways = []
+    for kind in kinds:
+        if kind == "rules":
+            ways.append("suspend the rule")
+        elif kind == "default_deny":
+            ways.append("propose the scope without `default_deny`")
+        elif revocable:
+            ways.append("revoke the grant")
+        else:
+            ways.append("propose the grant's file again for the audience `owner`, with `ceiling: 0` if it has a ceiling")
+    return ("These have no effect on Evermatter Cloud: every connected app can still read what you can read. "
+            f"To withdraw them: {'; '.join(ways)}.")
+
+
+def refuse_grant_for(audience: str) -> None:
+    """On a Cloud cell, refuse a grant whose audience nobody signs in as."""
+    if cloud_cell.cloud_mode_enabled() and audience not in {"", OWNER_AUDIENCE}:
+        raise GovernanceError(CODE, f"Nothing was changed. {GRANT_EXPLANATION}")
+
+
+def refuse_new(
+    current: Callable[[], Policy], prospective: Callable[[], Policy], *, made_here: str | None = None
+) -> None:
+    """On a Cloud cell, refuse a change that adds or alters an entry without effect; stored entries may stay.
+
+    `made_here` is an id that this call made up, so the refusal leaves it out: the caller never saw it.
+    """
     if not cloud_cell.cloud_mode_enabled():
         return
     stored = {(kind, entry_id): content for kind, entry_id, content in _entries(current())}
@@ -63,5 +93,9 @@ def refuse_new(current: Callable[[], Policy], prospective: Callable[[], Policy])
         if stored.get((kind, entry_id)) != content:
             added.setdefault(kind, []).append(entry_id)
     if added:
-        named = "; ".join(f"{kind}: {', '.join(sorted(ids))}" for kind, ids in added.items())
-        raise GovernanceError(CODE, f"Nothing was changed. {EXPLANATION} Without effect here: {named}.")
+        reasons = [EXPLANATION] if added.keys() - {"grants"} else []
+        reasons += [GRANT_EXPLANATION] if "grants" in added else []
+        known = {kind: sorted(set(ids) - {made_here}) for kind, ids in added.items()}
+        named = "; ".join(f"{kind}: {', '.join(ids)}" for kind, ids in known.items() if ids)
+        raise GovernanceError(CODE, " ".join((
+            "Nothing was changed.", *reasons, *([f"Without effect here: {named}."] if named else []))))

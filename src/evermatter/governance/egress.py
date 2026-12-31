@@ -7176,6 +7176,14 @@ def page_text_bound(level: int | None) -> int | None:
     return PAGE_EXCERPT_MAX if level == LEVEL_EXCERPT else 0
 
 
+def what_a_level_opens(level: int) -> str:
+    """What a reader at `level` gets of a page, said for the person who decides on it."""
+    bound = page_text_bound(level)
+    if bound is None:
+        return "whole pages"
+    return f"titles and excerpts of up to {bound} characters a page" if bound else "no title and no text of a page"
+
+
 def _excerpt_of(body: str, limit: int = PAGE_EXCERPT_MAX) -> str:
     """The L5 rendering of a body: a bounded, whole-word excerpt."""
     text = " ".join(body.split())

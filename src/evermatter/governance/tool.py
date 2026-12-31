@@ -1162,10 +1162,12 @@ def _refuse_cloud_rules(
     request: Mapping[str, Any],
     current: Callable[[], policy_module.Policy],
     prospective: Callable[[], policy_module.Policy],
+    *,
+    made_here: str | None = None,
 ) -> None:
     """Refuse new policy that a Cloud cell cannot apply. An undo or an offline restore puts back what was there."""
     if semantic_operation != "undo" and request.get("_offline_authority") is None:
-        cloud_rules.refuse_new(current, prospective)
+        cloud_rules.refuse_new(current, prospective, made_here=made_here)
 
 
 def _proposal(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
@@ -1385,6 +1387,25 @@ def _proposal(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
         "reversal": "undo",
         "proposal_id": proposal_id,
         "expires_at": expires_at,
+    }
+
+
+def _propose(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
+    """The owner's own proposal: `_proposal`, told as what it is, because nothing is in force before the commit."""
+    proposal = _proposal(vault_root, **kwargs)
+    if "proposal_id" not in proposal:
+        return {**proposal, "operation": "propose_policy", "outcome": "Nothing to refresh, so nothing changed"}
+    if proposal["canonical_yaml"]:
+        pages = proposal["membership_preview"]["count"]
+        effect = ("may open more than now" if proposal["consequences"]["direction"] == "widening" else
+                  "would open nothing more than now")
+        outcome = f"these proposed rules concern {pages} page{'' if pages == 1 else 's'} and {effect}"
+    else:
+        outcome = "this would prepare the pages for search again and change no rule"
+    return {
+        **proposal, "operation": "propose_policy", "outcome": f"Not in force yet: {outcome}",
+        "next_action": "Tell the person what this changes and for whom. After they agree, call governance.commit "
+                       "with this proposal_id.",
     }
 
 
@@ -1663,8 +1684,38 @@ def _grant_terms(grant: policy_module.StandingGrant | policy_module.ReleaseGrant
     return replace(grant, id="", source="")
 
 
+def _refuse_grant_operations_on_published_policy(vault_root: Path, how: Callable[[], str]) -> None:
+    """Say in plain words what works where policy is published as a whole, so no grant file is written alone."""
+    if store.authorization_session_schema_version_if_readable(vault_root) == schema_v4.SCHEMA_USER_VERSION:
+        raise GovernanceError("GRANT_NEEDS_A_PROPOSAL", f"Nothing was changed. {how()}")
+
+
+def _how_to_propose_a_grant(audience: str, *, one_original: bool) -> str:
+    cloud_rules.refuse_grant_for(audience)
+    return (("This operation does not release a single original here. " if one_original else "")
+            + "On this server a standing grant is one file among the rules. Call governance.propose with a document "
+            "`grants/NAME.yaml` that holds governance_version, id, scope_ids, audience and ceiling, show the person "
+            "what it opens, and after they agree call governance.commit.")
+
+
+def _how_to_withdraw_a_grant(vault_root: Path, grant_id: str, now: float) -> str:
+    snapshot = _v4_active_policy_snapshot(vault_root, now=int(now))
+    grant = next(
+        (entry for entry in (*snapshot.policy.grants, *snapshot.policy.release_grants) if entry.id == grant_id), None)
+    if grant is None:
+        raise GovernanceError("GRANT_UNKNOWN", "standing grant does not exist")
+    document = bounded_yaml.safe_load(dict(snapshot.source_documents)[grant.source].decode("utf-8"))
+    document["to_audience" if isinstance(grant, policy_module.ReleaseGrant) else "audience"] = OWNER_AUDIENCE
+    if "ceiling" in document:
+        document["ceiling"] = policy_module.DISCLOSURE_MIN
+    return ("On this server a grant ends when its file names you alone. Call governance.propose with the document "
+            f"`{grant.source}` as `{json.dumps(document, ensure_ascii=False, default=str)}`, then governance.commit.")
+
+
 def _standing_grant(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
     """Write a standing grant under the caller's id, or propose one under a new id for the owner to commit."""
+    from . import egress
+
     who = _require_owner(kwargs.get("principal"), vault_root=vault_root)
     now = float(kwargs.get("now", time.time()))
     proposing = kwargs.get("grant_id") is None
@@ -1673,6 +1724,9 @@ def _standing_grant(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
     reconciliation = reconcile_governance_operations(vault_root)
     if reconciliation["blocked"]:
         raise GovernanceError("GOVERNANCE_BLOCKED", "pending operation needs manual repair")
+    _refuse_grant_operations_on_published_policy(
+        vault_root, lambda: _how_to_propose_a_grant(
+            str(kwargs.get("audience") or "").strip(), one_original=kwargs.get("raw_release") is not None))
     store.require_authoring_schema(vault_root)
     raw_scope_ids = kwargs.get("scope_ids")
     raw_release = kwargs.get("raw_release")
@@ -1732,7 +1786,8 @@ def _standing_grant(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
         raise GovernanceError(
             "INVALID_STANDING_GRANT", _canonical_json(list(prospective.findings))
         )
-    _refuse_cloud_rules(None, kwargs, lambda: current, lambda: prospective)
+    _refuse_cloud_rules(
+        None, kwargs, lambda: current, lambda: prospective, made_here=grant_id if proposing else None)
     if proposing:
         wanted = next(
             grant for grant in (*prospective.grants, *prospective.release_grants) if grant.id == grant_id)
@@ -1742,7 +1797,7 @@ def _standing_grant(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
                         "outcome": "Already granted, so nothing changed"}
         opened = (f"the original {kwargs['path']} with its location" if raw_release is not None else
                   ", ".join(current.scopes[scope_id].name or scope_id for scope_id in document_data["scope_ids"])
-                  + f" up to level {ceiling}")
+                  + f" up to level {ceiling}, which opens {egress.what_a_level_opens(ceiling)}")
         proposal = _proposal(
             vault_root, principal=who, documents={rel: document}, now=now,
             intent=str(kwargs.get("intent") or f"Give the audience `{audience}` standing access to {opened}"))
@@ -1771,6 +1826,9 @@ def _standing_revoke(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
     reconciliation = reconcile_governance_operations(vault_root)
     if reconciliation["blocked"]:
         raise GovernanceError("GOVERNANCE_BLOCKED", "pending operation needs manual repair")
+    now = float(kwargs.get("now", time.time()))
+    _refuse_grant_operations_on_published_policy(
+        vault_root, lambda: _how_to_withdraw_a_grant(vault_root, grant_id, now))
     store.require_authoring_schema(vault_root)
     current = policy_module.load(vault_root)
     match = next((grant for grant in (*current.grants, *current.release_grants) if grant.id == grant_id), None)
@@ -1782,7 +1840,7 @@ def _standing_revoke(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
         who=who,
         documents={match.source: None},
         direction=_effective_transition_direction(vault_root, {match.source: None}),
-        now=float(kwargs.get("now", time.time())),
+        now=now,
     )
 
 
@@ -5139,6 +5197,25 @@ def _commit(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
     return terminal
 
 
+def _refuse_v4_publication_start(
+    vault_root: Path,
+    *,
+    payload: Mapping[str, Any],
+    decoded: _DecodedV4PolicyProposal,
+    expires_at: float,
+    request: Mapping[str, Any],
+    now: float,
+) -> None:
+    """Refuse to begin a publication whose proposal ran out, or that a Cloud cell cannot apply."""
+    if expires_at < now:
+        raise GovernanceError("PROPOSAL_EXPIRED", "proposal is not active")
+    _refuse_cloud_rules(
+        payload.get("semantic_operation"), request,
+        lambda: _v4_active_policy_snapshot(vault_root, now=int(now)).policy,
+        lambda: policy_module.compile_documents(dict(decoded.policy.source_documents)),
+    )
+
+
 def _commit_publication(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
     who = _require_owner(kwargs.get("principal"), vault_root=vault_root,
                          offline_authority=kwargs.get("_offline_authority"))
@@ -5249,14 +5326,9 @@ def _commit_publication(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
                 "GOVERNANCE_BLOCKED",
                 "policy publication recovery reservation is contradictory",
             )
-        if float(row[3]) < now and reserved_event_id is None:
-            raise GovernanceError("PROPOSAL_EXPIRED", "proposal is not active")
         if reserved_event_id is None:  # a reserved publication has begun, so it must end
-            _refuse_cloud_rules(
-                payload.get("semantic_operation"), kwargs,
-                lambda: _v4_active_policy_snapshot(vault_root, now=int(now)).policy,
-                lambda: policy_module.compile_documents(dict(decoded.policy.source_documents)),
-            )
+            _refuse_v4_publication_start(
+                vault_root, payload=payload, decoded=decoded, expires_at=float(row[3]), request=kwargs, now=now)
         validated = _validate_v4_proposal_binding(
             vault_root,
             proposal_id=proposal_id,
@@ -5517,6 +5589,10 @@ def _backfill_preview(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
         conn.close()
     return {
         "status": "preview",
+        "operation": "preview_companions",
+        "outcome": f"Not written yet: this would update {plan.companion_path}",
+        "next_action": "Tell the person what this changes. After they agree, call governance.backfill_commit with the "
+                       "same companion_input and this proposal_id.",
         "proposal_id": proposal_id,
         "expires_at": expires_at,
         "descriptor": plan.descriptor,
@@ -6154,6 +6230,44 @@ def _yaml_transition(
     }
 
 
+def _expire_v4_leftover(
+    vault_root: Path, *, proposal_id: str, decoded: _DecodedV4PolicyProposal, now: float
+) -> None:
+    _abort_v4_policy_publication_receipt(vault_root, decoded)
+    _expire_v4_policy_proposal(vault_root, proposal_id=proposal_id, expired_at=int(now))
+
+
+def _drop_v4_leftover_that_cannot_start(
+    vault_root: Path,
+    *,
+    proposal_id: str,
+    payload: Mapping[str, Any],
+    decoded: _DecodedV4PolicyProposal,
+    expires_at: float,
+    now: float,
+) -> bool:
+    """Expire an operation that stopped before its publication began and may not begin now.
+
+    Kept, it would refuse every later suspend, resume and undo in its place.
+    """
+    connection = store.open_authorization_session_connection(vault_root)
+    try:
+        if _committed_v4_policy_target(connection, decoded) is not None:
+            return False
+    finally:
+        connection.close()
+    try:
+        _refuse_v4_publication_start(
+            vault_root, payload=payload, decoded=decoded, expires_at=expires_at, request={}, now=now)
+    except GovernanceError as exc:
+        if exc.code not in {"PROPOSAL_EXPIRED", cloud_rules.CODE}:
+            raise
+    else:
+        return False
+    _expire_v4_leftover(vault_root, proposal_id=proposal_id, decoded=decoded, now=now)
+    return True
+
+
 def _resume_v4_semantic_policy_operation(
     vault_root: Path,
     *,
@@ -6169,7 +6283,8 @@ def _resume_v4_semantic_policy_operation(
     connection = store.open_authorization_session_connection(vault_root)
     try:
         rows = connection.execute(
-            "SELECT proposal_id, proposal_json, membership_manifest, status, created_at "
+            "SELECT proposal_id, proposal_json, membership_manifest, status, created_at, "
+            "expires_at, reserved_event_id "
             "FROM governance_proposals WHERE status IN ('pending','spent') "
             "ORDER BY created_at, proposal_id"
         ).fetchall()
@@ -6180,7 +6295,7 @@ def _resume_v4_semantic_policy_operation(
     historical_mirrors: list[tuple[str, str, _DecodedV4PolicyProposal]] = []
     response_replays: list[tuple[str, str, _DecodedV4PolicyProposal]] = []
     undoes_the_named_change: dict[str, bool] = {}
-    for proposal_id, proposal_json, membership_manifest, status, created_at in rows:
+    for proposal_id, proposal_json, membership_manifest, status, created_at, expires_at, reserved_event_id in rows:
         try:
             payload = json.loads(str(proposal_json))
         except json.JSONDecodeError:
@@ -6248,6 +6363,11 @@ def _resume_v4_semantic_policy_operation(
             and stored_request_digest == request_digest
         )
         if status == "pending":
+            if reserved_event_id is None and _drop_v4_leftover_that_cannot_start(
+                vault_root, proposal_id=str(proposal_id), payload=payload, decoded=decoded,
+                expires_at=float(expires_at), now=now,
+            ):
+                continue
             incomplete.append(candidate)
         elif mirror_terminal is None:
             historical_mirrors.append(candidate)
@@ -6315,12 +6435,7 @@ def _resume_v4_semantic_policy_operation(
     except GovernanceError as exc:
         if exc.code != "STALE_GOVERNANCE_POLICY":
             raise
-        _abort_v4_policy_publication_receipt(vault_root, candidates[0][2])
-        _expire_v4_policy_proposal(
-            vault_root,
-            proposal_id=candidates[0][0],
-            expired_at=int(now),
-        )
+        _expire_v4_leftover(vault_root, proposal_id=candidates[0][0], decoded=candidates[0][2], now=now)
         raise
     return {
         "status": committed["status"],
@@ -6978,7 +7093,7 @@ _HANDLER_STRATEGIES: Mapping[str, Any] = MappingProxyType(
         "backfill_companion_preview": _backfill_preview,
         "inspect": _inspect,
         "vocabulary_status": _vocabulary_status,
-        "proposal": _proposal,
+        "proposal": _propose,
         "commit": _commit,
         "grant_session": _grant,
         "grant_standing": _standing_grant,

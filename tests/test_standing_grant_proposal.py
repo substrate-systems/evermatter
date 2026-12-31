@@ -6,11 +6,13 @@ import asyncio
 from pathlib import Path
 
 import pytest
+import yaml
 from fastmcp import Client
-from test_govern_memory_tool import SCOPE_ID, _committed_policy
+from test_govern_memory_tool import RULE_ID, SCOPE_ID, _committed_policy
+from test_governance_companion_backfill import _input, _legacy_binary
 
 from evermatter import commands, reserved_paths, server, writer_lease
-from evermatter.governance import policy, raw_protection, receipts
+from evermatter.governance import egress, policy, raw_protection, receipts
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 from evermatter.governance.tool import GovernanceError, op_govern_memory
 
@@ -58,6 +60,9 @@ def test_the_public_tool_proposes_a_standing_grant_and_a_commit_activates_it(vau
         writer_lease.reset_managers_for_tests()
     # The first words an app repeats to the person must not say that the access is already open.
     assert proposed["user_summary"].startswith("Not granted yet: ")
+    # A level is a number that means nothing to the person who decides on it.
+    assert f"up to level 5, which opens titles and excerpts of up to {egress.PAGE_EXCERPT_MAX} characters a page" in (
+        proposed["user_summary"])
     assert "governance.commit" in proposed["next_action"]
     assert waiting == ()
     assert "error" not in committed
@@ -65,6 +70,70 @@ def test_the_public_tool_proposes_a_standing_grant_and_a_commit_activates_it(vau
     assert (grant.id, grant.scope_ids, grant.audience, grant.ceiling) == (
         proposed["grant_id"], (SCOPE_ID,), "external", 5)
     assert policy.load(vault).grants == ()
+
+
+@pytest.mark.parametrize(("level", "opens"), [
+    (6, "which opens whole pages"), (3, "which opens no title and no text of a page"),
+    (0, "which opens no title and no text of a page")])
+def test_a_standing_grant_says_what_its_level_opens(vault: Path, level, opens) -> None:
+    """Level 5 and level 6 look alike, though only one of them opens the whole page."""
+    _committed_policy(vault)
+    assert opens in _grant(vault, ceiling=level)["outcome"]
+
+
+def test_a_proposed_change_is_never_reported_as_saved(vault: Path) -> None:
+    """`governance.propose` answered "Saved", so a person believed in a rule that no commit had put in force."""
+    _committed_policy(vault)
+
+    async def scenario():
+        async with Client(server.build_server(require_auth=False)) as client:
+            async def propose(ceiling: int) -> dict:
+                rule = yaml.safe_dump({"governance_version": 1, "id": RULE_ID, "scope_ids": [SCOPE_ID],
+                                       "audience": "external", "ceiling": ceiling})
+                reply = await client.call_tool("manage_memory", {"operation": "governance.propose", "arguments": {
+                    "intent": "Change what the app reads", "documents": {"rules/confidential-patterns.yaml": rule}}},
+                    raise_on_error=False)
+                assert not reply.is_error, reply.content
+                return reply.structured_content
+
+            wider, narrower = await propose(5), await propose(0)
+            before = policy.load(vault).rules
+            reply = await client.call_tool("manage_memory", {
+                "operation": "governance.commit", "arguments": {"proposal_id": narrower["proposal_id"]}})
+            return wider, narrower, before, reply.structured_content, policy.load(vault).rules
+
+    try:
+        wider, narrower, before, committed, after = asyncio.run(scenario())
+    finally:
+        writer_lease.reset_managers_for_tests()
+    assert wider["user_summary"].startswith("Not in force yet: ") and "may open more than now" in wider["user_summary"]
+    assert "would open nothing more than now" in narrower["user_summary"]
+    assert "governance.commit" in narrower["next_action"]
+    assert ([rule.ceiling for rule in before], [rule.ceiling for rule in after]) == ([1], [0])
+    assert committed["user_summary"].startswith("Saved")
+
+
+def test_a_previewed_companion_is_never_reported_as_saved(vault: Path) -> None:
+    """The preview writes nothing, so "Saved" sent the person away before the commit that updates the page."""
+    artifact_path, companion_path, _artifact, companion = _legacy_binary(vault)
+    payload = _input(
+        vault, artifact_class="binary", artifact_path=artifact_path, companion_path=companion_path)
+
+    async def scenario():
+        async with Client(server.build_server(require_auth=False)) as client:
+            reply = await client.call_tool("manage_memory", {
+                "operation": "governance.backfill_preview", "arguments": {"companion_input": payload}},
+                raise_on_error=False)
+            assert not reply.is_error, reply.content
+            return reply.structured_content
+
+    try:
+        preview = asyncio.run(scenario())
+    finally:
+        writer_lease.reset_managers_for_tests()
+    assert preview["user_summary"].startswith("Not written yet: this would update ")
+    assert "governance.backfill_commit" in preview["next_action"] and preview["proposal_id"]
+    assert (vault / companion_path).read_bytes() == companion
 
 
 def test_the_same_active_grant_is_named_and_not_proposed_again(vault: Path) -> None:
