@@ -54,6 +54,7 @@ KEEP_FILES_ENV = "EVERMATTER_KEEP_VAULT_IN_FILES"
 _KEEP_FILES_OFF = frozenset({"", "0", "false", "no", "off"})  # nosemgrep: ep-word-set -- the closed off values of one flag
 #: What each refusal names. It runs as printed, also on a vault that has no collection store yet.
 OWNER_COMMAND = "evermatter store-mode migrate --apply --why 'the owner moves this vault'"
+SETTINGS_OF_ANOTHER_VAULT = "VAULT_STORE_SETTINGS_OF_ANOTHER_VAULT"
 OWNER_MOVE_STEPS = f"stop the service, run `evermatter backup run`, then run `{OWNER_COMMAND}`"
 COLLECTIONS_UNFINISHED_MESSAGE = (
     "The step that moves the collections did not finish, and until it does, collections can refuse to be read or saved. "
@@ -200,21 +201,33 @@ def migration_plan(vault_root: Path) -> dict:
     }
 
 
+def _settings_name_another_vault(root: Path) -> bool:
+    """Whether this process's environment, and so its lease settings, is another vault's."""
+    named = os.environ.get("EVERMATTER_VAULT_PATH", "").strip()
+    if not named:
+        return False
+    path = Path(named).expanduser()
+    try:
+        return not os.path.samefile(path, root)  # one folder can have several spellings
+    except OSError:
+        return path.resolve() != root
+
+
 def _lease_of_another_vault(root: Path) -> str | None:
     """Why this process's lease settings belong to a vault other than the new one, or None when they are unused.
 
-    A new store takes the coordinator's fence for its lease id. A file-mode vault that saves under the same id
-    could then never save again, and no command gives it the id back. A false refusal leaves the new vault in files.
+    A new store takes the coordinator's fence for its lease id. A file-mode vault that saves under the same id then
+    refuses every save, until it gets another lease id or the new vault goes back to files and exports its
+    collections. A false refusal leaves the new vault in files.
     """
-    named = os.environ.get("EVERMATTER_VAULT_PATH", "").strip()
-    if named and Path(named).expanduser().resolve() != root:
+    if _settings_name_another_vault(root):
         return ("EVERMATTER_VAULT_PATH names another vault, whose saves use these lease settings; "
-                "run init with the new vault's own settings")
+                f"to move the new vault later, set its own settings, then run `{OWNER_COMMAND}`")
     # A lease id that no vault ever saved under has no fencing token.
     lease = writer_lease.LeaseCoordinatorClient(writer_lease.LeaseConfig.from_env()).status()
     if lease.fencing_token or lease.collection_store_fence_generation is not None:
         return ("a vault already saves under this EVERMATTER_WRITER_LEASE_VAULT_ID; "
-                "give the new vault an id of its own")
+                f"to move the new vault later, give it an id of its own, then run `{OWNER_COMMAND}`")
     return None
 
 
@@ -236,7 +249,7 @@ def new_vault_refusal(vault_root: Path) -> str | None:
     except connection.CollectionStoreError as error:
         return error.reason
     except OpError as error:
-        return str(error)
+        return " ".join(filter(None, (str(error), error.remediation)))
 
 
 def _unfinished_import(root: Path) -> dict | None:
@@ -380,9 +393,20 @@ def migrate_for_owner(vault_root: Path, *, why: str, aliases_from: Path | None =
 
     A vault without collections has no collection store, and ``collections migrate`` has nothing to move there and
     creates none. So this step creates it, as the default move does, and the result then holds that step's report,
-    with each collection that stays in files. It takes no backup and asks no setting.
+    with each collection that stays in files. It takes no backup, and it ignores the setting that keeps a vault in files.
+
+    It refuses under the settings of another vault: the move takes the fence of their lease id, and the vault that
+    they name then refuses every save. It cannot see a lease id that two vaults share, because this vault has saved
+    under its own.
     """
     root = Path(vault_root).resolve()
+    if _settings_name_another_vault(root):
+        raise OpError(
+            SETTINGS_OF_ANOTHER_VAULT,
+            "EVERMATTER_VAULT_PATH names another vault, whose saves use these lease settings",
+            "Set EVERMATTER_VAULT_PATH and EVERMATTER_WRITER_LEASE_VAULT_ID to this vault's own values, then run the "
+            "command again.",
+        )
     moved = {}
     with _migration_owner(root):
         if not connection.store_path(root).is_file() or _unfinished_import(root) is not None:

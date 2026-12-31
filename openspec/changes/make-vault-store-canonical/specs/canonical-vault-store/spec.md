@@ -1064,7 +1064,7 @@ An outside edit, a binary included, SHALL import at the person's path although i
 - **AND** no hold is made, and the count shows the pair
 
 ### Requirement: Store mode becomes the default behind named gates
-Once the owner's vault has switched, restricted callers get file mode's answers, store paths fold case, the outcome evaluation shows no loss and every command that refuses a self-hosted store-mode vault is served or retired, a release SHALL make store mode the default. `exomem init` SHALL then create a store-mode vault where `store-mode migrate` admits it, a coordinator and the operator credential are set and no setting says no, else a file-mode vault with the reason.
+Once the owner's vault has switched, restricted callers get file mode's answers, store paths fold case, the outcome evaluation shows no loss and every command that refuses a self-hosted store-mode vault is served or retired, a release SHALL make store mode the default. `exomem init` SHALL then create a store-mode vault where `store-mode migrate` admits it, its own coordinator lease and the operator credential are set and no setting says no, else a file-mode vault with the reason.
 
 #### Scenario: A vault with an enrolled catalog keeps file mode when the default flips
 - **WHEN** a managed upgrade after the default flip finds a file-mode vault whose governance store is at schema v4
@@ -1083,6 +1083,11 @@ Once the owner's vault has switched, restricted callers get file mode's answers,
 - **WHEN** `exomem init` runs without a lease coordinator or without the operator credential
 - **THEN** it creates a working file-mode vault and exits 0
 - **AND** it reports file mode and names what is missing
+
+#### Scenario: A second vault does not take the first one's fence
+- **WHEN** `exomem init` or `store-mode migrate --apply` runs for one vault while `EVERMATTER_VAULT_PATH` names another
+- **THEN** no store is created and the vault stays in files, with the reason and what to set
+- **AND** the vault that the settings name can still save
 
 #### Scenario: Windows keeps file mode until its acceptance passes
 - **WHEN** `exomem init` runs on native Windows before Windows acceptance passes

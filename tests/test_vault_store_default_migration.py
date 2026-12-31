@@ -477,9 +477,35 @@ def test_init_of_a_second_vault_leaves_the_first_one_able_to_save(vault_root, mo
     assert cli._dispatch_main(["init", "--vault", str(second)]) == 0
 
     shown = capsys.readouterr().out
-    assert named in shown and "file mode" in shown
+    assert named in shown and "file mode" in shown and default_migration.OWNER_COMMAND in shown
     assert mode.state(second) == mode.FILE_MODE and not connection.store_path(second).exists()
     assert first_vaults_lease.acquire().granted
+
+
+def test_a_move_under_the_settings_of_another_vault_leaves_both_vaults_as_they_are(vault_root, monkeypatch, capsys):
+    """Defect: `store-mode migrate` of a second vault took the fence of the vault that the settings name."""
+    for vault in (vault_root, second := vault_root.with_name("second")):
+        init_vault(vault)
+        stop_writer()
+    lease = writer_lease.LeaseCoordinatorClient(writer_lease.LeaseConfig.from_env())
+    move = ["store-mode", "migrate", "--apply", "--why", "move the vault", "--vault", str(second)]
+
+    assert cli.main(move) == 1
+
+    shown = capsys.readouterr().err
+    assert default_migration.SETTINGS_OF_ANOTHER_VAULT in shown and "Set EVERMATTER_VAULT_PATH" in shown
+    assert mode.state(second) == mode.FILE_MODE and not connection.store_path(second).exists()
+    assert lease.acquire().granted
+
+
+def test_init_without_the_operator_credential_names_the_setting(vault_root, monkeypatch, capsys):
+    monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
+    monkeypatch.delenv("EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN")
+
+    assert cli._dispatch_main(["init", "--vault", str(vault_root)]) == 0
+
+    shown = capsys.readouterr().out
+    assert "file mode" in shown and "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN" in shown
 
 
 def test_a_vault_that_moved_without_collections_returns_to_files_and_moves_again(
