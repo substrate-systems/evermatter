@@ -1486,8 +1486,8 @@ many collections are. The state is `migrated` when the pages are in the store,
 whatever the migrator reported, and `unknown` when the records could not be read.
 
 After three moves that did not finish, later upgrades leave the pages in files. A timeout
-counts, and so does a killed migrator or supervisor. A refusal that the migrator reports does
-not count. The count survives a supervisor restart and a resumed upgrade. To try again, stop the service, run
+counts, and so does a killed migrator or supervisor. A refusal or error that the migrator
+reports, a failed verification included, does not count. The count survives a supervisor restart and a resumed upgrade. To try again, stop the service, run
 `evermatter backup run`, then run `evermatter store-mode migrate --apply --why 'the owner moves this vault'`.
 
 When the move fails after its store is in place, its process waits for at most one
