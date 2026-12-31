@@ -134,7 +134,7 @@ def _call_of(name, tag):
             "title": f"Buoy {tag}", "type": "insight", "unlinked_reason": "a first note",
             "content": f"# Buoy {tag}\n\nBuoys mark the channel.\n\n## Observations\n\n- [fact] Buoys are red #buoy\n"},
         "edit_note": {
-            "note": "Tide tables", "why": "add a line", "action": "replace_text", "unlinked_reason": "plain",
+            "note": NOTE, "why": "add a line", "action": "replace_text", "unlinked_reason": "plain",
             "old_text": "of the harbour.", "new_text": f"of the harbour. {tag}"},
         "add_record": {"collection": LEDGER_COLLECTION_PATH, "why": "log", "item": ledger_item(slug=f"entry-{tag.lower()}")},
         "add_plan_item": {"collection": PLAN, "why": "plan", "item": {
