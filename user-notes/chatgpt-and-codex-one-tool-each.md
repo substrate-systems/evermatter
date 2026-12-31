@@ -1,4 +1,4 @@
 ---
 title: Clearer tools in ChatGPT and Codex
 ---
-In ChatGPT and Codex, Evermatter Cloud now offers a shorter list of clearly named tools. A few things, such as new sharing rules, table imports and connected services, are not in that list yet.
+Evermatter Cloud now gives ChatGPT and Codex clearly named tools for most requests. New sharing rules, table imports and connected services are not there yet. The older ChatGPT plugin stays as it is.

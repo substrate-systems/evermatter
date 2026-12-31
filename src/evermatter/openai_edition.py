@@ -279,8 +279,8 @@ _PASSAGES: dict[str, tuple[tuple[str, str] | tuple[str, str, bool], ...]] = {  #
          "Use `show_sharing` and `change_sharing` for the policy."),
         ("The draft is not authorization. Releasing it to an audience needs a separate owner-reviewed "
          "`governance.propose` and `governance.commit` whose release grant binds",
-         "The draft is not authorization. Releasing it to an audience needs a separate approval by the owner, in another\n"
-         "connected app, which binds"),
+         "The draft is not authorization. Releasing it to an audience needs a separate approval by the owner, which\n"
+         "this plugin does not offer yet. That approval binds"),
         _whole("- `inspect_memory(operation=\"review.dispositions\")` lists every family set to `quiet` or `off`",
          "- `memory_settings` with no arguments shows every family set to `quiet` or `off`."),
     ),

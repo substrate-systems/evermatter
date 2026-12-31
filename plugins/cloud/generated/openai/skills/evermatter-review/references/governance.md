@@ -97,8 +97,8 @@ source trail. A bridge carries three fields, all or none:
 Author them in `fields` of the normal reviewed `create_note` or `supersede_note` flow. Evermatter binds the fields
 into the reviewed draft.
 
-The draft is not authorization. Releasing it to an audience needs a separate approval by the owner, in another
-connected app, which binds the exact bridge bytes, the audience, the source snapshots, the
+The draft is not authorization. Releasing it to an audience needs a separate approval by the owner, which
+this plugin does not offer yet. That approval binds the exact bridge bytes, the audience, the source snapshots, the
 relevant restrictions and the provenance-strip targets. Editing the bridge or a dependency makes that approval
 stale until a fresh exact approval is reviewed. A due review appears in the ordinary review queue. Dismissing or
 snoozing that item never renews approval.
