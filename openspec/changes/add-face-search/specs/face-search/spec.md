@@ -49,12 +49,21 @@ On a Cloud or hosted deployment, faces SHALL be unavailable for every account un
 
 ### Requirement: Evermatter Cloud lists no face operation
 
-No tool list on Evermatter Cloud SHALL hold a face operation. The short list for OpenAI's logins SHALL have no field `people`. There the operator SHALL run `evermatter faces` for the owner of a listed cell. Only a cell that the operator owns SHALL be listed until a legal review is done and an owner can agree to faces and delete the face data without the operator. There, a refused search by person SHALL say which case applies, without the name of a face operation: people in pictures are not recognised there, faces are off, the name is unknown, or the face data cannot be read.
+No tool list on Evermatter Cloud SHALL hold a face operation. The short list for OpenAI's logins SHALL have no field `people`. There the operator SHALL run `evermatter faces` for the owner of a listed cell. Only a cell that the operator owns SHALL be listed until a legal review is done and an owner can agree to faces and delete the face data without the operator.
 
 #### Scenario: A cell that the operator lists
 
 - **WHEN** an app lists the tools of a cell that the operator lists for faces
 - **THEN** the list holds no face operation, and `evermatter faces` on that server turns faces on and deletes their data
+
+### Requirement: A refused search by person on Evermatter Cloud names its case
+
+On Evermatter Cloud, a search by person that is refused to the owner SHALL say which case applies, without the name of a face operation: people in pictures are not recognised there, faces are off, the name is unknown, or the face data cannot be read.
+
+#### Scenario: A cell without faces
+
+- **WHEN** the owner searches with `people` on a cell that the operator has not listed for faces
+- **THEN** the refusal says that people in pictures are not recognised there, and names no face operation
 
 ### Requirement: Only the owner reaches face data
 

@@ -50,6 +50,7 @@ def _one(
     constants, inverse = dict(constants or {}), dict(inverse or {})
     translate = kw.pop("translate", None) or _call(command, constants, inverse)
     reverse = kw.pop("reverse", None)
+    # nosemgrep: ep-word-membership -- the selector fields of this package's own commands, a closed set.
     when = {key: value for key, value in constants.items() if key in ("operation", "action", "scope")}
     route = Route(command, when=when, inverse=inverse, reverse=reverse, derived=frozenset(constants.keys() - when.keys()))
     return WireTool(

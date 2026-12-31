@@ -619,6 +619,7 @@ def spell_calls(text: str, name: str = "") -> str:
         source = (match[3] or "").removeprefix("arguments=")
         return spelled(match[1], match[2], _arguments(source, name))
 
+    # nosemgrep: ep-lexical-intent -- the call syntax of this package's own skill texts, at build time.
     text = _DOOR_CALL.sub(call, text)
 
     def bare(match: re.Match[str]) -> str:
@@ -637,7 +638,9 @@ def _arguments(source: str, name: str) -> dict[str, object]:
     """The arguments of a call in a skill, where `...` and `<name>` stand for a value that the agent fills in."""
     if source in ("", "...", "{...}"):
         return {}
+    # nosemgrep: ep-word-search -- the three JSON literals, a fixed format.
     literal = re.sub(r"\b(true|false|null)\b", lambda m: {"true": "True", "false": "False", "null": "None"}[m[0]], source)
+    # nosemgrep: ep-regex-over-markup -- a `<name>` stand-in in our own call examples, never HTML.
     literal = re.sub(r"([:\[,]\s*)(<[\w ]+>)", r'\1"\2"', literal)
     try:
         value = ast.literal_eval(literal)
@@ -744,6 +747,7 @@ def _names() -> tuple[frozenset[str], frozenset[str], re.Pattern[str]]:
     listed = frozenset(short.tools) | frozenset(public_surface.PASSTHROUGH_COMMANDS.values())
     operations = {name for door in full.doors.values() for name in door}
     areas = "|".join(sorted({name.split(".")[0] for name in operations}))
+    # nosemgrep: ep-regex-over-markup -- operation names in our own skill texts, never HTML.
     pattern = re.compile(rf"(?<![\w/.<-])(?:{areas})\.(?:\*(?!\*)|<\w+>|(?!md\b)[a-z][a-z_]*)(?![\w(])")
     return listed, frozenset(full.tools) - listed, pattern
 
@@ -838,6 +842,7 @@ def refuse_unlisted(package: Path) -> None:
     texts |= {path: _spoken(path.read_text(encoding="utf-8")) for path in sorted(package.rglob("*.py"))}
     for path, text in texts.items():
         name = path.relative_to(package).as_posix()
+        # nosemgrep: ep-lexical-intent -- the names of our own tools in our own package, at build time.
         found = [f"the general tool {m[0]}" for m in _DOOR.finditer(text)]
         found += [f"the operation {m[0]}" for m in operation.finditer(text)]
         found += _call_problems(text)
