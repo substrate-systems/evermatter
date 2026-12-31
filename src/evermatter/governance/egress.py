@@ -9353,6 +9353,16 @@ def _rewrite_error_attribute(error: BaseException, name: str, value: Any) -> Non
             pass
 
 
+def _answered_errors(error: BaseException) -> Iterator[BaseException]:
+    """`error`, and each error below it that `cli_ops.semantic_validation_error_dict` can answer with."""
+    yield error
+    seen = {id(error)}
+    while (error := error.__cause__ or error.__context__) is not None and id(error) not in seen:
+        seen.add(id(error))
+        if callable(getattr(error, "as_semantic_validation_error", None)):
+            yield error
+
+
 def _caller_supplied_references(
     command_name: str, kwargs: Mapping[str, Any] | None
 ) -> frozenset[str]:
@@ -9434,12 +9444,16 @@ def postfilter_error(
     itself. The gate cannot find the files of a collection that is still being
     created.
 
+    A surface answers with the semantic refusal that the error was raised from,
+    so each such refusal below it is filtered too.
+
     Mutates in place and returns the same object, so the caller re-raises with
     its original type, error code and traceback intact.
     """
     # Only a fixed internal type contains no content that needs reference scanning. The class must declare
     # it itself, so a subclass that adds content to a fixed terminal is scanned unless it declares it too.
-    if vars(type(error)).get("fixed_terminal") is True:
+    answered = [link for link in _answered_errors(error) if vars(type(link)).get("fixed_terminal") is not True]
+    if not answered:
         return error
     vault_root = Path(vault_root)
     # A file name in any argument is the caller's own word. The error shows it whether or not a file has it.
@@ -9476,19 +9490,25 @@ def postfilter_error(
         blocked = blocked or hit
         return cleaned
 
-    code = getattr(error, "code", None)
-    args = tuple(error.args or ())
-    if args:
-        rewritten = tuple(arg if arg == code else _clean(arg) for arg in args)
-        if rewritten != args:
-            _rewrite_error_attribute(error, "args", rewritten)
-    for name in (*_ERROR_TEXT_ATTRIBUTES, "details"):
-        value = getattr(error, name, None)
-        if value is None or value == code:
-            continue
-        cleaned = _clean(value)
-        if cleaned != value:
-            _rewrite_error_attribute(error, name, cleaned)
+    for link in answered:
+        code = getattr(link, "code", None)
+        args = tuple(link.args or ())
+        if args:
+            rewritten = tuple(arg if arg == code else _clean(arg) for arg in args)
+            if rewritten != args:
+                _rewrite_error_attribute(link, "args", rewritten)
+        for name in (*_ERROR_TEXT_ATTRIBUTES, "details"):
+            value = getattr(link, name, None)
+            if value is None or value == code:
+                continue
+            cleaned = _clean(value)
+            if cleaned != value:
+                _rewrite_error_attribute(link, name, cleaned)
+        if findings := getattr(link, "validation_findings", None):
+            shown = tuple(replace(item, detail=_clean(item.detail), remediation=_clean(item.remediation))
+                          for item in findings)
+            if shown != findings:
+                _rewrite_error_attribute(link, "validation_findings", shown)
     if blocked:
         _record_credential_block()
     return error
@@ -12811,6 +12831,13 @@ def page_lines_by_view(vault_root: Path, path: str, lines: list[str]) -> list[st
     gate = _view_gate(vault_root, principal=None, purpose=None)
     gate.read_pages([path])
     return gate.gate_payload(lines, scan_strings=True)
+
+
+def link_targets_by_view(vault_root: Path, path: str, targets: list[str]) -> list[str]:
+    """Targets of links in `path`, each with the marker in its place where a restricted caller reads the marker there."""
+    lines = page_lines_by_view(vault_root, path, [_as_link(target) for target in targets])
+    return [UNAVAILABLE_REFERENCE if UNAVAILABLE_REFERENCE in line else target
+            for target, line in zip(targets, lines, strict=True)]
 
 
 #: Small enough that one row with a reference sends few others to be read alone.

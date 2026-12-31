@@ -18,6 +18,7 @@ from test_vault_store_served import store_thread
 from test_vault_store_write_path import served  # noqa: F401
 
 from evermatter import (
+    command_surface,
     commands,
     context_refs,
     context_views,
@@ -33,6 +34,7 @@ from evermatter import (
     request_budget,
     reserved_paths,
     schema,
+    semantic_contract,
     semantic_index,
     semantic_writes,
     session_units,
@@ -44,7 +46,7 @@ from evermatter import (
     writer_lease,
 )
 from evermatter import vault as vault_module
-from evermatter.cli_ops import OpError
+from evermatter.cli_ops import OpError, error_dict, public_refusal
 from evermatter.collection_store import connection, preview
 from evermatter.governance import egress, policy
 from evermatter.governance.principal import (
@@ -1677,43 +1679,147 @@ def _relation_facts(value):
 _CLOSED_WORDS = ("Ledger", "ledger", "Dusk", _LEDGER_ID, "^one", "the book", "the year")
 
 
+def _tide_edit(root, **arguments):
+    return _dispatched(root, "edit_memory", path=_HARBOUR, why="Correct the tide.", operation={
+        "kind": "replace_string", "old_string": "tide is high", "new_string": "tide is low"}, **arguments)
+
+
+def _assert_describes_open_links(reply):
+    shown = json.dumps(reply)
+    assert not [word for word in _CLOSED_WORDS if word in shown]
+    assert list(_relation_facts(reply))
+
+
 @pytest.mark.timeout(110)
 @pytest.mark.parametrize("guest_editor", ["file", "service"], indirect=True)
-def test_a_write_reply_describes_only_links_that_the_caller_reads(guest_editor):
+def test_a_write_preview_describes_only_links_that_the_caller_reads(guest_editor):
     root, guest = guest_editor
-    edit = dict(path=_HARBOUR, why="Correct the tide.",
-                operation={"kind": "replace_string", "old_string": "tide is high", "new_string": "tide is low"})
-    note = dict(title="Pier Note", validate_only=True, content=(
-        "## Observations\n\n- [finding] A pier.\n\n## Relations\n\n- supports [[Dusk Book|the book]]\n"))
     with request_scope(owner_principal(surface="mcp")):
-        owned = _dispatched(root, "edit_memory", **edit, validate_only=True, response_detail="full")
+        owned = _tide_edit(root, validate_only=True, response_detail="full")
     assert {fact["raw_target"] for fact in _relation_facts(owned)} >= {
         "Dusk Book|the book", "quiet-ledger#^one", "[[quiet-ledger#^one|the book]]", "Quiet Ledger|the year"}
-
     with request_scope(guest):
-        replies = [
-            *(_dispatched(root, "edit_memory", **edit, validate_only=True, response_detail=detail)
-              for detail in ("compact", "full")),
-            *(_dispatched(root, "edit_memory", **edit, idempotency_key="tide", response_detail=detail)
-              for detail in ("legacy", "legacy", "compact", "full")),
-            _dispatched(root, "remember", **note, response_detail="full"),
-            _dispatched(root, "observe_memory", path=_HARBOUR, operation="add", kind="observation", category="finding",
-                        content="A gull sat.", response_detail="full"),
-        ]
-    for reply in replies:
-        shown = json.dumps(reply)
-        assert not [word for word in _CLOSED_WORDS if word in shown]
-    described = [list(_relation_facts(reply)) for reply in replies]
-    assert [bool(facts) for facts in described] == [True, True, True, True, False, True, True, True]
+        compact, full = (_tide_edit(root, validate_only=True, response_detail=detail) for detail in ("compact", "full"))
+    _assert_describes_open_links(compact)
+    _assert_describes_open_links(full)
     # A link that the caller follows keeps its name, and the page's own side of each relation too.
-    assert "Open Chart" in {fact["raw_target"] for fact in described[1]}
-    assert {fact["authored_path"] for fact in described[1]} == {_HARBOUR}
+    assert "Open Chart" in {fact["raw_target"] for fact in _relation_facts(full)}
+    assert {fact["authored_path"] for fact in _relation_facts(full)} == {_HARBOUR}
+
+
+@pytest.mark.timeout(110)
+@pytest.mark.parametrize("guest_editor", ["file", "service"], indirect=True)
+def test_a_write_and_its_replay_describe_only_links_that_the_caller_reads(guest_editor):
+    root, guest = guest_editor
+    with request_scope(guest):
+        for detail in ("legacy", "legacy", "full"):
+            _assert_describes_open_links(_tide_edit(root, idempotency_key="tide", response_detail=detail))
+
+
+@pytest.mark.timeout(110)
+@pytest.mark.parametrize("guest_editor", ["file", "service"], indirect=True)
+def test_a_new_page_and_a_new_line_describe_only_links_that_the_caller_reads(guest_editor):
+    root, guest = guest_editor
+    with request_scope(guest):
+        _assert_describes_open_links(_dispatched(
+            root, "remember", title="Pier Note", validate_only=True, response_detail="full", content=(
+                "## Observations\n\n- [finding] A pier.\n\n## Relations\n\n- supports [[Dusk Book|the book]]\n")))
+        _assert_describes_open_links(_dispatched(
+            root, "observe_memory", path=_HARBOUR, operation="add", kind="observation", category="finding",
+            content="A gull sat.", response_detail="full"))
+
+
+def _retyped(root, old, new, **arguments):
+    """An edit that gives the lines of one relation type another type, and repeats no link."""
+    return _dispatched(root, "edit_memory", path=_HARBOUR, why="Name the relation.", response_detail="full", operation={
+        "kind": "replace_string", "old_string": f"- {old} ", "new_string": f"- {new} ", "replace_all": True}, **arguments)
+
+
+@pytest.mark.timeout(110)
+@pytest.mark.parametrize("guest_editor", ["file", "service"], indirect=True)
+def test_a_preview_lists_a_weak_relation_with_the_link_that_the_caller_reads(guest_editor):
+    root, guest = guest_editor
+
+    def listed(old):
+        semantic = _retyped(root, old, "mentions", validate_only=True)["semantic"]
+        assert all(edge["relation"] == "mentions" and edge["options"] for edge in semantic["weak_relations"])
+        assert semantic["weak_relation_count"] == len(semantic["weak_relations"])
+        return [edge["target"] for edge in semantic["weak_relations"]]
+
+    with request_scope(owner_principal(surface="mcp")):
+        assert listed("extends") == ["quiet-ledger#^one"]
+    with request_scope(guest):
+        assert listed("extends") == [egress.UNAVAILABLE_REFERENCE]
+        assert listed("supports") == [egress.UNAVAILABLE_REFERENCE] * 3
+        assert listed("links_to") == ["Open Chart"]
+
+
+@pytest.mark.timeout(110)
+@pytest.mark.parametrize("guest_editor", ["file", "service"], indirect=True)
+@pytest.mark.parametrize(("relation", "code"), [
+    ("relates_to", "GENERIC_RELATION_REFUSED"), ("mentions", "FALLBACK_RELATION_NEEDS_REVIEW")])
+def test_a_refused_relation_is_told_with_the_link_that_the_caller_reads(guest_editor, relation, code):
+    root, guest = guest_editor
+
+    def refused(old):
+        with pytest.raises(ValueError) as raised:
+            _retyped(root, old, relation)
+        # REST and the command line answer with this block, and the MCP reply adds it to its own words.
+        plain = error_dict(raised.value)
+        full = command_surface.agent_refusal_result(
+            public_refusal(raised.value), raised.value, "edit_memory", {"response_detail": "full"}, (), write=True)
+        assert plain["code"] == code and code in json.dumps(full)
+        edge = plain.get("edge") or plain["weak_relations"][0]
+        assert edge["relation"] == relation
+        return edge["target"], plain["routes"], json.dumps([plain, full, str(raised.value)])
+
+    with request_scope(owner_principal(surface="mcp")):
+        target, routes, _shown = refused("extends")
+    assert target == "quiet-ledger#^one"
+    assert "bullet `- <key> [[quiet-ledger#^one]]`" in routes["specific"]["do"]
+    assert "`see [[quiet-ledger#^one]]`" in routes["prose_link"]["do"]
+    with request_scope(guest):
+        target, routes, shown = refused("extends")
+        assert target == egress.UNAVAILABLE_REFERENCE
+        assert "bullet `- <key> <the same link>`" in routes["specific"]["do"]
+        assert "`see <the same link>`" in routes["prose_link"]["do"]
+        assert not [word for word in _CLOSED_WORDS if word in shown]
+        assert refused("links_to")[0] == "Open Chart"
+
+
+@pytest.mark.parametrize("guest_editor", ["file"], indirect=True)
+def test_the_error_that_a_refusal_was_raised_from_is_told_by_the_same_view(guest_editor):
+    root, guest = guest_editor
+
+    def refusal():
+        finding = semantic_contract.ContractFinding(
+            "missing_semantic_unit", "error", _HARBOUR, None, "See [[Quiet Ledger]].", "Read [[Open Chart]].", (),
+            ("semantic_units", "*", "minimum"))
+        cause = semantic_writes.SemanticWriteError(
+            "GENERIC_RELATION_REFUSED", "See [[Quiet Ledger]].", (finding,), {"routes": {"do": f"Open [[{_LEDGER}]]."}})
+        middle, error = ValueError("Not saved."), OpError("NOT_SAVED", "Not saved.", None)
+        cause.__cause__ = error  # A chain may close on itself.
+        middle.__cause__, error.__context__ = cause, middle
+        return error, cause
+
+    error, cause = refusal()
+    with request_scope(owner_principal(surface="mcp")):
+        told = error_dict(egress.postfilter_error("edit_memory", error, root))
+    assert told["message"] == "See [[Quiet Ledger]]." and told["routes"] == {"do": f"Open [[{_LEDGER}]]."}
+
+    error, cause = refusal()
+    with request_scope(guest):
+        told = error_dict(egress.postfilter_error("edit_memory", error, root))
+    marker = egress.UNAVAILABLE_REFERENCE
+    assert told["message"] == f"See {marker}." and told["routes"] == {"do": f"Open {marker}."}
+    assert [(item.detail, item.remediation) for item in cause.validation_findings] == [
+        (f"See {marker}.", "Read [[Open Chart]].")]
 
 
 def test_each_field_of_a_relation_fact_is_marked_or_names_no_page():
     from dataclasses import fields
 
-    from evermatter import relation_review, semantic_contract
+    from evermatter import relation_review
 
     by_link = {"raw_target", *egress._LINK_SIDES, *egress._LINK_PARTS}
     # A target is resolved over the pages that the writer sees, so these are empty or tell of such a page. The path
