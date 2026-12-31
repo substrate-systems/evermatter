@@ -846,6 +846,39 @@ def test_a_map_whose_inspection_runs_out_of_time_still_has_its_nodes(
     assert drawn["ranking_complete"] is False
 
 
+def test_looking_up_the_drawn_pages_costs_the_same_in_a_larger_vault(tmp_path: Path, vault_backend) -> None:
+    """Defect: the lookup of the chosen pages read every page in the vault, so the time kept for the drawing ran out
+    and the map of a large library had no node."""
+
+    def steps(pages: int) -> int:
+        root = tmp_path / f"vault-{pages}"
+        for number in range(pages):
+            _write(root, f"{NOTES}/page-{number:03}.md", f"---\ntype: insight\n---\n# Page {number}\n")
+        _build(root)
+        conn = epistemic_graph.EpistemicGraphIndex(root, prove_cold_snapshots=False)._open_read_snapshot(
+            prove=False, allow_cold_projection=False,
+        )
+        assert conn is not None
+        store = getattr(conn, "governed_slot", None) is not None
+        nodes = viewer_map.trusted_views.source(conn, "graph_nodes") if store else "graph_nodes"
+        keys = [f"file:{NOTES}/page-{number:03}.md" for number in range(4)]
+        counted = [0]
+
+        def count() -> int:
+            counted[0] += 1
+            return 0
+
+        conn.set_progress_handler(count, 1)
+        try:
+            assert set(viewer_map.drawn_file_nodes(conn, nodes, keys)) == set(keys)
+        finally:
+            conn.set_progress_handler(None, 0)
+            conn.close()
+        return counted[0]
+
+    assert steps(200) < 1.3 * steps(8)
+
+
 def test_one_batch_of_the_page_list_costs_the_same_in_a_larger_vault(tmp_path: Path, vault_backend) -> None:
     """Defect: each batch of 64 decided and sorted every page again, so a large vault ran out of time before its
     first page was counted, and its map had no node."""

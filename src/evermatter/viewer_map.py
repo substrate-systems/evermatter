@@ -153,6 +153,19 @@ def released_file_nodes(
     ).fetchall()
 
 
+def drawn_file_nodes(conn: sqlite3.Connection, nodes: str, keys: list[str]) -> dict[str, list[Any]]:
+    """What the map draws of the page nodes in ``keys``, each looked up by its key (`_PAGE_KEYS` says why `+kind`)."""
+    return {
+        key: row for key, *row in conn.execute(
+            f"""
+            SELECT node_key, path, title, source_hash, exomem_id, page_type, origin_date, updated_date
+            FROM {nodes}
+            WHERE +kind = 'file' AND node_key IN (SELECT value FROM json_each(?))
+            """, (json.dumps(keys),),
+        )
+    }
+
+
 def _decides_by_page(vault_root: Path, purpose: str | None) -> bool:
     """Whether the request's caller reads the map through its released views (`governed_views.decides_by_page`)."""
     from .vault_store import governed_views
@@ -520,15 +533,7 @@ def _viewer_map(
 
         kept_back = _DELIVERY_SECONDS
         selected = sorted(degrees, key=lambda key: (-degrees[key], key))[:max_nodes]
-        selected_nodes = {
-            key: row for key, *row in conn.execute(
-                f"""
-                SELECT node_key, path, title, source_hash, exomem_id, page_type, origin_date, updated_date
-                FROM {node_source}
-                WHERE kind = 'file' AND node_key IN (SELECT value FROM json_each(?))
-                """, (json.dumps(selected),),
-            )
-        } if selected and not expired("drawing") else {}
+        selected_nodes = drawn_file_nodes(conn, node_source, selected) if selected and not expired("drawing") else {}
         for key in selected:
             if expired("drawing"):
                 break
