@@ -74,6 +74,7 @@ from evermatter import (
     reserved_paths,
     save_answer,
     semantic_contract,
+    serving_vault,
     state_migration,
     vault,
     write_intake,
@@ -2813,9 +2814,12 @@ def test_a_running_import_writes_nothing_while_the_vault_serves_read_only(servic
     monkeypatch.setattr(runtime.StoreServer, "_import_tick", observed)
     assert ticked.wait(30)
     held = imported(root, mode="status", continuation=job["continuation"])
+    counted = serving_vault.refresh_drain_counts(root)[1]["running_imports"]
     monkeypatch.delenv("EVERMATTER_VAULT_READ_ONLY")
     _until(lambda: imported(root, mode="status", continuation=job["continuation"])["state"] == "complete")
     assert (held["state"], held["rows"]["imported"]) == ("running", 0)
+    # Zero would tell the operator that the vault is drained and the copy holds every row.
+    assert (counted, serving_vault.refresh_drain_counts(root)[1]["running_imports"]) == (1, 0)
 
 
 def test_import_status_polling_does_not_restart_blocked_summary_publication(service, monkeypatch):

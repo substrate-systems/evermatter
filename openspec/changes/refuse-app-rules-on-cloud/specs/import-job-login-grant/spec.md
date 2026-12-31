@@ -2,7 +2,7 @@
 
 ### Requirement: A Cloud job rests on its stored login between requests
 
-A Cloud gateway proves a login only inside a live request. Before each batch and at commit, a Cloud import job SHALL therefore check that the serving cell is the cell that accepted it, with the source release, the target authority and the deadline. A start and each continuation SHALL need a live login. Any other check that needs a live login SHALL NOT accept the stored one. A batch or a restart SHALL NOT move the deadline.
+A Cloud gateway proves a login only inside a live request. Before each batch and at commit, a Cloud import job SHALL therefore check that the serving cell is the cell that accepted it, with the source release, the target authority and the deadline. For a job that carries a gateway login, a start and each continuation SHALL need that login to be live. Any other check that needs a live login SHALL NOT accept the stored one. A batch or a restart SHALL NOT move the deadline.
 
 #### Scenario: An import finishes after its request ends
 
@@ -16,7 +16,7 @@ A Cloud gateway proves a login only inside a live request. Before each batch and
 
 #### Scenario: A continuation needs a live login
 
-- **WHEN** a paused Cloud job is continued without a login that the gateway proves for that request
+- **WHEN** a paused Cloud job is continued with a gateway login that the gateway does not prove for that request
 - **THEN** the continuation refuses, and the deadline does not move
 
 ### Requirement: No batch commits after the deadline
@@ -30,30 +30,35 @@ A batch can wait for the write lock past the job's deadline. The job SHALL there
 
 ### Requirement: A Cloud import outlives its app for one hour at most
 
-A Cloud import SHALL run on after its app is disconnected, until its deadline at most: one hour after its start or its last continuation. Another connected app of the same owner SHALL be able to cancel it.
+A Cloud import SHALL run on after its app is disconnected, until its deadline at most: one hour after its start or its last continuation. Any app of the same owner SHALL be able to continue or cancel it, whichever app started it.
 
 #### Scenario: The app that started an import is disconnected
 
 - **WHEN** an app starts an import on a Cloud cell and the owner then disconnects that app
-- **THEN** the import runs on for one hour at most, and it stops before its next batch when another connected app of the owner cancels it
+- **THEN** the import runs on for one hour at most, and it stops before its next batch when another app of the owner cancels it
+
+#### Scenario: Another app continues a paused import
+
+- **WHEN** a Cloud import paused at its deadline, and another app of the owner continues it with a live login
+- **THEN** the job runs on from the same row for one more hour at most
 
 ### Requirement: An import job outlives its access token
 
-An access session's own expiry SHALL NOT end an import job. In its place, an expiring access session SHALL require its refresh-token family to be active for the same client. A session without an expiry SHALL be revalidated without a family check.
+Outside Cloud mode, an access session's own expiry SHALL NOT end an import job. In its place, an expiring access session SHALL require its refresh-token family to be active for the same client. A session without an expiry SHALL be revalidated without a family check.
 
 #### Scenario: The access token ends and the login stays
 
-- **WHEN** the access token that started an import expires while its refresh-token family is active for the same client
+- **WHEN** outside Cloud mode, the access token that started an import expires while its refresh-token family is active for the same client
 - **THEN** the next batch runs
 
 #### Scenario: The refresh family ends too
 
-- **WHEN** the access token has expired and its refresh-token family is no longer active
+- **WHEN** outside Cloud mode, the access token has expired and its refresh-token family is no longer active
 - **THEN** the next batch commits no row, and the job pauses with `authority_lost`
 
 ### Requirement: A login that is not valid pauses the import job
 
-A job SHALL pause with `authority_lost` when the revalidation answers that the origin is not valid, or when its source release or target authority ends. Logout, revocation, refresh-token reuse, a generation change, a disallowed identity and a client mismatch each make the origin not valid. Only an explicit continuation from the same principal SHALL resume a job paused with `authority_lost`.
+A job SHALL pause with `authority_lost` when the login check of its server fails, or when its source release or target authority ends. Outside Cloud mode, logout, revocation, refresh-token reuse, a generation change, a disallowed identity and a client mismatch each fail that check. On a Cloud cell none of them reaches a running job. Only an explicit continuation from the same principal SHALL resume a job paused with `authority_lost`.
 
 #### Scenario: The target authority ends
 

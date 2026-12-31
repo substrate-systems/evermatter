@@ -2269,6 +2269,31 @@ def test_a_cloud_import_finishes_after_the_request_that_started_it(store, monkey
     assert count(store.connection) == len(valid(iter_exercises()))
 
 
+@pytest.mark.parametrize("cloud", [False, True], ids=["personal", "cloud"])
+def test_a_running_import_says_that_it_waits_while_the_vault_is_read_only(store, tmp_path, monkeypatch, cloud):
+    """Defect: the status still said that the import runs, so a person waited for rows that could not come."""
+    setup(store)
+    small(monkeypatch)
+    if cloud:
+        _cloud_cell(monkeypatch)
+        call_of = _cloud_call
+    else:
+        call_of = functools.partial(contextlib.nullcontext, _Login(store, tmp_path, monkeypatch).who)
+    with call_of() as who:
+        job = start(store, who)
+    monkeypatch.setenv("EVERMATTER_CLOUD_READ_ONLY" if cloud else "EVERMATTER_VAULT_READ_ONLY", "1")
+    with call_of() as who:
+        waits = status(store, job, who)
+    monkeypatch.setenv("EVERMATTER_CLOUD_READ_ONLY" if cloud else "EVERMATTER_VAULT_READ_ONLY", "0")
+    with call_of() as who:
+        runs = status(store, job, who)
+    assert (waits["state"], runs["state"]) == ("running", "running")
+    assert waits["message"].startswith("This import waits because this vault is read-only.")
+    assert "read-only" not in runs["message"]
+    # A window still ends during the wait, so only a job that has one names it.
+    assert ("time limit" in waits["message"]) is ("expires_at" in waits["window"]) is cloud
+
+
 def test_another_app_stops_a_cloud_import_whose_app_is_gone(store, monkeypatch):
     """No batch can ask whether the first app is still connected, so its owner needs another way to stop the import."""
     setup(store)

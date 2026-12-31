@@ -68,6 +68,7 @@ from .. import (
     item_keys,
     mutation_lock,
     records,
+    serving_vault,
     vault,
     writer_lease,
 )
@@ -351,8 +352,8 @@ def contract() -> dict[str, Any]:
         ),
         "states": {
             "running": (
-                "batches continue in the store writer; authority is current, or unverified "
-                "until this host re-proves the source bytes or can read the session store"
+                "batches continue in the store writer, or wait while the vault is read-only; authority is "
+                "current, or unverified until this host re-proves the source bytes or can read the session store"
             ),
             "partial": (
                 "paused: authority_lost (the login or access ended) or time_cap until continued, "
@@ -2779,13 +2780,20 @@ _WINDOW, _SESSION = "window", "authorization_session"
 
 
 def _message(
-    state: str, reason: str | None, deadline: tuple[int, str] | None, code: str | None = None, *, cloud: bool = False
+    state: str, reason: str | None, deadline: tuple[int, str] | None, code: str | None = None, *, cloud: bool = False,
+    held: bool = False,
 ) -> str | None:
     """What an agent repeats to the person: a running job without a deadline or with the Cloud window, and each pause
     the job's own limits cause.
 
-    `code` is the code of the pause's recorded error, if any.
+    `code` is the code of the pause's recorded error, if any. `held` says that the vault serves read-only, so a
+    running job adds no rows.
     """
+    if state == "running" and held:
+        waits = ("This import waits because this vault is read-only. It goes on by itself once the vault accepts "
+                 "writes again.")
+        return waits if deadline is None else (
+            f"{waits} Its time limit still counts: when it ends, the import can be continued from the same row.")
     if state == "running" and deadline is None:
         return "This import runs until it finishes, while the login that started it stays valid."
     if state == "running" and cloud and deadline[1] == _WINDOW:
@@ -2889,7 +2897,8 @@ def _status(writer, job: _Job, mode: str, **extra: Any) -> dict[str, Any]:
     if "members" in bound:
         exported["members"] = {"selected": len(bound["members"]["sha256"]), **progress["members"]}
     message = _message(state, reason, deadline, (error or {}).get("code"),
-                       cloud=cloud_cell.is_cloud_issuer_family(job.binding["principal"]["issuer_family"]))
+                       cloud=cloud_cell.is_cloud_issuer_family(job.binding["principal"]["issuer_family"]),
+                       held=serving_vault.read_only(writer.root))
     total = bound["members"]["bytes"] if "members" in bound else bound["bytes"]
     if deadline:
         limit = {"expires_at": _iso(deadline[0])}
@@ -2941,6 +2950,20 @@ def _status(writer, job: _Job, mode: str, **extra: Any) -> dict[str, Any]:
         **warnings,
         **_reference_report(writer, job, state),
     }
+
+
+def running_count(vault_root: Path) -> int:
+    """Import jobs whose stored state is running, for the read-only `held` count; it raises when the store cannot be read.
+
+    A read-only vault runs no batch, so each waits for the operator. One whose time limit passed meanwhile counts
+    until a process that serves writes records its pause. A paused job does not count: nothing continues it by itself,
+    and its report already told the person so.
+    """
+    path = connection.store_path(vault_root)
+    if not path.exists():
+        return 0  # A vault without a collection store has no import job.
+    with connection.reader_snapshot(path) as conn:
+        return conn.execute("SELECT COUNT(*) FROM import_jobs WHERE state='running'").fetchone()[0]
 
 
 def saved_import_jobs(vault_root: Path, collection_id: str, saved: str, *, since: str | None,

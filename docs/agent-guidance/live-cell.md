@@ -38,23 +38,26 @@ change takes effect at the next start. Refusals carry `VAULT_READ_ONLY`; readers
 older `CLOUD_CELL_READ_ONLY`.
 
 1. Set `EVERMATTER_VAULT_LABEL` on both vaults, so that each `store` block names its vault.
-2. Finish or cancel each import stage of the old vault, and redeem or discard its kept saves.
+2. Finish or cancel each import stage and each running import of the old vault, and redeem or discard its kept saves.
 3. Set `EVERMATTER_VAULT_READ_ONLY=1` and the three `EVERMATTER_PRIMARY_VAULT_*` settings on the old vault.
 4. On a Cloud cell, set `readOnly` and the primary fields in the cell's `cellctl.servingVaultCellSettings` entry instead, in the platform's private deployment values.
 5. Restart the old vault's service.
 6. Read through the old vault until `store.pending` shows `0`.
 7. If `store.held.projection_intents` is above `0`, list the held items with `inspect_memory` operation `review.held`.
 8. Resolve each held item with `manage_memory` operation `maintenance.held_resolve`, `keep-mine` or `keep-store`. The mode serves it.
-9. If `store.held.kept_saves` or `store.held.import_stages` is above `0`, lift the mode and restart the service.
-10. Redeem or discard each kept save, and finish or cancel each import stage, then set the mode again and restart.
+9. If `store.held.kept_saves`, `store.held.import_stages` or `store.held.running_imports` is above `0`, lift the mode and restart the service.
+10. Redeem or discard each kept save, finish or cancel each import stage, and let each running import end or cancel it. Then set the mode again and restart.
 11. Export or copy the old vault only when `store.pending` and each `store.held` count show `0`.
 
 The old vault serves reads and refuses every new write with the primary's `vault_id`.
 
 - `pending` counts the work that lands by itself: queued saves, unheld projections, open link
   fetches and upload commits. `held` counts the work that waits for a person, by kind:
-  `kept_saves`, `import_stages` for import stages that are working or parked, and
-  `projection_intents` for held projections. `null` means that a count is unknown, never 0.
+  `kept_saves`, `import_stages` for import stages that are working or parked,
+  `projection_intents` for held projections, and `running_imports` for import jobs that began
+  before the mode and add no rows in it. `null` means that a count is unknown, never 0.
+- A paused import job counts in neither: its status says that it stopped, and nothing continues it
+  by itself. One whose time limit passed in the mode counts until a writable process records the pause.
 - Media jobs count in neither. The new vault derives each media file again and keeps each
   completed sidecar, so the export does not wait for them.
 - A redeem in the mode is refused, and the save stays held on the old vault. An upload that had
