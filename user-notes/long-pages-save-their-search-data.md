@@ -1,4 +1,4 @@
 ---
-title: Changes to long pages reach search sooner
+title: Saves on long pages finish sooner
 ---
-When you change a very long page, Evermatter now updates search for the changed part only, instead of working through the whole page again.
+A change to a very long page now saves faster, and search is updated for the changed part only, instead of the whole page again.
