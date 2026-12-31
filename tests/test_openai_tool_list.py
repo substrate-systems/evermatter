@@ -21,6 +21,7 @@ from evermatter import (
     cloud_cell,
     commands,
     openai_added_tools,
+    openai_serving,
     openai_tools,
     server,
 )
@@ -189,6 +190,93 @@ def test_a_cloud_memory_offers_no_face_operation_and_names_none(cell):
     assert help_for("faces.set", local, vault_root=vault)
 
 
+def _sample(schema, defs):
+    """The least value that a field's schema takes, so that a call reaches the checks behind the schema."""
+    schema = defs[schema["$ref"].rsplit("/", 1)[1]] if "$ref" in schema else schema
+    if "const" in schema or schema.get("enum"):
+        return schema.get("const", (schema.get("enum") or [None])[0])
+    if options := schema.get("anyOf") or schema.get("oneOf"):
+        return _sample(options[0], defs)
+    if schema.get("type") == "object":
+        return {name: _sample(schema["properties"][name], defs) for name in schema.get("required", ())}
+    if schema.get("type") == "array":
+        return [_sample(schema["items"], defs)]
+    return {"integer": 1, "number": 1, "boolean": True}.get(schema.get("type"), "example")
+
+
+def _names_of_the_other_list(value) -> set[str]:
+    """What a reply names that this list does not have: a tool of the other list, a command, or a route to either."""
+    short, full = public_surface(capabilities.OPENAI_LIST), public_surface(capabilities.FULL_LIST)
+    listed = set(json.loads(FIXTURE.read_text(encoding="utf-8"))["tools"])
+    other = {*DOORS.values(), *full.tools, *(command.name for command in commands.PRODUCT_COMMANDS)} - listed
+    text = json.dumps(value)
+    assert set(short.tools) <= listed
+    return {name for name in other if "_" in name and re.search(rf"(?<![\w.]){name}(?!\w)", text)}
+
+
+def _asked_as_chatgpt(cell, calls):
+    """The replies to `calls`, which gets this list's tools and a function that calls one of them."""
+    key, app, _ = cell
+    headers = _mcp_origin(key, CHATGPT)
+
+    async def scenario(client):
+        async def call(name, arguments):
+            return (await _ask(client, "tools/call", {"name": name, "arguments": arguments}, headers))["result"]
+
+        return await calls((await _ask(client, "tools/list", headers=headers))["result"]["tools"], call)
+
+    return _run(app, scenario)
+
+
+@pytest.mark.timeout(300)
+def test_every_form_of_the_instructions_answers_and_names_only_this_list(cell):
+    async def calls(tools, call):
+        index = await call("read_instructions", {"section": "index"})
+        given = [{}, *({"profile": name} for name in ("compact", "full", "diagnostics", "session")),
+                 *({"section": name} for name in index["structuredContent"]["sections"]),
+                 *({"topic": tool["name"]} for tool in tools)]
+        return {str(arguments): await call("read_instructions", arguments) for arguments in given}
+
+    replies = _asked_as_chatgpt(cell, calls)
+    assert not {name for name, reply in replies.items() if reply.get("isError")}
+    found = {name: other for name, reply in replies.items() if (other := _names_of_the_other_list(reply))}
+    assert not found, found
+
+
+@pytest.mark.timeout(300)
+def test_no_refused_call_names_a_tool_of_the_other_list(cell):
+    """Each tool called with nothing, with the least that its schema takes, and with one of those fields missing."""
+    async def calls(tools, call):
+        replies = {}
+        for tool in tools:
+            schema = tool["inputSchema"]
+            least = _sample(schema | {"type": "object"}, schema.get("$defs", {}))
+            for given in ({}, least, *({key: value for key, value in least.items() if key != left} for left in least)):
+                replies[f"{tool['name']} {sorted(given)}"] = await call(tool["name"], given)
+        return replies
+
+    replies = _asked_as_chatgpt(cell, calls)
+    assert sum(bool(reply.get("isError")) for reply in replies.values()) > len(replies) / 2
+    found = {name: other for name, reply in replies.items() if (other := _names_of_the_other_list(reply))}
+    assert not found, found
+
+
+def test_a_reply_that_routes_to_a_missing_tool_is_logged_on_a_cloud_server(cell, caplog, monkeypatch):
+    """The Cloud log blanks a plain line, so the report is an event that it keeps, without a word of the reply."""
+    key, app, _ = cell
+    monkeypatch.setattr(openai_serving, "_parts_of_a_tool_result", lambda result: {
+        "error": {"redeem": {"tool": "triage_memory", "args": {"ref": "a private word"}}}})
+
+    async def read(client):
+        return await _ask(client, "tools/call", {"name": "list_pages", "arguments": {}}, _mcp_origin(key, CHATGPT))
+
+    _run(app, read)
+    logged = [record for record in caplog.records if getattr(record, "event", "") == "unlisted_tool_named"]
+    assert [record.fields for record in logged] == [
+        {"call": "tool list_pages", "part": "error", "named": ["triage_memory"]}]
+    assert "a private word" not in caplog.text
+
+
 def test_no_prompt_or_resource_names_a_general_tool_to_chatgpt(cell, caplog):
     key, app, _ = cell
     headers = _mcp_origin(key, CHATGPT)
@@ -208,7 +296,7 @@ def test_no_prompt_or_resource_names_a_general_tool_to_chatgpt(cell, caplog):
     texts = _run(app, read)
     assert texts["prompts"] and texts["resources"]
     assert not {name: door for name, text in texts.items() for door in DOORS.values() if door in json.dumps(text)}
-    assert "names one" not in caplog.text
+    assert not [record for record in caplog.records if getattr(record, "event", "") == "unlisted_tool_named"]
 
 
 def test_a_personal_server_keeps_the_general_tools_whoever_asks(vault):

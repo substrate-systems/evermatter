@@ -165,9 +165,13 @@ def current_tool_shape() -> str:
 
     Where no surface is bound (a direct Python call, a test, a script) nothing lists a
     rendering, so the answer is the grouped spelling that the command registry executes.
+    A request from an app of the short list is the exception: middleware answers it before a
+    tool binds its surface, and no list of that app has a grouped command.
     """
     active = _ACTIVE_SURFACE.get()
-    return "grouped" if active is None else active.tool_shape
+    if active is not None:
+        return active.tool_shape
+    return "public" if current_tool_list() == OPENAI_LIST else "grouped"
 
 
 def shows_links_by_title() -> bool:
