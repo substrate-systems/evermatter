@@ -135,6 +135,7 @@ def state(vault_root: Path) -> dict[str, Any]:
                 "domain_folders": folders[key],
             } for key, kind in chosen.items()
         },
+        "kind_names": dict(taxonomy.kind_aliases),
         "domains": {key: domain.path_label for key, domain in taxonomy.domains.items() if domain.status == _ACTIVE},
         "is_flat": _is_flat(vault_root),
         "snapshot": _snapshot(vault_root),

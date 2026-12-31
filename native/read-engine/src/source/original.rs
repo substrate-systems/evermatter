@@ -90,6 +90,8 @@ pub(super) struct Originals {
     pub(super) is_sound: bool,
     /// The active kinds that a caller may choose.
     pub(super) kinds: BTreeMap<String, Kind>,
+    /// The key of the kind that each other name stands for, of a kind that a caller may not choose too.
+    pub(super) kind_names: BTreeMap<String, String>,
     /// The folder of each active domain, and whether the vault files a source by its kind alone.
     pub(super) domains: BTreeMap<String, String>,
     pub(super) is_flat: bool,
@@ -278,6 +280,8 @@ pub(super) fn read(args: &Value, originals: &Originals, secrets: &Secrets) -> Re
         || wire.options.is_some_and(|options| !options.is_empty());
     let (Some(kind), Some(text)) = (wire.source_kind, wire.content) else { return Err(back(ArgsUnported)) };
     require(!has_more && !strip(&text).is_empty() && !may_be_a_table(&text), ArgsUnported)?;
+    // As `source_taxonomy._resolve`: a name comes before a key. From here on only the key counts, as in Python.
+    let kind = originals.kind_names.get(&kind).cloned().unwrap_or(kind);
     let is_said = |text: &String| !strip(text).is_empty();
     let mut projects: Vec<String> = Vec::new();
     for project in wire.projects.unwrap_or_default() {
@@ -469,6 +473,7 @@ mod tests {
         let stated = json!({
             "is_sound": true, "is_flat": true, "snapshot": "00", "forms": ["leaf"],
             "kinds": {"leaflet": kind(false, false), "classed": kind(true, false), "addressed": kind(false, true)},
+            "kind_names": {"flyer": "leaflet", "diagnosis": "classed", "retired": "gone"},
             "domains": {"tides": "Tides"}, "projects": ["pier"], "folder_texts": {}, "unchosen": ["Unsorted"],
             "debt": "debt", "words": {"glue": [], "singular": []}, "sensitivity": "{}", "next_action": "",
         });
@@ -497,6 +502,9 @@ mod tests {
             json!({"source_kind": "Leaflet"}),
             json!({"source_kind": "classed"}),
             json!({"source_kind": "addressed"}),
+            json!({"source_kind": "Flyer"}),
+            json!({"source_kind": "diagnosis"}),
+            json!({"source_kind": "retired"}),
             json!({"domain": ""}),
             json!({"domain": "Tides"}),
             json!({"document_form": "leaf "}),
@@ -521,6 +529,13 @@ mod tests {
         let call = call.unwrap();
         assert_eq!((call.url, call.why, call.form), (None, None, None));
         assert_eq!((call.projects, call.tags), (vec!["pier".to_owned()], vec!["ice-cold-rope".to_owned()]));
+    }
+
+    /// The page, its folder and the answer have the key alone, so the caller's word must not get further than here.
+    #[test]
+    fn another_name_of_a_kind_is_read_as_its_key() {
+        assert_eq!(asked(json!({"source_kind": "flyer"})).unwrap().kind, "leaflet");
+        assert_eq!(asked(json!({})).unwrap().kind, "leaflet");
     }
 
     /// Python's answer names a table in the text, and the engine never does.
