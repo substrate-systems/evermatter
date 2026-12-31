@@ -20,7 +20,7 @@ Each tool description SHALL teach the workflow: which import routes exist and th
 
 - **WHEN** a client reads the description of `observe_transfer`
 - **THEN** it states that the command-line route needs a shell, `age` on the path and a browser sign-in
-- **AND** it states that the browser route is a desktop upload of folders and that a phone cannot upload a folder
+- **AND** it states that the browser route is the person's Home page, which takes photos, files, folders and zip files, and that a phone cannot upload a folder
 - **AND** it states that chat attachments go through `preserve_artifacts` and `capture_source` within their per-call bounds
 - **AND** it states that a finished import is adopted with `adoption_studio` on `_Imports/<import_id>`
 
