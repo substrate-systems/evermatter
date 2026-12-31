@@ -34,7 +34,7 @@ import uuid
 import weakref
 from collections import deque
 from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Mapping, Sequence
-from contextlib import ExitStack, contextmanager, nullcontext, suppress
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
 from enum import Enum, auto
@@ -275,6 +275,8 @@ _ACTIVE_MUTATION_PROTOCOL: ContextVar[tuple[str | None, str | None, str | None, 
     "exomem_active_mutation_protocol", default=None
 )
 _PEER_REQUEST: ContextVar[_PeerRequest | None] = ContextVar("exomem_peer_request", default=None)
+#: The dispatched read that asks for the lease only where it needs it (`LeaseManager.peer_read`).
+_PEER_READ: ContextVar[_PeerRequest | None] = ContextVar("exomem_peer_read", default=None)
 _ACTIVE_LEASE_MANAGER: ContextVar[Any | None] = ContextVar(
     "exomem_active_lease_manager", default=None
 )
@@ -7148,11 +7150,12 @@ class _PeerRequest:
     A thread that a request started may keep a copy of its context, so the mark ends with the request.
     """
 
-    __slots__ = ("active", "key")
+    __slots__ = ("active", "key", "reads")
 
-    def __init__(self, key: str) -> None:
+    def __init__(self, key: str, *, reads: bool = False) -> None:
         self.active = True
         self.key = key
+        self.reads = reads
 
 
 #: How often a process asks again for the lease that a local peer holds, and how often the holder looks.
@@ -7160,6 +7163,8 @@ _PEER_RETRY_SECONDS = 0.1
 _PEER_POLL_SECONDS = 0.25
 #: Give a new holder time to make progress before asking it to finish its current requests.
 _PEER_TENURE_SECONDS = 1.0
+#: A holder that only read leaves no work behind, so it gives the lease on once it reads no more for this long.
+_PEER_READ_PAUSE_SECONDS = 0.1
 #: How long a stopping process waits for its store thread to settle a new grant, so that the lease can go back.
 _PEER_SETTLE_SECONDS = 3.0
 
@@ -7298,6 +7303,8 @@ class LeaseManager:
         self._lapsed_renewal_tried = False
         # Stop admitting new requests when a peer is due, without interrupting an admitted one.
         self._tenure_monotonic: float | None = None
+        self._tenure_reads = False
+        self._peer_idle_monotonic = 0.0
         self._peer_draining = False
         self._peer_closing = False
         self._peer_requests = 0
@@ -7542,7 +7549,35 @@ class LeaseManager:
                     peers.withdraw(key)
 
     @contextmanager
-    def peer_request(self) -> Iterator[None]:
+    def peer_read(self) -> Iterator[None]:
+        """Run one dispatched read, which leaves the lease with the local process that holds it.
+
+        A page answers from the store's last commit, which every process on this computer sees at once, as a
+        standby answers it. Only a part that needs this process's own admitted writer asks (`peer_turn`).
+        """
+        read = _PeerRequest("", reads=True)
+        token = _PEER_READ.set(read)
+        try:
+            yield
+        finally:
+            read.active = False
+            _PEER_READ.reset(token)
+
+    def lease_is_with_peers(self) -> bool:
+        """Whether this process shares its lease and does not hold it now, read without a lock."""
+        return self._peers is not None and self._fencing_token is None
+
+    def peer_turn(self) -> AbstractContextManager[None]:
+        """The turn of the lease for a part of a dispatched read that proves its answer beside the writer.
+
+        Records, Plans and the pages of their collections do (`StoreServer.read_beside`). Background work, which no
+        dispatched read runs, still never asks.
+        """
+        read = _PEER_READ.get()
+        return self.peer_request(reads=True) if read is not None and read.active else nullcontext()
+
+    @contextmanager
+    def peer_request(self, *, reads: bool = False) -> Iterator[None]:
         """Run one dispatched request in the tenure of the lease that this process shares with local peers.
 
         It takes the lease before the request starts, so its reads and its write see one holder's state. The
@@ -7556,7 +7591,7 @@ class LeaseManager:
                 or foreground_priority.in_background_job()):
             yield
             return
-        request = _PeerRequest(self._peers.new_ask())
+        request = _PeerRequest(self._peers.new_ask(), reads=reads)
         token = _PEER_REQUEST.set(request)
         counted = False
         try:
@@ -7573,6 +7608,7 @@ class LeaseManager:
                     raise _held_by_peer()
                 self._peer_requests += 1
                 counted = True
+                self._tenure_reads = self._tenure_reads and reads
             self.await_store_admission(deadline)
             yield
         finally:
@@ -7581,6 +7617,7 @@ class LeaseManager:
             if counted:
                 with self._store_condition:
                     self._peer_requests -= 1
+                    self._peer_idle_monotonic = time.monotonic()
                     if self._peer_closing:
                         self._peer_draining = False
                     self._store_condition.notify_all()
@@ -7616,7 +7653,11 @@ class LeaseManager:
                 self._peer_draining = False
                 self._store_condition.notify_all()
                 return False
-            if self._tenure_monotonic is not None and time.monotonic() - self._tenure_monotonic < _PEER_TENURE_SECONDS:
+            now = time.monotonic()
+            done_reading = (self._tenure_reads and not self._peer_requests
+                            and now - self._peer_idle_monotonic >= _PEER_READ_PAUSE_SECONDS)
+            if (self._tenure_monotonic is not None and now - self._tenure_monotonic < _PEER_TENURE_SECONDS
+                    and not done_reading):
                 return False
             self._peer_draining = True
             if self._peer_requests:
@@ -7726,7 +7767,9 @@ class LeaseManager:
             self._record_lease_op("acquire", "granted")
             transition = self._fencing_token != record.fencing_token
             if transition and self._peers is not None:
+                request = _PEER_REQUEST.get()
                 self._tenure_monotonic = time.monotonic()
+                self._tenure_reads = request is not None and request.active and request.reads
                 if self._collection_store is not None:
                     self._collection_store.owe_predecessors_work()
             self._fencing_token = record.fencing_token
@@ -11958,7 +12001,11 @@ def _busy_write_intake(
                 # Wait before the answer budget starts, inside the handler that keeps a refused save's input.
                 from . import embedded_lease
 
-                with get_manager().peer_request() if injected and embedded_lease.shares_lease() else nullcontext():
+                turn = nullcontext()
+                if injected and embedded_lease.shares_lease():
+                    manager = get_manager()
+                    turn = manager.peer_read() if _invocation_reads_only(command, kwargs) else manager.peer_request()
+                with turn:
                     return _serve(command, injected, kwargs, proof)
             except Exception as error:
                 # Every synchronous exit passes here once: a refused covered save keeps its input

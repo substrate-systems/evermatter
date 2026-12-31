@@ -2334,8 +2334,13 @@ def drains(vault_root) -> bool:
     step or a tick, or serves the queue ahead of a cut slice's next one, the rows cannot arrive within a read's wait
     (``StoreServer.derives_soon``). A read waits for them only when the thread derives soon
     (``vault_store.read.request_snapshot``); otherwise it answers at once from its snapshot and says
-    what lags. It takes no lock but the queue's."""
+    what lags. It takes no lock but the queue's.
+
+    Where another local process has the shared lease, that process derives the rows of what it saved, and the same
+    read sees them as soon as they commit."""
     server = _SERVERS.get(Path(vault_root).resolve())
+    if server is not None and server.manager.lease_is_with_peers():
+        return True
     return (
         server is not None
         and server.thread.is_alive()
@@ -2711,7 +2716,7 @@ class StoreServer:
                   "read": int(bool(read_only))}
         site = _call_site(sys._getframe(1))
         name = f"store.call@{site}"[:call_spans.NAME_MAX_CHARS]
-        with call_spans.span(name, fields):
+        with self.manager.peer_turn() if read_only else nullcontext(), call_spans.span(name, fields):
             try:
                 return self._call(
                     work, wake_maintenance=wake_maintenance, read_only=read_only,
@@ -3086,7 +3091,8 @@ class StoreServer:
         under the views of placement, policy and ownership a store-thread read runs under
         (``_serve``), with a writer over a ``connection.SnapshotHandle``, which refuses every write.
         Where this process holds no admitted writer, the read sends an empty admission unit, whose
-        checkout on the store thread opens one, then reads beside it (design D5). ``collection`` is
+        checkout on the store thread opens one, then reads beside it (design D5). Where local processes share
+        the lease, such a read therefore takes its turn first (``LeaseManager.peer_turn``). ``collection`` is
         the request's selector: a collection the store keeps in full needs no read of the derived
         file. Work that reads no import progress, as title resolution reads titles alone, passes
         ``progress`` False and skips that file. A background reader passes ``queue`` False: where no
@@ -3124,7 +3130,8 @@ class StoreServer:
         on_path = call_spans.MCP_CALL_TOKEN.get() is not None
         name = (f"store.read_beside@{_call_site(sys._getframe(1))}"[:call_spans.NAME_MAX_CHARS] if on_path
                 else "store.read_beside")
-        with call_spans.span(name, fields), ExitStack() as bounds:
+        turn = self.manager.peer_turn() if queue else nullcontext()
+        with turn, call_spans.span(name, fields), ExitStack() as bounds:
             deadline = None
             # The read's slot sits in its own stack, so a pause between two tries can give it back (design D6).
             held = bounds.enter_context(ExitStack())

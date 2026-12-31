@@ -117,7 +117,13 @@ class Chat:
         assert "Saved" in reply and '"error"' not in reply, f"{self.role} could not save {name}: {reply[:900]}"
 
     async def finds(self, name: str) -> None:
-        reply = await self._call("search_memory", {"query": f"Where is the {name}?"})
+        deadline = time.monotonic() + 60
+        while True:
+            reply = await self._call("search_memory", {"query": f"Where is the {name}?"})
+            # The reply says so itself while the rows of a page that another process just saved are on their way.
+            if "not yet in the search" not in reply or time.monotonic() > deadline:
+                break
+            await asyncio.sleep(0.5)
         assert name in reply.split('"next_action"')[0], f"{self.role} did not find {name}: {reply[:900]}"
 
 
