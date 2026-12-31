@@ -2667,8 +2667,7 @@ def capture_source_correction(
     metadata, _body, _front = parse_frontmatter(plan.old_source)
     carried = add_module.correction_carry(plan.old_source)
     source_fields = {**source_fields, **{name: value for name, value in carried.items() if source_fields.get(name) is None}}
-    if source_fields.get("source_type") is None:
-        raise add_module.kind_required(vault_root, supplied=None)
+    source_fields["source_type"] = add_module.capture_kind(vault_root, source_fields.get("source_type"))
     recorded, stored, filename = (metadata.get(name) for name in ("binary_sha256", "evidence_file", "original_filename"))
     if isinstance(stored, str) and stored and (place := _original_beside(vault_root, plan.old_path, stored, recorded)):
         raise source_corrections.card_outdated(plan.old_path, stored, place)

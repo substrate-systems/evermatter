@@ -1650,7 +1650,7 @@ def artifact_tree_label(relative_path: str) -> str | None:
 
 def _sidecar_kind(inspection: Inspection | None) -> str:
     """The source kind a sidecar carries: a dataset card names its format, every other sidecar is unclassified."""
-    return "dataset-export" if inspection is not None and inspection.dataset_format else source_taxonomy.UNCLASSIFIED_KIND
+    return "dataset-export" if inspection is not None and inspection.dataset_format else source_taxonomy.open_kind()
 
 
 def _render_sidecar(

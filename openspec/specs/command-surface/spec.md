@@ -1188,11 +1188,9 @@ Supplying neither axis SHALL be refused rather than treated as a no-op relocatio
 
 ### Requirement: Reclassification changes classification metadata and nothing else
 
-The operation SHALL leave the source's body byte-identical. It SHALL change only the classification fields and the fields recording the correction itself.
+The operation SHALL leave the source's body byte-identical. It SHALL change only the classification fields, the fields recording the correction itself, and, for a first kind, the `sensitivity` default (`sensitivity-classification`).
 
 It SHALL NOT alter the source's stable identity, its capture timestamp, its recorded origin, its tags, or the list of compiled notes that have ingested it.
-
-Frontmatter mutation on an append-only source is already established: citing a source from a compiled note appends to that source's ingested-into list. Body immutability is the property being protected, and it SHALL remain protected here.
 
 #### Scenario: The body survives a correction unchanged
 
@@ -1210,6 +1208,8 @@ The operation SHALL move the source to the location the deterministic projection
 
 When the corrected classification projects to the location the source already occupies, the operation SHALL update the metadata and report that no relocation was required.
 
+A restricted writer's source that lies in its inbox SHALL move inside that inbox, as its capture was placed.
+
 #### Scenario: A corrected source lands at its new projected location
 
 - **WHEN** a source is reclassified to a kind and domain that project elsewhere
@@ -1221,6 +1221,11 @@ When the corrected classification projects to the location the source already oc
 - **WHEN** a source is reclassified such that the projection resolves to its current location
 - **THEN** the metadata is corrected
 - **AND** the operation reports that no relocation occurred
+
+#### Scenario: A restricted writer settles the kind of its own source
+
+- **WHEN** a restricted writer reclassifies a source in its inbox
+- **THEN** the source moves to the folder of the new kind inside that inbox
 
 #### Scenario: An unsafe corrected value never reaches a path
 
@@ -2422,80 +2427,6 @@ The advisory SHALL be emitted only while the resolved delegation envelope permit
 #### Scenario: Ordinary edit remains guarded
 - **WHEN** `edit_memory` omits `validate_only` or sets it false
 - **THEN** the command is classified as a mutation and uses normal writer, idempotency, and vault-boundary safeguards
-
-### Requirement: An agent-facing capture names its source kind
-
-Every capture surface an agent can call SHALL refuse a capture that supplies no source kind, or that supplies a kind recording that no kind was chosen (`unclassified`, or the retired `other`), with the code `SOURCE_KIND_REQUIRED`. The refusal SHALL happen before any byte is fetched or written.
-
-The refusal SHALL list the kinds an agent may choose in this vault, each with the number of source pages filed under that kind's folder, most used first and capped at 30. It SHALL report how many choosable kinds exist in total and state what each count measures and where it was read. For a caller other than the owner, a count SHALL include only the pages that caller may see. The refusal SHALL carry one rule: pick the closest existing kind, or name a new slug, which registers on capture.
-
-The refusal SHALL label failed and incomplete count reads. An unknown count SHALL remain unknown, never zero or a complete partial count. Complete counts SHALL sort before unknown counts, with kind names providing deterministic ties. An unavailable count SHALL NOT prevent the caller from choosing a kind.
-
-The system SHALL NOT infer a kind from the content, the title, or any other part of the material. Choosing the kind is the agent's judgement.
-
-#### Scenario: A kindless capture is refused with the known kinds
-
-- **WHEN** an agent captures text without a source kind
-- **THEN** the capture is refused with `SOURCE_KIND_REQUIRED`
-- **AND** the refusal lists choosable kinds with their source-page counts, most used first
-- **AND** no kind that records no choice is listed
-- **AND** nothing in the vault changed
-
-#### Scenario: A kind that records no choice is refused
-
-- **WHEN** an agent captures with the kind `other` or `unclassified`
-- **THEN** the capture is refused with `SOURCE_KIND_REQUIRED`
-- **AND** nothing in the vault changed
-
-#### Scenario: A kindless file capture fetches nothing
-
-- **WHEN** an agent captures attached file handles without a source kind
-- **THEN** the capture is refused before any file is fetched
-
-#### Scenario: A new slug follows the rule
-
-- **WHEN** an agent captures with a kind the vault has never seen
-- **THEN** the capture succeeds at that kind's projected folder
-- **AND** the vault's registry now carries the kind
-
-#### Scenario: A failed count remains unknown
-
-- **WHEN** a source folder cannot be read completely while constructing the refusal
-- **THEN** the refusal labels the affected count as unknown and the read as failed or incomplete
-- **AND** it retains the choosable kind without reporting zero or a complete partial count
-
-### Requirement: A capture with no agent in the loop is recorded as unclassified
-
-A capture made where no agent can be asked for a kind SHALL record a missing kind as `unclassified` and file the source under that kind's folder. These surfaces are the terminal UI, the hosted web capture box reached through the private command router, the upload form, and a legacy-vault import. The surface adapter SHALL decide this; no caller argument can claim it.
-
-A kind such a surface supplies SHALL resolve as it would for any capture. A supplied `unclassified` or `other` SHALL still be refused, because only an omitted kind means that nobody was asked.
-
-An owner-library principal alone SHALL NOT establish a human capture. The terminal UI adapter SHALL bind its exception separately from the shared programmatic invocation API.
-
-#### Scenario: The terminal UI saves a kindless thought
-
-- **WHEN** a person saves a thought in the terminal UI without choosing a kind
-- **THEN** the source is recorded with the kind `unclassified` under its folder
-
-#### Scenario: The hosted capture box saves a kindless memory
-
-- **WHEN** the hosted web capture box posts a title and text through the private command router
-- **THEN** the capture succeeds and is recorded as `unclassified`
-
-#### Scenario: A hosted agent is still refused
-
-- **WHEN** a hosted agent profile posts a capture without a kind
-- **THEN** the capture is refused with `SOURCE_KIND_REQUIRED`, its remediation, and the known kinds
-
-#### Scenario: A programmatic library caller still names a kind
-
-- **WHEN** a programmatic caller invokes capture through the shared product API without a kind
-- **THEN** the capture is refused before effects despite its owner-library principal
-
-#### Scenario: A legacy-vault import is unclassified
-
-- **WHEN** a legacy-vault file is copied in as a source
-- **THEN** the copy records the kind `unclassified`
 
 ### Requirement: A URL refusal names another way forward
 
@@ -4309,3 +4240,47 @@ A worker that may run and for two hours neither processed a page nor found that 
 
 - **WHEN** the setting is off or paused, or the service is on standby, for more than two hours
 - **THEN** no answer reports a standstill
+
+### Requirement: A capture without a source kind is saved with its kind open
+
+Every capture surface SHALL save a source that names no source kind, in the first call. It SHALL record the kind that the registry declares as `unchosen` and active (`unclassified`) and file the source under that kind's folder. A supplied kind that the registry declares as `unchosen` (`unclassified`, or the retired `other`) SHALL count as no kind. Code SHALL read the `unchosen` attribute and SHALL NOT hold the keys. The system SHALL NOT infer a kind from the material.
+
+#### Scenario: A capture without a kind is saved
+
+- **WHEN** an agent captures text, files or an upload without a source kind
+- **THEN** the source is saved in that call with the kind `unclassified`
+
+#### Scenario: A kind that records no choice counts as none
+
+- **WHEN** a capture supplies the kind `other` or `unclassified`
+- **THEN** the source is saved with the kind `unclassified`, and nothing new is filed under `other`
+
+#### Scenario: A queued capture gives the same result
+
+- **WHEN** a capture without a kind waits in the queue and is replayed
+- **THEN** the source is saved with the kind `unclassified`
+
+#### Scenario: A legacy-vault import is unclassified
+
+- **WHEN** a legacy-vault file is copied in as a source
+- **THEN** the copy records the kind `unclassified`
+
+#### Scenario: A new slug registers its kind
+
+- **WHEN** an agent captures with a kind the vault has never seen
+- **THEN** the capture succeeds at that kind's projected folder
+- **AND** the vault's registry now carries the kind
+
+### Requirement: The reply asks for an open source kind
+
+When a saved page has an open kind, the reply SHALL say that the source is saved and its kind is open. Its next step SHALL name one `files.reclassify` call on that page, tell the agent to decide from the content, and say not to save again. A kind that the call names for a source already stored with an open kind SHALL be in that step. The upload receipt SHALL state the open kind in plain words.
+
+#### Scenario: The named call settles the kind
+
+- **WHEN** the agent sends the call from the reply with a kind
+- **THEN** the source has that kind, its body is unchanged and it is filed under that kind's folder
+
+#### Scenario: The same text sent again with its kind
+
+- **WHEN** a text that is stored with an open kind is captured again with a kind
+- **THEN** no second page is written, and the next step sets that kind on the stored page

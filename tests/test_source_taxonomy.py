@@ -350,7 +350,7 @@ def test_a_confidently_supplied_unknown_kind_is_never_demoted(
         vault, source_schema, source_type="research-report", domain="travel",
         title="Autumn airfare investigation",
     )
-    assert _frontmatter(vault, result.path)["source_type"] not in st.UNCHOSEN_KINDS
+    assert _frontmatter(vault, result.path)["source_type"] not in st.unchosen_kinds()
     assert f"{KB}/Sources/Other" not in result.path
 
 
@@ -1123,7 +1123,7 @@ def test_bootstrap_teaches_the_open_vocabulary_contract(vault: Path) -> None:
         assert axis in block["contract"]
     assert "open" in block["contract"].lower()
     assert "fallback_rule" not in block
-    for unchosen in st.UNCHOSEN_KINDS:
+    for unchosen in st.unchosen_kinds():
         assert repr(unchosen) in block["kind_rule"]
 
 
@@ -1145,7 +1145,7 @@ def test_bootstrap_no_longer_publishes_the_fallback_as_the_capture_default(
     capture = payload["simple_actions"]["capture"]
     assert capture["route"]["tool"] == "capture_source"
     assert capture["route"]["args"] == {}
-    assert not any(kind in str(capture["route"]) for kind in st.UNCHOSEN_KINDS)
+    assert not any(kind in str(capture["route"]) for kind in st.unchosen_kinds())
     # The capture action names all three axes in the prose it already publishes
     # and points at the block carrying the openness rule, so the compact payload
     # never says it twice and never pays for a key of its own.
@@ -1264,7 +1264,7 @@ def test_the_capture_alias_never_supplies_the_fallback_on_the_callers_behalf() -
     low-confidence classification rather than an absent one.
     """
     argv = _capture_alias_argv(["Body text.", "--title", "Untyped capture"])
-    assert not st.UNCHOSEN_KINDS & set(argv)
+    assert not st.unchosen_kinds() & set(argv)
     assert "--source-type" not in argv
     assert "--source-kind" not in argv
 

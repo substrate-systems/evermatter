@@ -20,7 +20,6 @@ import hashlib
 import io
 import logging
 import os
-import stat
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -29,7 +28,6 @@ from typing import IO, TYPE_CHECKING, Any
 from . import (
     access,
     call_spans,
-    cli_ops,
     corpus_aware,
     document_forms,
     document_identity,
@@ -459,9 +457,8 @@ def prepare_source_metadata(
     supersede: Sequence[tuple[str, str]] = (),
 ) -> PreparedSourceMetadata:
     """Validate declared Source metadata without receiving or publishing artifact bytes."""
-    # The caller decides what a missing kind means: an agent-facing surface
-    # refuses it (`capture_kind`), and a surface with no agent in the loop
-    # passes `unclassified`. This layer never invents a kind.
+    # A capture surface files a missing kind as open (`capture_kind`). This layer
+    # never invents a kind.
     if not source_type or not source_type.strip():
         raise AddError(
             code="SOURCE_KIND_REQUIRED",
@@ -499,7 +496,7 @@ def prepare_source_metadata(
         ) from e
 
     # The legacy capture protocol refuses this compatibility token until its taxonomy migration ends.
-    if kind.key == source_taxonomy.LEGACY_OTHER_KIND:
+    if kind.key in source_taxonomy.unchosen_kinds() and kind.key != source_taxonomy.open_kind():
         raise AddError(
             code="SOURCE_KIND_REQUIRED",
             missing=["source_type"],
@@ -1420,9 +1417,10 @@ def add(
         artifact_size=artifact_size,
         document_container=container_metadata,
         slug=filename_slug,
+        # The reply of a save with an open kind asks for that kind itself, so it counts no others.
         structure_suggestion=_classification_suggestion(
             vault_root, taxonomy, post_counts
-        ) if not count_errors else None,
+        ) if not count_errors and kind.key != source_taxonomy.open_kind() else None,
         adoption=adoption_receipt,
         vocabulary_resolution=domain_binding.as_dict() if domain_binding is not None else None,
         vocabulary_receipt=[*taxonomy_plan.receipt(), *form_plan.receipt()],
@@ -1501,7 +1499,8 @@ def _fields_not_applied(
 ) -> list[dict[str, object]]:
     """The `{field, provided, kept}` rows of the caller-provided fields that the earlier Source `hit` holds otherwise.
 
-    A field the caller omitted, or that equals the kept value, is not listed. Lists compare as sets.
+    A field the caller omitted, or that equals the kept value, is not listed. An open kind is an omitted one.
+    Lists compare as sets.
     """
     kept = hit.payload.frontmatter
     why = "\n".join(why_captured.strip().splitlines()) if why_captured and why_captured.strip() else None
@@ -1510,7 +1509,7 @@ def _fields_not_applied(
         {"field": field_name, "provided": provided, "kept": stored}
         for field_name, provided, stored in (
             ("title", None if title is None else title.strip(), kept.get("title")),
-            ("source_kind", kind, kept.get("source_type")),
+            ("source_kind", None if kind in source_taxonomy.unchosen_kinds() else kind, kept.get("source_type")),
             ("url", provided_url, kept_url.strip() if isinstance(kept_url, str) else kept_url),
             ("tags", tags or None, kept.get("tags") or None),
             ("why_captured", why, stored_why(hit.payload.text)),
@@ -1705,127 +1704,72 @@ def _classification_suggestion(
 def unclassified_folders(taxonomy: source_taxonomy.SourceTaxonomy) -> tuple[str, ...]:
     """The `Sources/` folders whose pages carry no chosen kind."""
     return (
-        *(taxonomy.kinds[key].path_label for key in sorted(source_taxonomy.UNCHOSEN_KINDS)),
+        *(taxonomy.kinds[key].path_label for key in sorted(source_taxonomy.unchosen_kinds())),
         source_taxonomy.IMPORTED_PATH_LABEL,
     )
 
 
-#: At most this many known kinds ride on a refusal, most used first.
-KNOWN_KINDS_SHOWN = 30
-#: What each count on a kind-required refusal measures, and where it comes from.
-KNOWN_KINDS_COUNTED = (
-    "sources: the source pages filed under the kind's Sources/ folder that this "
-    "caller may see, counted from this vault when the capture was refused"
-)
+def capture_kind(vault_root: Path, supplied: str | None) -> str:
+    """The kind a capture is filed under: the one it names, else the open kind.
 
-
-def capture_kind(vault_root: Path, supplied: str | None, *, unattended: bool) -> str:
-    """The kind a capture is filed under, or a refusal raised before any write.
-
-    A capture with no agent in the loop (`unattended`) records a missing kind
-    as `unclassified`, the visible classification debt. An agent is refused
-    instead, and so is any caller naming a kind that records no choice: the
-    agent is the one who reads the material, so the choice is its own. Nothing
-    here guesses a kind from the content.
+    A capture that names no kind, or one that records no choice, is saved at once under the open
+    kind, and its reply asks for the kind (`open_kind_reply`). Nothing here guesses a kind from the
+    content.
     """
     if supplied is None or not supplied.strip():
-        if unattended:
-            return source_taxonomy.UNCLASSIFIED_KIND
-        raise kind_required(vault_root, supplied=None)
+        return source_taxonomy.open_kind()
     try:
         key = source_taxonomy.load_taxonomy(vault_root).resolve_kind(supplied).key
     except source_taxonomy.TaxonomyError:
         # `add` refuses it with the near-miss or validity reason it already gives.
         return supplied
-    if key in source_taxonomy.UNCHOSEN_KINDS:
-        raise kind_required(vault_root, supplied=supplied)
-    return supplied
+    return source_taxonomy.open_kind() if key in source_taxonomy.unchosen_kinds() else supplied
 
 
-def kind_required(vault_root: Path, *, supplied: str | None) -> cli_ops.OpError:
-    """The refusal for a capture whose kind an agent still has to choose."""
-    taxonomy = source_taxonomy.load_taxonomy(vault_root)
-    known = known_kind_counts(vault_root, taxonomy)
-    if supplied is None:
-        message = "a captured source needs source_kind: what this material IS"
-    else:
-        message = f"source_kind {supplied!r} records no choice; name what this material IS"
-    return cli_ops.OpError(
-        "SOURCE_KIND_REQUIRED",
-        message,
-        f"{source_taxonomy.CAPTURE_KIND_RULE} {source_taxonomy.CAPTURE_KIND_MIGRATION}",
-        details={
-            "candidates": [row["kind"] for row in known[:5]],
-            "known_source_kinds": known[:KNOWN_KINDS_SHOWN],
-            "known_source_kinds_total": len(known),
-            "known_source_kinds_counted": KNOWN_KINDS_COUNTED,
-            "known_source_kinds_state": (
-                "complete" if all(row["sources"] is not None for row in known)
-                else "incomplete" if any(row["sources"] is not None for row in known)
-                else "failed"
-            ),
-        },
-    )
+def kind_is_open(kind: str | None) -> bool:
+    """Whether a capture filed under `kind` still needs one; None is a correction that names no kind."""
+    return kind is None or kind in source_taxonomy.unchosen_kinds()
 
 
-def known_kind_counts(
-    vault_root: Path, taxonomy: source_taxonomy.SourceTaxonomy
-) -> list[dict[str, object]]:
-    """Every kind an agent may choose, with its use count, most used first.
+def open_kind_pages(vault_root: Path, paths: Sequence[str]) -> list[str]:
+    """Those of the saved source pages `paths` whose recorded kind is still open.
 
-    A count is the source pages filed under the kind's folder, counted only
-    over the pages this caller may see.
+    The sources are saved, so a page that does not read is left out instead of failing the reply.
     """
-    from .governance import egress
+    pages = []
+    for path in paths:
+        try:
+            metadata, _body, _front = parse_frontmatter(read_guarded_text(vault_root, vault_root / path)[0])
+        except Exception as error:  # noqa: BLE001 - the source is saved; only this advice is left out
+            log.warning("the kind of a saved source could not be read: %s", type(error).__name__)
+            continue
+        if metadata.get("source_type") in source_taxonomy.unchosen_kinds():
+            pages.append(path)
+    return pages
 
-    keep = access.outside_excluded(vault_root, egress.restricted_release_filter(vault_root))
 
-    def visible(path: str) -> bool:
-        return bool(keep(Path(path).relative_to(vault_root).as_posix()))
+def open_kind_reply(pages: Sequence[str], named: str | None = None) -> tuple[str, str]:
+    """What the reply of a save says about the sources `pages` with an open kind: one sentence, and the next step.
 
-    by_folder: dict[str, int | None] = {}
-    sources = kb_root(vault_root) / source_taxonomy.SOURCES_ROOT
-    listing_complete = False
-    try:
-        # iterdir distinguishes proven absence from a failed directory read.
-        folders = list(sources.iterdir())
-    except FileNotFoundError:
-        listing_complete = True
-    except OSError:
-        pass
-    else:
-        listing_complete = True
-        for folder in folders:
-            if folder.name.startswith("_"):
-                continue
-            errors: list[OSError] = []
-            try:
-                # stat raises on inaccessible entries; is_dir can suppress errors.
-                if not stat.S_ISDIR(folder.stat().st_mode):
-                    continue
-                count = indexes._count_markdown_pages(
-                    folder,
-                    skip_underscore_dirs=True,
-                    keep=None if keep is None else visible,
-                    on_error=errors.append,
-                )
-            except OSError:
-                by_folder[folder.name.casefold()] = None
-            else:
-                by_folder[folder.name.casefold()] = None if errors else count
-    choosable = [
-        definition
-        for key, definition in taxonomy.kinds.items()
-        if key not in source_taxonomy.UNCHOSEN_KINDS
-        and not definition.reserved_path
-        and definition.status != "deprecated"
-    ]
-    rows = [
-        (by_folder.get(definition.path_label.casefold(), 0 if listing_complete else None), definition.key)
-        for definition in choosable
-    ]
-    rows.sort(key=lambda row: (row[0] is None, -(row[0] or 0), row[1]))
-    return [{"kind": key, "sources": count} for count, key in rows]
+    `named` is the kind that this call gave for a source that was already there. The step says that the source is
+    saved, because a caller that saves it again to add the kind gets the first page back unchanged.
+    """
+    from . import capabilities
+
+    one = len(pages) == 1
+    call = capabilities.active_call_text("manage_memory_file", {
+        "operation": "reclassify", "path": pages[0] if one else "<page>",
+        "source_kind": named or "<what it is>", "reason": "<why>",
+    })
+    said = "The source is saved, and its kind is still open" if one else (
+        f"The sources are saved, and the kind of {len(pages)} of them is still open")
+    step = (
+        f"Name what the material is, as an existing kind or a new one, and set it with {call}"
+        + ("" if one else f", once for each page: {', '.join(pages)}")
+        + ". Decide from the content; ask the person only if you cannot tell. "
+        + ("The source is" if one else "The sources are") + " already saved, so do not save again."
+    )
+    return said, step
 
 
 @call_spans.timed("source.fanout")

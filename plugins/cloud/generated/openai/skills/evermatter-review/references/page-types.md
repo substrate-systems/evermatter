@@ -142,9 +142,9 @@ carries those classes and may add more through its own `sensitivity` field, neve
 | `source_identity`, `capture_input_digest` | server | Written only at capture, so a repeat capture reconciles |
 
 There is no catch-all kind. Name the closest existing kind, or a new slug. A capture without a kind
-is refused with the vault's known kinds. `unclassified` marks a capture that no agent classified
-(upload form, hosted capture box, legacy import), and `other` is retired. Neither is ever a choice for a
-new capture. Both stay readable and filterable, and `files.reclassify` classifies them.
+is saved as `unclassified`, which means that its kind is still open. The reply then names the
+`files.reclassify` call that sets it: decide the kind from the content and send that call, not a second
+save. `other` is retired. Neither is ever a choice for a new capture. Both stay readable and filterable.
 
 **Content shape:**
 

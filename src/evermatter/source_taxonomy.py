@@ -25,9 +25,7 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
-from collections.abc import Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
-from contextvars import ContextVar
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
@@ -52,41 +50,13 @@ log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
 
-#: The kind of a capture made with no agent in the loop to classify it: the
-#: terminal UI, the hosted capture box, an out-of-band upload, a legacy-vault
-#: import. It records classification debt; an agent never chooses it.
-UNCLASSIFIED_KIND = "unclassified"
-#: The retired catch-all. Pages already filed under it stay readable and
-#: filterable; no new capture writes it.
-LEGACY_OTHER_KIND = "other"
-#: Kinds that record that nobody chose a kind. An agent-facing capture refuses
-#: them, and every source filed under one counts as classification debt.
-UNCHOSEN_KINDS = frozenset({UNCLASSIFIED_KIND, LEGACY_OTHER_KIND})
 #: Where a legacy-vault import files its copies. Every page there is still
 #: unclassified: reclassifying one moves it to its new kind's folder.
 IMPORTED_PATH_LABEL = "Imported"
 
-# One runtime migration rule serves bootstrap and refusals, including old profiles.
-CAPTURE_KIND_RULE = (
-    "Set source_kind/source_type: known/new slug, "
-    f"not {LEGACY_OTHER_KIND!r}/{UNCLASSIFIED_KIND!r}."
-)
+# One runtime migration rule serves bootstrap, including old profiles.
+CAPTURE_KIND_RULE = "Set source_kind/source_type: known/new slug, not 'other'/'unclassified'."
 CAPTURE_KIND_MIGRATION = "Replaces optional-kind capture."
-_HUMAN_CAPTURE = ContextVar("human_capture", default=False)
-
-
-@contextmanager
-def human_capture() -> Iterator[None]:
-    """Bind the human adapter's classification exception for this call only."""
-    token = _HUMAN_CAPTURE.set(True)
-    try:
-        yield
-    finally:
-        _HUMAN_CAPTURE.reset(token)
-
-
-def is_human_capture() -> bool:
-    return _HUMAN_CAPTURE.get()
 
 #: Canonical keys are hyphenated slugs, matching the project-key and tag
 #: conventions rather than the underscore form `semantic_language_registry`
@@ -208,6 +178,8 @@ class Definition:
     #: Pack-only (kinds): pages of this kind are the agent's own working record, not captured
     #: material.
     working_context: bool = False
+    #: Pack-only (kinds): this kind says that nobody has named one yet.
+    unchosen: bool = False
     #: Sensitivity class keys (kinds only) that a Source or Evidence capture of this kind takes when
     #: it declares none. A vault declares them; the shipped kinds declare none. A capture applies
     #: only the keys that the `sensitivity-classes` registry holds, and skips the rest.
@@ -315,6 +287,7 @@ def _pack_definitions(name: str) -> tuple[Definition, ...]:
             requires_url=bool(entry.attributes.get("requires_url", False)),
             reserved_path=bool(entry.attributes.get("reserved_path", False)),
             working_context=bool(entry.attributes.get("working_context", False)),
+            unchosen=bool(entry.attributes.get("unchosen", False)),
             parent=entry.parent,
         )
         for entry in vocabulary_registry.pack_entries(name)
@@ -329,6 +302,16 @@ def builtin_kinds() -> Mapping[str, Definition]:
 @lru_cache(maxsize=1)
 def builtin_domains() -> Mapping[str, Definition]:
     return MappingProxyType({item.key: item for item in _pack_definitions("domains.yaml")})
+
+
+def unchosen_kinds() -> frozenset[str]:
+    """The keys of the shipped kinds with `unchosen`: a source under one still needs a kind."""
+    return frozenset(item.key for item in builtin_kinds().values() if item.unchosen)
+
+
+def open_kind() -> str:
+    """The kind of a source whose kind nobody has named yet: the shipped `unchosen` kind that is active."""
+    return next(item.key for item in builtin_kinds().values() if item.unchosen and item.status == "active")
 
 
 def reserved_path_kinds() -> frozenset[str]:
@@ -927,6 +910,7 @@ def _definition_from_entry(
         requires_url=bool(requires_url),
         reserved_path=bool(existing.reserved_path) if existing else False,
         working_context=bool(existing.working_context) if existing else False,
+        unchosen=bool(existing.unchosen) if existing else False,
         sensitivity=sensitivity,
         parent=parent,
         proactive_capture=proactive_capture,
@@ -1395,6 +1379,8 @@ class _Adapter:
                 attributes["reserved_path"] = True
             if definition.working_context:
                 attributes["working_context"] = True
+            if definition.unchosen:
+                attributes["unchosen"] = True
             if definition.sensitivity:
                 attributes["sensitivity"] = list(definition.sensitivity)
             if definition.proactive_capture:

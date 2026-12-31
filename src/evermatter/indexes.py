@@ -208,7 +208,6 @@ def _count_markdown_pages(
     root: Path,
     *,
     skip_underscore_dirs: bool = False,
-    keep: Callable[[str], bool] | None = None,
     on_error: Callable[[OSError], None] | None = None,
 ) -> int:
     """Non-index `*.md` entries under `root`, recursively, in one scandir pass.
@@ -218,8 +217,6 @@ def _count_markdown_pages(
     descended), without a `stat` per entry: this runs inside the commit of
     every write, so its cost is the write's hold time.
 
-    `keep`, when given, receives each page's path as scanned and decides
-    whether it counts, so a caller can count only what its audience may see.
     `on_error` reports incomplete reads without changing legacy best-effort counts.
     """
     count = 0
@@ -231,7 +228,6 @@ def _count_markdown_pages(
                     if (
                         entry.name.endswith(".md")
                         and entry.name != "index.md"
-                        and (keep is None or keep(entry.path))
                     ):
                         count += 1
                     # A directory named `x.md` is counted above and still descended.

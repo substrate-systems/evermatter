@@ -2135,18 +2135,33 @@ def test_a_source_whose_class_the_vault_declares_later_is_accepted_and_applied(
     assert len([page for page in vault.rglob("*.md") if "contract-terms" in page.read_text(encoding="utf-8")]) == 1
 
 
-def test_a_source_with_no_kind_is_refused_before_it_is_accepted(
+def test_a_source_with_no_kind_is_accepted_and_its_replay_saves_it_with_an_open_kind(
     vault: Path, tmp_path: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Defect: an accepted receipt promised a Source that every replay then refused for its missing kind."""
+    """The replay gives what the direct save gives: the page is there, and its kind is still open."""
     caller, retry = _remote_owner(tmp_path, monkeypatch)
     _fetch_figures(monkeypatch, tmp_path)
     kindless = {key: value for key, value in _FIGURES_CAPTURE.items() if key not in ("source_kind", "source_type")}
+    with write_intake.receipt_delivery(managed_receipts=True, source_mode="accept"):
+        receipt = _send(_command("capture_source"), vault, kindless, principal=caller, scope=retry,
+                        injected=(schema_module.load_source_schema(vault),))
+    assert receipt["queued_write"]["status"] == "accepted", receipt
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+    (page,) = [path for path in (vault / "Knowledge Base" / "Sources" / "Unclassified").rglob("*.md")
+               if path.name != "index.md"]
+    assert "source_type: unclassified" in page.read_text(encoding="utf-8")
+
+
+def test_a_source_with_two_kinds_is_refused_before_it_is_accepted(
+    vault: Path, tmp_path: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: an accepted receipt promised a Source that every replay then refused."""
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    _fetch_figures(monkeypatch, tmp_path)
     with write_intake.receipt_delivery(managed_receipts=True, source_mode="accept"), \
-            pytest.raises(OpError) as refused:
-        _send(_command("capture_source"), vault, kindless, principal=caller, scope=retry,
-              injected=(schema_module.load_source_schema(vault),))
-    assert refused.value.code == "SOURCE_KIND_REQUIRED"
+            pytest.raises(ValueError, match="source_kind"):
+        _send(_command("capture_source"), vault, {**_FIGURES_CAPTURE, "source_kind": "article"},
+              principal=caller, scope=retry, injected=(schema_module.load_source_schema(vault),))
     # The refused input may be kept for a corrected retry, but no receipt promises the save.
     assert all(item["status"] == "failed" for item in write_intake.read(vault)["items"])
 

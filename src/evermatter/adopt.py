@@ -468,7 +468,7 @@ def _provenance_lines(
 def _kind_lines(planned: Mapping[str, Any]) -> tuple[str, list[str]]:
     """``(source_type, domain lines)`` from the item's classification."""
     classification = planned.get("classification") or {}
-    kind = classification.get("source_kind") or source_taxonomy.UNCLASSIFIED_KIND
+    kind = classification.get("source_kind") or source_taxonomy.open_kind()
     domain = classification.get("domain")
     return kind, [f"domain: {domain}"] if domain else []
 

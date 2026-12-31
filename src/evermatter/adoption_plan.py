@@ -1547,7 +1547,7 @@ def item_frontmatter(item: Mapping[str, Any], collection: str | None) -> dict[st
     classification = item.get("classification") or {}
     frontmatter: dict[str, Any] = {
         "type": "source",
-        "source_type": classification.get("source_kind") or source_taxonomy.UNCLASSIFIED_KIND,
+        "source_type": classification.get("source_kind") or source_taxonomy.open_kind(),
     }
     if classification.get("domain"):
         frontmatter["domain"] = classification["domain"]

@@ -40,7 +40,7 @@ def _capture(
 ) -> add_module.AddResult:
     kwargs.setdefault("content", "Body text for a captured source.\n\nSecond paragraph.")
     # What a capture with no agent in the loop records: no kind was chosen.
-    kwargs.setdefault("source_type", st.UNCLASSIFIED_KIND)
+    kwargs.setdefault("source_type", st.open_kind())
     kwargs.setdefault("today", TODAY)
     return add_module.add(vault, source_schema, **kwargs)  # type: ignore[arg-type]
 
@@ -1770,7 +1770,7 @@ def test_an_undecidable_kind_is_reported_not_guessed(
     captured = _capture(vault, source_schema, title="Loose item", domain="media")
     proposal = rc.propose(vault, captured.path)
     assert proposal.proposed_kind is None
-    assert (proposal.proposed_kind or "") not in st.UNCHOSEN_KINDS
+    assert (proposal.proposed_kind or "") not in st.unchosen_kinds()
     assert any("no kind is proposed" in item for item in proposal.kind_evidence)
 
 

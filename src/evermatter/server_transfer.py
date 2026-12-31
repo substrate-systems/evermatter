@@ -492,13 +492,12 @@ def _capture_source_under_guard(
     operation refuses. The capture takes the boundary only to plan and install the stage. Its derived
     fan-out runs after the release, before the receipt returns.
 
-    A person may post from the upload form with no agent to ask, so a missing
-    kind is recorded as `unclassified` rather than refused.
+    A send without a kind is stored with its kind open, and the receipt says so.
     """
     from . import table_calls, writer_lease
 
-    kind_missing = not (source_type or "").strip()
-    source_type = add_module.capture_kind(vault_root, source_type, unattended=True)
+    source_type = add_module.capture_kind(vault_root, source_type)
+    kind_missing = add_module.kind_is_open(source_type)
     inspected: list[Any] = [None]
     captured: list[dict] = []
 
@@ -599,7 +598,7 @@ def _source_upload_receipt(vault_root: Path, result: dict, inspection: Any = Non
         tables := table_calls.save_reply(vault_root, source_ref=artifact, inspection=inspection)
     ) is not None:
         receipt["tables"] = tables
-    # An upload with no agent files an unnamed kind as `unclassified`, so its receipt says so: nothing else would.
+    # The sender may be a person at the upload form, so the receipt states an open kind in plain words.
     if kind_missing:
         receipt["kind_missing"] = "The file is stored without a kind. Ask your assistant to set what it is."
     return receipt
@@ -2769,7 +2768,7 @@ async def _serve_session_create(
                 "filename": target["filename"],
                 "raw_protection": raw_protection,
                 "title": metadata.get("title", "").strip() or target["filename"],
-                "source_type": add.capture_kind(vault_root, metadata.get("source_kind") or None, unattended=True),
+                "source_type": add.capture_kind(vault_root, metadata.get("source_kind") or None),
                 "domain": metadata.get("domain", "").strip() or None,
                 "url": metadata.get("url", "").strip() or None,
                 "content_type": metadata.get("content_type", "").strip() or None,

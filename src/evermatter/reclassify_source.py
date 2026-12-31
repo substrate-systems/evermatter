@@ -59,6 +59,7 @@ from . import (
     record_formats,
     request_budget,
     semantic_writes,
+    sensitivity_classes,
     source_pointers,
     source_taxonomy,
     vault,
@@ -96,7 +97,8 @@ log = logging.getLogger(__name__)
 
 #: Frontmatter keys this module is allowed to write, beside the domain's own entry in
 #: `topics` (`_topic_change`). Anything else on a source is provenance and must
-#: survive a correction untouched.
+#: survive a correction untouched. A source that gets its first kind also gets that kind's default
+#: `sensitivity` when it carries none.
 CLASSIFICATION_FIELDS = ("source_type", "domain")
 RECORD_FIELDS = (
     "reclassified", "reclassified_from", "reclassified_reason", "classification_history",
@@ -289,7 +291,7 @@ def _recorded(front: Mapping[str, Any], key: str) -> str | None:
 def _current_classification(text: str) -> tuple[str, str | None]:
     front, _, _ = parse_frontmatter(text)
     return (
-        _recorded(front, "source_type") or source_taxonomy.UNCLASSIFIED_KIND,
+        _recorded(front, "source_type") or source_taxonomy.open_kind(),
         _recorded(front, "domain"),
     )
 
@@ -490,6 +492,7 @@ def _rewrite_classification(
     pointer: Mapping[str, str | None] | None = None,
     topics: Mapping[str, list[str]] | None = None,
     lineage: Callable[[str], str] | None = None,
+    sensitivity: Sequence[str] = (),
 ) -> str:
     """Return `text` with only the classification and record fields and the domain's topic changed.
 
@@ -501,6 +504,7 @@ def _rewrite_classification(
     each pointer field to its path, or removes it where the path is None. `topics` names the
     values that leave and enter the page's `topics`. `lineage`
     first appends or removes the page's own lineage entry, for a correction in place.
+    `sensitivity` is the default of a kind that a source got its first kind from.
     """
     changes: dict[str, Any] = {}
     deletes: list[str] = []
@@ -528,6 +532,8 @@ def _rewrite_classification(
             deletes.append(key)
         else:
             changes[key] = value
+    if sensitivity:
+        changes[sensitivity_classes.FIELD] = list(sensitivity)
     changes["reclassified"] = today.isoformat()
     changes["reclassified_reason"] = reason
     changes[EVENTS_FIELD] = classification_events
@@ -616,9 +622,20 @@ def _restorable_pointer(entry: Any) -> dict[str, str | None]:
 
 
 def _destination(vault_root: Path, rel: str, kind, domain) -> str:
+    from .governance import connector_boundary
+
     lay = layout.of(vault_root)
     segments = source_taxonomy.source_segments(kind, domain, layout=lay)
-    return managed_join("/".join((*segments, rel.rsplit("/", 1)[-1])), layout=lay)
+    leaf = rel.rsplit("/", 1)[-1]
+    try:
+        # A restricted writer's source in its inbox stays in that inbox, as its capture did (`admit_source_destination`).
+        if connector_boundary.capture_namespace(vault_root, rel):
+            folder = connector_boundary.inbox_destination(vault_root, managed_join("/".join(segments), layout=lay), leaf)
+            if folder is not None:
+                return f"{folder}/{leaf}"
+    except ValueError:
+        pass  # The admission of the destination below refuses it.
+    return managed_join("/".join((*segments, leaf)), layout=lay)
 
 
 def _projection(
@@ -684,7 +701,7 @@ def _refuse_episode_kind(current_kind: str, target_kind: str | None) -> None:
 
 def _refuse_unchosen_kind(target_kind: str | None) -> None:
     """A correction names what the source IS; it never files one as unclassified."""
-    if target_kind in source_taxonomy.UNCHOSEN_KINDS:
+    if target_kind in source_taxonomy.unchosen_kinds():
         raise ReclassifyError(
             "SOURCE_KIND_REQUIRED",
             f"{target_kind!r} records that no kind was chosen; reclassify to the kind "
@@ -813,7 +830,7 @@ def _propose(
     if source_kind is not None:
         proposed_kind = taxonomy.resolve_kind_for_write(source_kind).key
         kind_evidence.append("supplied by the caller")
-    elif current_kind in source_taxonomy.UNCHOSEN_KINDS:
+    elif current_kind in source_taxonomy.unchosen_kinds():
         # Deliberately no title or content heuristics. A kind guessed from a
         # filename reads as authoritative once approved, and a wrong kind is
         # exactly the debt this operation exists to clear.
@@ -1715,6 +1732,7 @@ def reclassify(
     plan: source_taxonomy.TaxonomyPlan | None = None
     topic_change: dict[str, list[str]] | None = None
     skipped_warnings: tuple[str, ...] = ()
+    first_kind_default: tuple[str, ...] = ()
     if pointer_only:
         # A pointer repair leaves the classification, and so the location, as stated.
         _refuse_episode_kind(current_kind, None)
@@ -1751,6 +1769,15 @@ def reclassify(
             for resolution in (kind_resolution, domain_resolution)
             if resolution is not None and resolution.deprecated_from is not None
         )
+        if current_kind in source_taxonomy.unchosen_kinds() and not sensitivity_classes.classes_of(front):
+            # The source was saved before anyone named its kind, so it takes now what a capture of that kind takes.
+            first_kind_default = sensitivity_classes.classify_capture(
+                vault_root, None, kind_default=kind_resolution.sensitivity
+            ).classes
+            if first_kind_default:
+                skipped_warnings += (
+                    f"The source now carries the sensitivity that its kind gives: {', '.join(first_kind_default)}.",
+                )
     changed = bool(pointer_changes) or (rel, previous["kind"], previous["domain"]) != (
         destination,
         kind_key,
@@ -1786,6 +1813,7 @@ def reclassify(
             pointer=pointer_changes,
             topics=topic_change,
             lineage=in_place_entry,
+            sensitivity=first_kind_default,
         )
 
     written = _write_correction(

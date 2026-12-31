@@ -3136,6 +3136,8 @@ def project_terminal(
             and isinstance(leaf.get("outcome"), str)
         ):
             compact["user_summary"] += f". {leaf['outcome']}"
+        if isinstance(leaf, Mapping) and isinstance(leaf.get("kind_open"), str):
+            compact["user_summary"] += f". {leaf['kind_open']}"
         if isinstance(leaf, Mapping) and isinstance(broken := leaf.get("links_broken"), list):
             # A remove left these readable pages linking to nothing; the agent tells the person.
             compact["links_broken"] = [title for title in broken if isinstance(title, str)]

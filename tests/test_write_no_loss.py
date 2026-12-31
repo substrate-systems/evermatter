@@ -484,9 +484,10 @@ def test_a_record_refusal_that_holds_its_candidate_keeps_no_row(vault: Path) -> 
 
 def test_a_refused_save_with_upload_keeps_no_row(vault: Path, monkeypatch) -> None:
     """A save with `upload` only issues a send ticket, so a refused one has nothing to redeem and names no redeem."""
-    error = _mcp_call(_mcp(monkeypatch), "save_source", {"title": "Board pack", "upload": {"path": "/data/board.pdf"}})
+    error = _mcp_call(_mcp(monkeypatch), "save_source", {
+        "title": "Board talk", "source_kind": "video", "upload": {"path": "/data/board.mp4"}})
 
-    assert error["error"]["code"] == "SOURCE_KIND_REQUIRED", error
+    assert "url" in error["error"]["message"], error
     assert "kept" not in error["error"] and "redeem" not in json.dumps(error), error
     assert _kept_rows(vault) == []
 

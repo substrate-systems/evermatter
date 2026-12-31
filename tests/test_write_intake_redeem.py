@@ -811,7 +811,7 @@ def test_a_busy_redeem_is_refused_kept_and_never_queued_then_lands_once(
     assert _rows(vault) == [("applied", 2, 0)]
 
 
-def test_a_busy_redeem_that_still_names_no_kind_is_refused_at_once(vault: Path, managers, drainer, monkeypatch) -> None:
+def test_a_busy_redeem_that_still_names_two_kinds_is_refused_at_once(vault: Path, managers, drainer, monkeypatch) -> None:
     """Defect: the redeem skipped the early check, so its caller waited out the busy boundary for a busy answer."""
     from evermatter import schema as schema_module
 
@@ -819,15 +819,16 @@ def test_a_busy_redeem_that_still_names_no_kind_is_refused_at_once(vault: Path, 
     # Set the wait long so a redeem that waits shows as a busy answer, not a refusal.
     monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "5")
     capture, schema = _command("capture_source"), schema_module.load_source_schema(vault)
-    with pytest.raises(OpError) as refused:
-        _send(capture, vault, {"title": "Pasted terms", "content": "The terms."}, injected=(schema,))
+    two = {"title": "Pasted terms", "content": "The terms.", "source_kind": "article", "source_type": "book"}
+    with pytest.raises(ValueError, match="source_kind") as refused:
+        _send(capture, vault, two, injected=(schema,))
     ref = refused.value.kept["ref"]
 
-    with _Hold(holder, vault), pytest.raises(OpError) as again:
+    with _Hold(holder, vault), pytest.raises(ValueError, match="source_kind") as again:
         _send(_command("triage_memory"), vault,
               {"ref": ref, "action": "redeem-save", "overrides": {"title": "Pasted terms, again"}})
 
-    assert again.value.code == "SOURCE_KIND_REQUIRED"
+    assert getattr(again.value, "code", None) != "MUTATION_BUSY"
 
 
 def test_an_entry_whose_outcome_nobody_knows_is_not_sent_again(vault: Path) -> None:

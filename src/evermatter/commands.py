@@ -4623,12 +4623,9 @@ def _resolve_source_kind_argument(
 ) -> str:
     """Collapse the two names for the source-kind axis into the kind to file under.
 
-    Neither supplied is refused for an agent and recorded as `unclassified` when no
-    agent is in the loop (`add.capture_kind`).
+    Neither supplied leaves the kind open (`add.capture_kind`).
     """
-    return add_module.capture_kind(
-        vault_root, _supplied_source_kind(source_type, source_kind), unattended=_unattended_capture()
-    )
+    return add_module.capture_kind(vault_root, _supplied_source_kind(source_type, source_kind))
 
 
 def _supplied_source_kind(source_type: str | None, source_kind: str | None) -> str | None:
@@ -4656,13 +4653,6 @@ def _supplied_source_kind(source_type: str | None, source_kind: str | None) -> s
         except source_taxonomy.TaxonomyError as exc:
             raise ValueError(f"INVALID_SOURCE: {exc}") from exc
     return supplied_kind or supplied_type or None
-
-
-def _unattended_capture() -> bool:
-    """Whether an explicit human adapter bound this capture, without a wire flag."""
-    from . import source_taxonomy
-
-    return source_taxonomy.is_human_capture()
 
 
 def _add_source(
@@ -4780,10 +4770,11 @@ def op_add(
         {path, warnings}. On schema violation, raises a structured error
         with code=INVALID_SOURCE, the missing fields, and the reason.
     """
-    return _add_source(
+    kind = _resolve_source_kind_argument(vault_root, source_type, source_kind)
+    out = _add_source(
         vault_root,
         source_schema,
-        kind=_resolve_source_kind_argument(vault_root, source_type, source_kind),
+        kind=kind,
         content=content,
         title=title,
         slug=slug,
@@ -4794,6 +4785,28 @@ def op_add(
         projects=projects,
         raw_protection=raw_protection,
     )
+    if add_module.kind_is_open(kind):
+        pages = source_coverage_module.released_source_paths(vault_root, [out["path"]])
+        _ask_for_open_kind(vault_root, out, pages, kind, {out["path"]: (out["ref"],)})
+    return out
+
+
+def _ask_for_open_kind(
+    vault_root: Path, out: dict, pages: Sequence[str], kind: str | None, source_refs: Mapping[str, Sequence[str]],
+) -> None:
+    """State in a capture's reply that the kind of its saved `pages` is open, with the one call that sets it.
+
+    `kind` is what this call filed under; a real one here was not applied, because the page was already there.
+    """
+    if not (waiting := add_module.open_kind_pages(vault_root, pages)):
+        return
+    out["kind_open"], step = add_module.open_kind_reply(waiting, None if add_module.kind_is_open(kind) else kind)
+    out["next_action"] = " ".join(filter(None, (step, out.get("next_action"))))
+    from . import source_result_attribution
+
+    if source_result_attribution.active():
+        refs = tuple(ref for page in waiting for ref in source_refs.get(page, ()))
+        source_result_attribution.bind(out, refs, paths=(("kind_open",), ("next_action",)))
 
 
 def op_audit(
@@ -11939,7 +11952,7 @@ def op_capture_source(
     hold=true, expected_sha256=...) then send the file with the skill's upload block.
     A Cloud cell without transfer_artifact needs handles. Over stdio,
     send a text file's whole text in content; a binary file cannot be kept there.
-    source_kind is required.
+    Without source_kind the Source is saved, and the reply asks you for its kind.
 
     Args:
         content: Authored text, or supply files or passages.
@@ -12109,7 +12122,8 @@ def op_capture_source(
     # kind keeps its predecessor's.
     kind = (
         None if metadata_only and not named_kind
-        else str(carried["source_type"]) if not named_kind and carried.get("source_type")
+        else add_module.capture_kind(vault_root, str(carried["source_type"]))
+        if not named_kind and carried.get("source_type")
         else _resolve_source_kind_argument(vault_root, source_type, source_kind)
     )
     if upload is not None:
@@ -12264,6 +12278,10 @@ def op_capture_source(
     # presentation step. A custody_only Source is safekeeping, not material a note cites.
     if out.get("mutated") is not False and custody_only is not True:
         out["next_action"] = _SAVE_SOURCE_PRESENTED_NEXT
+    # A new text page has the kind this call resolved. A file or a reused text can be a page that was already
+    # there, and a correction can keep an open kind, so those pages are read.
+    if add_module.kind_is_open(kind) or stores_original or out.get("mutated") is False:
+        _ask_for_open_kind(vault_root, out, cite_as, kind, source_refs)
     return out
 
 
@@ -20409,26 +20427,10 @@ def _note_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
 
 
 def _source_kind_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
-    """The leaf's refusal of a capture whose kind names conflict or that names no kind, or None.
-
-    Only those two are decided here: whether a named kind records a choice depends on the vault's
-    taxonomy, which a queued save could change, so the leaf decides that. A correction keeps its
-    predecessor's kind, which only the leaf reads. The missing-kind refusal lists the kinds with
-    counts taken only over the pages this caller may see, so it carries nothing the caller may not see.
-    """
-    if arguments.get("correction") is not None:
-        return None
+    """The leaf's refusal of a capture whose two kind names conflict, or None."""
     try:
-        supplied = _supplied_source_kind(arguments.get("source_type"), arguments.get("source_kind"))
+        _supplied_source_kind(arguments.get("source_type"), arguments.get("source_kind"))
     except ValueError as error:
-        return error
-    if supplied is not None:
-        return None
-    from .cli_ops import OpError
-
-    try:
-        add_module.capture_kind(vault_root, None, unattended=_unattended_capture())
-    except OpError as error:
         return error
     return None
 
