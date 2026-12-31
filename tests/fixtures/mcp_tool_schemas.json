@@ -60,7 +60,7 @@
             "type": "object"
           },
           "type": "array",
-          "description": "Links to other pages. A plain observation may only cite its Source or Evidence; other links need kind."
+          "description": "Links to other pages, also from a plain observation. If this vault refuses that, set kind."
         },
         "kind": {
           "type": "string",

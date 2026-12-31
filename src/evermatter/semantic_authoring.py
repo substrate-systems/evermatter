@@ -17,7 +17,7 @@ from typing import Any
 
 from . import date_precision, note_types, semantic_kinds, semantic_language_registry
 
-AUTHORING_CONTRACT_VERSION = 14
+AUTHORING_CONTRACT_VERSION = 15
 AUTHORING_CONTRACT_ID = "exomem.semantic-authoring"
 
 #: What the compact bootstrap core serves about page status. It leaves out the migration note for a
@@ -286,9 +286,10 @@ def build_semantic_authoring_contract() -> SemanticAuthoringContract:
             "reserved or punctuation-bearing bracket labels outside category grammar",
         ],
         "relation_rule": (
-            "Compact units do not carry typed unit relations; a provenance link, such as "
-            "the Source it came from, is recorded on the page instead, and any "
-            "other relation uses a canonical note-level relation or the rich form."
+            "Compact units have no `relations:` line. Links that are all provenance, such "
+            "as the Source a unit came from, are recorded on the page. Other links sent "
+            "with a compact unit are stored where stored links are supported; where they "
+            "are refused, use a canonical note-level relation or the rich form."
         ),
     }
     rich = {
@@ -353,7 +354,7 @@ def build_semantic_authoring_contract() -> SemanticAuthoringContract:
             "N or shallower; deeper headings remain in its body."
         ),
         "relation_rule": (
-            "Typed unit relations require the rich form. A `#anchor` target addresses a unit. "
+            "A `relations:` line requires the rich form. A `#anchor` target addresses a unit. "
             "Entity pages admit the same unit writers as compiled pages, and a same-page "
             "`supersedes: [[#anchor]]` edge records a claim-level supersession."
         ),

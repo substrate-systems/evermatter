@@ -646,7 +646,7 @@ class AddObservation(Wire):
     context: str | None = None
     links: list[Link] | None = Field(
         default=None,
-        description="Links to other pages. A plain observation may only cite its Source or Evidence; other links need kind.",
+        description="Links to other pages, also from a plain observation. If this vault refuses that, set kind.",
     )
     kind: str | None = Field(default=None, description="Set it, such as hypothesis, for a claim with a verdict or dates.")
     verdict: str | None = Field(default=None, description="Your judgement in words, such as refuted; never a number. Needs kind.")
