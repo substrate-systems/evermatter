@@ -123,7 +123,6 @@ import logging
 import math
 import os
 import re
-import sqlite3
 import stat
 import sys
 import threading
@@ -1038,8 +1037,8 @@ def audit(
         if run:
             try:
                 findings.extend(recurring_voice_findings(vault_root))
-            except sqlite3.Error:  # a locked or newer print store says nothing about the vault's other findings
-                log.warning("the voice-print store could not be read; recurring voices are unknown", exc_info=True)
+            except Exception:  # noqa: BLE001 — an unreadable print store or undecidable release rules stop no other finding
+                log.warning("recurring voices could not be read; they are unknown", exc_info=True)
                 metadata.setdefault("coverage", {})[RECURRING_UNKNOWN_VOICE] = "unknown"
     with stage('owner_identity') as run:
         if run:

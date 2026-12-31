@@ -504,3 +504,18 @@ def test_an_unread_print_store_leaves_the_rest_of_the_audit(prints_on: Path, pol
 
     assert report.findings == []
     assert report.metadata["coverage"]["recurring_unknown_voice"] == "unknown"
+
+
+def test_release_rules_that_cannot_be_read_leave_the_rest_of_the_audit(prints_on: Path, monkeypatch) -> None:
+    """Defect: release rules that cannot be decided fail the whole audit, and with it the attention list."""
+    from evermatter.governance import egress
+
+    def unavailable(*_args, **_kwargs):
+        raise RuntimeError("release rules unavailable")
+
+    monkeypatch.setattr(egress, "release_walk_filter", unavailable)
+
+    report = audit.audit(prints_on, categories=["recurring_unknown_voice"])
+
+    assert report.findings == []
+    assert report.metadata["coverage"]["recurring_unknown_voice"] == "unknown"
