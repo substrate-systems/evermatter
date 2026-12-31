@@ -1528,6 +1528,110 @@ def test_a_fenced_connector_gets_the_answer_for_a_repeated_link(tide, tmp_path, 
     assert state() == held
 
 
+_LEDGER_ID = "7a1e2b3c-4d5e-4f60-8a9b-0c1d2e3f4a5b"
+_LEDGER = "Knowledge Base/Notes/Observations/quiet-ledger.md"
+_CLOSED_LINKS = (
+    "[[Quiet Ledger]]", f"[[{_LEDGER}|the book]]", "[[Dusk Book]]", "[[quiet-ledger#^one]]", _LEDGER,
+    f"exomem://memory/{_LEDGER_ID}", "[[No Such Page]]",
+)
+_LINKED_PAGES = {
+    _TIDE: (
+        "---\ntitle: Tide\ntype: insight\nstatus: active\n"
+        "exomem_id: 00000000-0000-4000-8000-000000000102\n---\n\n# Tide\n\n## Claim\n- id: pier\n"
+        + "".join(f"- relations: supports: {link}\n" for link in ("[[Open Chart]]", *_CLOSED_LINKS))
+        + "\nThe pier floods.\n\n## Relations\n\n- links_to [[Open Chart]]\n"
+    ),
+    _LEDGER: (
+        "---\ntitle: Quiet Ledger\naliases: [Dusk Book]\ntype: insight\nstatus: active\ntags: [secret]\n"
+        f"exomem_id: {_LEDGER_ID}\n---\n\n# Quiet Ledger\n\n## Claim\n- id: one\n\nThe book is closed.\n"
+    ),
+    "Knowledge Base/Notes/Observations/open-chart.md": (
+        "---\ntitle: Open Chart\ntype: insight\nstatus: active\n"
+        "exomem_id: 00000000-0000-4000-8000-000000000109\n---\n\n# Open Chart\n\nTwo high tides.\n"
+    ),
+}
+
+
+@pytest.fixture(params=["file", "store"])
+def guest_editor(request, tmp_path, monkeypatch):
+    """A vault in each mode, and a caller that may edit its notes and may not read the page tagged `secret`."""
+    from granted_writer import grant_writer
+
+    if request.param == "file":
+        root = request.getfixturevalue("vault")
+        for rel, text in _LINKED_PAGES.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_bytes(text.encode())
+    else:
+        root = request.getfixturevalue("served")
+        bound = request.getfixturevalue("writer")
+        write.commit(bound, write.StoreChange(
+            write.Origin.GOVERNED, "Record the pages.",
+            puts=tuple(write.PagePut(rel, text.encode()) for rel, text in _LINKED_PAGES.items()),
+        ))
+        projector.Projector(root, run=lambda work: work(bound)).run_pass()
+    restrict_external(root, 'tags: ["secret"]')
+    inbox = "Knowledge Base/Notes/Inbox"
+    (root / inbox).mkdir(parents=True, exist_ok=True)
+    guest = grant_writer(root, tmp_path, monkeypatch, writable_paths=["Notes/**"], capture_paths=[inbox],
+                         protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"], assign_public_vocabulary=True)("external")
+    return root, guest
+
+
+def _pier_update(root, **fields):
+    page = commands.op_read_memory(root, path=_TIDE)
+    unit = next(unit for unit in semantic_index.selected_parent_index_state(root, _TIDE).document.units
+                if unit.anchor == "pier")
+    return dict(path=_TIDE, unit_ref=unit.unit_ref, expected_fingerprint=unit.fingerprint,
+                expected_hash=page["content_hash"], content="The pier floods at spring tide.",
+                **{"operation": "update", "kind": "claim", "category": "claim", **fields})
+
+
+def test_an_update_reply_names_in_dropped_links_only_the_pages_that_the_caller_reads(guest_editor):
+    root, guest = guest_editor
+    line = "- relations: supports: "
+    with request_scope(owner_principal(surface="mcp")):
+        owned = commands.op_observe_memory(root, **_pier_update(root, operation="validate"))
+    assert [item["target"] for item in owned["relations_dropped"]] == ["[[Open Chart]]", *_CLOSED_LINKS]
+    assert "supports: [[Quiet Ledger]]" in owned["outcome"]
+
+    with request_scope(guest):
+        body = commands.op_read_memory(root, path=_TIDE)["body"]
+        read = [text.removeprefix(line) for text in body.splitlines() if text.startswith(line)]
+        compact = {"kind": "observation", "category": "finding"}
+        replies = [
+            commands.op_observe_memory(root, **_pier_update(root, operation="validate", **compact)),
+            commands.op_observe_memory(root, **_pier_update(root, operation="validate")),
+            commands.op_observe_memory(root, **_pier_update(root)),
+        ]
+    assert read == ["[[Open Chart]]", *[egress.UNAVAILABLE_REFERENCE] * len(_CLOSED_LINKS)]
+    for reply in replies:
+        assert reply["relations_dropped"] == [{"kind": "supports", "target": target} for target in read]
+        assert f"{len(read)} relations" in reply["outcome"] and "supports: [[Open Chart]]" in reply["outcome"]
+        shown = json.dumps([reply["relations_dropped"], reply["outcome"]])
+        assert not [name for name in ("Ledger", "ledger", "Dusk", _LEDGER_ID, "No Such") if name in shown]
+    assert [reply["mutated"] for reply in replies] == [False, False, True]
+
+
+@pytest.mark.parametrize("guest_editor", ["file"], indirect=True)
+def test_a_replayed_update_shows_the_dropped_links_as_the_first_reply_did(guest_editor):
+    from evermatter import writer_lease
+
+    root, guest = guest_editor
+    command = next(item for item in commands.PRODUCT_COMMANDS if item.name == "observe_memory")
+    with request_scope(guest):
+        update = _pier_update(root)
+        first, again = (
+            writer_lease.invoke_command(command, root, **update, idempotency_key="pier", response_detail="legacy")
+            for _ in range(2)
+        )
+    assert again["relations_dropped"] == first["relations_dropped"] == [
+        {"kind": "supports", "target": target}
+        for target in ("[[Open Chart]]", *[egress.UNAVAILABLE_REFERENCE] * len(_CLOSED_LINKS))
+    ]
+    assert again["outcome"] == first["outcome"]
+
+
 def _correction(root, anchor="log", content="Read the log."):
     """A curation plan with one correction of an observation on the page."""
     [unit] = [unit for unit in semantic_index.selected_parent_index_state(root, _TIDE).document.units
