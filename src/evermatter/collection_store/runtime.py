@@ -35,6 +35,7 @@ from typing import Any, NamedTuple
 from .. import (
     call_spans,
     foreground_priority,
+    held_fs,
     mutation_lock,
     read_gate,
     request_budget,
@@ -1551,7 +1552,7 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
     # The store checks what only it can see, such as the target of a reference, so a new store collection's manifest is
     # validated where its create runs. Without that service it is validated in process, as before.
     new_manifest = (proof.marker is not None and arguments.get("action") == "validate"
-                    and arguments.get("collection") is None and store_manifest(root, arguments))
+                    and arguments.get("collection") is None and summary_create(root, arguments))
     if proof.marker is not None or summary:
         # Only a vault with a store, or a summary create that may enrol one, pays for the store libraries.
         from . import connection
@@ -2021,30 +2022,44 @@ def summary_create(root, arguments):
     Only classifies: a manifest that does not parse keeps its existing route, whose own
     validation reports it.
     """
-    manifest = _sent_manifest(root, arguments)
-    return manifest is not None and manifest.view_mode == "summary"
-
-
-def store_manifest(root, arguments):
-    """Whether the call carries the manifest of a collection that keeps its rows in the store. Only classifies."""
-    from .. import structured_collections as collections
-
-    manifest = _sent_manifest(root, arguments)
-    return manifest is not None and manifest.storage.strategy == collections.SQLITE_STORAGE
-
-
-def _sent_manifest(root, arguments):
     from .. import structured_collections as collections
 
     path, text = arguments.get("manifest_path"), arguments.get("manifest_text")
     if not isinstance(path, str) or not isinstance(text, str):
-        return None
+        return False
     # A manifest that names no id gets one at create, so classify it as create will see it.
     text = collections.assign_missing_id(text)[0]
     try:
-        return collections.parse_manifest_bytes(Path(root), path, text.encode())
+        return collections.parse_manifest_bytes(Path(root), path, text.encode()).view_mode == "summary"
     except Exception:  # noqa: BLE001 - classification only
+        return False
+
+
+def create_look_up(vault_root, arguments):
+    """The read that a create in a served store needs (``Command.look_up_first``), or None for any other call.
+
+    A create checks every file declaration of the vault. The walk that finds them grows with the vault, so the
+    thread that sends the create runs it, and the store thread then only reads the manifests that it names. A row
+    save that may start its collection (``creates_from_row``) looks its title up in the same listing.
+    """
+    from .. import automatic_collection, save_answer
+    from .. import structured_collections as collections
+    from . import authority
+
+    root = Path(vault_root).resolve()
+    creates = automatic_collection.creates_from_row(
+        arguments.get("action"), arguments.get("collection"), arguments.get("new_collection")
+    ) or (arguments.get("action") == "create" and summary_create(root, arguments))
+    if not creates or not served(root):
         return None
+    try:
+        if authority.read_marker(root) is None:
+            return None  # A vault without a store creates files, or refuses the enrolment.
+    except (connection.CollectionStoreError, held_fs.HeldFsError, OSError):
+        return None  # The create itself says what is wrong with the marker.
+    path = arguments.get("manifest_path")
+    save_answer.note_create(collections._reference_key(root, path) or path if isinstance(path, str) else None)
+    return collections.declarations_look_up(root)
 
 
 def served_create(vault_root, arguments, facade_profile=None):
@@ -2613,6 +2628,8 @@ class StoreServer:
         self._derived_retry = DERIVED_RETRY_SECONDS
         self._views_after = None  # where the current pass over pending views continues
         self._views_passes = 0  # completed passes since the last maintenance wake
+        self._views_look_at = 0.0  # when to read the pending rows again after only unpublishable ones were left
+        self._views_stopped = frozenset()  # collections whose unpublishable views were logged
         self._views_owed = False  # a publication pass that a wake or a yielding tick left unstarted
         self._edit_back = None  # this store's edit-back settle state, made at its first views tick
         self._edit_handle = None
@@ -5757,6 +5774,7 @@ class StoreServer:
             return min(wait, projection_wait, IMPORT_IDLE_SECONDS)
         try:
             from . import history
+            from . import views as view_files  # `views` is this tick's edit-back switch
 
             # Every file-held input of a history release, not the policy alone: no census render repairs the rest.
             inputs = history.release_inputs(self.root)
@@ -5767,9 +5785,18 @@ class StoreServer:
                     inputs = self._write(writer.invalidate_history_pages)
                     self._history_policy = (*self._store_ids(writer.connection), inputs,
                                             *chain.recorded_head(writer.connection))
-            with connection.store_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
-                if reader.execute("SELECT 1 FROM projection_state WHERE state='pending' LIMIT 1").fetchone() is None:
-                    self._views_after, self._views_passes = None, 0
+                self._views_look_at = 0.0  # the pages queued just now are due, whatever the last idle look found
+            if queued and not owed and self._views_passes >= 2 and time.monotonic() < self._views_look_at:
+                return min(wait, IMPORT_IDLE_SECONDS)  # only files that can never be written, and no write since
+            if self._views_after is None:
+                # A pass under way goes on from its place without reading every pending row again.
+                with connection.store_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
+                    publishable, unpublishable = view_files.pending_views(reader)
+                self._say_views_stopped(unpublishable)
+                if not publishable:
+                    # A write starts at pass 0 again. A row that something else queues waits for the later look.
+                    self._views_passes = 2 if unpublishable else 0
+                    self._views_look_at = time.monotonic() + IMPORT_RETRY_SECONDS
                     return min(wait, IMPORT_IDLE_SECONDS)
             if not starved and self._aside():
                 # Leave the pass where it is and owed, so it stays views work, and keep this tick's age, so
@@ -5814,6 +5841,15 @@ class StoreServer:
             if self._views_passes == 0:
                 self._views_owed = True
         return min(wait, 0.0 if self._views_after is not None or self._views_passes < 2 else IMPORT_RETRY_SECONDS)
+
+    def _say_views_stopped(self, stopped):
+        """Log once per collection that its pending views are not tried; inspect and doctor say it too."""
+        from . import views
+
+        for cid, (_count, fault) in stopped.items():
+            if cid not in self._views_stopped:
+                logger.warning("collection %s: %s", cid, views.refused_sentence(fault))
+        self._views_stopped = frozenset(stopped)
 
     def _idle_released(self):
         """Whether this process released the lease on idle and has not taken it again.

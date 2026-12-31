@@ -1812,12 +1812,14 @@ def project(
     options: Mapping[str, Any] | None = None,
     withheld_paths: frozenset[str] = frozenset(),
     compact: bool = False,
+    query_norm: str | None = None,
 ) -> dict[str, Any] | None:
     """The single serializer: render `payload` at `level`, or `None` for L0.
 
     `decision` supplies `rule_ids`/`options` when present; the explicit
     keywords exist so the projector can be exercised without constructing a
-    whole `Decision`.
+    whole `Decision`. `query_norm` lets the compact cut leave half a link out; None, for a caller
+    with restrictions, keeps the cut as it is (`find_results.whole_links_for_caller`).
     """
     if decision is not None:
         rule_ids = rule_ids or decision.rule_ids
@@ -1885,9 +1887,11 @@ def project(
     if decision is not None and decision.release_strip:
         out = bridges.strip_provenance(out, decision.release_strip)
     if compact and resolved_kind == "hit" and "excerpt" in out:
-        # Cut AFTER every strip above, so a compact excerpt is a prefix of the one full mode releases.
+        # Make the compact cut from the excerpt full mode releases, after every strip above.
         # Cutting first could end inside an identity the strip removes whole, and leave half of it.
-        excerpt = _excerpt_of(str(out["excerpt"]), COMPACT_HIT_EXCERPT_MAX)
+        from ..find_results import compact_excerpt
+
+        excerpt = compact_excerpt(str(out["excerpt"]), COMPACT_HIT_EXCERPT_MAX, query_norm)
         if excerpt:
             out["excerpt"] = excerpt
         else:
@@ -1899,6 +1903,7 @@ def project_hits(
     hits: Sequence[Any],
     *,
     compact: bool = False,
+    query_norm: str | None = None,
     withheld_paths: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Serialize a released candidate list — the only path out of `op_find`.
@@ -1916,6 +1921,7 @@ def project_hits(
             level,
             decision=decision,
             compact=compact,
+            query_norm=query_norm,
             withheld_paths=withheld_paths,
         )
         if projected is not None:
@@ -5017,12 +5023,14 @@ def _bound_operation_decides_as(root: Path, policy: Policy, who: RequestPrincipa
 def _release_admission_identity(
     root: Path, policy: Policy, who: RequestPrincipal, purpose: str | None,
     grants_hash: str, tombstones: frozenset[str], *, within_request: bool = False,
+    lineage: tuple | None = None,
 ) -> tuple | None:
     """Name every non-page dependency of a publishable release verdict.
 
     `within_request` names the classes of one set that a request decides for itself and publishes nowhere,
     so a bound writer and an empty policy, whose live collection state a publication cannot name, may have
     them: a page that the class route serves is not collection-relevant (`page_admission.simple_page`).
+    `lineage` is what the caller knows of the inherited classes; without it they are read here.
     """
     # Sessions read time; writers and empty policies can read live collection ownership.
     if (policy.blocked or not who.resolved
@@ -5038,7 +5046,7 @@ def _release_admission_identity(
         boundary = connector_boundary.admission_identity(root, who)
     except connector_boundary.BoundaryUnavailable:
         return None
-    if (lineage := _lineage_identity(root, policy)) is None:
+    if lineage is None and (lineage := _lineage_identity(root, policy)) is None:
         return None
     return ("release", str(root), policy.fingerprint, grants_hash, who.audience_id,
             purpose, boundary, tombstones, *lineage, *_access_identity(root, who))
@@ -5212,6 +5220,43 @@ def _frozen_release_identity(identity: tuple | None) -> str | None:
     return json.dumps(
         _freeze_identity_value((*identity, 2)), sort_keys=True, separators=(",", ":"), ensure_ascii=False,
     )
+
+
+def rules_limit_caller(vault_root: Path) -> bool:
+    """Whether the policy may withhold a page from the request's caller: a rule names it, or the policy does not compile.
+
+    An owner whom a rule names passes `caller_restricted`, which asks about the connection and marked originals only.
+    """
+    who = effective_principal()
+    policy, _release_gate_active = gate_state(Path(vault_root), principal=who)
+    return policy.blocked or any(rule.audience == who.audience_id for rule in policy.rules)
+
+
+def counted_pages(vault_root: Path, pages: Callable[[], Iterable[str]]) -> frozenset[str] | None:
+    """The pages of `pages` whose text a count may cover for the request's caller, or None when it may cover them all.
+
+    For a count or a list of names that no later check of a hit corrects, where the reader has no released set. The
+    policy answers first: while it compiles, no rule of it withholds a page from an unrestricted owner whom no rule
+    names. The store's own answer is no proof, because it releases every page to the owner under any policy. Another
+    caller, or an owner whom a rule names, gets a decision for each page; the loop stops early only where the read
+    has a checkpoint of its own (`request_budget.checking`). A page withheld for its own state, such as a bridge note without an approved release, is not seen here.
+    """
+    root = Path(vault_root)
+    who = effective_principal()
+    gone = lifecycle.tombstoned_paths(root)
+    if (not caller_restricted(root, principal=who) and not rules_limit_caller(root)
+            and (not gone or not any(lifecycle.is_tombstoned_in(gone, path) for path in pages()))):
+        return None
+    wanted = tuple(pages())
+    keep = page_release_filter(root, principal=who, pages=wanted)
+    if keep is None:
+        return None
+    counted = set()
+    for path in wanted:
+        request_budget.checkpoint()
+        if keep(path):
+            counted.add(path)
+    return frozenset(counted)
 
 
 def page_release_filter(
@@ -9197,7 +9242,7 @@ def _postfilter(
         from ..write_intake import with_unsettled_writes
 
         # A recall reply names the caller's saves that are not confirmed, as a save reply does.
-        cleaned = with_unsettled_writes(vault_root, cleaned)
+        cleaned = with_unsettled_writes(vault_root, cleaned, recall=True)
     return (canonical_governance._seal_metadata_projection(cleaned, metadata_evidence)
             if metadata_evidence is not None else cleaned)
 
@@ -9430,6 +9475,10 @@ _METADATA_ONLY_COMMANDS: frozenset[str] = frozenset(
         "configure_memory",
         "memory_settings",
         "bootstrap",
+        # Reads a public video site and its own disposable captions, never a vault page.
+        "search_public_transcripts",
+        # Reads one public page and its own disposable replies, never a vault page.
+        "read_public_page",
         "connect_memory",
         # Governance inspection returns policy ids/counts only; authoring
         # returns receipt-backed mutation metadata, never vault content.
@@ -10310,6 +10359,21 @@ def release_among(
         vault_root, wanted, False, policy=policy, who=who, purpose=purpose,
         tombstones=tombstones, identity=identity, scalar=scalar, minimum_level=level,
     ).items() if allowed)
+
+
+def release_identity(vault_root: Path) -> tuple | None:
+    """What decides `release_among` for this caller besides the snapshot, or None when it cannot be named.
+
+    An answer of `release_among` may stay under it in the memo of the snapshot that it was read from. That
+    snapshot fixes the pages and the classes they inherit, so neither is named. Without an identity, as in an
+    authorization session, whose rights can end at any moment, the caller asks again.
+    """
+    policy = policy_module.load(vault_root)
+    who = effective_principal()
+    return _release_admission_identity(
+        vault_root, policy, who, _declared_purpose(vault_root, who, None), _grants_hash(policy),
+        lifecycle.tombstoned_paths(vault_root), within_request=True, lineage=(),
+    )
 
 
 def release_strip_resolver(

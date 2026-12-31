@@ -7,6 +7,7 @@ the test's own, then lets the change land.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sqlite3
@@ -17,25 +18,33 @@ from types import SimpleNamespace
 
 import pytest
 from test_browse_listing_pages import _deny_unrelated_folder_to_owner
+from test_read_door_on import on  # noqa: F401
 from test_vault_store_availability import LEASE_ENV, _enter_store_mode
+from test_vault_store_rederive import settle_to_the_end
 
 from evermatter import (
     access,
+    agenda,
     call_ledger,
     cli_ops,
     client_saves,
     commands,
     connected_sources,
+    context_refs,
     find,
     foreground_priority,
     foreground_signal,
+    freshness,
     listing_cache,
     memory_refs,
+    page_names,
     read_door,
     read_door_control,
+    read_door_release,
     read_door_serve,
     read_engine_client,
     read_gate,
+    readiness,
     recall_canary,
     request_budget,
     reserved_paths,
@@ -70,6 +79,7 @@ OTHER = "Knowledge Base/Notes/Insights/deploy.md"
 #: The redaction of this credential is what makes a receipt due.
 TEXT = "---\ntype: insight\ntitle: Deploy\n---\n\n# Deploy\n\nAuthorization: Bearer " + "abcdef0123456789" * 3 + "\n"
 SERVED = ("store", "instance", 7)
+PAGE_REF = "evermatter://memory/00000000-0000-4000-8000-0000000000a1"
 
 
 @pytest.fixture
@@ -96,14 +106,34 @@ def ask(vault, tmp_path, monkeypatch):
     receipts, frames, attempts = [], [], []
     emit = egress.emit_boundary_receipt
 
+    def fake_store_evidence(root, answer, **_):
+        # These wire stand-ins have no Rust store. The real verifier's version and identity checks have their own tests.
+        proof = read_door_release.Records()
+        for record in answer.records:
+            path = record["path"]
+            proof.paths.add(path)
+            if record.get("whole"):
+                proof.whole.add(path)
+            if identity := page_names.read_identity(root, path):
+                proof.by_name[identity.id].add(path)
+            if path == PAGE:
+                proof.by_name[context_refs.stored(PAGE_REF)].add(path)
+            if unit := record.get("unit"):
+                proof.by_name[context_refs.stored(unit)].add(path)
+        return proof
+
+    monkeypatch.setattr(read_door_release, "read", fake_store_evidence)
+
     def asked(name, arguments, reply, records=(), meanwhile=lambda: None, before_append=lambda: None, spare=60,
-              shadow=False, sampled=False, confirms=False, intents=()):
+              shadow=False, sampled=False, confirms=False, intents=(), refusal=None):
         with principal.request_scope(principal.owner_principal(surface="mcp")):
             answer = reply(ready[name]) if callable(reply) else reply
 
             def request(_operation, args, **frame):
                 frames.append({"args": args, **frame})
                 meanwhile()
+                if refusal is not None:
+                    return read_engine_client.EngineReply("not_served", refusal, None)
                 return read_engine_client.EngineReply(
                     "served", None, answer, records=list(records), intents=list(intents))
 
@@ -157,6 +187,56 @@ def test_a_reply_of_the_engine_leaves_scrubbed_and_receipted(door):
     way, reply, receipts = door()
     assert way == "served" and "# Deploy" in str(reply) and "abcdef0123456789" not in str(reply)
     assert len(receipts) == 1
+
+
+def test_an_engine_refusal_for_linked_pages_goes_back_to_the_worker(on, door, vault, monkeypatch):  # noqa: F811
+    """Catches a page with stored links whose reply the caller gets without them, once the engine has refused it."""
+    from test_read_door_on import mcp
+
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.vault_store import relationships, write
+
+    for name in LEASE_ENV:
+        monkeypatch.delenv(name, raising=False)
+    _enter_store_mode(vault)
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(vault, handle)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Link the two pages.",
+            puts=(write.PagePut(PAGE, b"---\ntype: insight\ntitle: Ship\n---\n\n# Ship\n\n- [rule] Ship on Friday. ^ship\n"),),
+            relationship_change=relationships.Change(
+                actor="owner", identities=(relationships.UnitIdentity("ship", PAGE, "ship"),),
+                added=(relationships.Relationship("ship-link", "ship", "supports", target_page_path=OTHER),),
+            ),
+        ))
+        # The links are read only once the store has recorded the running parser.
+        settle_to_the_end(vault, writer)
+    way, reply, receipts = door(OTHER, refusal="link_page")
+    assert (way, reply, receipts) == ("link_page", None, [])
+
+    command = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    from_the_worker = []
+
+    def engine(attempt):
+        attempt.reason, refused, _ = door(OTHER, refusal="link_page")
+        return refused
+
+    def worker():
+        with principal.request_scope(principal.owner_principal(surface="mcp")):
+            from_the_worker.append(writer_lease.invoke_command(command, vault, path=OTHER))
+        return mcp(from_the_worker[-1])
+
+    async def scenario():
+        async with on:
+            on.engine, on.worker = engine, worker
+            worker()
+            # `read` asserts that the caller gets this reply, whole.
+            assert await on.read(gets=from_the_worker[0]) == "link_page"
+            assert on.in_door == on.in_worker == ["read_page"]
+
+    asyncio.run(scenario())
+    incoming = from_the_worker[-1]["stored_links"]["incoming"]
+    assert (incoming["total"], incoming["items"][0]["source_path"]) == (1, PAGE)
 
 
 @pytest.mark.parametrize(("stop", "reason"), [
@@ -236,6 +316,85 @@ def test_only_a_read_that_repeats_a_comparison_waits_for_the_titles(vault, monke
     assert cold in _workers_marks(vault, PAGE, again=True) and waits == [find.COMPARED_TITLES_SECONDS], "one wait for both parts"
     monkeypatch.setattr(find, name, wait)
     assert cold not in _workers_marks(vault, PAGE, again=True)
+
+
+@pytest.mark.parametrize("stored", (False, True), ids=("files", "store"))
+def test_only_a_recall_that_repeats_a_comparison_waits_for_the_titles_and_then_has_its_own_time(vault, monkeypatch, stored):
+    """Catches a wrong recall that nobody ever judges, because each save makes the worker's table of titles old and the second
+    read comes before the next one. And a caller who waits for a table, and a wait that takes the recall's own time."""
+    page = vault / PAGE
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text(TEXT, encoding="utf-8")
+    if stored:
+        monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+        _enter_store_mode(vault)
+    else:
+        freshness.rebaseline(vault)  # a table is current only where the watcher keeps the list of files
+    waits, wait = [], find.await_query_resolver_build
+    monkeypatch.setattr(find, "await_query_resolver_build", lambda root, seconds: waits.append(
+        (seconds, request_budget.current())) or wait(root, seconds))
+    monkeypatch.setattr(find, "_schedule_query_resolver_rebuild", lambda root, optional=True, schedule=find._schedule_query_resolver_rebuild:
+                        None if optional else schedule(root, optional=False))
+    find._RESOLVER_CACHE.clear()
+
+    def recall(again):
+        """Whether the table is there afterwards, and whether the recall says how long it waited for it."""
+        marks = []
+        token, left = read_door._AGAIN.set(again), read_door._LEFT.set(marks)
+        try:
+            with principal.request_scope(principal.owner_principal(surface="mcp")):
+                commands.op_activate_context(vault, turn="How do we deploy?")
+        finally:
+            read_door._LEFT.reset(left)
+            read_door._AGAIN.reset(token)
+        return (find.borrow_query_resolver(vault, schedule_rebuild=False) is not None,
+                any(mark.startswith(read_door.WAITED) for mark in marks))
+
+    assert (recall(b""), waits) == ((False, False), []), "a caller's own recall"
+    assert (recall(b"anew"), waits) == ((True, True), [(find.COMPARED_TITLES_SECONDS, None)]), "the second read of a pair"
+    assert recall(b"again") == (True, False) and len(waits) == 1, "the table is there"
+
+
+def test_any_reader_that_borrows_no_current_table_of_titles_tells_the_shadow_once(vault, monkeypatch):
+    """Catches a right recall of the engine that counts as wrong, because a part of the worker's recall went without the
+    titles and nobody had told that part to say so."""
+    freshness.rebaseline(vault)
+    monkeypatch.setattr(find, "_schedule_query_resolver_rebuild", lambda root, optional=True, schedule=find._schedule_query_resolver_rebuild:
+                        None if optional else schedule(root, optional=False))
+    find._RESOLVER_CACHE.clear()
+
+    def marks():
+        found = []
+        token = read_door._LEFT.set(found)
+        try:
+            for schedule in (True, False):
+                find.borrow_query_resolver(vault, schedule_rebuild=schedule)
+        finally:
+            read_door._LEFT.reset(token)
+        return found
+
+    assert marks() == [read_door.mark({"kind": read_door.COLD_LEADS})]
+    assert find.await_query_resolver_build(vault, 60) is not None and marks() == []
+
+
+@pytest.mark.parametrize("again", [b"", b"anew"], ids=["a-callers-own", "the-second-read"])
+def test_a_recall_that_nobody_waits_for_has_the_time_of_a_whole_request(vault, monkeypatch, again):
+    """Catches a recall that nobody ever judges, because the worker cuts it short each time and its second read has no more
+    time than its first. And a caller who waits longer than the time that is set for a recall."""
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    monkeypatch.setenv(request_budget.ACTIVATION_BUDGET_ENV_VAR, "2")
+    had, prepare = [], agenda.prepare
+    monkeypatch.setattr(agenda, "prepare", lambda *args: had.append(request_budget.current().seconds) or prepare(*args))
+    whole = request_budget.budget_seconds()
+    for bound in (None, request_budget.RequestBudget(seconds=whole)):  # as over REST, and as over MCP
+        token, budget = read_door._AGAIN.set(again), request_budget.set_current(bound)
+        try:
+            with principal.request_scope(principal.owner_principal(surface="mcp")):
+                commands.op_activate_context(vault, turn="How do we deploy?")
+        finally:
+            request_budget.reset_current(budget)
+            read_door._AGAIN.reset(token)
+    assert had == pytest.approx([whole, whole] if again else [request_budget.ACTIVATION_DOOR_BUDGET_SECONDS, 2.0])
 
 
 def test_a_read_that_only_the_shadow_repeats_leaves_no_sign_of_use(vault, tmp_path, monkeypatch):
@@ -657,6 +816,29 @@ def _shorten_unrelated_folder_for_owner(vault):
     rule.write_text(rule.read_text(encoding="utf-8").replace("ceiling: 0", f"ceiling: {egress.RELEASE_FLOOR}"), encoding="utf-8")
 
 
+@pytest.mark.parametrize("why", ["warming citation", "correction hop"])
+def test_a_page_released_in_part_goes_back_without_a_mark_that_only_the_door_has(ask, vault, why):
+    """Catches a hand-back that counts as a page which only the door kept back, while the worker shows the same page."""
+    asked = PAGE if why == "warming citation" else OTHER
+
+    def read(rule):
+        def reply(command):
+            shown = command.leaf(vault, path=asked)
+            return {**shown, "cited_by": {"state": "warming"}} if asked == PAGE else shown
+
+        intents = [] if asked == PAGE else [{"kind": "correction_check", "path": PAGE}]
+        way, _, receipts = ask("read_memory", {"path": asked}, reply, [{"path": path} for path in {asked, PAGE}],
+                               meanwhile=lambda: rule(vault), intents=intents, sampled=True)
+        return way, receipts, ask.attempts[-1].kept_back
+
+    assert read(_shorten_unrelated_folder_for_owner) == ("released_in_part", [], {})
+    marks = _workers_marks(vault, PAGE)
+    assert not any(mark.startswith(f"{read_door.WITHHELD}:") for mark in marks), "the worker shows this page"
+    way, receipts, kept_back = read(_deny_unrelated_folder_to_owner)
+    assert (way, receipts, list(kept_back.values())) == ("withheld", [], ["withheld $.records[]"])
+    assert kept_back.keys() <= _workers_marks(vault, PAGE), "both keep back a page that may not leave at all"
+
+
 @pytest.mark.parametrize("stored", [False, True], ids=["files", "store"])
 @pytest.mark.parametrize(("rule", "closes"), [
     (None, False), (_exclude_unrelated_folder, True), (_deny_unrelated_folder_to_owner, True),
@@ -914,6 +1096,23 @@ def test_a_query_waits_for_the_saves_of_its_login_and_python_answers_when_they_t
     assert ask("record_memory", QUERY, reply, spare=0)[0] == "saves_pending" and ask.frames == []
     runtime_state.vault_file(runtime_state.SAVES_FILE, vault).unlink()
     assert ask("record_memory", QUERY, reply)[0] == "saves_unknown"
+
+
+@pytest.mark.parametrize(("arguments", "way"), [
+    ({"action": "inspect"}, "full_list"), ({"action": "inspect", "collection": CID}, "args_unported"),
+    ({"action": "query", "query": {"version": 1, "sql": "SELECT 1"}}, "args_unported_query"),
+    ({"action": "query", "query": {"version": 1, "describe": {}}}, "args_unported_query"),
+    ({"action": "find_title", "title": "Gannet", "continuation": "c1.junk"}, "title_names"),
+    ({**QUERY, "limit": 0, "expand_children": False}, "it took a place"),
+])
+def test_a_query_that_the_engine_never_answers_does_not_wait(ask, monkeypatch, arguments, way):
+    """Catches a caller who waits for a save, a place and the engine, only to be sent to the worker."""
+    def slot(*_args, **_how):
+        raise read_door_serve.Pass("it took a place")
+
+    monkeypatch.setattr(read_door_serve, "_slot", slot)
+    # The server hands over each published default too.
+    assert ask("record_memory", {**read_door_serve._defaults("record_memory"), **arguments}, {})[0] == way
 
 
 def test_a_read_during_which_the_lease_coordinator_fails_is_counted_under_its_name(ask):

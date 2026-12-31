@@ -38,6 +38,7 @@ from evermatter import (
     bootstrap_core,
     commands,
     context_views,
+    domain_profiles,
     due_state,
     epistemic_graph,
     find,
@@ -161,7 +162,12 @@ QUESTIONS: dict[str, list[dict[str, Any]]] = {
     "ask_memory": [
         {"query": SECRET}, {"query": "harbour quay", "detail": "full"}, {"query": SECRET, "result_level": "unit"},
         {"query": "words", "relation_of": OPEN}, {"query": "words", "tags": ["quays"]}, {"query": "words", "projects": ["tides"]},
-        {"query": "loose words", "scope": "all", "widen_outside_kb": True}, {"query": "Shared Title"}],
+        {"query": "loose words", "scope": "all", "widen_outside_kb": True}, {"query": "Shared Title"},
+        # The counts of a list of statements: whole, widened, and by the categories in use.
+        {"query": "", "result_level": "unit", "list_categories": True},
+        {"query": "", "result_level": "unit", "categories": ["decision"], "limit": 1},
+        {"query": "", "result_level": "unit", "categories": ["decision"], "limit": 1, "widen_categories": True},
+        {"query": "", "result_level": "unit", "categories": ["decisoin"]}],
     "bootstrap": _sections(),
     "activate_context trigger=user_turn": _each("turn", TURNS),
     "activate_context trigger=task_refresh": _each("turn", TURNS[:1]),
@@ -268,6 +274,8 @@ UNMOVED = {
     **_all("it needs a part that no test machine has: a signing key, vectors, a store of originals or a model of faces",
            "transfer_artifact operation=download", "review_memory mode=contradiction", "manage_faces action=status",
            *_of("maintain_memory", "mode", "convert-originals", "markdown-originals")),
+    "search_public_transcripts": "it asks a public site, which no test does; test_video_research.py closes the folder of a saved video",
+    "read_public_page": "it reads a page of a public site and never one of the vault, and a test server holds no key for it",
     "record_memory action=find_title": "it looks up only a collection that indexes its titles",
 }
 #: The same for a vault with a store.
@@ -462,7 +470,8 @@ def test_no_reading_mode_tells_a_closed_folder_from_none(
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     monkeypatch.setattr(calls, "_reset", lambda: None)  # A running service keeps what it holds between two calls.
     monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
-    monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 30.0)  # A busy machine overruns the shipped limit.
+    monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 30.0)  # A busy machine overruns the shipped limits.
+    monkeypatch.setattr(domain_profiles, "SESSION_REPLACEMENT_SECONDS", 30.0)
     vaults = _twins(tmp_path, "readonly: []\n", _shut(vault_backend), _beside())
     _with_pictures(vaults)
     # The layout of a vault stays as it is from here, so it is read once: each look at it opens the store, and a call takes many.

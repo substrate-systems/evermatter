@@ -1545,6 +1545,8 @@ def test_a_source_reply_names_the_send_that_holds_the_file(upload_env, tmp_path,
                 "upload_files", {"lane": "source", "expected_sha256": digest})).structured_content
             attachments, send, save = reply["next"]
             assert "files" in attachments["text"] and "save_source" in attachments["text"]
+            # A client without the Evermatter skill has no upload block: a text file still gets in, as `content`.
+            assert "No Evermatter skill" in send["text"] and "`content` of save_source" in send["text"]
             url, request = send_request(reply["send"], original, lane=reply["lane"])
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=receiver)) as http:
                 sent = await http.post(url, **request)

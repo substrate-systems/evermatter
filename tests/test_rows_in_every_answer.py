@@ -60,7 +60,7 @@ def world(store, monkeypatch, corpus_cache_on):  # noqa: F811
         return text(**options)[:-4] + indexes + lookup + "---\n"
 
     monkeypatch.setattr(ledgers, "ledger_text", ledger_text)
-    monkeypatch.setattr(records_digest, "_window", lambda settings: 60.0)  # A slow machine must not lose a block.
+    monkeypatch.setattr(records_digest, "_window", lambda settings, *_: 60.0)  # A slow machine must not lose a block.
     built = ledgers.build(store, monkeypatch, fields=FIELDS, subject=subject, rows=())
     core = "".join(f"    {name}: {{type: string}}\n" for name in
                    ("status", "kind", "lifecycle", "priority", "commitment", "horizon", "health"))

@@ -576,6 +576,33 @@ def test_a_marker_that_the_page_holds_or_that_lost_its_quotes_pays_for_no_refere
     assert page_bytes(vault, PROBE).decode() == page
 
 
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_a_visible_page_with_a_hidden_path_as_its_title_does_not_answer_for_that_path(tmp_path: Path, audience: str) -> None:
+    """Catches a link in `.md` that shows because a visible page has the path that it spells as its title.
+
+    The path stays hidden in each read, and no read tells whether a page is there.
+    """
+    hidden = f"Notes/Withheld/{NAME}.md"
+    decoy = f"{NOTES}/decoy.md"
+    link = f"[[{hidden}]]"
+    pages = {
+        decoy: _page("Decoy", "Decoy text.", type="insight", title=f'"{hidden}"'),
+        PROBE: _page("Probe", f"Probe cites {link} here.\n\n- [decision] probe cites {link}\n\n## Relations\n\n- supports {link}",
+                     type="insight", title="Probe", sources=json.dumps([link])),
+    }
+    vaults = _twins(tmp_path, {**_filler(), **pages}, {f"{WITHHELD_DIR}/{NAME}.md": _SECRET}, audience)
+    reads = _READS | {
+        "read-decoy": ("read_memory", {"path": decoy, "links": True, "units": True, "include_raw": True}),
+        "find-decoy": ("find", {"query": "decoy text", "limit": 5, "pack": True}),
+        "inbound-decoy": ("connect_memory", {"operation": "inbound-links", "path": decoy}),
+        "graph-decoy": ("connect_memory", {"operation": "graph-context", "path": decoy, "depth": 2}),
+    }
+    _ask(vaults, audience, "activate_context", turn="What does the probe page cite?")  # Builds the index of names.
+    wrong = {label: error for label, (command, kwargs) in reads.items()
+             if (error := _wrong_read(vaults, audience, label, command, kwargs))}
+    assert wrong == {}
+
+
 @pytest.mark.parametrize("caller", [_principal, _writer])
 def test_a_withheld_page_with_the_name_of_a_visible_one_changes_no_answer(
     tmp_path: Path, caller: Callable[[str], Any], request: pytest.FixtureRequest,
@@ -1108,7 +1135,8 @@ def _long_source() -> tuple[dict[str, str], str]:
              f"{_LINK[16:]} at the end.\n\n{prose}The cormorant cites {_PATH} now and {_LINK} today.\n\n{prose}See {_PATH[:35]}",
              f"{_PATH[35:]} once more.\n\n{prose}"]
     fields = {"type": "source", "source_type": "talk", "extraction_parts": len(parts), "next_part": ".talk.parts/part-02.md"}
-    pages = {_TALK: _page("Talk", f"## Extracted text\n\n{parts[0]}", **fields)}
+    notes = f"<!-- exomem:sidecar-preserved-notes -->\n## Preserved notes\n\nThe notes cite {_LINK} and {_PATH}."
+    pages = {_TALK: _page("Talk", f"## Extracted text\n\n{parts[0]}\n\n{notes}", **fields)}
     for number, text in enumerate(parts[1:], 2):
         pages[f"Knowledge Base/Sources/Talks/.talk.parts/part-{number:02d}.md"] = extraction_parts.render_part(
             artifact_name="talk", source_name="talk.md", inherited=fields, number=number, total=len(parts), text=text,
@@ -1131,6 +1159,7 @@ def test_no_offset_and_no_passage_of_a_long_source_shows_a_part_of_a_name(tmp_pa
         given = _same(_ask(vaults, audience, "read_memory", path=_TALK, offset=offset), offset)
         _tells_nothing(given["body"], (offset, whole[offset:offset + 30]), told)
         assert given["window"]["offset"] == offset
+        assert given.get("notes") == (None if offset else f"The notes cite {GONE} and {GONE}.")
     # Positions count the stored text, so a walk still ends at its end.
     offset, read = 0, []
     while offset is not None:

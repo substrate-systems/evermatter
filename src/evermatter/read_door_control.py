@@ -48,6 +48,8 @@ REPLY_SECONDS = 5.0
 RENEWAL_SECONDS = 20.0
 #: How long a door that leaves waits for room to say so. One that could not is checked as a killed one.
 GOODBYE_SECONDS = 0.1
+#: The pause after the worker could not let a door in. The connection waits meanwhile, and what was short may be free.
+ACCEPT_AGAIN_SECONDS = 0.5
 
 
 def _line(message: dict[str, Any]) -> bytes:
@@ -91,12 +93,18 @@ def listen(manager: Any, vault_root: Callable[[], Path]) -> threading.Thread | N
 
 def _accept(listener: socket.socket, manager: Any, vault_root: Callable[[], Path]) -> None:
     while True:
+        sock = None
         try:
             sock, _ = listener.accept()
-        except OSError:
-            return
-        threading.Thread(
-            target=_serve, args=(sock, manager, vault_root), name="read-door-link", daemon=True).start()
+            threading.Thread(
+                target=_serve, args=(sock, manager, vault_root), name="read-door-link", daemon=True).start()
+        except (OSError, RuntimeError):  # no descriptor or no thread is left now; the door asks again
+            if sock is not None:
+                sock.close()
+            if listener.fileno() < 0:
+                return
+            log.warning("the read door's control socket could not let a door in", exc_info=True)
+            time.sleep(ACCEPT_AGAIN_SECONDS)
 
 
 def _serve(sock: socket.socket, manager: Any, vault_root: Callable[[], Path]) -> None:
@@ -216,7 +224,7 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
                 else:
                     query_log.log_get_call(**intent)
             elif kind == "served_context":
-                served_context.record(root, **intent)
+                served_context.record(root, **intent, timeout=served_context.DOOR_INSERT_TIMEOUT_SECONDS)
             elif kind == "transit":
                 local_ingress.log_owner_credential(intent["credential"])
             elif kind == "recalled":

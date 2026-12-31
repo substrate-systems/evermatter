@@ -58,20 +58,17 @@ _STATUS = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the act
     "capture_scopes", "pending_write_refs", "unsettled_writes", "served_context_id", "continuity", "notice",
     "later_turns",
 })
-#: What the fit words anew in a reply that it cut, beside the blocks that `omitted` names.
-_REWORDED = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the activation reply.
-    "user_summary", "limits", "next_action", "continuity", "update_notice",
-})
 #: The lists that a block shortens from the end before it goes: the projection's own, and the rows' whole entries.
 _LISTS: Mapping[str, tuple[str, ...]] = {
     **{name: lists for name, lists in recall_summary._BLOCK_ITEM_LISTS.items() if name != "skills"},  # noqa: SLF001
     "records": ("entries",), "subject_records": ("entries",),
 }
 
-#: The forms of the status, each shorter than the one before and holding its changes too: whole, the agenda as its
-#: counts, and one short sentence each for summary, limits and next step. A shorter one serves only when it lets the
-#: reply hold more of what `_Cutting._held` counts.
-_WHOLE, _COUNTS, _SHORT = _FORMS = range(3)
+#: The forms of the status, each shorter than the one before and holding its changes too: whole, the agenda without the
+#: dated rows that carry no mark, then without its agreed follow-ups too, then as its counts, and one short sentence each
+#: for summary, limits and next step. A shorter one serves only when it lets the reply hold more of what `_Cutting._held`
+#: counts. The two forms with marked rows exist only for an agenda that marks some: nothing else warns of what ends.
+_WHOLE, _MARKED, _RAISED, _COUNTS, _SHORT = _FORMS = range(5)
 #: What the agenda keeps as counts. The agreed follow-ups' count leaves with the rule that it may only travel with.
 _AGENDA_COUNTS = ("available", "reason", "day", "counts", "cut", "unchecked")  # nosemgrep: ep-word-set -- closed fields of the agenda block.
 
@@ -93,6 +90,7 @@ _LIMIT_RULES = "Rules in force may exist that this reply does not show: look wit
 _RULES_USE = "Rules in force on the pages this turn reached: apply only one that settles the question, and name its title and date."
 _RULES_UNCHECKED = " Say that a later change to a rule may not be shown."
 _LIMIT_AGENDA_COUNTS = "The agenda shows only counts for <names>."
+_LIMIT_AGENDA_MARKED = "The agenda shows only the most urgent items of <names>, and counts the rest."
 _SHORT_LEADS = "Memory found <n>."
 _SHORT_LIMIT = "More may still be in memory."
 #: The same after a recall that was incomplete, where the fit itself cut no rows.
@@ -127,21 +125,6 @@ class Fitted(NamedTuple):
     packet: dict[str, Any]
     reply: dict[str, Any]
     cut: tuple[str, ...] = ()
-
-
-def uncut(one: Mapping[str, Any], other: Mapping[str, Any], also: tuple[str, ...] = ()) -> list[dict[str, Any]] | None:
-    """Two replies to one turn without what their fits may have made different: the blocks that either names in `omitted`,
-    the text that a rules block explains itself with, and the fields that a fit words anew. None when neither was cut.
-    `also` names the blocks that had less room in one of the packets, which its summary and its limits tell too."""
-    def about(reply: Mapping[str, Any]) -> Any:
-        return block.get("about") if isinstance(block := reply.get(_RULES), Mapping) else None
-
-    cut = {*also, *(name for reply in (one, other) for name in reply.get(OMITTED) or ())}
-    if not cut and about(one) == about(other):
-        return None
-    return [{key: {name: item for name, item in value.items() if name != "about"} if key == _RULES and isinstance(value, Mapping)
-             else value for key, value in reply.items() if key not in cut and key not in _REWORDED and key != OMITTED}
-            for reply in (one, other)]
 
 
 def text_chars(reply: Any) -> int:
@@ -191,6 +174,8 @@ def fit(
     best: Fitted | None = None
     held = (0 if work.reached else -1, False, False)
     for form in _FORMS:
+        if form in (_MARKED, _RAISED) and not work.marks:
+            continue
         found = work.fitted(form)
         if found is None:
             continue
@@ -220,12 +205,18 @@ class _Cutting:
         ordered = dict.fromkeys(name for name, _ in _STEPS)
         self.steps = [(name, _GONE) for name in named if name not in ordered] + [
             step for step in _STEPS if step[0] in self.full]
+        if "records" in self.forms:
+            self.steps[self.steps.index(("records", _GONE))] = ("records", _LEAD)
         self.reached = [name for name in named if name in _REACHED and _items(packet[name], name)]
         self.rules = len(_items(packet[_RULES], _RULES)) if _RULES in named else 0
+        self.marks = _marks(packet.get("agenda"))
         self.leads = "task_context" in self.reached and _items(packet["task_context"], "task_context")[0] != _APPROACHES
         #: The steps of the shortest status, where the first lead yields last: no shorter form is left to make it room.
         gone = ("task_context", _GONE)
         self.last = [("task_context", _LEAD) if step == gone else step for step in self.steps] + [gone] if self.leads else self.steps
+        if "records" in self.forms:
+            self.steps = [*self.steps, ("records", _GONE)]
+            self.last = [*self.last, ("records", _GONE)]
         self.wants = self._held(self.full, _WHOLE)
 
     def _fullest(self, name: str) -> int:
@@ -256,11 +247,12 @@ class _Cutting:
         """How much a reply holds of what it should, the most wanted first, to compare the forms of the status by.
 
         That is how many of three it holds: something that the turn reached, the first lead, a rule in force. Then the
-        lead before the rule, and an own skill last: it is worth the agenda's rows, never the words of the status, and it
-        never stands in for a find.
+        lead before the rule, and an own skill last: it is worth the agenda's rows, never a marked one or the words of the
+        status, and it never stands in for a find.
         """
         reached = [name for name in self.reached if levels[name]]
-        own = bool(self.own and levels["skills"]) and form < _SHORT and (bool(reached) or not self.reached)
+        own = bool(self.own and levels["skills"]) and form < (_COUNTS if self.marks else _SHORT) and (
+            bool(reached) or not self.reached)
         # The first lead is the block's first item, so any level holds it.
         lead = self.leads and "task_context" in reached
         return bool(reached) + lead + (_RULES in reached), lead, own
@@ -331,8 +323,8 @@ class _Cutting:
                 trimmed[name] = value
             elif levels[name]:
                 trimmed[name] = value if levels[name] == self.full[name] else self._at(name, value, levels[name])
-        if form >= _COUNTS and (counts := _agenda_counts(trimmed.get("agenda"))) is not None:
-            trimmed["agenda"] = counts
+        if form > _WHOLE and (shorter := _agenda_in(trimmed.get("agenda"), form)) is not None:
+            trimmed["agenda"] = shorter
             cut.append("agenda")
         appended = {key: value for key, value in self.appended.items() if not (key == "update_notice" and form == _SHORT)}
         if cut:
@@ -395,10 +387,18 @@ class _Cutting:
             limits = [_LIMIT_CUT + (_LIMIT_CUT_GROW if self.grows else _LIMIT_CUT_FULL), *rows]
             # The first sentence says that not all fitted, and the second covers the rows of an incomplete recall.
             said = (recall_summary._LIMIT_DID_NOT_FIT, *(_INCOMPLETE_ROWS if rows else ()))  # noqa: SLF001
-            limits += [_agenda_counted(sentence) if form == _COUNTS else sentence
+            limits += [_agenda_counted(sentence, trimmed) if "agenda" in cut else sentence
                        for sentence in trimmed.get("limits") or () if not sentence.startswith(said)]
         trimmed["user_summary"] = f"{summary} {suffix}"
         trimmed["limits"] = limits
+        if "records" in self.forms and "records" in cut:
+            entry = self.forms["records"][0]["entries"][0]
+            args = {"action": "find_title", "title": entry["matched"]["title"], "collection": entry["collection"]["ref"]}
+            from .records_digest import Cut
+
+            move = read_next_action.move(self.packet, records=[Cut(entry["collection"]["title"], args)])
+            if move and move["state"] == read_next_action.RECORDS_QUERY:
+                trimmed["next_action"] = move
         if isinstance(trimmed.get("next_action"), Mapping):
             trimmed["next_action"] = self._move(trimmed, form)
 
@@ -414,6 +414,8 @@ class _Cutting:
     def _move(self, trimmed: dict[str, Any], form: int) -> dict[str, Any]:
         """The next step for what the reply still holds."""
         released = trimmed["next_action"]
+        if released.get("state") == read_next_action.RECORDS_QUERY and "title" in (released.get("args") or {}):
+            return dict(released)
         if form >= _SHORT and released.get("state") == _AMBIGUOUS and not _points_nowhere(released, trimmed):
             tool = capabilities.active_spell_call("activate_context", {})[0]
             chosen = {"tool": tool, "say": f"Call {tool} again with `anchor` set to the ref you mean."}
@@ -462,6 +464,15 @@ def _forms(name: str, block: Any, rest: str) -> list[dict[str, Any]]:
 
     `rest` ends each shorter form of the policy: it says where the rest is.
     """
+    if name == "records":
+        entries = block.get("entries", [])
+        for entry in entries:
+            if title := (entry.get("matched") or {}).get("title"):
+                header = {key: entry[key] for key in ("collection", "matched", "reached_by")}
+                args = {"action": "find_title", "collection": entry["collection"]["ref"], "title": title}
+                call = capabilities.active_call_text("record_memory", args)
+                header.update(state="header", summary=f"Read the matches with {call}.")
+                return [{"entries": [header], "state": "partial", "omitted": block.get("omitted", 0) + len(entries) - 1}, block]
     if name == _POLICY:
         lead = prominence.capture_lead(block["disposition"])
         if setting := block.get("link_acceptance"):
@@ -511,6 +522,28 @@ def _points_nowhere(action: Mapping[str, Any], trimmed: Mapping[str, Any]) -> bo
     return bool(blocks) and not any(holds(name) for name in blocks)
 
 
+def _marks(block: Any) -> bool:
+    """Whether the agenda marks rows for the agent to raise."""
+    return isinstance(block, Mapping) and "raise_rule" in block
+
+
+def _agenda_in(block: Any, form: int) -> dict[str, Any] | None:
+    """The agenda in this form of the status, or None when the form takes nothing from it."""
+    if form >= _COUNTS or not _marks(block):
+        return _agenda_counts(block)
+    dated = {part: [row for row in block[part] if row.get("raise")] for part in agenda.PARTS if isinstance(block.get(part), list)}
+    gone = sum(len(block[part]) - len(rows) for part, rows in dated.items())
+    if form == _MARKED:
+        short = {key: value for key, value in block.items() if key not in dated}
+    else:
+        short = {**_agenda_counts(block), "raise_rule": block["raise_rule"]}
+    short.pop("cut", None)
+    if cut := {**(block.get("cut") or {}), **({"rows": int((block.get("cut") or {}).get("rows") or 0) + gone} if gone else {})}:
+        short["cut"] = cut
+    short |= {part: rows for part, rows in dated.items() if rows}
+    return short if short != dict(block) else None
+
+
 def _agenda_counts(block: Any) -> dict[str, Any] | None:
     """The agenda without its rows, or None when it shows none. The rows that leave join its count of cut rows."""
     if not isinstance(block, Mapping):
@@ -526,12 +559,13 @@ def _agenda_counts(block: Any) -> dict[str, Any] | None:
     return short
 
 
-def _agenda_counted(sentence: str) -> str:
-    """A limit that says which of a plan's items the agenda shows, for an agenda that is down to its counts."""
+def _agenda_counted(sentence: str, trimmed: Mapping[str, Any]) -> str:
+    """A limit that says which of a plan's items the agenda shows, for an agenda that lost rows."""
     shows, _, tail = recall_summary._LIMIT_PLANNING_AGENDA.partition("<names>")  # noqa: SLF001
     before, found, rest = sentence.partition(shows)
     names, ended, after = rest.partition(tail)
-    return before + _LIMIT_AGENDA_COUNTS.replace("<names>", names) + after if found and ended else sentence
+    said = _LIMIT_AGENDA_MARKED if _marks(trimmed.get("agenda")) else _LIMIT_AGENDA_COUNTS
+    return before + said.replace("<names>", names) + after if found and ended else sentence
 
 
 def _unattest(trimmed: dict[str, Any], cut: list[str]) -> None:

@@ -9,6 +9,7 @@ more than each bound of the rules, and says which collections it could not vouch
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import logging
 import sqlite3
@@ -41,21 +42,21 @@ TOO_MANY_ROWS, NO_FIELD, DERIVED = "too_many_rows", "no_field", "derived"
 JOIN_SECONDS = 2.0
 #: Rows read from the store at a time, each batch in a read of its own.
 BATCH_ROWS = 500
+#: How often one pass reads a collection that keeps changing. The second read takes in what was saved during the first,
+#: and the third what was saved during the second, which is short after a save. A collection that still changes is in an
+#: import: each of its reads can be a full one, and none of them would be the last.
+ROUNDS = 3
 BUSY_TIMEOUT_SECONDS = 1.0
 STOP_SECONDS = 2.0
+#: How long after a pass that failed the next one starts without a commit or a reader that asks for it.
+RETRY_SECONDS = 60.0
 
 #: An entry's rowid says where its value stands: ((collection number * _ROWS) + row id) * _POSITIONS + field position.
 #: So the entries of a row, and those of a collection, are one range, and a lookup inside a collection stops at its bound.
 _POSITIONS, _ROWS = 1 << 8, 1 << 40
 _LAST_ENTRY = (1 << 63) - 1
 
-# `stems` holds the stems of the value's spaced words. `runs` holds the bigrams of its unspaced runs, and a newline ends
-# each run, because the majority rule is per run and a run without content bigrams still counts as one. Stems hold only
-# letters, digits and marks, so the ascii tokenizer, which folds and splits nothing outside ASCII, keeps each verbatim.
-_SCHEMA = (
-    "CREATE VIRTUAL TABLE entries USING fts5(stems, runs, kind UNINDEXED, changed UNINDEXED, "
-    "tokenize='ascii', detail=none, columnsize=0)",
-    """CREATE TABLE collections (
+COLLECTION_SCHEMA = """CREATE TABLE collections (
         number INTEGER PRIMARY KEY,
         collection TEXT NOT NULL UNIQUE,
         instance TEXT NOT NULL,
@@ -65,7 +66,15 @@ _SCHEMA = (
         manifest_version INTEGER NOT NULL,
         rules TEXT NOT NULL,
         uncovered TEXT
-    ) STRICT""",
+    ) STRICT"""
+
+# `stems` holds the stems of the value's spaced words. `runs` holds the bigrams of its unspaced runs, and a newline ends
+# each run, because the majority rule is per run and a run without content bigrams still counts as one. Stems hold only
+# letters, digits and marks, so the ascii tokenizer, which folds and splits nothing outside ASCII, keeps each verbatim.
+_SCHEMA = (
+    "CREATE VIRTUAL TABLE entries USING fts5(stems, runs, kind UNINDEXED, changed UNINDEXED, "
+    "tokenize='ascii', detail=none, columnsize=0)",
+    COLLECTION_SCHEMA,
 )
 
 
@@ -176,16 +185,17 @@ def _held(index: sqlite3.Connection) -> dict[str, _Held]:
 # ------------------------------------------------------------------ the store
 
 
-def _standing(store: sqlite3.Connection) -> tuple[list[State], list[str]]:
-    """The state of every Records collection that the store holds, and the ids of its derived ones.
+def _standing(store: sqlite3.Connection, collection: str | None = None) -> tuple[list[State], list[str]]:
+    """The state of every Records collection that the store holds, or of one, and the ids of its derived ones.
 
     The rows of a derived collection live in a file of their own, which this index does not read.
     """
+    only, one = ("", ()) if collection is None else ("AND c.collection_id=? ", (collection,))
     rows = store.execute(
         "SELECT c.derived, c.collection_id, coalesce((SELECT value FROM store_meta WHERE key=?), ''), c.generation, "
         "c.audit_head, (SELECT coalesce(max(t.txn_id), 0) FROM txns t WHERE t.collection_id=c.collection_id), "
-        "c.manifest_version FROM collections c WHERE c.type_name=? ORDER BY c.collection_id",
-        (schema.META_INSTANCE_ID, collection_profiles.RECORDS_PROFILE.name)).fetchall()
+        f"c.manifest_version FROM collections c WHERE c.type_name=? {only}ORDER BY c.collection_id",  # noqa: S608
+        (schema.META_INSTANCE_ID, collection_profiles.RECORDS_PROFILE.name, *one)).fetchall()
     return [State(*state) for derived, *state in rows if not derived], [row[1] for row in rows if row[0]]
 
 
@@ -226,19 +236,23 @@ def indexable_fields(manifest: structured_collections.CollectionManifest) -> lis
             if spec.type == "string" and spec.references is None]
 
 
-def _fields(store: sqlite3.Connection, root: Path, now: State) -> list[tuple[str, bool]]:
+def manifest_at(store: sqlite3.Connection, root: Path, now: State) -> structured_collections.CollectionManifest:
     path, text = store.execute(
         "SELECT c.manifest_path, m.manifest_text FROM collections c JOIN collection_manifests m "
         "ON m.collection_id=c.collection_id WHERE c.collection_id=? AND m.manifest_version=?",
         (now.collection, now.manifest_version)).fetchone()
-    return indexable_fields(structured_collections.parse_manifest_bytes(root, path, text.encode()))
+    return structured_collections.parse_manifest_bytes(root, path, text.encode())
+
+
+def _fields(store: sqlite3.Connection, root: Path, now: State) -> list[tuple[str, bool]]:
+    return indexable_fields(manifest_at(store, root, now))
 
 
 def _batches(store: sqlite3.Connection, collection: str, changed: list[int] | None) -> Iterator[tuple[list[int], list[dict[str, Any]]]]:
     """The ids asked for and their current rows: the `changed` rows, or every row of the collection.
 
-    A batch is a read of its own, so a long pass pins no snapshot of the store. A row that a later commit changes in
-    between belongs to a transaction after the state that this pass records, so the next pass reads it again.
+    A batch is a read of its own, so a long pass pins no snapshot of the store. `visit_settled` reads the rows again that
+    a commit changed in between.
     """
     if changed is not None:
         for at in range(0, len(changed), BATCH_ROWS):
@@ -273,7 +287,7 @@ def run_pass(vault_root: Path, *, stop: threading.Event | None = None) -> bool:
     path = connection.store_path(root)
     if not path.exists() or not runtime.admitted(root):
         return False
-    complete = True
+    complete, settled, started = True, True, time.monotonic()
     if root in _DAMAGED:
         reset(root)
     try:
@@ -289,7 +303,7 @@ def run_pass(vault_root: Path, *, stop: threading.Event | None = None) -> bool:
                     continue
                 _go_on(root)
                 try:
-                    _visit(store, index, root, now, before)
+                    settled &= visit_settled(store, index, now, before, functools.partial(_visit, store, index, root))
                 except (structured_collections.CollectionError, typed_storage.TypedStorageError):
                     # One collection that cannot be read stays behind; it must not keep the others from the index.
                     log.warning("a Records collection could not be read into the word index", exc_info=True)
@@ -304,7 +318,9 @@ def run_pass(vault_root: Path, *, stop: threading.Event | None = None) -> bool:
     except (connection.CollectionStoreError, connection.CollectionStoreUnavailable):
         log.info("the word index pass could not read the collection store", exc_info=True)
         return False
-    return complete
+    if not settled:
+        request_pass(root, rest=time.monotonic() - started)
+    return complete and settled
 
 
 def _go_on(root: Path) -> None:
@@ -314,8 +330,44 @@ def _go_on(root: Path) -> None:
         raise foreground_priority.BulkCancelled
 
 
+def write_state(index: sqlite3.Connection, now: State, uncovered: str | None) -> int:
+    return index.execute(
+            f"INSERT INTO collections (uncovered, {', '.join(State._fields)}) VALUES (?,?,?,?,?,?,?,?) "  # noqa: S608
+            "ON CONFLICT (collection) DO UPDATE SET uncovered=excluded.uncovered, instance=excluded.instance, "
+            "generation=excluded.generation, head=excluded.head, head_txn=excluded.head_txn, "
+            "manifest_version=excluded.manifest_version, rules=excluded.rules RETURNING number",
+            (uncovered, *now)).fetchone()[0]
+
+
+class _Moving(Exception):
+    """A collection changed during each read of it."""
+
+
+def visit_settled(store: sqlite3.Connection, index: sqlite3.Connection, now: State, before: _Held | None,
+                  visit: Callable[[State, _Held | None], None]) -> bool:
+    """Read one collection into the index in one commit, and again while the store has moved on from the state read.
+    False when it still moved after `ROUNDS` reads. The index then keeps what it held of it before, so it stays behind.
+
+    A batch can hold a row that a commit changed after `now` was read. Recorded as `now`, the old value would be missing
+    for a reader that stands at `now`, and for good in a store that is restored to it. The state never comes back to one
+    that it has left, so rows read between two equal states are the rows of that state.
+    """
+    with contextlib.suppress(_Moving), _writing(index):
+        for _ in range(ROUNDS):
+            visit(now, before)
+            later = _standing(store, now.collection)[0]
+            if later == [now._replace(rules=RULES)]:
+                return True
+            if not later:
+                # The collection left the store. The commit that took it away asks for the next pass.
+                raise foreground_priority.BulkCancelled
+            before, now = _held(index)[now.collection], later[0]._replace(rules=now.rules)
+        raise _Moving
+    return False
+
+
 def _visit(store: sqlite3.Connection, index: sqlite3.Connection, root: Path, now: State, before: _Held | None) -> None:
-    """Read one collection into the index and record `now` as the state that was read, in one commit."""
+    """Read the rows of one collection that changed since `before`, and record `now` as the state that was read."""
     changed = None if before is None or before.uncovered else _changed(store, before.state, now)
     fields, uncovered = [], None
     if changed != []:
@@ -323,25 +375,19 @@ def _visit(store: sqlite3.Connection, index: sqlite3.Connection, root: Path, now
         rows = store.execute("SELECT count(*) FROM (SELECT 1 FROM items WHERE collection_id=? LIMIT ?)",
                              (now.collection, COLLECTION_ROWS + 1)).fetchone()[0]
         uncovered = NO_FIELD if not fields else TOO_MANY_ROWS if rows > COLLECTION_ROWS else None
-    with _writing(index):
-        number = index.execute(
-            f"INSERT INTO collections (uncovered, {', '.join(State._fields)}) VALUES (?,?,?,?,?,?,?,?) "  # noqa: S608
-            "ON CONFLICT (collection) DO UPDATE SET uncovered=excluded.uncovered, instance=excluded.instance, "
-            "generation=excluded.generation, head=excluded.head, head_txn=excluded.head_txn, "
-            "manifest_version=excluded.manifest_version, rules=excluded.rules RETURNING number",
-            (uncovered, *now)).fetchone()[0]
-        if uncovered or changed is None:
-            _drop(index, number * _ROWS, _ROWS)
-        if uncovered:
-            return
-        for ids, rows in _batches(store, now.collection, changed):
-            _go_on(root)
-            for row_id in ids:
-                _drop(index, number * _ROWS + row_id)
-            index.executemany(
-                "INSERT INTO entries (rowid, stems, runs, kind, changed) VALUES (?,?,?,?,?)",
-                [((number * _ROWS + row["row_id"]) * _POSITIONS + position, *_written(value), row["updated_txn"])
-                 for row in rows for position, value in _values(fields, json.loads(row["values_json"]))])
+    number = write_state(index, now, uncovered)
+    if uncovered or changed is None:
+        _drop(index, number * _ROWS, _ROWS)
+    if uncovered:
+        return
+    for ids, rows in _batches(store, now.collection, changed):
+        _go_on(root)
+        for row_id in ids:
+            _drop(index, number * _ROWS + row_id)
+        index.executemany(
+            "INSERT INTO entries (rowid, stems, runs, kind, changed) VALUES (?,?,?,?,?)",
+            [((number * _ROWS + row["row_id"]) * _POSITIONS + position, *_written(value), row["updated_txn"])
+             for row in rows for position, value in _values(fields, json.loads(row["values_json"]))])
 
 
 def _forget(index: sqlite3.Connection, gone: _Held) -> None:
@@ -374,78 +420,96 @@ def _parsed(stems: str, runs: str, kind: str) -> Value:
 
 @dataclass(eq=False)
 class _Passes:
-    """The passes of one vault that this process serves. `asked` is when the oldest start came that no pass took yet."""
+    """The passes of one vault that this process serves. `asked` is when the oldest start came that no pass took yet, and
+    `failed` whether the last pass did not end."""
 
     root: Path
     stop: threading.Event = field(default_factory=foreground_priority.StopEvent)
     asked: float | None = None
     thread: threading.Thread | None = None
+    failed: bool = False
 
 
-_SERVED: dict[Path, _Passes] = {}
 _LOCK = threading.Lock()
 
 
-def start(vault_root: Path) -> None:
-    """Serve this vault's word index from this process, and start a pass: the service's start."""
-    root = Path(vault_root).resolve()
-    with _LOCK:
-        _SERVED.setdefault(root, _Passes(root))
-    runtime.follow_commits(request_pass)
-    request_pass(root)
+class PassRunner:
+    """Coalesce requests for one index, with a separate worker for each served store."""
 
+    def __init__(self, name: str, run: Callable):
+        self.name = name
+        self.run = run
+        self.served: dict[Path, _Passes] = {}
 
-def request_pass(vault_root: Path) -> bool:
-    """Start a pass soon: after a commit, or after a recall reply that found the index behind. Never waits.
+    def start(self, vault_root: Path, request: Callable[[Path], bool]) -> None:
+        root = Path(vault_root).resolve()
+        with _LOCK:
+            self.served.setdefault(root, _Passes(root))
+        runtime.follow_commits(request)
+        request(root)
 
-    False where no service of this process serves the vault. Starts that come within `JOIN_SECONDS` of the first make
-    one pass, and a start during a pass makes one more after it. The thread ends with the last pass that was asked for.
-    """
-    with _LOCK:
-        passes = _SERVED.get(Path(vault_root).resolve())
-        if passes is None:
-            return False
-        if passes.asked is None:
-            passes.asked = time.monotonic()
-        if passes.thread is None:
-            thread = threading.Thread(
-                target=owner_local_thread(_run), args=(passes,), name="exomem-record-word-index", daemon=True)
-            try:
-                thread.start()
-            except RuntimeError:
-                # The process has no thread to spare. The pass stays asked for, and the next request tries again.
-                log.warning("the word index pass could not start", exc_info=True)
+    def request_pass(self, vault_root: Path, *, rest: float = 0.0) -> bool:
+        """Ask for a pass, `rest` seconds from now. A pass that left a collection behind gives the seconds that it ran, so
+        that such passes take at most half of the time of a long import. `asked` is then the end of the rest, and no
+        commit in between makes it shorter."""
+        with _LOCK:
+            passes = self.served.get(Path(vault_root).resolve())
+            if passes is None:
                 return False
-            passes.thread = thread
-        return True
+            if passes.asked is None or rest:
+                passes.asked = time.monotonic() + rest
+            if passes.thread is None:
+                thread = threading.Thread(target=owner_local_thread(self._run), args=(passes,), name=self.name, daemon=True)
+                try:
+                    thread.start()
+                except RuntimeError:
+                    log.warning("%s could not start", self.name, exc_info=True)
+                    return False
+                passes.thread = thread
+            return True
 
-
-def stop(vault_root: Path) -> None:
-    """End this vault's passes. A pass in flight ends at its next batch, and the next service start goes on."""
-    with _LOCK:
-        passes = _SERVED.pop(Path(vault_root).resolve(), None)
-        thread = None if passes is None else passes.thread
-    if passes is not None:
-        passes.stop.set()
-    if thread is not None:
-        thread.join(STOP_SECONDS)
-
-
-def _run(passes: _Passes) -> None:
-    while True:
+    def stop(self, vault_root: Path) -> None:
         with _LOCK:
-            if passes.asked is None or passes.stop.is_set():
-                passes.thread = None
-                return
-            wait = passes.asked + JOIN_SECONDS - time.monotonic()
-        if passes.stop.wait(max(0.0, wait)):
-            continue
-        with _LOCK:
-            passes.asked = None
-        try:
-            run_pass(passes.root, stop=passes.stop)
-        except Exception:  # noqa: BLE001 - the index is derived; recall says that it is behind, and the next start tries again
-            log.warning("the word index pass failed", exc_info=True)
+            passes = self.served.pop(Path(vault_root).resolve(), None)
+            thread = None if passes is None else passes.thread
+        if passes is not None:
+            passes.stop.set()
+        if thread is not None:
+            thread.join(STOP_SECONDS)
+
+    def _run(self, passes: _Passes) -> None:
+        while True:
+            with _LOCK:
+                if passes.asked is None or passes.stop.is_set():
+                    passes.thread = None
+                    return
+                wait = passes.asked + JOIN_SECONDS - time.monotonic()
+            if passes.stop.wait(max(0.0, wait)):
+                continue
+            with _LOCK:
+                passes.asked = None
+            done = False
+            try:
+                done = self.run(passes.root, stop=passes.stop)
+            except Exception:  # noqa: BLE001 - the index is derived; recall says that it is behind, and the next start tries again
+                log.warning("%s failed", self.name, exc_info=True)
+            if not done and not passes.failed and not passes.stop.is_set():
+                # The read engine answers from an index that is behind and asks for no pass, so a store at rest would
+                # stay so. One more pass, because an error that lasts would fail each of them.
+                again = threading.Timer(RETRY_SECONDS, self.request_pass, (passes.root,))
+                again.daemon = True
+                with contextlib.suppress(RuntimeError):  # no thread left for it
+                    again.start()
+            passes.failed = not done
+
+
+_runner = PassRunner("exomem-record-word-index", lambda root, stop: run_pass(root, stop=stop))
+_SERVED = _runner.served
+request_pass, stop = _runner.request_pass, _runner.stop
+
+
+def start(vault_root: Path) -> None:
+    _runner.start(vault_root, request_pass)
 
 
 # ------------------------------------------------------------------ the lookup

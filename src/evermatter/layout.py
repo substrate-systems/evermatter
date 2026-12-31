@@ -40,7 +40,7 @@ from typing import Protocol
 
 import yaml
 
-from . import collection_profiles, homes, kbdir, note_types, reserved_paths, vault
+from . import bounded_yaml, collection_profiles, homes, kbdir, note_types, reserved_paths, vault
 from .cli_ops import OpError
 from .freshness import signature_from_stat
 from .held_fs import vault_name_key
@@ -136,7 +136,7 @@ def _shipped_names() -> frozenset[str]:
 
 def _parse_record(text: str, where: str, vault_root: Path) -> LayoutRecord:
     try:
-        value = yaml.safe_load(text)
+        value = bounded_yaml.safe_load(text)
     except yaml.YAMLError as error:
         raise LayoutError(
             "LAYOUT_RECORD_INVALID",
@@ -713,6 +713,17 @@ class Areas:
         return name in self.names if exact else name.casefold() in {item.casefold() for item in self.names}
 
 
+@dataclass(frozen=True, slots=True)
+class Reading:
+    """The layout that authored path selectors are read in, and the areas that it reads below `Notes/`.
+
+    A planner names both for each side of a move. Every other reader leaves them out and reads the served vault's.
+    """
+
+    layout: Layout
+    areas: Areas
+
+
 #: The managed root that `bind` made current, with the vault root it was read from. A selector
 #: reads the registries of that vault, so the pair stays together: a managed root that something
 #: else bound (a test or a helper that calls `kbdir.bind` itself) has no vault to read.
@@ -806,6 +817,19 @@ def tier_places(rel: str) -> tuple[str, ...]:
     return rel, *entry_places(old, Layout.ROOT, selector_areas() or Areas())
 
 
+def former_places(rel: str) -> tuple[str, ...]:
+    """The places that `rel` had below the folder that a relayout moved this vault out of (`entry_places`); none elsewhere.
+
+    It asks no registry whether that folder's name is in use now: a tool can give the name to a home, and a rule for a
+    page that stayed behind still holds.
+    """
+    rel = rel.replace("\\", "/").strip("/")
+    below = rel.partition("/")[2]
+    if not below or not in_former_folder(rel):
+        return ()
+    return entry_places(kbdir.managed_join(below, layout=Layout.NESTED), Layout.ROOT, selector_areas() or Areas())
+
+
 def _read_areas(root: Path, previous: Areas | None) -> Areas:
     """The areas that the registries of `root` name, read as the owner.
 
@@ -857,8 +881,20 @@ def _read_selectors(values: tuple[str, ...], areas: Areas) -> tuple[str, ...]:
     return tuple(translate_path(value, Layout.ROOT, areas) for value in values)
 
 
-def read_selectors(values: tuple[str, ...]) -> tuple[str, ...]:
-    """Authored path selector values, read in the layout that this process serves.
+def areas_of(folders: Iterable[str]) -> Areas:
+    """The areas that the `folders` of compiled note types and homes make."""
+    return Areas(frozenset(_area_name(folder) for folder in folders) - {""})
+
+
+def reading_areas(reading: Reading | None = None) -> Areas | None:
+    """The areas that `reading` reads selectors with, or those of the served vault; None where they are read as written."""
+    if reading is None:
+        return selector_areas()
+    return reading.areas if reading.layout is Layout.ROOT else None
+
+
+def read_selectors(values: tuple[str, ...], reading: Reading | None = None) -> tuple[str, ...]:
+    """Authored path selector values, read in the layout that this process serves, or as `reading` says.
 
     Every reader that matches a page by an authored path (a governance `paths` or `refs` value,
     an instance binding, a topic carrier) reads it through this function, and an entry of
@@ -867,13 +903,44 @@ def read_selectors(values: tuple[str, ...]) -> tuple[str, ...]:
     served vault; the result is cached by the values and the areas, so a policy or registry read
     translates once, not once per page.
     """
-    areas = selector_areas()
+    areas = reading_areas(reading)
     return values if areas is None else _read_selectors(values, areas)
 
 
 def read_selector(value: str) -> str:
     """One authored path selector value, read in the layout that this process serves."""
     return read_selectors((value,))[0]
+
+
+@lru_cache(maxsize=256)
+def _other_places(values: tuple[str, ...], areas: Areas) -> tuple[str, ...]:
+    places = []
+    for value in values:
+        written = translate_path(value, Layout.ROOT, Areas())
+        head, _, tail = written.partition("/")
+        name, below, _ = tail.partition("/")
+        if (
+            head != note_types.NOTES_FOLDER or not name
+            or any(mark in name for mark in "*?[")
+            or not below and name.lower().endswith(".md")  # a page of `Notes/` itself, which is no area
+        ):
+            continue
+        if areas.has_area(name, exact=True):
+            places.append(written)
+        elif vault_name_key(name) not in _shipped_names():
+            places.append(tail)
+    return tuple(dict.fromkeys(places))
+
+
+def other_places(values: tuple[str, ...], reading: Reading | None = None) -> tuple[str, ...]:
+    """The place that `read_selectors` leaves out for each value `Notes/<X>/...` of a `root` vault; none in `nested`.
+
+    A tool can change a registry, and a rule holds until its owner changes it. So a scope also takes in what lies in
+    `<X>/` while no registry names `<X>`, and in `Notes/<X>/` while one does. A glob in the place of `<X>` names no
+    area. A product folder that is no area, such as `Records/`, is no other place: `Notes/Records/` never named it.
+    """
+    areas = reading_areas(reading)
+    return () if areas is None else _other_places(values, areas)
 
 
 @lru_cache(maxsize=256)

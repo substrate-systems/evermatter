@@ -592,7 +592,7 @@ def test_profile_fitting_refuses_access_narrowed_at_dispatch(profiles_vault, act
     assert saved["saved"]
     _refresh(profiles_vault)
     monkeypatch.setattr(dreamer, "delivering", lambda: True)
-    monkeypatch.setattr(dreamer, "failure", lambda: {"since": "2026-04-01T08:00:00Z"})
+    monkeypatch.setattr(dreamer, "failure", lambda: {"status": "failed", "since": "2026-04-01T08:00:00Z"})
     _as_mcp_caller(monkeypatch)
     monkeypatch.setattr(capture_sweep, "_proactive_capture_permitted", lambda: True)
     for _ in range(episode_nudge.EPISODE_NUDGE_ACTIVATIONS - 1):

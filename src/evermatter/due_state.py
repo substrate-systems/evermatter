@@ -88,7 +88,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, is_dataclass
@@ -100,6 +100,7 @@ from . import (
     call_spans,
     collection_profiles,
     context_refs,
+    lifecycle_statuses,
     owner_relation_review,
     page_ids,
     published_admission,
@@ -2519,8 +2520,8 @@ class PageWrite:
     """One committed page write, as a projection delta reads it.
 
     `prior_markdown` is the page as it stood before an edit or delete, and
-    `related_pages` are other pages the same operation changed. Both only widen
-    which cited Sources are refreshed.
+    `related_pages` are other pages the same operation changed. Here both only widen
+    which cited Sources are refreshed; `apply_write_delta` also refreshes the related pages.
     """
 
     path: str
@@ -2619,28 +2620,53 @@ def apply_write_delta(
     Returns the updated projection, or None when there is nothing to delta against
     — a missing or unreadable projection is recovered by a read surface, never by
     turning this write into a vault-wide scan it would then have to pay for.
-    `prior_markdown` and `related_pages` are as `PageWrite` describes them.
+    `prior_markdown` and `related_pages` are as `PageWrite` describes them. The entries of the
+    related pages are recomputed too: a superseded page owes nothing more. They are the same save.
     """
+    page = str(rel_path).replace("\\", "/").lstrip("/")
+    related = tuple(related_pages)
     return apply_write_deltas(
         vault_root,
-        [PageWrite(str(rel_path), prior_markdown, tuple(related_pages))],
+        [PageWrite(page, prior_markdown, related), *(PageWrite(other) for other in related)],
         today=today,
+        governed=(page,),
     )
 
 
-def refresh_after_writes(vault_root: Path, writes: Iterable[PageWrite]) -> None:
+def refresh_after_writes(vault_root: Path, writes: Iterable[PageWrite], *, count_write: bool = True) -> None:
     """Apply the projection delta of writes that have committed, best effort.
 
     A fault here costs the projection a refresh that the next reconcile performs,
-    never the write that already committed.
+    never the write that already committed. `count_write` is as in `apply_write_deltas`.
     """
     writes = list(writes)
     if not writes:
         return
     try:
-        apply_write_deltas(vault_root, writes)
+        apply_write_deltas(vault_root, writes, count_write=count_write)
     except Exception:  # noqa: BLE001 - a projection delta never breaks a committed write
         log.debug("due-state delta failed for %d written page(s)", len(writes), exc_info=True)
+
+
+def refresh_rewritten_pages(vault_root: Path, paths: Iterable[Path]) -> None:
+    """Refresh what is due for pages that a machine-owned write changed after their save, best effort.
+
+    The save's delta described the text before, so without this the page's due item and its
+    artifact-role row name a text that is gone, and a dismissal of the page as it now reads
+    matches no item. No person made the write, so it counts no save.
+
+    Only where a projection queue serves the vault: there the item applies in commit order and
+    shares the queue's next save. Elsewhere a refresh would save the whole projection for each
+    page, so the rows wait for the next reconcile.
+    """
+    from . import due_state_queue
+
+    if not due_state_queue.serves(vault_root):
+        return
+    base = Path(vault_root).absolute()
+    written = (path.absolute() for path in paths if path.suffix.lower() == ".md")
+    pages = [path.relative_to(base).as_posix() for path in written if path.is_relative_to(base)]
+    refresh_after_writes(vault_root, [PageWrite(page) for page in pages], count_write=False)
 
 
 class _ResolverUnavailable(Exception):
@@ -2837,6 +2863,16 @@ def _drop_deferred_source(vault_root: Path, key: str) -> None:
         )
 
 
+def _is_retired(basis: lifecycle_statuses.Basis, page: Any) -> bool:
+    """Whether a page was read and its status is known not to be live."""
+    if page is None:
+        return False
+    status = basis.classify(
+        page.frontmatter.get("status"), path=page.rel_path, frontmatter=page.frontmatter
+    )
+    return status.lifecycle_class not in (None, "live")
+
+
 @_queued
 @_owner_local
 def apply_write_deltas(
@@ -2844,6 +2880,8 @@ def apply_write_deltas(
     writes: Iterable[PageWrite],
     *,
     today: dt.date | None = None,
+    count_write: bool = True,
+    governed: Sequence[str] | None = None,
 ) -> dict[str, Any] | None:
     """Recompute the entries of a batch of written pages with one load and one save.
 
@@ -2851,6 +2889,16 @@ def apply_write_deltas(
     reason: a missing projection is recovered by a read surface. One batch shares one
     wikilink snapshot, one review-ref lookup and one save of the projection, so a
     bulk import pays for the projection once per batch rather than once per page.
+
+    `count_write` is False for a machine-owned rewrite of pages that a save already
+    counted (`refresh_rewritten_pages`): it refreshes the same entries and artifact roles and
+    leaves the ledger alone. A hidden part page of a long extraction gets no entries: the
+    full pass reads none either.
+
+    ``governed`` names the page of each governed write, for a caller whose pages are not one
+    write each. Any other page is refreshed, but it is no write, and it leaves the artifact
+    roles alone: each delta there has a time limit, and one that misses it withdraws the roles
+    of every page until a reconcile. A role is served only while its page is unchanged.
 
     The page-local half always runs here and the returned projection carries it. The
     Source half, which resolves the pages' `sources:` claims, needs the wikilink
@@ -2876,10 +2924,15 @@ def apply_write_deltas(
         )
         for write in writes
     ]
+    counted = len(writes if governed is None else governed) if count_write else 0
     page_of: dict[str, Any] = {}
     for write in writes:
+        page = find_module._CACHE.get(vault_root / write.path, vault_root)
+        if page is not None and page.part_of is not None:
+            continue
         _track_batch_path(vault_root, write.path)
-        page_of[write.path] = find_module._CACHE.get(vault_root / write.path, vault_root)
+        page_of[write.path] = page
+    writes = [write for write in writes if write.path in page_of]
     pages = [page for page in page_of.values() if page is not None]
 
     # The suite asks for background work inline, so there the walk may happen here.
@@ -2934,6 +2987,8 @@ def apply_write_deltas(
             if enabled:
                 trial_basis = note_types.Basis(vault_root, owner_local=True)
                 for rel, page in page_of.items():
+                    if governed is not None and rel not in governed:
+                        continue
                     try:
                         artifact_role_state.apply_delta(vault_root, rel, page, families=enabled)
                         if page is not None and trial_basis.selects(
@@ -2953,6 +3008,16 @@ def apply_write_deltas(
                 else:
                     pages_map.pop(rel, None)
             categories[category] = pages_map
+        observed = categories.get(_OBSERVATION_FAMILY)
+        if governed is not None and observed and _observations_at_write_time():
+            # The observation delta covers the written page alone. A page that the same save
+            # retired owes no Records row either, as in the whole-vault check.
+            basis = lifecycle_statuses.Basis(vault_root)
+            categories[_OBSERVATION_FAMILY] = {
+                rel: bucket
+                for rel, bucket in observed.items()
+                if rel in governed or not _is_retired(basis, page_of.get(rel))
+            }
         for category, settleable in DELTA_DEFECTS.items():
             pages_map = dict(categories.get(category) or {})
             for rel in page_of:
@@ -2978,7 +3043,11 @@ def apply_write_deltas(
             # "more automatic" claim is measured against, and it has to be
             # persisted because the emission governor above it is per-process
             # memory no projector can read.
-            "emission": _bump_ledger(vault_root, current, writes=len(writes)),
+            "emission": (
+                _bump_ledger(vault_root, current, writes=counted)
+                if counted
+                else _ledger_section(vault_root, current)
+            ),
             # Carried, not rebuilt. A page write learns nothing about bindings
             # and must not drop the index the structured deltas depend on --
             # losing it here would silently send every later plan write back to
@@ -4749,13 +4818,13 @@ def _served_rows(
         projection_token,  # a refresh and a build replace these last two
         review_token,
     )
-    monotonic = time.monotonic()
     # The suite's inline seam runs a refresh inside the call that scheduled it,
     # so a stale answer there would only hide a write from the read after it.
     reuse_stale = not _sync_due_state_warm()
     with _SERVE_LOCK:
+        monotonic = time.monotonic()
         hit = _SERVE_CACHE.get(key)
-        borrowed = hit is None and reuse_stale
+        borrowed = hit is None and key not in _SERVE_CACHE and reuse_stale
         if borrowed:
             hit = _newest_served_build(key)
             borrowed = hit is not None
@@ -4836,6 +4905,8 @@ def _newest_served_build(key: tuple[Any, ...]) -> dict[str, Any] | None:
     slot = _serve_slot(key)
     newest = None
     for other, entry in _SERVE_CACHE.items():
+        if entry is None:
+            continue
         if _serve_slot(other) == slot and (newest is None or entry["built"] > newest["built"]):
             newest = entry
     return newest
@@ -4939,9 +5010,16 @@ def _build_served(
             sources=sources,
             role_state=role_state,
         )
+    released = []  # keeps the old builds until the lock is free: a large one takes time to let go
     with _SERVE_LOCK:
+        # A restore can make an earlier content key an exact hit again.
+        # An expired exact key must still rebuild inline instead of borrowing.
+        for other, entry in _SERVE_CACHE.items():
+            if entry is not None and built - entry["built"] >= _SERVE_CACHE_STALE_SECONDS:
+                released.append(entry)
+                _SERVE_CACHE[other] = None
         if len(_SERVE_CACHE) >= _SERVE_CACHE_CAP:
-            _SERVE_CACHE.pop(next(iter(_SERVE_CACHE)), None)
+            released.append(_SERVE_CACHE.pop(next(iter(_SERVE_CACHE))))
         _SERVE_CACHE[key] = {
             "rows": [dict(row) for row in rows],
             "horizon": horizon,
@@ -5126,8 +5204,8 @@ def _content_token(
 
 
 #: One served build per (vault, audience, session, purpose, day, projection
-#: file, review-state file); see `served_entries`.
-_SERVE_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
+#: file, review-state file). None holds the key of a released, expired build.
+_SERVE_CACHE: dict[tuple[Any, ...], dict[str, Any] | None] = {}
 #: Served-content identity per projection or review file version.
 _CONTENT_TOKENS: dict[tuple[str, Any], str] = {}
 _SERVE_LOCK = threading.Lock()
@@ -5649,11 +5727,95 @@ def stored_identity(vault_root: Path, review_id: str) -> tuple[str, str, str] | 
     """``(fingerprint, category, path)`` of one stored entry, or None. No audit.
 
     Read from the per-projection-file index the carrier already keeps, so a
-    review of one delivered ref costs a dictionary lookup once it is warm.
+    review of one delivered ref costs a dictionary lookup once it is warm. An entry can be older than
+    its page: the caller checks it on that page.
     """
-    return _fingerprints_for(vault_root).get(
-        context_refs.stored(review_state_module.review_ref(review_id))
-    )
+    ref = context_refs.stored(review_state_module.review_ref(review_id))
+    stored = _fingerprints_for(vault_root).get(ref)
+    checked = _CHECKED.get(str(vault_root), {})
+    if stored is not None and stored[2] not in checked:
+        return stored
+    return next((page.entries[ref] for page in checked.values() if ref in page.entries), stored)
+
+
+@dataclass(frozen=True)
+class _CheckedPage:
+    """What the checks of one page yielded at one version of it, in the shape of `_fingerprints_by_ref`."""
+
+    version: tuple[str | None, dt.date]
+    entries: dict[str, tuple[str, str, str]]
+
+
+#: How many pages committed after the index's covered point one look-up checks itself. An allowance:
+#: each costs its page-level checks.
+_NEWER_PAGES_CAP = 32
+#: The checked pages of the last look-up per vault. Each result names an entry to check again on its
+#: page, and proves none.
+_CHECKED: dict[str, dict[str, _CheckedPage]] = {}
+
+
+def check_newer_pages(vault_root: Path) -> bool:
+    """Check the pages committed after the point that the index covers, for `stored_by_head`.
+
+    Where a projection queue serves the vault, a page's entries reach the index some time after its
+    commit. The check of a page can take a tenth of a second, so this runs on the request thread, and
+    only a page with another version is checked again. False where the entries can still miss a page:
+    the index covers no point, or too many pages changed since.
+    """
+    from . import due_state_queue, request_budget
+    from .vault_store import mode as store_mode
+    from .vault_store import read
+
+    root = Path(vault_root)
+    held = due_state_queue.published_points(root)
+    if held is None or not store_mode.store_mode_active(root):
+        return True
+    covered, queued = held
+    if covered is None:
+        due_state_queue.request_rebuild(root)
+        return False
+    with read.snapshot(root) as view:
+        now = due_state_queue.points_of(view.connection)
+        changed = view.pages_changed_since(covered.audit) if now.store == covered.store else None
+        if changed is None or len(changed[1]) > _NEWER_PAGES_CAP:
+            if not queued:
+                # No queued update will move the point, so only a rebuild lets a later call succeed.
+                due_state_queue.refresh(root)
+            return False
+        versions = view.page_hashes(changed[1])
+    moment = dt.datetime.now(dt.UTC)
+    known = _CHECKED.get(str(root), {})
+    checked = {page: known[page] for page in changed[1] if page in known}
+    try:
+        for page in sorted(changed[1]):
+            version = (versions.get(page), moment.date())
+            hit = known.get(page)
+            if hit is None or hit.version != version:
+                request_budget.checkpoint()
+                hit = _CheckedPage(version, _entries_of_page(root, page, today=moment.date(), now=moment))
+            checked[page] = hit
+    finally:
+        # A budget that ends here keeps what is done, so a retry gets further.
+        with _FINGERPRINTS_LOCK:
+            _CHECKED.pop(str(root), None)
+            while len(_CHECKED) >= _FINGERPRINTS_CAP:
+                _CHECKED.pop(next(iter(_CHECKED)))
+            _CHECKED[str(root)] = checked
+    return True
+
+
+@_owner_local
+def _entries_of_page(
+    vault_root: Path, page: str, *, today: dt.date, now: dt.datetime
+) -> dict[str, tuple[str, str, str]]:
+    """What the page's own checks yield now."""
+    found: dict[str, dict[str, dict[str, list[dict[str, Any]]]]] = {}
+    for category in _page_rechecks():
+        for finding in recheck_page(vault_root, category, page, today=today, now=now) or ():
+            entry = entry_for(vault_root, finding)
+            if entry is not None:
+                found.setdefault(category, {}).setdefault(page, {"open": []})["open"].append(entry)
+    return _fingerprints_by_ref({"categories": found})
 
 
 #: `short-id head -> refs` per vault, valid for the one `_fingerprints_for` index it was built from.
@@ -5665,7 +5827,8 @@ def stored_by_head(vault_root: Path, head: str) -> list[tuple[str, str]]:
 
     A short id cannot be decoded, so a decision that names one needs this index to find the entry
     without rebuilding a review queue. Two refs share a head only by hash collision; the caller
-    picks the one whose whole id matches.
+    picks the one whose whole id matches. The entries of the pages that `check_newer_pages` checked
+    come first. An entry can be older than its page, so the caller checks it there.
     """
     fingerprints = _fingerprints_for(vault_root)
     key = str(vault_root)
@@ -5681,7 +5844,11 @@ def stored_by_head(vault_root: Path, head: str) -> list[tuple[str, str]]:
             _HEADS[key] = (fingerprints, heads)
     else:
         heads = hit[1]
-    return [(ref, fingerprints[ref][0]) for ref in heads.get(head, ())]
+    newer = [
+        (ref, entry[0]) for page in _CHECKED.get(key, {}).values() for ref, entry in page.entries.items()
+        if page_ids.part_head(ref) == head
+    ]
+    return list(dict.fromkeys([*newer, *((ref, fingerprints[ref][0]) for ref in heads.get(head, ()))]))
 
 
 def _page_local_supersession(vault_root: Path, pages: list[Any], **_dates: Any) -> list[Any]:
@@ -5947,30 +6114,57 @@ def block_for_batch(
 # --------------------------------------------------------------------------
 
 
-def conversation_session(session: str | None = None) -> str | None:
+def conversation_session(session: str | None = None, *, by_client: bool = True) -> str | None:
     """The session an MCP call belongs to, or the caller's own id outside one; None when neither exists.
 
     The transport's session wins: a client that also sends its own `session` string
     (the hook door does) must not become two conversations on one ledger. Outside
     an MCP call (the REST and CLI doors) a valid caller `session` stands in, hashed
     so the raw id is never kept.
-    """
-    try:
-        from .command_surface import mcp_caller_identity
 
-        value = mcp_caller_identity().get("session_id")
-        if value:
-            return f"session:{value}"
+    An id that the transport made for this one call (`mcp_session_is_per_call`) is no
+    conversation, so the caller's `session` stands in there too, and after it the
+    conversation that the client's app names beside the call. A client that sends
+    none of them is one conversation for each day (UTC): nothing tells its
+    conversations apart, and what is said once would else be said with every call.
+    Without `by_client` such a call keeps the id of its own.
+    """
+    client = chat = None
+    try:
+        from .command_surface import mcp_caller_identity, mcp_conversation_id, mcp_session_is_per_call
+
+        caller = mcp_caller_identity()
+        if value := caller.get("session_id"):
+            if not by_client or not mcp_session_is_per_call():
+                return f"session:{value}"
+            named = "\0".join((_client_binding(), caller.get("app_id") or "", caller.get("client_name") or ""))
+            client = hashlib.sha256(named.encode("utf-8", "surrogatepass")).hexdigest()[:24]
+            chat = mcp_conversation_id()
     except Exception:  # noqa: BLE001 — outside an MCP call there is simply no session
         pass
     from .query_log import SESSION_MAX_CHARS
 
-    if isinstance(session, str) and 0 < len(session) <= SESSION_MAX_CHARS:
-        return "caller:" + hashlib.sha256(session.encode("utf-8", "surrogatepass")).hexdigest()[:24]
-    return None
+    for kind, name in (("caller", session), ("chat", chat)):
+        if isinstance(name, str) and 0 < len(name) <= SESSION_MAX_CHARS:
+            return f"{kind}:" + hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:24]
+    return f"client:{client}@{_today()}" if client else None
 
 
-def emission_key(vault_root: Path | None = None, *, session: str | None = None) -> tuple[str, str, str]:
+def _today() -> str:
+    return dt.datetime.now(dt.UTC).date().isoformat()
+
+
+def _client_binding() -> str:
+    """The client that the active request signed in with, or an empty text without one."""
+    from .governance.principal import effective_principal
+
+    bound = effective_principal().client_binding
+    return f"{bound.issuer}\0{bound.client_id}" if bound is not None else ""
+
+
+def emission_key(
+    vault_root: Path | None = None, *, session: str | None = None, by_client: bool = True,
+) -> tuple[str, str, str]:
     """(session, audience, vault) — the scope one "already told them" fact belongs to.
 
     Session identity is `command_surface.mcp_session_id()` (read through
@@ -5984,13 +6178,24 @@ def emission_key(vault_root: Path | None = None, *, session: str | None = None) 
     them: without it, telling a principal about vault A's four overdue items would
     silence vault B's identical-looking four, which is a wrong answer rather than
     a quiet one.
+
+    A caller can choose the name of its conversation, by its `session` or by the
+    session header. So a client with narrower access has records of its own, and
+    no name that it sends reaches those of another client of the same person.
     """
-    conversation = conversation_session(session) or _PROCESS_SESSION_KEY
+    conversation = conversation_session(session, by_client=by_client) or _PROCESS_SESSION_KEY
     audience = "unknown"
     try:
+        from .governance import connector_boundary
         from .governance.principal import effective_principal
 
-        audience = str(effective_principal().audience_id or "unknown")
+        who = effective_principal()
+        audience = str(who.audience_id or "unknown")
+        if vault_root is not None and conversation != _PROCESS_SESSION_KEY:
+            apart = hashlib.sha256(_client_binding().encode("utf-8", "surrogatepass")).hexdigest()[:16]
+            whole, audience = audience, f"{audience}#{apart}"
+            if connector_boundary.unrestricted(Path(vault_root), who):
+                audience = whole
     except Exception:  # noqa: BLE001
         pass
     return conversation, audience, str(vault_root or "")
@@ -6050,15 +6255,17 @@ def acknowledged(scope: str, *, vault_root: Path, session: str | None = None) ->
 
 def claim(
     scope: str, value: str, *, previous: str | None, vault_root: Path, session: str | None = None,
+    whose: tuple[str, str, str] | None = None,
 ) -> bool:
     """Replace the carrier's value only while the ledger still holds what it read.
 
     A late delivery cannot overwrite a claim another reply recorded after its
     preparation. Beside a read door the ledger is a file that the door also
     claims against; a claim never waits on it, and a file another process
-    holds is a lost claim.
+    holds is a lost claim. `whose` is the `emission_key` of a caller that may
+    have to give the claim back.
     """
-    key = (*emission_key(vault_root, session=session), scope)
+    key = (*(whose or emission_key(vault_root, session=session)), scope)
     shared = session_emission.shared(vault_root)
     if shared is not None:
         return shared.claim(key, value, previous)
@@ -6068,13 +6275,16 @@ def claim(
 
 def release(
     scope: str, value: str, *, previous: str | None, vault_root: Path, session: str | None = None,
+    whose: tuple[str, str, str] | None = None,
 ) -> bool:
     """Give a won claim back, so that the conversation is told again.
 
     For a claim whose delivery then did not happen. It puts `previous` back only
     while the ledger still holds `value`; another reply's later claim stands.
+    After the request, `whose` has to name the key of the claim: the caller and
+    the day of its conversation are known only inside the request.
     """
-    key = (*emission_key(vault_root, session=session), scope)
+    key = (*(whose or emission_key(vault_root, session=session)), scope)
     shared = session_emission.shared(vault_root)
     if shared is not None:
         return shared.release(key, value, previous)
@@ -6102,7 +6312,7 @@ def would_emit(payload: dict[str, Any] | None, *, vault_root: Path | None = None
         # Inside a batch the answer is always "not now": the leaf's terminal
         # decides once, after the scope exits.
         return False
-    key = (*emission_key(vault_root), str(payload.get("scope") or ""))
+    key = (*emission_key(vault_root, by_client=False), str(payload.get("scope") or ""))
     return _told(key, vault_root) != _digest(payload)
 
 
@@ -6120,7 +6330,7 @@ def mark_emitted(payload: dict[str, Any] | None, *, vault_root: Path | None = No
         return
     if batch_active(vault_root):
         return
-    key = (*emission_key(vault_root), str(payload.get("scope") or ""))
+    key = (*emission_key(vault_root, by_client=False), str(payload.get("scope") or ""))
     digest = _digest(payload)
     if not _remember_emission(key, digest, vault_root):
         return

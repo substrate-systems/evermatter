@@ -243,9 +243,16 @@ class _Connection:
         said = frame
         while True:
             try:
+                # The last receive left its own limit on the socket.
+                self.sock.settimeout(max(0.001, deadline - time.monotonic()))
                 _send(self.sock, said)
+            except TimeoutError as error:
+                raise EngineFailure("engine_timeout") from error
             except OSError as error:
                 raise EngineFailure("engine_exit") from error
+            except UnicodeEncodeError as error:
+                # Half of a surrogate pair in a text: JSON can name it and UTF-8 cannot carry it. Nothing was sent.
+                raise EngineFailure("bad_frame") from error
             reply = _receive(self.sock, deadline)
             if reply.get("id") is None and reply.get("reason") == "bad_frame":
                 raise EngineFailure("bad_frame")
@@ -270,7 +277,10 @@ class _Connection:
 
 
 def _connect(path: Path, deadline: float) -> _Connection:
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    except OSError as error:  # this process has no descriptor left
+        raise EngineFailure("engine_unavailable") from error
     try:
         sock.settimeout(max(0.001, deadline - time.monotonic()))
         try:
@@ -465,8 +475,8 @@ class ReadEngineClient:
         except EngineFailure as failure:
             if connection is None or failure.reason != "bad_frame":
                 return self._fail(connection, failure.reason)
-            # This one request is not JSON to the engine, such as one with a number past the largest float. The engine
-            # is well, so the other requests keep it.
+            # This one request is not JSON to the engine, such as one with a number past the largest float, or a text
+            # that UTF-8 does not carry. The engine is well, so the other requests keep it.
             connection.close()
             with self._lock:
                 self._counts[failure.reason] += 1
@@ -742,18 +752,22 @@ def _access_frame(root: Path) -> dict[str, Any]:
 
 def read_frame_state(
     vault_root: str | os.PathLike[str], *, surface_kind: str = "mcp", units: bool = False,
+    args: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The frame's ``state.read``: the configuration and constants a page read decides by.
 
     Each value comes from the function or constant the worker's own read uses, so the two cannot drift
     apart; ``native/read-engine/src/read.rs`` names what it does with each. ``units`` adds the vocabulary of a
-    read that asks for the units of a page (``read_engine_unit_state.wanted``).
+    read that asks for the units of a page (``read_engine_unit_state.wanted``). ``args`` are those of a page
+    read, and add the words of the refusals that it can earn.
     """
     import hashlib
     from importlib import resources
 
     from . import (
         capabilities,
+        cli_ops,
+        commands,
         deferred_index,
         extraction_parts,
         find_parts,
@@ -767,6 +781,7 @@ def read_frame_state(
         picture_terms,
         preserve,
         procedure_approval,
+        read_engine_refusals,
         read_engine_unit_state,
         reserved_paths,
         scene_frames,
@@ -834,6 +849,7 @@ def read_frame_state(
             "device_names": sorted(vault._RESERVED_DEVICE_NAMES),  # noqa: SLF001
             "identity_keys": list(memory_refs.IDENTITY_KEYS),
             "ref_prefix": memory_refs.REF_PREFIX,
+            "not_found": cli_ops.remediation_for("NOT_FOUND"),
         },
         "links": {
             "title_refused": sorted(vault._LINK_TITLE_REFUSED),  # noqa: SLF001
@@ -850,6 +866,11 @@ def read_frame_state(
             "passage": find_parts.MAX_PASSAGE_CHARS,
             "ends": [preserve.SIDECAR_PRESERVED_NOTES_SENTINEL, preserve.SIDECAR_ARTIFACT_SENTINEL],
             "withheld": preserve.SIDECAR_LOW_CONFIDENCE_SENTINEL,
+            "notes": {
+                "most": commands._WINDOW_NOTES_CHARS,  # noqa: SLF001
+                "cut": commands._NOTES_CUT,  # noqa: SLF001
+                "left_out": commands._NOTES_LEFT_OUT,  # noqa: SLF001
+            },
             "readings": {
                 "open": media_readings._OPEN,  # noqa: SLF001
                 "close": media_readings._CLOSE,  # noqa: SLF001
@@ -885,7 +906,8 @@ def read_frame_state(
             "names": sorted(vault.VAULT_SCAN_SKIP_DIRS),
             "prefixes": list(vault.VAULT_SCAN_SKIP_DIR_PREFIXES),
         },
-        "units": read_engine_unit_state.state(root) if units else None,
+        **read_engine_unit_state.frame(root, units=units),
+        "refusals": read_engine_refusals.page_refusals(args) if args else {},
     }
 
 
@@ -1012,6 +1034,18 @@ def _list_members(root: Path, listing: Any, unreadable: list[Any]) -> str:
     }, ensure_ascii=False, separators=(",", ":"))
 
 
+def name_rules(vault_root: Path) -> dict[str, Any]:
+    """What makes the keys of the row-name index, for a recall and for a title search. The engine reads no index that was
+    made by other rules, or that lacks a table, an index or a trigger."""
+    from . import collection_profiles, row_name_index, row_names
+    from .collection_store import schema
+
+    stops = row_names.stopwords(vault_root)
+    return {"version": row_name_index.SCHEMA_VERSION, "parts": sorted(row_name_index.schema_objects()),
+            "rules": row_name_index.rules(stops), "stops": sorted(stops),
+            "profile": collection_profiles.RECORDS_PROFILE.name, "instance": schema.META_INSTANCE_ID}
+
+
 def records_frame_state(
     vault_root: str | os.PathLike[str], args: Mapping[str, Any], *, flat: bool, pending_saves: int,
     unreflected: dict[str, int | None] | None = None,
@@ -1021,11 +1055,11 @@ def records_frame_state(
     ``args`` are the call's leaf arguments, the same that the frame carries: some parts are only for a list of the
     collections, a lookup of a title or an aggregate. Each value comes from the function or constant that Python's own
     query uses, and ``native/read-engine/src/records.rs`` names what it does with each. ``flat`` is
-    `command_surface.serves_no_rendered` for the call: only the public `query_records` tool pages by the budget that the
-    engine ports. ``pending_saves`` counts the saves of the caller's login that were still queued when the caller stopped
-    waiting (`StoreServer._await_own_writes`): the engine does not wait, and refuses while there are any
-    (``saves_pending``). ``unreflected`` is, for a list, the `unreflected_counts`: the engine refuses a list without
-    them (``deadline``).
+    `command_surface.serves_no_rendered` for the call: the public `query_records` tool gets a flat page, and a call over
+    REST, or one that names an output format, gets the whole query and the rows once more as a text. ``pending_saves``
+    counts the saves of the caller's login that were still queued when the caller stopped waiting
+    (`StoreServer._await_own_writes`): the engine does not wait, and refuses while there are any (``saves_pending``). ``unreflected`` is, for a list, the `unreflected_counts`: the
+    engine refuses a list without them (``deadline``).
     """
     from . import (
         collection_profiles,
@@ -1033,17 +1067,23 @@ def records_frame_state(
         measurement_units,
         memory_refs,
         query_data,
+        read_engine_refusals,
         record_currency,
         record_governance,
         record_page,
+        records_rows,
+        row_name_index,
+        row_names,
         vault,
     )
     from . import structured_collections as collections
     from .collection_store import ownership, title_lookup
-    from .governance import artifact_census, lifecycle
+    from .governance import artifact_census, egress, lifecycle, principal
     from .query_engine import ir
     from .vault_store import mode
 
+    # A named output format gets Python's whole reply on every surface (`record_page.flat_request`).
+    flat = flat and args.get("output_format") is None
     root = Path(vault_root)
     tombstones = lifecycle.tombstoned_paths(root)
     owned = ownership.current(root)
@@ -1062,13 +1102,19 @@ def records_frame_state(
         "store_mode": mode.store_mode_active(root),
         "admitted": sorted(owned.admitted),
         "released": _released_whole(root),
+        # As `record_governance.LinkText.allowed` decides it: what a filter on a link reads of a dead one.
+        "link_text": not egress.caller_restricted(root, principal=principal.effective_principal()),
         "tombstones": None if lifecycle.FAIL_CLOSED_TOMBSTONE in tombstones
         else sorted(value.casefold() for value in tombstones),
         "file_titles": sorted(vault.title_key(manifest.title) for manifest in files
                               if manifest.semantic_profile == collection_profiles.RECORDS_PROFILE.name),
         "browse_hint": record_governance._BROWSE_HINT,  # noqa: SLF001
+        "refusals": read_engine_refusals.records_refusals(root, args) if flat else {},
         "list": None if members is None else {"members": members, "unreflected": unreflected},
         "titles": {
+            # As `title_lookup.lookup` chooses. The caller grants the engine the file.
+            "names": {"file": row_name_index.SIDECAR_NAME, "rules": name_rules(root)}
+            if row_names.enabled() and records_rows.edits_whole(root) else None,
             "default_rows": ir.Page().limit,
             "max_rows": title_lookup._MAX_PAGE,  # noqa: SLF001
             "max_collections": collections._MAX_DISCOVERY_CANDIDATES,  # noqa: SLF001
@@ -1078,11 +1124,11 @@ def records_frame_state(
             "unsupported": title_lookup._SUMMARIES["TITLE_LOOKUP_UNSUPPORTED"],  # noqa: SLF001
         } if args.get("action") == "find_title" else None,
         "aggregate": {
-            "filters": json.dumps(args.get("filters") or [], ensure_ascii=False, separators=(",", ":")),
             "max_distinct": query_data.PROFILE_MAX_DISTINCT,
-            "response_bytes": query_data.MAX_RESPONSE_BYTES,
             "compensated": sum([0.1] * 10) == 1.0,
         } if args.get("aggregate") else None,
+        "filters": json.dumps(args.get("filters") or [], ensure_ascii=False, separators=(",", ":"))
+        if args.get("aggregate") or not flat else None,
         "ref_prefix": memory_refs.REF_PREFIX,
         "managed_prefix": kbdir.managed_join(""),
         "units": measurement_units.symbols(root),
@@ -1093,6 +1139,7 @@ def records_frame_state(
             "page_bytes": record_page.BUDGET_BYTES,
             "row_overhead": record_page.ROW_OVERHEAD_BYTES,
             "max_row_bytes": record_page.max_row_bytes(),
+            "response_bytes": query_data.MAX_RESPONSE_BYTES,
             "reserve": record_page.wrapper_reserve(),
             "links_reserve": 2 * record_governance.LINKS_WITHOUT_PAGE_MAX_BYTES,
         },

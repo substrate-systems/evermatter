@@ -20,7 +20,7 @@ from typing import Any, Protocol
 
 import yaml
 
-from . import semantic_kinds, semantic_labels
+from . import bounded_yaml, semantic_kinds, semantic_labels
 from .kbdir import managed_root
 from .semantic_labels import LabelDefinition, LabelRegistry
 from .vocabulary import registry as vocabulary_registry
@@ -86,6 +86,9 @@ class CategoryDefinition:
     # The name of the skill that applies to units of this category. A save checks its shape only; a read
     # serves it only when it names a skill the caller can see (`skill_names`).
     skill: str | None = None
+    # Pack-only: one line that tells this category from a close one, for the save tools' `category` text.
+    # A vault entry cannot set it, and no registry read serves it.
+    contrast: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         out = _definition_dict(self)
@@ -325,6 +328,71 @@ def unit_query_plan(
 _RESOLUTIONS_MAX = 8_192
 #: Longer labels are prose, which no page repeats, so they are resolved each time and not kept.
 _KEPT_LABEL_CHARS = 64
+
+
+def heading_labels(adapters: Iterable[SemanticLanguageRegistry]) -> set[str]:
+    """Every raw heading label that one of `adapters` can recognize as a kind, on some page. A compact kind has none."""
+    return {
+        label for adapter in adapters
+        for label in _heading_labels(
+            adapter, (frozenset(adapter.core_kinds) - semantic_kinds.compact_kinds()) | frozenset(adapter.kinds)
+        )
+    }
+
+
+def statement_headings(adapters: Iterable[SemanticLanguageRegistry]) -> dict[str, frozenset[tuple[str, str]]]:
+    """Each heading label that makes a rich block a statement for one of `adapters`, with the `(category, kind)`
+    pairs of a block that has this heading and no category written.
+
+    A heading outside these labels stays plain text, although the store keeps a row for it.
+    One that only some pages recognize is left out (`heading_labels` holds it).
+    """
+    found: dict[str, set[tuple[str, str]]] = {}
+    for adapter in adapters:
+        for label in _heading_labels(adapter, frozenset(adapter.core_kinds) | frozenset(adapter.kinds)):
+            kind = adapter.resolve_heading(label).resolved
+            if kind is None:
+                continue
+            category = adapter.resolve_category(label)
+            unnamed = category.status in {"unregistered", "registry_invalid"}
+            found.setdefault(label, set()).add((kind if unnamed else category.resolved or category.key, kind))
+    return {label: frozenset(pairs) for label, pairs in found.items()}
+
+
+def counted_predicate(
+    plan: UnitQueryPlan, headings: Mapping[str, frozenset[tuple[str, str]]], extra: str | None,
+) -> tuple[str, list[str]]:
+    """SQL over `semantic_units u` that holds for the units `plan` matches, for a count that checks no unit.
+
+    `UnitQueryPlan.predicate` proposes more rows, which its readers check one by one: plain headings, and every
+    unit whose kind has the name of a category. `headings` are the `statement_headings` of the adapters. It does
+    not see that a unit stands inside another one, or that a label means something else on some page.
+    """
+    def among(column: str, labels: Iterable[str]) -> str:
+        bound = sorted(labels)
+        params.extend(bound)
+        return f"{column} IN ({','.join('?' for _ in bound)})"
+
+    params: list[str] = []
+    parts = [f"(u.form <> 'rich' OR {among('u.kind', headings)})"]
+    if plan.categories is not None:
+        titled = [
+            label for label, pairs in headings.items()
+            if any(plan.matches(category, kind, plan.instance_id) for category, kind in pairs)
+        ]
+        # A rich unit with no category written has its heading as both.
+        arms = [
+            f"({among('u.category', plan.category_labels)} AND NOT (u.form = 'rich' AND u.category = u.kind))",
+            f"(u.form = 'rich' AND u.category = u.kind AND {among('u.kind', titled)})",
+        ]
+        if extra is not None:
+            labels = sorted(plan.category_labels)
+            params.extend(labels)
+            arms.append(extra.format(labels=",".join("?" for _ in labels)))
+        parts.append(f"({' OR '.join(arms)})")
+    if plan.kinds is not None:
+        parts.append(among("u.kind", plan.kind_labels))
+    return f"({' AND '.join(parts)})", params
 
 
 @dataclass(frozen=True, slots=True)
@@ -928,7 +996,7 @@ def _parse_overlay_text(raw: str | None, digest: str) -> SemanticLanguageRegistr
     if raw is None:
         return core
     try:
-        data = yaml.safe_load(raw)
+        data = bounded_yaml.safe_load(raw)
     except yaml.YAMLError as exc:
         return SemanticLanguageRegistry(
             SCHEMA_VERSION,
@@ -1058,6 +1126,7 @@ def save_registry(
     spec = instances.select(Path(vault_root), CATEGORY_SPEC, authoring=True)
     path = spec.overlay(Path(vault_root))
     inspected = vocabulary_registry.load(spec, Path(vault_root))
+    vocabulary_registry.require_readable(path.name, inspected.overlay_text)
     reserved = new_reserved_heading_findings(inspected.typed, registry)
     if reserved:
         raise ValueError(f"INVALID_SEMANTIC_LANGUAGE_REGISTRY: {reserved!r}")
@@ -2278,6 +2347,9 @@ def _core_categories() -> dict[str, CategoryDefinition]:
             ),
             heading_labels=tuple(entry.attributes.get("heading_labels") or ()),
             teach=_shipped_teach(entry),
+            contrast=vocabulary_registry.pack_line(
+                "categories", entry.key, "contrast", entry.attributes.get("contrast")
+            ),
         )
         for entry in vocabulary_registry.pack_entries("categories.yaml")
     }
@@ -2433,7 +2505,7 @@ class _CategoryAdapter:
         if text is None:
             return empty_proposal()
         try:
-            data = yaml.safe_load(text)
+            data = bounded_yaml.safe_load(text)
         except yaml.YAMLError as exc:
             raise vocabulary_registry.RegistryError(
                 "INVALID_REGISTRY_OVERLAY: semantic-language-registry.yaml does not parse; fix "

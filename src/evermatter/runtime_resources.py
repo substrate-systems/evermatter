@@ -10,6 +10,7 @@ import contextlib
 import logging
 import math
 import os
+import re
 import sys
 import threading
 from collections.abc import Callable, Mapping
@@ -493,12 +494,79 @@ class PreparationCapacityBusy(RuntimeError):
     """Another admitted parent temporarily occupies preparation capacity."""
 
 
+#: Every character at which `str.splitlines` ends a line.
+_LINE_ENDS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+
+
 def _source_line_bound(source: str) -> int:
     # Match str.splitlines' separators without allocating its line list before
-    # the parser reservation. CRLF has already been normalized on input.
-    return 1 + sum(source.count(marker) for marker in (
-        "\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"
-    ))
+    # the parser reservation. CRLF ends one line, not two.
+    return 1 + sum(source.count(marker) for marker in _LINE_ENDS) - source.count("\r\n")
+
+
+#: What reading and cutting a page for its vectors takes at most: per source byte, per byte of the
+#: text in memory, per line, per link, and per list item or heading, which can each become a
+#: statement with its own record. Each is above the largest peak that a dense page of that kind
+#: reached. `tests/test_long_pages_get_vectors.py` measures the peaks again.
+#: A change here also raises `embedding_index.PARKED_ATTEMPTS`, or a page that was refused under the
+#: older charge is never tried again.
+_PAGE_SOURCE_COPIES = 13
+_PAGE_TEXT_COPIES = 8
+_PAGE_LINE_BYTES = 1024
+_PAGE_LINK_BYTES = 512
+_PAGE_ENTRY_BYTES = 8192
+_PAGE_ENTRY_RE = re.compile(rf"(?:\A|(?<=[{_LINE_ENDS}]))[^\S{_LINE_ENDS}]*(?:[-*+]|\d+[.)]|#{{1,6}})\s")
+#: The first heading of each level. A heading keeps its whole section twice, subheadings included.
+_PAGE_HEADING_RES = tuple(re.compile(rf"(?:\A|(?<=[{_LINE_ENDS}]))#{{{level}}}\s") for level in range(1, 7))
+_PAGE_SECTION_COPIES = 2
+#: The chunker lists the words of a piece. The source copies cover one word in six characters. Each word beyond
+#: that is charged here.
+_PAGE_WORD_RE = re.compile(r"\S+")
+_PAGE_WORD_BYTES = 96
+#: A row of relations is split character by character, and each of its targets becomes several objects.
+_PAGE_RELATIONS_RE = re.compile(
+    rf"(?:\A|(?<=[{_LINE_ENDS}]))[^\S{_LINE_ENDS}]*[-*+][^\S{_LINE_ENDS}](?:[^\S{_LINE_ENDS}]|[_-])*relations[ _-]*:([^{_LINE_ENDS}]*)",
+    re.IGNORECASE,
+)
+_PAGE_RELATION_CHARACTER_BYTES = 80
+_PAGE_RELATION_BYTES = 1024
+#: What one vector's text row takes beside the vector.
+_VECTOR_ROW_BYTES = 1024
+
+
+def _window_vectors_bytes(windows: int, vector_dim: int) -> int:
+    """What the segmenter holds beside the text of its windows: up to three copies of each vector."""
+    return windows * (_VECTOR_ROW_BYTES + 3 * vector_dim * 4)
+
+
+def text_in_memory(text: str) -> int:
+    """What `text` takes in memory. One character outside Latin-1 widens every other one too."""
+    width = 4 if re.search("[\U00010000-\U0010ffff]", text) else 2 if re.search("[\u0100-\uffff]", text) else 1
+    return width * len(text)
+
+
+def sections_in_memory(text: str) -> int:
+    """What the sections of `text` take that its headings keep."""
+    # Sections of one level never overlap, so each level holds at most the text from its first heading on.
+    first = [heading.start() for level in _PAGE_HEADING_RES if (heading := level.search(text))]
+    return _PAGE_SECTION_COPIES * text_in_memory(text) // max(1, len(text)) * sum(len(text) - start for start in first)
+
+
+def _vector_page_bytes(source: str) -> int:
+    """The bound on parsing `source`, cutting it into chunks and reading its statements."""
+    entries = sum(1 for _ in _PAGE_ENTRY_RE.finditer(source))
+    relations = _PAGE_RELATIONS_RE.findall(source)
+    short_words = max(0, sum(1 for _ in _PAGE_WORD_RE.finditer(source)) - len(source) // 6)
+    return (
+        _PAGE_SOURCE_COPIES * len(source.encode("utf-8"))
+        + _PAGE_TEXT_COPIES * text_in_memory(source)
+        + sections_in_memory(source)
+        + sum(_PAGE_RELATION_CHARACTER_BYTES * len(row) + _PAGE_RELATION_BYTES * row.count(",") for row in relations)
+        + _PAGE_WORD_BYTES * short_words
+        + _PAGE_LINK_BYTES * source.count("[[")
+        + _PAGE_LINE_BYTES * _source_line_bound(source)
+        + _PAGE_ENTRY_BYTES * entries
+    )
 
 
 def _yaml_expanded_cost(
@@ -584,6 +652,11 @@ class SemanticPreparation:
         self.guard: Any = None
         self.source_bytes = source_bytes
         self.parser_bytes = 0
+        #: What reading and cutting the page takes when it is only prepared for its vectors. None for
+        #: every other reader, which `parser_bytes` and the general charges cover.
+        self.vector_page_bytes: int | None = None
+        #: The gaps scored at once when the page's topics are scored in batches (`reserve_topics`).
+        self.topic_batch: int | None = None
 
     def reserve(self, amount: int) -> None:
         global _preparation_bytes, _preparation_peak
@@ -606,59 +679,141 @@ class SemanticPreparation:
         self.reserve(8 * source_bytes + 65536)
         self.source_bytes = source_bytes
 
-    def reserve_parser(self, source: str, *, yaml_text: str | None = None, json_bytes: int = 0) -> None:
+    def reserve_parser(
+        self, source: str, *, yaml_text: str | None = None, json_bytes: int = 0, vector_page: int | None = None,
+    ) -> None:
         # YAML's dense nodes and alias expansion need their existing larger charge.
         # JSON has no aliases; its node/string copies use a separate conservative charge.
         yaml_bytes = len(yaml_text.encode("utf-8")) if yaml_text is not None else 0
-        self.parser_bytes = (
-            8 * len(source.encode("utf-8")) + 4096 * _source_line_bound(source)
-            + 512 * yaml_bytes + 64 * json_bytes
-        )
-        self.reserve(self.parser_bytes)
+        extra = 512 * yaml_bytes + 64 * json_bytes
+        self.parser_bytes = 8 * len(source.encode("utf-8")) + 4096 * _source_line_bound(source) + extra
+        self.vector_page_bytes = None if vector_page is None else vector_page + extra
+        parse = self._lower(self.parser_bytes, self.vector_page_bytes)
+        self.reserve(parse)
         if yaml_text is not None:
-            expanded = _yaml_expanded_cost(
-                yaml_text, maximum=(self.limit - self.parser_bytes) // 2, check=self.check,
-            )
+            expanded = _yaml_expanded_cost(yaml_text, maximum=(self.limit - parse) // 2, check=self.check)
             self.parser_bytes += 2 * expanded
-            self.reserve(self.parser_bytes)
+            if self.vector_page_bytes is not None:
+                self.vector_page_bytes += 2 * expanded
+            self.reserve(parse + 2 * expanded)
 
-    def hold(self, source: bytes) -> None:
-        """Decode the source and charge the parser for it, before anything parses it."""
-        from . import find_corpus
+    @staticmethod
+    def _lower(general: int, vectors: int | None) -> int:
+        """The general charge, or the one for a page that is only prepared for vectors where that is less.
+
+        Taking the lower one means that no page is refused which the general charge admits. Neither is a proof:
+        the one for vectors is measured on the kinds of page that `tests/test_long_pages_get_vectors.py` lists,
+        and the general one undercounts a page that is mostly links.
+        """
+        return general if vectors is None else min(general, vectors)
+
+    def hold(self, source: bytes, *, vectors: bool = False) -> None:
+        """Decode the source and charge the parser for it, before anything parses it.
+
+        `vectors` is for a caller that only prepares the page's vectors. It is charged what reading
+        and cutting such a page takes, where that is less than the bound that covers every reader.
+        """
+        from . import claims, find_corpus, provenance, semantic_blocks
 
         self.source = source.decode("utf-8")
         frontmatter = find_corpus.FRONTMATTER_PATTERN.match(self.source)
-        self.reserve_parser(self.source, yaml_text=frontmatter.group(1) if frontmatter else None)
+        # The claim reader, the reader of an origin comment and the one of block names each parse the Markdown of the
+        # page. The lower charge does not count that, so a page that one of them may parse keeps the general one.
+        parsed = (
+            claims.claim_level_enabled() or provenance.may_have_origin(self.source)
+            or semantic_blocks.may_read_block_names(self.source)
+        )
+        vector_page = _vector_page_bytes(self.source) if vectors and not parsed else None
+        self.reserve_parser(self.source, yaml_text=frontmatter.group(1) if frontmatter else None, vector_page=vector_page)
 
     def check_page(self, page: Any, *, vector_dim: int) -> None:
-        # Before the existing chunker/parser allocates: count an upper bound
-        # of paragraphs, hard-split pieces and one possible unit per line.
-        # Title duplication is charged at UTF-8 width; strings can use four
-        # bytes per codepoint. Eight vector copies cover retained encode parts,
-        # concatenation/reuse assembly, both projections and publication blobs.
-        # Pass the width only before a chunker that encodes: otherwise
-        # check_projections charges the vectors of the actual cut before any
-        # encode, and this bound would refuse a page whose real vectors fit.
-        lines = _source_line_bound(self.source)
+        """Charge the cut before the chunker allocates it."""
+        self.reserve(self._page_charge(page, vector_dim=vector_dim))
+
+    def reserve_topics(self, page: Any, *, vector_dim: int) -> int | None:
+        """Reserve for a chunker that encodes a window for each timed line.
+
+        Returns how many gaps the chunker may score at once, or None for all of them. The bulk limit alone
+        decides, whatever limit this caller has, so the calls to the encoder do not depend on who prepares
+        the page. A page that this caller cannot hold, or that finds the capacity in use, is refused as
+        `reserve` refuses it.
+        """
+        charge = self._page_charge(page, vector_dim=vector_dim)
+        if charge <= SEMANTIC_PREPARATION_BYTES - SEMANTIC_SMALL_RESERVE_BYTES:
+            self.reserve(charge)
+            return None
+        from . import semantic_segments
+
+        windows, characters = semantic_segments.topic_batch_size(page.body or "")
+        # The windows are strings of up to four bytes per character, once in the segmenter and once with
+        # the encoder's prefix. Stored vectors are read for reuse only after the cut, so the batch takes
+        # the place of their allowance and is gone when they come.
+        self.reserve(
+            self._page_charge(page, vector_dim=0) - self.reuse_allowance
+            + _window_vectors_bytes(windows, vector_dim) + 8 * characters
+        )
+        self.topic_batch = semantic_segments.TOPIC_BATCH_GAPS
+        return self.topic_batch
+
+    def _page_charge(self, page: Any, *, vector_dim: int) -> int:
+        """The bound on cutting the page.
+
+        The general charge counts an upper bound of paragraphs, hard-split pieces and one possible
+        unit per line, four bytes per codepoint, and eight vector copies: retained encode parts,
+        concatenation and reuse assembly, both projections and publication blobs.
+        `vector_page_bytes` already holds the page's text and lines, so only the title is added, which
+        every chunk repeats: at most one chunk per line and per 250 characters.
+        Pass the width only before timed segmentation, which encodes one window of lines per line, and
+        a few at the ends, and holds up to three copies of those vectors. For every other page
+        `check_projections` charges the vectors of the actual cut before any encode.
+        """
         body = page.body or ""
         chunks = body.count("\n") + (len(body) + 249) // 250 + 1
-        text_bytes = len(body.encode("utf-8")) + chunks * len((page.title or "").encode("utf-8"))
-        self.reserve(
-            self.parser_bytes + 4 * text_bytes
-            + (chunks + lines) * (4096 + 8 * max(1, vector_dim) * 4)
-            + self.reuse_allowance
+        titles = 4 * chunks * len((page.title or "").encode("utf-8"))
+        general = (
+            self.parser_bytes + 4 * len(body.encode("utf-8")) + titles
+            + (chunks + _source_line_bound(self.source)) * (4096 + 8 * max(1, vector_dim) * 4)
         )
+        vectors = self.vector_page_bytes
+        if vectors is not None:
+            vectors += titles
+            if vector_dim:
+                windows = _source_line_bound(body) + 8
+                vectors += 8 * max(text_in_memory(body), len(body.encode("utf-8")))
+                vectors += _window_vectors_bytes(windows, vector_dim)
+        return self._lower(general, vectors) + self.reuse_allowance
 
     def check_projections(self, chunks: list[str], units: list[Any], *, vector_dim: int) -> None:
-        """Charge the bounded, actual shape before reuse, encoding or blobs."""
+        """Charge the bounded, actual shape before reuse, encoding or blobs.
+
+        A page that is only prepared for vectors has at most two copies of a vector alive at once: the
+        fresh vectors and the array that joins them with reused ones, or the finished array and the
+        unit rows made from it.
+        """
         count = len(chunks) + len(units)
         text_bytes = sum(len(text.encode("utf-8")) for text in chunks)
         text_bytes += sum(len(unit.content.encode("utf-8")) for unit in units)
-        self.reserve(
-            self.parser_bytes + 4 * text_bytes
-            + count * (4096 + 8 * max(1, vector_dim) * 4)
-            + self.reuse_allowance
-        )
+        width = 4 * max(1, vector_dim)
+        general = self.parser_bytes + 4 * text_bytes + count * (4096 + 8 * width)
+        vectors = self.vector_page_bytes
+        if vectors is not None:
+            vectors += 2 * text_bytes + count * (_VECTOR_ROW_BYTES + 2 * width)
+        self.reserve(self._lower(general, vectors) + self.reuse_allowance)
+
+    @contextlib.contextmanager
+    def set_apart(self, amount: int):
+        """Keep `amount` of this reservation through a `release` of the rest."""
+        with parser_preparation(0) as kept:
+            self.hand_over(kept, amount)
+            yield
+            kept.hand_over(self, amount)
+
+    def hand_over(self, other: SemanticPreparation, amount: int) -> None:
+        """Move `amount` of this reservation to `other`, for what outlives the preparation."""
+        with _preparation_lock:
+            moved = min(amount, self.reserved)
+            self.reserved -= moved
+            other.reserved += moved
 
     def release(self) -> None:
         global _preparation_bytes
@@ -688,9 +843,12 @@ def parser_preparation(
 def semantic_preparation(
     vault_root: Path, path: Path, *, source_limit: int | None = None,
     limit_bytes: int | None = None, check: Callable[[], None] | None = None,
-    expected_hash: str | None = None,
+    expected_hash: str | None = None, vectors: bool = False,
 ):
-    """Reserve before source/parse allocations; never wait for memory capacity."""
+    """Reserve before source/parse allocations; never wait for memory capacity.
+
+    `vectors` is for a caller that only prepares the page's vectors (`SemanticPreparation.hold`).
+    """
     from . import freshness, vault
     from .vault_store import read
 
@@ -719,7 +877,7 @@ def semantic_preparation(
             preparation.signature = signature
             preparation.mtime_ns = stored.mtime_ns if stored is not None else info.st_mtime_ns
             preparation.mtime = stored.mtime if stored is not None else info.st_mtime
-            preparation.hold(source)
+            preparation.hold(source, vectors=vectors)
             yield preparation
 
 
@@ -792,14 +950,16 @@ def available_memory() -> int | None:
         return None
 
 
-def cgroup_memory_headroom() -> int | None:
+def cgroup_memory_headroom(*, cache_in_use: bool = True) -> int | None:
     """Bytes this process's cgroup may still grow before its nearest limit, or None.
 
     The limit is the smaller of `memory.high` (throttle) and `memory.max` (hard cap). Use is
     the working set: `memory.current` less `inactive_file`, the cache the kernel reclaims
-    before it throttles. None where the host has no cgroup v2 hierarchy or the cgroup sets
-    no limit.
+    before it throttles. With `cache_in_use=False` the recently read file cache is left out too:
+    the kernel also drops it before it kills a process, at the price of reading it again. None
+    where the host has no cgroup v2 hierarchy or the cgroup sets no limit.
     """
+    reclaimable = {"inactive_file"} if cache_in_use else {"inactive_file", "active_file"}
     try:
         line = next(
             entry for entry in _PROC_CGROUP.read_text(encoding="ascii").splitlines()
@@ -820,9 +980,8 @@ def cgroup_memory_headroom() -> int | None:
         try:
             for stat in (group / "memory.stat").read_text(encoding="ascii").splitlines():
                 key, _, amount = stat.partition(" ")
-                if key == "inactive_file":
+                if key in reclaimable:
                     used -= int(amount)
-                    break
         except OSError:
             pass
         return min(limits) - used
@@ -830,12 +989,14 @@ def cgroup_memory_headroom() -> int | None:
         return None
 
 
-def memory_short(floor_bytes: int) -> bool | None:
+def memory_short(floor_bytes: int, *, cache_in_use: bool = True) -> bool | None:
     """Whether the host or this process's cgroup has less than `floor_bytes` to give.
 
-    None when neither reports, so a caller chooses its own default.
+    None when neither reports, so a caller chooses its own default. `cache_in_use` is
+    `cgroup_memory_headroom`'s.
     """
-    readings = [value for value in (available_memory(), cgroup_memory_headroom()) if value is not None]
+    readings = [value for value in (available_memory(), cgroup_memory_headroom(cache_in_use=cache_in_use))
+                if value is not None]
     if not readings:
         return None
     return min(readings) < floor_bytes

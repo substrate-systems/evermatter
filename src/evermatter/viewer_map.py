@@ -42,6 +42,9 @@ _DRAWING_SHARE = 0.3
 _MAX_PAGES = 8000
 _MAX_EDGES = 32000
 _BATCH = 64
+# The node keys of pages: `file:` and a path. Units and unresolved targets sort outside this range.
+# A query for them writes `+kind`: the index on the kind would read and sort the keys of every page for each batch.
+_PAGE_KEYS = ("file:", "file;")
 # These per-author protocol bounds preserve the bridge deadline; false misses cost partial edges.
 _SOURCE_BYTES = 64 * 1024
 _SUMMARY_BYTES = 256 * 1024
@@ -124,6 +127,30 @@ def op_viewer_map(
     # it. Freshness and page reads are evidence, so the scope never holds them.
     with state_paths.resolution_scope(), store_read.request_snapshot(vault_root), store_read.serving_answers():
         return _viewer_map(vault_root, max_nodes, max_edges, purpose, started)
+
+
+def released_file_nodes(
+    governed: sqlite3.Connection, nodes: str, pages: str, after: str, size: int,
+) -> list[tuple[str, str | None, int | None]]:
+    """The next `size` page nodes after `after` in key order, each with its path and how the caller may have it.
+
+    1 is a page that the caller's view releases, 0 one that the store does not own, and no path one that the view
+    withholds. The keys are cut to one batch before the view decides, so a batch costs the same in a vault of any size.
+    """
+    return governed.execute(
+        f"""
+        WITH batch AS MATERIALIZED (
+            SELECT node_key, path FROM {nodes} WHERE +kind = 'file' AND node_key > ? AND node_key < ?
+            ORDER BY node_key LIMIT ?
+        ), decided AS MATERIALIZED (
+            SELECT b.node_key, b.path, CASE
+                WHEN EXISTS (SELECT 1 FROM released_nodes AS r WHERE r.node_key = b.node_key) THEN 1
+                WHEN NOT EXISTS (SELECT 1 FROM {pages} AS p WHERE p.path = b.path) THEN 0 END AS released
+            FROM batch AS b
+        )
+        SELECT node_key, CASE WHEN released IS NOT NULL THEN path END, released FROM decided ORDER BY node_key
+        """, (after, _PAGE_KEYS[1], size),
+    ).fetchall()
 
 
 def _decides_by_page(vault_root: Path, purpose: str | None) -> bool:
@@ -224,7 +251,7 @@ def _viewer_map(
         if store_read.parser_pass_serving(conn):
             # Unseen edges can change both ranking and totals, even if the bounded scan finishes.
             stop("inspection_edges", store_read.PARSER_PASS_LANE, None)
-            notice = store_read.request_registry_notice(vault_root)
+            notice = store_read.request_registry_notice(vault_root, restricted=restricted_store_read)
             if notice:
                 notice = store_read.notice_for_caller(notice, restricted=restricted_store_read)
                 result["notice"] = notice["notice"]
@@ -271,7 +298,7 @@ def _viewer_map(
         paths: dict[str, str] = {}
         owned_paths: set[str] = set()
         inspected_pages = 0
-        after = ""
+        after = _PAGE_KEYS[0]
         store_conn = getattr(conn, "governed_slot", None) is not None
         node_source = trusted_views.source(conn, "graph_nodes") if store_conn else "graph_nodes"
         edge_table = trusted_views.source(conn, "graph_edges") if store_conn else "graph_edges"
@@ -285,28 +312,20 @@ def _viewer_map(
                         principal=effective_principal(), purpose=purpose,
                     ) as governed:
                         pages = trusted_views.source(governed, "store_pages_meta")
-                        rows = governed.execute(
-                            f"""
-                            SELECT node_key, path, 1 FROM released_nodes WHERE kind = 'file' AND node_key > ?
-                            UNION ALL
-                            SELECT n.node_key, n.path, 0 FROM {node_source} AS n
-                            WHERE n.kind = 'file' AND n.node_key > ?
-                            AND NOT EXISTS (SELECT 1 FROM {pages} AS p WHERE p.path = n.path)
-                            ORDER BY node_key LIMIT ?
-                            """, (after, after, _BATCH),
-                        ).fetchall()
+                        rows = released_file_nodes(governed, node_source, pages, after, _BATCH)
                     owned = [path for _key, path, released in rows if released]
                     recallable = recall_policy.admitted_among(vault_root, owned) if owned else frozenset()
                     admitted.update((path, path in recallable and not replaced.covers(path)) for path in owned)
-                    unowned_paths = [path for _key, path, released in rows if not released]
+                    unowned_paths = [path for _key, path, released in rows if released == 0]
                     if unowned_paths:
                         owned_as_pages = store_read.owned_as_pages(vault_root, unowned_paths)
                         admitted.update((path, False) for path in unowned_paths if owned_as_pages[path])
                         view.admit(path for path in unowned_paths if not owned_as_pages[path])
                 else:
                     rows = conn.execute(
-                        f"SELECT node_key, path, 0 FROM {node_source} WHERE kind = 'file' "
-                        "AND node_key > ? ORDER BY node_key LIMIT ?", (after, _BATCH),
+                        f"SELECT node_key, path, 0 FROM {node_source} WHERE +kind = 'file' "
+                        "AND node_key > ? AND node_key < ? ORDER BY node_key LIMIT ?",
+                        (after, _PAGE_KEYS[1], _BATCH),
                     ).fetchall()
                 if not rows:
                     break
@@ -314,6 +333,8 @@ def _viewer_map(
                     after = str(key)
                     if expired("inspection_pages"):
                         break
+                    if path is None:
+                        continue  # a page that the caller's view withholds
                     if not view.allowed(str(path)):
                         continue
                     if extraction_parts.source_page_for(Path(str(path))) is not None:
@@ -443,7 +464,7 @@ def _viewer_map(
                 "relation_identity": {"instance": instance, "definition_key": definition.key},
             }
 
-        def raw_edges() -> Iterator[tuple[str, int, dict[str, Any]]]:
+        def raw_edges() -> Iterator[tuple[str, bool, int, dict[str, Any]]]:
             nonlocal edge_after
             if not edge_coverage:
                 return
@@ -467,19 +488,20 @@ def _viewer_map(
                         return
                     if author not in paths or not view.allowed(str(author)):
                         continue
-                    if author not in changed:
-                        yield str(author), int(position), graph._edge_row_to_dict(columns)
+                    edge = graph._edge_row_to_dict(columns)
+                    if author not in changed or graph._is_stored_relationship(edge):
+                        yield str(author), True, int(position), edge
 
-        def replacement_edges() -> Iterator[tuple[str, int, dict[str, Any]]]:
+        def replacement_edges() -> Iterator[tuple[str, bool, int, dict[str, Any]]]:
             for author in sorted(changed):
                 for position, edge in enumerate(changed[author]):
                     if expired("inspection_edges"):
                         return
-                    yield author, position, edge
+                    yield author, False, position, edge
 
         with cut_at_the_deadline("inspection_edges"):
-            for author, position, raw in merge(
-                raw_edges(), replacement_edges(), key=lambda row: row[:2],
+            for author, stored_row, position, raw in merge(
+                raw_edges(), replacement_edges(), key=lambda row: row[:3],
             ):
                 if expired("inspection_edges"):
                     break
@@ -487,8 +509,9 @@ def _viewer_map(
                 if edge is not None and observed_edges == edge_limit:
                     stop("inspection_edges", "work_limit", edge_limit)
                     break
-                observed_after = author, position
-                if author in changed:
+                if stored_row:
+                    observed_after = author, position
+                else:
                     observed_replacements[author] = position + 1
                 if edge is not None:
                     observed_edges += 1
@@ -549,7 +572,7 @@ def _viewer_map(
             }
 
         # The draw query excludes endpoints outside the selected page set, including unit parents.
-        def drawing_rows() -> Iterator[tuple[str, int, dict[str, Any]]]:
+        def drawing_rows() -> Iterator[tuple[str, bool, int, dict[str, Any]]]:
             encoded_paths = json.dumps(chosen_paths)
             encoded_authors = json.dumps([author for author in authors if author not in view.interrupted])
             cursor = ("", 0)
@@ -575,18 +598,19 @@ def _viewer_map(
                     break
                 for author, position, *columns in rows:
                     cursor = str(author), int(position)
-                    if author not in changed:
-                        yield str(author), int(position), graph._edge_row_to_dict(columns)
+                    edge = graph._edge_row_to_dict(columns)
+                    if author not in changed or graph._is_stored_relationship(edge):
+                        yield str(author), True, int(position), edge
 
-        def drawing_replacements() -> Iterator[tuple[str, int, dict[str, Any]]]:
+        def drawing_replacements() -> Iterator[tuple[str, bool, int, dict[str, Any]]]:
             for author in sorted(changed):
                 for position, edge in enumerate(changed[author][:observed_replacements.get(author, 0)]):
-                    yield author, position, edge
+                    yield author, False, position, edge
 
         if chosen_paths and not expired("drawing"):
             # Both streams keep author order before the cap, including authors with no stored row.
-            for _author, _position, raw in merge(
-                drawing_rows(), drawing_replacements(), key=lambda row: row[:2],
+            for _author, _stored_row, _position, raw in merge(
+                drawing_rows(), drawing_replacements(), key=lambda row: row[:3],
             ):
                 if expired("drawing"):
                     break

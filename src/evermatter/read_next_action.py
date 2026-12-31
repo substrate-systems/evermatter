@@ -6,7 +6,14 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from . import activation_result, capabilities, mode, working_set_resolve
+from . import (
+    activation_result,
+    capabilities,
+    mode,
+    ranked_paging,
+    unit_listing,
+    working_set_resolve,
+)
 from .operation_entries import format_call
 
 # Protocol prose bound, reserved before activation packet caching.
@@ -35,7 +42,7 @@ def templates(activate: str, read: str, search: str) -> dict[str, str]:
         # packet already says which blocks the budget cut. The MCP door's `say` names both (`_follow_up`).
         "task_refresh": f"Recall ran out of time before it finished its context. Call {activate} again with the same turn and `trigger` set to `task_refresh`.",
         "refresh_cut": f"Recall ran out of time again. Use {search} for what you need instead of recalling again.",
-        "unfinished": f"Recall did not finish searching and found no lead. Use {search} with the names or key words in the message as the query before you say what memory holds.",
+        "unfinished": f"Recall did not finish searching. Use {search} with the names or key words in the message as the query before you say what memory holds.",
         "related": f"Related pages (not loaded). Use {read} to read a relevant ref before relying on it.",
         "search_miss": "Empty recall means not found in that query/scope. Try related terms or scope='vault'. Raw Records/Planning remain excluded; inspect/query collections.",
     }
@@ -274,9 +281,21 @@ def state(packet: Mapping[str, Any], *, search: bool = False, trigger: str | Non
         return activation_result.INDEX_WARMING
     if search:
         hits = packet.get("hits", packet.get("results", packet.get("items")))
-        if not hits:
-            return "search_miss"
-        return "media_view" if any(_viewable(hit) for hit in _shown(hits)) else None
+        # A shown picture or recording leads: showing it is this page's move. A cut page keeps its
+        # next page one call away through `continuation`, which its first line says exists.
+        if hits and any(_viewable(hit) for hit in _shown(hits)):
+            return "media_view"
+        # Otherwise a cut page leads with its paging move: the rest of the answer is one call away.
+        paging = ranked_paging.next_state(packet) or unit_listing.next_state(packet)
+        if paging is not None:
+            return paging
+        offset = packet.get("offset")
+        continued = isinstance(offset, int) and not isinstance(offset, bool) and offset > 0
+        if not hits and continued and (
+            isinstance(packet.get("more_may_match"), bool) or isinstance(packet.get("total"), int)
+        ):
+            return None  # a continued page past the last match: nothing was missed
+        return "search_miss" if not hits else None
     # Anchor selection has no effect in maps mode; slice leads must not acquire that promise.
     if "map" not in packet:
         reason = (packet.get("abstention") or {}).get("reason")
@@ -330,11 +349,13 @@ def move(
 
 
 def _move_for(selected: str, packet: Mapping[str, Any], turn: str) -> dict[str, Any] | None:
-    command = {activation_result.INDEX_WARMING: "search_memory", "ambiguous": "activate_context", "slice_empty": "search_memory", "related": "read_memory", "task_read": "read_memory", "skill_check": "read_memory", "task_refresh": "activate_context", "refresh_cut": "search_memory", "unfinished": "search_memory"}.get(selected)
+    command = {ranked_paging.MORE_STATE: "search_memory", ranked_paging.NARROW_STATE: "search_memory", unit_listing.CHANGED_STATE: "search_memory", activation_result.INDEX_WARMING: "search_memory", "ambiguous": "activate_context", "slice_empty": "search_memory", "related": "read_memory", "task_read": "read_memory", "skill_check": "read_memory", "task_refresh": "activate_context", "refresh_cut": "search_memory", "unfinished": "search_memory"}.get(selected)
     if command is not None and not _callable(command):
         return None
     if selected == "media_view":
         return _media_view_move(packet)
+    if selected in (ranked_paging.MORE_STATE, ranked_paging.NARROW_STATE, unit_listing.CHANGED_STATE):
+        return _paging_move(selected, packet)
     text = templates(
         capabilities.active_call_text("activate_context", {}),
         capabilities.active_call_text("read_memory", {}),
@@ -408,6 +429,20 @@ def _follow_up(packet: Mapping[str, Any], selected: str, turn: str) -> dict[str,
     return follow_up
 
 
+def _paging_move(selected: str, packet: Mapping[str, Any]) -> dict[str, Any]:
+    """The next page of a cut ranked search, or the advice to narrow it once its deepest pool is used up.
+
+    It names the tool but carries no `args`: the next page takes the search's own arguments, which
+    the reply does not repeat, plus `more`.
+    """
+    call = capabilities.active_call_text("search_memory", {})
+    listed = unit_listing.next_state(packet) is not None
+    text = (unit_listing if listed else ranked_paging).next_say(selected, packet, call)
+    if len(text) > MAX_CHARS:
+        raise ValueError("next-action prose exceeds its protocol bound")
+    return {"state": selected, "say": text, "tool": capabilities.active_spell_call("search_memory", {})[0]}
+
+
 def _media_view_move(packet: Mapping[str, Any]) -> dict[str, Any]:
     """Show the first viewable hit, else the first picture a note hit points at: a complete one-tool call.
 
@@ -456,6 +491,19 @@ def attach(packet: dict[str, Any], *, search: bool = False, trigger: str | None 
         return 0
 
 
+def hold(packet: dict[str, Any], held: int) -> int:
+    """Charge the full room for the move after `attach`, as ``hold`` does there, and return what is charged now.
+
+    For a collection that a later step of the recall reached. Without room for it the attached move stays as it is.
+    """
+    budget = packet.get("budget")
+    more = MAX_CHARS - held
+    if budget is None or budget.get("used_chars", 0) + more > budget["limit_chars"]:
+        return held
+    budget["used_chars"] = budget.get("used_chars", 0) + more
+    return MAX_CHARS
+
+
 def settle_records(packet: dict[str, Any], cuts: Sequence[Any], held: int, *, trigger: str | None = None,
                    turn: str = "") -> None:
     """After the records block: swap in `records_query` when it ranks highest, and charge the final move's real length.
@@ -494,12 +542,12 @@ def search_instead() -> dict[str, Any] | None:
     }
 
 
-def attach_unfinished(packet: dict[str, Any], *, found_rows: bool = False) -> None:
+def attach_unfinished(packet: dict[str, Any]) -> None:
     """Point a recall that did not finish and found no lead at search, in place of the move its blocks chose.
 
     The recall reply calls this on its final packet: a block can be cut or refused after `attach` ran. A move that
     asks for something other than leads stays, because it may not come again and `user_summary` asks for the search.
-    With ``found_rows`` recall found rows by their words, so the move does not say that it found nothing.
+    It does not say that recall found nothing: the map or a row in the same reply can hold what the message is about.
     """
     earlier = packet.get("next_action") or {}
     if earlier.get("state") in _KEPT_WHEN_UNFINISHED:
@@ -508,8 +556,6 @@ def attach_unfinished(packet: dict[str, Any], *, found_rows: bool = False) -> No
         action = _move_for("unfinished", packet, "")
         if action is None:
             return
-        if found_rows:
-            action["say"] = action["say"].replace(" and found no lead", "")
         budget = packet.get("budget")
         if budget is not None:
             used = budget.get("used_chars", 0) + len(action["say"]) - len(earlier.get("say", ""))

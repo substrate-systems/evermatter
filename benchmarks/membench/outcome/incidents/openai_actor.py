@@ -27,6 +27,7 @@ that has the product's dependencies> --with openai-agents`` so that it layers ov
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import importlib.util
 import json
@@ -39,6 +40,7 @@ from pathlib import Path
 from ..isolation import mcp_server
 from . import connectors, save_fault, spend, warmup
 from . import withhold as withholding
+from .fixtures import PICTURES
 from .server import loopback_mcp
 from .turns import later_label, session_plan
 
@@ -193,8 +195,26 @@ def record_spend(model: str, usage: dict[str, int]) -> str:
     return text if done.returncode == 0 else f"not recorded (exit {done.returncode}): {text}"
 
 
+def with_pictures(text: str, pictures: Mapping[str, dict]) -> object:
+    """A first user message that carries ``pictures`` (remote file specs, by name) beside its text, as a chat client
+    does: the model sees each one and holds a file handle for its tools. The text alone when there are none."""
+    if not pictures:
+        return text
+    handles = [
+        {"file_name": name, "file_id": f"file_{spec['sha256'][:16]}", "download_url": spec["url"], "mime_type": "image/png"}
+        for name, spec in pictures.items()
+    ]
+    return [{"role": "user", "content": [
+        {"type": "input_text", "text": f"{text}\n\n[Attached files, for a tool's `files` field: {json.dumps(handles)}]"},
+        *({"type": "input_image", "detail": "auto",
+           "image_url": f"data:image/png;base64,{base64.b64encode((PICTURES / spec['picture']).read_bytes()).decode()}"}
+          for spec in pictures.values()),
+    ]}]
+
+
 async def run_turns(
-    run, turns: list[str], trace: dict, between: Callable[[int], None] | None = None
+    run, turns: list[str], trace: dict, between: Callable[[int], None] | None = None,
+    pictures: Mapping[str, dict] | None = None,
 ) -> list[str]:
     """Each user turn in order on one agent, the conversation so far carried into the next; each turn's answer.
 
@@ -205,7 +225,7 @@ async def run_turns(
     turn is asked: another client's write that lands while the session is open (``continuity.py`` ``late``).
     """
     answers: list[str] = []
-    conversation: object = turns[0]
+    conversation = with_pictures(turns[0], pictures or {})
     turn_items = trace.setdefault("turn_items", [])
     for turn_number, later in enumerate([*turns[1:], None], start=1):
         result = await run(conversation)
@@ -268,13 +288,14 @@ async def converse(
     warmed: Callable[[], None] | None = None,
     api_key: str | None = None,
     between: Callable[[int], None] | None = None,
+    pictures: Mapping[str, dict] | None = None,
 ) -> list[str]:
     """The user turns, as one session on one agent, once every server is warm (``warmup``); each answer.
 
     ``spec`` is the server entry (``mcp_client``). The wait runs on the connection that the session then uses.
     ``trace`` collects the model responses and tool-call items of every turn (``run_turns``). ``others`` maps
     each other memory server of a ``connectors`` case to its entry. ``warmed`` runs once every server is warm.
-    ``between`` runs between turns (``run_turns``).
+    ``between`` runs between turns (``run_turns``). ``pictures`` ride the first turn (``with_pictures``).
     """
     from agents import Agent, ModelSettings, OpenAIResponsesModel, Runner, set_tracing_disabled
     from openai import AsyncOpenAI
@@ -317,6 +338,7 @@ async def converse(
                 turns,
                 trace,
                 between,
+                pictures,
             )
     finally:
         await client.close()
@@ -524,6 +546,7 @@ def play(
                                         (lambda: save_fault.arm(root, fault)) if fault is not None and number == 0 else None,
                                         api_key=api_key,
                                         between=between if number == 0 else None,
+                                        pictures=case["files"] if number == 0 and case.get("attached") else None,
                                     ),
                                     timeout * len(session_turns),
                                 )
