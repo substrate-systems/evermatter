@@ -20,10 +20,10 @@ from test_vault_store_migration import ALPHA, DIAGRAM, migrate_apply, vault  # n
 from test_vault_store_read_write import put, rows, stored, writer  # noqa: F401
 from test_vault_store_write_path import commits_since
 
-from evermatter import state_paths
+from evermatter import held_operation, state_paths
 from evermatter.cli_ops import OpError
 from evermatter.curation import MAX_WHY_CHARS
-from evermatter.vault_store import held, projector, read, write
+from evermatter.vault_store import held, projector, read, relationship_files, write
 
 EXOMEM = b"---\ntitle: Alpha\ntype: note\n---\n# Alpha\n\nThe page that Evermatter changed.\n"
 MINE = b"---\ntitle: Alpha\ntype: note\n---\n# Alpha\n\nThe edit that a person made in the file.\n"
@@ -486,3 +486,61 @@ def test_the_owner_resolves_a_held_edit_of_the_tie_table(stored, writer, choice)
     assert held.list_held(stored) == []
     kept = theirs if choice == held.KEEP_MINE else ours
     assert rows(stored, "SELECT body FROM store_pages WHERE path = ?", tie_table) == [(kept,)]
+
+
+def block_file(*, exomem=EXOMEM):
+    """ALPHA as a pass wrote it at an earlier time: the stored page, with a relations block that is out of date."""
+    return relationship_files.splice_block(exomem, ("- supports: [[Old name]]",))
+
+
+def test_a_held_file_with_only_the_stored_page_and_an_older_relations_block_is_released_at_start(stored, writer):
+    """Defect: such a file holds nothing of a person's, and it stayed listed until somebody chose."""
+    hold(stored, writer, "edit", mine=block_file())
+    row = held_operation.listing(stored)["items"][0]
+    assert row["file_text_matches_store"] is True
+    assert row["file"]["sha256"] == digest(EXOMEM) != digest(block_file())
+
+    projecting = projector.Projector(stored, run=lambda work: work(writer))
+    projecting.settle_own_files()
+    assert held.list_held(stored) == []
+    assert projecting.run_pass().held == 0
+    assert (stored / ALPHA).read_bytes() == EXOMEM
+    assert queue(stored) == []
+
+
+@pytest.mark.parametrize("case", ["text", "block", "older bytes", "gone", "no page", "binary"])
+def test_a_hold_that_can_keep_something_of_a_persons_stays_at_start(stored, writer, case):
+    """The start releases no hold whose file, or whose kept bytes, could hold what the store lacks."""
+    if case == "text":
+        hold(stored, writer, "edit", mine=block_file(exomem=MINE))
+    elif case == "block":
+        hold(stored, writer, "edit", mine=block_file().replace(b"Old name", b"My own line"))
+    elif case == "older bytes":
+        hold(stored, writer, "edit")  # the hold keeps MINE, and the file has changed since
+        (stored / ALPHA).write_bytes(block_file())
+    elif case == "gone":
+        hold(stored, writer, "edit")
+        (stored / ALPHA).unlink()
+    elif case == "no page":
+        hold_after_store_delete(stored, writer)
+    else:
+        hold_a_binary(stored, writer)
+    before = (rows(stored, "SELECT * FROM store_held"), queue(stored))
+
+    projector.Projector(stored, run=lambda work: work(writer)).settle_own_files()
+
+    assert (rows(stored, "SELECT * FROM store_held"), queue(stored)) == before
+
+
+def test_a_page_that_changes_while_its_held_file_is_read_keeps_the_hold(stored, writer, monkeypatch):
+    hold(stored, writer, "edit", mine=block_file())
+    read_file = projector.Projector._own_file
+
+    def then_save(self, *args):
+        own = read_file(self, *args)
+        write.commit(writer, put(ALPHA, EXOMEM + b"A later line.\n"))
+        return own
+
+    monkeypatch.setattr(projector.Projector, "_own_file", then_save)
+    projector.Projector(stored, run=lambda work: work(writer)).settle_own_files()
+    assert [item.path for item in held.list_held(stored)] == [ALPHA]

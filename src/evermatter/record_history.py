@@ -258,7 +258,8 @@ def read(
     `status` is `complete` when every correction in the row's verified audit
     chain has a kept entry, `unavailable_legacy` when some predate retention
     (`unavailable` counts them), and `unverified` when the chain itself
-    cannot be verified.
+    cannot be verified: it has a gap, acknowledged or not, or no governed
+    write has started it.
     """
     from . import record_formats, record_governance, records
     from .collection_store.preview import selected_writer

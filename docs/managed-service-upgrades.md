@@ -1428,8 +1428,9 @@ runs the checks of the move itself and changes nothing. Only when every check
 passes does the supervisor stop the worker once more, take a backup and move the vault.
 
 Nobody is served during these checks. The ingress holds each request, and refuses a
-request that it held for 45 seconds. The checks end after at most 60 seconds, and
-running out of time moves nothing and is recorded as `unknown`.
+request that it held for 45 seconds. After 60 seconds the supervisor stops the check
+and waits for the backup tool it started to exit. Running out of time moves nothing
+and is recorded as `unknown`.
 
 A refusal costs no second stop. The release serves the vault from its files, and
 `handoff.vault_store` holds `"state": "refused"` with the reason. The next managed
@@ -1438,6 +1439,7 @@ upgrade tries again. The move needs:
 - A platform that `evermatter store-mode migrate` admits, and a loopback writer-lease
   coordinator that answers.
 - The operator credential in `operator.env`, as "The operator credential file" describes.
+  The coordinator checks it before the second stop.
 - A configured backup target that answers (`docs/personal-vault-backup.md`). A vault
   with no configured backup stays in files.
 - A last backup that is complete and no older than two of the backup's own intervals,
@@ -1451,7 +1453,7 @@ upgrade tries again. The move needs:
   `VAULT_STORE_SOURCE_ERASURE_IN_USE` refuses while `EVERMATTER_SOURCE_ERASURE_POLICY`
   enables a system or cannot be read, or while an admitted erasure is unfinished.
 - No earlier `evermatter store-mode rollback`. A vault that went back to files refuses with
-  `VAULT_STORE_ROLLED_BACK` until its owner runs `evermatter backup run` and then
+  `VAULT_STORE_ROLLED_BACK` until its owner stops the service, runs `evermatter backup run` and then runs
   `evermatter store-mode migrate --apply --why 'the owner moves this vault'`.
   The record is in the vault's state directory, so a vault that starts with a new state
   directory has none.
@@ -1475,11 +1477,18 @@ tries three times, 30 s apart, then refuses.
 `scripts/upgrade.sh` prints a line that starts with `Vault:`. It says whether the vault
 moved, stayed in files and why, was declined, or is unknown, and what is in the store.
 The report of an unattended run holds the same text in `vault_store`.
+The service journal omits page titles and paths from refusals. Run the owner's dry run in a
+private terminal to see which files stopped the preflight.
 
 After a failure or a timeout, the supervisor reads the vault's records again.
 `handoff.vault_store.in_store` then says whether the pages are in the store and how
 many collections are. The state is `migrated` when the pages are in the store,
 whatever the migrator reported, and `unknown` when the records could not be read.
+
+After three moves end without a recorded outcome, later upgrades leave the pages in files.
+The count survives a supervisor restart and a resumed upgrade. A refusal or timeout the
+supervisor reports does not use up an attempt. To try again, stop the service, run
+`evermatter backup run`, then run `evermatter store-mode migrate --apply --why 'the owner moves this vault'`.
 
 When the move fails after its store is in place, its process waits for at most one
 lease time-to-live and tries the collections step once more. When that fails too,
