@@ -800,6 +800,7 @@ class ClusterConfig:
     store_backup_checks: bool = False
     store_migration_estimates: dict[str, dict[str, int]] = field(default_factory=dict)
     store_creation_images: tuple[str, ...] = ()
+    store_creation_all_images: bool = False
     store_migration_retry_after: dict[str, str] = field(default_factory=dict)
     store_migration_cell_ids: tuple[str, ...] = ()
     store_migration_fleet_default: bool = False
@@ -961,14 +962,23 @@ class ClusterConfig:
             for cell, attempt in retries.items()
         ):
             raise ValueError("store migration retries must map cell IDs to failure references")
-        if (self.store_migration_cell_ids or images) and not self.store_backup_checks:
-            raise ValueError("listed store migration cells and store creation images require the store backup checks")
+        if (self.store_migration_cell_ids or self.store_creation_enabled) and not self.store_backup_checks:
+            raise ValueError("listed store migration cells and store creation require the store backup checks")
         if any(self.source_erasure_policy_for_cell(cell) for cell in self.store_migration_cell_ids):
             raise ValueError("a cell with captured-Source erasure stays on files: store mode refuses every erasure")
         if not isinstance(self.store_migration_fleet_default, bool):
             raise ValueError("the store migration fleet default is true or false")
         if self.store_migration_fleet_default:
             raise ValueError("the store migration fleet default stays false; list the cells instead")
+
+    @property
+    def store_creation_enabled(self) -> bool:
+        """Whether a new cell reserves its creation in the store."""
+        return self.store_creation_all_images or bool(self.store_creation_images)
+
+    def store_creation_allowed(self, image: str | None) -> bool:
+        """Whether a new cell on this image gets its creation grant."""
+        return self.store_creation_all_images or image in self.store_creation_images
 
     @property
     def reads_media_keys(self) -> bool:
@@ -4136,7 +4146,7 @@ def _store_move_record(
 
 
 def _creation_record(
-    row: CellRow, observation: ClusterObservation, previous: dict, images: tuple[str, ...],
+    row: CellRow, observation: ClusterObservation, previous: dict, enabled: bool,
 ) -> dict | None:
     """Reserve a new claim before applying it. Bind its UID before starting any pod.
 
@@ -4144,8 +4154,8 @@ def _creation_record(
     A later empty volume, a hold, or a cell already provisioned when the setting changes
     never acquires a creation grant. A completed init consumes it even before serving readiness.
     The used grant stays unconfirmed until the cell reports a store (`_created_mode`). An import, or an operator who
-    no longer names a creation image, ends that wait. With no image named, a cell whose first pod has not started
-    gives its grant back and starts on files.
+    turns creation off, ends that wait. With creation off, a cell whose first pod has not started gives its grant
+    back and starts on files.
     """
     record = previous.get("store_creation")
     used = (
@@ -4157,7 +4167,7 @@ def _creation_record(
         or row.observed_state in ("running", "read_only") or bool(previous.get("retained_volumes"))
     )
     if record is None:
-        if (not images or used or row.observed_generation is not None or row.observed_storage_pvc_uid
+        if (not enabled or used or row.observed_generation is not None or row.observed_storage_pvc_uid
                 or row.backup_key_version is not None or observation.statefulset_exists
                 or observation.pod_exists or observation.pvc_exists or observation.pvc_bound
                 or observation.pvc_uid or observation.pvc_volume_id):
@@ -4166,8 +4176,8 @@ def _creation_record(
     if used or not record.get("pending"):
         held = row.hold_kind or observation.statefulset_hold_kind
         granted = "claim" in record or "confirmed" in record
-        return {"pending": False} | ({"confirmed": False} if granted and images and held != "import" else {})
-    if not images and not observation.statefulset_replicas and not observation.pod_exists:
+        return {"pending": False} | ({"confirmed": False} if granted and enabled and held != "import" else {})
+    if not enabled and not observation.statefulset_replicas and not observation.pod_exists:
         return {"pending": False}
     if ("claim" not in record and observation.pvc_uid and observation.statefulset_exists
             and observation.statefulset_replicas == 0 and not observation.pod_exists):
@@ -4188,7 +4198,7 @@ async def _created_mode(cluster: ClusterGateway, cell_id: str, observation: Clus
 
 
 def _creation_decision(
-    decision: Decision, record: dict | None, observation: ClusterObservation, images: tuple[str, ...],
+    decision: Decision, record: dict | None, observation: ClusterObservation, image_allowed: bool,
     mode: str = cell_readiness.VAULT_UNKNOWN,
 ) -> Decision:
     if record and "confirmed" in record and decision.row_updates.get("ready"):
@@ -4202,7 +4212,7 @@ def _creation_decision(
             or decision.replicas != 1 or decision.hold_kind is not None):
         return decision
     # Check the result of initial_image, including an explicit pin and the paused last-good path.
-    if decision.image not in images:
+    if not image_allowed:
         return Decision(row_updates={"ready": False, "observed_state": "provisioning",
                                      "last_error_code": "STORE_CREATION_IMAGE_REQUIRED"})
     if "claim" not in record:
@@ -4550,7 +4560,7 @@ async def _reconcile_row(
             custody[MEDIA_COUNT_RECORD] = failing.record()
         previous = json.loads(row.custody_observation or "{}")
         previous.pop("observed_at", None)
-        creation = _creation_record(row, observation, previous, cluster_config.store_creation_images)
+        creation = _creation_record(row, observation, previous, cluster_config.store_creation_enabled)
         if creation is not None and "confirmed" in creation:
             created_mode = await _created_mode(cluster, row.cell_id, observation)
             if created_mode == cell_readiness.VAULT_MODE_STORE:
@@ -4739,8 +4749,8 @@ async def _reconcile_row(
         store_migration=store_migration,
         store_move=store_move,
     )
-    decision = _creation_decision(decision, creation, observation, cluster_config.store_creation_images,
-                                  created_mode)
+    decision = _creation_decision(decision, creation, observation,
+                                  cluster_config.store_creation_allowed(decision.image), created_mode)
     _log_upgrade_step(row.cell_id, observation, decision, now, memory)
     prune_snapshot = decision.row_updates.get("last_backup_snapshot")
     prune_snapshot_changed = (prune_snapshot is not None and "last_backup_at" not in decision.row_updates
