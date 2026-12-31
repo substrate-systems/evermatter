@@ -442,3 +442,11 @@ def test_a_collection_that_holds_no_text_refuses_one(store) -> None:  # noqa: F8
         fields_admission.tool(store, "record_memory", action="update", collection=CID, body="A text.\n", why="add it",
                               item_id=page_ids.part_id(added["item_key"], added["after_item_hash"]))
     assert refused.value.code == "UNREPRESENTABLE_RECORD_BODY"
+
+
+def test_the_advice_stays_within_the_bound_of_a_refusal() -> None:
+    then = "If your change still fits, send it again with id aaaaaaa.bbbb."
+    advice = row_refusal._advice([f"field_{number}" for number in range(200)], "read_memory(path='a.md')", then)
+    assert "read_memory(path='a.md')" in advice and advice.endswith(then) and len(advice.encode()) <= 512
+    longest = row_refusal._advice(["body"], f"read_memory(path='{'long name ' * 60}.md')", then)
+    assert longest == f"First read the whole row. {then}"

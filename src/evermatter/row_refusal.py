@@ -57,6 +57,7 @@ def add_row_now(command: str, error: BaseException, vault_root: Path, arguments:
 
 
 #: The refusals of an add whose key a row has, from Records and from Planning.
+# nosemgrep: ep-word-set -- the closed refusal codes that `cli_ops` registers for a taken key
 ADD_CONFLICTS = ("RECORD_ID_CONFLICT", "PLAN_ID_CONFLICT")
 
 
@@ -187,8 +188,8 @@ def _advice(unshown: list[str], read: str, then: str) -> str:
     for named in (listed_within(unshown), f"{len(unshown)} parts"):
         advice = f"Not shown whole here: {named}. First read the row with {read}. {then}"
         if len(advice.encode("utf-8")) <= REFUSAL_MESSAGE_MAX_BYTES:
-            break
-    return advice
+            return advice
+    return f"First read the whole row. {then}"  # A very long path or name leaves no room for more.
 
 
 def _sent_fields(arguments: Mapping[str, Any]) -> tuple[str, ...]:

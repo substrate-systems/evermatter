@@ -12,7 +12,7 @@ An update that is refused because its id is stale, or because its id is the row'
 - **THEN** it is refused at once with the row's current id and values, and nothing waits in the queue for it
 
 ### Requirement: A refused row edit never leads to an unseen overwrite
-The refusal SHALL say to send the edit again only when it shows whole everything that the edit would replace. The row's text SHALL count as not shown. For a part that is cut, hidden or not shown, the refusal SHALL name it and give the call that reads the row first. Where the row was not read, the refusal SHALL ask for a read, also of the text when the edit sent one.
+The refusal SHALL say to send the edit again only when it shows whole everything that the edit would replace. The row's text SHALL count as not shown. For a part that is cut, hidden or not shown, the refusal SHALL name it and give the call that reads the row first, or ask for that read alone where the names or the call are too long. Where the row was not read, the refusal SHALL ask for a read, also of the text when the edit sent one.
 
 #### Scenario: Another session replaced the text
 - **WHEN** one session replaces a row's text, and a second session sends its own text with the id from before
@@ -34,7 +34,7 @@ The refusal of a row edit SHALL read the row as the caller's own query does. For
 
 #### Scenario: A hidden field
 - **WHEN** a caller's edit by the permanent key sends a field that it may not read, or a field that no row has
-- **THEN** both refusals are equal
+- **THEN** both refusals are equal but for the name of that field
 
 ### Requirement: A row's text is edited as its fields are
 An update of a record SHALL accept a text, alone or together with fields, through the typed tool and through the grouped command, in the store form and in the file form. The text SHALL replace the whole text of the row, under the same version guard and with the same entry in the row's history as a field. A collection whose storage holds no text for a row SHALL refuse a text and say so.
