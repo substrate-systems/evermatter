@@ -9354,12 +9354,13 @@ def _rewrite_error_attribute(error: BaseException, name: str, value: Any) -> Non
 
 
 def _answered_errors(error: BaseException) -> Iterator[BaseException]:
-    """`error`, and each error below it that `cli_ops.semantic_validation_error_dict` can answer with."""
+    """`error`, and each error below it that `cli_ops.semantic_validation_error_dict` can answer with, or whose
+    findings `agent_refusal` can."""
     yield error
     seen = {id(error)}
     while (error := error.__cause__ or error.__context__) is not None and id(error) not in seen:
         seen.add(id(error))
-        if callable(getattr(error, "as_semantic_validation_error", None)):
+        if callable(getattr(error, "as_semantic_validation_error", None)) or getattr(error, "validation_findings", None):
             yield error
 
 

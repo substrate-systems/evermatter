@@ -1816,6 +1816,63 @@ def test_the_error_that_a_refusal_was_raised_from_is_told_by_the_same_view(guest
         (f"See {marker}.", "Read [[Open Chart]].")]
 
 
+def test_the_findings_of_a_review_error_below_a_refusal_are_told_by_the_same_view(guest_editor):
+    from evermatter.relation_review import RelationReviewError
+
+    root, guest = guest_editor
+
+    def told(caller):
+        finding = semantic_contract.ContractFinding(
+            "invalid_relation", "error", _HARBOUR, None, "See [[Quiet Ledger]].", "Read [[Dusk Book]].", (), ())
+        error = OpError("SEMANTIC_CONTRACT_BLOCKED", "Not saved.", None)
+        error.__cause__ = RelationReviewError("RELATION_REVIEW_FAILED", "Not saved.", validation_findings=(finding,))
+        with request_scope(caller):
+            error = egress.postfilter_error("edit_memory", error, root)
+            reply = command_surface.agent_refusal_result(public_refusal(error), error, "edit_memory", {}, (), write=True)
+        return json.dumps(reply)
+
+    owned, shown = told(owner_principal(surface="mcp")), told(guest)
+    assert "See [[Quiet Ledger]]." in owned and "Read [[Dusk Book]]." in owned
+    marker = egress.UNAVAILABLE_REFERENCE
+    assert shown == owned.replace("[[Quiet Ledger]]", marker).replace("[[Dusk Book]]", marker)
+
+
+def test_a_stored_plan_shows_the_links_of_an_entity_that_it_creates_as_a_page_shows_them(vault):  # noqa: F811
+    for rel, text in _LINKED_PAGES.items():
+        (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+        (vault / rel).write_bytes(text.encode())
+    # The place of a page that is not made yet is judged by its path, so the scope names the closed page by its path.
+    restrict_external(vault, f'paths: ["{_LEDGER.partition("/")[2]}"]')
+    links = ["[[Quiet Ledger]]", f"[[{_LEDGER}]]", "Dusk Book", "[[quiet-ledger#^one|the book]]", "[[Open Chart]]"]
+    steps = [{"step_id": f"entity-{number}", "kind": "create-entity", "args": {
+        "entity_type": "person", "name": f"Cy Dock {number}", "summary": "Cy works at the quay.",
+        "relations": [{"kind": "relates_to", "target": link}],
+    }} for number, link in enumerate(links)]
+    steps[0]["args"]["connections"] = ["Quiet Ledger", "Open Chart"]
+
+    def preview_as(caller):
+        with request_scope(caller):
+            return _dispatched(vault, "maintain_memory", mode="curation", curation_action="preview", run_id=run_id)
+
+    owner = owner_principal(surface="mcp")
+    with request_scope(owner):
+        run_id = curation.propose(vault, {"version": 1, "title": "Record the crew", "steps": steps})["run_id"]
+    owned, shown = preview_as(owner), preview_as(EXTERNAL)
+
+    assert owned["actions"] == steps
+    assert "Step entity-0: A save would leave out its link to Quiet Ledger." in owned["warnings"]
+    assert not [word for word in _CLOSED_WORDS if word in json.dumps(shown)]
+    marker = egress.UNAVAILABLE_REFERENCE
+    names = [marker] * 4 + ["Open Chart"]
+    assert shown["warnings"] == [
+        f"Step entity-{number}: A save would leave out its link to {name}." for number, name in enumerate(names)]
+    left_out = [item["prepared"]["relations_left_out"][0] for item in shown["binding_manifest"]]
+    assert [row["title"] for row in left_out] == names and not left_out[0]["options"] and left_out[4]["options"]
+    assert [step["args"]["relations"][0]["target"] for step in shown["actions"]] == [marker] * 4 + ["[[Open Chart]]"]
+    assert shown["actions"][0]["args"]["connections"] == [marker, "Open Chart"]
+    assert shown["title"] == "Record the crew" and preview_as(owner) == owned
+
+
 def test_each_field_of_a_relation_fact_is_marked_or_names_no_page():
     from dataclasses import fields
 

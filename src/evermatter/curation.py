@@ -3269,6 +3269,36 @@ def _without_neighbours(item: Mapping[str, Any]) -> Mapping[str, Any]:
     return {**item, "prepared": {key: value for key, value in prepared.items() if key != "renames"}}
 
 
+def _links_by_view(
+    root: Path, step: Mapping[str, Any], item: Mapping[str, Any]
+) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
+    """A step and its binding with each link of the entity that it creates as a restricted caller reads it in a page.
+
+    The plan was sealed from its author's view, and holds a target as plain text or as a title too. The options of a
+    link left out come from the page it names, so they go with its name.
+    """
+    from .governance import egress
+
+    prepared = item.get("prepared")
+    left_out = prepared.get("relations_left_out") if isinstance(prepared, Mapping) else None
+    relations, connections = (step["args"].get(name) or [] for name in ("relations", "connections"))
+    if step["kind"] != "create-entity" or not (left_out or relations or connections):
+        return step, item
+    marker = egress.UNAVAILABLE_REFERENCE
+    shown = iter(egress.link_targets_by_view(root, str(item["path"]), [
+        *(row["target"] for row in (*relations, *(left_out or ()))), *connections]))
+    args = {**step["args"]}
+    if relations:
+        args["relations"] = [{**row, "target": next(shown)} for row in relations]
+    if left_out:
+        item = {**item, "prepared": {**prepared, "relations_left_out": [
+            {**row, "target": marker, "title": marker, "options": []} if next(shown) == marker else row
+            for row in left_out]}}
+    if connections:
+        args["connections"] = list(shown)
+    return {**step, "args": args}, item
+
+
 def _plan_warnings(binding_manifest: Iterable[Mapping[str, Any]]) -> list[str]:
     """What a plan's preparation could not check or will leave out, shown beside the plan, not only in a binding.
 
@@ -3589,7 +3619,8 @@ def _shown_steps(
             if all(map(opened, _bound_pages(item))):
                 continue
         elif item["step_id"] not in committed and _reads_binding(root, item, readable):
-            bindings[index] = _without_neighbours(item)
+            place = kinds[item["step_id"]]
+            steps[place], bindings[index] = _links_by_view(root, steps[place], _without_neighbours(item))
             continue
         named = {"step_id": item["step_id"], "kind": item["kind"]}
         steps[kinds[item["step_id"]]] = {**named, "args": marker}
@@ -3663,7 +3694,7 @@ def preview(
     # The entity can be known from pages that no step binds, so no restricted caller gets it.
     title, candidate = plan["title"], None if limited else plan.get("entity_candidate")
     steps, bindings = _shown_steps(root, plan, lambda: _committed_step_ids(store.reconstruct(run_id)))
-    if steps != plan["steps"]:
+    if any(step["args"] == egress.UNAVAILABLE_REFERENCE for step in steps):
         # What stands beside a step can name its page in plain words: the title, the entity that the plan is about and
         # the reason of a blocker. While a step is hidden, only the codes of the blockers show, also to the owner,
         # because a closed folder hides its pages from everyone.
