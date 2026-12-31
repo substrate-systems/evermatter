@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 from markdown_it import MarkdownIt
 
-from . import relation_registry
+from . import markdown_regions, relation_registry
 
 RELATION_TYPES: frozenset[str] = relation_registry.core_registry().keys
 
@@ -22,14 +22,14 @@ RELATION_TYPES: frozenset[str] = relation_registry.core_registry().keys
 #: structurally, so no unit kind may take this heading; the grammar declares it here once.
 RELATIONS_HEADING = "Relations"
 
-_HEADING_RE = re.compile(r"^(?P<marks>#{1,6})\s+(?P<title>.*?)\s*#*\s*$")
 _FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
 _CANONICAL_RE = re.compile(
     r"^\s*[-*+]\s+(?P<rel>[a-z][a-z0-9_.-]{1,80})[ \t]+"
     r"(?P<link>\[\[[^\[\]\n]+\]\])\s*$"
 )
 _LEGACY_RE = re.compile(
-    r"^\s*[-*+]\s+(?P<rel>[a-z][a-z0-9_.-]{1,80})\s*(?P<colon>:?)[ \t]+"
+    # The white space before the link is read once: after a colon, or as the end of the space behind the relation.
+    r"^\s*[-*+]\s++(?P<rel>[a-z][a-z0-9_.-]{1,80}+)\s*+(?P<colon>:?)(?:(?<=:)[ \t]+|(?<=[ \t]))"
     r"(?P<link>\[\[[^\]\n]+\]\])",
     re.IGNORECASE,
 )
@@ -156,10 +156,10 @@ def scan_markdown_relations(
             continue
         if in_fence:
             continue
-        heading = _HEADING_RE.match(line)
-        if heading:
-            level = len(heading.group("marks"))
-            if is_relations_heading(heading.group("title")):
+        heading = markdown_regions.heading_line(line)
+        if heading is not None:
+            level, title = heading
+            if is_relations_heading(title):
                 relations_level = level
                 canonical_section_present = True
             elif relations_level is not None and level <= relations_level:

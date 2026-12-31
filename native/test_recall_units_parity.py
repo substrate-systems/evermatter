@@ -6,6 +6,8 @@ force, the profiles and the registers.
 
 from __future__ import annotations
 
+import asyncio
+import re
 import sys
 import time
 import uuid
@@ -22,9 +24,13 @@ for entry in (REPOSITORY, REPOSITORY / "native"):
 from test_recall_parity import (  # noqa: E402
     NOTES,
     Unnamed,
+    at_one_time,
     built_engine,  # noqa: F401
+    call,
     coordinator_url,  # noqa: F401
+    difference,
     engine,  # noqa: F401
+    engine_recall,
     packets,  # noqa: F401
     release,  # noqa: F401
     runtime_dir,  # noqa: F401
@@ -35,7 +41,7 @@ from test_recall_parity import (  # noqa: E402
 from test_recall_work_parity import install_knowing  # noqa: E402
 from test_search_parity import underived  # noqa: E402
 
-from evermatter import prominence_preferences  # noqa: E402
+from evermatter import episode_nudge, prominence_preferences, working_set_currency  # noqa: E402
 from evermatter.governance.principal import request_scope  # noqa: E402
 from evermatter.repository_identity import repository_key  # noqa: E402
 
@@ -71,7 +77,7 @@ PAGES = {
     **page("Slipway winter rules", "type: insight\nstatus: active\nupdated: 2026-09-05\n", (
         "Rules for the slipway. See [[Cargo Sled]].\n\n"
         "- [constraint] The sled runs on weekdays only (2026-03-01) ^weekdays\n\n"
-        "- [decision] Runners are waxed overnight\n\n"
+        "- [decision] Runners are waxed overnight (except before the slipway winter rules change)\n\n"
         "- [finding] Ice is no rule\n\n"
         "- [preference] A view is no rule ^view\n\n"
         "## Constraint\n- id: weekends\n- relations: supersedes: [[#weekdays]]\n\nThe sled runs on any day with a lamp.\n\n"
@@ -108,6 +114,8 @@ def test_the_stance_and_the_rules_in_force_are_python_s(vault_root, engine, tmp_
     rules = [packet["standing_rules"] for packet in served]
     assert any(item["replaced"] for block in rules for item in block["items"]), rules
     assert any(block["overflow_refs"] for block in rules), rules
+    waxed = [item for block in rules for item in block["items"] if "waxed" in item["text"]]
+    assert waxed and not any(item["shares_turn_terms"] for item in waxed), rules
     assert rules[-1]["state"] == "empty", rules[-1]
     assert rules[-2]["reason"] == "slice_unavailable", (served[-2]["turn_slice"], rules[-2])
 
@@ -240,6 +248,31 @@ def test_the_positions_and_the_next_move_are_python_s(vault_root, engine, tmp_pa
     assert [packet.get("initiator") for packet in served][1:3] == [None, "studio-agent"], served[0].get("initiator")
     late = [[*packet].index("next_action") > [*packet].index("agenda") for packet in served if "next_action" in packet]
     assert {*late} == {False, True}, [(packet.get("next_action"), packet["user_summary"]) for packet in served]
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_warm_engine_follows_a_changed_deadline_word(vault_root, engine, tmp_path, packets, monkeypatch):  # noqa: F811
+    path = f"{NOTES}/glaze-firing-schedule.md"
+    pages = VIEWS | {path: VIEWS[path].replace("(2026-03-01)", "(zibble: 2026-03-01)")}
+    args = FIRINGS[0]
+
+    def candle(packet):
+        return next(item for item in packet["positions"]["items"] if item["ref"].endswith("#candle"))
+
+    async def changed(client, engine_client):
+        cue = working_set_currency._DEADLINE_CUE
+        changed_cue = re.compile(cue.pattern.replace(r"\bdue", r"\bzibble"), cue.flags)
+        monkeypatch.setattr(working_set_currency, "_DEADLINE_CUE", changed_cue)
+        episode_nudge.reset_state()
+        await call(client, "recall_context", args)
+        theirs = packets[-1]["packet"]
+        assert "date" not in candle(theirs), candle(theirs)
+        ours = await asyncio.to_thread(engine_recall, engine_client, vault_root, args)
+        assert ours.status == "served", ours
+        assert not (wrong := difference(theirs, at_one_time(theirs, ours.reply))), wrong
+
+    [before] = same_parts(vault_root, engine, tmp_path, packets, pages, [args], then=changed)
+    assert candle(before)["date"] == "2026-03-01"
 
 
 #: What a conversation holds once it was served, beside the profiles and the registers.

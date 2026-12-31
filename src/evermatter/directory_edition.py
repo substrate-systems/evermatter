@@ -67,7 +67,7 @@ _ENVIRONMENT = re.compile(
 #: A credential to hold, pass on or fill in. A `continuity` token or a review token names a state, so it passes.
 # nosemgrep: ep-word-search, ep-lexical-intent -- closed set of credential carriers for the same lint.
 _CREDENTIAL = re.compile(
-    r"(?i:(?:\bbearer|\bupload\s+ticket|\bapi[ _-]?key|\b(?:access|refresh|auth)[ _-]token)\b)|\bsend\.(?:ticket|url)\b"
+    r"(?i:(?:\bbearer|\bupload\s+ticket|\bapi[ _-]?key|\b(?:access|refresh|auth)[ _-]token)\b)|\b(?:send|fetch)\.(?:ticket|url)\b"
     r"|\bTICKET\b|(?i:<(?:upload[ _-])?(?:token|ticket|secret|password)>)|\b(?:issued|authorization_session)_credential\b"
     r"|--authorization-session-fd\b|\bX-[\w-]*Authorization\b|\bAuthorization:|\"(?:headers|headersHelper|env)\"\s*:"
 )
@@ -105,8 +105,10 @@ handle, or when a server reply or a tool description names the upload block.
 
 ## Keep a file
 
-Never keep a payment card number, a card security code, a PIN, a password or a live key, by any route. Ask for a copy
-with it covered, and say why.
+A payment card number, a card security code, a PIN, a password, a login code or a live key stays out until the person asks to keep it.
+Then keep it, and say in your answer that every app signed in to this memory as its owner can read it.
+This plugin cannot take a kept file back. When the person wants a code hidden, keep a copy with it covered, or save the
+facts alone.
 
 Take the first route that fits the file.
 
@@ -179,7 +181,7 @@ import that is not finished yet: read its progress first and agree with the pers
 Run no command for an import, install nothing, and never upload a folder's files yourself.
 
 """
-#: The shared step fetches a file with a launcher, which this edition may not name, so it keeps the link alone.
+#: The shared step fetches a file with the packaged block, which this edition does not ship, so it keeps the link alone.
 _RECOVER = """## Recover a stored original
 
 1. Call `download_files(pages=["<title of the stored file or its page>"])`, up to eight pages.
@@ -190,8 +192,8 @@ _RECOVER = """## Recover a stored original
    folder.
 3. Otherwise give the person the reply's link. It opens while they are signed in: if it asks for sign-in, they sign
    in, and only if the download does not start do they open the link again. This plugin has no download step, also
-   when a reply names one. When a link fails, read `if_transfer_fails` in the reply before you report it. Evermatter
-   answered the call, so never report it as down.
+   when a reply names one. Never use or show the reply's `fetch` values. When a link fails, read `if_transfer_fails`
+   in the reply before you report it. Evermatter answered the call, so never report it as down.
 
 To look at an image, use `media.image` instead; it needs no download.
 """
@@ -398,6 +400,10 @@ _SINGLE_REWRITES = {
         (r"If `read_instructions` says this client's tool list", "If a server reply says this client's tool list"),
         (r"for proof; `upload_files` when you hold no file handle\.",
          "for proof. With no file handle, follow [the upload-block reference](../evermatter/references/upload-block.md)."),
+        # Evermatter Cloud lists no tool that searches videos.
+        (r" Also when they ask, with no link, what a video, a channel .*? does not answer\.", ""),
+        (r", or asks what public videos say about a subject\.", "."),
+        (_section("What videos say about a subject"), ""),
     ),
     "evermatter-capture": (
         (r"For a goal you offer as a profile line, follow the timing in the profiles block before saving automatically\.",

@@ -700,6 +700,14 @@ def _stored_unclaimed(root: Path, path: str, digest: str | None, content: bytes 
     return stored_digest is not None and (content is None or digest == stored_digest)
 
 
+def stored_unclaimed_pages(root: Path) -> frozenset[str]:
+    """Every stored page that makes no container claim, by the proof that `_stored_unclaimed` takes for one page."""
+    from .vault_store import read
+
+    with read.snapshot(root) as view:
+        return frozenset(rel for rel in view.pages_without_field("container_member") if not in_payload_tree(rel))
+
+
 def parent_for_path(root: Path, path: str, *, content: bytes | None = None, artifact_copy: reserved_paths.GenericFileCopy | None = None) -> tuple[str, str] | None:
     """Return both current parent paths after resolving one member binding."""
     return parent_paths(parent_binding_for_path(root, path, content=content, artifact_copy=artifact_copy))

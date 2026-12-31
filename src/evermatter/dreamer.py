@@ -29,11 +29,12 @@ off, and a tick loads no model. Inside a tick it yields per page and stops
 before the next page on the first foreground request or the first vault change.
 `status()` reports what holds a tick.
 
-What it reads. The freshness registry's delta, or an exact diff of the live
-signature map against its persisted `seen` map (`dreamer_delta`). Never a
-filesystem walk, and no vault-wide snapshot to lose to a concurrent write. The
-duplicate-fact family also reads the Records store read-only, through the
-store's read sessions, for the pages that rows link.
+What it reads. The changes that the freshness registry names, or in store mode
+the store's audit log, or an exact diff of the live signatures against its
+persisted `seen` map (`dreamer_delta`). Never a filesystem walk, and no
+vault-wide snapshot to lose to a concurrent write. The duplicate-fact family
+also reads the Records store read-only, through the store's read sessions, for
+the pages that rows link.
 
 Controls. `EVERMATTER_DREAMER` (a kill switch that overrides the file), else the
 config key `dreamer` in the per-machine config file: `off` (default: no thread,
@@ -48,11 +49,15 @@ rules forbid.
 Visibility. Health is recorded in the sidecar at the end of a tick, and also
 within one poll of the gate holding the worker for a new reason, so a process
 without the worker (the CLI, an upkeep review elsewhere) can say why no tick
-has run.
+has run. A worker that may run and achieved nothing for `STALLED_SECONDS` is
+reported as late (`failure`, `stalled_since`), whatever holds it. A page
+whose own derivation failed holds only itself: status names it as the wait, and
+a tick that leaves nothing else has done its work.
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import sqlite3
@@ -69,7 +74,6 @@ from . import (
     dreamer_families,
     dreamer_store,
     foreground_activity,
-    freshness,
     sensed_model,
     sensor_worker,
 )
@@ -148,14 +152,29 @@ class _State:
     ticks: int = 0
     pages_processed: int = 0
     loops: int = 0
-    vault_generation: int | None = None
+    #: `dreamer_delta.position` at the last probe.
+    vault_position: object | None = None
     vault_changed_at: float = field(default_factory=_time.monotonic)
     #: Monotonic time the worker thread started, and when its last tick did upkeep
     #: or found none (None before the first). `seconds_since_tick` counts from the
     #: later one.
     started_mono: float = field(default_factory=_time.monotonic)
     last_tick_mono: float | None = None
+    #: When the worker last achieved something: it processed a page, or a run ended
+    #: because nothing was left but pages that each wait for something of their own.
+    #: Else when it was last allowed to begin (its start, or the end of a pause or of
+    #: standby). Another deferred tick and a new wait reason move neither, which is why
+    #: no other field here can say that upkeep stands still.
+    achieved_at: float | None = None
+    achieved_mono: float | None = None
     ledger: CpuLedger = field(default_factory=CpuLedger)
+    #: Whether the last tick on record left pages of the backlog that no tick has tried yet.
+    reseeding: bool = False
+    #: What the ticks of such a backlog spent. It has its own bound, so upkeep goes on after it.
+    reseed_ledger: CpuLedger = field(default_factory=CpuLedger)
+
+    def hour_cpu_used(self, now: float) -> float:
+        return self.ledger.used(now) + self.reseed_ledger.used(now)
     #: The waiting reason last written to the sidecar, and when (monotonic).
     recorded_reason: str | None = None
     recorded_mono: float | None = None
@@ -176,6 +195,10 @@ _STATE = _State()
 #: precompute: delivery stops at once rather than on the next pass. Bounded.
 _DISPOSED: dict[tuple[str, str], None] = {}
 _DISPOSED_LIMIT = 512
+
+#: The link resolver's maps between ticks (`dreamer_families.RESOLVER_MEMO`). Only the worker
+#: uses it. It empties it when no untried page is left, when it may not run, and when it stops.
+_RESOLVER: dict[str, Any] = {}
 
 
 def setting() -> str:
@@ -228,6 +251,7 @@ def reset_for_tests() -> None:
     with _LOCK:
         _STATE = _State()
         _DISPOSED.clear()
+        _RESOLVER.clear()
 
 
 # ----------------------------------------------------------------------
@@ -272,6 +296,7 @@ def _launch_locked(vault_root: Path, current: str) -> tuple[threading.Thread, bo
     _STATE.phase = current
     _STATE.vault_changed_at = _STATE.started_mono = _time.monotonic()
     _STATE.last_tick_mono = None
+    _note_achieved_locked(Clock())
     thread = threading.Thread(
         target=_run, args=(vault_root, stop_event), name=THREAD_NAME, daemon=True
     )
@@ -348,16 +373,39 @@ def delivering() -> bool:
 
 
 def failure() -> dict[str, Any] | None:
-    """`{"since": <UTC date-time>}` while the worker is failing, else None."""
+    """Report a failed or late worker and when it last progressed or began failing."""
     with _LOCK:
-        if (
-            _STATE.setting == "off"
-            or _STATE.consecutive_failures < policy.FAILED_AFTER
-            or _STATE.failed_since is None
-        ):
-            return None
         since = _STATE.failed_since
-    return {"since": _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime(since))}
+        if _STATE.setting == "off" or _STATE.consecutive_failures < policy.FAILED_AFTER:
+            since = None
+    status = "failed"
+    if since is None:
+        since = stalled_since()
+        status = "late"
+    if since is None:
+        return None
+    return {"status": status, "since": _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime(since))}
+
+
+def stalled_since() -> float | None:
+    """When the worker last achieved something, once that is `STALLED_SECONDS` ago, else None.
+
+    Only for a worker that this process hosts and that may run: switched on, and no
+    standby. Judged by the reader, so a worker stuck inside a tick shows too.
+    """
+    from . import service_standby
+
+    if service_standby.in_standby():
+        return None
+    now = Clock().monotonic()
+    with _LOCK:
+        if _host is None or _STATE.setting != "on" or _STATE.achieved_mono is None:
+            return None
+        return _STATE.achieved_at if now - _STATE.achieved_mono >= policy.STALLED_SECONDS else None
+
+
+def _note_achieved_locked(clock: Clock) -> None:
+    _STATE.achieved_at, _STATE.achieved_mono = clock.time(), clock.monotonic()
 
 
 def _run(vault_root: Path, stop_event: threading.Event) -> None:
@@ -376,6 +424,7 @@ def _run(vault_root: Path, stop_event: threading.Event) -> None:
                 break
         # What this process delivered since the last write outlives the thread.
         _flush_deliveries(vault_root)
+        _RESOLVER.clear()
 
 
 def _wait(vault_root: Path, clock: Clock, stop_event: threading.Event, sleep: float) -> bool:
@@ -413,12 +462,17 @@ def _loop_once(vault_root: Path, clock: Clock, stop_event: threading.Event | Non
     signals = gather_signals(vault_root, clock)
     decision = policy.decide(signals)
     with _LOCK:
+        if signals.setting != "on" or signals.standby:
+            # Nothing may run, so nothing can stand still.
+            _note_achieved_locked(clock)
         _STATE.setting = signals.setting
     # The sensor child has its own gate: a busy or quiet service does not stop it.
     sensor = policy.sensor_gate(signals)
     sensor_worker.supervise(vault_root, gate_run=sensor.run, gate_reason=sensor.reason)
     if not decision.run:
         _note_waiting(decision.reason, clock)
+        if signals.setting != "on" or signals.standby or signals.pressure:
+            _RESOLVER.clear()
         if signals.setting == "on" and not signals.standby:
             # Off and paused create no sidecar, and a standby owns no state.
             _record_waiting(vault_root, clock)
@@ -433,7 +487,12 @@ def _loop_once(vault_root: Path, clock: Clock, stop_event: threading.Event | Non
                 _STATE.waiting_reason = None
                 _STATE.waiting_since = None
         should_stop = stop_event.is_set if stop_event is not None else None
-        result = run_once(vault_root, clock=clock, should_stop=should_stop)
+        budget = (
+            Budget(cpu=policy.RESEED_TICK_CPU_SECONDS, wall=policy.RESEED_TICK_WALL_SECONDS)
+            if signals.reseeding
+            else None
+        )
+        result = run_once(vault_root, clock=clock, budget=budget, should_stop=should_stop)
         # A tick that moved nothing forward (nothing to do, or only pages that
         # cannot run yet) waits a full poll, not a duty cycle.
         sleep = policy.sleep_after_tick(result.wall) if result.processed else policy.POLL_SECONDS
@@ -501,10 +560,10 @@ def gather_signals(vault_root: Path, clock: Clock | None = None) -> policy.TickS
     clock = clock or Clock()
     now = clock.monotonic()
     current = setting()
-    generation = freshness.generation(vault_root, dreamer_delta.SCOPE)
+    position = dreamer_delta.position(vault_root)
     with _LOCK:
-        if generation != _STATE.vault_generation:
-            _STATE.vault_generation = generation
+        if position != _STATE.vault_position:
+            _STATE.vault_position = position
             _STATE.vault_changed_at = now
         quiet = max(0.0, now - _STATE.vault_changed_at)
         failures = _STATE.consecutive_failures
@@ -515,7 +574,8 @@ def gather_signals(vault_root: Path, clock: Clock | None = None) -> policy.TickS
             0.0,
             now - (_STATE.started_mono if _STATE.last_tick_mono is None else _STATE.last_tick_mono),
         )
-        hour_cpu = _STATE.ledger.used(now)
+        reseeding = _STATE.reseeding
+        hour_cpu = (_STATE.reseed_ledger if reseeding else _STATE.ledger).used(now)
     try:
         from . import epistemic_graph
 
@@ -531,11 +591,12 @@ def gather_signals(vault_root: Path, clock: Clock | None = None) -> policy.TickS
         last_whole_vault_pass=last_pass,
         graph_debt=False,
         full_upsert_backlog=0,
-        freshness_live=freshness.is_live(vault_root, dreamer_delta.SCOPE),
+        freshness_live=position is not None,
         hour_cpu_used=hour_cpu,
         consecutive_failures=failures,
         seconds_since_failure=since_failure,
         seconds_since_tick=since_tick,
+        reseeding=reseeding,
     )
     if not policy.decide(signals).run:
         return signals
@@ -585,6 +646,8 @@ def run_once(
     started_real = _time.monotonic()
     processed: list[str] = []
     held: list[str] = []
+    #: Whether each held page waits for something of its own.
+    held_alone = True
     waiting: str | None = None
     stop_reason = "drained"
     error_code: str | None = None
@@ -593,12 +656,12 @@ def run_once(
     from . import state_paths
 
     #: One tick's memo, shared by every page it processes.
-    shared: dict[str, Any] = {}
+    shared: dict[str, Any] = {dreamer_families.RESOLVER_MEMO: _RESOLVER}
     try:
         conn = store.connect()
         # One tick is one unit of placement: resolve the state directory once.
         with state_paths.resolution_scope(), foreground_activity.background_scope(vault_root):
-            generation = freshness.generation(vault_root, dreamer_delta.SCOPE)
+            position = dreamer_delta.position(vault_root)
             dreamer_families.tick_start(
                 dreamer_families.Context(
                     vault_root=vault_root, store=store, conn=conn, now=clock.time(), shared=shared
@@ -629,16 +692,18 @@ def run_once(
                 if foreground_activity.foreground_since(vault_root, started_real):
                     stop_reason = "foreground"
                     break
-                if freshness.generation(vault_root, dreamer_delta.SCOPE) != generation:
+                if dreamer_delta.position(vault_root) != position:
                     stop_reason = "generation"
                     break
                 try:
-                    _process(store, conn, vault_root, rel, now=clock.time(), shared=shared)
+                    with dreamer_delta.one_view(vault_root):
+                        _process(store, conn, vault_root, rel, now=clock.time(), shared=shared)
                 except dreamer_families.Deferred as deferred:
-                    # Not now: the page stays pending, behind the pages that can run.
+                    # Not now: the page stays pending, behind the untried pages of its kind.
                     with store.write(conn):
                         store.pending_hold(conn, rel)
                     held.append(rel)
+                    held_alone = held_alone and deferred.page_alone
                     waiting = deferred.reason
                     if deferred.reason in dreamer_families.VAULT_WIDE_DEFERRALS:
                         # No later page can read what this one could not.
@@ -729,6 +794,12 @@ def run_once(
             if store.is_damaged():
                 log.warning("dreamer: sidecar damaged; wiping it for a reseed")
                 store.wipe()
+    more = False
+    if conn is not None:
+        with contextlib.suppress(sqlite3.Error):
+            more = store.pending_untried(conn)
+    if not more:
+        _RESOLVER.clear()
     if conn is not None:
         try:
             # Pruned rows and replaced contributions leave free pages: hand
@@ -748,6 +819,7 @@ def run_once(
         error_code=error_code,
         cpu=cpu,
         waiting=waiting,
+        nothing_left=stop_reason == "deferred" and held_alone,
     )
     if conn is not None:
         store.close(conn)
@@ -772,7 +844,11 @@ def _process(
     shared: dict[str, Any] | None = None,
 ) -> None:
     """One page, one transaction: contribution, `seen` and `pending` together."""
-    signature = dreamer_delta.live_signature(vault_root, rel)
+    signature, owed = dreamer_delta.signature_to_process(vault_root, rel)
+    if owed is not None:
+        # A page that derivation has not reached yet says that derivation is behind; one that it could not
+        # derive says nothing about any other page.
+        raise dreamer_families.Deferred("derivation_pending", page_alone=owed == "failed")
     ctx = dreamer_families.Context(
         vault_root=vault_root,
         store=store,
@@ -833,15 +909,19 @@ def _record_tick(
     error_code: str | None,
     cpu: float,
     waiting: str | None = None,
+    nothing_left: bool = False,
 ) -> None:
+    """Record how a tick ended; `nothing_left` is a tick that only left pages which hold themselves alone."""
     now_mono = clock.monotonic()
     with _LOCK:
         state = _STATE
-        state.ledger.add(now_mono, cpu)
+        (state.reseed_ledger if state.reseeding else state.ledger).add(now_mono, cpu)
         # A tick cut off at page 0 by a request or a vault change did no upkeep,
         # so it must not restart the bound that keeps upkeep from going stale.
         if processed or stop not in {"foreground", "generation"}:
             state.last_tick_mono = now_mono
+        if processed or nothing_left or stop in {"drained", "idle"}:
+            _note_achieved_locked(clock)
         state.ticks += 1
         state.pages_processed += len(processed)
         state.last_tick_at = clock.time()
@@ -881,6 +961,11 @@ def _record_tick(
         # with nothing pending has drained.
         reseeding = bool(store.get_meta(conn, "reseeding")) and pending > 0
         health["reseed_remaining"] = pending if reseeding else 0
+        # The larger budget follows the pages of the backlog that no tick has tried: a page that
+        # can never run keeps the flag, and an older release left a backlog without the flag.
+        larger = store.pending_untried(conn, backlog_only=True)
+        with _LOCK:
+            _STATE.reseeding = larger
         # A global family's membership is incomplete while a reseed drains and
         # once the size cap stops it recording; nothing of it is delivered then.
         partial = (
@@ -914,7 +999,7 @@ def _health_locked(now_mono: float) -> dict[str, Any]:
         "last_error_code": state.last_error_code,
         "consecutive_failures": state.consecutive_failures,
         "failed_since": state.failed_since,
-        "hour_cpu_used": state.ledger.used(now_mono),
+        "hour_cpu_used": state.hour_cpu_used(now_mono),
         "ticks": state.ticks,
         "pages_processed": state.pages_processed,
     }
@@ -929,11 +1014,11 @@ def status(vault_root: Path | None = None) -> dict[str, Any]:
     """The worker's posture, with no path and no content. Allocates nothing.
 
     In the serving process this is the live in-memory state. Given a vault, it
-    also reports the sidecar's last recorded health, which is what a separate
-    process (the `evermatter dreamer status` CLI) can see; it never creates the
-    sidecar.
+    also reads the last recorded health from the existing sidecar. A separate
+    process such as the CLI reports the live standstill as unknown.
     """
     current = setting()
+    stalled = stalled_since()
     with _LOCK:
         state = _STATE
         out: dict[str, Any] = {
@@ -944,10 +1029,11 @@ def status(vault_root: Path | None = None) -> dict[str, Any]:
             "waiting_since": state.waiting_since,
             "consecutive_failures": state.consecutive_failures,
             "failed_since": state.failed_since,
+            "stalled_since": "unknown" if _host is None else stalled,
             "last_tick_at": state.last_tick_at,
             "last_stop_reason": state.last_stop_reason,
             "last_error_code": state.last_error_code,
-            "hour_cpu_used": state.ledger.used(_time.monotonic()),
+            "hour_cpu_used": state.hour_cpu_used(_time.monotonic()),
             "ticks": state.ticks,
             "pages_processed": state.pages_processed,
         }

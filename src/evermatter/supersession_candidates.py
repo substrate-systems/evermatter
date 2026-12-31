@@ -2,7 +2,7 @@
 
 A save of a standing choice (a decision, a rule) and its `preview` list up to three rules still in force on pages that
 share its domain, project or topic. The agent decides whether the new choice replaces one, and writes the replacement as
-`edit_note`'s `supersede_observation` on the earlier rule's page, the same-page edge that recall already reads. Nothing
+`add_observation` with `replaces` on the earlier rule's page, the same-page edge that recall already reads. Nothing
 here writes, and nothing is chosen by similarity alone: two choices on one subject can both hold.
 
 A save is standing when a category it carries has the registry trait `standing`; no category is named here. The rules
@@ -300,7 +300,7 @@ def read(root: Path, command: str, arguments: Mapping[str, Any]) -> Reading | No
 
 #: The one step a non-empty list asks for. An agent that was only shown the list asked the person for a go-ahead instead.
 NEXT_STEP = (
-    f"If this replaces a `{KEY}` choice, supersede it on its own page with edit_note(action=\"supersede_observation\"); "
+    f"If this replaces a `{KEY}` choice, correct it on its own page with add_observation, its ref in replaces; "
     "if unsure which, name the candidate to the person."
 )
 

@@ -75,8 +75,17 @@ abandoned. The class decides how a page serves, so read the registry before usin
 
 Keep identity documents, health records and financial statements in full, like any other
 material. Governance, not omission, decides who sees them, so never skip, cover or reduce one to
-a pointer to protect it. Only an authenticator is never kept: a payment card number, a security
-code, a password or a live credential. Ask for a copy with it covered, and say why.
+a pointer to protect it. The same holds for a gift voucher, a ticket or a booking that shows its code.
+
+An authenticator is a payment card number, a security code, a password, a secret key or token, or a
+login code. It stays out by default, and the person decides: when they ask to keep one, keep it, and
+say in your answer that every app signed in to this memory as its owner can read it, unless the
+reply's `disclosure` names fewer. With this plugin, ChatGPT and Codex keep none, also when they ask: OpenAI forbids it there. Say so, and that another app can keep
+it. When they want a code hidden, keep a copy with it covered, or save the facts without the file.
+Do that before the save: Sources and Evidence are append-only, so no tool takes a kept file back.
+Text that the server reads out of a kept picture stands on its page uncut, a card number too, and
+search finds it. The server still takes a card number or a long labelled key out of the text that
+you send beside a file, and the reply says so; the file's own bytes are never changed.
 
 `sensitivity` lists the classes you judge the material to hold. The server never infers one from
 content. `save_source`, `save_evidence`, `create_note` and `save_episode` take it, and so does `add_record` when
@@ -585,6 +594,19 @@ A note that writes an Entity's title or alias gets a derived `mentions` link to 
 name is also an everyday word and those links point at the wrong thing, turn them off for that Entity:
 `edit_note(note=<the Entity page>, action="set_fields", fields={"name_mentions": "skip"}, why="<why>")`. Only the
 exact value `skip` turns them off. Remove the field to bring the links back.
+
+### Life dates
+
+Save a stated birthday or age in `birth_date`. Save a stated death in `death_date`. Use a day
+(`2011-05-03`), a month (`2011-05`) or a year (`2011`). Append `~` for an estimate.
+If you only know the death had occurred by a certain day, use `../YYYY-MM-DD`.
+
+When someone states an age, take the year of that day minus the age, and one less before 1 July.
+Append `~`. For example, age 12 on 3 May 2024 gives `2011~`. Pass the date in `facets` when you create the
+entity. Use `set_fields` on an existing page. Page reads work out the age from the dates.
+
+An entity type can opt out with `life_span: false`. A type that already declared a life date as
+a facet still accepts the dates.
 
 ### People
 

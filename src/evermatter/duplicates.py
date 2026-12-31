@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import urllib.parse
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Container, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
@@ -383,14 +383,37 @@ def sources_by_url(
         # A Source that a correction replaced is hidden on purpose, so it is skipped, never an incomplete check.
         if replaced.covers(rel):
             continue
-        eligible = vault.in_append_only_tree(rel) == SOURCES and (include_protected or not raw_protection.marked(rel))
-        payload = readable_page(vault_root, rel) if eligible else None
-        if payload is None or payload.source_url != canonical or payload.ref is None:
-            if require_complete:
-                return None, False
-            continue
-        found.append(Duplicate(path=rel, ref=payload.ref, payload=payload))
+        source = _readable_source(vault_root, rel, {canonical}, include_protected=include_protected)
+        if source is not None:
+            found.append(source)
+        elif require_complete:
+            return None, False
     if not found:
         return None, candidates is not None
     found.reverse()  # the newest capture reads first
     return SameUrl(sources=tuple(found[:limit]), count=len(found)), True
+
+
+def _readable_source(vault_root, rel: str, urls: Container[str], *, include_protected: bool = False) -> Duplicate | None:
+    """The page as a Source that the caller may read and whose own URL, read again, is one of `urls`."""
+    eligible = vault.in_append_only_tree(rel) == SOURCES and (include_protected or not raw_protection.marked(rel))
+    payload = readable_page(vault_root, rel) if eligible else None
+    if payload is None or payload.source_url not in urls or payload.ref is None:
+        return None
+    return Duplicate(path=rel, ref=payload.ref, payload=payload)
+
+
+def newest_source_by_url(vault_root, urls: Iterable[str]) -> dict[str, Duplicate]:
+    """The newest readable Source of each of `urls`, by one index lookup. A URL without one is left out, and so is every URL
+    when the index cannot answer, so an absent URL never means that nothing holds it."""
+    from . import lexstore, source_corrections
+
+    canonical = {url: form for url in urls if (form := canonical_url(url)) is not None}
+    candidates = lexstore.source_urls_candidates(vault_root, canonical.values()) if canonical else None
+    if not candidates:
+        return {}
+    replaced = source_corrections.silence(vault_root)
+    forms = set(canonical.values())
+    newest = {source.payload.source_url: source for rel in candidates if not replaced.covers(rel)
+              and (source := _readable_source(vault_root, rel, forms)) is not None}
+    return {url: newest[form] for url, form in canonical.items() if form in newest}

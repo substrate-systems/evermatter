@@ -64,18 +64,22 @@ class Deferred(Exception):
     """A page cannot be processed right now (a derived read is unavailable).
 
     Not a failure: the tick skips the page, which stays pending behind the
-    pages that can run, and a later tick retries it. Raised instead of
+    untried pages of its kind, and a later tick retries it. Raised instead of
     proposing from a partial view. `reason` is a closed code status reports.
+    `page_alone` says that the page waits for something of its own, so the
+    wait says nothing about any other page.
     """
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, *, page_alone: bool = False) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.page_alone = page_alone
 
 
 #: Closed Deferred.reason protocol: why a page is held, as status reports it.
 DEFERRAL_REASONS = frozenset(
     {
+        "derivation_pending",
         "graph_unavailable",
         "identity_cache_cold",
         "identity_unavailable",
@@ -85,6 +89,11 @@ DEFERRAL_REASONS = frozenset(
 )
 #: The reasons that hold every page, not just the one that met them.
 VAULT_WIDE_DEFERRALS = frozenset({"graph_unavailable"})
+
+
+#: `Context.shared` key of the link resolver's maps. The worker hands the same dict to
+#: every tick while pages are pending.
+RESOLVER_MEMO = "resolver"
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,22 +241,29 @@ class Context:
         """A wikilink resolver over the graph snapshot's pages, built once, no I/O.
 
         Resolving an authored `## Relations` target without one builds a
-        whole-vault resolver: a walk that reads every page's title.
+        whole-vault resolver: a walk that reads every page's title. The worker
+        keeps the maps from page to page (`RESOLVER_MEMO`), because building
+        them costs more than all other work on a page. They follow from the
+        pages' paths and titles alone, which each page reads and compares.
         """
         if not self._resolver:
             from . import vault as vault_module
 
-            rows = (
-                self.graph()
-                .execute(f"SELECT path, title FROM {self.tables().nodes} WHERE kind = 'file'")
-                .fetchall()
-            )
-            self._resolver.append(
-                vault_module.WikilinkResolver.from_entries(
-                    self.vault_root,
-                    ((str(path), str(title) if title else None) for path, title in rows),
+            pages = frozenset(
+                (str(path), str(title) if title else None)
+                for path, title in self.graph().execute(
+                    f"SELECT path, title FROM {self.tables().nodes} WHERE kind = 'file'"
                 )
             )
+            memo = self.shared.setdefault(RESOLVER_MEMO, {})
+            # One entry, read once and replaced whole: a stopped worker may still finish its tick.
+            root, held, resolver = memo.get("kept") or (None, None, None)
+            if root == self.vault_root and held == pages:
+                resolver.drop_kept_reads()
+            else:
+                resolver = vault_module.WikilinkResolver.from_entries(self.vault_root, pages)
+                memo["kept"] = (self.vault_root, pages, resolver)
+            self._resolver.append(resolver)
         return self._resolver[0]
 
     def authored(self, page: Any) -> set[tuple[str, str]]:
@@ -462,7 +478,7 @@ def _identity_wait(vault_root: Path) -> str:
     """Why exact relation refs are unavailable: a cold cache, or a stale one."""
     from . import semantic_contract
 
-    if semantic_contract.current_reference_identity_snapshot(vault_root) is None:
+    if semantic_contract.graph_identity_snapshot(vault_root) is None:
         return "identity_cache_cold"
     return "identity_unavailable"
 
@@ -2963,7 +2979,7 @@ def _queue_changed_rows(ctx: Context) -> None:
         return  # a write bumps the sidecar's generation, which every reader's memo follows
     with ctx.store.write(ctx.conn):
         if queue:
-            ctx.store.pending_add(ctx.conn, sorted(queue))
+            ctx.store.pending_add(ctx.conn, sorted(queue), changed=True)
         ctx.store.set_meta(ctx.conn, _DUPLICATE_TXN_META, {"instance": reached[0], "txn": reached[1]})
 
 
@@ -2981,7 +2997,7 @@ def _queue_profiles_daily(ctx: Context) -> None:
         ctx.close()
     with ctx.store.write(ctx.conn):
         if profiles:
-            ctx.store.pending_add(ctx.conn, profiles)
+            ctx.store.pending_add(ctx.conn, profiles, changed=True)
         ctx.store.set_meta(ctx.conn, _CURATION_DAY_META, today)
 
 
@@ -3019,7 +3035,7 @@ def tick_start(ctx: Context) -> None:
     )
     with ctx.store.write(ctx.conn):
         if subjects:
-            ctx.store.pending_add(ctx.conn, subjects)
+            ctx.store.pending_add(ctx.conn, subjects, changed=True)
         ctx.store.set_meta(ctx.conn, _REGISTRY_META, registry.content_hash)
 
 
@@ -3111,7 +3127,8 @@ def process_page(ctx: Context, rel_path: str, *, exists: bool, changed: bool = T
         if recorded != {live}:
             subjects.add(subject)
     if subjects:
-        ctx.store.pending_add(ctx.conn, sorted(subjects))
+        first = ctx.store.pending_is_changed(ctx.conn, rel_path)
+        ctx.store.pending_add(ctx.conn, sorted(subjects), changed=first)
 
 
 # ----------------------------------------------------------------------

@@ -131,8 +131,8 @@ what it finds. Never retype what a link holds, and never fetch it yourself.
    folder.
 3. Otherwise give the person the reply's link. It opens while they are signed in: if it asks for sign-in, they sign
    in, and only if the download does not start do they open the link again. This plugin has no download step, also
-   when a reply names one. When a link fails, read `if_transfer_fails` in the reply before you report it. Evermatter
-   answered the call, so never report it as down.
+   when a reply names one. Never use or show the reply's `fetch` values. When a link fails, read `if_transfer_fails`
+   in the reply before you report it. Evermatter answered the call, so never report it as down.
 
 To look at an image, use `media.image` instead; it needs no download.
 

@@ -696,7 +696,7 @@ Where the snapshot checks run, the intake SHALL refuse at the call two file-back
 
 ### Requirement: A busy save to a manifest path that no file holds is refused before queueing
 
-The intake SHALL refuse at the call a Records or Planning save whose `collection` is a manifest path that names no file, with the code and message that the direct call gives, `COLLECTION_NOT_FOUND`, unless an open save may change a declaration. It SHALL queue the save while such a save is open, in flight or accepted since the check began.
+The intake SHALL refuse at the call a Records or Planning save whose `collection` is a manifest path that names no file, with the code and message that the direct call gives, `COLLECTION_NOT_FOUND`, unless an open save may change a declaration. It SHALL queue the save while such a save is open, in flight or accepted since the check began, but SHALL answer busy while a create of this path that lists the files before its turn, and that the queue does not apply, is in flight.
 
 #### Scenario: A manifest path that no file holds is refused at once
 
@@ -709,3 +709,37 @@ The intake SHALL refuse at the call a Records or Planning save whose `collection
 - **WHEN** a `record_memory` creation of a collection at that manifest path is queued
 - **AND** an owner sends an append to the path
 - **THEN** the append is queued behind the creation and applied
+
+#### Scenario: A creation that is not queued makes the save busy
+
+- **WHEN** a creation at that manifest path that lists the vault's files before its turn runs without having been queued
+- **AND** an owner sends an append to the path
+- **THEN** the append answers busy and does not queue
+
+### Requirement: A kept save keeps its accessible held uploads
+
+In addition to the staged files in “A kept save keeps its staged files”, a kept save SHALL pin each unstaged held file that its call sends and its request can open. It SHALL use the hold's current binding, link the payload under the hold's claim lock, and verify its size and SHA-256 before publishing the pin with the row. The original hold SHALL remain available under its original binding and deadline. Cancelling that hold SHALL leave the row's pin available.
+
+#### Scenario: Another session redeems the kept file
+
+- **WHEN** a save is refused before staging a held file and the row pins it
+- **THEN** a later session with access to the kept row can redeem its exact bytes after the original hold expires
+- **AND** the row releases its pin through the existing landing, dismissal and erasure rules
+
+#### Scenario: A held file cannot be kept
+
+- **WHEN** a hold cannot be opened, is already claimed, or the file would exceed the kept byte allowance
+- **THEN** a row whose remaining input fits keeps the rest of the input and identifies the file to attach again in the initial refusal and in the receipt
+- **AND** the response reveals no information about a hold the caller cannot open and offers no redeem without the missing file
+- **AND** the existing cap rules still apply if the row itself cannot be kept
+
+#### Scenario: The exact save is sent again
+
+- **WHEN** the original session sends the same call using its held files while a redeem of the kept row may run
+- **THEN** the two calls use the row's existing claim and only one can save the files
+- **AND** a complete save closes the row and releases its pins
+
+#### Scenario: The process stops before the row commits
+
+- **WHEN** the service stops after placing a pin and before committing its row
+- **THEN** the existing pending-pin sweep removes the unpublished pin and leaves the original hold in its session

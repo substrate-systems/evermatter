@@ -288,6 +288,23 @@ def unbounded_policy_state(vault_root: Path) -> _PolicyState:
         _BOUND_ACCESS_POLICY.reset(token)
 
 
+@contextmanager
+def held_policy(vault_root: Path) -> Iterator[Callable[[], bool]]:
+    """Read the Access state once for a build that asks for the tier of every page.
+
+    The yielded function says, at the end of the build, whether the rules in force moved meanwhile: the build then
+    judged by rules that no longer hold and starts again. It reads the state as each page's read would, so it also sees
+    a folder that another process keeps closed beside a fault, which moves no stat of the file. A file that cannot be
+    opened is not held: each page asks again, because no stat says when it opens.
+    """
+    state = _policy_state(vault_root)
+    if state[2] or str(access_config_path(vault_root)) in _UNOPENED:
+        yield lambda: False
+        return
+    with bind_bounded_policy(vault_root, state):
+        yield lambda: unbounded_policy_state(vault_root) != state
+
+
 def policy_file_stamp(vault_root: Path) -> _PolicySignature | str:
     """The stat of `_access.yaml`, following links, for a recheck at fixed cost. Absence and a failed stat
     are values of their own."""
@@ -708,7 +725,7 @@ def _policy_state(vault_root: Path) -> tuple[str, dict[str, list[str]], bool]:
     is told to the owner (`unread_rules`).
     """
     bound = _BOUND_ACCESS_POLICY.get()
-    if bound is not None and Path(vault_root) == bound[0]:
+    if bound is not None and (vault_root is bound[0] or Path(vault_root) == bound[0]):
         return bound[1]
     path = access_config_path(vault_root)
     key = str(path)
@@ -898,7 +915,7 @@ def request_indexable_filter(vault_root: Path) -> tuple[str, Callable[[str], boo
     each call reads.
     """
     bound = _BOUND_ACCESS_POLICY.get()
-    if bound is not None and Path(vault_root) == bound[0]:
+    if bound is not None and (vault_root is bound[0] or Path(vault_root) == bound[0]):
         return indexable_filter(vault_root)
     return state_paths.request_memo(
         "access-exclusion", (str(vault_root),), lambda: indexable_filter(vault_root),
@@ -960,16 +977,21 @@ def names_excluded(vault_root: Path, value: Any) -> bool:
     return indexable is not None and names(value)
 
 
-def open_rows(conn: sqlite3.Connection, vault_root: Path, *columns: str) -> str:
+def open_rows(
+    conn: sqlite3.Connection, vault_root: Path, *columns: str,
+    rules: tuple[str, Callable[[str], bool] | None] | None = None,
+) -> str:
     """A SQL condition that keeps a stored row while each file that `columns` name is outside every `excluded` folder.
 
     A row can be older than the closing of a folder. It is empty while no folder is closed, so such a query stays
-    as it is.
+    as it is. `rules` is an `indexable_filter` that the caller read already, so that both follow one reading.
     """
-    indexable = indexable_filter(vault_root)[1]
+    indexable = (rules or indexable_filter(vault_root))[1]
     if indexable is None:
         return ""
-    conn.create_function("exomem_is_open", len(columns), lambda *paths: all(not path or indexable(path) for path in paths))
+    # A page has many rows, and this one read of the rules gives each path one answer.
+    is_open = functools.cache(indexable)
+    conn.create_function("exomem_is_open", len(columns), lambda *paths: all(not path or is_open(path) for path in paths))
     return f"exomem_is_open({', '.join(columns)})"
 
 
