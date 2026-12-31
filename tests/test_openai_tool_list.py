@@ -238,7 +238,8 @@ def test_every_form_of_the_instructions_answers_and_names_only_this_list(cell):
         return {str(arguments): await call("read_instructions", arguments) for arguments in given}
 
     replies = _asked_as_chatgpt(cell, calls)
-    assert not {name for name, reply in replies.items() if reply.get("isError")}
+    assert not {name for name, reply in replies.items()
+                if reply.get("isError") or "error" in json.loads(reply["content"][0]["text"])}
     found = {name: other for name, reply in replies.items() if (other := _names_of_the_other_list(reply))}
     assert not found, found
 
@@ -256,7 +257,9 @@ def test_no_refused_call_names_a_tool_of_the_other_list(cell):
         return replies
 
     replies = _asked_as_chatgpt(cell, calls)
-    assert sum(bool(reply.get("isError")) for reply in replies.values()) > len(replies) / 2
+    refused = [name for name, reply in replies.items() if reply.get("isError") or '"error":' in json.dumps(
+        reply.get("structuredContent") or json.loads(reply["content"][0]["text"]))]
+    assert len(refused) > len(replies) / 2, refused
     found = {name: other for name, reply in replies.items() if (other := _names_of_the_other_list(reply))}
     assert not found, found
 
