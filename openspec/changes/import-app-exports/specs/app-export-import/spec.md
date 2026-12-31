@@ -121,6 +121,20 @@ A row's `in_vault` SHALL be null until the stage is `done`. It SHALL then count 
 - **WHEN** an export of 6 conversations is filed and one of them is over the size limit
 - **THEN** the row says `items` 6 and `in_vault` 5, and `left_out` lists the conversation
 
+### Requirement: A finished import says how many left-out entries are files
+
+`left_out.files` SHALL count the left-out entries that are files of the stage. It SHALL NOT count an unreadable, skipped or left-out item of an export, the unread rest of an export file or of a sidecar pass. The cell SHALL count it once, when the stage is `done`. A record of an earlier version SHALL carry no `files`.
+
+#### Scenario: Two cut-off export files and a large note
+
+- **WHEN** two export files that are cut off, and a note over the size limit, are filed
+- **THEN** `left_out.files` counts the note and not the two unread rests
+
+#### Scenario: Three messages from Spam
+
+- **WHEN** a Gmail mailbox with 3 messages labelled Spam or Trash is filed
+- **THEN** `left_out` holds 3 entries and `files` is 0
+
 ### Requirement: Export content is stored as data, never followed
 
 The cell SHALL treat an export's text as untrusted content. Expansion and filing SHALL store it as Source text. They SHALL NOT follow links in it, call a model on it or act on instructions in it.

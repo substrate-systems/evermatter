@@ -558,9 +558,11 @@ def test_the_view_counts_the_conversations_of_a_split_export_once_and_a_repeat_c
     sessions = [page for page in source_pages(vault).values() if page[0]["source_type"] == "session"]
     assert len(sessions) == 9 and view["progress"]["filed"] == 9 + 3  # the files that `progress` counts are not the conversations
     assert view["exports"] == [chatgpt_row(items=10, in_vault=9, failed=1)]
+    assert (view["progress"]["left_out"], view["left_out"]["files"]) == (1, 0)  # the unreadable conversation is no file
 
     repeat = file_to_done(vault, stage())
 
+    assert (repeat["progress"]["left_out"], repeat["left_out"]["files"]) == (1, 0)
     assert repeat["progress"]["filed"] == 0 and repeat["exports"] == [chatgpt_row(items=10, in_vault=9, failed=1)]
 
 
@@ -615,3 +617,39 @@ def test_an_export_that_could_not_be_read_to_its_end_says_so_and_a_drop_with_no_
 
     assert file_to_done(vault, stage_export(vault, cut))["exports"] == [chatgpt_row(items=4, in_vault=4, partial=True)]
     assert "exports" not in file_to_done(vault, stage_export(vault, b"A plain invented note.", name="note.md"))
+
+
+@pytest.mark.parametrize("retired", [False, True])
+def test_the_left_out_files_are_counted_apart_from_items_and_unread_rests(vault: Path, monkeypatch, retired: bool) -> None:
+    """Catches a client that calls a conversation or an unread rest a file, also when the format is gone before the import ends."""
+    from evermatter import client_artifacts
+
+    shards = [[chatgpt_conversation(number) for number in numbers] for numbers in (range(4), range(4, 7))]
+    message = shards[0][1]["mapping"][f"{uuid.UUID(int=2)}-a"]["message"]
+    message["content"]["parts"] = ["a long invented answer " * 4000]
+    cut = [json.dumps(items, indent=1)[:-2].encode() for items in shards]
+    monkeypatch.setenv(client_artifacts.ADOPTION_CEILING_ENV, "60000")
+    staged = {"conversations-000.json": cut[0], "conversations-001.json": cut[1], "long.md": b"an invented line\n" * 5000}
+    first, *beside = staged
+    import_id = stage_export(
+        vault, staged[first], name=first, beside={name: staged[name] for name in beside}, listed=list(staged))
+    unread = {"conversations-000.json items", "conversations-001.json items"}
+    if retired:
+        export_expansion.expand(vault, import_id, keep_going=lambda: True)
+        state = import_stage.read_expansion_state(vault, import_id)
+        for export in state["exports"].values():
+            export["format"] = None
+        state["sidecars"].update(state="partial", code=export_expansion.CODE_PARTIAL, fault=None)
+        import_stage.write_expansion_state(vault, import_id, state)
+        monkeypatch.setattr(source_formats, "formats", lambda _root: ())
+        unread.add("sidecars")
+
+    view = file_to_done(vault, import_id)
+
+    paths = {item["path"] for item in view["left_out"]["items"]}
+    files = paths & set(staged)
+    (conversation,) = paths - files - unread  # too large to file: it has a transcript in the stage and is still an item
+    assert conversation.endswith(".md") and "long.md" in files and unread <= paths
+    assert view["left_out"]["files"] == len(files)
+    assert view["progress"]["left_out"] == len(files) + len(unread) + 1
+    assert ("exports" in view) is not retired

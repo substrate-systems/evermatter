@@ -544,6 +544,7 @@ def test_a_sidecar_whose_photo_did_not_file_is_counted_as_such_and_left_for_revi
 
     assert f"{ALBUM}/large.jpg" not in pages
     assert view["left_out"]["by_reason"] == {NOT_FILED: 1, "over_ceiling": 1}
+    assert view["left_out"]["files"] == 2
     assert view["sidecars"]["by_reason"] == {APPLIED: 1}
     assert not adoption_consume.is_filed(NOT_FILED)
 

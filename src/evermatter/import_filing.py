@@ -231,7 +231,8 @@ def read_view(vault_root: Path, import_id: str) -> dict:
     the state alone, with a note of the call that counts the files which it may see.
 
     `exports` is there once a call has read an app export: one row for each format, with the items found so far and,
-    once `done`, how many are in the vault, stored now or before (see `_export_counts`).
+    once `done`, how many are in the vault, stored now or before (see `_export_counts`). `left_out.files` is how many of
+    the left-out members are files, not items or an unread rest; a record of an earlier version does not have it.
     """
     from .governance import egress
 
@@ -250,7 +251,8 @@ def read_view(vault_root: Path, import_id: str) -> dict:
         "stop": record.get("stop"), "needs": record.get("needs") or [], "person": record.get("person") or [],
     }
     if record["state"] == DONE and record.get("left_out") is not None:
-        view["left_out"] = {key: record["left_out"][key] for key in ("by_reason", "items", "truncated") if key in record["left_out"]}
+        kept = ("by_reason", "items", "truncated", "files")
+        view["left_out"] = {key: record["left_out"][key] for key in kept if key in record["left_out"]}
     if record["state"] == DONE and record.get("sidecars") is not None:
         view["sidecars"] = record["sidecars"]
     if exports := record.get("exports"):
@@ -330,8 +332,11 @@ def _finished_report(vault_root: Path, import_id: str) -> tuple[dict, dict | Non
     by_reason: dict[str, int] = {}
     for member in members:
         by_reason[member["code"]] = by_reason.get(member["code"], 0) + 1
+    transcripts = export_expansion.transcript_formats(vault_root, import_id)
+    # Members that are no file of the person's: what expansion lists with no staged file, and an item's transcript.
+    no_file = len(export_expansion.unfiled(vault_root, import_id)) + sum(member["path"] in transcripts for member in members)
     left_out = {
-        "count": len(members), "by_reason": dict(sorted(by_reason.items())),
+        "count": len(members), "files": len(members) - no_file, "by_reason": dict(sorted(by_reason.items())),
         "items": [{"path": member["path"], "code": member["code"]} for member in members[:LEFT_OUT_ITEMS]],
         "truncated": len(members) > LEFT_OUT_ITEMS,
     }
@@ -342,7 +347,7 @@ def _finished_report(vault_root: Path, import_id: str) -> tuple[dict, dict | Non
         path.removeprefix(prefix) for run in runs for path, outcome in (run.get("outcomes") or {}).items()
         if outcome.get("status") in adoption_consume.FILED_STATUSES
     } - {member["path"] for member in members}
-    in_vault = Counter(key for path, key in export_expansion.transcript_formats(vault_root, import_id).items() if path in filed)
+    in_vault = Counter(key for path, key in transcripts.items() if path in filed)
     return left_out, sidecars, _export_counts(vault_root, import_id, in_vault)
 
 

@@ -578,7 +578,7 @@ def test_a_done_stage_lists_what_it_left_out_by_reason_and_counts_the_rest_as_re
     assert view["left_out"] == {
         "by_reason": {"outside_run": 2},
         "items": [{"path": ".draft.md", "code": "outside_run"}, {"path": "Archive/.old.md", "code": "outside_run"}],
-        "truncated": False,
+        "truncated": False, "files": 2,
     }
     assert view["progress"] == {
         "total": 5, "filed": len(FILES), "skipped_duplicates": 0, "failed": 0, "left_out": 2, "remaining": 0}

@@ -294,14 +294,13 @@ def counts_by_format(root: Path, import_id: str) -> list[FormatCount]:
     return list(found.values())
 
 
-def transcript_formats(root: Path, import_id: str) -> dict[str, str]:
-    """The format key of each item's transcript, by path in the stage; one pass over the rows."""
+def transcript_formats(root: Path, import_id: str) -> dict[str, str | None]:
+    """The format key of each item's transcript, by path in the stage, None where the format is lost; one pass over the rows."""
     exports = _load(root, import_id).exports
     return {
-        files[0]["path"]: key  # `_write` lists the transcript first, then its attachments
+        files[0]["path"]: exports.get(export, {}).get("format")  # `_write` lists the transcript first, then its attachments
         for export, row in _rows_once(root, import_id)
-        if row.get("status") == "derived" and (files := row.get("files"))
-        and isinstance(key := exports.get(export, {}).get("format"), str)}
+        if row.get("status") == "derived" and (files := row.get("files"))}
 
 
 def _rows_once(root: Path, import_id: str) -> Iterator[tuple[str, dict]]:
