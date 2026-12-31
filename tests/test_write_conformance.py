@@ -1109,6 +1109,24 @@ def test_the_draws_have_values_that_a_document_and_a_cell_keep_otherwise() -> No
     assert len(instants) == 3 and all(text.endswith(("Z", ":00")) for text in instants)
 
 
+def test_a_round_of_draws_makes_every_edit_that_the_core_gets(tmp_path: Path) -> None:
+    """Catches a run on a large vault that is read as proof for an edit that it never made there."""
+    store = tmp_path / "store.sqlite"
+    text = "---\ntitle: Knot\n---\nThe long rope was bent twice.\n\n## Observations\n\n- [finding] The short rope held all day\n"
+    with closing(sqlite3.connect(store)) as conn:
+        conn.execute("CREATE TABLE store_pages(path TEXT, body BLOB)")
+        conn.executemany("INSERT INTO store_pages VALUES (?, ?)", [("Notes/Knot.md", text.encode()), ("Notes/Bare.md", b"")])
+        conn.commit()
+    draw = object.__new__(drawn._Draw)  # noqa: SLF001
+    draw._store, draw._chance, draw._edits = store, random.Random(1), 0  # noqa: SLF001
+    draw._pages = ["Notes/Knot.md", "Notes/Bare.md"]  # noqa: SLF001
+    asked = [draw.note_change(number)[-1]["arguments"] for number in range(drawn._ROUND[drawn._Draw.note_change])]  # noqa: SLF001
+    [judged] = [save_audit.JUDGED["edit_note"].operations]
+    assert {save_audit.edit_operation(each) for each in asked} == set(judged)
+    assert any(each.get("heading") == "Observations" for each in asked)
+    assert {each["note"] for each in asked if each["action"] != "replace_section"} == {"Notes/Knot.md"}
+
+
 def test_the_draws_fill_the_rows_of_a_child_table() -> None:
     """Catches draws that leave each such row empty, as the schema alone does, which has none of the table's columns."""
     schema = {"fields": {"boat": {"type": "string"}, "soundings": {"type": "array", "items": {"type": "object"}}}}

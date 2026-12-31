@@ -599,8 +599,8 @@ def test_the_core_gets_only_the_edits_that_the_audit_judges(
 ) -> None:
     """Catches a kind of edit that the core makes wrong each day while every audit is clean, because none has a rule for it."""
     monkeypatch.setenv("EVERMATTER_SAVE_CORE_EDIT_NOTE", "on")
-    action, _, position = operation.partition(" ")
-    wire = {"action": action, **({"position": position} if position else {})}
+    action, _, more = operation.partition(" ")
+    wire = {"action": action, **({"links": []} if more == "links" else {"position": more} if more else {})}
     monkeypatch.setattr(save_route.public_surface, "spelled", lambda *_: ("edit_note", wire))
     monkeypatch.setattr(save_route, "_save", lambda *_, **__: {"leaf_result": "core"})
     leaf = SimpleNamespace(name="edit_memory", leaf=lambda *_: "python")

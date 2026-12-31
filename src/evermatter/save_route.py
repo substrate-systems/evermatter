@@ -119,8 +119,8 @@ _OPEN: tuple[str, ...] = (  # nosemgrep: ep-word-set -- the commands that this r
 _ACCEPTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-dict -- the operations that this release sends to the core
     "edit_note": (
         "replace_text", "replace_section append", "replace_section prepend", "replace_section replace", "replace_body",
-        "set_tags", "set_fields", "fill_row", "edit_observation", "remove_observation", "supersede_observation",
-        "assess_observation", "link_observation", "revert",
+        "set_tags", "set_fields", "fill_row", "edit_observation", "edit_observation links", "remove_observation",
+        "supersede_observation", "assess_observation", "link_observation", "revert",
     ),
     "add_record": ("row", "new_collection"),
     "edit_plan_item": ("changes", "status"),

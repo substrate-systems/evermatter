@@ -242,8 +242,11 @@ MEMORY_BYTES = 1 << 30
 
 
 def edit_operation(args: Mapping[str, Any]) -> str | None:
-    """The name of an edit as `save_route._ACCEPTED` spells it: its action, with the place for the text of a section."""
+    """The name of an edit as `save_route._ACCEPTED` spells it: its action, with the place for the text of a section, and
+    apart when it gives an observation its links, which has no rule."""
     action = args.get("action")
+    if action == "edit_observation" and args.get("links") is not None:
+        return "edit_observation links"
     return f"{action} {args.get('position') or 'append'}" if action == "replace_section" else action
 
 
