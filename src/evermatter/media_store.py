@@ -5775,6 +5775,7 @@ def _physical_drain_census(vault: Path, conn: sqlite3.Connection, *,
     for (relative,) in conn.execute("SELECT binary_rel FROM media_cache c WHERE NOT EXISTS "
                                     "(SELECT 1 FROM drain_census d WHERE d.object_key = c.binary_rel) "
                                     "ORDER BY binary_rel"):
+        foreground_priority.check_stopped()
         if original_pool.is_canonical_member(relative) or _on_volume(vault, relative):
             continue
         try:

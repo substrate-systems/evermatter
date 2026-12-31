@@ -4152,6 +4152,7 @@ class MediaWorker:
         # semantic segmentation re-runs once their OCR completes (gate on only).
         if pending_parents and semantic_segments.semantic_segments_enabled():
             for names in pending_parents:
+                foreground_priority.check_stopped()
                 parent_rel = next((name for name in names if _exists(self._vault_root / f"{name}.md")), None)
                 if parent_rel is None:
                     continue

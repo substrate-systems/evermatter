@@ -1743,6 +1743,7 @@ def follow_until(vault: Path, *, lag: int = 0, rounds: int | None = None) -> Fol
         target = _head(view)
     count = 0
     while True:
+        foreground_priority.check_stopped()
         followed = follow(vault)
         count += 1
         if followed.state == RACED and rounds is not None and count < rounds:
