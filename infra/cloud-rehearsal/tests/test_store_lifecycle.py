@@ -38,9 +38,13 @@ def test_a_save_refused_while_the_store_is_busy_is_sent_again(capsys):
     session = Session(refused("COLLECTION_STORE_BUSY"), SAVED)
     asyncio.run(store_lifecycle.save(session, "upgrade", {"title": "Sample"}))
     assert session.sent == [{"title": "Sample"}] * 2
-    assert "upgrade saved after 1 refusals" in capsys.readouterr().out
+    assert "upgrade saved after 1 busy answers" in capsys.readouterr().out
 
 
-def test_a_save_that_stays_refused_fails_the_proof_and_names_the_code():
-    with pytest.raises(RuntimeError, match="upgrade failed to save: VAULT_STORE_WRITER_FENCED"):
-        asyncio.run(store_lifecycle.save(Session(refused("VAULT_STORE_WRITER_FENCED")), "upgrade", {"title": "Sample"}, seconds=0))
+@pytest.mark.parametrize("replies", [
+    pytest.param([refused("COLLECTION_STORE_BUSY")], id="busy for too long"),
+    pytest.param([refused("WRITER_FENCED"), SAVED], id="another refusal, also one that would pass"),
+])
+def test_a_save_that_the_proof_may_not_repeat_fails_it_and_names_the_code(replies):
+    with pytest.raises(RuntimeError, match=f"upgrade failed to save: {replies[0].error_code}"):
+        asyncio.run(store_lifecycle.save(Session(*replies), "upgrade", {"title": "Sample"}, seconds=0))

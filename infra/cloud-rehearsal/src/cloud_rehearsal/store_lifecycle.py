@@ -58,19 +58,23 @@ class Cell(Arm):
 
 
 async def save(session: MeasuredSession, stage: str, note: dict[str, str], *, seconds: float = 60.0) -> None:
-    """Save `note`. The store can answer busy just after a cell is ready, so a refused save is sent again for `seconds`."""
+    """Save `note`. The store can answer busy just after a cell is ready, so a busy save is sent again for `seconds`.
+    Any other refusal fails the proof at once, by its name."""
     began, attempts = time.monotonic(), 0
 
     async def attempt() -> ToolResult:
         nonlocal attempts
         attempts += 1
-        return await session.governed_write(note)
+        result = await session.governed_write(note)
+        if refusal(result) not in ("ok", "COLLECTION_STORE_BUSY"):
+            raise RuntimeError(f"{stage} failed to save: {refusal(result)}")
+        return result
 
     result = await retried(attempt, seconds=seconds)
     if result.is_error or result.error_code:
         raise RuntimeError(f"{stage} failed to save: {refusal(result)}")
     if attempts > 1:
-        print(f"{stage} saved after {attempts - 1} refusals in {time.monotonic() - began:.1f} s", flush=True)
+        print(f"{stage} saved after {attempts - 1} busy answers in {time.monotonic() - began:.1f} s", flush=True)
 
 
 async def start_and_save(cell: Cell, stage: str, pages: dict[str, str]) -> tuple[str, int, int]:
