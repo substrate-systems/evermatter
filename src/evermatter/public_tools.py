@@ -1528,6 +1528,28 @@ class EditRecord(Wire):
                                   "delete_fields; corrects, the transition id in the reply of a write to correct.")
     detail: Detail | None = _DETAIL
 
+    @model_validator(mode="before")
+    @classmethod
+    def _delete_fields_in_options(cls, call: Any) -> Any:
+        """Read a `delete_fields` that a caller wrote beside `options` as the option that it is.
+
+        The schema does not show this place. A call that gives both, with different lists, is refused.
+        """
+        if not isinstance(call, Mapping) or "delete_fields" not in call:
+            return call
+        options = call.get("options")
+        if options is not None and not isinstance(options, Mapping):
+            return call
+        beside = call["delete_fields"]
+        inside = (options or {}).get("delete_fields")
+        if beside is not None and inside is not None and beside != inside:
+            raise PydanticCustomError(
+                "delete_fields_twice",
+                "`delete_fields` is given twice with different values; send it once, inside `options`",
+            )
+        rest = {key: value for key, value in call.items() if key != "delete_fields"}
+        return rest if beside is None else {**rest, "options": {**(options or {}), "delete_fields": beside}}
+
 
 def _edit_record(wire: dict[str, Any], ctx: Context) -> Translated:
     leaf = {
