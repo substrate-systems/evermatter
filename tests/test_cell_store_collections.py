@@ -54,6 +54,7 @@ from evermatter.collection_store import (
     replica,
     runtime,
     schema,
+    takeover,
 )
 from evermatter.governance.principal import library_scope
 from evermatter.vault_store import availability, default_migration, marker, mode, rollback
@@ -308,6 +309,8 @@ def test_a_file_mode_cell_serves_its_pages_whatever_its_collection_store_does(ce
     _own_process(monkeypatch)
     cell_store.embed_for_serving(root)
     availability.require_servable(root)
+    shown = cell_store.readiness_block(root)
+    assert shown["collections"] == "refused" and shown["collections_code"]
     if what == "the marker is a folder":
         return  # a marker that is no file refuses saves in every release: the vault's own check, not the cell's start
     call(root, "edit_memory", path=ALPHA, why="A save beside a damaged store",
@@ -420,9 +423,14 @@ def test_a_move_whose_copy_fails_keeps_the_records_as_soon_as_the_disk_allows(ce
     unfinished = [record for record in caplog.records
                   if getattr(record, "event", None) == "cell_store_import_unfinished"]
     assert bool(unfinished) is lasts
+    refused = {"collections": "refused", "collections_code": takeover.SYNC_PENDING}
+    assert {key: report[key] for key in refused if key in report} == (refused if lasts else {})
+    if lasts:
+        for _ in range(3):  # each start tries again, however often it failed before
+            assert refused.items() <= step(root, host, None, monkeypatch).items()
     monkeypatch.setattr(admission, "_publish_current_epoch", publish)
     if lasts:
-        step(root, host, None, monkeypatch)
+        assert "collections" not in step(root, host, None, monkeypatch)
 
     assert served(root, monkeypatch, save="after-the-room") == before | {"after-the-room"}
     moved = step(root, host, f"migrate:{report['retry_after']}:{SECOND}", monkeypatch)
