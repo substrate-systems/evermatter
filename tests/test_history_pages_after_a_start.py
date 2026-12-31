@@ -29,7 +29,7 @@ def stopped(idle_service, monkeypatch):  # noqa: F811
                     expected_item_version=done["after_item_hash"])
     server = runtime._server(root)
     _until(lambda: "count 5" in read(root, "_history.md") and server._history_policy is not None
-           and len(rows(root, HISTORY)) == 3 and server._views_passes >= 2
+           and len(rows(root, HISTORY)) == 3 and not server._views_owed
            and rows(root, "SELECT count(*) FROM projection_state WHERE state!='current'") == [(0,)])
     idle_service.stop()
     return idle_service
@@ -60,7 +60,7 @@ def start(service, monkeypatch):
 
 
 def settled(service, server):
-    _until(lambda: server._views_passes >= 2 and not server._views_owed
+    _until(lambda: not server._views_owed
            and rows(service.root, "SELECT count(*) FROM projection_state WHERE state='pending'") == [(0,)])
 
 
