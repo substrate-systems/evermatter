@@ -47,7 +47,7 @@ older `CLOUD_CELL_READ_ONLY`.
 8. Resolve each held item with `manage_memory` operation `maintenance.held_resolve`, `keep-mine` or `keep-store`. The mode serves it.
 9. If `store.held.kept_saves`, `store.held.import_stages` or `store.held.running_imports` is above `0`, lift the mode and restart the service.
 10. Redeem or discard each kept save, finish or cancel each import stage, let each running import end or cancel it, and continue or cancel each paused import: a paused one is in no count, and its missing rows do not move. Then set the mode again and restart.
-11. Export or copy the old vault only when `store.pending` and each `store.held` count show `0`. A `null` count could not be read: repair what the service log names, then read it again.
+11. Export or copy the old vault only when `store.pending` and each `store.held` count show `0`. A `null` count could not be read: do not export. Restart with `EVERMATTER_LOG_LEVEL=DEBUG`, and the service log names the cause.
 
 The old vault serves reads and refuses every new write with the primary's `vault_id`.
 
