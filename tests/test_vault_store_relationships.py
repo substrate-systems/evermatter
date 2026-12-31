@@ -3863,6 +3863,26 @@ def test_a_rich_unit_made_a_plain_line_keeps_a_replacement_and_names_the_link_it
     assert _live_links(served) == [("supersedes", _HARBOUR, None)]
 
 
+@pytest.mark.parametrize("sent, lost", [
+    ("[[Knowledge Base/Notes/Observations/Harbour]]", False),
+    ("[[Knowledge Base/Entities/Concepts/Old pier]]", True),
+])
+def test_a_link_kept_under_another_spelling_is_not_named_as_lost(served, writer, sent, lost):  # noqa: F811
+    """Defect (2026-12-31): the reply compared the text of two links, so a link sent again by its full path was
+    stored and named as lost."""
+    _record_gauge(writer, (
+        "## Claim\n- category: rule\n- id: gauge\n- relations: supports: [[Harbour]]\n\nRead the gauge.\n"
+    ))
+    with library_scope():
+        saved = commands.op_observe_memory(
+            served, path=_GAUGE, operation="update", unit=_unit_id(served, "gauge", _GAUGE), category="rule",
+            content="Read the gauge.", kind="observation", reason="Shorten it.",
+            relations=[{"kind": "supports", "target": sent}],
+        )
+    assert ("loses 1 relation (supports: [[Harbour]])" in str(saved)) is lost, saved
+    assert _live_links(served) == [("supports", sent.strip("[]") + ".md", None)]
+
+
 def test_linking_a_plain_line_without_an_id_adds_the_id_and_changes_no_text(served, writer):  # noqa: F811
     _record_gauge(writer, "- [rule] Read the gauge. #tide (at dawn)\n")
     before = stored_body(served, _GAUGE).decode()

@@ -871,7 +871,10 @@ def observe_memory(
                 (*(held if plain else ()), *(edge for edge in supplied if edge not in normalized_relations))
             ))
             # A citation that went to the page's fields is not lost, so it is not named as dropped.
-            dropped_relations = tuple(edge for edge in authored if edge not in (*held, *cited_edges))
+            dropped_relations = _dropped_links(
+                vault_root, editable.rel_path,
+                tuple(edge for edge in authored if edge not in (*held, *cited_edges)), (*supplied, *cited_edges),
+            )
             dropped_outcome = (_dropped_relations_outcome(
                 dropped_relations, compact=selected_kind in semantic_kinds.compact_kinds(),
             ) if dropped_relations else None)
@@ -2203,6 +2206,37 @@ def _resolve_ref_target(
     if visible is not None and not visible(path):
         return "unresolved", None, anchor
     return "resolved", path, anchor
+
+
+def _dropped_links(
+    root: Path, source_path: str, missing: tuple[unit_edges.Edge, ...], sent: tuple[unit_edges.Edge, ...],
+) -> tuple[unit_edges.Edge, ...]:
+    """The `missing` links that `sent` does not name in another spelling.
+
+    A target that does not resolve in the writer's view, a withheld one included, matches no other spelling.
+    """
+    if not missing or not sent:
+        return missing
+    with store_read.request_snapshot(root):
+        visible = vault.writer_link_visibility(root)
+        resolver = semantic_contract.save_resolver(root)
+
+        def end(edge: unit_edges.Edge) -> tuple[str, str, str] | None:
+            kind, target = edge
+            by_ref = _resolve_ref_target(root, target, visible)
+            if by_ref is not None:
+                status, path, fragment = by_ref
+            else:
+                status, locator, fragment, _ = semantic_contract._resolve_target(
+                    root, target, resolver, visible, source_path=source_path,
+                )
+                path = None if locator is None else locator.partition("#")[0]
+            if status != "resolved" or path is None:
+                return None
+            return kind, path, (fragment or "").removeprefix("^")
+
+        kept = {end(edge) for edge in sent} - {None}
+        return tuple(edge for edge in missing if end(edge) not in kept)
 
 
 def _read_relationship_page(root: Path, path: str) -> _RelationshipPage:
