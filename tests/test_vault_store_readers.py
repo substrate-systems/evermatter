@@ -848,7 +848,7 @@ def test_only_a_caller_who_may_see_everything_skips_the_wait_for_the_path_check(
     assert seen[0] is skips
 
 
-def _held_path_check(stored, monkeypatch):
+def _held_path_check(stored, monkeypatch):  # noqa: F811
     """Hold the check of private paths open, and make every wait for it useless. Returns (release, waits)."""
     from evermatter import context_views, readiness, working_set_runtime
 
@@ -894,8 +894,8 @@ def test_a_collection_that_the_path_check_has_not_cleared_does_not_cost_the_whol
     (spare / "_collection.md").write_text(re.sub(r"(?m)^title: .*", "title: Spare readings", manifest))
     (spare / "readings.csv").write_text((first / "readings.csv").read_text().splitlines()[0] + "\n")
     build_indexes(vault)
-    stored = request.getfixturevalue("stored")
-    writer = request.getfixturevalue("writer")
+    stored = request.getfixturevalue("stored")  # noqa: F811
+    writer = request.getfixturevalue("writer")  # noqa: F811
     if who == "guest":
         restrict_external(stored, 'paths: ["Reference/**"]')
     caller = EXTERNAL if who == "guest" else owner_principal(surface="mcp")
