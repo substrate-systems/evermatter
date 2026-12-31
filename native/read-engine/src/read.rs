@@ -2255,6 +2255,10 @@ fn header(
     state: &State,
     revision: Option<i64>,
 ) -> Result<Reply, Reason> {
+    // Python looks for the header in the page's own bytes here, and a lone carriage return ends no line of them.
+    if page.original.as_deref().is_some_and(|text| text.replace("\r\n", "").contains('\r')) {
+        return Err(Reason::PageUnported);
+    }
     let memory_ref = memory_ref(reference, state);
     let mut fields = written_name(page, skill, reference, state)?;
     fields.extend([

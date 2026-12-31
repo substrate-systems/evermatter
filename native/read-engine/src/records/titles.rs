@@ -505,8 +505,12 @@ fn reach(query: &Query, listed: Listed, by_names: bool) -> Result<Reach, Reason>
         return Ok(Reach::Incomplete(title));
     }
     let stored = match Stored::open(query.conn, &id, &encoding).map_err(|error| query.failed(error))? {
-        Some(stored @ Stored::Native(_)) => stored,
-        Some(Stored::Document) => return Ok(Reach::Incomplete(title)),
+        // No projection holds the values of documents, so only the index of row names finds them.
+        Some(Stored::Document) if !by_names => return Ok(Reach::Incomplete(title)),
+        Some(stored) => stored,
+        // `title_lookup._older_layout`: the index of row names finds the rows of an older row format in any state of its
+        // projection, and this build cannot read that format.
+        None if by_names && encoding == "typed-v1" => return Err(Reason::TitleNames),
         None => {
             // `ready_native_layouts(skip_invalid=True)` discards a missing pair or a changed descriptor.
             // A sound pair in a format this build cannot read still needs Python.

@@ -63,6 +63,7 @@ from .. import (
 from ..cli_ops import OpError
 from ..collection_store import edit_back
 from ..collection_store import ownership as collection_ownership
+from ..collection_store.connection import STORE_BUSY
 from ..media_store import DEFER, SUPPRESS
 from . import media, name_advice, ownership, projector, read, relationship_files, write
 from .projector import HELD_DELETE, HELD_EDIT, Facts, OnDisk, Runner
@@ -1160,8 +1161,10 @@ class Importer:
                     relationship_change=change,
                     files_seen=(write.FileSeen(rel, disk.sha256, disk.size, disk.mtime_ns),),
                 ))
-            except (OpError, sqlite3.IntegrityError):
-                pass  # Keep the exact external bytes for the owner to resolve.
+            except (OpError, sqlite3.IntegrityError) as refusal:
+                if getattr(refusal, "code", None) == STORE_BUSY:
+                    raise  # It says nothing about the file: the next sweep imports the edit.
+                # Keep the exact external bytes for the owner to resolve.
             else:
                 report.imported.append(rel)
                 return
@@ -1369,6 +1372,8 @@ class Importer:
                 self._note_refresh(rel, noted[rel])
                 report.unjudged[rel] = BOUNDARY_BUSY
         except OpError as refusal:
+            if refusal.code == STORE_BUSY:
+                raise  # Each path would wait as long for the same store.
             if len(rels) > 1:
                 # A refusal names no path: ask for each, so one bad path holds back no other.
                 for rel in rels:

@@ -429,12 +429,18 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
                 "---\ntype: entity\nentity_type: person\nexomem_id: 3c9e5a71-2b4d-4f60-8a1c-6d7e8f901234\ntitle: Rin Fallow\n"
                 "status: active\nbirth_date: 2011~\n---\n\n# Rin Fallow\n\nA fictional person.\n"))
             await derived(vault_root, living)
+            # Python looks for a header in the page's own bytes, where a lone carriage return ends no line.
+            lone = f"{INSIGHTS}/Old line ends.md"
+            await asyncio.to_thread(save, vault_root, lone, "---\rtype: insight\r---\r\r# Old line ends\r")
+            await derived(vault_root, lone)
+            assert (await python_read(client, {"page": lone, **HEADER}))["has_frontmatter"] is False
             for extra in ({}, HEADER):
                 assert (await python_read(client, {"page": living, **extra}))["age"].startswith("about ")
 
             refused = {
                 "life dates": ({"page": living}, {}, "page_unported"),
                 "life dates in a header read": ({"page": living, **HEADER}, {}, "page_unported"),
+                "lone carriage returns in a header read": ({"page": lone, **HEADER}, {}, "page_unported"),
                 "malformed ref": ({"page": "evermatter://memory/not-a-uuid"}, {}, "name_unresolved"),
                 "continuation": ({"page": path, "more": "5b5d"}, {}, "args_unported_more"),
                 "history continuation": ({"page": path, "part": "history", "more": "next"}, {}, "history_unported"),
