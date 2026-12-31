@@ -13,20 +13,20 @@ import evermatter
 from evermatter import unicode_forms
 
 FORMS = ("NFC", "NFD", "NFKC", "NFKD")
-MARKS = [chr(code) for code in range(0x110000) if unicodedata.combining(chr(code))]
-LETTERS = [
-    chr(code)
-    for code in range(0x110000)
-    if not 0xD800 <= code <= 0xDFFF and unicodedata.decomposition(chr(code))
-]
+CHARACTERS = [chr(code) for code in range(0x110000)]
+#: Every character that is a mark, or that a form takes apart into marks.
+MARKS = [char for char in CHARACTERS if unicodedata.combining(unicodedata.normalize("NFKD", char)[0])]
+LETTERS = [char for char in CHARACTERS if not "\ud800" <= char <= "\udfff" and unicodedata.decomposition(char)]
 
 
-def test_every_mark_keeps_its_class_when_it_is_taken_apart() -> None:
-    """Ordering marks by class before normalising is only right while this holds."""
-    for form in ("NFD", "NFKD"):
-        for mark in MARKS:
-            parts = unicodedata.normalize(form, mark)
-            assert {unicodedata.combining(part) for part in parts} == {unicodedata.combining(mark)}
+@pytest.mark.parametrize("form", ("NFD", "NFKD"))
+def test_what_is_taken_apart_into_a_mark_holds_marks_only_and_lies_in_the_known_ranges(form: str) -> None:
+    """Ordering a run by class before normalising is only right, and only complete, while this holds."""
+    for char in CHARACTERS:
+        parts = unicodedata.normalize(form, char)
+        if unicodedata.combining(parts[0]) or unicodedata.combining(char):
+            assert all(unicodedata.combining(part) for part in parts)
+            assert any(first <= ord(char) <= last for first, last in unicode_forms._MARK_RANGES)
 
 
 @pytest.mark.parametrize("form", FORMS)
@@ -46,15 +46,23 @@ def test_ordinary_text_is_unchanged_by_the_detour(form: str, text: str) -> None:
     assert unicode_forms.normalize(form, text) == unicodedata.normalize(form, text)
 
 
-def test_a_long_run_of_marks_reaches_the_library_in_order(monkeypatch: pytest.MonkeyPatch) -> None:
-    given: list[str] = []
-    library = unicodedata.normalize
+@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("marks", [
+    "\u0301\u0323\u0327", "\u0f73", "\u0f75\u0f81", "\u0344\u0323", "\uff9e\u0301", "\uff9f\u0f73\u0323", "\u3099\u0301",
+])
+def test_no_long_run_reaches_the_library_out_of_order(
+    monkeypatch: pytest.MonkeyPatch, form: str, marks: str,
+) -> None:
+    """The library takes far longer for a run whose marks, once taken apart, are not in the order of their classes."""
+    library, given = unicodedata.normalize, []
     monkeypatch.setattr(
         unicode_forms.unicodedata, "normalize", lambda form, text: given.append(text) or library(form, text)
     )
-    unicode_forms.normalize("NFKC", "a" + "\u0301\u0323\u0327" * 5000 + "b")
-    classes = [unicodedata.combining(char) for char in given[0][1:-1]]
-    assert len(classes) == 15000 and classes == sorted(classes)
+    text = "a" + marks * 1000 + "b"
+    assert unicode_forms.normalize(form, text) == library(form, text)
+    apart = "NFKD" if "K" in form else "NFD"
+    classes = [unicodedata.combining(part) for char in given[-1] for part in library(apart, char)]
+    assert sum(0 < after < before for before, after in zip(classes, classes[1:], strict=False)) == 0
 
 
 def test_every_module_normalises_through_the_one_function() -> None:
