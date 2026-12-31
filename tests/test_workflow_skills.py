@@ -20,6 +20,7 @@ EXPECTED_WORKFLOW_SKILLS = [
     "evermatter-merge",
     "evermatter-review",
     "evermatter-media",
+    "evermatter-social-research",
 ]
 
 REQUIRED_SECTIONS = [
@@ -291,3 +292,27 @@ def test_shipped_records_guidance_routes_observed_state_without_magic_verbs() ->
         assert "`new_collection`" in text and "AUTOMATIC_CREATION_REFUSED" in text
         assert "must not silently create" not in text
 
+
+
+def test_a_skill_is_offered_only_where_the_tool_that_it_needs_is_served(monkeypatch) -> None:
+    from evermatter import cloud_plugins, commands, public_pages
+
+    needing = {str(skill["name"]): skill["needs"] for skill in workflow_skills.list_skills() if "needs" in skill}
+    assert needing == {"evermatter-social-research": "read_public_page"}
+    assert set(needing.values()) <= {command.name for command in commands.PRODUCT_COMMANDS}
+
+    def offered() -> set[str]:
+        return {entry["name"] for entry in workflow_skills.bootstrap_entries(commands._unsearchable())}
+
+    monkeypatch.setenv(public_pages.KEY_ENV, "k-12345")
+    assert offered() == set(EXPECTED_WORKFLOW_SKILLS)
+    monkeypatch.delenv(public_pages.KEY_ENV)
+    assert offered() == set(EXPECTED_WORKFLOW_SKILLS) - set(needing)
+    # Evermatter Cloud reads no public page, so none of its plugins carries the skill.
+    assert not any(path.startswith(tuple(needing)) for path in cloud_plugins.skill_files("1.2.3"))
+
+
+def test_the_licence_of_adapted_text_travels_with_each_copy() -> None:
+    payload = package_skills.skill_payload("evermatter-social-research")
+    assert "Copyright (c) 2026 ScrapeCreators" in payload["LICENSE.txt"] and "AS IS" in payload["LICENSE.txt"]
+    assert "LICENSE.txt" not in package_skills.skill_payload("evermatter-research")

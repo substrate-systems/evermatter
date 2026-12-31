@@ -2039,7 +2039,7 @@ def op_bootstrap(
             ),
             "next_action": "Follow `next_action` when present.",
         },
-        "workflow_skills": workflow_skills_module.bootstrap_entries(),
+        "workflow_skills": workflow_skills_module.bootstrap_entries(_unsearchable()),
         "authoring_contract": {
             "canonical_loop": [
                 "search_memory for prior notes and sources",

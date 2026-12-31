@@ -636,12 +636,15 @@ def _codex_marketplace(definition: dict) -> bytes:
 
 
 def skill_files(release: str | None, *, shared_references: bool = False) -> dict[str, str]:
-    """Every file of every skill, by its path in a plugin's ``skills/`` folder."""
+    """Every file of every skill, by its path in a plugin's ``skills/`` folder.
+
+    A skill that ``needs`` a tool for public sites stays out, because Evermatter Cloud lists none of them.
+    """
     return {
         f"{name}/{relative}": content
         for name in (
             workflow_skills.CORE_SKILL_NAME,
-            *(str(item["name"]) for item in workflow_skills.list_skills()),
+            *(str(item["name"]) for item in workflow_skills.list_skills() if "needs" not in item),
         )
         for relative, content in package_skills.skill_payload(
             name, release=release, shared_references=shared_references

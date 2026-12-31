@@ -27,4 +27,5 @@
 - [ ] 3.3 Do each open read once. Close each read whose text, next page or further value does not arrive as the file says, and name it in the pull request. This costs at most one credit for each read.
 - [ ] 3.4 On a test cell: plain questions in a real chat, a second page, replies to a comment, and the undo. Then the deciding run of D8. When it passes, for everyone.
 - [ ] 3.5 Rewrite `transcribe-youtube-links-on-cloud` to save the words of a video through this change's broker, before this change is archived.
-- [ ] 3.6 On a released server, in a client that shows only names and instructions, ask the question of D3 of three fresh assistants: each uses the tool. A question about what a video maker said still reaches the search for videos, and one about the person's own life spends no read.
+- [x] 3.6 On a released server, in a client that shows only names and instructions, ask the question of D3 of three fresh assistants: each uses the tool. A question about what a video maker said still reaches the search for videos, and one about the person's own life spends no read.
+- [ ] 3.7 Ship the skill for questions that need several public pages. Ask five plain questions of new assistants with and without it, over invented pages, three draws each, judged blind. It ships when its answers are better or it needs fewer reads.
