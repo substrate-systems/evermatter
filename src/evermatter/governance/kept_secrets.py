@@ -14,6 +14,7 @@ ChatGPT neither keeps nor reads such a text, because OpenAI's rules for apps do 
 from __future__ import annotations
 
 import contextlib
+import inspect
 import json
 import secrets
 from collections.abc import Mapping
@@ -107,7 +108,25 @@ def without_text(rel_path: str | Path, markdown: str) -> str:
         return markdown
     from .. import vault
 
-    return markdown[: vault.frontmatter_match(markdown).start(2)]
+    # The mark is read with its line ends brought to one form, so a page that needs that is cut in that form.
+    if (match := vault.frontmatter_match(markdown)) is None:
+        markdown = vault.markdown_lf(markdown)
+        match = vault.frontmatter_match(markdown)
+    return markdown[: match.start(2)]
+
+
+def version_salt(markdown: str, frontmatter: object) -> str | None:
+    """The mark line of a page that keeps its text, for a digest over the page's parsed parts, or None.
+
+    The line's comment holds the page's random value, which a parse drops, and without it the digest would tell a
+    short code to anyone who tries them all.
+    """
+    if not holds_mark(frontmatter):
+        return None
+    from .. import vault
+
+    block = vault.frontmatter_match(vault.markdown_lf(markdown)).group(1)
+    return "\n".join(line for line in block.split("\n") if line.startswith(f"{FIELD}:"))
 
 
 # --------------------------------------------------------------------------- the save
@@ -163,6 +182,40 @@ def may_keep_text(arguments: Mapping[str, Any]) -> bool:
     sent = _sent(arguments)
     option = sent.get("keep_secret")
     return option not in (None, False) or option is None and sent.get("correction") is not None
+
+
+def _asked(arguments: object) -> bool:
+    """Whether a public call sends the option as true, in its own field or in a bag of a tool or of an operation."""
+    if isinstance(arguments, str):
+        with contextlib.suppress(ValueError):
+            arguments = json.loads(arguments)
+    if not isinstance(arguments, Mapping):
+        return False
+    return arguments.get("keep_secret") not in (None, False) or any(
+        _asked(arguments.get(bag)) for bag in ("options", "arguments"))
+
+
+def settle_refused_call(error: Exception, arguments: Mapping[str, Any]) -> None:
+    """What the refusal of a public call that asks to keep a secret says and leaves behind.
+
+    The option belongs in one place of one tool. Anywhere else the refusal names that place, and leaves no copy of the
+    text, because the agent sends it again there. A call with the option in its place is kept to be finished, except in
+    ChatGPT, where no secret waits either.
+    """
+    if not _asked(arguments):
+        return
+    in_chatgpt = chatgpt_calls()
+    command, leaf = getattr(error, "command", None), getattr(error, "kept_leaf", None)
+    in_place = (
+        isinstance(leaf, Mapping) and _sent(leaf).get("keep_secret") not in (None, False)
+        and "keep_secret" in inspect.signature(command.leaf).parameters
+    )
+    if in_place and not in_chatgpt:
+        return
+    error.nothing_to_keep = True  # type: ignore[attr-defined]
+    if not in_place and not in_chatgpt:
+        error.message = f"{error.message} {ROUTE}"  # type: ignore[attr-defined]
+        error.args = (f"{error.code}: {error.message}",)  # type: ignore[attr-defined]
 
 
 def shown_arguments(arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -223,7 +276,7 @@ def kept_sentence(kept: capture_redaction.Kept) -> str:
 MARK_DROPPED = (
     "The new page is an ordinary page, so a search shows its text. Card numbers and long keys are cut from it; "
     "a short password or a login code is not, because nothing tells it apart from other text. The earlier page "
-    "still keeps the whole text, and read_page can show it"
+    "still keeps the whole text, and read_page shows it with options.follow_corrections: false"
 )
 
 

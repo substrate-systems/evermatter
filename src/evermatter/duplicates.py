@@ -17,7 +17,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from . import context_refs, memory_refs, originals, reserved_paths, vault
-from .governance import raw_protection
+from .governance import kept_secrets, raw_protection
 from .source_coverage import CAPTURE_HEADING, fenced_capture
 
 #: The two lanes that hold originals. The layout fixes them (`vault.APPEND_ONLY_KB_SUBPATHS`).
@@ -83,7 +83,8 @@ def derive_page_payload(rel: str, raw: bytes) -> PagePayload | None:
     re-derivation, so the two cannot drift. A text Source's payload is its captured text; an imported text
     file's is its fenced text exactly as stored, which equals the file's bytes; an original's is the digest
     its page records, which `find_duplicate` re-hashes against the file itself. A superseded page holds no
-    payload, because it is a retired copy.
+    payload, because it is a retired copy. A page that keeps its text on request holds none either: the digest of
+    a short code tells the code, and an ordinary page of the same text is no copy of it.
     """
     lane = vault.in_append_only_tree(rel)
     if lane is None or not rel.lower().endswith(".md"):
@@ -97,6 +98,8 @@ def derive_page_payload(rel: str, raw: bytes) -> PagePayload | None:
         return None
     # A superseded page is a retired copy, so it is no payload holder (`duplicate_fold` retires copies this way).
     if str(frontmatter.get("status") or "").casefold() == "superseded":
+        return None
+    if kept_secrets.marked(rel, frontmatter):
         return None
     protected = raw_protection.marked(rel)
     source_url = None

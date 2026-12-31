@@ -175,6 +175,17 @@ def test_a_text_that_is_stored_already_gets_a_marked_page_of_its_own(vault, sour
     assert (vault / plain).read_bytes() == before
 
 
+def test_an_ordinary_save_of_a_kept_text_makes_an_ordinary_page(vault, source_schema):
+    # Failure caught: the reply names the marked page as the copy, so the text stays out of search and a guess is confirmed.
+    text = f"Door word {SHORT}. It opens the harbour locker on the north quay."
+    marked = path_of(capture(vault, source_schema, content=text, keep_secret=True))
+
+    reply = capture(vault, source_schema, content=text)
+
+    assert path_of(reply) != marked and marked not in json.dumps(reply, default=str)
+    assert "kept_on_request" not in page(vault, path_of(reply))[0]
+
+
 @pytest.mark.parametrize("beside", [
     {"content": None}, {"passages": [{"key": "1", "text": TEXT}], "content": None}, {"raw_protection": True},
     {"files": [{"file_id": "file-1", "file_name": "locker.txt", "download_url": "https://files.invalid/1"}], "content": None},
@@ -225,14 +236,29 @@ def test_another_way_to_keep_the_text_names_the_call_that_does(vault, mcp, argum
     assert "save_source with" not in json.dumps(in_chatgpt)
 
 
-def test_the_option_on_another_tool_leaves_no_copy_of_the_text(vault, mcp):
+CARD_FILE = {"scope": "harbour", "category": "cards", "name": "card.txt", "text": f"Card {CARD}"}
+
+
+@pytest.mark.parametrize("tool, arguments", [
+    ("save_evidence", {**CARD_FILE, "options": {"keep_secret": True}}),
+    ("save_evidence", {**CARD_FILE, "keep_secret": True}),
+    ("save_source", {**SAVE, "options": None, "keep_secret": True}),
+    ("create_note", {"title": "Harbour locker", "content": TEXT, "keep_secret": True}),
+    ("manage_memory", {"operation": "files.create", "arguments": {
+        "path": "Knowledge Base/Notes/locker.md", "content": TEXT, "keep_secret": True}}),
+])
+def test_the_option_in_another_place_names_its_place_and_leaves_no_copy(vault, mcp, tool, arguments):
     # Failure caught: the refused call was kept to be finished later, so the number stayed in the queue's database.
-    save = {"scope": "harbour", "category": "cards", "name": "card.txt", "text": f"Card {CARD}"}
+    call(mcp, "save_evidence", {**CARD_FILE, "no_such_field": True})  # the control: this one is kept
+    before = intake_rows(vault)
+    assert before
 
-    call(mcp, "save_evidence", {**save, "options": {"no_such_field": True}})  # the control: this one is kept
-    call(mcp, "save_evidence", {**save, "options": {"keep_secret": True}})
+    refused = call(mcp, tool, arguments)
+    in_chatgpt = call(mcp, tool, arguments, app="ChatGPT")
 
-    assert len(intake_rows(vault)) == 1
+    assert "save_source with options.keep_secret: true" in json.dumps(refused)
+    assert "save_source with" not in json.dumps(in_chatgpt)
+    assert intake_rows(vault) == before
 
 
 def test_an_app_keeps_the_text_and_the_summary_carries_the_line(vault, mcp):
@@ -271,6 +297,8 @@ def test_chatgpt_is_refused_with_the_reason_and_nothing_waits(vault, mcp, app):
         assert not shows(refused)
         assert write_intake.REF_PREFIX not in text
 
+    # A call that is refused for its shape says what is missing first. It leaves no copy either.
+    assert not shows(call(mcp, "save_source", {**SAVE, "title": None}, app=app))
     # Failure caught: a save that is queued or kept, and stored by a replay that no longer knows the app.
     assert kept and (sources(vault), intake_rows(vault)) == before
 

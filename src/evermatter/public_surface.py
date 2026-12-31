@@ -247,6 +247,19 @@ class PublicSurface:
         through its internal rendering, so the rendering's refusal keeps its command.
         """
         from .cli_ops import OpError
+        from .governance import kept_secrets
+
+        try:
+            return self._resolve(name, arguments, commands, strict=strict, passthrough=passthrough)
+        except OpError as error:
+            kept_secrets.settle_refused_call(error, arguments)
+            raise
+
+    def _resolve(
+        self, name: str, arguments: Mapping[str, Any], commands: Sequence[Any], *,
+        strict: bool, passthrough: frozenset[str],
+    ) -> tuple[Any, dict[str, Any]]:
+        from .cli_ops import OpError
         from .command_surface import resolve_command, resolve_invocation
 
         carried = {key: value for key, value in arguments.items() if key in passthrough}
@@ -272,7 +285,6 @@ class PublicSurface:
                     refused = OpError(refusal.code, f"{name}: {refusal.message}",
                                       details={"candidates": list(refusal.candidates)} if refusal.candidates else None)
                     refused.missing_fields = refusal.missing
-                    refused.nothing_to_keep = refusal.nothing_to_keep
                     raise refused from None
                 command = resolve_command(command_name, commands)
                 if command is None:

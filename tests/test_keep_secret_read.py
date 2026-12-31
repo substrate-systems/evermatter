@@ -90,8 +90,8 @@ def with_note(vault: Path, rel_path: str) -> str:
     return note
 
 
-def sweep(vault: Path, schema: Any, rel_path: str, note: str, hidden: str = SHORT) -> dict[str, list[str]]:
-    """Each read-only command that shows a secret or `hidden`, with the arguments it was called with."""
+def replies(vault: Path, schema: Any, rel_path: str, note: str) -> list[tuple[str, str, str]]:
+    """The reply of each read-only command about the page and a note that cites it, with the arguments of the call."""
     values = {"path": rel_path, "id": rel_path, "target": note, "query": TITLE, "sources": [rel_path],
               "turn": f"What is the password of the {TITLE}?"}
     calls: list[tuple[str, dict[str, Any]]] = []
@@ -99,17 +99,49 @@ def sweep(vault: Path, schema: Any, rel_path: str, note: str, hidden: str = SHOR
         if command.read_only:
             taken = inspect.signature(command.leaf).parameters
             calls.append((name, {key: value for key, value in values.items() if key in taken}))
+    calls += [("audit", {"categories": ["duplicate_content"]})]
     calls += [("schema_memory", {"operation": "infer", "name": "harbour", "page_type": "source"})]
     calls += [(name, {"query": query}) for name in ("find", "ask_memory") for query in ("oystercatcher", SHORT, "4111")]
     calls += [("get", {"path": path, "links": True, "include_history": True}) for path in (rel_path, note)]
     calls += [("read_memory", {"path": path, **extra}) for path in (rel_path, note)
               for extra in ({"brief": True}, {"frontmatter_only": True}, {"unit_ref": "door"}, {"expand_embeds": True})]
+    return [(name, json.dumps(arguments), run(vault, schema, name, arguments)) for name, arguments in calls]
+
+
+def sweep(vault: Path, schema: Any, rel_path: str, note: str, hidden: str = SHORT) -> dict[str, list[str]]:
+    """Each read-only command that shows a secret or `hidden`, with the arguments it was called with."""
     found: dict[str, list[str]] = {}
-    for name, arguments in calls:
-        reply = run(vault, schema, name, arguments)
+    for name, arguments, reply in replies(vault, schema, rel_path, note):
         if shows(reply) or hidden in reply:
-            found.setdefault(name, []).append(json.dumps(arguments))
+            found.setdefault(name, []).append(arguments)
     return found
+
+
+def digests_of_the_text(vault: Path, schema: Any, *, marked: bool) -> set[str]:
+    """The commands whose reply holds a value that follows from the text alone, so that every short code can be tried.
+
+    Such a value stays when only the page's random value changes, and goes when the text changes.
+    """
+    pages = [path_of(capture(vault, schema, keep_secret=True, content=RICH)) for _copy in range(2)]
+    if not marked:
+        for path in pages:
+            unmark(vault, path)
+    note = with_note(vault, pages[0])
+    stored = {path: (vault / path).read_text(encoding="utf-8") for path in pages}
+
+    def values(change) -> dict[str, set[str]]:
+        for path, text in stored.items():
+            (vault / path).write_text(change(text), encoding="utf-8")
+        found: dict[str, set[str]] = {}
+        for name, _arguments, reply in replies(vault, schema, pages[0], note):
+            # Not the decimals of a duration, which is long and stays the same from one read to the next.
+            found.setdefault(name, set()).update(re.findall(r"(?<![0-9.])[0-9a-f]{12,}", reply))
+        return found
+
+    first = values(lambda text: text)
+    salted = values(lambda text: MARK.sub(f"kept_on_request: true  # {'5' * 32}\n", text))
+    other = values(lambda text: text.replace(SHORT, SHORT[::-1]))
+    return {name for name in first if first[name] & salted[name] - other[name]}
 
 
 def test_no_command_but_the_read_of_the_page_shows_the_text(vault, source_schema):
@@ -131,6 +163,22 @@ def test_chatgpt_gets_no_text_and_nothing_to_guess_it_by(vault, source_schema, m
     monkeypatch.setattr(kept_secrets, "chatgpt_calls", lambda: True)
 
     assert sweep(vault, source_schema, path, with_note(vault, path), hidden=salt) == {}
+
+
+def test_no_reply_holds_a_digest_of_the_text(vault, source_schema):
+    # Failure caught: the audit of copies gave the plain hash of the text, and `get` one without the random value.
+    assert digests_of_the_text(vault, source_schema, marked=True) == set()
+
+
+def test_the_digest_check_sees_the_digests_of_an_ordinary_page(vault, source_schema):
+    assert digests_of_the_text(vault, source_schema, marked=False) >= {"audit", "get"}
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
+def test_a_raw_reader_gets_no_text_whatever_the_line_ends(ending):
+    page = f"---\ntitle: Pier\nkept_on_request: true\n---\nDoor word {SHORT}\n".replace("\n", ending)
+    cut = kept_secrets.without_text("Knowledge Base/Sources/Notes/pier.md", page)
+    assert "title: Pier" in cut and SHORT not in cut
 
 
 def test_no_page_holds_a_digest_of_a_kept_text(vault, source_schema):
@@ -208,6 +256,17 @@ def test_the_owner_reads_the_text_whole_in_a_later_conversation(vault, mcp):
 
     assert TEXT.strip() in reply["body"]
     assert reply["frontmatter"]["kept_on_request"] is True and reply["content_hash"]
+
+
+def test_the_earlier_page_of_a_dropped_mark_shows_its_text_as_the_reply_says(vault, mcp):
+    first = saved_path(vault, call(mcp, "save_source", SAVE))
+    dropped = call(mcp, "save_source", {**SAVE, "options": {
+        "keep_secret": False, "correction": correction_of(vault, first)}})
+
+    reply, _text = read_page(mcp, {"page": first, "options": {"follow_corrections": False}})
+
+    assert "options.follow_corrections: false" in json.dumps(dropped)
+    assert reply["path"] == first and TEXT.strip() in reply["body"]
 
 
 def test_a_search_leads_to_the_page_and_shows_no_text_of_it(vault, mcp):
