@@ -2757,13 +2757,17 @@ def parent_rows_from_source(
     )
     preparation.check_projections(chunks or [], state.occurrences, vector_dim=width)
     # Only the vectors that `check_projections` has just reserved are read, so no length of page is left out.
-    needed = {"chunks": chunks or [], "units": [unit.content for unit in state.occurrences]}
-    stored_chunks, stored_units = _stored_text_vectors(index, rel_path, **needed)
-    for other in reuse_from:
-        other_chunks, other_units = _stored_text_vectors(index, other, **needed)
-        # A text has one vector, so which path it came from does not matter.
-        stored_chunks = {**other_chunks, **stored_chunks}
-        stored_units = {**other_units, **stored_units}
+    stored_chunks: dict[str, np.ndarray] = {}
+    stored_units: dict[str, np.ndarray] = {}
+    for path in (rel_path, *reuse_from):
+        # A text has one vector, so which path it came from does not matter, and a found text is not read again.
+        found_chunks, found_units = _stored_text_vectors(
+            index, path,
+            chunks=[text for text in chunks or [] if text not in stored_chunks],
+            units=[unit.content for unit in state.occurrences if unit.content not in stored_units],
+        )
+        stored_chunks.update(found_chunks)
+        stored_units.update(found_units)
     vectors, producer = _encode_chunks(index, chunks, stored_chunks)
     unit_vectors, producer = _encode_units(index, chunks, producer, state.occurrences, stored_units)
     return ParentRows(

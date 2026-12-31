@@ -646,7 +646,7 @@ def encode_in_turns(monkeypatch, encoder, on_batch) -> None:
     monkeypatch.setattr(embeddings, "embed_texts", embed)
 
 
-def test_an_edit_of_a_page_with_many_statements_encodes_only_what_changed(stored, writer, encoder):
+def test_an_edit_of_a_page_with_many_statements_encodes_only_what_changed(stored, writer, encoder, monkeypatch):
     """Defect: past 4 MiB of stored rows no vector was reused, so each edit of a long page, and a move into the
     store, ran all of its text through the model again."""
     def page(facts):
@@ -667,6 +667,17 @@ def test_an_edit_of_a_page_with_many_statements_encodes_only_what_changed(stored
 
     assert encoder.texts and len(encoder.texts) <= 3, "the new statement and the last chunk"
     assert ALPHA in hit_paths(stored, "harbour log vessel 9999")
+
+    # A short page that replaces it must not bring all of the old vectors into memory.
+    held = []
+    read = EmbeddingIndex.stored_text_vectors
+    monkeypatch.setattr(
+        EmbeddingIndex, "stored_text_vectors",
+        lambda *args, **kwargs: held.append(read(*args, **kwargs)) or held[-1],
+    )
+    commit(writer, page([3]))
+    assert catch_up(stored).owed == 0
+    assert held and max(len(chunks) + len(units) for chunks, units in held) <= 3
 
 
 def test_a_long_timed_transcript_is_found_by_meaning_inside_the_preparation_budget(

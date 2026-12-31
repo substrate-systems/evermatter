@@ -414,6 +414,24 @@ def test_only_the_vectors_that_the_new_text_needs_are_read(live, monkeypatch) ->
     assert [text for _i, text, _stamp in _chunk_rows(vault)] == ["alpha"]
 
 
+def test_a_service_save_of_a_short_page_does_not_load_the_long_one_it_replaces(live, monkeypatch) -> None:
+    vault, target, _encoder = live
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    facts = [f"- [config_rule] Setting {number} stays on. ^obs-{number:08d}" for number in range(60)]
+    target.write_text(_source(facts), encoding="utf-8")
+    assert embeddings.upsert_after_write_status(vault, [target]).status == "completed"
+    index = embeddings.get_embedding_index(vault)
+    held = []
+    read = index.stored_text_vectors
+    monkeypatch.setattr(
+        index, "stored_text_vectors", lambda *args, **kwargs: held.append(read(*args, **kwargs)) or held[-1]
+    )
+    target.write_text(_source(facts[:1]), encoding="utf-8")
+    assert embeddings.upsert_after_write_status(vault, [target]).status == "completed"
+    assert [len(units) for _chunks, units in held] == [1]
+
+
 def test_service_refuses_title_expansion_before_encoding_or_publication(live, monkeypatch) -> None:
     vault, target, encoder = live
     target.write_text(_source(["- [config_rule] Keep WAL enabled #sqlite ^obs-aaaa1111"]), encoding="utf-8")

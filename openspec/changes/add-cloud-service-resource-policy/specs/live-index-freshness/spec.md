@@ -27,7 +27,7 @@ Outer request admission SHALL remain nonblocking. Fair execution waiters SHALL a
 
 Existing derived-component custody SHALL remain with its current owner when semantic execution is delegated. Queued or publishing work SHALL remain pending rather than being completed or recorded as a failed attempt. Exact semantic publication and the component's own canonical/custody completion fence SHALL both be satisfied before semantic completion. Repeated pending observations MUST NOT supersede in-flight semantic receipts by minting new revisions. Eviction from a bounded volatile proof cache MUST NOT prevent a larger canonical batch from completing: cold proof SHALL validate guarded current source, exact chunk/unit metadata and coverage plus serving encoder identity from one stored snapshot; optional claims SHALL independently validate their own recorded encoder space, or leave work pending for bounded replay.
 
-The aggregate preparation budget SHALL reserve capacity for small work and include expanded text, both vector projections at their actual width and peak intermediate/publication copies. Optional reuse of old vectors SHALL be size-checked before reading all old rows and skipped when it would exceed the allowance. Classification MUST NOT invoke model inference merely to determine work size. Bounded small-source preparation SHALL charge its actual no-encode chunk/unit shape before vector allocation, rather than treating every source line as both projections.
+The aggregate preparation budget SHALL reserve capacity for small work and include expanded text, both vector projections at their actual width and peak intermediate/publication copies. Optional reuse of old vectors SHALL read the old rows one at a time and keep only the vectors of texts that the current parent still has, for which the budget already reserves memory. The size of the old representation SHALL NOT decide whether they are reused. Classification MUST NOT invoke model inference merely to determine work size. Bounded small-source preparation SHALL charge its actual no-encode chunk/unit shape before vector allocation, rather than treating every source line as both projections.
 
 #### Scenario: Large parent and a small live update compete
 - **WHEN** a large parent is being indexed and a bounded ordinary update arrives
@@ -60,8 +60,8 @@ The aggregate preparation budget SHALL reserve capacity for small work and inclu
 - **AND** eligible small parents continue to progress without allocating the oversized representation
 
 #### Scenario: A large old version becomes a small replacement
-- **WHEN** a small current parent has an old stored representation exceeding the reuse allowance
-- **THEN** recovery re-encodes the bounded replacement instead of allocating all old vectors
+- **WHEN** a small current parent has an old stored representation that is much larger
+- **THEN** recovery keeps in memory only the old vectors of texts that the replacement still has, and encodes the rest
 - **AND** the current parent is published only after its normal exact-source checks
 
 #### Scenario: Delegated derived component awaits semantic publication
