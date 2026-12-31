@@ -3,6 +3,7 @@
 import datetime as dt
 import sqlite3
 import struct
+import sys
 from contextlib import closing
 from dataclasses import replace
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from evermatter.collection_store import (
     native_operands,
     native_rows,
 )
+from evermatter.collection_store.field_admission import WHOLE_SUBTREE
 from evermatter.collection_store.native_layout import Codec
 from evermatter.collection_store.native_metadata import FieldMetadata
 from evermatter.collection_store.native_operands import FileRole, scalar_operand
@@ -429,6 +431,44 @@ def test_dense_selected_budget_counts_unicode_escapes_and_full_temporal_spelling
         with pytest.raises(TypedStorageError, match="budget"):
             native_rows.selected_current_values(conn, current, 1, {"when": True, "later": True},
                                                  max_bytes=256 * 1024, check=lambda: None)
+
+
+@pytest.mark.parametrize("value", [1e100, -1.5e100, sys.float_info.max, -sys.float_info.max, 2**63, -(2**63) - 1,
+                                   10**40, 10**40 + 1, -(10**400) - 1])
+def test_every_reader_of_a_short_row_reads_back_its_large_number(tmp_path, value):
+    """A number's frame, and the digits of a float, can be larger than the row's text, which gives each reader its limit."""
+    values = {"n": value, "z": [1]}
+    fields = {"n": FieldSpec("number"), "z": FieldSpec("array")}
+    with closing(connection._connect(str(tmp_path / "native.sqlite"))) as conn:
+        conn.execute("CREATE TABLE item_rows(row_id INTEGER PRIMARY KEY,collection_id TEXT,row_version INTEGER) STRICT")
+        native_metadata.install(conn, canonical=False)
+        layout = native_layout.build(CID, 7, fields, identity="uuid16")
+        plan = build_projection_plan(CID, {"n": {"type": "number"}}, (), generation=13, payload_layout=layout)
+        for sql in plan.ddl:
+            conn.execute(sql)
+        conn.execute("BEGIN")
+        for row_id, stored in enumerate((values, {"n": value}), 1):
+            conn.execute("INSERT INTO item_rows VALUES(?,?,1)", (row_id, CID))
+            write(conn, plan, row_id, stored)
+        conn.commit()
+        current = replace(layout, items="item_rows", current=plan.table_name)
+
+        def stored(row_id):
+            return conn.execute(f"SELECT {','.join((*current.value_columns, 'r'))} FROM {plan.table_name} WHERE row_id=?",
+                                (row_id,)).fetchone()
+
+        def selected(row_id, selection):
+            return native_rows.selected_current_values(conn, current, row_id, selection, max_bytes=4096, check=lambda: None)
+
+        whole = {"n": True, "z": WHOLE_SUBTREE}
+        found = [native_rows.decode_row(conn, current, stored(1)), native_rows.decode_row(conn, current, stored(2)),
+                 selected(1, whole), selected(2, whole), selected(1, {"n": True}), selected(2, {"n": True})]
+        assert [canonical_json(row) for row in found] == [
+            canonical_json(row) for row in (values, {"n": value}, values, {"n": value}, {"n": value}, {"n": value})]
+        assert {type(row["n"]) for row in found} == {type(value)}
+        cell, extent = conn.execute(f"SELECT v0,values_bytes FROM {plan.table_name} WHERE row_id=2").fetchone()
+        assert native_operands.cell_operand(Codec.NUMBER, cell, FieldMetadata(conn, CID, 7, 0), "number", (),
+                                            values_bytes=extent)[2] == cell[1:]
 
 
 def test_a_warm_dense_scan_returns_and_refuses_exactly_what_the_shared_decoders_do(tmp_path):

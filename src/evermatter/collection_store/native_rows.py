@@ -499,7 +499,8 @@ def selected_current_values(connection, layout: NativeLayout, row_id: int, selec
                 prefix = blob.read(len(ESCAPE_PREFIX))
                 escaped = prefix == ESCAPE_PREFIX
                 if not escaped:
-                    if len(blob) > scalar_budget:
+                    # A number's frame can be larger than its text. Its decoder holds the exact limit.
+                    if len(blob) > (native_numbers.frame_bytes(scalar_budget) if codec is Codec.NUMBER else scalar_budget):
                         raise TypedStorageError("native scalar exceeds the decoding budget")
                     blob.seek(0)
                     cell = blob.read()

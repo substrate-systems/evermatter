@@ -34,6 +34,11 @@ def plain(cell: object) -> bool:
     return (type(cell) is int or type(cell) is float) and LOW <= cell <= HIGH
 
 
+def frame_bytes(digit_budget: int) -> int:
+    """The largest frame of a number that `decode` reads under this budget: 11 fixed bytes, and one for each digit."""
+    return max(digit_budget, FLOAT_DIGITS) + 11
+
+
 def decode(cell: int | float | bytes, *, digit_budget: int) -> int | float:
     """Restore exact subtype; reject malformed frames before they become values."""
     if plain(cell):
