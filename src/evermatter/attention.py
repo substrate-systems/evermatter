@@ -19,6 +19,7 @@ sort). Cross-item synthesis/judgment would be the brain's job and is deliberatel
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import functools
 import logging
@@ -268,10 +269,25 @@ class AttentionReport:
 def _held_pass(vault_root: Path, part: str, **selection: Any) -> review_pass.View | None:
     """The held pass that answers this read, or None where the read runs its own."""
     held = review_pass.view(vault_root, part, **selection)
-    if held is not None and (held.refreshing or held.changed or held.unfinished):
-        # A page written after the pass, or a check that it did not finish, can hold an item that it does not list.
-        review_lookup.note_unread(review_lookup.Unread(unfinished=bool(held.unfinished)))
+    if held is not None and (held.stale or held.changed):
+        # A page written after the pass can hold an item that the pass does not list.
+        review_lookup.note_unread(review_lookup.Unread())
+    lookup = review_lookup.current()
+    if held is not None and held.unfinished and lookup is not None:
+        lookup.unfinished = True
     return held
+
+
+def _run_checks(vault_root: Path, checks: set[str], **options: Any) -> audit_module.AuditReport:
+    """The report of `checks`, run in this request; a look-up that finishes a held pass runs them once."""
+    lookup = review_lookup.current()
+    if lookup is None or not lookup.finish:
+        return audit_module.audit(vault_root, categories=sorted(checks), **options)
+    key = frozenset(checks)
+    if key not in lookup.ran:
+        lookup.ran[key] = audit_module.audit(vault_root, categories=sorted(checks), **options)
+    # Ranking and review state write into a finding's meta, so each read takes its own copies.
+    return copy.deepcopy(lookup.ran[key])
 
 
 def _from_pass(report: AttentionReport, held: review_pass.View | None) -> AttentionReport:
@@ -537,29 +553,25 @@ def attention(
             if status:
                 pack_coverage[HOLD_REVIEW_CATEGORY] = status
         audited = audited - {HOLD_REVIEW_CATEGORY}
-    if held is None:
-        found, coverage = list(stored), None
-        if audited:
-            # With no held pass the request audits the vault itself: it stops at its own deadline,
-            # and a check it could not finish reads as coverage "unknown", never as no findings.
-            report = audit_module.audit(
-                vault_root,
-                categories=sorted(audited),
-                today=today,
-                now=effective_now,
-                budget=request_budget.current(),
-            )
-            # Keyed by queue, as the held pass's is, so a budget that was not hit changes nothing.
-            raw = (report.metadata or {}).get("coverage") or {}
-            found = [*report.findings, *stored]
-            coverage = {k: v for k, v in raw.items() if k in resolved} or None
-    else:
+    found, coverage = list(stored), {}
+    lookup = review_lookup.current()
+    own = audited
+    if held is not None:
         # The held pass ran every triageable queue; its coverage is keyed by queue. Its worker
         # spells each finding's call with no serving surface bound, so a family that a stored row
         # serves is built here instead, spelled for this caller's surface.
         found = [*(finding for finding in held.findings if finding.category in audited), *stored]
-        coverage = {k: v for k, v in (held.coverage or {}).items() if k in audited} or None
-    coverage = {**(coverage or {}), **pack_coverage} or None
+        coverage = {k: v for k, v in (held.coverage or {}).items() if k in audited}
+        own = audited & held.unfinished if lookup is not None and lookup.finish else set()
+    if own:
+        # What no held pass answers the request audits itself: it stops at its own deadline,
+        # and a check it could not finish reads as coverage "unknown", never as no findings.
+        report = _run_checks(vault_root, own, today=today, now=effective_now, budget=request_budget.current())
+        # Keyed by queue, as the held pass's is, so a budget that was not hit changes nothing.
+        raw = (report.metadata or {}).get("coverage") or {}
+        found = [*report.findings, *found]
+        coverage = {k: v for k, v in coverage.items() if k not in own} | {k: v for k, v in raw.items() if k in resolved}
+    coverage = {**coverage, **pack_coverage} or None
     # BEFORE fusion, deliberately. Dropping an excluded family's reasons at the
     # report edge would leave its RRF votes in the scores, so an item flagged
     # only by a quiet family would still occupy a row with no reason on it, and
@@ -584,12 +596,11 @@ def attention(
     )
     # Coverage is "unknown" also for a check that has nothing to compare with yet. Only one that the time of the call,
     # or of the held pass, cut short or left out makes the listing incomplete.
+    spent = request_budget.current()
+    cut = {*spent.skipped, *spent.truncated} if own and spent is not None else set()
+    unfinished = {name for name in own if f"audit.{name}" in cut}
     if held is not None:
-        unfinished = audited & held.unfinished
-    else:
-        spent = request_budget.current()
-        cut = {*spent.skipped, *spent.truncated} if spent is not None else set()
-        unfinished = {name for name in audited if f"audit.{name}" in cut}
+        unfinished |= (audited & held.unfinished) - own
     if unfinished:
         report.total = report.truncated = report.all_total = report.state_summary = None
         report.user_summary = _unfinished_summary(vault_root, len(unfinished), len(audited), report.shown)
@@ -1098,19 +1109,25 @@ def item_by_ref(
 ) -> AttentionItem:
     """Resolve one current review item by its stable review reference, within the request budget.
 
-    An item that no list holds is refused as warming, never as missing, while the held pass has a check
-    that it did not finish.
+    The held pass can have checks that it did not finish. When its other checks do not hold the item, or
+    hold it with another fingerprint than the caller's, the look-up runs those checks and reads again.
     """
+    resolve = functools.partial(
+        _resolve_item_by_ref, vault_root, reference, expected_fingerprint=expected_fingerprint, today=today
+    )
     outer = review_lookup.current()
     with whole_lookup(vault_root), review_lookup.lookup() if outer is None else nullcontext(outer) as seen:
-        try:
-            return _resolve_item_by_ref(
-                vault_root, reference, expected_fingerprint=expected_fingerprint, today=today
-            )
-        except ValueError as error:
-            if seen.unfinished and str(error).startswith("REVIEW_ITEM_NOT_FOUND"):
-                raise queues_warming(vault_root) from None
-            raise
+        if not seen.finish:
+            try:
+                item = resolve()
+            except ValueError as error:
+                if not seen.unfinished or not str(error).startswith("REVIEW_ITEM_NOT_FOUND"):
+                    raise
+            else:
+                if not seen.unfinished or expected_fingerprint in (None, item.fingerprint):
+                    return item
+            seen.finish = True
+        return resolve()
 
 
 def continue_unit_referrers(vault_root: Path, reference: str, continuation: str) -> dict:

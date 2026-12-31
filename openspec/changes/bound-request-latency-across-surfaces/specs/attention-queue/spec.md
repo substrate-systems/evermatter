@@ -62,7 +62,7 @@ A read of a stale pass SHALL answer from it and ask for one background refresh. 
 
 The worker SHALL run a pass when a read asks for one, and SHALL run the first pass of the process once the service has been quiet. Nothing else SHALL start a pass. Two passes SHALL start at least a set multiple of the last pass's duration apart, and that gap SHALL double with each failure in a row. A failed pass SHALL replace nothing. After a failed pass, a read of a stale pass SHALL keep the request path until a pass succeeds.
 
-The audit of a pass SHALL stop its checks at a deadline before the pass's limit. The service SHALL then hold the findings of the checks that finished, together with the names of the others. A listing from such a pass SHALL say that it is not complete and SHALL give no totals when a check that it asked for did not finish. A read whose checks all did not finish SHALL keep the request path. A look-up that finds no item while such a check is unfinished SHALL be refused as `REVIEW_QUEUES_WARMING`, never as missing. Such a pass SHALL count as no failure and SHALL never be current. A pass in which no check finished SHALL count as failed.
+The audit of a pass SHALL stop its checks at a deadline before the pass's limit. The service SHALL then hold the findings of the checks that finished, together with the names of the others. A listing from such a pass SHALL say that it is not complete and SHALL give no totals when a check that it asked for did not finish. A read whose checks all did not finish SHALL keep the request path. A look-up of one item that the finished checks do not hold, or hold with another fingerprint than the caller named, SHALL run the unfinished checks within its own budget and read again. It SHALL refuse the item as missing only when those checks completed, and as `REVIEW_QUEUES_WARMING` when they did not. A decision that names a reference without a fingerprint SHALL read the item with all its reasons. Such a pass SHALL count as no failure and SHALL never be current. A pass in which no check finished SHALL count as failed.
 
 A decision on an item whose page changed after the pass SHALL be refused with `REVIEW_ITEM_CHANGED`.
 
@@ -110,6 +110,11 @@ A decision that binds an id from the review queues SHALL read each queue whole a
 - **WHEN** the audit of a pass reaches its deadline after some checks finished
 - **THEN** a listing shows the items of those checks, says that it is not complete and gives no totals
 - **AND** a further pass runs after a listing asks, once the ordinary gap has passed
+
+#### Scenario: An item of an unfinished check is decided
+
+- **WHEN** a list of an unfinished check alone shows an item, and the caller decides on that item
+- **THEN** the look-up runs that check and records the decision on the signal that the list showed
 
 #### Scenario: A failed pass is tried again only when a listing asks
 

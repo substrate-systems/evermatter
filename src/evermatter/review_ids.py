@@ -556,7 +556,8 @@ def _read_for_reference(vault_root: Path, ref: str, fingerprint: str | None, nam
     now = attention.item_from_page(vault_root, ref, expected_fingerprint=fingerprint)
     if now is not None:
         return _found_item(vault_root, ref, now)
-    with review_lookup.lookup() as seen, _whole_vault_turn(vault_root):
+    # With no fingerprint nothing says which list showed the item, so it is read with all its reasons.
+    with review_lookup.lookup(finish=fingerprint is None) as seen, _whole_vault_turn(vault_root):
         try:
             item = attention.item_by_ref(vault_root, ref, expected_fingerprint=fingerprint)
         except ValueError:
@@ -590,13 +591,14 @@ def _read_for_id(vault_root: Path, read: Callable[..., Any], item: str, *, owner
     current: str | None = None
     failed: Exception | None = None
     unread, vault_unread = [], []
-    for mode, arguments in DECISION_READS:
+    reads = [(mode, arguments, False) for mode, arguments in DECISION_READS]
+    for mode, arguments, finish in reads:
         request_budget.checkpoint()
         whole_vault = mode in _WHOLE_VAULT
         try:
             # `state="all"` lets a dismissed or snoozed item be found to reopen; a queue without
             # states ignores it.
-            with review_lookup.lookup() as seen, _whole_vault_turn(vault_root) if whole_vault else nullcontext():
+            with review_lookup.lookup(finish=finish) as seen, _whole_vault_turn(vault_root) if whole_vault else nullcontext():
                 reply = read(mode=mode, limit=_WHOLE, state="all", **arguments)
         except (ValueError, OpError) as error:
             # A queue that another audience cannot read holds nothing for it to bind.
@@ -611,6 +613,10 @@ def _read_for_id(vault_root: Path, read: Callable[..., Any], item: str, *, owner
                 if item_id(candidate) == item:
                     return _listed_item(vault_root, candidate)
                 here = here or item_id(candidate)
+        if seen.unfinished and not finish:
+            # The held review pass has checks that it did not finish: read once more, and run them.
+            reads.append((mode, arguments, True))
+            continue
         if here is not None and not whole_vault:
             # No other queue holds this reference, so its row is the whole answer.
             raise _stale(item, here)

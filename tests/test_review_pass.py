@@ -362,14 +362,16 @@ def test_a_listing_whose_checks_did_not_finish_says_so_and_counts_nothing(
 
 
 @contextmanager
-def _a_pass_that_cannot_finish(monkeypatch: pytest.MonkeyPatch, cut: set[str] | None) -> Iterator[None]:
+def _a_pass_that_cannot_finish(
+    monkeypatch: pytest.MonkeyPatch, cut: set[str] | None, *, requests_too: bool = False
+) -> Iterator[None]:
     """The deadline of each background audit cuts the checks in `cut` (None: every check), as a slow check would."""
     real = audit.audit
 
     def run(*args, **kwargs):
-        if threading.current_thread().name != "exomem-review-pass":
+        if threading.current_thread().name != "exomem-review-pass" and not requests_too:
             return real(*args, **kwargs)
-        lost = set(kwargs["categories"]) if cut is None else cut
+        lost = set(kwargs["categories"]) & (set(kwargs["categories"]) if cut is None else cut)
         report = real(*args, **kwargs)
         report.findings = [finding for finding in report.findings if finding.category not in lost]
         for name in lost:
@@ -405,8 +407,44 @@ def test_a_pass_cut_at_its_deadline_keeps_the_checks_that_finished(
     assert not _from_held(unfinished) and debt in _paths(unfinished)
 
 
-@pytest.mark.parametrize("surface", ["review_memory", "curation_work_item", "decision"])
-def test_an_item_that_an_unfinished_check_could_hold_is_never_called_missing(
+def _decide(vault: Path, surface: str, item: dict) -> dict:
+    if surface == "id":
+        return _dismiss(vault, item["id"])
+    return writer_lease.invoke_command(
+        _command("triage_memory"), vault, ref=item["ref"], expected_fingerprint=item["fingerprint"],
+        action="dismiss", why="handled: resolved",
+    )
+
+
+@pytest.mark.parametrize("surface", ["id", "ref"])
+@pytest.mark.parametrize("cut", ["whole item", "one of its reasons"])
+def test_an_item_that_only_an_unfinished_check_shows_can_be_decided(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, cut: str, surface: str
+) -> None:
+    """Defect: a list of the unfinished check alone showed the item, and each decision on it was refused."""
+    old = _note(vault, "old-claim", "# Old claim\n\nA settled fact.\n", updated="2024-01-01")
+    _serve(vault, warm_managed_cell)
+    _keep(monkeypatch)
+    with request_scope(OWNER):
+        reasons = set(_item(_list(vault), old)["categories"])
+        assert {"relation_debt", "stale_review"} <= reasons
+        lost = reasons if cut == "whole item" else {"relation_debt"}
+        with _a_pass_that_cannot_finish(monkeypatch, lost):
+            _hold(vault)
+            assert (old in _paths(_list(vault))) is (cut != "whole item")
+            shown = _item(_list(vault, categories=["relation_debt"]), old)
+            decided = _decide(vault, surface, shown)
+            debt = _item(_list(vault, categories=["relation_debt"]), old)
+            stale = _item(_list(vault, categories=["stale_review"]), old)
+
+    assert decided["state"] == "dismissed"
+    # The decision puts down the signal that the list showed, and no other signal of the page.
+    assert debt["state"] == "dismissed"
+    assert stale["state"] == "open"
+
+
+@pytest.mark.parametrize("surface", ["review_memory", "curation_work_item"])
+def test_an_item_of_an_unfinished_check_opens(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, surface: str
 ) -> None:
     debt = _unlinked_notes(vault, 3)[0]
@@ -416,11 +454,49 @@ def test_an_item_that_an_unfinished_check_could_hold_is_never_called_missing(
         item = _item(_list(vault), debt)
         with _a_pass_that_cannot_finish(monkeypatch, set(item["categories"])):
             _hold(vault)
-            with pytest.raises(OpError) as refused:
-                if surface == "decision":
-                    _dismiss(vault, item["id"])
-                else:
-                    _open_item(vault, surface, item["ref"])
+            opened = _open_item(vault, surface, item["ref"])
+
+    assert debt in json.dumps(opened)
+
+
+def test_an_id_that_names_nothing_is_missing_also_while_a_check_is_unfinished(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    debt = _unlinked_notes(vault, 3)[0]
+    _serve(vault, warm_managed_cell)
+    _keep(monkeypatch)
+    with request_scope(OWNER), _a_pass_that_cannot_finish(monkeypatch, {"relation_debt"}):
+        _hold(vault)
+        head, _, tail = _item(_list(vault, categories=["relation_debt"]), debt)["id"].partition(".")
+        with pytest.raises(OpError) as by_id:
+            _dismiss(vault, f"{'0' * len(head)}.{tail}")
+        with pytest.raises((OpError, ValueError), match="REVIEW_ITEM_NOT_FOUND"):
+            _open_item(vault, "review_memory", review_state.review_ref("0" * 24))
+
+    assert by_id.value.code == "ITEM_NOT_FOUND"
+
+
+@pytest.mark.parametrize("surface", ["review_memory", "curation_work_item", "id", "ref"])
+def test_an_item_that_an_unfinished_check_could_hold_is_never_called_missing(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, surface: str
+) -> None:
+    """The look-up runs the unfinished check itself, and here its own time ends first too."""
+    debt = _unlinked_notes(vault, 3)[0]
+    _serve(vault, warm_managed_cell)
+    _keep(monkeypatch)
+    with request_scope(OWNER):
+        item = _item(_list(vault), debt)
+        with _a_pass_that_cannot_finish(monkeypatch, set(item["categories"]), requests_too=True):
+            _hold(vault)
+            token = request_budget.set_current(request_budget.RequestBudget(seconds=50))
+            try:
+                with pytest.raises(OpError) as refused:
+                    if surface in ("id", "ref"):
+                        _decide(vault, surface, item)
+                    else:
+                        _open_item(vault, surface, item["ref"])
+            finally:
+                request_budget.reset_current(token)
 
     assert refused.value.code == "REVIEW_QUEUES_WARMING"
     assert refused.value.details["diagnostics"]["review_pass"]["state"] == "partial"

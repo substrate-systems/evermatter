@@ -30,7 +30,8 @@ The held pass holds findings and their coverage only. Everything that decides wh
   pass replaces nothing. The gap before the next pass doubles with each failure in a row.
 - The audit has a deadline well before the pass's limit, and each check stops at it. The pass is then
   held with the checks that finished, and it names the unfinished ones. A read of those alone keeps
-  the request path; any other read answers without them and says so. Such a pass is no failure, but
+  the request path; any other read answers without them and says so. A look-up that misses its item
+  runs them itself before it calls the item missing. Such a pass is no failure, but
   it is never current: each read asks for the next one, which starts after the ordinary gap. A pass in
   which no check finished is abandoned. The activation scan is one walk with no such part to keep.
 - A pass runs in the serving process beside requests, so it waits for a request in flight at the
@@ -159,6 +160,8 @@ class View:
     as_of: str
     #: Whether a background refresh of this pass is due or running.
     refreshing: bool
+    #: Whether something since the pass can have changed what its checks found.
+    stale: bool
     #: The checks that the caller asked for and the pass did not finish.
     unfinished: frozenset[str] = frozenset()
 
@@ -486,6 +489,7 @@ def _view(
         changed=frozenset(changed),
         as_of=held.as_of,
         refreshing=refreshing,
+        stale=generation is None or not _fresh(held, generation),
         unfinished=held.unfinished if wanted is None else held.unfinished & wanted,
     )
 
