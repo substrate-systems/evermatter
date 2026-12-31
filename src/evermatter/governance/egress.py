@@ -7184,8 +7184,10 @@ def what_a_level_opens(level: int) -> str:
     if bound:
         return f"titles and excerpts of up to {bound} characters a page"
     closed = "no title and no text of a page"
-    return closed if level == LEVEL_NONE else (
-        f"{closed}, only a notice that something is withheld, with the scope's name and what its owner wrote for it")
+    if level == LEVEL_NONE:
+        return closed
+    summary = ", or a summary that the owner approved" if level > LEVEL_ABSTRACT else ""
+    return f"{closed}, at most a notice with the scope's name and what its owner wrote for it{summary}"
 
 
 def _excerpt_of(body: str, limit: int = PAGE_EXCERPT_MAX) -> str:

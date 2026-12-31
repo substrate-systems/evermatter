@@ -101,13 +101,14 @@ def test_an_app_cannot_choose_the_id_of_a_standing_grant(vault: Path) -> None:
 
 
 @pytest.mark.parametrize(("level", "opens"), [
-    (6, "which opens whole pages"), (3, "no title and no text of a page, only a notice that something is withheld"),
+    (6, "which opens whole pages"), (4, "wrote for it, or a summary that the owner approved"),
+    (3, "no title and no text of a page, at most a notice with the scope's name and what its owner wrote for it"),
     (0, "which opens no title and no text of a page")])
 def test_a_standing_grant_says_what_its_level_opens(vault: Path, level, opens) -> None:
     """Level 5 and level 6 look alike, though only one of them opens the whole page."""
     _committed_policy(vault)
     outcome = _grant(vault, ceiling=level)["outcome"]
-    assert opens in outcome and ("notice" in outcome) == (level == 3)
+    assert opens in outcome and ("notice" in outcome) == (level in (3, 4))
 
 
 def test_a_rule_on_an_empty_folder_never_says_that_it_opens_nothing(vault: Path) -> None:
@@ -120,8 +121,26 @@ def test_a_rule_on_an_empty_folder_never_says_that_it_opens_nothing(vault: Path)
         vault, operation="propose", principal=owner_principal(), intent="Open what comes later",
         documents={"scopes/later.yaml": yaml.safe_dump(empty), "grants/later.yaml": yaml.safe_dump(grant)})
     assert reply["membership_preview"]["count"] == 0
-    assert "concern no page yet" in reply["outcome"] and "may open more" in reply["outcome"]
+    assert reply["outcome"].endswith("concern no page yet; pages added later follow these rules too")
     assert "nothing more" not in reply["outcome"]
+
+
+def test_a_closed_page_does_not_hide_what_an_empty_folder_opens(vault: Path) -> None:
+    """One counted page that a rule closes read as "opens nothing more", beside a grant on a folder still empty."""
+    page = vault / "Knowledge Base/Notes/Filled/One.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("---\ntype: note\ntitle: One\n---\n# One\n\nText.\n", encoding="utf-8")
+    filled, later = "01ARZ3NDEKTSV4RRFFQ69G5FB8", "01ARZ3NDEKTSV4RRFFQ69G5FB7"
+    documents = {
+        "scopes/filled.yaml": {"id": filled, "name": "Filled", "paths": ["Knowledge Base/Notes/Filled/**"]},
+        "scopes/later.yaml": {"id": later, "name": "Later", "paths": ["Knowledge Base/Notes/Later/**"]},
+        "rules/filled.yaml": {"id": RULE_ID, "scope_ids": [filled], "audience": "external", "ceiling": 0},
+        "grants/later.yaml": {"id": CHOSEN_ID, "scope_ids": [later], "audience": "external", "ceiling": 6}}
+    reply = op_govern_memory(
+        vault, operation="propose", principal=owner_principal(), intent="Close one folder, open what comes later",
+        documents={name: yaml.safe_dump({"governance_version": 1, **body}) for name, body in documents.items()})
+    assert reply["outcome"].endswith(
+        "concern 1 page and would open nothing more than now on it; pages added later follow these rules too")
 
 
 def test_a_proposed_change_is_never_reported_as_saved(vault: Path) -> None:
@@ -151,6 +170,7 @@ def test_a_proposed_change_is_never_reported_as_saved(vault: Path) -> None:
         writer_lease.reset_managers_for_tests()
     assert wider["user_summary"].startswith("Not in force yet: ") and "may open more than now" in wider["user_summary"]
     assert "would open nothing more than now" in narrower["user_summary"]
+    assert all("pages added later follow these rules too" in reply["user_summary"] for reply in (wider, narrower))
     assert "governance.commit" in narrower["next_action"]
     assert ([rule.ceiling for rule in before], [rule.ceiling for rule in after]) == ([1], [0])
     assert committed["user_summary"].startswith("Saved")

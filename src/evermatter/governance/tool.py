@@ -1399,10 +1399,12 @@ def _propose(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
         pages = proposal["membership_preview"]["count"]
         if pages:
             effect = ("may open more than now" if proposal["consequences"]["direction"] == "widening" else
-                      "would open nothing more than now on them")
+                      "would open nothing more than now on " + ("it" if pages == 1 else "them"))
             outcome = f"these proposed rules concern {pages} page{'' if pages == 1 else 's'} and {effect}"
-        else:  # With no page to compare, the direction proves nothing about the pages that come later.
-            outcome = "these proposed rules concern no page yet; pages added later follow them, and that may open more"
+        else:
+            outcome = "these proposed rules concern no page yet"
+        # The direction compares the pages of today, so it proves nothing about a page that comes later.
+        outcome += "; pages added later follow these rules too"
     else:
         outcome = "this would prepare the pages for search again and change no rule"
     return {
