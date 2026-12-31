@@ -318,3 +318,169 @@ def test_note_no_cap50_warning(vault: Path) -> None:
         today=TODAY,
     )
     assert not any("trimmed at cap-50" in w for w in result.warnings)
+
+
+def _activity(number: int) -> str:
+    return f'2026-05-17 — `Notes/Insights/entry-{number}` (insight, mobile via evermatter) — "Entry {number}"'
+
+
+def test_note_keeps_prose_and_extended_items_in_place_when_trimming(vault: Path) -> None:
+    from evermatter import indexes, markdown_regions
+
+    top = vault / "Knowledge Base" / "index.md"
+    cap = indexes.RECENT_ACTIVITY_CAP
+    plain = "".join(f"- {_activity(n)}\n" for n in range(cap - 1))
+    first_trimmed = f"- {_activity(cap - 1)}\n"
+    child = f"- {_activity(cap)}\n  - A child of this entry.\n"
+    continuation = f"- {_activity(cap + 1)}\n\n  A continuation of this entry.\n"
+    trailing = f"- {_activity(cap + 2)} (reviewed by hand)\n"
+    comment = "\n<!-- This comment separates the lists. -->\n\n"
+    manual = "- An independent reminder.\n- 2026-05-17 — A dated reminder.\n"
+    tail = "\n```markdown\n- A sample bullet\n```\n\n## Later\n\nKeep this section.\n"
+    top.write_text(
+        "# Index\n\n## Recent activity\n\n" + plain + first_trimmed
+        + child + comment + continuation + trailing + manual + tail,
+        encoding="utf-8",
+    )
+
+    note_module.note(
+        vault, content="# A field observation\n", note_type="insight",
+        title="A field observation", status="draft", today=TODAY,
+    )
+
+    updated = top.read_text(encoding="utf-8")
+    assert updated.index(f"- {TODAY} — ") < updated.index(plain)
+    assert first_trimmed not in updated
+    assert plain + child + comment + continuation + trailing + manual + tail in updated
+    lines = updated.splitlines()
+    items = {
+        lines[token.map[0]]: lines[token.map[0]:token.map[1]]
+        for token in markdown_regions.BlockStructure(updated).tokens
+        if token.type == "list_item_open" and token.level == 1
+    }
+    assert "  - A child of this entry." in items[f"- {_activity(cap)}"]
+    assert "  A continuation of this entry." in items[f"- {_activity(cap + 1)}"]
+    assert "- An independent reminder." in items
+
+
+@pytest.mark.parametrize("header, marker", [
+    ("### Today", "- "), ("#### Today", "- "),
+    ("### Today", "1. "), ("### Today", "2) "),
+    ("### Today", "* "), ("### Today", "+ "), ("### Today", "  - "),
+])
+def test_replaying_a_reformatted_root_item_under_a_subheading(header: str, marker: str) -> None:
+    from evermatter import indexes
+
+    date, summary = _activity(1).split(" — ", 1)
+    text = f"# Index\n\n## Recent activity\n\n{header}\n\n{marker}{date} — {summary}\n\n## Counts\n"
+    assert indexes._prepend_recent_activity(text, date_iso=date, summary=summary) == (text, None)
+
+
+def test_activity_ignores_nested_items_and_stops_at_a_setext_heading() -> None:
+    from evermatter import indexes
+
+    entry = _activity(1)
+    date, summary = entry.split(" — ", 1)
+    nested = f"- A hand-written parent\n  - {entry}\n"
+    following = f"Another section\n---------------\n\n- {entry}\n"
+    text = f"# Index\n\nRecent activity\n---------------\n\n{nested}\n{following}"
+    changed, _ = indexes._prepend_recent_activity(text, date_iso=date, summary=summary)
+    assert changed == text.replace(nested, f"- {entry}\n{nested}")
+
+
+def _summaries(number: int) -> dict[str, str]:
+    """What each writer says of an entry whose free text holds the marks that its own row uses."""
+    from types import SimpleNamespace
+
+    from evermatter import add, link
+
+    title = f'The "blue" one (no. {number}) — "again"'
+    return {
+        "source": add._activity_summary(
+            rel_source_no_ext=f"Sources/Papers (old)/page-{number}", title=title, source_type="article", tags=["it's", "a]b"]),
+        "entity": link._activity_summary(
+            rel_entity_no_ext=f"Entities/Tools/tool-{number}", name=title, entity_type="tool", fields=(), domain=None, project=None),
+        "note": note_module._activity_summary(
+            definition=SimpleNamespace(project_field=None, fields=(), partition=None, statuses=None), rel_note_no_ext=f"Notes/Insights/page-{number}", title=title,
+            note_type="insight", project=None, projects=None),
+        "evidence": f"`Evidence/Trial (one)/Scans (raw)/{number}.pdf` (evidence, Trial (one)/Scans (raw), mobile via evermatter)",
+        "file": f"`Reference/a `quoted` name {number}` (Tier 2 create)",
+    }
+
+
+@pytest.mark.parametrize("writer", ["source", "entity", "note", "evidence", "file"])
+@pytest.mark.parametrize("package", ["evermatter", "exomem"])
+def test_the_activity_list_stays_within_its_cap_whatever_a_title_holds(
+    monkeypatch: pytest.MonkeyPatch, writer: str, package: str
+) -> None:
+    from evermatter import indexes
+
+    monkeypatch.setattr(indexes, "RECENT_ACTIVITY_CAP", 2)
+    manual = (
+        f'- 2026-05-17 — {_summaries(8)["source"]} → see [[Notes/Plan]]\n'
+        f'- 2026-05-17 — {_summaries(9)["note"]} (reviewed by hand)\n')
+    text = f"# Index\n\n## Recent activity (2025 archive)\n\nOld.\n\n## Recent activity\n\n{manual}"
+    for number in range(4):
+        summary = _summaries(number)[writer].replace("via evermatter", f"via {package}")
+        text, _ = indexes._prepend_recent_activity(text, date_iso="2026-05-17", summary=summary)
+    assert text.count("- 2026-05-17 — ") == 4
+    assert text.endswith(manual)
+    assert "Old.\n\n## Recent activity\n" in text
+
+
+@pytest.mark.parametrize("folder", ["Papers (old)", "Talks: 2024"])
+def test_a_count_row_is_refreshed_whatever_a_folder_is_called(folder: str) -> None:
+    from evermatter import indexes
+
+    text = "# Index\n\n## Counts\n\n- Sources: 0  \n- Notes: 1 \n"
+    for total in (1, 2, 3):
+        text, _ = indexes._patch_top_index(text, sources_counts={"Articles": 2, folder: total}, notes_counts={"insight": total})
+    assert text == f"# Index\n\n## Counts\n\n- Sources: 5 (articles: 2, {folder.lower()}: 3)\n- Notes: 3\n"
+
+
+def test_note_refreshes_sources_only_in_counts_and_preserves_line_endings(vault: Path) -> None:
+    top = vault / "Knowledge Base" / "index.md"
+    manual = f"- {_activity(1)}\r\n- Sources: read the field notes\n- {_activity(2)}\r\n"
+    fenced = "```text\r\n- Sources: 999\r\n```\r\n"
+    top.write_bytes((
+        "# Index\r\n\r\n## Recent activity\r\n\r\n" + manual
+        + "\r\nCounts\r\n------\r\n\r\n" + fenced + "\r\n- Sources: 888\r\n"
+    ).encode())
+
+    note_module.note(
+        vault, content="# A field observation\n", note_type="insight",
+        title="A field observation", status="draft", today=TODAY,
+    )
+
+    written = top.read_bytes()
+    assert manual.encode() in written
+    assert fenced.encode() in written
+    assert b"- Sources: 888" not in written
+    counts = written.split(b"Counts\r\n------\r\n", 1)[1]
+    assert b"- Sources: " in counts.split(fenced.encode(), 1)[1]
+    assert counts.replace(b"\r\n", b"").count(b"\n") == 0
+
+
+def test_a_batch_parses_the_index_once_and_trims_in_write_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    from evermatter import indexes, markdown_regions
+
+    monkeypatch.setattr(indexes, "RECENT_ACTIVITY_CAP", 2)
+    entries = [tuple(_activity(n).split(" — ", 1)) for n in (1, 2, 1, 3, 1)]
+    original = f"## Recent activity\n\n- {_activity(0)}\n\n## Counts\n\n- Sources: 0\n"
+    sequential = original
+    for date, summary in entries:
+        sequential, _ = indexes._update_top_index(
+            sequential, counts={"Articles": 2}, date_iso=date, activity_summary=summary,
+        )
+    parse = markdown_regions._BLOCK_PARSER.parse
+    parsed = []
+
+    def count_parse(text, *args, **kwargs):
+        parsed.append(text)
+        return parse(text, *args, **kwargs)
+
+    monkeypatch.setattr(markdown_regions._BLOCK_PARSER, "parse", count_parse)
+    batched, _ = indexes._patch_top_index(original, entries=entries, sources_counts={"Articles": 2})
+    assert batched == sequential
+    assert f"- {_activity(1)}\n- {_activity(3)}\n" in batched
+    assert parsed == [original]
