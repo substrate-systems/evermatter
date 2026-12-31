@@ -23,7 +23,7 @@ None.
 
 ## Impact
 
-The run stops one cell, and the plan says for how long. Each case has one wait after the first approval, of 24 hours with an established second factor and of seven days without one. The normal restore history starts at the clean backup after a successful run. Launch for each storage mode, files or store, depends on a disposable rehearsal. Production runs require permission for that run.
+The run stops one cell, and the plan says for how long. An approval has a wait, of 24 hours with an established second factor and of seven days without one, and it runs again when a later plan removes more than the approved one. The normal restore history starts at the clean backup after a successful run. Launch for each storage mode, files or store, depends on a disposable rehearsal. Production runs require permission for that run.
 
 ## Out of scope
 

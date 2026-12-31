@@ -45,17 +45,27 @@ The account holder SHALL name the item, the recipients and the answers in a note
 
 ### Requirement: An approval waits before the item goes
 
-Apply SHALL wait once in a case, from the first approval: 24 hours with a second factor that is at least seven days older than the request, and otherwise seven days. The account's address SHALL hear of each approval.
+Apply SHALL wait after an approval: 24 hours with a second factor that is at least seven days older than the request, and otherwise seven days. The wait SHALL cover everything that goes. When a later plan removes anything that the approved list lacks, the wait SHALL run again from the approval of that plan. The account's address SHALL hear of each approval.
 
 #### Scenario: Somebody who holds the mailbox signs in too
 
 - **WHEN** the account has no second factor, or one added in the seven days before the request, and an approval arrives
 - **THEN** the account holder has seven days in which deleting the request note, or a mail, stops the run
 
-#### Scenario: A page changes during the wait
+#### Scenario: A page that stays changes during the wait
 
-- **WHEN** a listed place changed after the first approval
-- **THEN** the last plan shows that line as open, and after its answer and approval apply starts without a second wait
+- **WHEN** a listed place changed after the first approval, and the owner answers that it may stay
+- **THEN** apply needs the approval of the last plan and no second wait
+
+#### Scenario: The item is filled with other words during the wait
+
+- **WHEN** somebody edits the item after the first approval, so that it shares words with other pages, and answers for each of them that it goes
+- **THEN** the last plan names them as new in the list of what goes, and the wait runs again in full from its approval
+
+#### Scenario: One more place goes
+
+- **WHEN** a later plan drops a voice profile, empties a collection or removes a copy that the first approved list lacks
+- **THEN** the wait runs again in full
 
 #### Scenario: The request note names another item
 
@@ -74,6 +84,16 @@ The titles, paths and words of the plan SHALL be encrypted inside the pod to the
 #### Scenario: The account holder supplied no recipient
 
 - **WHEN** the request note has none
+- **THEN** the plan stops before it reads anything else
+
+#### Scenario: A saved page has a title that looks like an answer
+
+- **WHEN** the title of a listed page holds line breaks, control characters or the words of an answer
+- **THEN** the owner's part shows it as one quoted title, and no line of the plan is hidden or added
+
+#### Scenario: The recipient is the operator's own
+
+- **WHEN** the request note names a recipient that belongs to the operator, or one that is not an age X25519 recipient
 - **THEN** the plan stops before it reads anything else
 
 #### Scenario: The owner answers a line
@@ -156,7 +176,7 @@ A searched phrase SHALL be a run of eight words of the item's text after normali
 
 ### Requirement: The owner answers for every place that shares text with the item
 
-The plan SHALL list every place outside the item that holds a searched phrase, with the words. No rule and no date SHALL leave a place out, except saved replies and served context, which are removed. The owner SHALL answer for each: it goes, it may stay as their own text or as a separate filing, or they keep the quote and the plan refuses. The approved digest SHALL cover the answers.
+The plan SHALL list every place outside the item that holds a searched phrase, with the words. No rule and no date SHALL leave a place out, except saved replies and served context, which are removed. The owner SHALL answer for each: it goes, it may stay as their own text or as a separate filing, or they keep the quote and the plan refuses. The approved digest SHALL cover the answers, and the owner's part SHALL show each answer as the run read it, beginning with everything that goes.
 
 #### Scenario: The item quotes an older page of the owner
 
@@ -172,6 +192,11 @@ The plan SHALL list every place outside the item that holds a searched phrase, w
 
 - **WHEN** the owner answered for all places but one
 - **THEN** apply does not start
+
+#### Scenario: Another app changes an answer before the approval
+
+- **WHEN** the owner wrote that a place may stay, and an app changed that answer to "it goes" before the next plan
+- **THEN** the owner's part names the place at its beginning, among what goes, above the digest that it asks the owner to send
 
 #### Scenario: An answer changes after the approval
 
@@ -288,17 +313,22 @@ After verifying the clean backup, the Job SHALL forget all other snapshots, incl
 
 ### Requirement: Every copy that the run makes has an end
 
-The run SHALL name each copy that it makes, delete it at a named step and verify that it is gone. The expiry date SHALL cover the longest time that a deleted copy can remain in a snapshot. The case SHALL stay open while a copy is left.
+The run SHALL name each copy that it makes, delete it at a named step and verify that it is gone. No phase SHALL write content of the account to a node's own disk. The expiry date SHALL cover the longest time that a deleted copy can remain in a snapshot. The case SHALL stay open while a copy is left.
 
 #### Scenario: A plan is given up
 
 - **WHEN** the owner decides against the removal after a plan
-- **THEN** the request, both parts of the plan and every scratch copy are deleted
+- **THEN** the request, both parts of the plan and every scratch copy are deleted, and the same happens 30 days after a plan was sent that nobody answered
 
 #### Scenario: A run stops in the middle
 
 - **WHEN** a step fails before the cell serves from the new volume
 - **THEN** the new volume and every list that the run wrote are deleted, and the cell serves from the old one
+
+#### Scenario: Somebody searches the node after a run
+
+- **WHEN** a plan and a run have ended and the node's own disk is searched for marked words of the item
+- **THEN** none is found, because temporary files were in memory or on the scratch volume that the run destroyed
 
 #### Scenario: A scratch copy is left
 
@@ -325,13 +355,18 @@ The operator SHALL retain the opaque item reference, reason code, requester, dat
 
 #### Scenario: Every later copy is lost
 
-- **WHEN** only a copy from before one or more removals is left, and the account holder agrees by a proven mail that names each of those items
+- **WHEN** only a copy from before one or more removals is left, and the account holder agrees by a proven mail that names each of those items and repeats the code of the question
 - **THEN** the restore opens with them, their cases are recorded as undone by the owner, and a new request can remove an item again
 
 #### Scenario: The account holder does not agree
 
 - **WHEN** only a copy from before the removal is left, and the account holder refuses
 - **THEN** a refusal without a proven sender does not count, the copy stays closed, and the account holder can take the refusal back until the copy ends
+
+#### Scenario: The account holder wants the last copy gone sooner
+
+- **WHEN** a proven refusal asks for the copy to go before its last day
+- **THEN** it goes seven days after the account's address was told, and a mail in that time stops it
 
 #### Scenario: The account holder does not answer
 
@@ -340,13 +375,18 @@ The operator SHALL retain the opaque item reference, reason code, requester, dat
 
 #### Scenario: The account never removed anything
 
-- **WHEN** a manual recovery starts, and a complete case table or a complete export store holds no case of the account
+- **WHEN** a manual recovery starts, and a complete case table or a complete export store, neither brought back from an older copy since the date of the backup copy, holds no case of the account
 - **THEN** the recovery goes on
 
 #### Scenario: The case record cannot be read
 
 - **WHEN** a manual recovery starts, and neither the case table nor the export store proves that it is complete
-- **THEN** nothing is decrypted until one of them does or, when both are lost for good, until the account holder says by a proven mail that no item was removed since that copy
+- **THEN** nothing is decrypted until one of them does or, when both are lost for good, until the account holder says by a proven mail with the code of the question that no item was removed since that copy
+
+#### Scenario: The export store is older than a removal
+
+- **WHEN** the export store was itself brought back from an older copy after the date of the backup copy
+- **THEN** it does not count as proof that there is no case, however complete it looks
 
 #### Scenario: The control database is older than a removal
 
