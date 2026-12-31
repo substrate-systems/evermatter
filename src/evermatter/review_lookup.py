@@ -19,6 +19,8 @@ class Unread:
     why: str = ""
     #: What helps where the same call would end the same way. Empty where a retry can succeed soon.
     fix: str = ""
+    #: The held pass did not finish a check that this read asked for, so no list can hold its items yet.
+    unfinished: bool = False
 
 
 #: Pages were committed that the rows or entries behind a queue do not hold yet.
@@ -28,6 +30,8 @@ INDEXING = Unread("Recently saved pages are still being indexed.")
 @dataclass
 class Lookup:
     unread: Unread | None = None
+    #: Whether a reason said `unfinished`, also when another one was kept.
+    unfinished: bool = False
 
 
 _LOOKUP: ContextVar[Lookup | None] = ContextVar("evermatter_review_lookup", default=None)
@@ -55,7 +59,10 @@ def lookup() -> Iterator[Lookup]:
 def note_unread(reason: Unread) -> None:
     """Keep the first reason. One that a retry can end wins, as the retry then tells what remains."""
     state = _LOOKUP.get()
-    if state is not None and (state.unread is None or state.unread.fix and not reason.fix):
+    if state is None:
+        return
+    state.unfinished |= reason.unfinished
+    if state.unread is None or state.unread.fix and not reason.fix:
         state.unread = reason
 
 

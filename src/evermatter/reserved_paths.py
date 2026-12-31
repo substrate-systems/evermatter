@@ -5220,8 +5220,8 @@ def _baseline_identity_catalogue(vault_root: Path, *, background: bool = False) 
         return built
 
     # A follower's budget is one deadline across its waits, set when it first follows. When the leader's
-    # own stop ended the build, a follower with no request budget (a background caller) claims the
-    # build. One with a request budget never walks past its deadline, as on base: it follows the next
+    # own stop ended the build, a background caller (no request budget, or a bulk pass) claims the
+    # build. Any other with a request budget never walks past its deadline, as on base: it follows the next
     # leader, or takes the unavailable outcome when there is none.
     deadline: float | None = None
     may_lead = True
@@ -5254,7 +5254,7 @@ def _baseline_identity_catalogue(vault_root: Path, *, background: bool = False) 
                 followed = _await_baseline_flight(flight, max(0.0, deadline - time.monotonic()))
                 if followed is not None:
                     return followed
-                may_lead = request_budget.current() is None
+                may_lead = request_budget.current() is None or foreground_priority.in_bulk()
                 continue
 
             flight.catalogue = _build_baseline_identity_catalogue(vault_root, background=background)

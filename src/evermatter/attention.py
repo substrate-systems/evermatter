@@ -25,7 +25,7 @@ import logging
 import os
 from collections import Counter
 from collections.abc import Collection, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -268,9 +268,9 @@ class AttentionReport:
 def _held_pass(vault_root: Path, part: str, **selection: Any) -> review_pass.View | None:
     """The held pass that answers this read, or None where the read runs its own."""
     held = review_pass.view(vault_root, part, **selection)
-    if held is not None and (held.refreshing or held.changed):
-        # A page written after the pass can hold an item that the pass does not list.
-        review_lookup.note_unread(review_lookup.Unread())
+    if held is not None and (held.refreshing or held.changed or held.unfinished):
+        # A page written after the pass, or a check that it did not finish, can hold an item that it does not list.
+        review_lookup.note_unread(review_lookup.Unread(unfinished=bool(held.unfinished)))
     return held
 
 
@@ -582,11 +582,14 @@ def attention(
         ),
         held,
     )
-    # Coverage is "unknown" also for a check that has nothing to compare with yet. Only one that the call's time cut
-    # short, or left out, makes the listing incomplete.
-    spent = request_budget.current() if held is None else None
-    cut = {*spent.skipped, *spent.truncated} if spent is not None else set()
-    unfinished = [name for name in audited if f"audit.{name}" in cut]
+    # Coverage is "unknown" also for a check that has nothing to compare with yet. Only one that the time of the call,
+    # or of the held pass, cut short or left out makes the listing incomplete.
+    if held is not None:
+        unfinished = audited & held.unfinished
+    else:
+        spent = request_budget.current()
+        cut = {*spent.skipped, *spent.truncated} if spent is not None else set()
+        unfinished = {name for name in audited if f"audit.{name}" in cut}
     if unfinished:
         report.total = report.truncated = report.all_total = report.state_summary = None
         report.user_summary = _unfinished_summary(vault_root, len(unfinished), len(audited), report.shown)
@@ -1093,11 +1096,21 @@ def item_by_ref(
     expected_fingerprint: str | None = None,
     today=None,
 ) -> AttentionItem:
-    """Resolve one current review item by its stable review reference, within the request budget."""
-    with whole_lookup(vault_root):
-        return _resolve_item_by_ref(
-            vault_root, reference, expected_fingerprint=expected_fingerprint, today=today
-        )
+    """Resolve one current review item by its stable review reference, within the request budget.
+
+    An item that no list holds is refused as warming, never as missing, while the held pass has a check
+    that it did not finish.
+    """
+    outer = review_lookup.current()
+    with whole_lookup(vault_root), review_lookup.lookup() if outer is None else nullcontext(outer) as seen:
+        try:
+            return _resolve_item_by_ref(
+                vault_root, reference, expected_fingerprint=expected_fingerprint, today=today
+            )
+        except ValueError as error:
+            if seen.unfinished and str(error).startswith("REVIEW_ITEM_NOT_FOUND"):
+                raise queues_warming(vault_root) from None
+            raise
 
 
 def continue_unit_referrers(vault_root: Path, reference: str, continuation: str) -> dict:
@@ -1241,6 +1254,7 @@ def queues_warming(vault_root: Path, unread: review_lookup.Unread | None = None)
             review_pass.ABANDONED: "The last review pass was abandoned at its time limit",
             review_pass.FAILED: "The last review pass failed",
             review_pass.STALE: "The held review pass predates the latest change",
+            review_pass.PARTIAL: "The last review pass did not finish every check",
         }.get(reading.state, "No review pass is held")
         why = f"{ended}. The next can start in {wait}."
         summary = (

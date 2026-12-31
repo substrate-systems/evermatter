@@ -654,7 +654,7 @@ def audit(
     status_basis: lifecycle_statuses.Basis | None = None,
     source_context: bool = True,
     budget: request_budget.RequestBudget | None = None,
-    collect_counts: bool = False,
+    collect_counts: bool | None = None,
     enrich_sensing: bool = True,
 ) -> AuditReport:
     """Scan the KB and return a structured findings report.
@@ -662,7 +662,8 @@ def audit(
     `categories` filters which checks to run (default: all). Read-only.
     `today` is dependency-injectable for tests (used by unprocessed-source aging).
     `source_context=False` builds no reader context on an unprocessed-source finding.
-    `collect_counts` exposes check coverage even when running without a request budget.
+    `collect_counts` exposes the coverage of every check. The default does so under a budget; True does it
+    without one too, and False only names the checks that a budget cut.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     selected = set(categories) if categories else set(ALL_CATEGORIES)
@@ -683,8 +684,9 @@ def audit(
     release = _AUDIT_RELEASE_DEFAULT
     # An explicit entity-recurrence sweep reads only the pages that changed since the last one.
     from_store = selected == {"entity_recurrence"}
-    find_unreadable = collect_counts
-    collect_counts = collect_counts or budget is not None
+    find_unreadable = bool(collect_counts)
+    if collect_counts is None:
+        collect_counts = budget is not None
     corpus_complete = True
     unreadable: list[str] = []
     pages = []

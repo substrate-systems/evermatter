@@ -54,13 +54,15 @@ The ids of a restricted audience SHALL bind only from the queues that it can rea
 
 ### Requirement: Review listings read a held review pass
 
-For an unrestricted caller, the attention and activation views SHALL take their review findings from a pass that the service holds in process memory, per vault. An unrestricted caller is a bound caller from whom the release rules can withhold no page. The service SHALL store no row and no file for the pass. Filtering, ranking, review state and release decisions SHALL run in each request on copies of the held findings. A held pass SHALL be current while the vault's change generation, the UTC day and a maximum age hold.
+For an unrestricted caller, the attention and activation views SHALL take their review findings from a pass that the service holds in process memory, per vault. An unrestricted caller is a bound caller from whom the release rules can withhold no page. The service SHALL store no row and no file for the pass. Filtering, ranking, review state and release decisions SHALL run in each request on copies of the held findings. A held pass that finished every check SHALL be current while the vault's change generation, the UTC day and a maximum age hold.
 
 Only the background worker of the serving runtime SHALL run a pass. A request SHALL never run one. A read with no held pass SHALL run its own audit of its own categories, as before, and SHALL ask the worker for a pass.
 
 A read of a stale pass SHALL answer from it and ask for one background refresh. The stale answer SHALL drop the items of a page that no longer exists and the due items that the due-state projection no longer holds, and it SHALL mark with `page_changed` the items of a page that changed after the pass. When the due-state projection cannot be read, the stale answer SHALL keep the due items. The listing reply SHALL carry the pass time as `as_of` and SHALL say in `refreshing` whether a pass is due or running.
 
 The worker SHALL run a pass when a read asks for one, and SHALL run the first pass of the process once the service has been quiet. Nothing else SHALL start a pass. Two passes SHALL start at least a set multiple of the last pass's duration apart, and that gap SHALL double with each failure in a row. A failed pass SHALL replace nothing. After a failed pass, a read of a stale pass SHALL keep the request path until a pass succeeds.
+
+The audit of a pass SHALL stop its checks at a deadline before the pass's limit. The service SHALL then hold the findings of the checks that finished, together with the names of the others. A listing from such a pass SHALL say that it is not complete and SHALL give no totals when a check that it asked for did not finish. A read whose checks all did not finish SHALL keep the request path. A look-up that finds no item while such a check is unfinished SHALL be refused as `REVIEW_QUEUES_WARMING`, never as missing. Such a pass SHALL count as no failure and SHALL never be current. A pass in which no check finished SHALL count as failed.
 
 A decision on an item whose page changed after the pass SHALL be refused with `REVIEW_ITEM_CHANGED`.
 
@@ -102,6 +104,12 @@ A decision that binds an id from the review queues SHALL read each queue whole a
 
 - **WHEN** a held pass is stale, because a page changed or the pass is older than the maximum age
 - **THEN** the service runs no background pass until a listing reads the held pass
+
+#### Scenario: A pass that ran out of time keeps what it finished
+
+- **WHEN** the audit of a pass reaches its deadline after some checks finished
+- **THEN** a listing shows the items of those checks, says that it is not complete and gives no totals
+- **AND** a further pass runs after a listing asks, once the ordinary gap has passed
 
 #### Scenario: A failed pass is tried again only when a listing asks
 

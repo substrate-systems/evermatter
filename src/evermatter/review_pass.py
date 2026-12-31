@@ -28,13 +28,19 @@ The held pass holds findings and their coverage only. Everything that decides wh
   renewed, and a failed pass is not tried again until a read asks.
 - A pass runs every review category in one audit, so one failing check fails the pass. A failed
   pass replaces nothing. The gap before the next pass doubles with each failure in a row.
+- The audit has a deadline well before the pass's limit, and each check stops at it. The pass is then
+  held with the checks that finished, and it names the unfinished ones. A read of those alone keeps
+  the request path; any other read answers without them and says so. Such a pass is no failure, but
+  it is never current: each read asks for the next one, which starts after the ordinary gap. A pass in
+  which no check finished is abandoned. The activation scan is one walk with no such part to keep.
 - A pass runs in the serving process beside requests, so it waits for a request in flight at the
   units of its work (`foreground_priority.bulk`). It only waits: the findings are those of a pass
   that no request met.
 - A process with no refresh worker (a stdio server, the CLI, a standby) and a vault with no live
   change generation hold nothing.
 - `status` says where the pass stands, for a lookup that no held pass answered: none yet, running,
-  failed, abandoned at its limit, or not kept in this process, and when the worker may try next.
+  failed, abandoned at its limit, held in part, or not kept in this process, and when the worker may
+  try next.
 """
 
 from __future__ import annotations
@@ -82,6 +88,9 @@ _HELD_CAP = 16
 _FAILED_PASS_SECONDS = 1.0
 #: The gap stops doubling after this many failures in a row.
 _GAP_DOUBLINGS = 6
+#: The share of the limit after which the audit stops its checks. The rest is for a check that sees its
+#: deadline late: at the limit itself the whole pass is lost.
+_AUDIT_SHARE = 0.8
 
 
 def _setting(name: str, default: float) -> float:
@@ -134,6 +143,8 @@ class _Pass:
     pages: dict[str, str]
     #: `(category, path)` of each due finding that the due-state projection held after the pass.
     projected: frozenset[tuple[str, str]]
+    #: The checks that the audit's deadline cut or left out.
+    unfinished: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -148,6 +159,8 @@ class View:
     as_of: str
     #: Whether a background refresh of this pass is due or running.
     refreshing: bool
+    #: The checks that the caller asked for and the pass did not finish.
+    unfinished: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -198,7 +211,8 @@ def view(
     """The findings of the held `part` pass for this caller, or None to keep the request path.
 
     `categories` keeps the findings of those categories only. This never runs a pass: with no
-    pass held it asks the worker for one, and the request runs its own audit as before.
+    pass held it asks the worker for one, and the request runs its own audit as before. So it does
+    when the held pass finished none of `categories`.
     """
     if not _unrestricted(vault_root):
         return None
@@ -218,16 +232,20 @@ def view(
         return None
     if not _current(held, generation):
         _ask(worker, key)
-        if last is not None and last.failures:
+        if last is not None and last.failures and not _fresh(held, generation):
             # The last pass failed, so this one would stay stale: answer as before.
             return None
     wanted = None if categories is None else frozenset(categories)
+    if wanted and wanted <= held.unfinished:
+        return None
     return _view(vault_root, key, held, wanted, generation)
 
 
 #: Where a pass stands (`Status.state`). `FAILED` and `ABANDONED` are also how a pass ended.
 HELD = "held"
 STALE = "stale"
+#: The held pass has checks that it did not finish.
+PARTIAL = "partial"
 NONE_YET = "none"
 RUNNING = "running"
 #: This process keeps no pass for the vault: no worker serves it, or the vault has no change generation.
@@ -327,7 +345,7 @@ def _part_status(
     if last is not None and last.failures:
         state = last.outcome
     elif held is not None:
-        state = HELD if _current(held, generation) else STALE
+        state = HELD if _current(held, generation) else PARTIAL if held.unfinished else STALE
     else:
         state = NONE_YET
     return Status(state, serves, wait, None, limit)
@@ -362,6 +380,11 @@ def _canonical(vault_root: Path) -> str:
 
 
 def _current(held: _Pass, generation: int) -> bool:
+    return not held.unfinished and _fresh(held, generation)
+
+
+def _fresh(held: _Pass, generation: int) -> bool:
+    """Whether nothing since the pass can have changed what its finished checks found."""
     return (
         held.generation == generation
         and held.day == dt.datetime.now(dt.UTC).date()
@@ -376,18 +399,28 @@ def _compute(vault_root: Path, key: tuple, generation: int) -> _Pass:
     now = dt.datetime.now(dt.UTC)
     live = dreamer_delta.all_signatures(vault_root) or {}
     fields: dict[str, Any] = {"part": part}
+    unfinished: frozenset[str] = frozenset()
     # The span's time counts the waits for requests; `waited_ms` lets a later comparison take them apart.
     with call_spans.span("review_pass.compute", fields), foreground_priority.recording_waits(fields):
         if part == AUDIT:
             from . import attention, audit
 
+            checks = frozenset(attention._TRIAGEABLE_CATEGORIES)
+            budget = request_budget.RequestBudget(seconds=_AUDIT_SHARE * limit_seconds())
             report = audit.audit(
-                vault_root,
-                categories=sorted(attention._TRIAGEABLE_CATEGORIES),
-                today=now.date(),
-                now=now,
+                vault_root, categories=sorted(checks), today=now.date(), now=now, budget=budget,
+                collect_counts=False,  # a pass that nothing cut reads like an audit without a budget
             )
             findings, coverage = report.findings, (report.metadata or {}).get("coverage")
+            cut = {*budget.skipped, *budget.truncated}
+            unfinished = frozenset(name for name in checks if f"audit.{name}" in cut)
+            if unfinished == checks:
+                raise request_budget.ReadBudgetExhausted()
+            if unfinished:
+                log.warning(
+                    "review pass ended at its deadline; %d of %d checks did not finish: %s",
+                    len(unfinished), len(checks), ", ".join(sorted(unfinished)),
+                )
         else:
             from . import activation
 
@@ -408,6 +441,7 @@ def _compute(vault_root: Path, key: tuple, generation: int) -> _Pass:
         started=started,
         pages=pages,
         projected=_projected(vault_root, findings),
+        unfinished=unfinished,
     )
 
 
@@ -452,6 +486,7 @@ def _view(
         changed=frozenset(changed),
         as_of=held.as_of,
         refreshing=refreshing,
+        unfinished=held.unfinished if wanted is None else held.unfinished & wanted,
     )
 
 
@@ -702,13 +737,13 @@ def _refresh(worker: _Worker, key: tuple) -> None:
         if cancel.is_set():
             log.warning("review pass took longer than %.0f s; abandoned", limit_seconds())
             fresh, outcome = None, ABANDONED
-    except foreground_priority.BulkCancelled:
+    except (foreground_priority.BulkCancelled, request_budget.ReadBudgetExhausted):
+        # The limit, a stop, or an audit deadline that came before any check finished.
         outcome = ABANDONED
-        # The pass now sees the limit at its next unit, so the limit ends it here as often as a stop does.
         if worker.stop.is_set():
             log.info("review pass abandoned")
         else:
-            log.warning("review pass took longer than %.0f s; abandoned", limit_seconds())
+            log.warning("review pass ran out of time (limit %.0f s); abandoned", limit_seconds())
     except Exception:  # noqa: BLE001 - a failed pass keeps the held one; a read asks for the next
         log.warning("review pass failed; the held pass stays", exc_info=True)
     finally:
