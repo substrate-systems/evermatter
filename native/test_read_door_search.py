@@ -192,16 +192,13 @@ def test_the_listed_names_stand_beside_a_transcript_from_either_process(service)
     }
     listed = "schema_version: 1\nentries:\n  term-00: {label: Dredjer Vane}\n"
     terms.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        for text, sign in ((listed, "Dredjer Vane"), (listed.replace("}", ""), '"unchecked":true')):
-            terms.write_text(text, encoding="utf-8")
-            pages.followed(service, terms)
-            replies = same_from_both(service, calls, ON, ready=names_read(service))
-            for name, reply in replies.items():
-                assert sign in reply[2].replace("\\", "").replace(" true", "true"), (name, reply[2][:2000])
-    finally:
-        terms.unlink()
-    pages.followed(service, terms)
+    # The valid list comes last and stays: it changes only a reply that holds a recording's words.
+    for text, sign in ((listed.replace("}", ""), '"unchecked":true'), (listed, "Dredjer Vane")):
+        terms.write_text(text, encoding="utf-8")
+        pages.followed(service, terms)
+        replies = same_from_both(service, calls, ON, ready=names_read(service))
+        for name, reply in replies.items():
+            assert sign in reply[2].replace("\\", "").replace(" true", "true"), (name, reply[2][:2000])
 
 
 def test_a_folder_that_the_owner_closes_leaves_the_search_at_once(service):
