@@ -22269,6 +22269,14 @@ CLOUD_SURFACE_EXCLUSIONS = MappingProxyType(
                 lifted_when="the cell selects the frame or image-view engine",
             ),
             SurfaceExclusion(
+                command="manage_faces",
+                reason=(
+                    "Evermatter Cloud recognises people in pictures only on a server that its operator enables, and "
+                    "the list is the same on all."
+                ),
+                lifted_when="every Cloud server recognises people in pictures",
+            ),
+            SurfaceExclusion(
                 command="approve_procedure",
                 reason=(
                     "An approval is checked with a key that the owner keeps and backs up "
