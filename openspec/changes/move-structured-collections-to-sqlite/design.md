@@ -1240,7 +1240,7 @@ An agent write landing in any of those gaps would rename staging over a human's 
 
 **Every publish is check-then-swap.** This covers asynchronous item, manifest and aggregate views and synchronous held views alike:
 1. Atomically rename the current view to a target-adjacent aside name (`.<name>.exomem-aside-<txn>`).
-2. Install staging at the view path with **no-clobber** semantics: `link` then unlink staging on POSIX, `MoveFileEx` without `REPLACE_EXISTING` on Windows (`renameat2(RENAME_NOREPLACE)` where available). A file that an editor created in the gap between the two renames is therefore never replaced. The install fails, and that file is treated exactly like a changed aside (step 4).
+2. Install staging at the view path with **no-clobber** semantics: `renameat2(RENAME_NOREPLACE)` or its equivalent on POSIX, `MoveFileEx` without `REPLACE_EXISTING` on Windows. A filesystem without that rename cannot hold a vault. The file never has two names, because a guarded read refuses such a file. A file that an editor created in the gap between the two renames is therefore never replaced. The install fails, and that file is treated exactly like a changed aside (step 4).
 3. Hash the aside copy.
 4. Compare the hash:
    - If it equals the view's expected on-disk hash (`published_sha256`, or `pending_sha256` when a previous install completed without being recorded, see A7), delete the aside.
