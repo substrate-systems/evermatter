@@ -1086,10 +1086,16 @@ def test_a_query_waits_for_the_saves_of_its_login_and_python_answers_when_they_t
     reply = {"collection_id": CID, "rows": [], "truncated": False}
 
     client_saves.publish(vault, [mine, others])
-    done = threading.Timer(0.3, client_saves.publish, (vault, [others]))
-    done.start()
+    confirmed = threading.Event()
+
+    def confirm() -> None:
+        # Set first: the publish frees the query, which may be answered before this function returns.
+        confirmed.set()
+        client_saves.publish(vault, [others])
+
+    threading.Timer(0.3, confirm).start()
     assert ask("record_memory", QUERY, reply)[0] == "served"
-    assert done.finished.is_set(), "the query waited for its own login's save"
+    assert confirmed.is_set(), "the query waited for its own login's save"
 
     client_saves.publish(vault, [mine, others])
     ask.frames.clear()
