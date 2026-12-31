@@ -198,6 +198,19 @@ def test_typo_within_distance_2_blocks_registration(vault: Path) -> None:
     assert not yaml_path.exists()
 
 
+def test_a_short_new_key_two_edits_away_is_a_word_of_its_own(vault: Path) -> None:
+    """Defect: two edits turn any short word into another, so a short new project read as a typo of a known one."""
+    key, folder, was_new = project_keys_module.register_project_key(vault, "wool")
+
+    assert was_new and (key, folder) == ("wool", "Wool")
+    for slip in ("wok", "wrok"):
+        with pytest.raises(project_keys_module.ProjectKeyTypoError) as refused:
+            project_keys_module.register_project_key(vault, slip)
+        assert refused.value.close_match == "work"
+        # The refusal names what to send, never a file that an agent in a chat cannot edit.
+        assert "Send 'work'" in str(refused.value) and ".yaml" not in str(refused.value)
+
+
 def test_typo_distance_3_or_more_registers_silently(vault: Path) -> None:
     """A clearly-new key (distance 3+) goes through without challenge."""
     key, folder, was_new = project_keys_module.register_project_key(

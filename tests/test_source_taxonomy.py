@@ -208,9 +208,53 @@ def test_a_near_miss_kind_is_refused_and_names_its_correction(
     with pytest.raises(st.TaxonomyTypoError) as exc:
         taxonomy.resolve_kind("articl")
     assert exc.value.close_match == "article"
-    assert "source-taxonomy.yaml" in str(exc.value)
+    # Both ways on are calls that an agent in a chat can send: the known kind, or the save of the new one.
+    assert "Send 'article'" in str(exc.value) and "source-kinds" in str(exc.value)
+    assert ".yaml" not in str(exc.value)
     with pytest.raises(add_module.AddError):
         _capture(vault, source_schema, source_type="articl", title="Typo kind")
+
+
+@pytest.mark.parametrize("kind", ["plan", "boat", "lab-article"])
+def test_a_new_kind_that_is_a_word_of_its_own_is_saved(
+    vault: Path, source_schema: schema_module.SourceSchema, kind: str
+) -> None:
+    """Defect: any kind within two edits of a known one was refused, so the short word `plan` read as `law`."""
+    _capture(vault, source_schema, source_type="law", title="Tenancy act")
+
+    result = _capture(vault, source_schema, source_type=kind, title="Greenhouse layout")
+
+    assert _frontmatter(vault, result.path)["source_type"] == kind
+
+
+@pytest.mark.parametrize(("typed", "meant"), [
+    ("bok", "book"), ("boko", "book"), ("artcle", "article"), ("artcile", "article"), ("corespondance", "correspondence"),
+])
+def test_a_slip_in_a_known_kind_is_still_refused(typed: str, meant: str) -> None:
+    with pytest.raises(st.TaxonomyTypoError) as refused:
+        st.core_taxonomy().resolve_kind(typed)
+
+    assert refused.value.close_match == meant
+
+
+def test_a_kind_close_to_a_known_one_is_saved_after_the_call_that_its_refusal_names(
+    vault: Path, source_schema: schema_module.SourceSchema
+) -> None:
+    """The refusal promises that a distinct kind has a way in, so the call that it names must open it."""
+    from evermatter import commands
+    from evermatter.governance import principal
+
+    with pytest.raises(add_module.AddError) as refused:
+        _capture(vault, source_schema, source_type="articlet", title="A small article")
+    assert "source-kinds" in refused.value.reason
+    seen = commands.op_schema_memory(vault, subject="source-kinds", operation="inspect")
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        commands.op_schema_memory(
+            vault, subject="source-kinds", operation="save", expected_hash=seen["content_hash"],
+            why="a kind of its own", proposal={"upsert": {"articlet": {"label": "Articlet"}}})
+
+    result = _capture(vault, source_schema, source_type="articlet", title="A small article")
+    assert _frontmatter(vault, result.path)["source_type"] == "articlet"
 
 
 def test_a_near_miss_domain_warns_instead_of_refusing(

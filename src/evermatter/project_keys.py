@@ -676,7 +676,8 @@ class ProjectKeyTypoError(InvalidProjectKeyError):
 
     The caller's natural response is to re-call with the suggested key
     instead — an LLM agent sees `close_match` in the error and self-corrects.
-    Hand-edit YAML if the new key really is a deliberate new concept.
+    No tool registers a key this close to another, so a deliberate new project
+    takes a key that is further away.
     """
 
     def __init__(self, key: str, close_match: str, distance: int):
@@ -685,9 +686,9 @@ class ProjectKeyTypoError(InvalidProjectKeyError):
         self.distance = distance
         super().__init__(
             f"project key {key!r} looks like a typo of existing key "
-            f"{close_match!r} (edit distance {distance}). Use the existing "
-            f"key, or hand-edit _Schema/project-keys.yaml if this is a "
-            f"deliberate new concept."
+            f"{close_match!r} (edit distance {distance}). Send {close_match!r} if you mean that "
+            f"project. For a new project, send a key that is spelled more differently, such as "
+            f"{key!r} with one more word."
         )
 
 
@@ -721,22 +722,32 @@ def _levenshtein(a: str, b: str, *, max_dist: int = 3) -> int:
     return prev[-1]
 
 
-# Distance ≤ this many edits → assume typo and block. Single-char typos
-# (e.g. project-alhpa/project-alpha) get caught; deliberately new keys with
-# 3+ edits from anything existing flow through silently.
-_TYPO_DISTANCE_THRESHOLD = 2
+def _neighbours_swapped(left: str, right: str) -> bool:
+    """Whether two keys differ only by one swap of two neighbouring characters, such as `wrok` and `work`."""
+    apart = [index for index, (a, b) in enumerate(zip(left, right, strict=False)) if a != b]
+    return (
+        len(left) == len(right) and len(apart) == 2 and apart[1] == apart[0] + 1
+        and left[apart[0]] == right[apart[1]] and left[apart[1]] == right[apart[0]]
+    )
 
 
 def _closest_existing_key(
     new_key: str, existing_keys: list[str]
 ) -> tuple[str, int] | None:
-    """Return `(closest_key, distance)` if within the typo threshold, else None."""
+    """Return `(closest_key, distance)` of the existing key that `new_key` looks like a slip of, else None.
+
+    The allowed distance follows the word's length (`category_counts.allowed_edits`): two edits make a short word
+    into another word, as `law` into `plan`, so a short key is a slip only within one. A swap of two neighbouring
+    characters is one slip, so it counts as one edit here.
+    """
+    from .category_counts import allowed_edits
+
     best: tuple[str, int] | None = None
     for existing in existing_keys:
-        d = _levenshtein(new_key, existing, max_dist=_TYPO_DISTANCE_THRESHOLD)
-        if d <= _TYPO_DISTANCE_THRESHOLD:
-            if best is None or d < best[1]:
-                best = (existing, d)
+        allowed = allowed_edits(new_key, existing)
+        d = 1 if _neighbours_swapped(new_key, existing) else _levenshtein(new_key, existing, max_dist=allowed)
+        if d <= allowed and (best is None or d < best[1]):
+            best = (existing, d)
     return best
 
 

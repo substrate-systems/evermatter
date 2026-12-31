@@ -123,17 +123,23 @@ def edit_distance(left: str, right: str) -> int:
     return previous[-1]
 
 
+def allowed_edits(left: str, right: str) -> int:
+    """The most edits that still make two keys close: 1 where the shorter one has at most `ONE_EDIT_CHARS`
+    characters, else 2. The typo guard of a new source kind or project key asks this too
+    (`project_keys._closest_existing_key`), because two edits make any short word into another."""
+    return 1 if min(len(left), len(right)) <= ONE_EDIT_CHARS else 2
+
+
 def close(left: str, right: str) -> bool:
     """Whether two resolved keys are close in spelling.
 
     They share a whole `_`-separated part of at least `SHARED_PART_CHARS` characters, or their edit
-    distance is at most 1 where the shorter key has at most `ONE_EDIT_CHARS` characters, else at most 2.
+    distance is within `allowed_edits`.
     """
     parts = {part for part in left.split("_") if len(part) >= SHARED_PART_CHARS}
     if parts.intersection(part for part in right.split("_") if len(part) >= SHARED_PART_CHARS):
         return True
-    allowed = 1 if min(len(left), len(right)) <= ONE_EDIT_CHARS else 2
-    return edit_distance(left, right) <= allowed
+    return edit_distance(left, right) <= allowed_edits(left, right)
 
 
 @dataclass(frozen=True)

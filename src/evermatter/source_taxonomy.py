@@ -145,8 +145,8 @@ class TaxonomyTypoError(TaxonomyError):
     """A new key looks like a typo of one already known.
 
     An LLM caller sees `close_match` in the message and re-calls with the
-    existing key. A deliberately similar new key is introduced by hand-editing
-    the registry, exactly as `ProjectKeyTypoError` documents for project keys.
+    existing key. A deliberately similar new kind is saved first in the
+    `source-kinds` registry, which the message names as a call of the serving surface.
     """
 
     def __init__(self, axis: str, key: str, close_match: str, distance: int) -> None:
@@ -156,10 +156,21 @@ class TaxonomyTypoError(TaxonomyError):
         self.distance = distance
         super().__init__(
             f"{axis} {key!r} looks like a typo of existing {axis} "
-            f"{close_match!r} (edit distance {distance}). Use the existing key, "
-            f"or hand-edit _Schema/{_REGISTRY_FILENAME} if this really is a "
-            f"distinct new concept."
+            f"{close_match!r} (edit distance {distance}). Send {close_match!r} if you mean "
+            f"that one. If {key!r} is a distinct new one, save it first with "
+            f"{_save_kind_call(key)}, then send this call again."
         )
+
+
+def _save_kind_call(key: str) -> str:
+    """The call that saves `key` as a new source kind, as the serving surface spells it."""
+    from . import capabilities
+
+    return capabilities.active_call_text("schema_memory", {
+        "operation": "save", "subject": "source-kinds",
+        "proposal": {"upsert": {key: {"label": derive_label(key)}}},
+        "expected_hash": "<content_hash from inspect>", "why": "<reason>",
+    })
 
 
 class TaxonomyCollisionError(TaxonomyError):
