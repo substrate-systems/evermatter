@@ -536,7 +536,7 @@ def test_supersession_is_stored_once_and_updates_current_history(served, writer)
         )
 
 
-def test_linking_a_compact_unit_in_store_mode_requires_a_rich_kind(served, writer):  # noqa: F811
+def test_linking_a_compact_unit_in_store_mode_keeps_it_plain_unless_the_call_needs_a_rich_unit(served, writer):  # noqa: F811
     page = "Knowledge Base/Notes/Observations/Tide.md"
     original = (
         b"---\ntitle: Tide\ntype: insight\nstatus: active\n"
@@ -552,7 +552,7 @@ def test_linking_a_compact_unit_in_store_mode_requires_a_rich_kind(served, write
     )
     with library_scope():
         with pytest.raises(ValueError, match="COMPACT_METADATA_REQUIRES_RICH_KIND"):
-            commands.op_observe_memory(served, **link)
+            commands.op_observe_memory(served, **link, verdict="refuted")
         assert stored_body(served, page) == original
         assert rows(served, "SELECT id FROM store_relationships") == []
         promoted = commands.op_observe_memory(served, **link, kind="claim")
@@ -3753,3 +3753,171 @@ def test_stored_links_follow_moved_pages_and_leave_out_a_closed_folder(served, w
         assert deleted["stored_links"]["incoming"]["total"] == 2 and "Archive" not in str(deleted)
         after = commands.op_read_memory(served, path=alpha2)
         assert "stored_links" not in after and "stored_links_unchecked" not in after
+
+
+def _live_links(root):
+    """Each live stored link as `(relation, target page, target line's anchor or None)`."""
+    return rows(root, """
+        SELECT r.relation_type, COALESCE(r.target_page_path, u.parent_path), u.anchor
+        FROM store_relationships AS r LEFT JOIN store_unit_ids AS u ON u.id = r.target_unit_id
+        WHERE r.retired_revision IS NULL ORDER BY 1, 2
+    """)
+
+
+_HARBOUR = "Knowledge Base/Notes/Observations/Harbour.md"
+
+
+def test_link_observation_keeps_a_plain_line_plain_where_the_store_keeps_links(tide):
+    """Defect (2026-12-31): a link call on an existing plain line demanded a rich kind, while a new or edited
+    plain line with the same link stayed plain."""
+    root, edit, state = tide
+    held = state()
+    reply = edit("link_observation", unit="log", links=[_PAGE_LINK])
+    if isinstance(held, dict):  # a vault that keeps links in files has nowhere to put one on a plain line
+        assert reply["error"]["code"] == "COMPACT_METADATA_REQUIRES_RICH_KIND" and state() == held, reply
+        return
+    assert "error" not in reply and reply["user_summary"].startswith("Updated"), reply
+    assert stored_body(root, _TIDE) == _TIDE_PAGES[_TIDE].encode()
+    assert _live_links(root) == [("supports", _HARBOUR, None)]
+    held = state()
+    # The same target again, by its title or by its path, is one link.
+    _assert_already_linked(edit("link_observation", unit="log", links=[_PAGE_LINK]))
+    _assert_already_linked(edit("link_observation", unit="log", links=[
+        {"relation": "supports", "page": "Knowledge Base/Notes/Observations/Harbour"}, _PAGE_LINK,
+    ]), "The links are already recorded; nothing changed.")
+    assert state() == held and _live_links(root) == [("supports", _HARBOUR, None)]
+
+
+@pytest.mark.parametrize("tide", ["store"], indirect=True)
+@pytest.mark.parametrize("kind", [{}, {"kind": "observation"}])
+def test_link_observation_on_a_plain_line_lifts_a_source_citation_as_a_new_line_does(tide, kind):
+    root, edit, state = tide
+    reply = edit("link_observation", unit="log", links=[_SOURCE_LINK], unlinked_reason="No note fits.", **kind)
+    assert "error" not in reply, reply
+    # The page cites the source already, so there is nothing to add and no stored link beside the citation.
+    assert stored_body(root, _TIDE) == _TIDE_PAGES[_TIDE].encode() and _live_links(root) == []
+    _assert_already_linked(reply)
+
+
+_GAUGE = "Knowledge Base/Notes/Observations/Gauge.md"
+
+
+def _record_gauge(writer, claim):  # noqa: F811
+    """A page `Harbour` and a page `Gauge` that holds `claim`, with a plain line `^close` on `Old pier`."""
+    head = "---\ntitle: {0}\ntype: insight\nstatus: active\nexomem_id: 00000000-0000-4000-8000-000000000{1}\n---\n\n# {0}\n\n"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the pages.", puts=(
+            write.PagePut(_GAUGE, (head.format("Gauge", 105) + claim).encode()),
+            write.PagePut(_HARBOUR, (head.format("Harbour", 106) + "The pier floods.\n").encode()),
+            write.PagePut(_PIER, (head.format("Old pier", 107) + "- [rule] Close it. ^close\n").encode()),
+        ),
+    ))
+
+
+def test_a_link_from_a_plain_line_to_another_line_is_saved_and_shown_with_that_line(served, writer):  # noqa: F811
+    _record_gauge(writer, "- [rule] Read the gauge. ^gauge\n")
+    before = stored_body(served, _GAUGE)
+    with library_scope():
+        commands.op_observe_memory(
+            served, path=_GAUGE, operation="assess", unit="gauge", reason="Record the support.",
+            relations=[{"kind": "supports", "target": "[[Knowledge Base/Entities/Concepts/Old pier#^close]]"}],
+        )
+        page = commands.op_read_memory(served, path=_PIER)
+    assert stored_body(served, _GAUGE) == before
+    assert _live_links(served) == [("supports", _PIER, "close")]
+    [item] = page["stored_links"]["incoming"]["items"]
+    assert (item["kind"], item["source_path"], item["source_anchor"], item["target_anchor"]) == (
+        "supports", _GAUGE, "gauge", "close",
+    ), item
+
+
+@pytest.mark.parametrize("relation", ["supports", "supersedes"])
+def test_a_rich_unit_made_a_plain_line_keeps_its_written_link_as_a_stored_link(served, writer, relation):  # noqa: F811
+    """Defect (2026-12-31): an update to a plain observation that sent the unit's own link again was refused as
+    ambiguous content, with advice that did not help."""
+    link = "[[Knowledge Base/Notes/Observations/Harbour]]"
+    _record_gauge(writer, f"## Claim\n- category: rule\n- id: gauge\n- relations: {relation}: {link}\n\nRead the gauge.\n")
+    with library_scope():
+        saved = commands.op_observe_memory(
+            served, path=_GAUGE, operation="update", unit=_unit_id(served, "gauge", _GAUGE), category="rule", content="Read the gauge.",
+            kind="observation", reason="Shorten it.", relations=[{"kind": relation, "target": link}],
+        )
+    assert saved["mutated"] and "loses" not in str(saved), saved
+    text = stored_body(served, _GAUGE).decode()
+    assert "- [rule] Read the gauge. ^gauge" in text and "relations" not in text, text
+    assert _live_links(served) == [(relation, _HARBOUR, None)]
+
+
+def test_a_rich_unit_made_a_plain_line_keeps_a_replacement_and_names_the_link_it_drops(served, writer):  # noqa: F811
+    harbour, pier = "[[Knowledge Base/Notes/Observations/Harbour]]", "[[Knowledge Base/Entities/Concepts/Old pier]]"
+    _record_gauge(writer, (
+        f"## Claim\n- category: rule\n- id: gauge\n- relations: supersedes: {harbour}, supports: {pier}\n\n"
+        "Read the gauge.\n"
+    ))
+    with library_scope():
+        saved = commands.op_observe_memory(
+            served, path=_GAUGE, operation="update", unit=_unit_id(served, "gauge", _GAUGE), category="rule", content="Read the gauge.",
+            kind="observation", reason="Shorten it.",
+        )
+    assert f"loses 1 relation (supports: {pier})" in str(saved), saved
+    assert _live_links(served) == [("supersedes", _HARBOUR, None)]
+
+
+def test_linking_a_plain_line_without_an_id_adds_the_id_and_changes_no_text(served, writer):  # noqa: F811
+    _record_gauge(writer, "- [rule] Read the gauge. #tide (at dawn)\n")
+    before = stored_body(served, _GAUGE).decode()
+    with library_scope():
+        linked = commands.op_observe_memory(
+            served, path=_GAUGE, operation="assess", span="Read the gauge.", reason="Record the support.",
+            relations=[{"kind": "supports", "target": "[[Knowledge Base/Notes/Observations/Harbour]]"}],
+        )
+    anchor = linked["unit"]["anchor"]
+    after = stored_body(served, _GAUGE).decode()
+    assert after.partition("# Gauge")[2] == before.partition("# Gauge")[2].replace(
+        "(at dawn)", f"(at dawn) ^{anchor}"), after
+    assert _live_links(served) == [("supports", _HARBOUR, None)]
+
+
+def test_linking_a_plain_line_to_a_source_cites_it_on_the_page(served, writer):  # noqa: F811
+    _record_gauge(writer, "- [rule] Read the gauge. ^gauge\n")
+    source = "Knowledge Base/Sources/gauge-export.md"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the source.", puts=(write.PagePut(source, (
+            b"---\ntype: source\ntitle: Gauge export\ningested_into: []\n"
+            b"exomem_id: 00000000-0000-4000-8000-000000000108\n---\n\n# Gauge export\n\nTwo readings.\n"
+        )),),
+    ))
+    before = stored_body(served, _GAUGE).decode()
+    with library_scope():
+        linked = commands.op_observe_memory(
+            served, path=_GAUGE, operation="assess", unit="gauge", reason="Record where it came from.",
+            relations=[{"kind": "derived_from", "target": "[[Knowledge Base/Sources/gauge-export]]"}],
+            relation_disposition="reviewed_none", relation_review_reason="No note fits yet.",
+        )
+    after = stored_body(served, _GAUGE).decode()
+    frontmatter, body, _ = vault_module.parse_frontmatter(after)
+    assert frontmatter["sources"] == ["[[Knowledge Base/Sources/gauge-export]]"], after
+    assert body == vault_module.parse_frontmatter(before)[1] and _live_links(served) == []
+    assert "Cited" in str(linked), linked
+
+
+def test_a_rich_unit_made_a_plain_line_with_its_citation_does_not_say_that_it_lost_it(served, writer):  # noqa: F811
+    source = "[[Knowledge Base/Sources/gauge-export]]"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the source.", puts=(write.PagePut("Knowledge Base/Sources/gauge-export.md", (
+            b"---\ntype: source\ntitle: Gauge export\ningested_into: []\n"
+            b"exomem_id: 00000000-0000-4000-8000-000000000108\n---\n\n# Gauge export\n\nTwo readings.\n"
+        )),),
+    ))
+    _record_gauge(writer, f"## Claim\n- category: rule\n- id: gauge\n- relations: derived_from: {source}\n\nRead the gauge.\n")
+    with library_scope():
+        saved = commands.op_observe_memory(
+            served, path=_GAUGE, operation="update", unit=_unit_id(served, "gauge", _GAUGE), category="rule",
+            content="Read the gauge.", kind="observation", reason="Shorten it.",
+            relations=[{"kind": "derived_from", "target": source}],
+            relation_disposition="reviewed_none", relation_review_reason="No note fits yet.",
+        )
+    assert saved["mutated"] and "Cited" in str(saved) and "loses" not in str(saved), saved
+    frontmatter, body, _ = vault_module.parse_frontmatter(stored_body(served, _GAUGE).decode())
+    assert frontmatter["sources"] == [source] and "relations" not in body, body
+    assert _live_links(served) == []

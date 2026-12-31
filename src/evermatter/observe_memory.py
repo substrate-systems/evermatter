@@ -609,6 +609,42 @@ def observe_memory(
                     resolved.unit.span.end_offset,
                     rendered,
                 )
+            elif (
+                store_edges
+                and stored_arguments
+                and not (normalized_verdict or normalized_check_by)
+                and resolved.unit is not None
+                and resolved.unit.form == "compact"
+                and (kind is None or _select_kind(
+                    language,
+                    kind=kind,
+                    current_unit=None,
+                    projects=page_projects,
+                    page_type=page_type,
+                ) == resolved.unit.kind)
+            ):
+                # A call that only links a plain line leaves the line as it is, under the same rules as
+                # a new one: source citations go to the page's fields, and a store keeps other links.
+                selected_kind = resolved.unit.kind
+                normalized_tags = tuple(resolved.unit.tags)
+                normalized_context = resolved.unit.context
+                normalized_relations = ()
+                normalized_as_of = None
+                normalized_until = None
+                preserved_metadata = ()
+                target_anchor = resolved.anchor
+                after_body = semantic_units.apply_splices(body, resolved.edits)
+                lift_resolver = semantic_contract.save_resolver(vault_root)
+                lifted_frontmatter = _liftable_frontmatter_targets(
+                    current.definitions.snapshots["relations"].typed
+                    if current.definitions is not None
+                    else relation_registry.core_registry(),
+                    stored_arguments,
+                    vault_root=vault_root,
+                    resolver=lift_resolver,
+                )
+                if lifted_frontmatter is not None:
+                    stored_arguments = ()
             else:
                 # A compact target has nowhere to put governed metadata, so an
                 # assessment promotes it to a rich block at the body's end with
@@ -752,6 +788,7 @@ def observe_memory(
         # add and update both render the unit's whole edge set, which the seam owns.
         normalized_relations = unit_edges.add_unit_edges((), _canonical_relations(relations or []))
         compact_kinds = semantic_kinds.compact_kinds()
+        cited_edges: tuple[tuple[str, str], ...] = ()
         explicit_rich_kind = dated_default_kind is not None or bool(
             kind is not None
             and semantic_language_registry.normalize_label(kind) not in compact_kinds
@@ -804,7 +841,7 @@ def observe_memory(
             # compact and each target lands in its page field in the same atomic write. A store
             # keeps any other set of links as stored rows of the unit, below.
             if lifted_frontmatter is not None:
-                normalized_relations = ()
+                cited_edges, normalized_relations = normalized_relations, ()
         if reclassified is not None and relations is None:
             normalized_relations = tuple(
                 (edge.kind, edge.target) for edge in reclassified.relations
@@ -822,14 +859,19 @@ def observe_memory(
             supplied = normalized_relations
             supplied_set = set(supplied)
             registry = _relationship_registry(current)
-            normalized_relations = tuple(
+            held = tuple(
                 edge for edge in authored
                 if edge in supplied_set or registry.has(edge[0], "replaces")
             )
-            stored_arguments = tuple(
-                edge for edge in supplied if edge not in normalized_relations
-            )
-            dropped_relations = tuple(edge for edge in authored if edge not in normalized_relations)
+            # A plain line has no `relations:` row, so there every link that stays is a stored one,
+            # a replacement that the call did not send again included.
+            plain = selected_kind in compact_kinds
+            normalized_relations = () if plain else held
+            stored_arguments = tuple(dict.fromkeys(
+                (*(held if plain else ()), *(edge for edge in supplied if edge not in normalized_relations))
+            ))
+            # A citation that went to the page's fields is not lost, so it is not named as dropped.
+            dropped_relations = tuple(edge for edge in authored if edge not in (*held, *cited_edges))
             dropped_outcome = (_dropped_relations_outcome(
                 dropped_relations, compact=selected_kind in semantic_kinds.compact_kinds(),
             ) if dropped_relations else None)

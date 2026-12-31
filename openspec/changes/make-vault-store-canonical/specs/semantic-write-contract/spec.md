@@ -65,11 +65,27 @@ revision history for page changes.
 - **THEN** the unit carries both relations, and its text is unchanged
 
 #### Scenario: A compact target is promoted only with a kind
-- **WHEN** assess or link names a compact unit and passes `kind`
+- **WHEN** assess or link names a compact unit and passes a rich `kind`
 - **THEN** the unit becomes a rich block of that kind with the same id and text, appended at the
   end of the body, and every other unit parses exactly as before
-- **AND** without `kind` the operation refuses with `COMPACT_METADATA_REQUIRES_RICH_KIND` and lists
-  the admitted kinds
+- **AND** a verdict or `check_by` without `kind` refuses with
+  `COMPACT_METADATA_REQUIRES_RICH_KIND` and lists the admitted kinds, as does, in file mode, a
+  link without `kind`
+
+#### Scenario: A link leaves a compact target plain in store mode
+- **WHEN** `edit_note(action="link_observation")` adds links to a compact unit in store mode and
+  names no kind other than the unit's own
+- **THEN** the line keeps its form, text and id; a line without an id gains one
+- **AND** the links follow the rules of a new compact unit: source citations go to the page's
+  fields, and any other set is stored as relationship rows, one per target
+- **AND** a link to another unit is stored with that unit and shown on its page
+
+#### Scenario: A rich unit made compact keeps its links
+- **WHEN** an update in store mode makes a rich unit compact
+- **THEN** the relations that the call sends follow the rules of a new compact unit: source
+  citations go to the page's fields, and any other set is stored as relationship rows
+- **AND** each replacement relation, sent or not, is stored as a relationship row
+- **AND** the reply names each other authored relation that the call did not send as dropped
 
 #### Scenario: An unknown verdict refuses
 - **WHEN** `verdict` is not in the admitted verdict set
