@@ -1080,7 +1080,7 @@ Once the owner's vault has switched, restricted callers get file mode's answers,
 - **THEN** it creates a working file-mode vault, exits 0 and names the setting as the reason
 
 #### Scenario: A machine without the preconditions gets a file-mode vault and the reason
-- **WHEN** `exomem init` runs without a lease coordinator or without the operator credential
+- **WHEN** `exomem init` runs with lease settings that name no coordinator, or without the operator credential of the one they name
 - **THEN** it creates a working file-mode vault and exits 0
 - **AND** it reports file mode and names what is missing
 

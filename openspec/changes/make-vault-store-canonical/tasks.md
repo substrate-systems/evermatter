@@ -463,6 +463,10 @@ Moved to the change `adopt-root-vault-layout`, which never gates 7.4.
   - Done: on installed wheels, a managed upgrade, the rollback and the re-migration passed on generated vaults, and the rollback passed on a vault copy restored from a product backup. The re-migration of a restored copy and the read comparison stay open in 7.6.
 - [x] 10.15 Bring `recall_context` within its bar at the load target for every caller, or record the owner's ruling on whether it gates 10.14. The owner ruled on 2026-12-25 that it does not gate 10.14. The bar for a restricted caller stays open work.
 - [x] 10.16 Refuse a chart or cellctl configuration that names a cell with a source-erasure policy for a move. cell-init does not carry the policy, because admission closes the settings that it may have.
+- [ ] 10.17 Create a new local vault on Linux in store mode without any lease setting, and keep it working across restarts and with several processes (D15 step 1).
+  - Done when: `init`, a server start, a save and a read work in an empty home, also after a restart; two servers on one vault both save, and one saves after the other was killed while it held the lease; a one-off command and the terminal UI save, alone and beside a server; an install with a configured coordinator starts none and keeps its answers; `init` says in one sentence why a vault is on files.
+  - Verify `init` and `setup` with no lease settings through the HTTP service, the terminal UI and the stdio servers in `tests/test_local_store_lease.py`. Check that a clean stop hands the lease back before exit, both chats keep saving under contention, and a restored backup can serve the next save.
+  - Left: a vault that an import creates inside a running process stays on files, and the import's reply says so; a file-mode vault without a configured coordinator stays on files at a managed upgrade, a new vault on macOS stays on files until macOS is accepted, and Windows follows 6.3.
 
 ## 11. Sensitivity selection in a store vault
 

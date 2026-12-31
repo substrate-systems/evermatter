@@ -268,18 +268,19 @@ def require(command: str, vault_root: Path) -> None:
     declared = ACCESS[command]
     if declared.access not in (VaultAccess.PAGES, VaultAccess.RETIRED, VaultAccess.STORE):
         return
-    from .. import state_migration
+    from .. import embedded_lease, state_migration
     from ..collection_store.connection import CollectionStoreError
     from . import availability, mode
 
     try:
         in_store_mode = mode.store_mode_active(vault_root)
         if not in_store_mode:
-            availability.require_servable(vault_root)
+            availability.require_servable(vault_root, operator=True)
         elif declared.access is VaultAccess.STORE:
             if declared.lease:
                 # Collection ownership needs the lease manager, so a terminal without the environment gets this line
                 # that names what to set, not an unavailable error from deep in the read.
+                embedded_lease.embed_local(vault_root, operator=True)
                 availability.require_supported_lease()
             # Otherwise only the claim, not the lease environment: `import` and `package-skills` read nothing that
             # the lease guards, so a terminal without it must still run them. A displaced root would serve another

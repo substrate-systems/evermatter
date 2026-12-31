@@ -178,6 +178,13 @@ def _main(argv: list[str] | None) -> int:
                 "committed and `evermatter reconcile` will bring the graph up to date",
                 file=sys.stderr,
             )
+        # A local command or TUI can own the store. Flush while its worker threads can still run.
+        # Keep the identification and help paths free of lease imports.
+        if not serving and "evermatter.embedded_lease" in sys.modules:
+            from . import embedded_lease, writer_lease
+
+            if embedded_lease.shares_lease():
+                writer_lease.stop_server_lifecycle()
 
 
 def _run_cli(argv: list[str] | None = None) -> int:
@@ -4303,7 +4310,8 @@ def _init_main(argv: list[str]) -> int:
     cli_fence.require("init", vault)
     try:
         with library_scope():
-            report = init_module.init_vault(vault, force=args.force, vault_layout=args.layout)
+            report = init_module.init_vault(
+                vault, force=args.force, vault_layout=args.layout, own_coordinator=True)
     except FileExistsError as e:
         print(f"evermatter init: {e}", file=sys.stderr)
         if notice := default_migration.unfinished_collections_notice(vault):
