@@ -667,10 +667,7 @@ def observe_memory(
         assert content is not None
         page_projects = project_membership.page_projects(frontmatter)
         page_type = _page_type(frontmatter)
-        if not _omitted(category) and _labels_the_line(
-            language, kind, category, projects=page_projects, page_type=page_type
-        ):
-            kind = None
+        kind = _kind_of_new_text(language, kind, category, projects=page_projects, page_type=page_type)
         selected_kind = _select_kind(
             language,
             kind=kind,
@@ -2282,6 +2279,16 @@ def _labels_the_line(
     )
 
 
+def _kind_of_new_text(
+    language: semantic_language_registry.SemanticLanguageRegistry, kind: str | None,
+    category: str | list[str] | None, *, projects: tuple[str, ...], page_type: str | None,
+) -> str | None:
+    """The kind that a caller gives new text, or None where the word it sent only labels the line's category."""
+    if not _omitted(category) and _labels_the_line(language, kind, category, projects=projects, page_type=page_type):
+        return None
+    return kind
+
+
 def _select_kind(
     language: semantic_language_registry.SemanticLanguageRegistry,
     *,
@@ -2944,10 +2951,10 @@ def new_unit_kind_refusal(
     language = definitions.snapshots["categories"].typed
     projects, page_type = project_membership.page_projects(frontmatter), _page_type(frontmatter)
     try:
-        if _omitted(category) or not _labels_the_line(
-            language, kind, category, projects=projects, page_type=page_type
-        ):
-            _select_kind(language, kind=kind, current_unit=None, projects=projects, page_type=page_type)
+        _select_kind(
+            language, kind=_kind_of_new_text(language, kind, category, projects=projects, page_type=page_type),
+            current_unit=None, projects=projects, page_type=page_type,
+        )
     except ObserveMemoryError as refusal:
         return refusal
     return None
