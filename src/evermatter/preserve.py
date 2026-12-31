@@ -2061,28 +2061,56 @@ def preserved_notes(content: str) -> str:
     return notes.removeprefix("## Preserved notes\n").strip()
 
 
-def _written_without_spaces(character: str) -> bool:
-    """Whether a text may be cut after `character` inside a run. The table holds Korean too, which has spaces, and
-    digits, where a cut would show another number."""
+def _may_cut(text: str, at: int) -> bool:
+    """Whether a run without spaces may end before `text[at]`: after a letter of a script that writes no spaces.
+
+    Not after a numeral, 万 and ๑ included, because the rest of it would make another number. Not before a mark that
+    belongs to the letter. The table holds Korean too, which has spaces.
+    """
+    last = text[at - 1]
     return (
-        text_scripts.is_scriptio_continua(character)
-        and text_scripts.letter_script(character) != "Hang"
-        and not character.isdigit()
+        text_scripts.is_scriptio_continua(last)
+        and unicodedata.category(last) in ("Lo", "Mn", "Mc")
+        and not last.isnumeric()
+        and text_scripts.letter_script(last) != "Hang"
+        and not unicodedata.category(unicodedata.normalize("NFKD", text[at])[0]).startswith("M")
     )
+
+
+#: A sign that an address has and that a sentence without spaces has not.
+_ADDRESS_SIGN_RE = re.compile(r"[/@]|(?<=\w)\.(?=\w)")
+
+
+def _address_at(text: str, start: int, most: int) -> int:
+    """Where the address begins that the cut at `most` could part, in the run that begins at `start`; `most` without
+    one. An address ends at a space or a full stop of these scripts, so the search begins after the last one."""
+    start = max(start, text.rfind("\u3002", start, most) + 1, text.rfind("\uff61", start, most) + 1)
+    end = most
+    while end < len(text) and not (text[end].isspace() or text[end] in "\u3002\uff61"):
+        end += 1
+    sign = _ADDRESS_SIGN_RE.search(text, start, end)
+    if sign is None:
+        return most
+    begin = sign.start()
+    if begin > start and not text[begin - 1].isascii():
+        # The name before the sign is in this script, and nothing shows where the sentence ends and the name begins.
+        return start
+    while begin > start and text[begin - 1].isascii():
+        begin -= 1
+    return min(begin, most)
 
 
 def whole_words(text: str, most: int) -> str:
     """The first `most` characters of a longer text, without the part of a word at their end; empty when they hold no
-    whole word. A part of an address would show another address. A script without spaces may be cut after any
-    character outside an address."""
+    whole word. A part of an address or a number would show another one. A script without spaces may be cut after a
+    letter outside both."""
     if text[most].isspace():
         return text[:most].strip()
     start = most
     while start and not text[start - 1].isspace():
         start -= 1
-    address = text.find("://", start, most)
-    end = most if address == -1 else address
-    while end > start and not _written_without_spaces(text[end - 1]):
+    end = _address_at(text, start, most)
+    while end > start and not _may_cut(text, end):
         end -= 1
     return text[:end].strip()
 

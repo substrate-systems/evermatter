@@ -684,6 +684,18 @@ def test_a_cut_of_notes_or_of_a_description_never_shows_a_part_of_an_address():
     # A cut inside a number would show another number.
     assert preserve.cut_between_words("Price １５０００円", 9) == "Price"
     assert preserve.cut_between_words("ราคา ๑๕๐๐๐ บาท", 8) == "ราคา"
+    assert preserve.whole_words("Info 価格は1万5000円です", 12) == "Info 価格は"
+    assert preserve.whole_words("Info 二〇二六年の春", 8) == "Info"
+    # An address needs no scheme, and its name may be in the script too. A cut before it keeps the words there.
+    assert preserve.whole_words("See ja.example.org/wiki/東京都です", 26) == "See"
+    assert preserve.whole_words("詳細は例えば.example/潮", 5) == ""
+    assert preserve.whole_words("潮の満ち引きはtides.example", 5) == "潮の満ち引"
+    # A sentence ends an address, so one near the start does not take the rest of the text with it.
+    after = "公式はhttps://tides.example/をご覧ください。" + "潮の満ち引き" * 50
+    assert preserve.whole_words(after, 200) == after[:200]
+    # A mark stays with its letter.
+    assert preserve.whole_words("น้ำขึ้น", 1) == preserve.whole_words("น้ำขึ้น", 2) == ""
+    assert preserve.whole_words("潮か\u3099満ちる", 2) == "潮"
 
 
 def test_a_failed_read_leaves_the_record_of_an_open_comments_job_open(saves, video, monkeypatch):
