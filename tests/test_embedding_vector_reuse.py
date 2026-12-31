@@ -391,25 +391,23 @@ def test_a_stored_vector_of_another_width_is_not_reused(live, monkeypatch) -> No
     assert encoder.calls[0] == ["alpha"]
 
 
-def test_reuse_budget_skips_large_old_projection_without_losing_new_write(live, monkeypatch) -> None:
+def test_only_the_vectors_that_the_new_text_needs_are_read(live, monkeypatch) -> None:
+    """A small page can follow a very large one: the large one's vectors would fill the memory of the save."""
     vault, target, encoder = live
     monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_a, **_k: ["alpha", "beta"])
     target.write_text(_source(["- [config_rule] Keep WAL enabled #sqlite ^obs-aaaa1111"]), encoding="utf-8")
     assert embeddings.upsert_after_write_status(vault, [target]).status == "completed"
     index = embeddings.get_embedding_index(vault)
 
-    # A replacement can be small even when its previous projections exceeded
-    # the caller's preparation allowance. Reuse may be skipped, never required.
-    chunks, units, space = index.stored_text_vectors_with_space(PAGE, max_bytes=1)
-    assert chunks == units == {}
-    assert space is not None
-    chunks, units, _space = index.stored_text_vectors_with_space(PAGE, max_bytes=1024 * 1024)
+    chunks, units, space = index.stored_text_vectors_with_space(PAGE, chunks=["alpha", "gamma"], units=[])
+    assert (set(chunks), units) == ({"alpha"}, {}) and space is not None
+    chunks, units, _space = index.stored_text_vectors_with_space(PAGE)
     assert set(chunks) == {"alpha", "beta"}
     assert len(units) == len(semantic_index.current_parent_index_state(vault, target).occurrences)
+
+    # Reuse may fail, and the write encodes the text itself.
     encoder.calls.clear()
-    monkeypatch.setattr(index, "stored_text_vectors", lambda rel, **_kwargs: (
-        index.stored_text_vectors_with_space(rel, max_bytes=1)[:2]
-    ))
+    monkeypatch.setattr(index, "stored_text_vectors", lambda *_a, **_k: ({}, {}))
     monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_a, **_k: ["alpha"])
     assert embeddings.upsert_after_write_status(vault, [target]).status == "completed"
     assert encoder.calls[0] == ["alpha"]
