@@ -480,7 +480,11 @@ def test_inspection_cannot_release_a_connector_change_during_notice_assembly(sto
     from evermatter.cli_ops import OpError
     from evermatter.collection_store import governance
     from evermatter.governance import policy
-    from evermatter.governance.principal import ClientBinding, OriginSessionBinding, RequestPrincipal
+    from evermatter.governance.principal import (
+        ClientBinding,
+        OriginSessionBinding,
+        RequestPrincipal,
+    )
 
     store.create_collection(manifest_path(), manifest_text(), why="create")
     store.append_record(CID, item={"title": "Allowed"}, item_key=KEY, why="capture")
@@ -570,6 +574,50 @@ def test_terminal_filter_rechecks_distinct_views_after_bytes_and_policy_change(s
         assert egress.filter_withheld_entries(store.root, payload) == {"items": []}
         with pytest.raises(collections.CollectionError, match="COLLECTION_NOT_FOUND"):
             egress.postfilter("record_memory", history, store.root)
+
+
+@pytest.mark.parametrize("layout", ["items", "log"])
+def test_a_receipt_names_the_changed_page_only_to_who_may_read_what_the_store_will_write(store, layout):
+    """The file waits for its new text after a commit. Its path in the receipt goes by the row, not by the old file."""
+    text = manifest_text() if layout == "items" else _log_manifest()
+    text = text.replace("  fields:\n", "  fields:\n    tags: {type: array, items: {type: string}}\n", 1)
+    assert "    tags:" in text
+    store.create_collection(manifest_path(), text, why="create")
+    last = store.append_record(CID, item={"title": "One", "tags": ["open"]}, item_key=KEY, why="capture")
+    store.reconcile_views()
+
+    def change(tags):
+        nonlocal last
+        last = store.update_record(
+            CID, item_key=KEY, changes={"tags": tags}, expected_item_version=last["after_item_hash"],
+            expected_container_hash=last["after_container_hash"], why="revise")
+        return list(last["affected_paths"])
+
+    def told(who, payload):
+        with preview_store(store.root, store.handle), request_scope(who):
+            return egress.filter_withheld_entries(store.root, payload, _collection_notices=True)
+
+    paths = list(last["affected_paths"])
+    receipt, unnamed = {"outcome": "committed", "paths": paths}, {"outcome": "committed", "paths": []}
+    # A log shows every row with all its fields, so its settled file is named to no caller but the owner either.
+    outsider = receipt if layout == "items" else unnamed
+    assert (told(owner_principal(), receipt), told(_external(), receipt)) == (receipt, outsider), "control: settled"
+
+    assert change(["open", "again"]) == paths and (store.root / paths[0]).is_file()
+    assert (told(owner_principal(), receipt), told(_external(), receipt)) == (receipt, outsider)
+    # The file still holds the text from before, so every other field that names it waits for the new one.
+    beside = {**receipt, "rows_read": [{"path": paths[0]}]}
+    assert told(owner_principal(), beside) == {**receipt, "rows_read": []}
+    assert told(owner_principal(), {"paths": paths}) == {"paths": []}
+
+    write_scope(store.root, paths="Unrelated/**")
+    scope = store.root / "Knowledge Base/_Governance/scopes/patterns.yaml"
+    scope.write_text(scope.read_text() + "tags: [secret]\n")
+    write_rule(store.root, ceiling=0)
+    assert told(_external(), receipt) == outsider, "control: the rule covers only a tag that the row lacks"
+    assert change(["secret"]) == paths
+    assert told(_external(), receipt) == unnamed
+    assert told(owner_principal(), receipt) == receipt
 
 
 def test_terminal_filter_observes_a_new_deletion_tombstone(store):
