@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -55,13 +55,16 @@ def _plain(value: Any) -> Any:
 
 def refusal(
     root: Path, key: str, version: str, *, sent: Mapping[str, Any], body: str | None,
-    held: Mapping[str, Any], held_body: str,
+    held: Mapping[str, Any], held_body: str, declared: Collection[str] = (),
 ) -> collections.CollectionError | None:
     """The refusal of an add whose key the row `held` has at `version`, or None when the row is already saved as sent.
 
     Ask only for a caller who may read every field of the row: the refusal names fields of that caller's own add.
+    `declared` names the fields that this add itself brings to the collection: no row holds one yet, so a replay adds
+    no field.
     """
-    names = differing_fields(sent, body, held, held_body)
+    differing = differing_fields(sent, body, held, held_body)
+    names = [name for name in dict.fromkeys((*sent, *differing)) if name in differing or name in declared]
     unshown = _unreadable(root, {name: value for name, value in sent.items() if name not in names},
                           None if BODY in names else body)
     return conflict(key, version, [*names, *unshown]) if names or unshown else None

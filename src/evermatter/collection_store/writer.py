@@ -3779,18 +3779,13 @@ class CollectionWriter:
         return _Appended(result=result, manifest=manifest, key=key, values=values, candidate=candidate)
 
     def _require_held(self, manifest, existing, candidate, declared_before):
-        """Refuse an add whose key the live row `existing` has, unless that row holds every value the add sent.
-
-        A field that this add itself declares is never held yet, so a replay adds no field to the collection.
-        """
+        """Refuse an add whose key the live row `existing` has, unless that row holds every value the add sent."""
         sent = {name: candidate.values.get(name) for name in candidate.sent}
-        added = [name for name in sent if name in manifest.schema.fields and name not in declared_before]
-        if added:
-            raise record_resend.conflict(existing["item_key"], self._version(existing), added)
         refused = record_resend.refusal(
             self.root, existing["item_key"], self._version(existing), sent=sent,
             body=candidate.body if candidate.body_sent else None,
-            held=json.loads(existing["values_json"]), held_body=existing["body"])
+            held=json.loads(existing["values_json"]), held_body=existing["body"],
+            declared=[name for name in manifest.schema.fields if name not in declared_before])
         if refused is not None:
             raise refused
 
