@@ -1202,7 +1202,7 @@ def _import_steps(token: str) -> list[dict]:
 
 def _destination_steps(has_page: bool) -> list[dict]:
     """The steps after an evidence ticket that names its destination: the send saves the file, so nothing follows it."""
-    step = _without_skill(_send_step("the file"))
+    step = _without_skill(_send_step("the file"), page=has_page)
     steps = [{**step, "text": step["text"] + " The server saves the file as Evidence on arrival and returns its "
                                               "stored_path, hash and `cite` wikilink."}]
     if has_page:
@@ -1215,17 +1215,19 @@ def _destination_steps(has_page: bool) -> list[dict]:
 
 #: For an agent whose client has no Evermatter skill, and so no upload block: where the request is described.
 _NO_SKILL = (f" No Evermatter skill in this client? read_instructions(topic='{SEND_TOPIC}') describes the request that "
-             "sends the file, for a client that can reach the web. With no way to send it, tell the person that it is not saved.")
+             "sends the file, for a client that can reach the web.")
+#: The end of a reply with no `page` link, which is the way for a client that cannot send.
+_NO_WAY = " With no way to send it, tell the person that it is not saved."
 #: A held Source needs no send when its text is short, so its reply names that way first.
 _NO_SKILL_TEXT = (" No Evermatter skill in this client? For a short text file whose whole text you have already read, pass "
                   "that text unchanged in `content` of save_source with a title instead. For any other file, "
                   f"read_instructions(topic='{SEND_TOPIC}') describes the request that sends it, for a client that can "
-                  "reach the web. With no way to send it, tell the person that it is not saved.")
+                  "reach the web.")
 
 
-def _without_skill(send: dict) -> dict:
-    """A one-request send step that also names the way for a client without the skill."""
-    return {**send, "text": send["text"] + _NO_SKILL}
+def _without_skill(send: dict, *, page: bool = False) -> dict:
+    """A one-request send step that also names the way for a client without the skill; `page` when the reply has a link."""
+    return {**send, "text": send["text"] + _NO_SKILL + ("" if page else _NO_WAY)}
 
 
 def _file_steps(lane: str) -> list[dict]:
@@ -1235,7 +1237,7 @@ def _file_steps(lane: str) -> list[dict]:
     # The public tool that carries the command which commits this lane's hold; it raises when none does.
     tool, _ = operation_entries.spell_call(held_uploads.LANE_COMMANDS[lane], {}, "public")
     send = _send_step("the file")
-    send["text"] += _NO_SKILL_TEXT if lane == "source" else _NO_SKILL
+    send["text"] += (_NO_SKILL_TEXT if lane == "source" else _NO_SKILL) + _NO_WAY
     return [
         send,
         {"step": "save", "tool": tool,

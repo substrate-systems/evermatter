@@ -350,7 +350,7 @@ def test_an_evidence_upload_with_a_place_has_no_status_here_and_the_description_
         first, again = send(), send()
     assert first.status_code == 201 and first.json()["stored_path"], first.text
     # The refusal cannot say that the file was saved, so the description must not pass it on as the outcome.
-    assert again.status_code == 401 and "already used" in again.json()["outcome"], again.text
+    assert again.status_code == 401 and again.json()["outcome"].startswith("Not sent"), again.text
     unclear = upload_handoff.send_request_help()["answer"]["unclear"]
     assert "already used" in unclear and "`saves_to`" in unclear and "not known" in unclear
 

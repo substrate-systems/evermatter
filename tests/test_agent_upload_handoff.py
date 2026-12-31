@@ -1609,6 +1609,12 @@ def test_an_upload_that_one_request_cannot_take_does_not_name_the_described_requ
     assert upload_handoff.SEND_TOPIC in json.dumps(_prepare(upload_env))
 
 
+def test_a_reply_with_a_page_link_does_not_tell_a_client_without_a_network_to_give_up(upload_env):
+    placed = _prepare(upload_env, lane="evidence", destination={"scope": "harbour", "category": "tables"})
+    assert placed["page"] and "tell the person that it is not saved" not in json.dumps(placed)
+    assert "tell the person that it is not saved" in json.dumps(_prepare(upload_env, lane="evidence"))
+
+
 def test_a_source_reply_names_the_send_that_holds_the_file(upload_env, tmp_path, monkeypatch):
     # An agent that ran a send without the ticket's form fields got a 400 and lost the ticket.
     from fastmcp import Client

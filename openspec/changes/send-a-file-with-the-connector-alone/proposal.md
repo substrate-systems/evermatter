@@ -14,7 +14,7 @@ The design of `return-upload-values-not-commands` left this open, in its questio
 ## Not in this change
 
 - A client with no way to the web, which needs the person to open a page. The page today serves an Evidence ticket that names its destination. Its extension is a change of its own, and `design.md` says what that change must settle.
-- A file above the limit of one request, several files in one call and the import lane. They still need the skill's block. The text says so, and says to send several files one by one.
+- A file above the limit of one request, several files in one call and the import lane. They still need the skill's block. The text says so for a large file and an import, and says to send several files one by one.
 
 ## Impact
 
