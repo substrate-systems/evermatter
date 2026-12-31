@@ -1277,6 +1277,8 @@ def test_the_list_reads_its_pages_in_blocks_and_answers_the_same(
     rows, too_large = packed.rows, []
 
     def counted(conn, sql, parameters, width, **options):
+        if any(text in sql for text in _FAMILY_QUERIES):
+            return rows(conn, sql, parameters, width, **options)
         if too_large and parameters[-1] > too_large[0]:
             error = sqlite3.DataError("string or blob too big")
             error.sqlite_errorcode = sqlite3.SQLITE_TOOBIG
@@ -1359,3 +1361,120 @@ def test_a_vocabulary_file_that_cannot_be_read_leaves_the_list_available(
     listed = index.relation_review_batch(limit_pages=5, limit_per_page=5)
     assert (listed["status"], listed["coverage"]["definitions_unavailable_pages"]) == ("available", 1)
     assert str(root) not in relation_list_measures._KEPT
+
+
+def _linked_vault(root: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Pages that take part in every candidate family of the list, whose names no two sort rules order alike."""
+    sources = [f"Knowledge Base/Sources/Articles/shared-{name}.md" for name in ("b", "É", "A")]
+    for rel in sources:
+        _write(root, rel, "---\ntype: source\nsource_type: article\ningested_into: []\n---\n# Shared\n\nMaterial.\n")
+    pages = [f"{KB}/page-{name}.md" for name in ("a", "B", "é", "z z", "10", "9", "c")]
+    for number, rel in enumerate(pages):
+        near = [pages[(number + step) % len(pages)].removesuffix(".md") for step in (3, 1, 2)]
+        named = "".join(f'  - "[[{source.removesuffix(".md")}]]"\n' for source in sources[number % 2 :])
+        relations = f"\n## Relations\n\n- supports [[{near[2]}]]\n" if number % 3 == 0 else ""
+        # Two pages with the same question are listed for that alone, so some pages have none.
+        question = f"## Open Question\n- id: q-{number}\n\nWhy is the queue slow?\n\n" if number > 3 else ""
+        _write(
+            root, rel,
+            f"---\ntype: insight\nstatus: active\nsources:\n{named}---\n# Page {number}\n\n"
+            f"See [[{near[0]}]], [[{near[1]}|the next]] and [[{near[0]}|again]].\n\n"
+            f"{question}## Claim\n- id: c-{number}\n- relations: resolves: [[{near[1]}]], answers: [[{pages[0].removesuffix('.md')}]]\n\n"
+            f"A claim.\n{relations}",
+        )
+    monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", lambda *_args, **_kwargs: {})
+    _warm_identity_authority(root, monkeypatch)
+    return pages
+
+
+#: What each candidate family's query, and each query of the edges behind them, has in its text alone.
+_FAMILY_QUERIES = ("WITH combined", "authored(source_path", "e.dst_page_key, e.rowid", "trim(")
+
+
+def test_each_candidate_family_is_read_in_one_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a family returns a row at a time, for each of which a busy thread makes the list wait."""
+    root = tmp_path / "vault"
+    _linked_vault(root, monkeypatch)
+    steps: list[tuple[str, int]] = []
+
+    class Stepped:
+        def __init__(self, cursor: sqlite3.Cursor, sql: str):
+            self.rows, self.sql = cursor.fetchall(), sql
+
+        def fetchall(self) -> list[Any]:
+            steps.append((self.sql, len(self.rows)))
+            return self.rows
+
+        def fetchone(self) -> Any:
+            steps.append((self.sql, 1))
+            return self.rows[0] if self.rows else None
+
+        def __iter__(self):
+            return iter(self.fetchall())
+
+    class Stepping(_CountingConnection):
+        def execute(self, sql, *args):
+            return Stepped(self.connection.execute(sql, *args), sql)
+
+    opened = epistemic_graph.EpistemicGraphIndex._open_read_snapshot
+    monkeypatch.setattr(
+        epistemic_graph.EpistemicGraphIndex, "_open_read_snapshot", lambda self: Stepping(opened(self))
+    )
+    answer = epistemic_graph.EpistemicGraphIndex(root).relation_review_batch(limit_pages=50, limit_per_page=50)
+
+    assert answer["status"] == "available" and answer["coverage"]["relation_candidates_found"] > 20
+    for text in _FAMILY_QUERIES:
+        taken = [rows for sql, rows in steps if text in sql]
+        assert taken and set(taken) == {1}, (text, taken)
+
+
+def test_the_families_answer_the_same_whatever_way_their_rows_come(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from evermatter.query_engine import packed
+
+    root = tmp_path / "vault"
+    _linked_vault(root, monkeypatch)
+    index = epistemic_graph.EpistemicGraphIndex(root)
+    rows, ordered, families = packed.rows, packed.ordered, []
+
+    def read(limit: int) -> dict[str, Any]:
+        answer = index.relation_review_batch(limit_pages=50, limit_per_page=limit)
+        assert answer["status"] == "available"
+        return answer
+
+    def as_sqlite(conn, sql, parameters, width, *, key):
+        """The reads as they were: the cursor's own rows, in the order that SQLite gives them."""
+        if " ORDER BY source_path" not in sql:
+            sql += " ORDER BY e.rowid" if "e.rowid" in sql else " ORDER BY path, node_key"
+        found = conn.execute(sql, tuple(parameters)).fetchall()
+        families.append(len(found))
+        assert all(len(row) == width for row in found)
+        assert ordered(conn, sql, parameters, width, key=key) == found
+        return found
+
+    def too_large(conn, sql, parameters, width, **options):
+        if any(text in sql for text in _FAMILY_QUERIES):
+            families.append(0)
+            error = sqlite3.DataError("string or blob too big")
+            error.sqlite_errorcode = sqlite3.SQLITE_TOOBIG
+            raise error
+        return rows(conn, sql, parameters, width, **options)
+
+    for limit in (50, 1):  # one item a page also cuts each family at its rank
+        whole = read(limit)
+        shown = {item["method"] for group in whole["groups"] for item in group["items"]}
+        assert limit == 1 or shown == {
+            "unit_relation_lift", "shared_open_question", "shared_resolution_target",
+            "wikilink", "frontmatter_sources", "shared_sources",
+        }
+        for name, way in (
+            ("ordered", as_sqlite),
+            ("rows", too_large),
+            ("rows", lambda *args, **options: rows(*args, **options)[::-1]),
+        ):
+            families.clear()
+            with monkeypatch.context() as other:
+                other.setattr(packed, name, way)
+                assert json.dumps(read(limit)) == json.dumps(whole)
+            assert way not in (as_sqlite, too_large) or len(families) >= 7
