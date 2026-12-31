@@ -1927,12 +1927,7 @@ def register_adoption_mcp(mcp: FastMCP, *, vault_root: Path,
             text = doc["handoff"]["prompt_text"]
         except Exception:  # noqa: BLE001 - fall back to a minimal, still-useful prompt
             run_id = row.get("run_id", "")
-            text = (
-                f"Continue my Evermatter adoption run {run_id}. Call "
-                f"{capabilities.active_call_text('adoption_studio', {'action': 'work-item', 'run_id': run_id})} to load the "
-                "bounded, read-only context, then submit structured proposals via "
-                f"{capabilities.active_call_text('adoption_studio', {'action': 'propose', 'run_id': run_id})}."
-            )
+            text = adoption_run_module.continue_text(run_id)
         return _gated_adoption_egress(vault_root, "continue_adoption", text)
 
     @_resource_in_each_scheme(

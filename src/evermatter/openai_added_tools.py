@@ -476,7 +476,8 @@ _READS: tuple[WireTool, ...] = (
                  "plan": _Way("plan_memory", ("inspect",), {"action": "inspect"}, {"collection": "collection"}),
              }),
     _grouped("show_sharing", "Show sharing",
-             "The ids of the sharing rules, why the connected apps may or may not see one page, or how many of several they see.",
+             "The ids of the active sharing rules, scopes and grants, whether the connected apps can see one page and why, or "
+             "how many of several they can see.",
              ShowSharing, "read", "show", {
                  "rules": _Way("govern_memory", ("list",), {"operation": "list"}, {}),
                  # The operation needs an audience, and this list asks about the person's own.
@@ -573,8 +574,8 @@ _SPOKEN = {"recording": "path", "languages": "languages", "diarize": "diarize"}
 
 
 class ChangeSharing(Wire):
-    do: Literal["confirm", "undo", "pause", "resume"]
-    proposal_id: str | None = _option("For confirm. For undo, the change to take back: refused when a later one stands.")
+    do: Literal["undo", "pause", "resume"]
+    proposal_id: str | None = _option("For undo, the change to take back: refused when a later one stands.")
     rule_ids: list[str] | None = _option("For pause and resume. show_sharing one_page names the rules of a page.")
 
 
@@ -618,10 +619,9 @@ _WRITES: tuple[WireTool, ...] = (
                                reverse=_spell_spoken("again")),
              }, destructive=True),
     _grouped("change_sharing", "Change sharing",
-             "Confirm a proposed sharing rule, undo the latest change to the rules, or pause or resume rules. To end one certain "
-             "rule, pause it. Only when the person says so.",
+             "Undo the latest change to the sharing rules, or pause or resume rules. To end one certain rule, pause it. Only "
+             "when the person says so.",
              ChangeSharing, "write", "do", {
-                 "confirm": _Way("govern_memory", ("commit",), {"operation": "commit"}, {"proposal_id": "proposal_id"}, ("proposal_id",)),
                  "undo": _Way("govern_memory", ("undo",), {"operation": "undo"}, {"proposal_id": "proposal_id"}),
                  "pause": _Way("govern_memory", ("suspend",), {"operation": "suspend"}, {"rule_ids": "rule_ids"}, ("rule_ids",)),
                  "resume": _Way("govern_memory", ("resume",), {"operation": "resume"}, {"rule_ids": "rule_ids"}, ("rule_ids",)),

@@ -252,13 +252,6 @@
             "type": "array",
             "description": "Such as image or video."
           },
-          "people": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "description": "Pictures and videos that show them."
-          },
           "filters": {
             "type": "object",
             "description": "By field, such as {\"page.status\": \"draft\"}. page.: capture_date, capture_date_source, capture_lat, capture_lon, domain, file_type, project, source_kind, speakers, status, tags, type, updated. unit.: category, category_key, check_by, context, dimension, form, kind, tags, verdict."
@@ -3244,7 +3237,7 @@
     },
     "show_sharing": {
       "title": "Show sharing",
-      "description": "The ids of the sharing rules, why the connected apps may or may not see one page, or how many of several they see.",
+      "description": "The ids of the active sharing rules, scopes and grants, whether the connected apps can see one page and why, or how many of several they can see.",
       "inputSchema": {
         "properties": {
           "show": {
@@ -3449,12 +3442,11 @@
     },
     "change_sharing": {
       "title": "Change sharing",
-      "description": "Confirm a proposed sharing rule, undo the latest change to the rules, or pause or resume rules. To end one certain rule, pause it. Only when the person says so.",
+      "description": "Undo the latest change to the sharing rules, or pause or resume rules. To end one certain rule, pause it. Only when the person says so.",
       "inputSchema": {
         "properties": {
           "do": {
             "enum": [
-              "confirm",
               "undo",
               "pause",
               "resume"
@@ -3463,7 +3455,7 @@
           },
           "proposal_id": {
             "type": "string",
-            "description": "For confirm. For undo, the change to take back: refused when a later one stands."
+            "description": "For undo, the change to take back: refused when a later one stands."
           },
           "rule_ids": {
             "items": {

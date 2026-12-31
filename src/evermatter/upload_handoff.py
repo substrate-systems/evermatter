@@ -1140,8 +1140,12 @@ _STATUS_ENDINGS = (
 
 def _status_step(name: str) -> dict:
     """The read that reports a page ticket's state; its name cannot redeem the ticket."""
-    return {"step": "status", "tool": "inspect_memory",
-            "arguments": {"operation": "uploads.status", "arguments": {"status": name}},
+    call = {"tool": "inspect_memory", "arguments": {"operation": "uploads.status", "arguments": {"status": name}}}
+    from . import capabilities
+
+    if not capabilities.has_doors():
+        call = {"tool": "check_progress", "arguments": {"of": "upload", "id": name}}
+    return {"step": "status", **call,
             "text": ("Read this upload's state at any time, for example after the person opens the link. "
                      + _STATUS_ENDINGS)}
 

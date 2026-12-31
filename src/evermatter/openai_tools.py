@@ -218,10 +218,17 @@ def _category_help() -> str:
 # --- Today's tools with shorter texts -------------------------------------------------------
 
 
-def _shorter(name: str, description: str, texts: Mapping[str, str | None] | None = None, **fields: Any) -> WireTool:
-    """A typed tool with a shorter description and field texts, and with `fields` in place of its free objects."""
+def _shorter(name: str, description: str, texts: Mapping[str, str | None] | None = None, *,
+             without: tuple[str, ...] = (), **fields: Any) -> WireTool:
+    """A typed tool with a shorter description and field texts, and with `fields` in place of its free objects.
+
+    This list refuses a field of `without` as one that the tool does not have.
+    """
     tool = TYPED_TOOLS[name]
     model = tool.model
+    if without:
+        model = create_model(model.__name__, __base__=Wire, **{
+            key: (field.annotation, field) for key, field in model.model_fields.items() if key not in without})
     if fields:
         model = create_model(model.__name__, __base__=model, **{
             key: kind if isinstance(kind, tuple) else (kind | None, None) for key, kind in fields.items()})
@@ -239,9 +246,9 @@ _TYPED: tuple[WireTool, ...] = (
         "Search notes, sources and evidence for what recall_context did not return. Open a hit with read_page. "
         "For rows of a collection use query_records.",
         {"query": "Empty lists recent pages.", "file_types": "Such as image or video.",
-         "people": "Pictures and videos that show them.", "filters": _filter_help(), "deep": "Also the passages.",
+         "filters": _filter_help(), "deep": "Also the passages.",
          "options": "Rare settings.", "more": "From the last reply."},
-        options=_SearchOptions,
+        without=("people",), options=_SearchOptions,
     ),
     _shorter(
         "read_page",
@@ -552,7 +559,7 @@ LEFT_OUT: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-dict -- the close
         "review.item", "review.dispositions", "review.provenance", "review.advisory_result", "review.held",
         "review.decide_vocabulary", "review.question", "connections.suggest_relations", "connections.context",
         "connections.graph_context", "connections.resolve_relation", "observations.embed", "observations.move",
-        "observations.insert", "faces.status", "faces.set", "faces.name", "faces.delete", "media.replicate",
+        "observations.insert", "media.replicate",
         "media.attach_speech", "media.attach_readings", "governance.vocabulary_request",
         "governance.vocabulary_status",
     ),
@@ -569,10 +576,13 @@ LEFT_OUT: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-dict -- the close
     "Get the original with download_files.": ("media.video", "media.image", "media.preview", "media.audio"),
     "Only a memory on the person's own computer does it.": (
         "procedures.approve", "procedures.revoke", "procedures.quarantine", "videos.find", "web.read",
+        "faces.status", "faces.set", "faces.name", "faces.delete",
     ),
-    "It is not offered on this list. Read the file with query_data_file, then send its rows to add_records.": (
+    "This list does not offer it yet. Read the file with query_data_file, then send its rows to add_records.": (
         "records.import",
     ),
-    "It is not offered on this list. change_collection keeps an overview.": ("records.save_view",),
-    "It is not offered on this list.": ("governance.propose", "governance.grant_standing", "governance.revoke_standing"),
+    "This list does not offer it. change_collection keeps an overview.": ("records.save_view",),
+    "This list does not offer it yet.": (
+        "governance.propose", "governance.commit", "governance.grant_standing", "governance.revoke_standing",
+    ),
 }

@@ -1226,6 +1226,10 @@ def write_selectors(tool_list: str = FULL_LIST) -> tuple[str, ...]:
             for entry in operations.entries
         ):
             selectors.add(f"{op.door}:{op.name}")
+    if tool_list != FULL_LIST:
+        # This list has a typed tool where the other one has a door write, so that tool counts as the write does.
+        doored = (selector.partition(":") for selector in write_selectors())
+        selectors |= {tool for door, _, name in doored if name and (tool := surface.tool_for(name, door))}
     return tuple(sorted(selectors))
 
 

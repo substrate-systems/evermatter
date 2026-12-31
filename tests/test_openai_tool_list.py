@@ -7,13 +7,16 @@ The gateway here is the stand-in of `test_cloud_upload_bridge`, so each request 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
+import pytest
 from test_cloud_upload_bridge import LOGIN_A, TOKEN, _mcp_origin, _run
 from test_cloud_upload_bridge import cell as cell
 
-from evermatter import cloud_address, cloud_cell, openai_tools
-from evermatter.public_surface import DOORS
+from evermatter import capabilities, cloud_address, cloud_cell, commands, openai_tools
+from evermatter.cli_ops import OpError
+from evermatter.public_surface import DOORS, help_for, public_surface
 
 FIXTURE = Path(__file__).parent / "fixtures" / "mcp_openai_tool_list.json"
 #: What Codex keeps of one plugin's tools, and of one description.
@@ -143,3 +146,44 @@ def test_the_list_names_no_door():
     committed = json.dumps(json.loads(FIXTURE.read_text(encoding="utf-8")))
     left = [name for name in DOORS.values() if name in committed]
     assert not left and len(openai_tools.INSTRUCTIONS.encode()) <= 120
+
+
+def test_a_cloud_memory_offers_no_face_operation_and_names_none(cell):
+    key, app, vault = cell
+    faces = {"faces.status", "faces.set", "faces.name", "faces.delete"}
+
+    async def answers(client):
+        listed = await _ask(client, "tools/list")
+        described = await _ask(client, "tools/call", {"name": "read_instructions", "arguments": {}})
+        refused = [await _ask(client, "tools/call", {"name": door, "arguments": {
+            "operation": name, "arguments": {"state": "on"} if name == "faces.set" else {}}})
+            for door, name in ((DOORS["read"], "faces.status"), (DOORS["write"], "faces.set"),
+                               (DOORS["write"], "faces.name"), (DOORS["write"], "faces.delete"))]
+        search = [await _ask(client, "tools/call", {"name": "search_memory", "arguments": {
+            "query": "", "people": ["Example Person"]}}, _mcp_origin(key, login)) for login in (LOGIN_A, CHATGPT)]
+        return listed, described, refused, search
+
+    listed, described, refused, search = _run(app, answers)
+    assert not [name for name in faces if name in json.dumps([listed, described, search])]
+    for answer in refused:
+        assert json.loads(answer["result"]["content"][0]["text"])["error"]["code"] == "INVALID_OPERATION"
+    assert "People in pictures are not recognised here" in json.dumps(search[0])
+    # OpenAI's list has no field for people, so the key is refused and never dropped in silence.
+    assert "people" in json.dumps(search[1]) and "INVALID_ARGUMENT" in json.dumps(search[1])
+    cloud = commands.product_commands_for("mcp", cloud=True, upload_bridge=True)
+    local = commands.product_commands_for("mcp")
+    full = public_surface(capabilities.FULL_LIST)
+    assert not faces & {found.name for door in DOORS.values() for found in full.door_operations(door, cloud)}
+    assert faces <= {found.name for door in DOORS.values() for found in full.door_operations(door, local)}
+    with pytest.raises(OpError):
+        help_for("faces.set", cloud, vault_root=vault)
+    assert help_for("faces.set", local, vault_root=vault)
+
+
+def test_the_public_page_lists_every_operation_that_the_list_leaves_out_with_its_reason():
+    page = (Path(__file__).parents[1] / "docs" / "openai-tool-list.md").read_text(encoding="utf-8")
+    listed = {}
+    for entry in page.split("\n- ")[1:]:
+        reason, _, names = entry.partition("\n")
+        listed[reason] = sorted(re.findall(r"`([a-z_]+\.[a-z_]+)`", names))
+    assert {reason: sorted(names) for reason, names in openai_tools.LEFT_OUT.items()}.items() <= listed.items()
