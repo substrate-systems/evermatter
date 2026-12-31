@@ -693,6 +693,11 @@ def test_a_cut_of_notes_or_of_a_description_never_shows_a_part_of_an_address():
     # A sentence ends an address, so one near the start does not take the rest of the text with it.
     after = "公式はhttps://tides.example/をご覧ください。" + "潮の満ち引き" * 50
     assert preserve.whole_words(after, 200) == after[:200]
+    # The cut does not go back over a full stop, into an address, a number or a word that ends there.
+    ended = "See ja.example.org/wiki/東京タワー。登録/高評価をお願いします"
+    stop = ended.index("。") + 1
+    assert {preserve.whole_words(ended, most) for most in range(stop, len(ended))} == {ended[:stop]}
+    assert {preserve.whole_words(ended, most) for most in range(5, stop)} == {"See"}
     # A mark stays with its letter.
     assert preserve.whole_words("น้ำขึ้น", 1) == preserve.whole_words("น้ำขึ้น", 2) == ""
     assert preserve.whole_words("潮か\u3099満ちる", 2) == "潮"

@@ -2062,12 +2062,14 @@ def preserved_notes(content: str) -> str:
 
 
 def _may_cut(text: str, at: int) -> bool:
-    """Whether a run without spaces may end before `text[at]`: after a letter of a script that writes no spaces.
+    """Whether a run without spaces may end before `text[at]`: after a full stop or a letter of a script without spaces.
 
     Not after a numeral, 万 and ๑ included, because the rest of it would make another number. Not before a mark that
     belongs to the letter. The table holds Korean too, which has spaces.
     """
     last = text[at - 1]
+    if last in _FULL_STOPS:
+        return True  # The sentence before it is whole, so no cut goes back into it.
     return (
         text_scripts.is_scriptio_continua(last)
         and unicodedata.category(last) in ("Lo", "Mn", "Mc")
@@ -2077,6 +2079,9 @@ def _may_cut(text: str, at: int) -> bool:
     )
 
 
+#: The full stops of scripts without spaces. One ends an address.
+_FULL_STOPS = "\u3002\uff61"
+_RUN_END_RE = re.compile(rf"[\s{_FULL_STOPS}]")
 #: A sign that an address has and that a sentence without spaces has not.
 _ADDRESS_SIGN_RE = re.compile(r"[/@]|(?<=\w)\.(?=\w)")
 
@@ -2084,11 +2089,9 @@ _ADDRESS_SIGN_RE = re.compile(r"[/@]|(?<=\w)\.(?=\w)")
 def _address_at(text: str, start: int, most: int) -> int:
     """Where the address begins that the cut at `most` could part, in the run that begins at `start`; `most` without
     one. An address ends at a space or a full stop of these scripts, so the search begins after the last one."""
-    start = max(start, text.rfind("\u3002", start, most) + 1, text.rfind("\uff61", start, most) + 1)
-    end = most
-    while end < len(text) and not (text[end].isspace() or text[end] in "\u3002\uff61"):
-        end += 1
-    sign = _ADDRESS_SIGN_RE.search(text, start, end)
+    start = max(start, *(text.rfind(stop, start, most) + 1 for stop in _FULL_STOPS))
+    run_end = _RUN_END_RE.search(text, most)
+    sign = _ADDRESS_SIGN_RE.search(text, start, run_end.start() if run_end else len(text))
     if sign is None:
         return most
     begin = sign.start()
