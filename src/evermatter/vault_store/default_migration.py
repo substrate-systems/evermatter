@@ -16,7 +16,7 @@ from pathlib import Path
 from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
-from .. import cloud_cell, state_paths, vault_backup, writer_lease
+from .. import cloud_cell, embedded_lease, state_paths, vault_backup, writer_lease
 from ..cli_ops import OpError
 from ..collection_store import admission as collection_admission
 from ..collection_store import (
@@ -199,7 +199,12 @@ def new_vault_refusal(vault_root: Path) -> str | None:
         availability.require_supported_lease()
         # Creating the store sets the coordinator's fence, which only the operator credential may do.
         writer_lease.configured_schema_fence_operator_client()
+        # A coordinator that this process brought holds this vault alone, and it raises for another vault.
+        if embedded_lease.shares_lease() and embedded_lease.embed_local(vault_root):
+            return None
         return _lease_of_another_vault(Path(vault_root).resolve())
+    except ValueError as error:  # a lease setting that is incomplete or no value it can have
+        return str(error)
     except connection.CollectionStoreError as error:
         return error.reason
     except OpError as error:
@@ -254,9 +259,7 @@ def _collections_answer_after_a_failure(root: Path):
     except Exception:
         try:
             if collections_unfinished(root):
-                from .. import cell_lease
-
-                cell_lease.wait_for_predecessor(writer_lease.LeaseConfig.from_env())
+                embedded_lease.wait_for_predecessor(writer_lease.LeaseConfig.from_env())
                 _move_collections(root)
         except Exception:  # noqa: BLE001 - the move's own error is the one to report
             log.warning("the collections step of a failed move did not finish", exc_info=True)

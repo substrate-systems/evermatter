@@ -34,7 +34,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import build_indexes
 from test_vault_store_rollback_stops import compactions, later_writes
 
-from evermatter import cell_lease, cell_store, epistemic_graph, lexstore, vault, writer_lease
+from evermatter import cell_store, embedded_lease, epistemic_graph, lexstore, vault, writer_lease
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import (
     admission,
@@ -92,7 +92,7 @@ def _pages_stay_in_files(root: Path):
 
 def _own_process(monkeypatch) -> None:
     """Drop what an earlier step's coordinator left, as a new process of the cell starts."""
-    monkeypatch.setattr(cell_lease, "_EMBEDDED", None)
+    monkeypatch.setattr(embedded_lease, "_EMBEDDED", None)
     forget_lease(monkeypatch)
 
 
@@ -122,8 +122,8 @@ def served_now(root: Path, *, save: str | None = None, held: bool = False) -> se
 def test_a_cell_without_a_store_runs_no_coordinator(cell, monkeypatch):
     """Defect: every file-mode cell gets a lease that it never needed."""
     root, _host = cell
-    assert not cell_lease.holds_store(root)
-    assert cell_lease.embed_for_store("serve", root) is None
+    assert not embedded_lease.holds_store(root)
+    assert embedded_lease.embed_for_store("serve", root) is None
     assert not connection.store_path(root).exists()
 
 
@@ -136,7 +136,7 @@ def test_a_move_that_refuses_after_the_collections_leaves_every_row_served(cell,
         block = step(root, host, f"migrate:{FIRST}", monkeypatch)
 
     assert block["mode"] == mode.FILE_MODE and block["last_outcome"] != cell_store.MIGRATED
-    assert cell_lease.holds_store(root), "the collections moved, so this is the state under test"
+    assert embedded_lease.holds_store(root), "the collections moved, so this is the state under test"
     assert served(root, monkeypatch, save="after-the-refusal") == before | {"after-the-refusal"}
 
 
@@ -149,7 +149,7 @@ def test_a_move_refuses_two_names_that_differ_only_by_case_before_it_takes_the_c
     block = step(root, host, f"migrate:{FIRST}", monkeypatch)
 
     assert block["mode"] == mode.FILE_MODE and block["last_outcome"] != cell_store.MIGRATED
-    assert not cell_lease.holds_store(root)
+    assert not embedded_lease.holds_store(root)
     assert served(root, monkeypatch, save="after-the-refusal") == before | {"after-the-refusal"}
 
 
@@ -215,7 +215,7 @@ def test_a_build_without_the_release_still_takes_a_moved_cell_back(cell, monkeyp
 
 
 def _damage(root: Path, what: str) -> None:
-    store, leases = connection.store_path(root), cell_lease.database_path(root)
+    store, leases = connection.store_path(root), embedded_lease.database_path(root)
     marker = authority.marker_path(root)
     if what == "the store is no database":
         store.write_bytes(b"not a database " * 500)
@@ -285,14 +285,14 @@ def test_only_a_lease_that_a_live_process_can_hold_stops_the_page_saves(cell, mo
     with _pages_stay_in_files(root):
         step(root, host, f"migrate:{FIRST}", monkeypatch)
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", "30")
-    with closing(sqlite3.connect(cell_lease.database_path(root))) as db, db:
+    with closing(sqlite3.connect(embedded_lease.database_path(root))) as db, db:
         assert db.execute("UPDATE leases SET holder = 'another process', expires_at = ?",
                           (time.time() + ends_in,)).rowcount == 1
 
     _own_process(monkeypatch)
     cell_store.embed_for_serving(root)
 
-    assert (cell_lease._EMBEDDED is not None) is waits
+    assert (embedded_lease._EMBEDDED is not None) is waits
     if not waits:
         call(root, "edit_memory", path=ALPHA, why="A save beside a lease that no process holds",
              operation={"kind": "replace_string", "old_string": "Body.", "new_string": "Body, saved."})
@@ -461,7 +461,7 @@ def test_a_restore_with_an_unfinished_create_starts_on_a_fresh_lease_database(ce
     before = served(root, monkeypatch)
     _leave_a_create(root, host, monkeypatch, "store")
     for suffix in ("", "-wal", "-shm"):
-        Path(f"{cell_lease.database_path(root)}{suffix}").unlink(missing_ok=True)
+        Path(f"{embedded_lease.database_path(root)}{suffix}").unlink(missing_ok=True)
 
     assert step(root, host, None, monkeypatch)["mode"] == mode.STORE_MODE
 
