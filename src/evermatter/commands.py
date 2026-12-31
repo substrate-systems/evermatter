@@ -8901,6 +8901,19 @@ def _in_emitted_scheme(reply: Any) -> Any:
     return converted if type(reply) is dict or not isinstance(reply, dict) else type(reply)(converted)
 
 
+def _lost_a_section(node: Any) -> bool:
+    """Whether a recall reports anywhere that it lost its answer, a section or a lane."""
+    if isinstance(node, Mapping):
+        if (
+            node.get("state") == "unavailable"
+            or node.get("reason") in ("unavailable", "lane_failed")
+            or node.get("state_available") is False
+        ):
+            return True
+        return any(_lost_a_section(value) for value in node.values())
+    return isinstance(node, (list, tuple)) and any(_lost_a_section(value) for value in node)
+
+
 def op_activate_context(
     vault_root: Path,
     turn: str = "",
@@ -9054,6 +9067,13 @@ def op_activate_context(
                         ),
                         # Recall answers a person: its lanes serve through a parser pass and say so (the registry notice).
                         store_read_module.serving_answers(),
+                        # After a restart the check of private paths can take minutes. `ensure_index` waits for it once
+                        # and briefly; a file that needs it anywhere else is left out, and the reply says so. A caller who
+                        # may not see everything waits as before: the gate on the way out needs the check for every page
+                        # that their reply names, and a note about a left out file would say that it is there.
+                        nullcontext(reserved_paths_module.IdentityWaitSkipped())
+                        if egress_module.caller_restricted(vault_root)
+                        else reserved_paths_module.without_identity_catalogue_wait() as path_check,
                     ):
                         if readiness_module.runtime_managed() and request_budget_module.current() is None:
                             bound_token = request_budget_module.set_current(
@@ -9113,26 +9133,53 @@ def op_activate_context(
                             ledger_reserve = subject_records.reserve(
                                 vault_root, turn, carrier_room - carried_reserve,
                             )
-                        packet = _op_activate_context_body(
-                            vault_root,
-                            turn,
-                            requested_chars,
-                            purpose=purpose,
-                            continuity=continuity,
-                            anchor=anchor,
-                            include_timings=include_timings,
-                            client=client,
-                            session=session,
-                            workspace=workspace,
-                            repository=repository,
-                            repositories=touched,
-                            conversation=bounded,
-                            observation_timings=observation_timings,
-                            trigger=trigger,
-                            intent_resolution=intent_resolution,
-                            reserved_chars=agenda_reserve + carried_reserve + ledger_reserve + later_turns,
-                            native_skills=vault_skills_module.bounded_native_names(native_skills),
-                        )
+                        def compile_packet() -> dict:
+                            return _op_activate_context_body(
+                                vault_root,
+                                turn,
+                                requested_chars,
+                                purpose=purpose,
+                                continuity=continuity,
+                                anchor=anchor,
+                                include_timings=include_timings,
+                                client=client,
+                                session=session,
+                                workspace=workspace,
+                                repository=repository,
+                                repositories=touched,
+                                conversation=bounded,
+                                observation_timings=observation_timings,
+                                trigger=trigger,
+                                intent_resolution=intent_resolution,
+                                reserved_chars=agenda_reserve + carried_reserve + ledger_reserve + later_turns,
+                                native_skills=vault_skills_module.bounded_native_names(native_skills),
+                            )
+
+                        from .cli_ops import OpError
+
+                        try:
+                            packet = compile_packet()
+                        except OpError as error:
+                            if not (path_check.refused and reserved_paths_module.is_identity_warming(error)):
+                                raise
+                            packet = None
+                        # A skipped wait may leave out single files, never a whole section or the answer. Where it
+                        # did, the recall runs again and waits for the check.
+                        if path_check.refused and (packet is None or _lost_a_section(packet)):
+                            with reserved_paths_module.with_identity_catalogue_wait():
+                                try:
+                                    waited = compile_packet()
+                                except OpError as error:
+                                    if packet is None or not reserved_paths_module.is_identity_warming(error):
+                                        raise
+                                    waited = None
+                            # A check that outlasts the wait can leave the second reply with nothing at all. The first
+                            # one then stands, with what it could read.
+                            if waited is not None and (packet is None or packet.get("abstained")
+                                                       or not waited.get("abstained")):
+                                packet = waited
+                                # A check that is still open may have left a file out of this reply as well.
+                                path_check.refused = not reserved_paths_module.identity_catalogue_ready(vault_root)
                         # Spend the reserved move before optional carriers share the public ceiling.
                         if isinstance(packet.get("budget"), dict):
                             packet["budget"]["limit_chars"] = requested_chars
@@ -9269,6 +9316,8 @@ def op_activate_context(
 
                         if store_preview.pages_unavailable(vault_root):
                             packet["generation"]["collection_store"] = activation_result_module.UNAVAILABLE
+                        if path_check.refused:
+                            packet["generation"]["path_check"] = "running"
                     # Preserve the abstention's cause while recording any later omissions on budget-caused packets.
                     if packet.get("abstained") is False or "request_budget" in packet:
                         active_budget = request_budget_module.current()

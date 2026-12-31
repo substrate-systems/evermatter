@@ -88,6 +88,7 @@ _BLOCK_NAMES = {
 
 #: The words for the store-owned pages `generation.collection_store` reports withheld.
 _COLLECTION_STORE_PAGES = "pages kept in Records"
+_UNCLEARED_FILES = "some files, until a check that runs after each restart has cleared them"
 
 #: Missing-entry reasons that say more material matched than the reply could hold. On a served
 #: packet `budget` is the character or pointer ceiling; on an abstained packet it is the request
@@ -468,6 +469,8 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
     generation = packet.get("generation")
     if isinstance(generation, Mapping) and generation.get("collection_store") == _UNAVAILABLE:
         unavailable_words.append(_COLLECTION_STORE_PAGES)
+    if isinstance(generation, Mapping) and generation.get("path_check"):
+        unavailable_words.append(_UNCLEARED_FILES)
     fired["unavailable"] = bool(unavailable_words) or _LANE_FAILED in reasons
     # A known project's goals served while neither selection reading ran: the turn's own topics were never read. An
     # empty turn selects nothing by design, so it is not a gap. Read from the full block, which compaction may drop.
