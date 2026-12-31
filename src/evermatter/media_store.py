@@ -6054,6 +6054,7 @@ def _drain_pass(vault: Path, claimable: Callable[[], object | None] | None) -> t
     # SQLite scans the whole size tie for a tuple comparison. Seek inside the tie, then the next size.
     visited = 0
     while not frozen or visited < _EVICTION_BATCH:
+        foreground_priority.check_stopped()  # each round can fetch one whole original
         visited += 1
         with closing(ledger._connect(readonly=True)) as conn:
             usage = shutil.disk_usage(vault)

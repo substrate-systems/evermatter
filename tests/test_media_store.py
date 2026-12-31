@@ -5261,6 +5261,41 @@ def test_the_media_workers_eviction_tick_drains_a_retained_store(vault: Path, se
     assert media_store.drain_record(vault).latched
 
 
+def test_a_shutdown_ends_the_restore_and_the_census_of_a_retained_store(vault: Path, selected_store, monkeypatch):
+    """Defect: after a stop, the drain fetched every other original and its census read every other page."""
+    from threading import Event
+
+    from evermatter import foreground_priority, media_bindings, media_store
+
+    first, second, _evicted = _evicted_pair(vault)
+    _retained(selected_store, vault)
+    monkeypatch.setattr(shutil, "disk_usage", _volume(10_000, 1_000, first, second))
+    stop, read = Event(), []
+
+    # The stop arrives while the first original comes back.
+    with pytest.raises(foreground_priority.BulkCancelled), foreground_priority.cancellable(stop):
+        media_store.drain_step(vault, claimable=stop.set)
+    assert [first.exists(), second.exists()].count(True) == 1
+
+    stop.clear()
+    from_page = media_bindings.from_page
+
+    def stopping(*args, **kwargs):
+        read.append(args[1])
+        stop.set()
+        return from_page(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(media_bindings, "from_page", stopping)
+        with pytest.raises(foreground_priority.BulkCancelled), foreground_priority.cancellable(stop):
+            media_store.drain_census(vault)
+    assert len(set(read)) == 1
+
+    # The next start restores and counts the rest.
+    assert media_store.drain_step(vault) == 1
+    assert media_store.drain_census(vault) == (0, 0)
+
+
 def test_an_evicted_original_in_trash_is_counted_and_drained_back_into_trash(vault: Path, selected_store, monkeypatch):
     """Defect: the census refuses a stored reference in Trash whose payload was evicted, so a retained store that
     ever evicted a Trash original stays unknown, never drains it and never releases its key."""
