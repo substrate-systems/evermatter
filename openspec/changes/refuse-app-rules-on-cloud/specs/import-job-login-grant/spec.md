@@ -2,7 +2,7 @@
 
 ### Requirement: A Cloud job rests on its stored login between requests
 
-A Cloud gateway proves a login only inside a live request. Before each batch and at commit, a Cloud import job SHALL therefore check that the serving cell is the cell that accepted it, with the source release, the target authority and the deadline. For a job that carries a gateway login, a start and each continuation SHALL need that login to be live. Any other check that needs a live login SHALL NOT accept the stored one. A batch or a restart SHALL NOT move the deadline.
+A Cloud gateway proves a login only inside a live request. Before each batch and at commit, a Cloud import job SHALL therefore check that the serving cell is the cell that accepted it, with the source release, the target authority and the deadline. Any other check that needs a live login SHALL NOT accept the stored one. A batch or a restart SHALL NOT move the deadline.
 
 #### Scenario: An import finishes after its request ends
 
@@ -13,6 +13,10 @@ A Cloud gateway proves a login only inside a live request. Before each batch and
 
 - **WHEN** a stored job is served by a cell other than the one that accepted it
 - **THEN** its next batch commits no row and the job pauses with `authority_lost`
+
+### Requirement: A Cloud import starts and continues on the login of its request
+
+A start or a continuation of a Cloud import that comes with a gateway login SHALL need that login to be live for that request. A request without a gateway login carries no login to check.
 
 #### Scenario: A continuation needs a live login
 
