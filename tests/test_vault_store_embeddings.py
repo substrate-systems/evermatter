@@ -646,6 +646,29 @@ def encode_in_turns(monkeypatch, encoder, on_batch) -> None:
     monkeypatch.setattr(embeddings, "embed_texts", embed)
 
 
+def test_an_edit_of_a_page_with_many_statements_encodes_only_what_changed(stored, writer, encoder):
+    """Defect: past 4 MiB of stored rows no vector was reused, so each edit of a long page, and a move into the
+    store, ran all of its text through the model again."""
+    def page(facts):
+        lines = "\n".join(f"- [fact] The harbour log names vessel {number} at berth {number % 7}." for number in facts)
+        return f"---\ntitle: Alpha\ntype: note\n---\n# Alpha\n\n## Observations\n\n{lines}\n".encode()
+
+    commit(writer, page(range(1200)))
+    assert catch_up(stored).owed == 0
+    with closing(sqlite3.connect(index_of(stored).path)) as sidecar:
+        size = sidecar.execute(
+            "SELECT SUM(2 * length(vector) + 512) FROM semantic_unit_vectors WHERE parent_path = ?", (ALPHA,)
+        ).fetchone()[0]
+    assert size > 4 * 1024 * 1024, "the page is past the old limit"
+    encoder.texts.clear()
+
+    commit(writer, page([*range(1200), 9999]))
+    assert catch_up(stored).owed == 0
+
+    assert encoder.texts and len(encoder.texts) <= 3, "the new statement and the last chunk"
+    assert ALPHA in hit_paths(stored, "harbour log vessel 9999")
+
+
 def test_a_long_timed_transcript_is_found_by_meaning_inside_the_preparation_budget(
     stored, writer, encoder, monkeypatch
 ):
