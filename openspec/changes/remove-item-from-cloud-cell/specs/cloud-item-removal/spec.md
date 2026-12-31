@@ -40,8 +40,8 @@ The account holder SHALL name the item, the recipients and the answers in a note
 
 #### Scenario: A mail with a forged sender
 
-- **WHEN** an approval names the account's address and its sender authentication did not pass
-- **THEN** it does not count, and the operator writes only to the address in the control database
+- **WHEN** an approval names the account's address, and neither DMARC nor, for a domain without a policy, an aligned DKIM or SPF check passed
+- **THEN** it does not count, and the operator tells the address in the control database how to go on
 
 ### Requirement: An approval waits before the item goes
 
@@ -227,14 +227,14 @@ The run SHALL build the state without the item on a new volume and only read the
 - **WHEN** the run is over and somebody reads every block of the serving volume
 - **THEN** the item is found only in the places that the plan recorded as staying
 
-#### Scenario: Remains of the run on a node's disk
+#### Scenario: Remains of the run on another volume
 
-- **WHEN** a volume of the run on local storage held a word of the item
-- **THEN** the key slots in its header are erased and checked before it is deleted, also after a stop or a way back
+- **WHEN** a volume of the run held a word of the item, also after a stop or a way back
+- **THEN** it is destroyed, and the case does not close before the provider no longer has it
 
-#### Scenario: A local volume without a key of its own
+#### Scenario: A cell on local storage
 
-- **WHEN** the cell's volume, a retained volume or the storage class of the run on local storage does not encrypt each volume by itself
+- **WHEN** the cell's volume or a retained volume of the cell is on local storage
 - **THEN** the plan refuses, names the volume to the operator, and changes nothing
 
 #### Scenario: A large cell
@@ -316,7 +316,7 @@ Acceptance SHALL be the time at which apply starts, after the wait. The account 
 
 ### Requirement: Restores honour the private case record
 
-The operator SHALL retain the opaque item reference, reason code, requester, dates, outcome, and the id and time of the clean snapshot in a private case record outside the cell, with an encrypted copy outside the cluster. The record SHALL exclude item titles, paths and text. A copy that is older than the clean snapshot of a completed removal SHALL NOT be opened or delivered, unless the account holder agrees from the account's mail address that the item comes back.
+The operator SHALL retain the opaque item reference, reason code, requester, dates, outcome, and the id and time of the clean snapshot in a private case record outside the cell, with an encrypted copy outside the cluster. The record SHALL exclude item titles, paths and text. A copy that is older than the clean snapshot of a completed removal SHALL NOT be opened or delivered, unless the account holder agrees, under the rule for approvals, that each item removed since that copy comes back.
 
 #### Scenario: An older recovery image contains the item
 
@@ -325,20 +325,25 @@ The operator SHALL retain the opaque item reference, reason code, requester, dat
 
 #### Scenario: Every later copy is lost
 
-- **WHEN** only a copy from before the removal is left, and the account holder agrees by mail that the item comes back
-- **THEN** the restore opens with the item, the case is recorded as undone by its owner, and a new request can remove the item again
+- **WHEN** only a copy from before one or more removals is left, and the account holder agrees by a proven mail that names each of those items
+- **THEN** the restore opens with them, their cases are recorded as undone by the owner, and a new request can remove an item again
 
 #### Scenario: The account holder does not agree
 
 - **WHEN** only a copy from before the removal is left, and the account holder refuses
-- **THEN** the copy stays closed until its lock ends, and the account holder has been told that it was the last one and when it ends
+- **THEN** a refusal without a proven sender does not count, the copy stays closed, and the account holder can take the refusal back until the copy ends
 
 #### Scenario: The account holder does not answer
 
-- **WHEN** only a copy from before the removal is left, and no answer has come before its lock ends
-- **THEN** the lock is extended, the copy stays closed, and the account holder is asked again
+- **WHEN** only a copy from before the removal is left, and no answer has come
+- **THEN** the copy stays closed, and the account holder has been told that it is the last one and the first day on which a part of it can end
+
+#### Scenario: The account never removed anything
+
+- **WHEN** a manual recovery starts, and the case table or the exported rows can be read and hold no case of the account
+- **THEN** the recovery goes on
 
 #### Scenario: The case record cannot be read
 
-- **WHEN** a manual recovery starts and the case record is missing or unreadable
-- **THEN** the recovery is refused until the record is back
+- **WHEN** a manual recovery starts, and neither the case table nor the exported rows can be read
+- **THEN** the recovery waits until one is back or, when both are lost for good, until the account holder has said by a proven mail which items were removed since that copy

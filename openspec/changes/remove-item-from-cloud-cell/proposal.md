@@ -23,11 +23,11 @@ None.
 
 ## Impact
 
-The run stops one cell, and the plan says for how long. Each case has one wait after the first approval, of 24 hours with an established second factor and of seven days without one. The normal restore history starts at the clean backup after a successful run. Launch on each storage mode depends on a disposable rehearsal. Production runs require permission for that run.
+The run stops one cell, and the plan says for how long. Each case has one wait after the first approval, of 24 hours with an established second factor and of seven days without one. The normal restore history starts at the clean backup after a successful run. Launch for each storage mode, files or store, depends on a disposable rehearsal. Production runs require permission for that run.
 
 ## Out of scope
 
-- A cell on local storage whose volumes are not encrypted one by one. `make-cloud-cells-operator-resistant` brings that; until then the plan refuses and says so.
+- A cell on local storage. Its volumes have no key that can be destroyed with them, and no change has a task that builds one yet. The plan refuses and says so.
 - Repeating a removal inside an older copy. That copy stays closed, or the account holder takes the item back and asks again.
 - A page in the account that shows the plan and takes the answers. Until then the account holder needs an age key, and the runbook gives the steps.
 - Third-party notices. They need a separate decision and response process.
