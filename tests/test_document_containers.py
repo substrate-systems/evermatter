@@ -15,6 +15,7 @@ from _identity_pdf import make_pdf
 from test_media_store import selected_store as selected_store
 
 from evermatter import document_containers, preserve
+from evermatter import vault as vault_module
 
 
 def container_bytes(entries: list[tuple[str | zipfile.ZipInfo, bytes]]) -> bytes:
@@ -1011,3 +1012,10 @@ def test_bytes_remembered_as_unclaimed_are_not_reused_for_a_rewritten_claim(vaul
     assert not decide_bytes_on_disk()
     page.write_bytes(plain)
     assert decide_bytes_on_disk()
+
+
+@pytest.mark.parametrize("name", ["tide\x85table.pdf", "tide\u2028table.pdf", "Ebbe und Flut für alle.pdf"])
+def test_a_member_name_reads_back_from_the_page_header(name: str) -> None:
+    page = document_containers.annotate("---\ntitle: Harbour\n---\nText.\n", "container_member", {"member": name})
+    assert vault_module.parse_frontmatter(page, strict=True)[0]["container_member"] == {"member": name}
+    assert ("für" in page) == ("für" in name)

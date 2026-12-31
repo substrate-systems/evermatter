@@ -211,7 +211,12 @@ def container_of(path: str) -> str | None:
 
 
 def annotate(markdown: str, field_name: str, value: Mapping) -> str:
-    return markdown.replace("---\n", "---\n" + yaml.safe_dump({field_name: dict(value)}, sort_keys=False, allow_unicode=True), 1)
+    field = {field_name: dict(value)}
+    written = yaml.safe_dump(field, sort_keys=False, allow_unicode=True)
+    if "\x85" in written:
+        # PyYAML writes this line break as it is and reads it back as a space, so only its escape keeps the text.
+        written = yaml.safe_dump(field, sort_keys=False)
+    return markdown.replace("---\n", "---\n" + written, 1)
 
 
 @dataclass
