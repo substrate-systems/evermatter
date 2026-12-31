@@ -1868,7 +1868,7 @@ def find(
     `pages_waiting_out`: optional caller-owned list. When pages that this search
     ranks still wait for their vector, so that only their words could match, it
     receives one entry: their number, or None for a caller who may not learn it.
-    Such a result is never cached.
+    It stays empty when the caller may read none of them. No such result is cached.
 
     `dimension_groups_out`: optional caller-owned list. When the filter asks for
     dimension groups (`structured_filters.requested_groups`) and the search
@@ -2390,7 +2390,7 @@ def find(
     degraded = degraded_out if degraded_out is not None else []
     failed = failed_out if failed_out is not None else []
     partial_coverage = partial_coverage_out if partial_coverage_out is not None else []
-    pages_waiting = pages_waiting_out if pages_waiting_out is not None else []
+    pages_waiting: list[int | None] = []
 
     def _note_projection_lag() -> None:
         with _span(
@@ -3184,6 +3184,8 @@ def find(
                 select_pages=select_pages,
                 pages_waiting_out=pages_waiting,
             )
+        if pages_waiting_out is not None:
+            pages_waiting_out.extend(count for count in pages_waiting if count != find_candidates.WAITING_UNTOLD)
 
     if mixed_widening is not None:
         source = (outside_selection.source if isinstance(outside_selection, _OutsideSelection)

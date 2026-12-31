@@ -448,6 +448,10 @@ def _lexical_visibility(
     )
 
 
+#: Pages wait, and none of them may be named to the caller, not even by a sentence without a number.
+WAITING_UNTOLD = 0
+
+
 def _waiting_pages(
     vault_root: Path, rankable: AbstractSet[str], word_pages: AbstractSet[str], *, unchecked: bool,
     pages_waiting_out: list[int | None] | None,
@@ -456,7 +460,8 @@ def _waiting_pages(
 
     `unchecked` says that the sidecar cannot name every such page. Only the pages that the word lanes found are then
     compared, and no number goes out: the reply already says that search is starting up. A caller from whom something
-    may be withheld learns that pages wait and never how many.
+    may be withheld learns that a page that it may read waits, and never how many do. When only other pages wait,
+    `WAITING_UNTOLD` goes out: the result must not be cached, and the caller must hear nothing.
     """
     from .governance import egress
     from .vault_store import read as store_read
@@ -472,7 +477,11 @@ def _waiting_pages(
         return frozenset()  # nothing here says which of the pages this caller may know of
     waiting = found.waiting if cut is None else frozenset(filter(cut.keeps, found.waiting))
     if waiting and not unchecked and pages_waiting_out is not None:
-        pages_waiting_out.append(None if restricted else len(waiting))
+        if not restricted:
+            told: int | None = len(waiting)
+        else:
+            told = None if store_read.any_released(vault_root, sorted(waiting)) else WAITING_UNTOLD
+        pages_waiting_out.append(told)
     return waiting
 
 
@@ -608,8 +617,9 @@ def collect_candidates(
     A page that the store marks as waiting for its vector takes its word rank in the vector lane too, as a
     statement does (`find` ranks units so): a page that nothing has compared with the query must not rank below
     every page that was. A page without a vector for another reason, and one that no word lane found, gain nothing.
-    `pages_waiting_out` receives one entry when such pages exist among those this search ranks: their number, or
-    None for a caller who may not learn it. While the vector index is being built, no page takes a rank this way.
+    `pages_waiting_out` receives one entry when such pages exist among those this search ranks: their number, None
+    for a caller who may not learn it, or `WAITING_UNTOLD` when the caller must hear nothing. While the vector index
+    is being built, no page takes a rank this way.
     """
     from . import (
         embeddings,

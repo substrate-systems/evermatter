@@ -11,11 +11,13 @@ import pytest
 import test_vault_store_embeddings as embedded
 from test_managed_collections_migration import coordinator_url, loopback_coordinator  # noqa: F401
 from test_vault_store_embeddings import ALPHA, catch_up, commit, note
+import test_vault_store_page_cut as page_cut
 from test_vault_store_page_cut import SECRET_TAG, store_vault
 from test_vault_store_page_cut import note as page_note
 from test_vault_store_readers import EXTERNAL
 
 from evermatter import commands, find, find_candidates
+from evermatter.governance import policy
 from evermatter.governance.principal import request_scope
 from evermatter.ranking_config import DEFAULT_RANKING
 from evermatter.retrieval_explain import RetrievalTrace
@@ -199,6 +201,42 @@ def test_a_caller_with_withheld_pages_learns_that_pages_wait_and_never_how_many(
     assert heard() == "2 saved pages are still being indexed and may be missing from these results."
     with request_scope(EXTERNAL):
         assert heard() == commands._SEARCH_NOTICE_RECENT
+
+
+@pytest.mark.parametrize("ceiling", [1, 4])
+def test_a_page_that_is_only_announced_waits_unheard(vault, encoder, monkeypatch, ceiling):
+    """A rule may withhold a page and still announce that something is withheld. The caller then must not learn that
+    this page was just saved: the reply is the same while it waits and after, and the waiting result is not cached."""
+    withheld = f"{NOTES}/Quince 2.md"
+    restrict = page_cut.restrict_external
+
+    def announced(root, selector):
+        restrict(root, selector)
+        rule = policy.governance_root(root) / "rules" / "secret-external.yaml"
+        rule.write_text(rule.read_text().replace("ceiling: 0", f"ceiling: {ceiling}"))
+
+    monkeypatch.setattr(page_cut, "restrict_external", announced)
+    store_vault(
+        vault,
+        {f"{NOTES}/Quince 1.md": page_note("Quince 1", "Quince bramble by the gate."),
+         f"{NOTES}/Quince 3.md": page_note("Quince 3", "Quince bramble by the wall.")},
+        {withheld: page_note("Quince 2", "Quince bramble by the shed.", SECRET_TAG)},
+    )
+    catch_up(vault)
+
+    def heard(**options) -> dict:
+        with request_scope(EXTERNAL):
+            return commands.op_ask_memory(vault, query="quince bramble", graph=False, **options)
+
+    settled = heard()
+    assert "notice" not in settled
+    vectors.owe(vault, [withheld])
+    assert commands.op_ask_memory(vault, query="quince bramble", graph=False)["notice"].startswith("1 saved page")
+    find._FIND_CACHE.clear()
+    waiting = heard()
+    assert "notice" not in waiting and waiting.keys() == settled.keys()
+    assert not find._FIND_CACHE
+    assert "pages_waiting" not in heard(explain=True)
 
 
 def test_a_vault_in_file_mode_has_no_count_and_no_borrowed_rank(vault, encoder):
