@@ -28,6 +28,9 @@ _ACCOUNT = frozenset({  # nosemgrep: ep-word-set -- closed argument names shared
 TEXTS = frozenset({  # nosemgrep: ep-word-set -- closed argument names of the save commands.
     "content", "new_string", "new_body", "body", "take"})
 
+#: The other arguments that give a new Source its content. The server fetches the text of a link when a call has none.
+_CONTENT = TEXTS | {"passages", "files", "adoption"}
+
 #: The arguments that say where an edit changes its page. Two edits can write the same value in two places, so a
 #: corrected place never makes a later save the refused one: the refused save lands by its redeem.
 PLACES = frozenset({  # nosemgrep: ep-word-set -- closed argument names of the edit commands.
@@ -69,11 +72,16 @@ def carries(custody: Custody, landed: Mapping[str, Any], kept: Mapping[str, Any]
     def selects(path: str) -> bool:
         return path.removeprefix(_EDIT).removeprefix("edits.") in selectors
 
-    # Only a table row can gain fields without changing the meaning of its other arguments. How a new collection starts
-    # says nothing about the row that it starts with.
+    # A table row can gain fields without changing the meaning of its other arguments, and so can a new page or file:
+    # it holds what the kept call gave it and says more. A content that only the later call gives can stand for one that
+    # the kept call left to the server, as the text behind a link. How a new collection starts says nothing about the row
+    # that it starts with.
     extras = made.keys() - asked.keys() - {_STARTS}
-    if extras and (custody.profile is None or custody.values is None
-                   or any(not name.startswith(f"{custody.values}.") for name in extras)):
+    if custody.effect == "create":
+        if any(name in _CONTENT or selects(name) for name in extras):
+            return False
+    elif extras and (custody.profile is None or custody.values is None
+                     or any(not name.startswith(f"{custody.values}.") for name in extras)):
         return False
     parts = [part for name, value in asked.items()
              for part in _differing(name, value, made.get(name, _ABSENT))]
