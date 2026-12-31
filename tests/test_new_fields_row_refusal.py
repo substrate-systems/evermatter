@@ -28,7 +28,7 @@ from test_collection_store_summary import sqlite_text
 from test_media_store import selected_store as selected_store
 from test_snapshot_checks import _busy_save, _queued, _row, _save_in_flight
 
-from evermatter import memory_refs, provenance, record_memory, write_intake
+from evermatter import memory_refs, provenance, record_memory, row_refusal, write_intake
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import preview, record_inputs, runtime
@@ -105,6 +105,12 @@ CASES |= {
     ),
 }
 ONLY_AT_COMMIT = tuple(case for case in CASES if case not in REFUSED_AT_ONCE)
+
+
+@pytest.fixture(autouse=True)
+def _a_slow_machine_still_reads_the_row(monkeypatch) -> None:
+    """A stale edit's refusal gives up its read of the row early, which these tests are not about."""
+    monkeypatch.setattr(row_refusal, "_READ_SECONDS", 20.0)
 
 
 def _calls(root, case: str) -> tuple[dict, dict, str]:

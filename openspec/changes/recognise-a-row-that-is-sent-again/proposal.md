@@ -33,6 +33,7 @@ An edit that was refused for the id it was given cost a query before the next tr
 - `src/evermatter/cli_ops.py`, `src/evermatter/public_tools.py`: the advice for an identity conflict, and the moved option.
 - `src/evermatter/row_refusal.py` (new): the row's id and values on a refused edit. `src/evermatter/governance/egress.py` calls it before the terminal filter of a refusal, which every surface passes, and `src/evermatter/agent_refusal.py` shows `current_values`.
 - `src/evermatter/record_memory.py`, `src/evermatter/operation_entries.py`: the text of a record edit.
+- `src/evermatter/planning.py`, `src/evermatter/plan_memory.py`: a Planning add names what its caller sent, and its refusal carries the item's current id.
 - `src/evermatter/mutation_terminal.py`: a replay on a row that no save wrote has a receipt without a transition.
 - The open change `make-agent-calls-hard-to-misuse` described the shape check, so its text is corrected here.
 - The standing requirement "Idempotent append and conflict-safe update" says that one identity with different content refuses. It now yields where the content differs only in what the add did not send. The change says so in a requirement of its own and does not rewrite the standing one, because the open change `move-structured-collections-to-sqlite` rewrites it. The two can archive in any order.
