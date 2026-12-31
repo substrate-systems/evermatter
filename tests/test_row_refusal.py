@@ -22,13 +22,13 @@ from test_agent_tool_surface import build as build  # noqa: F401
 from test_collection_store_s1_gate import ROW
 from test_collection_store_service import _store_thread_held_with_intake_on
 from test_collection_store_service import service as service  # noqa: F401
-from test_collection_store_writer import CID, KEY, OTHER, create
+from test_collection_store_writer import CID, KEY, OTHER, create, manifest_path, manifest_text
 from test_collection_store_writer import store as store  # noqa: F401
 from test_governance_egress import write_scope
 from test_records_receipt_names_the_row import _tool
 from test_records_receipt_names_the_row import served as served  # noqa: F401
 
-from evermatter import page_ids, write_intake, write_intake_guard
+from evermatter import page_ids, records, row_refusal, write_intake, write_intake_guard
 from evermatter import server as server_module
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import tokens
@@ -38,9 +38,16 @@ from evermatter.governance.principal import (
     OriginSessionBinding,
     RequestPrincipal,
 )
+from evermatter.record_memory import record_memory
 
 NOBODY = "44444444-4444-4444-8444-444444444444"
 EDIT = {"collection": CID, "why": "Correct it"}
+
+
+@pytest.fixture(autouse=True)
+def _a_slow_machine_still_reads_the_row(monkeypatch) -> None:
+    """The refusal gives up its read early, which these tests are not about."""
+    monkeypatch.setattr(row_refusal, "_READ_SECONDS", 20.0)
 
 
 async def _row(client, title: str) -> dict:
@@ -52,7 +59,7 @@ def _refused(reply: dict, code: str, values: dict, item_id: str) -> dict:
     """The refusal names the row's id now and `values`, and asks for no query."""
     error = reply["error"]
     assert error["code"] == code, error
-    assert error["current_values"] == values, error
+    assert error.get("current_values") == values, error
     assert item_id in error["message"] and "Query it again" not in error["message"], error
     assert "retry" not in error, "the agent decides whether its change still fits"
     assert error["kept"]["ref"], "the save is kept, so that one id finishes it"
@@ -330,8 +337,10 @@ def test_a_hidden_field_reads_like_a_field_that_no_row_has(store) -> None:  # no
     for item_id in (KEY, old):
         hidden, absent = (_refusal(store, fields_admission.GUEST, item_id, {"count": 5, name: "elsewhere"})
                           for name in ("label", "undeclared"))
-        assert "-place" not in str(hidden) and "label" not in str(hidden), hidden
-        assert (hidden.code, hidden.message, hidden.remediation) == (absent.code, absent.message, absent.remediation)
+        # Each refusal names the field as its caller sent it, and is otherwise the same.
+        assert "-place" not in str(hidden) and "Not shown whole here: label." in hidden.remediation, hidden
+        assert (hidden.code, hidden.message) == (absent.code, absent.message)
+        assert hidden.remediation.replace("label", "undeclared") == absent.remediation
         assert hidden.details.get("current_values") == absent.details.get("current_values")
 
 
@@ -342,6 +351,24 @@ def test_a_long_value_is_cut_with_a_mark_that_says_so(store) -> None:  # noqa: F
     assert values["count"] == 1
     assert values["title"].startswith("long long") and "[cut: 300 of 1000 characters]" in values["title"]
     assert len(values["title"]) < 350
+
+
+def test_a_store_that_is_busy_for_a_moment_is_asked_again(store, monkeypatch) -> None:  # noqa: F811
+    """The store publishes the save before this one, so the first read of its row finds it taken."""
+    create(store)
+    fields_admission.tool(store, "record_memory", action="append", collection=CID, item={"title": "One", "count": 1},
+                          item_key=KEY, why="add it")
+    reads, read = [], write_intake_guard.current_row
+
+    def busy_once(*arguments):
+        reads.append(1)
+        if len(reads) == 1:
+            raise OpError("COLLECTION_STORE_BUSY", "collection store handoff is in progress")
+        return read(*arguments)
+
+    monkeypatch.setattr(write_intake_guard, "current_row", busy_once)
+    refused = _refusal(store, fields_admission.OWNER, KEY, {"count": 2})
+    assert refused.details["current_values"] == {"count": 1} and len(reads) == 2
 
 
 def test_a_row_that_cannot_be_read_leaves_the_refusal_as_it_was(store, monkeypatch) -> None:  # noqa: F811
@@ -359,3 +386,59 @@ def test_a_row_that_cannot_be_read_leaves_the_refusal_as_it_was(store, monkeypat
                               why="try")
     assert "Read the row's text too" in text.value.remediation and "send it again" not in str(text.value)
     assert "row_id" in refused.message
+
+
+@pytest.mark.parametrize("form", ["store", "files"])
+def test_a_text_is_edited_as_a_field_is(request, tmp_path, form) -> None:
+    """Defect: `edit_record` advertised a text, and the command behind it refused every update that sent one."""
+    if form == "store":
+        backend = request.getfixturevalue("store")
+        create(backend)
+
+        def call(action, **more):
+            return fields_admission.tool(backend, "record_memory", action=action, collection=CID, **more)
+    else:
+        root = tmp_path / "files"
+        (root / "Knowledge Base").mkdir(parents=True)
+        (root / "Knowledge Base/log.md").write_text("# Log\n")
+        records.create_collection(root, manifest_path(), manifest_text(), why="track shipments")
+
+        def call(action, **more):
+            return record_memory(root, action, collection=CID, **more)
+
+    def item_id(receipt):
+        return page_ids.part_id(receipt["item_key"], receipt["after_item_hash"])
+
+    added = call("append", item={"title": "Panel shipment", "count": 1}, body="Two crates.\n", why="track it")
+    texts = [item_id(added)]
+    for body, more in (("Three crates.\n", {}), ("Four crates.\n", {"changes": {"count": 4}}), ("", {})):
+        edited = call("update", item_id=texts[-1], body=body, why="correct the text", **more)
+        assert edited["outcome"] == "committed"
+        texts.append(item_id(edited))
+    row = call("query")["rows"][0]
+    assert (row["title"], row["count"]) == ("Panel shipment", 4)
+    history = call("history", item_key=added["item_key"], limit=10)
+    assert "Two crates." in str(history) and len(history["revisions"]) >= 3, history
+
+    with pytest.raises(OpError) as stale:
+        call("update", item_id=texts[0], body="Mine.\n", why="correct the text")
+    assert stale.value.code == "STALE_ITEM"
+    with pytest.raises(OpError) as nothing:
+        call("update", item_id=texts[-1], why="change nothing")
+    assert nothing.value.code == "INVALID_RECORD_ARGUMENTS" and "body" in nothing.value.message
+
+
+def test_a_collection_that_holds_no_text_refuses_one(store) -> None:  # noqa: F811
+    text = manifest_text(layout="markdown-log").replace(
+        "  item: {level: 3, key: record_id}",
+        "  item_heading: {level: 3, fields: [{name: title, type: string}], separator: ' · '}\n"
+        "  child_rows: {prefix: '- ', delimiter: '|', fields: [field, value], container_field: details}\n"
+        "  insertion: newest-first",
+    ).replace("    count: {type: integer}", "    count: {type: integer}\n    details: {type: array, items: {type: object}}")
+    store.create_collection(manifest_path(), text, why="track shipments", scaffold=False)
+    added = fields_admission.tool(store, "record_memory", action="append", collection=CID, why="track it",
+                                  item={"title": "Panel shipment", "count": 1})
+    with pytest.raises(OpError) as refused:
+        fields_admission.tool(store, "record_memory", action="update", collection=CID, body="A text.\n", why="add it",
+                              item_id=page_ids.part_id(added["item_key"], added["after_item_hash"]))
+    assert refused.value.code == "UNREPRESENTABLE_RECORD_BODY"

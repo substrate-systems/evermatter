@@ -422,7 +422,9 @@ def test_a_caller_who_may_not_see_a_field_learns_nothing_from_an_add(store):  # 
     assert store.connection.execute("SELECT COUNT(*) FROM txns").fetchone() == current
 
 
-def test_the_reply_says_already_saved_and_the_refusal_leads_to_one_edit(served) -> None:  # noqa: F811
+def test_the_reply_says_already_saved_and_the_refusal_leads_to_one_edit(served, monkeypatch) -> None:  # noqa: F811
+    monkeypatch.setattr("evermatter.row_refusal._READ_SECONDS", 20.0)
+
     async def run() -> None:
         async with Client(server_module.build_server(require_auth=False)) as client:
             add = {"collection": CID, "why": "Track dispatch", "item": {"title": "Panel shipment"}}

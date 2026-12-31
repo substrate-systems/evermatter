@@ -144,9 +144,7 @@ def _assert_refused_as_the_commit_refuses(root, refusal: OpError, plain: dict, c
         assert ", colour. " in message
         message = message.replace(", colour. ", ". ")
     elif code == "STALE_ITEM":
-        unheld = " A field that is not there has no value that you can see."
-        assert message.endswith(unheld) and "colour" not in refusal.details["current_values"]
-        message = message.removesuffix(unheld)
+        assert refusal.details["current_values"]["colour"] is None  # shown as empty: no row holds the new field
     assert message == committed.value.message
 
 

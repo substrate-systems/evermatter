@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -23,12 +24,15 @@ from . import (
     request_budget,
 )
 from .cli_ops import OpError
+from .collection_store.connection import STORE_BUSY
 from .structured_collections import REFUSAL_MESSAGE_MAX_BYTES, listed_within
 
 log = logging.getLogger(__name__)
 
 #: How long the read behind one refusal may take. The refusal stands without it.
 _READ_SECONDS = 0.5
+#: How long that read waits before it asks a busy store again.
+_BUSY_PAUSE_SECONDS = 0.05
 #: The most characters of one shown value, and of all shown values together.
 VALUE_CHARS = 300
 _ALL_CHARS = 4000
@@ -102,6 +106,8 @@ def _add_to_add(entries, error: OpError, vault_root: Path, arguments: Mapping[st
         error.details["current_values"] = shown
         error.args = (f"{error.code}: {error.message}",)
     error.remediation = _advice(unshown, read, error.remediation.removeprefix(record_resend.READ_FIRST))
+    if "remediation" in error.details:  # The leaf's own advice, which the surfaces read before the other.
+        error.details["remediation"] = error.remediation
 
 
 def _seen(entries, vault_root: Path, leaf: Mapping[str, Any], item_id: str, names: tuple[str, ...], *, body: bool,
@@ -123,7 +129,15 @@ def _seen(entries, vault_root: Path, leaf: Mapping[str, Any], item_id: str, name
         check = request_budget.ReadCheckpoint(
             budget, bound_store_reads=True, parent=request_budget.nearest_checkpoint())
         with request_budget.checking(check):
-            row = write_intake_guard.current_row(vault_root, custody, leaf, names)
+            while True:
+                try:
+                    row = write_intake_guard.current_row(vault_root, custody, leaf, names)
+                    break
+                except OpError as busy:
+                    # The store is taken for a moment while it publishes the save before this one.
+                    if busy.code != STORE_BUSY or check.remaining() <= _BUSY_PAUSE_SECONDS:
+                        raise
+                    time.sleep(_BUSY_PAUSE_SECONDS)
             if row is None:
                 return None
             hidden = row.withheld if not whole_row and egress.caller_restricted(vault_root) else ()
