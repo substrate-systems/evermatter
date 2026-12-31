@@ -209,6 +209,13 @@ def unjudged(audit: Mapping[str, Any]) -> dict[str, int]:
     return {reason: count for reason, count in left.items() if not reason.startswith("request.")}
 
 
+def elsewhere(audit: Mapping[str, Any]) -> dict[str, Any]:
+    """What the audit found wrong beside the requests: in the texts, in the rows, and in what a week has to keep."""
+    found = {f"{command} {check}": each["classes"] for command, checks in audit["commands"].items()
+             for check, each in checks.items() if check != "asked" and each["different"]}
+    return {**found, **({"kept": audit["kept"]} if audit["kept"]["different"] else {})}
+
+
 # --- moves ----------------------------------------------------------------------------------------
 
 
@@ -249,7 +256,7 @@ def test_a_right_move_has_no_difference(harbour):
         made(harbour, "files.move", arguments, asked={name: kbdir.managed_relative(arguments[name]) for name in ("old_path", "new_path")})
     assert "[[Keel]]" in harbour.text(at("Keel log")) and "Long keel]]" in harbour.text(at("Keel list"))
     audit = audited(harbour.root)
-    assert judged(audit) == ({}, {}, len(asked))
+    assert (judged(audit), elsewhere(audit)) == (({}, {}, len(asked)), {})
     assert unjudged(audit) == {save_audit_moves.LINK_CASE: 1, save_audit_moves.PATH_USED: 1}
 
 

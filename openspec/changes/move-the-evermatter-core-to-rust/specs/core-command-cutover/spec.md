@@ -1061,12 +1061,35 @@ The core SHALL journal each staged file's path, hash and file number. A save tha
 
 ### Requirement: A placed file that the store took up stays
 
-A start of the service can give a placed file a row before the token is settled, and a person can write in it. Such a file SHALL stay as it is, and no retry within the time for which the intake holds the call SHALL store it a second time: one before the sweep SHALL hear that the outcome is not known yet, and the sweep SHALL file the call as unknown, hold a resend back as for a save that needs a look first, and give back the uploads of the call's other files.
+A start of the service can give a placed file a row before the token is settled, and a person can write in it. Such a file SHALL stay as it is, and no retry within the time for which the intake holds the call SHALL store it a second time. A retry before the sweep SHALL hear that the outcome is not known yet. The sweep SHALL file the call as unknown, hold a resend back, and give back the uploads of the call's other files.
 
 #### Scenario: The service takes the placed file up before the client sends again
 
 - **WHEN** the service stops between the placing of a file and its commit, its next start gives the file a row, and the client sends the save again before and after the sweep
 - **THEN** no send stores the file a second time, and the resend after the sweep asks for a look at the vault first
+
+### Requirement: A file that stays after its save did not land is named
+
+Where a file stays although its save did not land, the notice of unsettled saves and the status of the save SHALL give its path to a login that may read the stored details of the save.
+
+#### Scenario: Nobody sends the call again
+
+- **WHEN** the sweep settles a save whose placed file the service took up
+- **THEN** the file stays, and the notice and the status of the save give its path
+
+### Requirement: A settled save gets the work of one that answered
+
+A save that the core committed and whose call died SHALL get, from the retry or the sweep that settles it, the same work as a save that answered: its file is read, its upload is released, and the names of its tables are stored. The work SHALL run with the access of the save's own login. A call can die after this work and before its answer is stored, so a second run of it SHALL change nothing but the log.
+
+#### Scenario: The sweep settles the save
+
+- **WHEN** the process dies after the core's commit of a file and nobody sends the call again
+- **THEN** the sweep has the file read and releases the upload, as the call would have done
+
+#### Scenario: The call had done the work already
+
+- **WHEN** the process dies after that work, before the answer is stored, and the client sends the call again
+- **THEN** the retry gives the stored answer, and the file and its upload are as they were
 
 ### Requirement: A file is known as a save's by its number or its row
 

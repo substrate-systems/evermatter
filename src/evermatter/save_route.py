@@ -110,6 +110,10 @@ _OPEN: tuple[str, ...] = (  # nosemgrep: ep-word-set -- the commands that this r
     "edit_record",
     "add_plan_item",
     "edit_plan_item",
+    "save_source",
+    "save_evidence",
+    "manage_memory_file",
+    "manage_packs",
 )
 #: The operations that the core may make of a command that has more than one, by the names of `_operation`. They are all that
 #: it ports. Before a command is switched on, a release names here those that a compared save proved, and every other one
@@ -171,6 +175,21 @@ def _pointer_writes(root: Path) -> Path | None:
         return private_state.store(root, pointer_write.STORE)
     except OSError:
         return None
+
+
+def _make_lasting(journal: Path) -> None:
+    """Make the folder of the core's journals so that it outlives a loss of power, which only its first grant pays for."""
+    from . import private_state
+
+    try:
+        journal.mkdir(mode=0o700)
+    except FileExistsError:
+        return
+    try:
+        private_state.sync_directory(journal.parent)
+    except OSError:
+        journal.rmdir()  # the next grant would take the folder for a lasting one
+        raise
 
 
 class Filed(NamedTuple):
@@ -448,7 +467,6 @@ class Route:
             "files": {path.name: read_engine_client.file_identity(path)},
         }
         journal = path.with_name("save-core")
-        journal.mkdir(mode=0o700, exist_ok=True)
         pointer_writes = _pointer_writes(self.root)
         with self._turn:  # the saves that wait here for a silent core are the first to hear of it
             if self._silent >= _SILENCES:
@@ -459,6 +477,7 @@ class Route:
                 raise _Passed(error.code.lower()) from None
             if not self.client.is_open:
                 self.client.reopen_store(read_engine_client._EPOCH)
+            _make_lasting(journal)
             refused = self.client.grant(
                 store=store, fencing_token=fencing_token, follows=True, coordinated=manager.config.enabled,
                 expires_ns=int(expires * 1e9),
@@ -614,9 +633,7 @@ def run(
     resumed = _is_batch(arguments) and manager.idempotency.batch_open(key)
     if not resumed and not any(map(is_on, carried)):
         return command.leaf(*injected, **arguments), None
-    tool, wire = public_surface.spelled(command, arguments)
-    is_grouped = tool == public_surface.DOORS["write"]
-    public = _OPERATIONS.get(wire["operation"]) if is_grouped else tool or _meant(command, arguments)
+    public, tool, wire = _spelled(command, arguments)
     if public not in carried or not (resumed or is_on(public)):  # another operation of the grouped command
         if resumed:
             raise save_settle.not_known()
@@ -641,17 +658,7 @@ def run(
         except _Passed as passed:
             _count_passed(public, passed, began)
         else:
-            try:
-                if filed is not None:
-                    filed.follow(terminal)
-                elif public == "save_source":
-                    _advise_text(root, wire, terminal)
-                elif public == "save_evidence":  # a text. The hook of a file does this for a file
-                    from . import media_store
-
-                    media_store.enqueue_offload(root, root / terminal["leaf_result"]["path"])
-            except save_protocol.FAILED as error:
-                logger.warning("Could not finish what follows a committed save (%s).", type(error).__name__)
+            _follow(root, public, wire, terminal, None if filed is None else filed.follow)
             return terminal["leaf_result"], terminal
         # A claim that holds the token needs a commit that says `saved` for it. Any other claim keeps what is bound for
         # it: over that, a commit would speak for a token that nothing names, and its caller would hear that nothing was
@@ -659,6 +666,49 @@ def run(
         held = key is not None and manager.idempotency.holds(key, token)
         with save_settle.serving(token if held else None):
             return command.leaf(*injected, **arguments), None
+
+
+def _spelled(command: Any, arguments: Mapping[str, Any]) -> tuple[str | None, str | None, dict[str, Any]]:
+    """The public command that a call counts for, and the tool and its arguments that spell the call."""
+    tool, wire = public_surface.spelled(command, arguments)
+    is_grouped = tool == public_surface.DOORS["write"]
+    return _OPERATIONS.get(wire["operation"]) if is_grouped else tool or _meant(command, arguments), tool, wire
+
+
+def _follow(
+    root: Path, public: str | None, wire: Mapping[str, Any], terminal: dict[str, Any],
+    file: Callable[[dict[str, Any]], None] | None,
+) -> None:
+    """Do what follows a save of the core beside `save_door.follow_saved`, whoever ends the save: its call, a retry or a
+    sweep. ``file`` does it for a save of a file. The save stands, so a failure here is only logged."""
+    try:
+        if file is not None:
+            file(terminal)
+        elif public == "save_source":
+            _advise_text(root, wire, terminal)
+        elif public == "save_evidence":  # a text. The hook of a file does this for a file
+            from . import media_store
+
+            media_store.enqueue_offload(root, root / terminal["leaf_result"]["path"])
+    except save_protocol.FAILED as error:
+        logger.warning("Could not finish what follows a committed save (%s).", type(error).__name__)
+
+
+def follow_settled(
+    root: Path, command: Any, arguments: Mapping[str, Any], terminal: dict[str, Any], part: Mapping[str, Any] | None = None,
+) -> None:
+    """`_follow` for a save whose own call died. ``part`` says which file of several this is (`write_intake_sweep._follow_parts`)."""
+    if command.name not in _CARRIED:
+        return
+    public, _tool, wire = _spelled(command, arguments)
+    file = None
+    if public in _FILED and wire.get("files"):
+        from . import save_state_files, writer_lease
+
+        manager = writer_lease.active_manager()
+        settled = save_state_files.follow_settled if part is None else partial(save_state_files.follow_settled_part, **part)
+        file = partial(settled, manager, root, public, wire)
+    _follow(root, public, wire, terminal, file)
 
 
 def _pass_unproven(root: Path, public: str, wire: Mapping[str, Any]) -> None:
@@ -789,7 +839,7 @@ def _settled(
         if settled.left:  # to save it here would store the file twice, and without a key a retry would do that
             from . import writer_lease
 
-            raise save_settle.not_known() if key is not None else writer_lease._mutation_outcome_unknown_error()
+            raise save_settle.not_known() if key is not None else writer_lease._mutation_outcome_unknown_error(settled.left)
         reply = save_protocol.SaveReply(save_protocol.SAVED, None, terminal=settled.result, intents=settled.intents) \
             if settled.saved else save_protocol.SaveReply(save_protocol.REFUSED, reply.reason)
     if part is not None or reply.status != save_protocol.SAVED:  # a saved file leaves the rest of its call to be saved

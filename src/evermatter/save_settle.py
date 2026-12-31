@@ -65,10 +65,11 @@ class Settled:
     #: Of a call of several files, each file that the core was asked for, by its place in the call. The call is ``saved``
     #: when every file of it is, and has no result of its own.
     parts: dict[int, Settled] | None = None
-    #: The save did not land, and yet a file of it stands in the vault: the service started again before this was settled and
-    #: took the file up as one that someone put there, or someone has written in it. Nobody may make the save again, because
-    #: the file would be there twice. Its outcome is unknown, as that of a save which this process made and stopped in.
-    left: bool = False
+    #: The save did not land, and yet these files of it stand in the vault: the service started again before this was settled and
+    #: took a file up as one that someone put there, or someone has written in it. Nobody may make the save again, because
+    #: the file would be there twice. Its outcome is unknown, as that of a save which this process made and stopped in, and
+    #: the person is told which files they are.
+    left: tuple[str, ...] = ()
 
 
 @dataclass
@@ -193,7 +194,7 @@ def settle_claim(vault_root: Path, named: str) -> Settled:
     files = json.loads(named)
     parts = {index: settle(vault_root, file["token"]) for index, file in enumerate(files) if file is not None}
     return Settled(named, len(parts) == len(files) and all(part.saved for part in parts.values()), parts=parts,
-                   left=any(part.left for part in parts.values()))
+                   left=tuple(path for part in parts.values() for path in part.left))
 
 
 def stands(vault_root: Path, token: str) -> bool:
@@ -233,7 +234,7 @@ def _decide(root: Path, token: str, made: Sequence[Any]) -> Settled:
 
     def work(writer: Any) -> Settled:
         manager = writer_lease.active_manager()
-        left = False
+        left: tuple[str, ...] = ()
         with manager.projection_guard(
             root, operation="save_settle", holder_kind="command", acquire_seconds=CORE_HOLD_SECONDS,
         ):
@@ -270,7 +271,7 @@ def _journal(root: Path, token: str) -> Path:
     return connection.store_path(root).with_name(save_audit.JOURNAL_DIRNAME) / f"{token}.jsonl"
 
 
-def _take_back(root: Path, tx: sqlite3.Connection, token: str, made: Sequence[Any]) -> bool:
+def _take_back(root: Path, tx: sqlite3.Connection, token: str, made: Sequence[Any]) -> tuple[str, ...]:
     """Remove the files that `save_place` gave their names for a core that then made no commit.
 
     This is the only place that takes one back, whether the core died, refused, or heard the answer too late, and
@@ -281,14 +282,14 @@ def _take_back(root: Path, tx: sqlite3.Connection, token: str, made: Sequence[An
     goes only while it is the staged one, by its number and its bytes, and no row of the store has it. The folders in
     ``made`` go where they are empty. After a process that died, an empty folder may stay.
 
-    Returns whether a file of the save stands all the same (`Settled.left`).
+    Returns the paths of the files that stand all the same (`Settled.left`).
     """
     from . import held_fs, vault
 
     try:
         written = _journal(root, token).read_bytes().splitlines()
     except FileNotFoundError:
-        return False
+        return ()
     placed: dict[str, tuple[str, int | None]] = {}
     for line in written:
         with contextlib.suppress(ValueError):  # a core that died may have left half a line
@@ -298,14 +299,15 @@ def _take_back(root: Path, tx: sqlite3.Connection, token: str, made: Sequence[An
             elif "original" in entry:
                 placed[entry["original"]] = (entry["sha256"], entry.get("inode"))
     if not placed:
-        return False
-    left = False
+        return ()
+    left = []
     with held_fs.acquire(root).require() as filesystem:
         for path, staged in placed.items():
             row = tx.execute("SELECT sha256 FROM store_binaries WHERE path = ?", (path,)).fetchone()
-            left |= _stays(filesystem, path, staged, None if row is None else row[0])
+            if _stays(filesystem, path, staged, None if row is None else row[0]):
+                left.append(path)
     vault._remove_empty_created_dirs(list(made))
-    return left
+    return tuple(left)
 
 
 #: The errors of a path on which no placed file is: nothing is there, or a link or another disk, which nothing is placed on.

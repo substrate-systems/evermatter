@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
@@ -22,6 +23,7 @@ from test_save_audit_moves import (  # noqa: F401 - a fixture among them
     Harbour,
     _put,
     buoy,
+    elsewhere,
     harbour,
     identity,
     made,
@@ -37,10 +39,14 @@ from evermatter import (
     context_refs,
     kbdir,
     memory_refs,
+    runtime_resources,
     save_audit,
     save_audit_bin,
     save_audit_moves,
+    save_check,
+    save_route,
 )
+from evermatter.collection_store import connection
 from evermatter.save_audit import JUDGED
 from evermatter.save_audit_names import OTHER_FOLDER, OTHER_NAME, OTHER_TARGET, TAKEN_NAME
 from evermatter.save_audit_others import OTHER_PAGE, SECOND_PAGE
@@ -94,7 +100,7 @@ def test_a_right_deletion_has_no_difference(harbour):  # noqa: F811
     harbour.write({rope: note("Rope", "It is a new one.", 11)})
     made(harbour, DELETE, deleting(rope))
     audit = audited(harbour.root)
-    assert judged(audit) == ({}, {}, len(asked) + 1)
+    assert (judged(audit), elsewhere(audit)) == (({}, {}, len(asked) + 1), {})
     assert unjudged(audit) == {save_audit_moves.PATH_USED: 1}
 
 
@@ -225,8 +231,9 @@ def test_a_deletion_whose_side_file_is_gone_is_judged_by_the_links_of_today(harb
     for letter in "AB":
         (harbour.root / f"{entry_of(harbour, harbour.at(f'Buoy {letter}'))}.meta.json").write_text("{}", encoding="utf-8")
     audit = audited(harbour.root)
-    assert judged(audit) == ({wrong: [save_audit_bin.LINK_BROKEN]}, {}, 2), right
+    assert (judged(audit), elsewhere(audit)) == (({wrong: [save_audit_bin.LINK_BROKEN]}, {}, 2), {}), right
     assert unjudged(audit) == {save_audit_bin.SIDE_UNREAD: 2}
+    assert audit["commands"][COMMAND]["rows"]["unjudged"]["store_meta.untold_name"] == 2
 
 
 @pytest.mark.parametrize(("found", "statement"), [
@@ -292,7 +299,7 @@ def test_a_right_recovery_has_no_difference(harbour):  # noqa: F811
     made(harbour, RECOVER, {"trash_path": second, "restore_path": at("Quay/Second pier")})
     assert "the first one" in harbour.text(pier) and "the second one" in harbour.text(at("Quay/Second pier"))
     audit = audited(harbour.root)
-    assert judged(audit) == ({}, {}, 11)
+    assert (judged(audit), elsewhere(audit)) == (({}, {}, 11), {})
     # The file beside each of five pages went when its page came back, four times to the path that the page had left.
     assert unjudged(audit) == {save_audit_bin.SIDE_UNREAD: 5, save_audit_moves.PATH_USED: 4}
 
@@ -360,3 +367,72 @@ def test_a_page_that_somebody_changed_in_the_bin_is_not_proved(harbour):  # noqa
     audit = audited(harbour.root)
     assert judged(audit) == ({}, {}, 2)
     assert unjudged(audit) == {save_audit_bin.CHANGED_IN_BIN: 1, save_audit_bin.SIDE_UNREAD: 1, save_audit_moves.PATH_USED: 1}
+
+
+# --- right after the commit -----------------------------------------------------------------------
+
+
+@pytest.fixture
+def is_on(harbour, monkeypatch) -> Callable[[], bool]:  # noqa: F811
+    """The saves of these commands go to the core. The answer is whether they still do once every save has had its check."""
+    monkeypatch.setattr(connection, "wal_reset_fixed", lambda *_: True)
+    monkeypatch.setattr(runtime_resources, "memory_short", lambda _floor: False)
+    monkeypatch.setenv(save_audit.SETTING, "on")
+    save_route.switch([COMMAND], "on")
+
+    def after_the_checks() -> bool:
+        while save_check.check_now(harbour.root, stop=threading.Event()) == 0.0:
+            pass
+        assert save_check.status(harbour.root)["waiting"] == 0
+        return save_route.is_on(COMMAND)
+
+    return after_the_checks
+
+
+def test_the_checks_after_right_saves_leave_the_switch_on(harbour, is_on):  # noqa: F811
+    """Catches a check that turns the command off for a page that Python itself deleted, brought back, moved or classified."""
+    harbour.write(drafts(buoy(harbour, "A", 100)))
+    made(harbour, "files.move", {"old_path": harbour.at("Buoy A"), "new_path": harbour.at("Marks/Mark A")})
+    made(harbour, "files.classify", {"path": harbour.at("Chart A"), "sensitivity": ["health"], "reason": "It names the crew."})
+    assert is_on()
+    entry = binned(harbour, harbour.at("Marks/Mark A"))
+    assert is_on()
+    made(harbour, RECOVER, {"trash_path": entry})
+    assert is_on()
+    found = save_check.status(harbour.root)
+    assert found["differences"] == [] and {name: each["checked"] for name, each in found["commands"][COMMAND].items()}["asked"] == 4, found
+
+
+@pytest.mark.parametrize("raw", [None, b"{}"], ids=["lost", "changed"])
+def test_a_deletion_that_leaves_another_side_file_turns_the_command_off(harbour, is_on, raw):  # noqa: F811
+    """Catches a core that records a file beside a page in the bin and leaves none there, or one with other bytes: nothing then
+    says where the page was, and no later save changed it. Its owner can still bring the page back with its exact text."""
+    harbour.write(drafts(buoy(harbour, "A", 100)))
+    text = harbour.text(harbour.at("Buoy A"))
+    entry = binned(harbour, harbour.at("Buoy A"))
+    beside = harbour.root / f"{entry}.meta.json"
+    beside.unlink()
+    if raw is not None:
+        beside.write_bytes(raw)
+    assert not is_on()
+    assert {name for each in save_check.status(harbour.root)["differences"] for name in each["classes"]} == {save_audit_bin.SIDE_LOST}
+    made(harbour, RECOVER, {"trash_path": entry, "restore_path": harbour.at("Buoy A")})
+    assert harbour.text(harbour.at("Buoy A")) == text
+
+
+@pytest.mark.parametrize(("_case", "statement"), [
+    ("a rename that waits", "INSERT INTO store_projection_queue(path, revision, operation, from_path, queued_at) "
+                            "SELECT path, revision, 'move', :temporary, at FROM store_audit WHERE path = :beside"),
+    ("a later change", "INSERT INTO store_audit(revision, path, operation, origin, sha256, reason, at) "
+                       "SELECT max(revision) + 1, :beside, 'delete', 'external', sha256, reason, at FROM store_audit WHERE path = :beside"),
+], ids=lambda value: value if value.startswith("a ") else "")
+def test_a_side_file_that_has_a_reason_to_be_away_blames_nobody(harbour, is_on, _case, statement):  # noqa: F811
+    """Catches a check that calls a deletion wrong while its file waits for its name, or after somebody else took the file away.
+    It must not call it right either."""
+    harbour.write(buoy(harbour, "A", 100))
+    beside = f"{binned(harbour, harbour.at('Buoy A'))}.meta.json"
+    (harbour.root / beside).unlink()
+    spoil(harbour.writer, (statement, {"beside": beside, "temporary": f"{beside.rpartition('/')[0]}/.pending"}))
+    assert is_on()
+    asked = save_check.status(harbour.root)["commands"][COMMAND]["asked"]
+    assert asked["different"] == 0 and asked["unjudged"][save_audit_bin.SIDE_UNREAD] == 1

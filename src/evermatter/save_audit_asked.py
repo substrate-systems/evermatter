@@ -156,7 +156,7 @@ class Asked:
         self._others = OtherPages(conn, root, self._names, self._left, self._stood, trail or {})
         self._files = KeptFiles(conn, self._names, self._places, self._left, self._proves, self._committed)
         self._moves = Moves(conn, self._names, self._others, self._left, self._proves, self._stood)
-        self._bin = Bin(conn, root, self._names, self._moves, self._committed)
+        self._bin = Bin(conn, root, self._names, self._moves, self._committed, order is not None and order.is_check)
         self._classes = Classes(root, records, self._moves, self._left, self._committed)
         self._packs = Packs(conn, order, self._names, self._left, manifest)
         #: The save of the core that replaced a page, by the page and the revision that it replaced.

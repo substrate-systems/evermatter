@@ -2,7 +2,9 @@
 
 A page goes both ways with every byte that it had, and no other page changes. The way back of a deleted page is the file beside
 it, which says where it was. Its bytes stand on the disk alone, so the audit reads them there, and only where they are the ones
-that the store has recorded. A page that came back stands where its deletion took it from, as the trail says.
+that the store has recorded. Right after the save, a file that has other bytes or is gone is the save's own fault, unless it
+still waits for its name or the store knows of a later change. Hours later anybody can have changed it, so the daily audit only
+says that it could not read it. A page that came back stands where its deletion took it from, as the trail says.
 """
 
 from __future__ import annotations
@@ -31,6 +33,8 @@ BIN_PLACE = "place.bin:not_as_named"
 #: The file beside a page in the bin does not say where the page was, or says something else of it or of the links to it. The
 #: reply counts other links than that file.
 SIDE_FILE, SIDE_LINKS, SAID_LINKS = "side_file:value", "side_file:links", "reply.links:value"
+#: Right after the save, the file that it recorded beside the page is not on the disk, or has other bytes there.
+SIDE_LOST = "side_file:not_there"
 #: Why a save cannot be judged: the file beside the page is gone or has other bytes since, no trail says where the page was
 #: before its deletion, or somebody changed its text in the bin.
 SIDE_UNREAD, HOME_UNKNOWN, CHANGED_IN_BIN = "side_file_unread", "earlier_place_unknown", "changed_in_the_bin"
@@ -41,9 +45,11 @@ class Bin:
 
     def __init__(
         self, conn: sqlite3.Connection, root: Path | None, names: Names, moves: Moves,
-        committed: Callable[[str | None, int | None], float | None],
+        committed: Callable[[str | None, int | None], float | None], is_check: bool = False,
     ) -> None:
+        """``is_check``: the saves are judged right after their commit."""
         self._conn, self._root, self._names, self._moves, self._committed = conn, root, names, moves, committed
+        self._is_check = is_check
 
     # --- into the bin -------------------------------------------------------------------------
 
@@ -90,7 +96,10 @@ class Bin:
             yield SIDE_FILE
             return
         if (raw := self._read(save.beside, revision)) is None:
-            left.append(SIDE_UNREAD)
+            if self._is_lost(save.beside, revision):
+                yield SIDE_LOST
+            else:
+                left.append(SIDE_UNREAD)
             if not allowed and any(path not in stands for path, _line in rows):
                 yield LINK_BROKEN
             return
@@ -172,6 +181,16 @@ class Bin:
             return None
         return raw if self._conn.execute(
             "SELECT 1 FROM store_audit WHERE path = ? AND revision = ? AND sha256 = ?", (path, revision, _sha256(raw))).fetchone() else None
+
+    def _is_lost(self, path: str, revision: int) -> bool:
+        """Whether the file at ``path`` has no reason to be away: nothing waits to give it its name, and the store knows of no
+        change after the commit of ``revision``. Only right after that commit is it the save's own doing."""
+        if not self._is_check or self._root is None:
+            return False
+        (is_told,) = self._conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM store_projection_queue WHERE path = ?1) OR EXISTS (SELECT 1 FROM store_held WHERE path = ?1) "
+            "OR EXISTS (SELECT 1 FROM store_audit WHERE path = ?1 AND revision > ?2)", (path, revision)).fetchone()
+        return not is_told
 
     # --- out of the bin -----------------------------------------------------------------------
 

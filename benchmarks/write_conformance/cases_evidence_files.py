@@ -171,6 +171,7 @@ CASES = (
         _keep("gull-said.csv", b"gull\n2\n", description="Counted\N{LINE SEPARATOR}twice\N{PARAGRAPH SEPARATOR}by hand"),
         _keep("gull-next.csv", b"gull\n3\n", title="Gulls\N{NEXT LINE}and terns"),
         _keep("gull-key.csv", b"gull\n4\n", description="password: hunter2hunter2hunter2"),
+        _keep("gull-cut.csv", b"gull\n7\n", description="pier-" * 20 + "AKIA" + "Z7Q2" * 4 + "WINCH"),  # its title holds a key
         _keep("gull-link.csv", b"gull\n5\n", description="Counted for [[Tide log]] at dawn"),
         _keep("gull-lane.csv", b"gull\n6\n", READ, lane="source"),  # held for another command
     )),

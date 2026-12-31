@@ -5619,6 +5619,8 @@ def _view(
             # A partly stored Source batch: the files stored so far, and the ones the service still retries.
             view["outcome"] = json.loads(row["outcome"])
     if row["state"] == FAILED:
+        if full and details and row["outcome"] and (left := json.loads(row["outcome"]).get("left_files")):
+            view["left_files"] = left  # what a save that did not land left in the vault (`write_intake_sweep._keep_claim`)
         if row["unresolved_effect"]:
             unknown = row["error_code"] == write_intake_access.UNKNOWN_EFFECT
             recorded = json.loads(row["error"]) if details and row["error"] else None
@@ -6440,7 +6442,7 @@ def read(
             if login is not auth_sessions.OriginLogin.VALID:
                 raise reference_unavailable(started_at)
         from .write_intake_kept import KEPT, REDEEMING, unknown_columns
-        from .write_intake_settle import unknown_step
+        from .write_intake_settle import named, unknown_step
 
         details = _stored_details_admitted(vault_root, principal)
         reach = _registration_reach(principal, details)
@@ -6556,6 +6558,9 @@ def read(
                        "The service could not confirm the rest. Check them before sending them again.")
         elif unconfirmed is not None:
             summary = f"Not confirmed: the save may have landed. {unconfirmed}"
+            if view.get("left_files"):
+                left = ", ".join(named(path) for path in view["left_files"])
+                summary = f"Not confirmed: the save did not finish, and it left in the vault: {left}. {unconfirmed}"
         elif view["state"] == FAILED and row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
             summary = "Saved: the queued save was applied. Its follow-up failed."
         elif view["state"] == FAILED and row["error_code"] == INCOMPLETE_SAVE and progress is None and details:

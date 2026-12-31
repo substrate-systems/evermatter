@@ -2203,7 +2203,7 @@ class _ExecutionAttempt:
     #: Each file of a call of several: its token, name and status once the core was asked for it, None before. None as a
     #: whole where this process saves alone.
     core_parts: list[dict[str, Any] | None] | None = None
-    #: The name and the status of each upload that this attempt holds (`begin_parts`).
+    #: The name and the status of each upload that this attempt holds (`name_parts`).
     part_files: list[dict[str, Any] | None] = field(default_factory=list)
     settled_parts: dict[int, save_settle.Settled] = field(default_factory=dict)
     #: The name and the status of each of them, also once `python_part` cleared the claim's own list.
@@ -3798,7 +3798,23 @@ def _to_go_on(settled: save_settle.Settled, unknown_hold: Callable[[], Any] | No
     return settled
 
 
-def _mutation_outcome_unknown_error() -> OpError:
+def left_there(left: tuple[str, ...]) -> str:
+    """The sentence that names the files which a save left in the vault without landing (`Settled.left`)."""
+    from .cli_ops import one_line
+
+    return f"it left in the vault: {', '.join(json.dumps(one_line(path), ensure_ascii=False) for path in left)}"
+
+
+def _mutation_outcome_unknown_error(left: tuple[str, ...] = ()) -> OpError:
+    """The refusal of a save that may have landed. ``left`` are the files that it left in the vault (`Settled.left`)."""
+    if left:
+        return OpError(
+            "MUTATION_OUTCOME_UNKNOWN",
+            f"the save did not finish, and {left_there(left)}",
+            "Tell the person which file it is. Nothing removes it. Send the save again only when they ask for it, because "
+            "that stores the file a second time.",
+            details={"status": "uncertain", "committed": None, "abandoned": True, "left_files": list(left)},
+        )
     return OpError(
         "MUTATION_OUTCOME_UNKNOWN",
         "the executing process terminated before recording this mutation's outcome",
@@ -4803,7 +4819,7 @@ class IdempotencyStore:
             if settled is not None and settled.saved:
                 return self._replay(*self._saved_disposition(settled), on_replay)
             if settled is not None and settled.left:
-                raise _mutation_outcome_unknown_error()
+                raise _mutation_outcome_unknown_error(settled.left)
             with (operation_guard() if operation_guard is not None else nullcontext(),
                   save_settle.serving(arrived)):
                 result = operation()
@@ -4971,7 +4987,7 @@ class IdempotencyStore:
                 # its canonical commit, ran it. This call answers that call's retry, as a replay.
                 return self._replay("completed", terminal_result, on_replay)
             if disposition == "outcome_unknown":
-                raise _mutation_outcome_unknown_error()
+                raise _mutation_outcome_unknown_error(settled.left if settled is not None else ())
             if disposition == "committed_uncertain" and head_receipt is not None:
                 reported = self._reported_head(key, digest)
                 if reported is not None and reported.request_id is not None:
@@ -5228,7 +5244,7 @@ class IdempotencyStore:
             if row is None and settled is not None and settled.saved:
                 return self._saved_disposition(settled)
             if row is None and settled is not None and settled.left:
-                raise _mutation_outcome_unknown_error()
+                raise _mutation_outcome_unknown_error(settled.left)
             # A dead call of several files whose files are settled goes on: this attempt answers the ones that are saved.
             parts = settled.parts if settled is not None and row is not None else None
             resumed = (parts is not None and not settled.left and self._open_token(conn, key, now) == settled.token
@@ -5507,6 +5523,14 @@ class IdempotencyStore:
         claims = [(item[0], tuple(item[1:9]), item[9]) for item in found]
         return [claim for claim in claims if self._owner_dead(claim[1], now)]
 
+    def claim_input(self, key: str) -> str | None:
+        """The input that the `executing` claim `key` keeps, as `dead_claims_with_input` gives it."""
+        if not self.path.exists():
+            return None
+        with self._connect() as conn:
+            row = conn.execute("SELECT arguments FROM mutations WHERE key = ? AND state = 'executing'", (key,)).fetchone()
+        return row and row[0]
+
     def claim_committed(self, row: tuple[Any, ...], commit_evidence: Any) -> bool:
         """Whether verified commit evidence proves that the attempt `row` names committed."""
         attempt = _ExecutionAttempt(
@@ -5531,14 +5555,18 @@ class IdempotencyStore:
         attempt = self._attempts.get(key) if key is not None else None
         return attempt is not None and attempt.core_parts is not None
 
-    def begin_parts(self, key: str, files: list[dict[str, Any] | None]) -> None:
-        """Let the core save the files of this process's claim one by one. ``files`` has the name and the status of each
-        upload held now, which `ask_part` keeps for a retry that finds the upload gone."""
+    def begin_parts(self, key: str, count: int) -> None:
+        """Let the core save the ``count`` files of this process's claim one by one, before their uploads are claimed.
+
+        The claim says so from here on, so whoever ends the claim of a dead process gives the uploads back that it took.
+        """
         assert self.is_first_ask(key)
-        attempt = self._attempts[key]
-        attempt.part_files = files
-        if attempt.core_parts is None:
-            attempt.core_parts = [None] * len(files)
+        self._write_parts(key, [None] * count)
+
+    def name_parts(self, key: str, files: list[dict[str, Any] | None]) -> None:
+        """Take the name and the status of each upload held now, which `ask_part` keeps for a retry that finds the upload
+        gone."""
+        self._attempts[key].part_files = files
 
     def python_part(self, key: str) -> None:
         """Record that this process saves a file of the call itself, before it does.
@@ -9867,7 +9895,7 @@ class LeaseManager:
             def follow_settled(settled: save_settle.Settled) -> Any:
                 from . import save_door
 
-                return save_door.follow_settled(mutation_subject, command.name, settled)
+                return save_door.follow_settled(mutation_subject, command.name, settled, arguments=kwargs)
 
             def run_source_idempotent() -> Any:
                 def record_definite_validation_refusal(error: Exception) -> None:

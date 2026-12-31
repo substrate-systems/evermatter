@@ -24,23 +24,29 @@ from evermatter import (
     access,
     activation_manifest,
     cli_ops,
+    client_artifacts,
     commands,
     corpus_aware,
     durable_write,
     held_uploads,
     metrics,
     mode,
+    private_state,
     public_surface,
     read_engine_client,
+    read_gate,
     resource_status,
     save_audit,
+    save_door,
     save_protocol,
     save_route,
     save_settle,
     save_state_files,
     semantic_contract,
     vault,
+    write_intake,
     write_intake_inputs,
+    write_intake_kept,
     write_intake_pins,
     write_intake_sweep,
     writer_lease,
@@ -56,14 +62,11 @@ PORTED = (
     "edit_record", "manage_memory_file", "manage_packs", "save_episode", "save_evidence", "save_source", "schema_memory",
     "supersede_note",
 )
-#: What this release lets a service switch on. The files, the packs, the captures, the new Entity pages and the schema stay
-#: here.
+#: What this release lets a service switch on. The rows taken back, the new Entity pages and the schema stay here.
 OPEN = (
     "add_observation", "add_plan_item", "add_record", "create_note", "edit_note", "edit_plan_item", "edit_record",
-    "save_episode", "supersede_note",
+    "manage_memory_file", "manage_packs", "save_episode", "save_evidence", "save_source", "supersede_note",
 )
-#: What the next release is to open. The tests open them by themselves.
-NEXT = ("manage_memory_file", "manage_packs")
 #: The operation that stands for each command of the write door: one that the daily audit has a rule for, if it has any.
 OPERATION = {
     public: next((name for name in save_route._operations(public) if name in save_audit.JUDGED), save_route._operations(public)[0])
@@ -166,7 +169,7 @@ def test_no_setting_sends_a_command_to_the_core_that_the_release_does_not_open(
 
     assert save_route.status()["commands"] == {
         **dict.fromkeys(PORTED, {"state": "off", "reason": "not_open"}), **dict.fromkeys(OPEN, {"state": "on"})}
-    for closed in ("save_source", *NEXT):
+    for closed in ("schema_memory", "change_records"):
         with pytest.raises(SystemExit) as refused:
             cli.main(["save-core", "on", "add_observation", closed])
         assert refused.value.code == 2 and f"keeps {closed} in the service" in capsys.readouterr().err
@@ -411,6 +414,43 @@ def test_the_core_is_told_the_policy_that_stands_now_and_whether_python_would_st
         save_route._confirm(manager, root, 7)
 
 
+def test_the_folder_of_the_journals_is_made_to_last_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a loss of power right after a vault's first save that takes the folder with the journal of that save, so that
+    nobody finds the file it placed, and a wait for the disk at every later save."""
+    synced: list[Path] = []
+    disk_errors = [OSError("the disk is full")]
+
+    def sync(folder: Path) -> None:
+        if disk_errors:
+            raise disk_errors.pop()
+        synced.append(folder)
+
+    root, path = tmp_path / "vault", tmp_path / "state" / "store.sqlite"
+    root.mkdir()
+    path.parent.mkdir()
+    path.write_bytes(b"")
+    journal = path.with_name("save-core")
+    monkeypatch.setattr(connection, "store_path", lambda _root: path)
+    monkeypatch.setattr(read_gate, "frame_paths", lambda *_: {})
+    monkeypatch.setattr(save_door, "serve", lambda *_: None)
+    monkeypatch.setattr(private_state, "sync_directory", sync)
+    route = save_route.Route(root, tmp_path / "core.sock")
+    route.client = SimpleNamespace(is_open=True, grant=lambda **_frame: None)
+    place = SimpleNamespace(lock_path=tmp_path / "vault.lock", metadata_path=tmp_path / "vault.json")
+    manager = SimpleNamespace(store_grant=lambda: (("store", "instance", 7), time.time() + 60),
+                              _mutation_coordinator_for=lambda _root: place,
+                              config=SimpleNamespace(enabled=False, state_dir=tmp_path / "lease"))
+
+    with pytest.raises(OSError, match="the disk is full"):
+        route.grant(manager)
+    assert not journal.exists(), "the next grant would take the folder for one that lasts"
+    route.grant(manager)
+    assert journal.is_dir()
+    assert synced == [path.parent]
+    route.grant(manager)
+    assert synced == [path.parent]
+
+
 @pytest.mark.parametrize(("size", "passed"), [
     (None, "unkeyed"), (str(vault.LOG_ROTATE_BYTES_DEFAULT), "unkeyed"), ("soon", "unkeyed"), ("4096", "log_rotation"),
 ])
@@ -576,6 +616,9 @@ def test_a_command_whose_saves_the_audit_cannot_judge_is_shown_as_not_ready(
     assert "fill_row" in lacking["edit_note"] and "replace_text" not in lacking["edit_note"]
     assert lacking["add_record"] == ["new_collection", "held", "sensitivity", "options"]
     assert (lacking["create_note"], lacking["change_records"]) == (["vocabulary_decision"], ["records.retract"])
+    assert {*lacking["manage_memory_file"]} == {
+        "files.delete.recursive", "files.delete.allow_curated", "files.move.fields", "files.move.promotion_reason", "files.move.validate_only"}
+    assert lacking["manage_packs"] == ["pack.export.to"]
     assert (lacking["save_source"], lacking["save_evidence"]) == (["upload", "sensitivity"], ["upload", "sensitivity", "options"])
 
     assert cli.main(["save-core", "on", "add_record", "save_episode"]) == 0
@@ -699,7 +742,7 @@ def test_the_switch_names_a_command_that_the_audits_gave_back(
 
 def test_every_command_that_a_release_opens_has_a_rule_of_the_audit() -> None:
     """Catches a release that opens a command without a rule: the switch says "on", and the core gets none of its saves."""
-    for command in (*save_route._OPEN, *NEXT):
+    for command in save_route._OPEN:
         operations = {*save_route._operations(command)}
         assert operations - {*save_route._unjudged_operations(command)}, f"the core gets no operation of {command}"
 
@@ -771,6 +814,34 @@ def test_an_append_to_a_file_stays_with_python() -> None:
     """Catches the one ported change of a file without a proven way back that goes to the core with the four others."""
     files = {operation for operation, public in save_route._OPERATIONS.items() if public == "manage_memory_file"}
     assert files - {*save_route._ACCEPTED["manage_memory_file"]} == {"files.append"}
+
+
+@pytest.mark.parametrize(("command", "operation", "arguments", "maker"), [
+    ("manage_memory_file", "files.delete", {"path": "Papers/Bell.md", "confirm": True}, "core"),
+    ("manage_memory_file", "files.delete", {"path": "Papers", "confirm": True, "recursive": True}, "argument_unproven"),
+    ("manage_memory_file", "files.delete", {"path": "Papers/Bell.md", "confirm": True, "allow_curated": True}, "argument_unproven"),
+    ("manage_memory_file", "files.recover", {"trash_path": "Bin/Bell.md", "restore_path": "Papers/Bell.md"}, "core"),
+    ("manage_memory_file", "files.move", {"old_path": "Papers/Bell.md", "new_path": "Papers/Horn.md"}, "core"),
+    ("manage_memory_file", "files.move", {"old_path": "Papers/Bell.md", "new_path": "Papers/Horn.md", "validate_only": True}, "argument_unproven"),
+    ("manage_memory_file", "files.classify", {"path": "Papers/Bell.md", "sensitivity": ["identity"]}, "core"),
+    ("manage_memory_file", "files.append", {"path": "Papers/Bell.md", "content": "x"}, "operation_unproven"),
+    ("manage_packs", "pack.export", {"pack": "bells", "selection": {}}, "core"),
+    ("manage_packs", "pack.export", {"pack": "bells", "selection": {}, "to": "out"}, "argument_unproven"),
+])
+def test_the_core_gets_the_file_and_pack_saves_that_have_a_rule(
+    sound_sqlite: None, monkeypatch: pytest.MonkeyPatch, command: str, operation: str, arguments: dict, maker: str,
+) -> None:
+    """Catches a deletion, a move or an export in a form that no rule of the audit reads, and that the core makes nevertheless
+    in the release as it ships, and one with a rule that the core never gets."""
+    monkeypatch.setenv(f"{save_route.SETTING_PREFIX}{command.upper()}", "on")
+    monkeypatch.setattr(save_route, "_save", lambda *_, **__: {"leaf_result": "core"})
+    counted: list[str] = []
+    monkeypatch.setattr(save_route.metrics, "inc_counter", lambda _name, labels: counted.append(labels["reason"]))
+    monkeypatch.setattr(save_route.public_surface, "spelled", lambda *_: (
+        public_surface.DOORS["write"], {"operation": operation, "arguments": arguments}))
+    made = save_route.run(SimpleNamespace(), SimpleNamespace(name=command, leaf=lambda *_: "python"), (Path(),), {},
+                          key=None, public_key=None)[0]
+    assert (made, counted) == (("core", []) if maker == "core" else ("python", [maker]))
 
 
 @pytest.mark.parametrize(("operation", "more", "asked"), [
@@ -1043,7 +1114,9 @@ def test_a_batch_with_a_file_that_stands_without_its_save_is_unknown(tmp_path: P
     store = writer_lease.IdempotencyStore(tmp_path / "state" / "idempotency.sqlite")
 
     def interrupted() -> None:
-        store.begin_parts("batch", [{"name": name, "status": None} for name in ("winch.csv", "anchor.csv", "rope.csv")])
+        files = [{"name": name, "status": None} for name in ("winch.csv", "anchor.csv", "rope.csv")]
+        store.begin_parts("batch", len(files))
+        store.name_parts("batch", files)
         for index in range(len(saved) + 1):
             assert store.ask_part("batch", index, save_protocol.new_token())
         raise save_settle.not_known()
@@ -1053,9 +1126,9 @@ def test_a_batch_with_a_file_that_stands_without_its_save_is_unknown(tmp_path: P
     store = writer_lease.IdempotencyStore(store.path)
 
     def settle(named: str) -> save_settle.Settled:
-        parts = {index: save_settle.Settled(file["token"], index in saved, {} if index in saved else None, left=index not in saved)
+        parts = {index: save_settle.Settled(file["token"], index in saved, {} if index in saved else None, left=() if index in saved else (f"Evidence/{file['name']}",))
                  for index, file in enumerate(json.loads(named)) if file is not None}
-        return save_settle.Settled(named, False, parts=parts, left=True)
+        return save_settle.Settled(named, False, parts=parts, left=("Evidence/winch.csv",))
 
     for hold, code in ((lambda: None, "MUTATION_ACKNOWLEDGEMENT_PENDING"), (None, "MUTATION_OUTCOME_UNKNOWN")):
         for _ in range(2):
@@ -1073,12 +1146,13 @@ def test_a_file_that_stands_after_a_silent_core_is_not_saved_here(
     monkeypatch.setattr(save_route, "_request", lambda *_args, **_kwargs: (
         SimpleNamespace(heard=lambda _reason: None), {"state": {}}, lambda: True))
     monkeypatch.setattr(save_route, "_ask", lambda *_args: save_protocol.SaveReply(save_protocol.UNSETTLED, "silent"))
-    monkeypatch.setattr(save_settle, "settle", lambda _root, token, _made: save_settle.Settled(token, False, left=True))
+    monkeypatch.setattr(save_settle, "settle", lambda _root, token, _made: save_settle.Settled(token, False, left=("Evidence/winch.csv",)))
     wire = {"title": "Winch", "source_kind": "app-note", "files": ["an upload"]}
     with pytest.raises(cli_ops.OpError) as refused:
         save_route._save(manager, tmp_path, "save_source", wire, "a token", key=key, public_key=None, file={"path": "a held upload"})
     # Without a key there is no claim that keeps a resend back, so its answer asks for none.
     assert refused.value.code == ("MUTATION_OUTCOME_UNKNOWN" if key is None else "MUTATION_ACKNOWLEDGEMENT_PENDING")
+    assert key is not None or refused.value.details["left_files"] == ["Evidence/winch.csv"]
 
 
 @pytest.mark.parametrize("position", [0, 1])
@@ -1090,7 +1164,9 @@ def test_a_pending_batch_claim_settles_parts_before_reopening(
     tokens = [save_protocol.new_token(), save_protocol.new_token()]
 
     def interrupted() -> None:
-        store.begin_parts("batch", [{"name": name, "status": None} for name in ("winch.csv", "anchor.csv")])
+        files = [{"name": name, "status": None} for name in ("winch.csv", "anchor.csv")]
+        store.begin_parts("batch", len(files))
+        store.name_parts("batch", files)
         for index in range(position + 1):
             assert store.ask_part("batch", index, tokens[index])
             if index != position:
@@ -1379,6 +1455,84 @@ def test_the_sweep_puts_back_the_uploads_that_no_save_stored(
     assert again.path.read_bytes() == b"part\nrope.csv"
 
 
+def test_the_sweep_does_what_follows_each_stored_file_of_a_dead_call(
+        batch: Callable[..., _Batch], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches the stored files of a call that nobody sends again: nobody reads them, and their uploads count against the
+    quota until their hour ends. One that fails must not cost the next one its work."""
+    call = batch("winch.csv", "anchor.csv", "rope.csv")
+    with monkeypatch.context() as dying:
+        dying.setattr(client_artifacts, "_release_staged", lambda *_arguments, **_named: None)  # it gives nothing back
+        _stopped_before(call, 2)
+    named = call.store.open_token("batch")
+    captured = write_intake_kept.Capture(
+        "preserve_artifacts", {"scope": "Harbor watch", "category": "Lamp logs", "files": call.files}, "leaf", None,
+        write_intake.principal_record(owner_principal(surface="library")), None, "batch", None, "attempt").encode()
+    followed: list[tuple[str, str]] = []
+
+    def saved(_root: Path, reply: save_protocol.SaveReply) -> dict[str, object]:
+        if reply.terminal == call.terminal(0):
+            raise OSError("the log is full")
+        return reply.terminal
+
+    monkeypatch.setattr(save_door, "follow_saved", saved)
+    monkeypatch.setattr(save_state_files, "_follow_evidence_part", lambda _manager, _root, _wire, _title, row, artifact:
+                        followed.append((row["stored_path"], artifact.filename)))
+    assert len(call.custody()) == 3
+
+    write_intake_sweep._follow_parts(call.root, "batch", captured, json.loads(named), call.settle(named).parts)
+
+    assert followed == [("Evidence/anchor.csv", "anchor.csv")]
+    assert len(call.custody()) == 2
+
+
+@pytest.mark.parametrize("ended_by", ["a retry", "the sweep"])
+@pytest.mark.parametrize("stop", ["between two uploads", "before the first file"])
+def test_a_process_that_dies_before_its_first_file_leaves_the_uploads_usable(
+        batch: Callable[..., _Batch], monkeypatch: pytest.MonkeyPatch, stop: str, ended_by: str) -> None:
+    """Catches uploads that nobody can use, and that count against the quota, until their hour ends: the claim of a call
+    that had taken them did not say so before the core was asked for its first file."""
+    call = batch("winch.csv", "anchor.csv", "rope.csv")
+    redeem = held_uploads.redeem
+
+    def redeemed(root: Path, reference: str, **options: object) -> object:
+        if stop == "between two uploads" and reference == call.files[1]["download_url"]:
+            raise _Stop
+        return redeem(root, reference, **options)
+
+    with monkeypatch.context() as dying:
+        dying.setattr(held_uploads, "redeem", redeemed)
+        # A process that is gone gives nothing back.
+        dying.setattr(client_artifacts, "_release_staged", lambda *_arguments, **_named: None)
+        _stopped_before(call, 0)
+    assert len(call.custody()) == (1 if stop == "between two uploads" else 3)
+    assert call.claim() == ("executing", [False, False, False])
+
+    if ended_by == "a retry":
+        call.store = writer_lease.IdempotencyStore(call.path)
+        assert call.run() == [call.row(0), call.row(1), call.row(2)]
+        assert (call.asked, call.custody()) == ([0, 1, 2], [])
+        return
+    named = call.store.open_token("batch")
+    write_intake_sweep._restore_unsaved(call.root, "batch", named, call.settle(named).parts)
+    assert call.custody() == []
+    assert all(held_uploads.live(call.root, file["download_url"]) is not None for file in call.files)
+
+
+def test_a_call_whose_uploads_cannot_be_held_is_a_claim_of_pythons_own(
+        batch: Callable[..., _Batch], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a retry that saves the files of such a call twice: its claim said that the core had them to save."""
+    call = batch("winch.csv", "anchor.csv")
+
+    def python() -> str:
+        with call.held() as filed:
+            assert (filed.state, filed.parts, call.claim()) == (None, None, ("executing", None))
+        return "saved by Python"
+
+    monkeypatch.setattr(save_state_files, "_SLOTS", threading.BoundedSemaphore(1))
+    with save_state_files._SLOTS:
+        assert call.store.run("batch", "digest", python) == "saved by Python"
+
+
 def test_a_file_first_stored_by_a_retry_is_known_to_the_next_retry(batch: Callable[..., _Batch]) -> None:
     """Catches the second stop of a call, after which only the first attempt's names were known."""
     call = batch("winch.csv", "anchor.csv", "rope.csv")
@@ -1425,7 +1579,7 @@ def test_a_claim_names_no_file_once_python_saves_whatever_became_of_the_last_wri
     def lands_and_fails(key: str, parts: list[dict[str, object] | None] | None) -> None:
         before = call.store._attempts[key].core_parts
         write(key, parts)
-        if parts is not None:
+        if parts is not None and any(parts):
             call.store._attempts[key].core_parts = before
             assert call.claim() == ("executing", [True, False])
             raise sqlite3.OperationalError("an invented fault after the write")

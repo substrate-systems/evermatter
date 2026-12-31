@@ -1353,11 +1353,18 @@ def _claim_stands(
     if read_timeout is None:
         # The sweep checks a collection create's head report, so its save ends applied once the coordinator has
         # acknowledged the head; until then the claim reads "owed", and the row stays for the next pass.
+        stored = manager.idempotency.claim_input(claim)  # now, because the end of the claim clears it
+
         def follow(settled: save_settle.Settled) -> Any:
-            from . import save_door
+            from . import save_door, write_intake_kept
 
             command, principal = caller or ("", "null")
-            return save_door.follow_settled(vault_root, command, settled, login=json.loads(principal))
+            arguments = None
+            if stored is not None:  # the merged call, which can be one of another command than the row's
+                sent = write_intake_kept.Capture.decode(stored)
+                command, arguments = sent.command, sent.leaf()
+            return save_door.follow_settled(
+                vault_root, command, settled, arguments=arguments, login=json.loads(principal))
 
         return manager.idempotency.dead_redeem_claim(
             claim, evidence, report_head=manager.report_collection_head,

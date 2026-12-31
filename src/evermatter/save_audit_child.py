@@ -392,6 +392,12 @@ class Again:
         _names, (derived, columns), unjudged = self._derive([path])
         stored, _columns = stored_rows.read(self._conn, STORE, self._touched)
         unjudged += self._as_deleted(path, derived, stored, columns)
+        # The mark of a page in the bin whose earlier name nobody can read. Without it in the store, the save still read the file
+        # beside the page, which somebody lost or changed since.
+        untold = Address(STORE, "store_meta", (sensitivity_lineage.UNTOLD + path,))
+        if untold in derived and untold not in stored:
+            del derived[untold]
+            unjudged.append("store_meta.untold_name")
         ours, theirs = (Twin(columns, rows, dict.fromkeys(rows), AGAIN) for rows in (derived, stored))
         verdict = Verdict()
         for address in dict.fromkeys((*derived, *stored)):

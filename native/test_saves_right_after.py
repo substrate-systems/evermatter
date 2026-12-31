@@ -48,9 +48,17 @@ CASES = {
     "other saves": (
         "add_observation/plain", "add_observation/linked", "create_note/plain", "create_note/linked", "supersede_note/plain",
         "save_episode/new_and_revised", "add_record/plain", "edit_record/plain", "add_plan_item/plain", "edit_plan_item/plain"),
+    "kept texts and files": (
+        "save_source/plain", "save_source_file/plain", "save_evidence/plain_text", "save_evidence_file/rows"),
+    "files and packs": (
+        "manage_memory_file/delete_plain", "manage_memory_file/move", "manage_memory_file/classify", "manage_packs/skill"),
 }
 #: The arguments whose text a page gets, and those whose values a row gets.
 TEXTS, VALUES = ("text", "content", "new_text", "summary"), ("item", "changes", "fields")
+#: The argument of each operation of the write door that names what the save does: which page goes, comes back or gets a name,
+#: which class it gets, and what the pack holds.
+NAMED = {"files.delete": "path", "files.recover": "trash_path", "files.move": "new_path", "files.classify": "sensitivity",
+         "pack.export": "selection"}
 
 
 def _accepted() -> set[tuple[str, str]]:
@@ -61,6 +69,10 @@ def _accepted() -> set[tuple[str, str]]:
 
 
 def _group(command: str, operation: str) -> str:
+    if command in ("save_source", "save_evidence"):
+        return "kept texts and files"
+    if operation in NAMED:
+        return "files and packs"
     if command != "edit_note":
         return "other saves"
     return "edits of an observation" if operation.endswith("_observation") else "edits of a page"
@@ -121,6 +133,12 @@ def another(value: Any) -> Any:
 
 def spoiled(request: dict[str, Any]) -> dict[str, Any] | None:
     """The request with one value changed, or None where it has none that this file changes."""
+    if (name := NAMED.get(request.get("operation", ""))) is not None:
+        given = request["arguments"]
+        if name not in given:
+            return None
+        value = {**given[name], "title": another(given[name]["title"])} if name == "selection" else another(given[name])
+        return {**request, "arguments": {**given, name: value}}
     for name in TEXTS:
         if isinstance(request.get(name), str):
             return {**request, name: another(request[name])}

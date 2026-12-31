@@ -58,6 +58,9 @@ CASES = (
         _keep("late-count.txt", "Fifteen buoys\n", scope="harbor-watch"),  # the scope in another spelling
         _keep("bell #2.txt", "The second bell\n"),  # Python's page names the file unquoted, and YAML reads a comment there
         _keep("key-note.txt", "password: hunter2hunter2hunter2\n"),
+        # The text of neither caption holds a key or a card number, and the title that Python makes of it does.
+        _keep("cut-caption.txt", "Seven keys\n", description="pier-" * 20 + "AKIA" + "Z7Q2" * 4 + "WINCH"),
+        _keep("lined-caption.txt", "Eight keys\n", description="Winch 4111\n1111\n1111\n1111 stands"),
         _keep("long-title.txt", "Sixteen buoys\n", title="buoy " * 30, expect="INVALID_ARGUMENT"),
         _keep("linked-note.txt", "Seventeen buoys\n", description="Counted for [[Tide log]] at dawn"),
     )),

@@ -21,6 +21,7 @@ from test_save_audit_asked import judged
 from test_save_audit_moves import (  # noqa: F401 - a fixture among them
     Harbour,
     _put,
+    elsewhere,
     harbour,
     identity,
     made,
@@ -109,7 +110,7 @@ def test_a_right_change_of_classes_has_no_difference(harbour):  # noqa: F811
     kept = file_of(harbour, record_of(harbour, at("Raft")))
     kept.rename(kept.with_name(f"{kept.stem}.pending.json"))
     audit = audited(harbour.root)
-    assert judged(audit) == ({}, {}, 8)
+    assert (judged(audit), elsewhere(audit)) == (({}, {}, 8), {})
     assert unjudged(audit) == {}
 
 
@@ -230,6 +231,8 @@ FAULTS: dict[str, tuple[str, Left]] = {
     "a new date": (save_audit_classes.OTHER_TEXT, Left(text=lambda text: text.replace("updated: 2026-03-02", "updated: 2026-03-04"))),
     "another class": (save_audit_classes.OTHER_CLASSES, Left(has=("identity", "financial"))),
     "a class lost": (save_audit_classes.OTHER_CLASSES, Left(has=("health",))),
+    "a class that was not set": (f"{save_audit_classes.OTHER_CLASSES} {save_audit_classes.RECORD_MISSING}", Left(
+        has=("identity",), record=None)),
     "a second page that changes": (OTHER_PAGE, Left(others=(("Quay", lambda text: text.replace("holds", "held")),))),
     "a second page that is new": (SECOND_PAGE, Left(others=(("Pier", lambda _text: note("Pier", "It is long.", 900)),))),
     "no record": (save_audit_classes.RECORD_MISSING, Left(record=None)),
@@ -283,7 +286,7 @@ def test_a_wrong_change_of_classes_is_found(harbour, monkeypatch):  # noqa: F811
             harbour.text(harbour.at(names[fault])), {sensitivity_classes.FIELD: [*left.has]})
         token = leave_wrong(
             harbour, names[fault], left, right, classifying(harbour.at(names[fault]), ["identity", "health"]), monkeypatch)
-        expected[token] = (fault, [found])
+        expected[token] = (fault, found.split())
     found, unchecked, _ = judged(audited(harbour.root))
     assert unchecked == {}
     assert {fault: found.get(token) for token, (fault, _) in expected.items()} == {fault: classes for fault, classes in expected.values()}
