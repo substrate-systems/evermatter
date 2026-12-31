@@ -28,22 +28,22 @@ Most Evermatter tools only read your memory. These tools change something in you
 
 - `create_note` (Create note): Save a conclusion as a note, or a method assistants should follow as type skill.
 - `add_observation` (Add observation): Add one line (an observation) to an existing note.
-- `edit_note` (Edit note): Change a note with one action; can overwrite, supersede or delete saved content.
-- `supersede_note` (Supersede note): Replace a changed conclusion, keeping the old note linked and readable; can overwrite, supersede or delete saved content.
+- `edit_note` (Edit note): Change a note with one action; can overwrite, supersede or delete content.
+- `supersede_note` (Supersede note): Replace a changed conclusion, keeping the old note linked and readable; can overwrite, supersede or delete content.
 - `save_source` (Save source): Keep original material unchanged; while silent saving is on, also keep each file that you show, without being asked; can send data to or fetch data from outside your memory.
 - `save_evidence` (Save evidence): Keep proof as append-only evidence in the turn it arrives: text with a name, files, or upload={path}; can send data to or fetch data from outside your memory.
 - `save_episode` (Save episode): Save a recap of this session: what was worked on, decided, left open or said.
 - `upload_files` (Upload files): Send files, or an archive to import, into your memory; can send data to or fetch data from outside your memory.
 - `download_files` (Download files): Get the original files of pages back out of memory.
-- `cancel_uploads` (Cancel waiting uploads): Cancel files you sent in this session that were never saved, and free their space.
+- `cancel_uploads` (Cancel waiting uploads): Delete waiting files you sent in this session that were never saved; can overwrite, supersede or delete content.
 - `add_record` (Add record): Add a row to a Records collection: something that happened or is tracked, such as a purchase.
-- `edit_record` (Edit record): Change fields of one Records row; can overwrite, supersede or delete saved content.
+- `edit_record` (Edit record): Change fields of one Records row; can overwrite, supersede or delete content.
 - `add_plan_item` (Add plan item): Add to a plan.
-- `edit_plan_item` (Edit plan item): Edit a plan item; can overwrite, supersede or delete saved content.
+- `edit_plan_item` (Edit plan item): Edit a plan item; can overwrite, supersede or delete content.
 - `decide_review_item` (Decide review item): Decide a review item.
 - `memory_settings` (Memory settings): See and change how Evermatter works for the person, and what it is doing for them now.
-- `manage_memory` (Manage memory): Change files (a skill's page and its reference files), schema, sharing, imports, repairs, connections, media, or collection and plan structure when no other tool fits; can overwrite, supersede or delete saved content; can send data to or fetch data from outside your memory; also starts exports.
-- `transfer_memory` (Cancel or discard an import, or request an export): Cancel or discard an import, or request an export of this Evermatter Cloud memory; can overwrite, supersede or delete saved content.
+- `manage_memory` (Manage memory): Change files (a skill's page and its reference files), schema, sharing, imports, repairs, connections, media, or collection and plan structure when no other tool fits; can overwrite, supersede or delete content; can send data to or fetch data from outside your memory; also starts exports.
+- `transfer_memory` (Cancel or discard an import, or request an export): Cancel or discard an import, or request an export of this Evermatter Cloud memory; can overwrite, supersede or delete content.
 
 ## Recordings and voices
 

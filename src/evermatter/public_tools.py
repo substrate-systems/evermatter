@@ -646,7 +646,7 @@ class AddObservation(Wire):
     context: str | None = None
     links: list[Link] | None = Field(
         default=None,
-        description="Links to other pages. A plain observation may only cite its Source or Evidence; other links need kind.",
+        description="Links to other pages, also from a plain observation. If this vault refuses that, set kind.",
     )
     kind: str | None = Field(default=None, description="Set it, such as hypothesis, for a claim with a verdict or dates.")
     verdict: str | None = Field(default=None, description="Your judgement in words, such as refuted; never a number. Needs kind.")
@@ -1827,7 +1827,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("read_memory", reverse=_spell_read)], idempotent=True,
           claims=(("read_memory", "page"),)),
     _tool("read_instructions", "Read instructions",
-          "Read how to use this memory: the user's rules, or the arguments and one example for a tool or operation.",
+          "Read how to use this memory: the user's rules, or help on one tool or operation. It runs nothing.",
           ReadInstructions, "read", _read_instructions, [Route("bootstrap")], idempotent=True,
           claims=(("bootstrap", "instructions"),)),
     _tool("search_public_transcripts", "Search what public videos say",
@@ -1960,9 +1960,10 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("transfer_artifact", when={"operation": "download"}, reverse=_spell_download)],
           claims=(("transfer_artifact", "download"),)),
     _tool("cancel_uploads", "Cancel waiting uploads",
-          "Cancel files you sent in this session that were never saved, and free their space. The reply gives an outcome for each.",
+          "Delete waiting files you sent in this session that were never saved. Saved files stay. The reply gives an outcome for each.",
           CancelUploads, "write", _cancel_uploads,
           [Route("transfer_artifact", when={"operation": "cancel"}, inverse={"response_detail": "detail"})],
+          destructive=True,
           claims=(("transfer_artifact", "cancel"),)),
     _tool("query_records", "Query records",
           "Find a stored title across Records, query one collection, or list collections with no arguments. Check here before saying what the person owns or bought.",

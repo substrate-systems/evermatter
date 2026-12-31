@@ -60,7 +60,7 @@
             "type": "object"
           },
           "type": "array",
-          "description": "Links to other pages. A plain observation may only cite its Source or Evidence; other links need kind."
+          "description": "Links to other pages, also from a plain observation. If this vault refuses that, set kind."
         },
         "kind": {
           "type": "string",
@@ -224,7 +224,7 @@
     }
   },
   "cancel_uploads": {
-    "description": "Cancel files you sent in this session that were never saved, and free their space. The reply gives an outcome for each.",
+    "description": "Delete waiting files you sent in this session that were never saved. Saved files stay. The reply gives an outcome for each.",
     "inputSchema": {
       "properties": {
         "uploads": {
@@ -1248,7 +1248,7 @@
     }
   },
   "read_instructions": {
-    "description": "Read how to use this memory: the user's rules, or the arguments and one example for a tool or operation.",
+    "description": "Read how to use this memory: the user's rules, or help on one tool or operation. It runs nothing.",
     "inputSchema": {
       "properties": {
         "topic": {
