@@ -93,6 +93,34 @@ An export whose stream ends early or is malformed SHALL keep and file every item
 - **WHEN** an export holds more items than the expansion cap allows
 - **THEN** the items up to the cap file, and the filing view lists the export with reason `IMPORT_EXPANSION_CAP`
 
+### Requirement: The filing view counts the items of each app export
+
+The filing view SHALL carry `exports` once a filing call has read an app export: one row for each format, over all its files. A row SHALL give the format key, the registry's `label` and `item_names`, the `items` found with the unreadable ones, the `failed` ones, and apart from them the ones `skipped` by rule. `reading` and `partial` SHALL say that a file is still being read, or was not read to its end. The filing record SHALL hold the rows. A restricted caller's view SHALL carry none.
+
+#### Scenario: A split export with an unreadable conversation
+
+- **WHEN** a ChatGPT export of two numbered files with 5 conversations each, one of them unreadable, is filed
+- **THEN** the view carries one row with `items` 10, `in_vault` 9 and `failed` 1
+
+#### Scenario: The same export is imported again
+
+- **WHEN** the same two files are imported a second time
+- **THEN** the row says the same counts, although `progress.filed` is 0
+
+#### Scenario: An export is still being read
+
+- **WHEN** a client reads the view between two calls that read an export
+- **THEN** the row counts the items found so far with `reading` true and `in_vault` null
+
+### Requirement: Only a finished import says how many items are in the vault
+
+A row's `in_vault` SHALL be null until the stage is `done`. It SHALL then count the items whose filing outcome says that a Source holds them, stored now or before. It SHALL NOT count an item that failed, that has no outcome or that the view lists as left out.
+
+#### Scenario: A found item has no Source
+
+- **WHEN** an export of 6 conversations is filed and one of them is over the size limit
+- **THEN** the row says `items` 6 and `in_vault` 5, and `left_out` lists the conversation
+
 ### Requirement: Export content is stored as data, never followed
 
 The cell SHALL treat an export's text as untrusted content. Expansion and filing SHALL store it as Source text. They SHALL NOT follow links in it, call a model on it or act on instructions in it.

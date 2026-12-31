@@ -532,3 +532,86 @@ def test_a_chatgpt_export_split_into_shards_files_every_conversation_and_each_sh
     assert len(pages) == 15 + 3 + 1
     assert view["state"] == "done" and view["progress"]["failed"] == 0 and view["progress"]["remaining"] == 0
     assert view["progress"]["filed"] == view["progress"]["total"] == 19 and view["left_out"]["by_reason"] == {}
+
+
+def chatgpt_row(**counts) -> dict:
+    """The filing view's row of a ChatGPT export that was read to its end, with these counts."""
+    return {
+        "format": "chatgpt-conversations", "label": "ChatGPT conversations",
+        "item_names": {"one": "ChatGPT conversation", "other": "ChatGPT conversations"},
+        "items": 0, "in_vault": None, "failed": 0, "skipped": 0, "reading": False, "partial": False, **counts}
+
+
+def test_the_view_counts_the_conversations_of_a_split_export_once_and_a_repeat_counts_them_as_in_the_vault(vault: Path) -> None:
+    """Catches a count of files or shards in place of conversations, an unreadable one that reads as filed, and a repeated import that reads as none filed."""
+    shards = [[chatgpt_conversation(number) for number in range(start, start + 5)] for start in (0, 5)]
+    shards[1][2]["mapping"] = "not a tree"
+    first, second = "conversations-000.json", "conversations-001.json"
+
+    def stage() -> str:
+        return stage_export(
+            vault, shards[0], name=first, beside={second: json.dumps(shards[1]).encode(), "user.json": b'{"name": "Invented"}'},
+            listed=[first, second, "user.json"])
+
+    view = file_to_done(vault, stage())
+
+    sessions = [page for page in source_pages(vault).values() if page[0]["source_type"] == "session"]
+    assert len(sessions) == 9 and view["progress"]["filed"] == 9 + 3  # the files that `progress` counts are not the conversations
+    assert view["exports"] == [chatgpt_row(items=10, in_vault=9, failed=1)]
+
+    repeat = file_to_done(vault, stage())
+
+    assert repeat["progress"]["filed"] == 0 and repeat["exports"] == [chatgpt_row(items=10, in_vault=9, failed=1)]
+
+
+def test_the_view_counts_the_conversations_found_while_an_export_is_read_and_states_no_filed_number_yet(vault: Path, monkeypatch) -> None:
+    """Catches a view that says nothing until the end, a filed number that nobody counted, and counts shown to a caller who may not see every file."""
+    from evermatter.governance import egress
+
+    expand = export_expansion.expand
+    monkeypatch.setattr(export_expansion, "expand", lambda root, import_id, *, keep_going, rewalk=False: expand(
+        root, import_id, keep_going=lambda: False, rewalk=rewalk))
+    import_id = stage_export(vault, [chatgpt_conversation(number) for number in range(3)])
+    seen: list[dict] = []
+    run_once = import_filing.Filer.run_once
+
+    def watched(filer, stage_id):
+        delay = run_once(filer, stage_id)
+        seen.append(import_filing.read_view(vault, stage_id))
+        return delay
+
+    monkeypatch.setattr(import_filing.Filer, "run_once", watched)
+
+    view = file_to_done(vault, import_id, calls=600)
+
+    rows = [seen_view["exports"][0] for seen_view in seen if seen_view["state"] == "working" and "exports" in seen_view]
+    assert {row["items"] for row in rows if row["reading"]} == {0, 1, 2, 3} and all(row["in_vault"] is None for row in rows)
+    assert view["exports"] == [chatgpt_row(items=3, in_vault=3)]
+    monkeypatch.setattr(egress, "caller_restricted", lambda *_args, **_kwargs: True)
+    assert "exports" not in import_filing.read_view(vault, import_id)
+
+
+def test_a_conversation_that_was_found_but_has_no_source_is_not_counted_as_in_the_vault(vault: Path, monkeypatch) -> None:
+    """Catches a number that is only the items found: one conversation is too large to file, and one transcript is gone before filing."""
+    from evermatter import client_artifacts
+
+    export = [claude_conversation(number) for number in range(6)]
+    export[1]["chat_messages"][0]["text"] = "a long invented answer " * 4000
+    monkeypatch.setenv(client_artifacts.ADOPTION_CEILING_ENV, "60000")
+    import_id = stage_export(vault, export)
+    export_expansion.expand(vault, import_id, keep_going=lambda: True)
+    (vault / "_Imports" / import_id / "conversations items" / f"{uuid.UUID(int=5)}.md").unlink()
+
+    view = file_to_done(vault, import_id)
+
+    assert len([page for page in source_pages(vault).values() if page[0]["source_type"] == "session"]) == 4
+    (row,) = view["exports"]
+    assert (row["format"], row["items"], row["in_vault"], row["failed"]) == ("claude-conversations", 6, 4, 0)
+
+
+def test_an_export_that_could_not_be_read_to_its_end_says_so_and_a_drop_with_no_export_has_no_counts(vault: Path) -> None:
+    """Catches a cut-off export whose count reads as all of it, and a plain drop that shows an empty list of exports."""
+    cut = json.dumps([chatgpt_conversation(number) for number in range(4)], indent=1)[:-2].encode()
+
+    assert file_to_done(vault, stage_export(vault, cut))["exports"] == [chatgpt_row(items=4, in_vault=4, partial=True)]
+    assert "exports" not in file_to_done(vault, stage_export(vault, b"A plain invented note.", name="note.md"))

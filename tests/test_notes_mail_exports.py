@@ -395,6 +395,8 @@ def test_a_gmail_mailbox_files_one_correspondence_source_per_message_and_leaves_
     assert view["state"] == "done" and view["left_out"]["by_reason"] == {"IMPORT_ITEM_SKIPPED_LABEL": 3}
     assert view["progress"] == {"total": 11, "filed": 8, "skipped_duplicates": 0, "failed": 0, "left_out": 3, "remaining": 0}
     assert [item["code"] for item in view["left_out"]["items"]] == ["IMPORT_ITEM_SKIPPED_LABEL"] * 3
+    (row,) = view["exports"]  # the messages alone: not the attachments, and Spam and Trash apart
+    assert (row["item_names"]["other"], row["items"], row["in_vault"], row["skipped"]) == ("Gmail messages", 5, 5, 3)
     assert export_expansion.read(vault, import_id).failed == 0
 
 

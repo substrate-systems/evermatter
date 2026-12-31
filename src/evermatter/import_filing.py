@@ -26,7 +26,8 @@ import math
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections import Counter
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -166,7 +167,7 @@ def _fresh_record(
     return {
         "version": RECORD_VERSION, "import_id": import_id, "state": WORKING, "principal": principal,
         "surface": surface, "collection": collection, "seq": 0, "call": None, "next_action": None, "continuation": None,
-        "total": total, "progress": None, "left_out": None, "stop": None, "needs": [], "person": [],
+        "total": total, "progress": None, "exports": None, "left_out": None, "stop": None, "needs": [], "person": [],
         "mark": None, "unmoved": 0, "stalls": 0, "calls": [[time.time(), 0]] if baseline else [], "busy": [], "as_of": _now(),
     }
 
@@ -228,6 +229,9 @@ def read_view(vault_root: Path, import_id: str) -> dict:
 
     The record counts and names every file of the stage, and a poll judges no path. A restricted caller therefore reads
     the state alone, with a note of the call that counts the files which it may see.
+
+    `exports` is there once a call has read an app export: one row for each format, with the items found so far and,
+    once `done`, how many are in the vault, stored now or before (see `_export_counts`).
     """
     from .governance import egress
 
@@ -249,6 +253,9 @@ def read_view(vault_root: Path, import_id: str) -> dict:
         view["left_out"] = {key: record["left_out"][key] for key in ("by_reason", "items", "truncated") if key in record["left_out"]}
     if record["state"] == DONE and record.get("sidecars") is not None:
         view["sidecars"] = record["sidecars"]
+    if exports := record.get("exports"):
+        # A stage that is filed again keeps the counts of its last `done` until it ends again, so only `done` states them.
+        view["exports"] = exports if record["state"] == DONE else [{**row, "in_vault": None} for row in exports]
     if (rate := _rate(record.get("calls") or [])) is not None:
         view["rate"] = rate
     # The filer holds this in memory, and it ends by itself with the quiet window: a record would claim it for good.
@@ -290,15 +297,35 @@ def _set_aside(vault_root: Path, import_id: str) -> int:
     return export_expansion.read(vault_root, import_id, whole=True).skipped
 
 
-def _finished_report(vault_root: Path, import_id: str) -> tuple[dict, dict | None]:
-    """The left-out members and resolved sidecar counts for a stage that just finished.
+def _export_counts(vault_root: Path, import_id: str, in_vault: Mapping[str, int] | None = None) -> list[dict]:
+    """One row for each app-export format of the stage: its registry words, the items that it holds and how many are in the vault.
+
+    `in_vault` counts the items by format that a finished stage has in the vault. Without it `in_vault` is None, which
+    says that nobody counted yet: the counts of `progress` mix the items with their attachments and the other files.
+    """
+    from . import export_expansion, source_formats
+
+    found = export_expansion.counts_by_format(vault_root, import_id)
+    named = source_formats.names(vault_root) if found else {}
+    return [
+        {
+            "format": row.format, "label": named[row.format][0], "item_names": named[row.format][1], "items": row.items,
+            "in_vault": None if in_vault is None else in_vault.get(row.format, 0), "failed": row.failed, "skipped": row.skipped,
+            "reading": row.reading, "partial": row.partial,
+        }
+        for row in found if row.format in named]
+
+
+def _finished_report(vault_root: Path, import_id: str) -> tuple[dict, dict | None, list[dict]]:
+    """The left-out members, the resolved sidecar counts and the app-export counts for a stage that just finished.
 
     A `done` stage is never filed again unless a caller files it again, so this is read once and stored; the
     view then answers without opening a run. Raises when the runs cannot be read, so the stage is not `done` yet.
     """
-    from . import adoption_run
+    from . import adoption_consume, adoption_run, export_expansion
 
-    unfiled, sidecars = adoption_run.unfiled_report(vault_root, import_id)
+    runs = adoption_run.AdoptionRunStore(vault_root).runs_of_stage(import_id)
+    unfiled, sidecars = adoption_run.unfiled_report(vault_root, import_id, runs)
     members = sorted(unfiled, key=lambda member: member["path"])
     by_reason: dict[str, int] = {}
     for member in members:
@@ -308,7 +335,15 @@ def _finished_report(vault_root: Path, import_id: str) -> tuple[dict, dict | Non
         "items": [{"path": member["path"], "code": member["code"]} for member in members[:LEFT_OUT_ITEMS]],
         "truncated": len(members) > LEFT_OUT_ITEMS,
     }
-    return left_out, sidecars
+    # An item is in the vault when a run's outcome says that a Source holds it, stored now or before, and the report above
+    # does not list it as unfiled or unverified. An item with no outcome is not counted, whatever the stage still holds.
+    prefix = f"{import_stage.STAGE_DIR}/{import_id}/"
+    filed = {
+        path.removeprefix(prefix) for run in runs for path, outcome in (run.get("outcomes") or {}).items()
+        if outcome.get("status") in adoption_consume.FILED_STATUSES
+    } - {member["path"] for member in members}
+    in_vault = Counter(key for path, key in export_expansion.transcript_formats(vault_root, import_id).items() if path in filed)
+    return left_out, sidecars, _export_counts(vault_root, import_id, in_vault)
 
 
 def _held(stop: dict | None) -> bool:
@@ -448,10 +483,11 @@ class Filer:
                 # A repeated agent call returns its stored reply, which is behind the record; if the handled count
                 # genuinely fell, the view would keep the higher counts while the agent files.
                 return False
-            record["progress"] = counts
+            record["progress"], record["exports"] = counts, exports
             _add_rate_sample(record, counts)
             return None
         try:
+            exports = _export_counts(self.vault_root, import_id)
             _update(self.vault_root, import_id, change)
         except Exception:  # noqa: BLE001 - a store fault must not fail the agent's own file call
             log.warning("import filer could not record the counts of an agent call on %s", import_id, exc_info=True)
@@ -662,7 +698,9 @@ class Filer:
         continuation = reply.get("continuation") if isinstance(reply.get("continuation"), str) else None
         stop = reply.get("stop") if isinstance(reply.get("stop"), dict) else None
         # Both are read before the record changes: a fault here leaves the call stored, and its repeat reads them again.
-        left_out, sidecars = _finished_report(self.vault_root, import_id) if filing == _REPLY_DONE else (None, None)
+        left_out, sidecars, exports = (
+            _finished_report(self.vault_root, import_id) if filing == _REPLY_DONE
+            else (None, None, _export_counts(self.vault_root, import_id)))
         needs = _stopped_needs(self.vault_root, reply, person) if filing == _REPLY_STOPPED else []
         total = _stage_total(self.vault_root, import_id)  # filing derives members from an app export, so the total grows
         set_aside = _set_aside(self.vault_root, import_id)
@@ -673,7 +711,8 @@ class Filer:
         stored_mark = None if mark is None else [list(mark[0]), mark[1]]
 
         def change(record: dict) -> None:
-            record.update(call=None, progress=counts, left_out=left_out, sidecars=sidecars, needs=needs, person=person, busy=[])
+            record.update(
+                call=None, progress=counts, exports=exports, left_out=left_out, sidecars=sidecars, needs=needs, person=person, busy=[])
             repeated = stored_mark is not None and record.get("mark") == stored_mark
             record["unmoved"] = record.get("unmoved", 0) + 1 if repeated else 0
             if not repeated:
