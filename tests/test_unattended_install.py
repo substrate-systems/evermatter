@@ -1355,13 +1355,15 @@ def _recovery_required(
         ({"state": "refused", "reason": "VAULT_STORE_ROLLED_BACK: it went back"},
          "The vault stays in files. Reason: VAULT_STORE_ROLLED_BACK: it went back."),
         ({"state": "refused", "reason": "no space", "in_store": {"pages": False, "collections": 1}},
-         "The vault stays in files. Reason: no space. In the store: 1 collection, and no pages. "
+         "1 collection is already in the store. The pages are still in files. Reason: no space. "
          "The next upgrade tries again, unless the service environment sets EVERMATTER_KEEP_VAULT_IN_FILES=1."),
         ({"state": "refused", "reason": "no space",
           "in_store": {"pages": False, "collections": 0, "collections_unfinished": True}},
          "The vault stays in files. Reason: no space. The step that moves the collections did not finish, and "
-         "until it does, collections can refuse to be read or saved. Upgrade again, or follow \"A pending migration\" in "
-         "docs/managed-service-upgrades.md. The next upgrade tries again, unless the service environment sets EVERMATTER_KEEP_VAULT_IN_FILES=1."),
+         "until it does, collections can refuse to be read or saved. "
+         "Stop the service and run `evermatter collections migrate --apply` with the operator credential. "
+         'See "A pending migration" in docs/managed-service-upgrades.md. The next upgrade tries again, unless the '
+         "service environment sets EVERMATTER_KEEP_VAULT_IN_FILES=1."),
         ({"state": "refused", "reason": "no space",
           "in_store": {"pages": False, "collections": 2, "collections_unfinished": False, "collections_set_aside": True}},
          "The vault stays in files. Reason: no space. In the store: 2 collections, and no pages. The state directory of "
