@@ -51,6 +51,7 @@ from . import (
     authorization_session_authority,
     authorization_session_lifecycle,
     catalog_publication,
+    cloud_rules,
     companion_backfill,
     connector_boundary,
     decisions,
@@ -1158,6 +1159,17 @@ def _purpose_direction(
     return classify_transition_direction(before, after)
 
 
+def _refuse_cloud_rules(
+    semantic_operation: Any,
+    request: Mapping[str, Any],
+    current: Callable[[], policy_module.Policy],
+    prospective: Callable[[], policy_module.Policy],
+) -> None:
+    """Refuse new policy that a Cloud cell cannot apply. An undo or an offline restore puts back what was there."""
+    if semantic_operation != "undo" and request.get("_offline_authority") is None:
+        cloud_rules.refuse_new(current, prospective)
+
+
 def _proposal(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
     _require_owner(kwargs.get("principal"), vault_root=vault_root,
                    offline_authority=kwargs.get("_offline_authority"))
@@ -1217,6 +1229,7 @@ def _proposal(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
             "INVALID_GOVERNANCE_POLICY",
             _canonical_json(list(prospective.findings)),
         )
+    _refuse_cloud_rules(semantic_operation, kwargs, lambda: current_policy, lambda: prospective)
     if (
         projection_refresh
         and active_snapshot.active.projector_schema_version == projections.PROJECTOR_SCHEMA_VERSION
@@ -1704,6 +1717,7 @@ def _standing_grant(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
         raise GovernanceError(
             "INVALID_STANDING_GRANT", _canonical_json(list(prospective.findings))
         )
+    _refuse_cloud_rules(None, kwargs, lambda: current, lambda: prospective)
     transition = kwargs["_selection"]
     result = _yaml_transition(
         vault_root,
@@ -5202,6 +5216,12 @@ def _commit_publication(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
             )
         if float(row[3]) < now and reserved_event_id is None:
             raise GovernanceError("PROPOSAL_EXPIRED", "proposal is not active")
+        if reserved_event_id is None:  # a reserved publication has begun, so it must end
+            _refuse_cloud_rules(
+                payload.get("semantic_operation"), kwargs,
+                lambda: _v4_active_policy_snapshot(vault_root, now=int(now)).policy,
+                lambda: policy_module.compile_documents(dict(decoded.policy.source_documents)),
+            )
         validated = _validate_v4_proposal_binding(
             vault_root,
             proposal_id=proposal_id,
@@ -5350,6 +5370,10 @@ def _commit_publication(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
         raise GovernanceError("PROPOSAL_UNKNOWN", "no such proposal")
     proposal_payload = json.loads(str(row[0]))
     proposed_documents = proposal_payload["documents"]
+    _refuse_cloud_rules(
+        proposal_payload.get("semantic_operation"), kwargs,
+        lambda: policy_module.load(vault_root), lambda: _prospective_policy(vault_root, proposed_documents),
+    )
     # A restore's continuity proposal carries protective selectors only, which never serve a view.
     if proposal_payload.get("proposal_evidence") != CONTINUITY_EVIDENCE:
         _record_read_view_floor(vault_root, lambda: _prospective_policy(vault_root, proposed_documents))
@@ -6405,6 +6429,7 @@ def _toggle_rules(vault_root: Path, operation: str, **kwargs: Any) -> dict[str, 
             "direction": committed["direction"],
             "mirror_status": committed["mirror_status"],
         }
+    _refuse_cloud_rules(operation, kwargs, lambda: current, lambda: _prospective_policy(vault_root, documents))
     direction = _effective_transition_direction(vault_root, documents)
     return _yaml_transition(
         vault_root,

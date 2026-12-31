@@ -6,8 +6,8 @@ import stat
 from pathlib import Path
 from typing import Any
 
-from .. import access
-from . import egress
+from .. import access, cloud_cell
+from . import cloud_rules, egress
 from . import policy as policy_module
 from .principal import OWNER_AUDIENCE, RequestPrincipal, effective_principal
 
@@ -98,7 +98,12 @@ def inspect_operation(
             "non-owner inspection only evaluates the caller's audience",
         )
     audience = requested_audience or who.audience_id
+    if operation != "list" and owner and audience != OWNER_AUDIENCE and cloud_cell.cloud_mode_enabled():
+        # The kernel would report a rule for this audience as if a request could meet it.
+        raise InspectionError(
+            cloud_rules.CODE, f"{cloud_rules.EXPLANATION} The audience `owner` shows what every app reads.")
     if operation == "list":
+        marked = cloud_rules.without_effect(pol) if owner else {}
         # Rule and grant ids name policy a non-owner cannot inspect: only the owner needs them.
         return {
             "enabled": True,
@@ -109,6 +114,7 @@ def inspect_operation(
                 [grant.id for grant in pol.grants]
                 + [grant.id for grant in pol.release_grants]
             ) if owner else [],
+            **({"without_effect": {"message": cloud_rules.WITHOUT_EFFECT, **marked}} if marked else {}),
         }
     if pol.blocked:
         raise InspectionError("GOVERNANCE_BLOCKED", "current policy cannot be evaluated")

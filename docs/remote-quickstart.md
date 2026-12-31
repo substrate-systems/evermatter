@@ -320,6 +320,9 @@ session opened locally cannot be resumed remotely, or the reverse.
   `governance.remote_owner_former_audience`: rules or grants that name your
   remote connector's former `principal:` audience stop applying to it once
   bound. Nothing is migrated; removing the line restores them.
+- Every app you connect with that account is then you. A policy rule or
+  `default_deny` scope for another audience does not hold such an app back; to
+  stop one app, revoke its session or delete its connector.
 - `evermatter auth sessions` marks the sessions that act as the owner. Run it in the
   folder that holds `.env`. In a new shell, name that folder first, only if it is your own:
 
