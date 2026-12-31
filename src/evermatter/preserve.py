@@ -61,6 +61,7 @@ from . import (
     sensitivity_classes,
     source_taxonomy,
     temporal,
+    text_scripts,
 )
 from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, AsrFacts
 from .capture_metadata import CaptureFacts
@@ -2060,10 +2061,35 @@ def preserved_notes(content: str) -> str:
     return notes.removeprefix("## Preserved notes\n").strip()
 
 
+def _written_without_spaces(character: str) -> bool:
+    """Whether a text may be cut after `character` inside a run. The table holds Korean too, which has spaces, and
+    digits, where a cut would show another number."""
+    return (
+        text_scripts.is_scriptio_continua(character)
+        and text_scripts.letter_script(character) != "Hang"
+        and not character.isdigit()
+    )
+
+
+def whole_words(text: str, most: int) -> str:
+    """The first `most` characters of a longer text, without the part of a word at their end; empty when they hold no
+    whole word. A part of an address would show another address. A script without spaces may be cut after any
+    character outside an address."""
+    if text[most].isspace():
+        return text[:most].strip()
+    start = most
+    while start and not text[start - 1].isspace():
+        start -= 1
+    address = text.find("://", start, most)
+    end = most if address == -1 else address
+    while end > start and not _written_without_spaces(text[end - 1]):
+        end -= 1
+    return text[:end].strip()
+
+
 def cut_between_words(text: str, most: int) -> str:
-    """The start of a text that is longer than `most` characters. A cut inside an address would show another address."""
-    kept = text[:most] if text[most].isspace() else text[: max(text.rfind(" ", 0, most), text.rfind("\n", 0, most), 0)]
-    return kept.strip() or text[:most]
+    """`whole_words`, or the first `most` characters of a text that has no place for a cut."""
+    return whole_words(text, most) or text[:most]
 
 
 def low_confidence_block(words: str) -> str:

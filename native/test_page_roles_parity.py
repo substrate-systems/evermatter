@@ -125,6 +125,8 @@ TEXTS = {
     "unbroken": "Early.\n\n" + "\u00f6" * LONG,
     # Notes that are longer than the first window shows of them.
     "noted": "A line of text.\n" * (LONG // 16 + 1) + f"{ENDED}\n" + "See https://tides.example/n\u00f6rth and\nmore. " * 300,
+    # The last space before the cut is a wide one.
+    "wide": "A line of text.\n" * (LONG // 16 + 1) + f"{ENDED}\n" + "\u6f6e\u3000" * 3_900 + "tide" * 300,
     "withheld": "word " * (LONG // 5) + f"more words\n{preserve.low_confidence_block('A blurred word.')}{ENDED}",
 }
 WINDOWED = {
@@ -168,9 +170,11 @@ PHOTOS = {
 }
 
 FILMED = "https://www.youtube.com/watch?v=" + "t" * 11
-#: Pages that Python cuts by a rule that is left to it: a text in parts, with an old end or with an origin comment, and
-#: readings that are counted and not there.
+#: Pages that Python cuts by a rule that is left to it: a text in parts, with an old end or with an origin comment, notes
+#: without spaces, and readings that are counted and not there.
 LEFT = {
+    f"{SOURCES}/unspaced.md":
+        f"---\ntype: source\n---\n\n## Extracted text\n\n{'a' * LONG}b{ENDED}\n" + "\u6f6e\u306e\u6e80\u3061\u5f15\u304d" * 2_000,
     f"{SOURCES}/parted.md": "---\ntype: source\nextraction_parts: 2\n---\n\n## Extracted text\n\nThe first part.\n",
     f"{SOURCES}/legacy.md":
         f"---\ntype: source\n---\n\n## Extracted text\n\n{'a' * LONG}b\n\n## Preserved notes\n\nMine.\n",
@@ -488,7 +492,7 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
                 same_reply(oracle, served, rel)
                 assert ("window" in oracle, "content_hash" in oracle) == ((True, False) if rel in windowed else (False, True)), rel
                 assert ("notes" in oracle, "notes_cut" in oracle) == {
-                    "lines": (True, False), "withheld": (True, False), "noted": (True, True)}.get(Path(rel).stem, (False, False)), rel
+                    "lines": (True, False), "withheld": (True, False), "noted": (True, True), "wide": (True, True)}.get(Path(rel).stem, (False, False)), rel
                 same_reply(*await both(rel, options={"links": True}), f"the links of {rel}")
             oracle, served = await both(BLANKED, options={"links": True})
             same_reply(oracle, served, "links with code in them")

@@ -674,6 +674,16 @@ def test_a_cut_of_notes_or_of_a_description_never_shows_a_part_of_an_address():
     assert commands._notes_beside_window("## Extracted text\n\nwords\n", 0) == {}
     # A text without a break is cut at the limit, and one with a break right there keeps its last word.
     assert [preserve.cut_between_words(text, 4) for text in ("abcdefgh", "ab cdefgh", "abcd efgh")] == ["abcd", "ab", "abcd"]
+    # Japanese has no spaces, so a long paragraph was left out whole. An address in it still counts as one word.
+    assert preserve.cut_between_words("Tides. " + "潮の満ち引き" * 9, 30) == "Tides. " + ("潮の満ち引き" * 9)[:23]
+    assert preserve.cut_between_words("詳細はhttps://tides.example/潮/1234です", 28) == "詳細は"
+    assert [preserve.whole_words(text, 4) for text in ("abcdefgh", "приливы", "潮のabcdefgh")] == ["", "", "潮の"]
+    # Thai has no spaces either, and Korean has them.
+    assert preserve.cut_between_words("Tides. " + "น้ำขึ้นน้ำลง" * 9, 30) == "Tides. " + ("น้ำขึ้นน้ำลง" * 9)[:23]
+    assert preserve.whole_words("바다의 조수는 달이", 6) == "바다의"
+    # A cut inside a number would show another number.
+    assert preserve.cut_between_words("Price １５０００円", 9) == "Price"
+    assert preserve.cut_between_words("ราคา ๑๕๐๐๐ บาท", 8) == "ราคา"
 
 
 def test_a_failed_read_leaves_the_record_of_an_open_comments_job_open(saves, video, monkeypatch):
