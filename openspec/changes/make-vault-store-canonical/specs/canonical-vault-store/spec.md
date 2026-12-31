@@ -1030,7 +1030,7 @@ A store with twins SHALL start and allow writes in either spelling, moves into t
 - **AND** `x.md` keeps its stored bytes and its file, and the projector deletes no file
 
 ### Requirement: The migration preflight refuses case twins
-The migration preflight SHALL refuse a vault that holds case twins, a folder split included, with `CASE_COLLISION`. The refusal SHALL name up to five pairs, count the rest, and name the rename that resolves them: the path-variants merge, or a hand rename where path-variants declines. The dry run, the managed upgrade and the first-start migration SHALL each run it, and the vault SHALL stay in file mode.
+The migration preflight SHALL refuse a vault that holds case twins, a folder split included, with `CASE_COLLISION`. The owner's command SHALL name up to five pairs, count the rest, and name the rename that resolves them: the path-variants merge, or a hand rename where path-variants declines. The dry run, the managed upgrade and the first-start migration SHALL each run it, and the vault SHALL stay in file mode. Service-unit output SHALL omit page titles and paths from every store-move refusal.
 
 #### Scenario: A vault with a folder split keeps file mode at migration
 - **WHEN** `store-mode migrate` runs a dry run on a vault that holds `Notes/Research Food/` and `Notes/Research food/`
@@ -1064,7 +1064,7 @@ An outside edit, a binary included, SHALL import at the person's path although i
 - **AND** no hold is made, and the count shows the pair
 
 ### Requirement: Store mode becomes the default behind named gates
-Once the owner's vault has switched, restricted callers get file mode's answers, store paths fold case, the outcome evaluation shows no loss and every command that refuses a self-hosted store-mode vault is served or retired, a release SHALL make store mode the default. `exomem init` SHALL then create a store-mode vault where `store-mode migrate` admits it, a coordinator and the operator credential are set and no setting says no, else a file-mode vault with the reason.
+Once the owner's vault has switched, restricted callers get file mode's answers, store paths fold case, the outcome evaluation shows no loss and every command that refuses a self-hosted store-mode vault is served or retired, a release SHALL make store mode the default. `exomem init` SHALL then create a store-mode vault where `store-mode migrate` admits it, its own coordinator lease and the operator credential are set and no setting says no, else a file-mode vault with the reason.
 
 #### Scenario: A vault with an enrolled catalog keeps file mode when the default flips
 - **WHEN** a managed upgrade after the default flip finds a file-mode vault whose governance store is at schema v4
@@ -1083,6 +1083,11 @@ Once the owner's vault has switched, restricted callers get file mode's answers,
 - **WHEN** `exomem init` runs without a lease coordinator or without the operator credential
 - **THEN** it creates a working file-mode vault and exits 0
 - **AND** it reports file mode and names what is missing
+
+#### Scenario: A second vault does not take the first one's fence
+- **WHEN** `exomem init` or `store-mode migrate --apply` runs for one vault while `EVERMATTER_VAULT_PATH` names another
+- **THEN** no store is created and the vault stays in files, with the reason and what to set
+- **AND** the vault that the settings name can still save
 
 #### Scenario: Windows keeps file mode until its acceptance passes
 - **WHEN** `exomem init` runs on native Windows before Windows acceptance passes
@@ -1142,16 +1147,21 @@ From the release that makes store mode the default, a managed upgrade SHALL migr
 
 #### Scenario: A vault with case twins keeps file mode at upgrade
 - **WHEN** a managed upgrade finds `Notes/Research food` beside `Notes/Research Food`
-- **THEN** the migration preflight refuses with `CASE_COLLISION`, naming the pair and the path-variants merge
+- **THEN** the migration preflight refuses with `CASE_COLLISION` and gives the owner the dry-run command without including the pair in the service output
 - **AND** the vault stays in file mode
 
 ### Requirement: A managed upgrade does not move a vault against its owner or without end
-A setting in the service environment SHALL keep a vault in files at every managed upgrade, and SHALL NOT bind the owner's own command. A resume SHALL NOT repeat a move that its upgrade began. An upgrade SHALL NOT begin a move whose expected downtime is above its limit.
+A setting in the service environment SHALL keep a vault in files at every managed upgrade, and SHALL NOT bind the owner's own command. A resume SHALL NOT repeat a move that its upgrade began. An upgrade SHALL NOT begin a move whose expected downtime is above its limit. After three moves for the same vault and state directory end without a recorded outcome, further managed upgrades SHALL leave the pages in files and give the owner the offline move command.
 
 #### Scenario: A move that ends its supervisor every time does not keep the service down
 - **WHEN** the supervisor died during a move that had not committed, and the operator resumes the upgrade
 - **THEN** the release serves the vault from files, without a second attempt at the move
 - **AND** the record says that the move began and was not repeated
+
+#### Scenario: An interrupted move reaches its attempt limit across upgrades
+- **WHEN** three supervisors are interrupted during the move before it commits, and each upgrade resumes in file mode
+- **THEN** a fresh upgrade leaves the verified worker running in file mode after its first start and gives the owner the backup and offline move commands
+- **AND** a refusal or timeout that the supervisor reports does not use up an attempt
 
 #### Scenario: An owner says no once
 - **WHEN** the service environment sets `EVERMATTER_KEEP_VAULT_IN_FILES` to anything but an empty or off value
