@@ -453,7 +453,9 @@ class FirstRunScreen(EvermatterScreen):
         kind, state, result = payload
         skin = self.app.skin
         self._vault_root = state.root
+        files_note = None
         if kind == "created":
+            files_note = init.file_mode_note(result)
             count = len(result.get("created") or []) or self._scaffold_files
             detail = self._receipt_detail("created", state.root, f"— {count} files, plain markdown")
         elif kind == "exists":
@@ -467,7 +469,8 @@ class FirstRunScreen(EvermatterScreen):
         # would strand the user on a choice they can still change freely.
         self._add_line(
             "vault",
-            [receipt(skin, "done", "vault", detail, budget=self.content_budget())],
+            [receipt(skin, "done", "vault", detail, budget=self.content_budget()),
+             *([] if files_note is None else [Text(files_note, style=skin.secondary)])],
             pinned=kind == "created",
         )
         self.app.record_receipt("done", "vault", detail)

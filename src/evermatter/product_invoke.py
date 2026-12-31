@@ -118,7 +118,7 @@ def invoke_prepared(
     from . import capabilities
     from . import schema as schema_module
     from .governance import principal as principal_module
-    from .writer_lease import invoke_command
+    from .writer_lease import invoke_command, serve_own_store
 
     # Domain-invalid mixed selectors must reach their stable public error
     # before the lease/egress coverage classifier. This is input validation,
@@ -143,8 +143,9 @@ def invoke_prepared(
         state_migration.require_vault_state_ready(root)
     from .vault_store import availability
 
-    # Local product commands use the same store admission as the service.
-    availability.require_servable(root)
+    # Local product commands use the same store admission as the service. A command process is the owner's own.
+    availability.require_servable(root, operator=True)
+    serve_own_store(root)
     if cmd.needs_schema:
         injected = (root, schema_module.load_source_schema(root))
     else:

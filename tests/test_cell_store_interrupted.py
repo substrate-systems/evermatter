@@ -24,7 +24,7 @@ from test_vault_store_rollback_stops import (
     without_overwriting,
 )
 
-from evermatter import cell_backup_store, cell_lease, cell_store, state_migration
+from evermatter import cell_backup_store, cell_store, embedded_lease, state_migration
 from evermatter.collection_store import authority, capability, connection, replica
 from evermatter.vault_store import availability, marker, migrate, mode, rollback
 
@@ -110,7 +110,7 @@ def _rows(root):
 def _keeps_collections(root):
     """A cell on files backs up the store that holds its collections."""
     required = cell_backup_store.members(root.parent, root)
-    assert {str(_store(root)), str(_store(root).parent / cell_lease.DATABASE_NAME)} <= required.keys()
+    assert {str(_store(root)), str(_store(root).parent / embedded_lease.DATABASE_NAME)} <= required.keys()
 
 
 def _die_in_the_swap(environment, root, host, key):
