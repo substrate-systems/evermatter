@@ -800,28 +800,21 @@ class PublicationBatch:
                         aside_path = str(Path(publication.path).parent / aside)
                         # The aside can exist from here, also when the call fails, until `_record` registers it below.
                         self.unrecorded.add(aside_path)
-                        made = fs.rename(file, parent, aside) if os.name == "nt" else fs.link(file, parent, aside)
+                        # A rename and no link: a guarded read refuses a file that has a second name, also for a moment.
+                        made = fs.rename(file, parent, aside)
                         if not made.ok:
                             with suppress(Exception):  # a name that cannot be observed may be the aside
                                 if not reserved_paths._name_holds(fs, parent, aside, file.identity):
                                     self.unrecorded.discard(aside_path)
                         made.require()
-                        if os.name != "nt":
-                            fs.unlink(file).require()
                     with fs.file(parent, aside).require() as file:
                         self._record(aside_path, file.identity)
                 elif result.error.code != "MISSING":
                     raise result.error
                 if retired:
                     break
-                install = (
-                    fs.rename(stage, parent, target)
-                    if os.name == "nt"
-                    else fs.link(stage, parent, target)
-                )
+                install = fs.rename(stage, parent, target)
                 if install.ok:
-                    if os.name != "nt":
-                        fs.unlink(stage).require()
                     self._record(str(Path(publication.path).parent / stage_leaf), None)
                     fs.flush_directory(parent).require()
                     break
