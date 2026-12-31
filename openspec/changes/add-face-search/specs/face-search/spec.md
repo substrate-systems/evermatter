@@ -17,7 +17,7 @@ Face detection, grouping and the person restriction SHALL be off for every accou
 
 #### Scenario: An agent asks to turn faces on
 
-- **WHEN** an agent calls `faces.set` to turn faces on through MCP or REST
+- **WHEN** an agent calls `faces.set` to turn faces on through MCP or REST on a server other than Evermatter Cloud
 - **THEN** the result carries the disclosure and the CLI command to run
 - **AND** faces stay off and no picture is queued
 
@@ -39,7 +39,7 @@ On a Cloud or hosted deployment, faces SHALL be unavailable for every account un
 #### Scenario: A hosted deployment without the switch
 
 - **WHEN** an owner on a hosted deployment without the setting runs `exomem faces on` or searches with `people`
-- **THEN** both are refused with `FACES_UNAVAILABLE`, which says the operator has not enabled faces on this deployment
+- **THEN** both are refused with `FACES_UNAVAILABLE`, which says the operator has not enabled faces on this deployment; on Evermatter Cloud the search says that people in pictures are not recognised there
 
 #### Scenario: The operator lists one Cloud cell
 
@@ -49,7 +49,7 @@ On a Cloud or hosted deployment, faces SHALL be unavailable for every account un
 
 ### Requirement: Evermatter Cloud lists no face operation
 
-No tool list on Evermatter Cloud SHALL hold a face operation. There the operator SHALL run `evermatter faces` for the owner of a listed cell. Only a cell that the operator owns SHALL be listed until an owner can agree to faces and delete the face data without the operator. A refusal there SHALL say its true cause without the name of a face operation.
+No tool list on Evermatter Cloud SHALL hold a face operation. The short list for OpenAI's logins SHALL have no field `people`. There the operator SHALL run `evermatter faces` for the owner of a listed cell. Only a cell that the operator owns SHALL be listed until a legal review is done and an owner can agree to faces and delete the face data without the operator. There, a refused search by person SHALL say which case applies, without the name of a face operation: people in pictures are not recognised there, faces are off, the name is unknown, or the face data cannot be read.
 
 #### Scenario: A cell that the operator lists
 
@@ -74,7 +74,7 @@ Every face operation and the `people` restriction SHALL serve only the owner wit
 #### Scenario: The owner's own connector
 
 - **WHEN** the owner's connector session with unrestricted content authority calls `faces.status`
-- **THEN** the status is served
+- **THEN** the status is served, except on Evermatter Cloud, where no list holds the operation
 
 ### Requirement: Faces are detected in pictures and video keyframes
 
