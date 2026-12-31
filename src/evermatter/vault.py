@@ -16,6 +16,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import operator
 import os
 import posixpath
@@ -9865,6 +9866,47 @@ def serialize_frontmatter(fm: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+#: The lists of words that the page format itself defines. Their readers match text and some of them pass over any other
+#: item, so a tag `2024` or an alias `300` is written as text.
+_WORD_LISTS = frozenset({"aliases", "projects", "tags", "topics"})
+
+
+def _yaml_number(value: int | float) -> str:
+    """A number in a spelling that YAML 1.1 reads back as the same number.
+
+    Python writes `1e-05`, `inf` and `nan`, which YAML reads as text: it wants a point before an exponent, and names
+    the other two `.inf` and `.nan`.
+    """
+    if isinstance(value, float):
+        if math.isnan(value):
+            return ".nan"
+        if math.isinf(value):
+            return ".inf" if value > 0 else "-.inf"
+        written = str(value)
+        return written if "." in written else written.replace("e", ".0e", 1)
+    return str(value)
+
+
+def _yaml_typed_list(values: Iterable[Any]) -> str:
+    """A flow sequence whose numbers, truths and empty items read back as such, and any other item as text."""
+    return "[" + ", ".join(
+        "null" if value is None
+        else ("true" if value else "false") if isinstance(value, bool)
+        else _yaml_number(value) if isinstance(value, (int, float))
+        else yaml_flow_list([value])[1:-1]
+        for value in values
+    ) + "]"
+
+
+def holds_non_finite(value: Any) -> bool:
+    """Whether a value holds an infinity or a "not a number", which a JSON reply cannot carry."""
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, dict):
+        return any(map(holds_non_finite, value.values()))
+    return isinstance(value, (list, tuple)) and any(map(holds_non_finite, value))
+
+
 def _format_yaml_line(key: str, value: Any) -> str:
     """Format a single `key: value` line matching add/note/link style."""
     if value is None:
@@ -9872,13 +9914,13 @@ def _format_yaml_line(key: str, value: Any) -> str:
     if isinstance(value, bool):
         return f"{key}: {'true' if value else 'false'}"
     if isinstance(value, (int, float)):
-        return f"{key}: {value}"
+        return f"{key}: {_yaml_number(value)}"
     if isinstance(value, list):
         if not value:
             return f"{key}: []"
-        # Inline form for short string lists; matches add.py's tags rendering.
+        # Inline form for a list without a list or a mapping in it; matches add.py's tags rendering.
         if all(not isinstance(item, (dict, list)) for item in value):
-            return f"{key}: {yaml_flow_list(value)}"
+            return f"{key}: {yaml_flow_list(value) if key in _WORD_LISTS else _yaml_typed_list(value)}"
         block = yaml.safe_dump({key: value}, default_flow_style=False, sort_keys=False)
         return block.rstrip("\n")
     if isinstance(value, dict):

@@ -117,6 +117,10 @@ def create_file(
         if excluded is not None:
             _field, reason = excluded
             raise CreateFileError(code=EXCLUDED_FIELD_CODE, reason=reason)
+        if endless := [str(key) for key, value in frontmatter.items() if vault_module.holds_non_finite(value)]:
+            raise CreateFileError(
+                "INVALID_FRONTMATTER", f"`{endless[0]}` holds an infinity or NaN; give a finite number or text"
+            )
 
     try:
         abs_path, rel_path = resolve_under_vault(

@@ -50,6 +50,7 @@ from .vault import (
     document_newline,
     excluded_frontmatter_reason,
     governed_frontmatter_reason,
+    holds_non_finite,
     in_append_only_tree,
     in_curated_tree,
     log_failed_write,
@@ -818,6 +819,8 @@ class PreparedField:
 def prepare_field_value(root: Path, path: str, front: dict[str, Any], field: str, value: Any) -> PreparedField:
     """Apply the existing-page value policy before a governed write of the page."""
     require_writable_field(field)
+    if holds_non_finite(value):
+        raise SetFrontmatterError("INVALID_SET", f"`{field}` holds an infinity or NaN; give a finite number or text")
     try:
         kind_move.refuse_kind_change(root, rel_path=path, front=front, field=field, value=value)
         if field == sensitivity_classes.FIELD and value is not None:
