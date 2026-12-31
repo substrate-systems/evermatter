@@ -2068,6 +2068,7 @@ def _may_cut(text: str, at: int) -> bool:
     belongs to the letter. The table holds Korean too, which has spaces.
     """
     last = text[at - 1]
+    # nosemgrep: ep-lexical-intent -- two punctuation marks that end a sentence, a closed set that never decides meaning.
     if last in _FULL_STOPS:
         return True  # The sentence before it is whole, so no cut goes back into it.
     return (
