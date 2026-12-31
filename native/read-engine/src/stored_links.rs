@@ -223,18 +223,18 @@ fn recorded(reader: &Reader, paths: BTreeSet<String>) -> Result<Vec<Record>, Rea
 
 /// The stored links that start from the unit that `anchor` names on the page at `path`, as a read of that unit shows
 /// them (`commands._unasked_stored_relationships`, `unit_edges.relationship_page`).
-pub(crate) fn of_unit(reader: &Reader, path: &str, frontmatter: &Y, anchor: &str) -> Result<Shown, Reason> {
-    // Python says of a store without the table that it could not look, which no store of this version lacks.
+pub(crate) fn of_unit(reader: &Reader, path: &str, frontmatter: &Y, anchor: Option<&str>) -> Result<Shown, Reason> {
+    let unchecked = || (Some(("stored_relationships_unchecked".to_owned(), J::str(UNIT_UNCHECKED))), Vec::new());
+    // Python checks the schema before it can conclude that an anonymous unit has no links.
     if !reader.has_table("store_relationships")? {
-        return Err(Reason::UnitLinks);
+        return Ok(unchecked());
     }
+    let Some(anchor) = anchor else { return Ok((None, Vec::new())) };
     let limit = reader.state.stored_links.as_ref().map_or(Duration::MAX, |rules| Duration::from_millis(rules.limit_ms));
     reader.control.within(limit.min(Duration::from_secs(3600)), || {
         match unit_links(reader, path, frontmatter, anchor) {
             Ok(shown) => Ok(shown),
-            Err(Stop::Unread) => {
-                Ok((Some(("stored_relationships_unchecked".to_owned(), J::str(UNIT_UNCHECKED))), Vec::new()))
-            }
+            Err(Stop::Unread) => Ok(unchecked()),
             Err(Stop::Refuse(reason)) => Err(reason),
         }
     })
@@ -261,7 +261,7 @@ fn unit_links(reader: &Reader, path: &str, frontmatter: &Y, anchor: &str) -> Res
     let rules = reader.state.stored_links.as_ref().ok_or(Reason::LinkVocabulary)?;
     let mut lookup = Lookup::new(reader, rules, path, silence, BTreeSet::new())?;
     let Some(from) = lookup.end(path)? else { return none() };
-    if from.reference != reference || !from.units.contains_key(anchor) {
+    if from.reference != reference || !from.units.contains_key(anchor) || anchor.is_empty() {
         return none();
     }
     // Python finds the unit by its address (`resolve_fragment`), which reads these two otherwise.
@@ -564,6 +564,9 @@ impl<'a> Lookup<'a> {
             return Ok(None);
         }
         // Python finds the line by its address once more (`resolve_fragment`), which reads these two otherwise.
+        if edge.anchor.is_empty() {
+            return Err(Stop::Unread);
+        }
         if from.shadowed.contains(&edge.anchor) || edge.anchor.starts_with(['#', '^']) {
             return Err(Stop::Refuse(Reason::LinkPage));
         }

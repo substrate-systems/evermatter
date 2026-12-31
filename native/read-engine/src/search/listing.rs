@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rusqlite::types::Value as Sql;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Map, Value};
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 
 use crate::fold;
@@ -115,16 +115,12 @@ fn plain(c: char) -> bool {
     letter(c) || matches!(c, '_' | '-') || matches!(class, GeneralCategory::DecimalNumber | GeneralCategory::SpaceSeparator)
 }
 
-/// A label as `semantic_units.canonicalize_category` takes it. The class of a rare sign can differ in the worker, so only
-/// letters, decimal digits and spaces pass, and `units::label` refuses a character that folds otherwise there. Only
-/// ASCII passes: Python checks a label again after its NFKC form and case fold, which can refuse it or make it longer.
-fn label(written: &str, most_chars: usize) -> Option<String> {
-    let written = written.trim_matches(space);
-    let valid = written.is_ascii()
-        && written.starts_with(letter)
-        && written.chars().all(plain)
-        && written.chars().count() <= most_chars;
-    units::label(written).ok().filter(|label| valid && !label.is_empty())
+/// `structured_filters._resolve_scalar_language` validates a category on both sides of resolution. A compatibility
+/// fold can insert marks or make its key longer, so the caller also checks the returned key.
+fn category_spelling(written: &str, most_chars: usize) -> bool {
+    written.starts_with(letter)
+        && written.chars().count() <= most_chars
+        && written.chars().all(|c| fold::settled(c) && plain(c))
 }
 
 /// What an option says, or None when it says nothing.
@@ -145,14 +141,40 @@ pub(super) fn arguments(args: &Value, default_limit: i64) -> Result<(Asked, &str
             ("filters", Value::Object(filters)) if filters.is_empty() => {}
             ("filters", written) => asked.filters.express(written)?,
             ("types" | "tags" | "projects" | "file_types", Value::Null) => {}
-            (name @ ("types" | "tags" | "projects"), written) => asked.filters.set(name, written)?,
+            ("deep", Value::Null | Value::Bool(false)) => {}
+            (name @ ("types" | "tags" | "projects" | "file_types"), written) => asked.filters.set(name, written)?,
             ("more", Value::String(_)) | ("options", Value::Object(_)) => {}
             _ => return Err(Reason::ArgsUnported),
         }
     }
+    asked.words = !asked.query.trim_matches(space).is_empty();
+    let mut shortcuts = Map::new();
     for (option, value) in args.get("options").and_then(Value::as_object).into_iter().flatten() {
         match (option.as_str(), value) {
             (option, Value::Null) if OPTIONS.contains(&option) => {}
+            ("file_types", written) if args.get("file_types").is_none_or(Value::is_null) => {
+                if !written.is_null() {
+                    asked.filters.set("file_types", written)?;
+                }
+            }
+            ("exclude_file_types", Value::Null) => {}
+            ("exclude_file_types", written) => asked.filters.set("exclude_file_types", written)?,
+            ("speakers" | "source_kinds" | "domains", Value::Null) => {}
+            (name @ ("speakers" | "source_kinds" | "domains"), Value::Array(values)) if !asked.words => {
+                let field = match name {
+                    "speakers" => "page.speakers",
+                    "source_kinds" => "page.source_kind",
+                    _ => "page.domain",
+                };
+                if !values.is_empty() {
+                    shortcuts.insert(field.to_owned(), json!({"$in": values}));
+                }
+            }
+            ("graph", Value::Bool(true))
+            | ("graph_enrich" | "include_timings" | "explain" | "prefer_used" | "widen_outside_kb", Value::Bool(false))
+            | ("purpose", Value::Null) if !asked.words => {}
+            // A filter-only list orders by its key without applying recency boosts or demotion.
+            ("prefer_active" | "temporal", Value::Bool(_)) if !asked.words => {}
             ("categories" | "kinds", Value::Array(names)) => asked.filters.beside(names.len())?,
             ("list_categories" | "widen_categories", Value::Bool(_)) => {}
             ("rerank", Value::Bool(false)) => asked.never_rerank = true,
@@ -164,7 +186,15 @@ pub(super) fn arguments(args: &Value, default_limit: i64) -> Result<(Asked, &str
             _ => return Err(Reason::ArgsUnported),
         }
     }
-    asked.words = !asked.query.trim_matches(space).is_empty();
+    if !shortcuts.is_empty() {
+        // The worker conjoins its page shortcuts with the written expression. The cursor still digests the wire fields.
+        let shortcuts = Value::Object(shortcuts);
+        let expression = match args.get("filters").and_then(Value::as_object) {
+            Some(written) if !written.is_empty() => json!({"$and": [written, shortcuts]}),
+            _ => shortcuts,
+        };
+        asked.filters.express(&expression)?;
+    }
     Ok((asked, level))
 }
 
@@ -172,7 +202,9 @@ impl Vocabulary {
     /// The list that `args` asks for, or None when they name neither a category nor a kind. Every argument that this list
     /// does not read refuses.
     pub fn asked(&self, args: &Value, default_limit: i64, paging: &Paging) -> Result<Option<Asked>, Stop> {
-        let (categories, kinds) = (option(args, "categories"), option(args, "kinds"));
+        // The companion of a complete list can be empty without changing how category counts admit their operands.
+        let listed = |name| option(args, name).filter(|value| !value.as_array().is_some_and(Vec::is_empty));
+        let (categories, kinds) = (listed("categories"), listed("kinds"));
         if categories.is_none() && kinds.is_none() {
             return Ok(None);
         }
@@ -233,22 +265,38 @@ impl Vocabulary {
     /// The list of every unit of these categories and kinds, each a list of names or none.
     pub fn proposing(&self, categories: Option<&Value>, kinds: Option<&Value>) -> Result<Asked, Reason> {
         type Values = Result<Option<Vec<String>>, Reason>;
-        let values = |value: Option<&Value>, known: &HashMap<String, String>, scoped: &HashSet<String>| -> Values {
+        let values = |value: Option<&Value>, known: &HashMap<String, String>, category: bool| -> Values {
             let Some(value) = value else { return Ok(None) };
-            let values = value.as_array().filter(|values| (1..=self.most_values).contains(&values.len()));
+            let values = value.as_array().filter(|values| (1..=self.most_values).contains(&values.len()))
+                .ok_or(Reason::ArgsUnported)?;
             let mut found = Vec::new();
-            for value in values.ok_or(Reason::ArgsUnported)? {
-                let label = value.as_str().and_then(|written| label(written, self.most_chars));
-                let label = label.filter(|label| !scoped.contains(label)).ok_or(Reason::ArgsUnported)?;
+            for value in values {
+                let written = value.as_str().ok_or(Reason::ArgsUnported)?;
+                // A new spelling must fit within the same byte budget as the former ASCII labels.
+                let spelling = written.trim_matches(space);
+                let spelling = if category { spelling } else { spelling.trim_end_matches(':').trim_matches(space) };
+                if !category_spelling(spelling, self.most_chars)
+                    || (!written.is_ascii() && written.len() > self.most_chars)
+                {
+                    return Err(Reason::ArgsUnported);
+                }
+                let label = units::label(spelling).ok().filter(|label| category_spelling(label, self.most_chars))
+                    .ok_or(Reason::ArgsUnported)?;
+                if category && self.scoped.contains(&label) {
+                    return Err(Reason::ArgsUnported);
+                }
                 let key = known.get(&label).cloned().unwrap_or(label);
+                if category && !category_spelling(&key, self.most_chars) {
+                    return Err(Reason::ArgsUnported);
+                }
                 if !found.contains(&key) {
                     found.push(key);
                 }
             }
             Ok(Some(found))
         };
-        let categories = values(categories, &self.categories, &self.scoped)?;
-        let kinds = values(kinds, &self.kinds, &HashSet::new())?;
+        let categories = values(categories, &self.categories, true)?;
+        let kinds = values(kinds, &self.kinds, false)?;
         let named = categories.clone().unwrap_or_default();
         let each = |names: Vec<String>| names.into_iter().collect();
         Ok(Asked { named, ..self.of(categories.map(each), kinds.map(each)) })

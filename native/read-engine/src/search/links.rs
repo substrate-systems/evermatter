@@ -509,7 +509,7 @@ mod tests {
         assert_eq!(named("STRASSE/GE\u{ec}BU\u{308}HR"), Some(vec![files[0].as_str()]));
         assert_eq!(named("i\u{307}sk/geb\u{fc}hr"), Some(vec![files[1].as_str()]));
         assert_eq!(named("isk/geb\u{fc}hr"), Some(vec![]));
-        assert_eq!(named("\u{13a0}/geb\u{fc}hr"), None);
+        assert_eq!(named("\u{1c89}/geb\u{fc}hr"), None);
     }
 
     /// A link grammar that differs from the worker's shows half a stored path, or rewrites plain text.

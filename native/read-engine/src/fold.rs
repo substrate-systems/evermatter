@@ -215,21 +215,23 @@ pub fn label_key(text: &str) -> Option<String> {
     casefold(&nfkc(text)?)
 }
 
-/// `str.casefold()`. None for a character newer than `OLDEST`, and for a Cherokee letter, whose case folds upwards.
+/// `str.casefold()`. None for a character newer than `OLDEST`.
 ///
-/// The fold of any other character is the lower case of the upper case of its lower case, but for the dotless i.
+/// A Cherokee letter folds to its upper case. The fold of any other character is the lower case of the upper case of its
+/// lower case, but for the dotless i.
 /// Checked against every code point of Python 3.12.
 pub fn casefold(text: &str) -> Option<String> {
     if text.is_ascii() {
         return Some(text.to_ascii_lowercase());
     }
-    if newer(text) || text.contains(|c| matches!(c, '\u{13a0}'..='\u{13ff}' | '\u{ab70}'..='\u{abbf}')) {
+    if newer(text) {
         return None;
     }
     let mut folded = String::with_capacity(text.len());
     for character in text.chars() {
         match character {
             'ı' => folded.push(character),
+            '\u{13a0}'..='\u{13ff}' | '\u{ab70}'..='\u{abbf}' => folded.extend(character.to_uppercase()),
             _ => folded.extend(
                 character.to_lowercase().flat_map(char::to_uppercase).flat_map(char::to_lowercase),
             ),
@@ -314,7 +316,7 @@ mod tests {
                             ("ı İ", "ı i\u{307}"), ("Cafe\u{301}", "café")] {
             assert_eq!(name_key(name).as_deref(), Some(key), "{name}");
         }
-        assert_eq!(name_key("Ꭰ"), None);
+        assert_eq!(name_key("ꭰ").as_deref(), Some("Ꭰ"));
     }
 
     /// Catches a label key without its compatibility forms: a full-width heading names the same kind.

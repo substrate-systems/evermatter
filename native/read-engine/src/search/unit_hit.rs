@@ -13,9 +13,10 @@ use rusqlite::{OptionalExtension, Row};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::fold;
 use crate::json::J;
 use crate::protocol::{Reason, Record};
-use crate::read::Reader;
+use crate::read::{self, Reader};
 use crate::sha256;
 
 use super::excerpt::collapse;
@@ -26,7 +27,6 @@ use super::query::space;
 use super::ties::NEAR;
 use super::unit_rank::Vectors;
 use super::units::{self, Page, Unit};
-use super::words;
 
 /// The bytes that the store holds of the page at `path`: their digest, and the revision that wrote them.
 pub struct Image<'a> {
@@ -674,7 +674,14 @@ impl<'a> Units<'a> {
     pub fn own<'p>(&self, path: &str, page: &'p Page) -> Result<Cow<'p, str>, Reason> {
         match page.parent_ref.as_deref() {
             Some(own) if own.starts_with(&self.reader.state.names.ref_prefix) => Ok(Cow::Borrowed(own)),
-            Some(_) => Err(Reason::PageUnported),
+            Some(own) => {
+                let emitted = crate::links::emitted(own);
+                if emitted.strip_prefix(&self.reader.state.names.ref_prefix).is_some_and(read::canonical_uuid) {
+                    Ok(Cow::Owned(emitted))
+                } else {
+                    Err(Reason::PageUnported)
+                }
+            }
             None => Ok(Cow::Owned(crate::units::vault_ref(path))),
         }
     }
@@ -683,7 +690,10 @@ impl<'a> Units<'a> {
     fn shows(&self, row: &Row) -> Result<(), Reason> {
         let lost = self.reader.fail(Reason::PageUnported);
         let keys: String = row.get("header_keys").map_err(&lost)?;
-        let keys: Vec<String> = serde_json::from_str(&keys).map_err(|_| Reason::PageUnported)?;
+        let mut keys: Vec<String> = serde_json::from_str(&keys).map_err(|_| Reason::PageUnported)?;
+        // These declarations shape page and passage hits. A compact unit shows its own indexed
+        // text and the parent's ranking facts, so it never opens the artifact or its passages.
+        keys.retain(|key| !matches!(key.as_str(), "artifact_path" | "declared_passages"));
         let frontmatter: Option<String> = row.get("frontmatter_json").map_err(&lost)?;
         self.pages
             .list_frontmatter(&keys, frontmatter.as_deref().unwrap_or_default())?;
@@ -698,8 +708,16 @@ impl<'a> Units<'a> {
             .map_err(&lost)?
             .as_blob()
             .map_err(|_| Reason::PageUnported)?;
-        if !std::str::from_utf8(body).is_ok_and(|body| !body.contains(splits)) {
-            return Err(Reason::PageUnported);
+        let body = std::str::from_utf8(body).map_err(|_| Reason::PageUnported)?;
+        if body.contains(splits) {
+            // Frontmatter never enters the unit parser. Only use the splitter on the LF
+            // grammar it shares with Python, so the two cannot see different closing fences.
+            let (_, markdown) = read::split_frontmatter(body.strip_prefix('\u{feff}').unwrap_or(body))
+                .filter(|_| !body.contains('\r'))
+                .ok_or(Reason::PageUnported)?;
+            if markdown.contains(splits) {
+                return Err(Reason::PageUnported);
+            }
         }
         Ok(())
     }
@@ -815,10 +833,9 @@ impl<'a> Units<'a> {
             Some(Value::String(written)) => written.trim_matches(space),
             Some(_) => return Err(Reason::PageUnported),
         };
-        if !words::portable(written) {
-            return Err(Reason::PageUnported);
-        }
-        Ok(self.vocabulary.verdicts.get(&words::folded(written)))
+        // A verdict compares whole labels. The lexical stemmer's supported scripts do not bound it.
+        let key = fold::label_key(written).ok_or(Reason::PageUnported)?;
+        Ok(self.vocabulary.verdicts.get(&key))
     }
 }
 

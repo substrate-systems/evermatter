@@ -2,11 +2,12 @@
 //! (`structured_filters._compile_shortcuts`), an expression beside them, and the pages that pass them all
 //! (`find._managed_eligible_filter_paths`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::{params_from_iter, types::Value as Sql};
-use serde_json::Value;
+use serde_json::{json, Value};
 
+use crate::fold;
 use crate::json::J;
 use crate::protocol::Reason;
 use crate::read::Reader;
@@ -15,22 +16,23 @@ use super::expression::{Expression, VALUE};
 use super::pages::Pages;
 use super::query::space;
 
-/// The arguments that filter, each with the column of `pages` that holds a page's values as a JSON list
-/// (`lexstore._PAGE_AXIS_COLUMNS`).
-const FIELDS: [(&str, &str); 5] = [
-    ("types", "page_type_json"),
-    ("projects", "projects_json"),
-    ("tags", "tags_json"),
-    ("file_types", "file_type_json"),
-    ("exclude_file_types", "file_type_json"),
+/// Each shortcut, the column of `pages` holding its JSON list (`lexstore._PAGE_AXIS_COLUMNS`), and its plan field.
+const FIELDS: [Axis; 5] = [
+    ("types", "page_type_json", "page.type"),
+    ("projects", "projects_json", "page.project"),
+    ("tags", "tags_json", "page.tags"),
+    ("file_types", "file_type_json", "page.file_type"),
+    ("exclude_file_types", "file_type_json", "page.file_type"),
 ];
-/// `structured_filters` takes 64 values in one list and 256 in all, 1024 characters in a value and 16 KiB in a plan,
-/// and refuses the search beyond that. It counts each value that the caller wrote, also one that he repeats, and the names
-/// of categories and kinds with them. Lists within these two bounds are within each of those.
+/// structured_filters.MAX_LIST_VALUES, before deduplication.
 pub(super) const VALUES: usize = 64;
+/// structured_filters.MAX_TOTAL_VALUES, across the plan.
+const TOTAL_VALUES: usize = 256;
+/// structured_filters.MAX_PLAN_BYTES, checked on both the input and the canonical plan.
+const PLAN_BYTES: usize = 16 * 1024;
+/// An expression and named unit filters only report an estimate, so leave room for their encoded forms.
 const TEXT: usize = 2048;
-/// The bytes that each value counts beside its own, which keeps the number of all values within Python's.
-pub(super) const EACH: usize = TEXT / 256;
+pub(super) const EACH: usize = TEXT / TOTAL_VALUES;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Filters {
@@ -64,14 +66,21 @@ impl Eligible {
 }
 
 /// A filter's argument, its column and the values as a page's are kept.
-type Test = (&'static str, &'static str, Vec<String>);
+type Axis = (&'static str, &'static str, &'static str);
+type Test = (Axis, Vec<String>);
 
 impl Filters {
     /// Takes the value of the argument `name`, which must be one of `FIELDS`.
     pub fn set(&mut self, name: &str, value: &Value) -> Result<(), Reason> {
-        let at = FIELDS.iter().position(|(field, _)| *field == name).ok_or(Reason::ArgsUnported)?;
+        let at = FIELDS.iter().position(|(field, ..)| *field == name).ok_or(Reason::ArgsUnported)?;
+        // public_tools._search drops a legacy options.file_types null unless the caller also set file_types.
+        if name == "file_types" && value.is_null() && self.lists[at].is_none() {
+            self.lists[at] = Some(Vec::new());
+            return Ok(());
+        }
         let values = value.as_array().filter(|values| values.len() <= VALUES && self.lists[at].is_none());
-        let text = |value: &Value| value.as_str().filter(|value| value.len() <= VALUE).map(str::to_owned);
+        // A Unicode scalar takes at most four UTF-8 bytes, so this also enforces Python's 4096-byte operand limit.
+        let text = |value: &Value| value.as_str().filter(|value| value.chars().count() <= VALUE).map(str::to_owned);
         let values = values.and_then(|values| values.iter().map(text).collect());
         self.lists[at] = Some(values.ok_or(Reason::ArgsUnported)?);
         self.tests().and(self.within())
@@ -92,12 +101,43 @@ impl Filters {
     fn within(&self) -> Result<(), Reason> {
         let listed: usize = self.lists.iter().flatten().flatten().map(|value| value.len() + EACH).sum();
         let written = listed + self.named * EACH + self.expression.as_ref().map_or(0, |expression| expression.written);
-        if written <= TEXT { Ok(()) } else { Err(Reason::ArgsUnported) }
+        // Even with JSON escaping or case-fold expansion, this much text fits with the plan's fixed syntax.
+        if written <= TEXT {
+            return Ok(());
+        }
+        if self.expression.is_some() || self.named != 0 {
+            return Err(Reason::ArgsUnported);
+        }
+        self.shortcut_budget()
+    }
+
+    fn shortcut_budget(&self) -> Result<(), Reason> {
+        let raw: BTreeMap<_, _> = FIELDS.iter().zip(&self.lists).filter_map(|((name, ..), values)| {
+            values.as_ref().filter(|values| !values.is_empty()).map(|values| (*name, values))
+        }).collect();
+        if raw.values().map(|values| values.len()).sum::<usize>() > TOTAL_VALUES {
+            return Err(Reason::ArgsUnported);
+        }
+        check_plan(&raw)?;
+
+        let mut predicates = Vec::new();
+        for ((name, _, field), mut kept) in self.tests()? {
+            kept.sort_unstable();
+            kept.dedup();
+            let predicate = json!({ field: { "$in": kept } });
+            predicates.push(if name == "exclude_file_types" { json!({ "$not": predicate }) } else { predicate });
+        }
+        // A single predicate has no conjunction wrapper in Python's canonical plan.
+        if let [predicate] = predicates.as_slice() {
+            check_plan(predicate)
+        } else {
+            check_plan(&json!({ "$and": predicates }))
+        }
     }
 
     /// Whether the caller named a project to keep the search to.
     pub fn of_projects(&self) -> bool {
-        FIELDS.iter().zip(&self.lists).any(|((name, _), values)| {
+        FIELDS.iter().zip(&self.lists).any(|((name, ..), values)| {
             *name == "projects" && values.as_ref().is_some_and(|values| !values.is_empty())
         })
     }
@@ -105,17 +145,15 @@ impl Filters {
     /// Each list that asks for something.
     fn tests(&self) -> Result<Vec<Test>, Reason> {
         let mut tests = Vec::new();
-        for ((name, column), values) in FIELDS.iter().zip(&self.lists) {
+        for (axis @ (name, ..), values) in FIELDS.iter().zip(&self.lists) {
             let Some(values) = values.as_ref().filter(|values| !values.is_empty()) else { continue };
             // `_canonicalize_string`.
             let kept = values.iter().map(|value| match *name {
                 "projects" => Ok(value.trim_matches(space).to_owned()),
-                // Text in another script may fold as Python folds it and not here.
-                _ if !value.is_ascii() => Err(Reason::ArgsUnported),
-                "tags" => Ok(value.to_ascii_lowercase()),
-                _ => Ok(value.trim_matches(space).to_ascii_lowercase()),
+                "tags" => folded(value),
+                _ => folded(value.trim_matches(space)),
             });
-            tests.push((*name, *column, kept.collect::<Result<_, _>>()?));
+            tests.push((*axis, kept.collect::<Result<_, _>>()?));
         }
         Ok(tests)
     }
@@ -131,7 +169,7 @@ impl Filters {
             return Ok(true);
         }
         let tests = self.tests()?;
-        Ok(tests.iter().any(|(name, _, values)| *name == "file_types" && values.iter().all(|value| kinds.contains(value))))
+        Ok(tests.iter().any(|((name, ..), values)| *name == "file_types" && values.iter().all(|value| kinds.contains(value))))
     }
 
     /// What the log of searches records of them, which is nothing of an expression.
@@ -153,7 +191,7 @@ impl Filters {
     pub fn wanted(&self) -> Result<(String, Vec<Sql>), Reason> {
         let mut wanted = String::new();
         let mut values = Vec::new();
-        for (name, column, held) in self.tests()? {
+        for ((name, column, _), held) in self.tests()? {
             let marks = vec!["?"; held.len()].join(",");
             let drops = if name == "exclude_file_types" { "NOT " } else { "" };
             wanted += &format!(" AND {drops}EXISTS(SELECT 1 FROM json_each(p.{column}) j WHERE j.value IN ({marks}))");
@@ -178,7 +216,7 @@ impl Filters {
     /// `wanted` of a page that belongs to no project and passes every other filter.
     pub fn unfiled(&self) -> Result<(String, Vec<Sql>), Reason> {
         let mut others = self.clone();
-        for ((name, _), values) in FIELDS.iter().zip(&mut others.lists) {
+        for ((name, ..), values) in FIELDS.iter().zip(&mut others.lists) {
             if *name == "projects" {
                 *values = None;
             }
@@ -192,6 +230,15 @@ impl Filters {
         let (wanted, values) = self.unfiled()?;
         passing(reader, pages, scope, &wanted, values)
     }
+}
+
+fn check_plan(plan: &impl serde::Serialize) -> Result<(), Reason> {
+    let encoded = serde_json::to_vec(plan).map_err(|_| Reason::ArgsUnported)?;
+    if encoded.len() <= PLAN_BYTES { Ok(()) } else { Err(Reason::ArgsUnported) }
+}
+
+fn folded(value: &str) -> Result<String, Reason> {
+    fold::casefold(value).ok_or(Reason::ArgsUnported)
 }
 
 /// The pages of which `wanted` holds, each with the pages of its own.
@@ -251,7 +298,7 @@ mod tests {
         filters.set("projects", &json!([" Tide Pool\u{a0}"])).unwrap();
         filters.set("tags", &json!([" Kelp"])).unwrap();
         filters.set("exclude_file_types", &json!([])).unwrap();
-        let kept: Vec<_> = filters.tests().unwrap().into_iter().map(|(_, _, values)| values.join("|")).collect();
+        let kept: Vec<_> = filters.tests().unwrap().into_iter().map(|(_, values)| values.join("|")).collect();
         assert_eq!(kept, ["insight", "Tide Pool", " kelp"]);
         assert_eq!(filters.logged(), J::obj([
             ("types", J::Arr(vec![J::str(" Insight ")])),
@@ -260,13 +307,49 @@ mod tests {
         ]));
         let long = "a".repeat(VALUE);
         for wrong in [
-            json!("insight"), json!([1]), json!(["stra\u{df}e"]), json!(vec!["a"; 65]), json!([format!("{long}a")]), json!([long, long]),
+            json!("insight"), json!([1]), json!(["\u{1c89}"]), json!(vec!["a"; 65]), json!([format!("{long}a")]), json!(vec![&long; 16]),
         ] {
             assert_eq!(Filters::default().set("types", &wrong), Err(Reason::ArgsUnported), "{wrong}");
         }
         assert_eq!(filters.express(&json!({"page.domain": {"$in": [long, long]}})), Err(Reason::ArgsUnported));
         assert_eq!(filters.set("types", &json!(["fact"])), Err(Reason::ArgsUnported));
         assert_eq!(filters.set("people", &json!(["fact"])), Err(Reason::ArgsUnported));
+    }
+
+    #[test]
+    fn shortcut_casefold_preserves_the_spelling_rules_of_each_axis() {
+        let mut filters = Filters::default();
+        filters.set("types", &json!(["\u{a0}inſIGHT\u{2003}"])).unwrap();
+        filters.set("tags", &json!([" Straße", "Ꮳꮃ", "İıΣς", "Cafe\u{301}"])).unwrap();
+        filters.set("projects", &json!([" \u{a0}Straße "])).unwrap();
+        let held: Vec<_> = filters.tests().unwrap().into_iter().map(|(_, values)| values).collect();
+        assert_eq!(held, [vec!["insight"], vec!["Straße"], vec![" strasse", "ᏣᎳ", "i\u{307}ıσσ", "cafe\u{301}"]]);
+    }
+
+    #[test]
+    fn shortcut_budget_counts_the_raw_and_canonical_plans_separately() {
+        let mut filters = Filters::default();
+        let long = "𐌀".repeat(VALUE);
+        filters.set("tags", &json!([long, long])).unwrap();
+
+        // The raw shortcut object has 13 bytes around one operand and three around each following operand.
+        let tail = "y".repeat(PLAN_BYTES - 13 - 15 * (VALUE + 3));
+        let mut raw = vec!["x".repeat(VALUE); 15];
+        raw.push(tail);
+        Filters::default().set("tags", &json!(raw)).unwrap();
+        raw.last_mut().unwrap().push('y');
+        assert_eq!(Filters::default().set("tags", &json!(raw)), Err(Reason::ArgsUnported));
+
+        // This Greek letter expands from two UTF-8 bytes to six in Python's casefold.
+        let folded = "ΐ".repeat(VALUE - 1);
+        let canonical = json!([format!("{folded}a"), format!("{folded}b"), format!("{folded}c")]);
+        assert_eq!(Filters::default().set("tags", &canonical), Err(Reason::ArgsUnported));
+
+        let mut filters = Filters::default();
+        for name in ["types", "projects", "tags", "file_types"] {
+            filters.set(name, &json!(vec![""; VALUES])).unwrap();
+        }
+        assert_eq!(filters.set("exclude_file_types", &json!([""])), Err(Reason::ArgsUnported));
     }
 
     /// Catches a search that Python refuses for the number of its values, of which no single list has too many.

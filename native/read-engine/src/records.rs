@@ -27,6 +27,8 @@ use crate::store::{Control, Window, STORE_FILE};
 use crate::yaml::{self, Mode, Y};
 
 mod aggregates;
+mod notes;
+mod selection;
 mod titles;
 mod whole;
 
@@ -297,7 +299,7 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     if args.action != "query"
         || args.title.is_some()
         // Python reads an empty text as one that was not given, but not everywhere.
-        || [&args.sort_by, &args.date_from, &args.date_to, &args.date_column, &args.aggregate]
+        || [&args.sort_by, &args.date_column, &args.aggregate]
             .into_iter()
             .flatten()
             .any(String::is_empty)
@@ -977,18 +979,18 @@ impl Query<'_> {
     /// `query_engine.sqlite.scan`: show `visit` each current row's position and the value of `column` when selected.
     /// Check every child table in this scan unless the scan only infers the date column.
     fn scan(
-        &self, collection: &Collection, filters: &[Filter], column: Option<&str>, check_tables: bool, every_link: bool,
+        &self, collection: &Collection, filters: &[Filter], column: Option<&str>, check_tables: bool, listed: bool,
         mut visit: impl FnMut(i64, Place<&str>, Option<J>) -> Result<(), Reason>,
     ) -> Result<(), Reason> {
         let mut roots: Vec<&str> =
             filters.iter().map(|filter| filter.column.as_str()).filter(|name| *name != RECORD_ID).collect();
         roots.extend(column);
         let tables = if check_tables { collection.tables.as_slice() } else { &[] };
-        // Where Python selects by a link, lists values beside one, or the collection has child tables, it projects every
+        // Where Python selects by projected values, lists values beside links or reads child tables, it projects every
         // link of every row first, and its note can name a dead one that no selected row holds. Read them here too.
-        let by_link = every_link || roots.iter().any(|name| collection.field(name).is_some_and(Spec::is_link));
+        let projected = listed || roots.iter().any(|name| collection.field(name).is_some_and(|spec| !spec.selects()));
         let mut linked = Vec::new();
-        if by_link || !tables.is_empty() {
+        if projected || !tables.is_empty() {
             linked.extend(collection.linked());
             roots.extend(linked.iter().copied());
             roots.extend(tables.iter().map(|table| table.field.as_str()));
@@ -1034,19 +1036,37 @@ impl Query<'_> {
             // What a filter or a sort reads: for a link, what a row shows of it.
             let read = |name: &str| -> Result<J, Reason> {
                 let stored = value(name)?;
-                Ok(match collection.field(name).filter(|spec| spec.kind == Kind::Link) {
-                    Some(spec) => visible(stored, Some(spec), &self.links).unwrap_or(J::Null),
-                    None => stored,
+                Ok(match collection.field(name) {
+                    Some(spec) if spec.kind == Kind::Link => visible(stored, Some(spec), &self.links).unwrap_or(J::Null),
+                    Some(spec) if !spec.selects() => selection::value(stored),
+                    _ => stored,
                 })
             };
             let mut selected = true;
+            let mut last_column = None;
+            let mut last_value = J::Null;
             for filter in filters {
-                selected = filter.matches(&read(&filter.column)?).map_err(|_| Reason::ArgsUnported)?;
+                let name = filter.column.as_str();
+                if last_column != Some(name) {
+                    last_value = read(name)?;
+                    last_column = Some(name);
+                }
+                selected = filter.matches(&last_value).map_err(|_| Reason::ArgsUnported)?;
                 if !selected {
                     break;
                 }
             }
-            let shown = if selected { Some(column.map_or(Ok(J::Null), read)?) } else { None };
+            let shown = if selected {
+                Some(match column {
+                    // Listed values stand as they are stored; the text of a list only decides a filter.
+                    Some(name) if listed && collection.field(name).is_some_and(|spec| spec.kind != Kind::Link) => value(name)?,
+                    Some(_) if column == last_column => last_value,
+                    Some(name) => read(name)?,
+                    None => J::Null,
+                })
+            } else {
+                None
+            };
             visit(row_id, place, shown)?;
         }
         Ok(())
@@ -1187,6 +1207,12 @@ impl Query<'_> {
 
     /// A row as the store holds it. The stored cells must be of the row's own version.
     fn stored_row(&self, statement: &mut Statement, collection: &Collection, row_id: i64) -> Result<(Head, J), Reason> {
+        self.projected_row(statement, collection, row_id, None)
+    }
+
+    fn projected_row(
+        &self, statement: &mut Statement, collection: &Collection, row_id: i64, columns: Option<&[String]>,
+    ) -> Result<(Head, J), Reason> {
         let mut rows = statement.query([row_id]).map_err(|error| self.failed(error))?;
         let row = rows.next().map_err(|error| self.failed(error))?.ok_or(Reason::PageUnported)?;
         let head = || -> rusqlite::Result<Head> {
@@ -1203,10 +1229,14 @@ impl Query<'_> {
         if row.get::<_, Option<bool>>(6).map_err(|error| self.failed(error))? != Some(true) {
             return Err(Reason::PageUnported);
         }
-        let stored = collection
+        let mut stored = collection
             .stored
             .row(self.conn, &self.memo, row, 7, self.state.limits.max_row_bytes)
             .map_err(|fault| self.fault(fault))?;
+        // Python validates the returned row. A wide integer in an omitted field never crosses the wire.
+        if let (Some(columns), J::Obj(fields)) = (columns, &mut stored) {
+            fields.retain(|(name, _)| columns.contains(name));
+        }
         if !read::canonical_uuid(&head.key) || !bounded_json(&stored) {
             return Err(Reason::PageUnported);
         }
@@ -1218,7 +1248,7 @@ impl Query<'_> {
     fn row(
         &self, statement: &mut Statement, collection: &Collection, columns: Option<&[String]>, row_id: i64,
     ) -> Result<Shown, Reason> {
-        let (head, stored) = self.stored_row(statement, collection, row_id)?;
+        let (head, stored) = self.projected_row(statement, collection, row_id, columns)?;
         let Head { key, row_version, payload_hash, changed, bounded, file } = head;
         let version = token(&[
             "exomem-collection-row:v1", &collection.id, &key, &row_version.to_string(), &payload_hash,
@@ -1262,6 +1292,12 @@ impl Query<'_> {
             Kept::Log { .. } => collection.source.clone(),
         };
         shown.append(&mut beside);
+        // An explicitly named field can add a null where the stored row has no member.
+        let row = J::Obj(shown);
+        if columns.is_some() && !bounded_json_with_reserve(&row, 0) {
+            return Err(Reason::PageUnported);
+        }
+        let J::Obj(shown) = row else { unreachable!("the row above is an object") };
         Ok(Shown { row_version, row: shown, source: (source, version), changed, bounded })
     }
 
@@ -1389,6 +1425,10 @@ fn borrowed((file, key, added, row): &Place<String>) -> Place<&str> {
     (file, key, *added, *row)
 }
 
+fn entry_order(left: &Entry, right: &Entry) -> std::cmp::Ordering {
+    before((&left.0, borrowed(&left.1)), (&right.0, borrowed(&right.1)))
+}
+
 impl Smallest {
     fn new(size: usize) -> Smallest {
         Smallest { size, entries: Vec::new(), full: false }
@@ -1412,13 +1452,17 @@ impl Smallest {
     }
 
     fn trim(&mut self) {
-        self.entries.sort_unstable_by(|left, right| before((&left.0, borrowed(&left.1)), (&right.0, borrowed(&right.1))));
-        self.entries.truncate(self.size);
+        if self.entries.len() > self.size {
+            // Only the cutoff needs its final position until the page is returned.
+            self.entries.select_nth_unstable_by(self.size - 1, entry_order);
+            self.entries.truncate(self.size);
+        }
         self.full = self.entries.len() == self.size;
     }
 
     fn finish(mut self) -> Vec<i64> {
         self.trim();
+        self.entries.sort_unstable_by(entry_order);
         self.entries.into_iter().map(|(_, _, row_id)| row_id).collect()
     }
 }
@@ -1517,15 +1561,20 @@ fn filters_of(collection: &Collection, raw: &[Value], max_bytes: usize) -> Optio
         .iter()
         .map(|raw| {
             let raw: RawFilter = serde_json::from_value(raw.clone()).ok()?;
+            let mut value = from_value(&raw.value)?;
             let as_string = match collection.field(&raw.column) {
                 // Python respells a reference in a filter on a link, and repeats and fingerprints it respelled
                 // (`record_formats._emitted_link_filters`). The port compares and repeats what the caller wrote.
                 Some(spec) if spec.kind == Kind::Link && !as_shown(&raw.value) => return None,
-                Some(spec) => spec.orders().then_some(spec.kind == Kind::String)?,
+                Some(spec) if spec.orders() => spec.kind == Kind::String,
+                Some(spec) => {
+                    value = selection::operand(collection, spec, raw.op, value)?;
+                    false
+                }
                 // Python compares a row's key as it compares a field that is not declared a string.
                 None => (raw.column == RECORD_ID).then_some(false)?,
             };
-            Filter::new(raw.column, raw.op, &from_value(&raw.value)?, as_string).ok()
+            Filter::new(raw.column, raw.op, &value, as_string).ok()
         })
         .collect::<Option<_>>()?;
     Some((filters, written))
@@ -1533,6 +1582,7 @@ fn filters_of(collection: &Collection, raw: &[Value], max_bytes: usize) -> Optio
 
 /// The reply around a page's rows (`record_governance.project_query_result`).
 struct Envelope<'a> {
+    notes: notes::Notes,
     collection: &'a Collection,
     fingerprint: String,
     mode: &'static str,
@@ -1558,10 +1608,11 @@ impl Envelope<'_> {
             projection.push(("omitted", J::Arr(self.omitted.iter().map(|name| J::str(*name)).collect())));
             projection.push(("hint", J::str(self.browse_hint)));
         }
+        let notes = self.notes.shown(rows.len());
         let units = self.units(&rows);
         let query = J::obj([("fingerprint", J::str(self.fingerprint.as_str()))]);
         let reply = reply_of(self.collection, snapshot, rows, sources, total_matched, continuation, J::Null, query);
-        let reply = reply.into_iter().chain(units);
+        let reply = reply.into_iter().chain(notes).chain(units);
         J::obj(reply.chain([("projection", J::obj(projection))]))
     }
 
@@ -1736,7 +1787,9 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
             && columns.iter().all(|name| collection.field(name).is_some() || BESIDE.contains(&name.as_str()))
     };
     let date_column = args.date_column.as_deref();
-    let orders = |name: &str| collection.field(name).is_some_and(Spec::orders);
+    let orders = |name: &str| collection.field(name).is_some_and(|spec| {
+        spec.orders() || selection::orders(&collection, spec)
+    });
     if !sort_by.is_none_or(orders) || !date_column.is_none_or(selectable) || !columns.is_none_or(known) {
         return Err(Reason::ArgsUnported);
     }
@@ -1747,7 +1800,7 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
         return Err(Reason::ArgsUnported);
     }
     for (op, bound) in [(Op::Gte, &args.date_from), (Op::Lte, &args.date_to)] {
-        let Some(bound) = bound else { continue };
+        let Some(bound) = bound.as_ref().filter(|text| !text.is_empty()) else { continue };
         let column = match date_column {
             Some(column) => column,
             None => query.dated(&collection)?,
@@ -1758,7 +1811,8 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
     }
 
     let descending = args.descending.unwrap_or(false);
-    let dated = [&args.date_from, &args.date_to, &args.date_column].iter().any(|given| given.is_some());
+    let dated = [&args.date_from, &args.date_to, &args.date_column]
+        .into_iter().flatten().any(|text| !text.is_empty());
     let shaped = !raw.is_empty() || sort_by.is_some() || descending || dated;
     let mode = match (columns, &args.detail) {
         (Some(_), _) => "columns",
@@ -1817,6 +1871,7 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
         return whole::serve(query, &collection, page);
     }
     let mut envelope = Envelope {
+        notes: notes::Notes::default(),
         collection: &collection,
         fingerprint: page::fingerprint(&collection.id, repeated(written, J::Null), mode),
         mode,
@@ -1902,11 +1957,17 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
             break;
         }
     }
-    query.proved(&parts)?;
+    // A child column never shows saved text for a missing target.
+    if state.link_text && collection.tables.is_empty() && collection.linked().next().is_some() {
+        envelope.notes = notes::Notes::collect(query, &parts)?;
+    } else {
+        query.proved(&parts)?;
+    }
 
     envelope.omitted = named(&omitted);
     // Where Python reads the whole collection, it names the files in the order of that read.
-    let in_order = by_key || by_link || !collection.tables.is_empty();
+    let in_order = !collection.tables.is_empty() || sort_by.is_some_and(|name| !selectable(name))
+        || filters.iter().any(|filter| !selectable(&filter.column));
     let sources = |count: usize| sources_of(&collection, &parts[..count], in_order);
 
     // A row's id goes on before the count, its last change after it.

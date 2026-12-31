@@ -24,6 +24,11 @@ use crate::protocol::{FileIdentity, Reason, StoreRef};
 /// The worker's collection store, which holds the store identity (`connection.STORE_FILENAME` in Python).
 /// The integration test reads that constant and fails when the two disagree.
 pub const STORE_FILE: &str = "collections.sqlite";
+
+/// The version of the store that the engine reads (`collection_store.schema.SCHEMA_VERSION` in Python). A store with another
+/// number is read by Python. `tests/test_read_engine_store_version.py` fails when the two disagree.
+const SCHEMA_VERSION: i64 = 25;
+
 /// The table of the custody mark file that holds a row once the worker has seen custody
 /// (`session_emission.CUSTODY_TABLE`).
 const CUSTODY_TABLE: &str = "custody";
@@ -431,13 +436,18 @@ fn read_identity(connection: &Connection) -> rusqlite::Result<(String, String, O
     connection.query_row(
         "SELECT (SELECT value FROM store_meta WHERE key = 'store_id'), \
                 (SELECT value FROM store_meta WHERE key = 'instance_id'), \
-                (SELECT CAST(value AS INTEGER) FROM store_meta WHERE key = 'commit_seq')",
-        [],
+                (SELECT value FROM store_meta WHERE key = 'commit_seq') \
+         WHERE (SELECT value FROM store_meta WHERE key = 'schema_version') = ?1 \
+           AND (SELECT count(*) FROM alembic_version) = 1 \
+           AND (SELECT version_num FROM alembic_version) = ?1 \
+           AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'store_mode' AND type = 'table')",
+        [SCHEMA_VERSION.to_string()],
         |row| {
             Ok((
                 row.get::<_, Option<String>>(0)?.unwrap_or_default(),
                 row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                row.get(2)?,
+                Some(row.get::<_, String>(2)?.parse::<i64>().ok().filter(|seq| *seq >= 0)
+                    .ok_or(rusqlite::Error::InvalidQuery)?),
             ))
         },
     )
@@ -575,7 +585,15 @@ impl Window {
         if FileIdentity::of(&path) != Some(expected) {
             return Err(Reason::IdentityMismatch);
         }
-        Ok(&self.held.last().expect("just pushed").1.connection)
+        let connection = &self.held.last().expect("just pushed").1.connection;
+        // SQLite can read the leading pages of a file whose last page was only partly written.
+        let page_size: u32 = connection.pragma_query_value(None, "page_size", |row| row.get(0))
+            .map_err(|error| self.failure(&error))?;
+        let size = std::fs::metadata(&path).map_err(|_| Reason::StoreError)?.len();
+        if size.checked_rem(u64::from(page_size)) != Some(0) {
+            return Err(Reason::StoreError);
+        }
+        Ok(connection)
     }
 }
 
@@ -622,7 +640,11 @@ mod tests {
             .execute_batch(
                 "PRAGMA journal_mode=WAL;
                  CREATE TABLE store_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
-                 INSERT INTO store_meta VALUES ('store_id','s-1'),('instance_id','i-1'),('commit_seq','7');",
+                 INSERT INTO store_meta VALUES ('store_id','s-1'),('instance_id','i-1'),('commit_seq','7'),('schema_version','25');
+                 CREATE TABLE alembic_version(version_num TEXT PRIMARY KEY) STRICT;
+                 INSERT INTO alembic_version VALUES ('25');
+                 CREATE TABLE store_mode(id INTEGER PRIMARY KEY, mode TEXT NOT NULL) STRICT;
+                 INSERT INTO store_mode VALUES (1,'store');",
             )
             .unwrap();
         let store = Arc::new(Store::new());
@@ -721,6 +743,27 @@ mod tests {
         drop(window);
         let after = fixture.store.snapshot();
         assert_eq!((after.active_windows, after.pooled_connections), (0, 1));
+    }
+
+    #[test]
+    fn a_window_refuses_unrecognised_schema_and_commit_metadata() {
+        let cases = [
+            ("store_meta", "schema_version", "26"),
+            ("store_meta", "schema_version", "24"),
+            ("store_meta", "schema_version", "unknown"),
+            ("store_meta", "commit_seq", "-1"),
+            ("store_meta", "commit_seq", "1junk"),
+        ];
+        for (table, key, value) in cases {
+            let fixture = fixture("metadata");
+            let writer = Connection::open(fixture.dir.join(STORE_FILE)).unwrap();
+            writer.execute(&format!("UPDATE {table} SET value = ? WHERE key = ?"), [value, key]).unwrap();
+            assert_eq!(
+                fixture.store.begin(&store_ref(&fixture, "i-1"), soon(), None).err(),
+                Some(Reason::StoreError),
+                "{key} = {value}",
+            );
+        }
     }
 
     #[test]

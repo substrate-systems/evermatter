@@ -4,13 +4,13 @@
 //! collection that the index holds. What the index does not hold is searched only where a manifest declares which field
 //! its titles are in, and there for exactly this text. The reply counts every collection that was not searched whole.
 //!
-//! While row names are off, a title is looked up in the declared fields alone. A collection that Python would then count
-//! as only partly readable leaves the whole answer to Python.
+//! While row names are off, a title is looked up in the declared fields alone. Incomplete collections count separately
+//! from ones without a declaration, so the caller can tell a partial search from a miss.
 //!
 //! A page that needs a cursor is always Python's.
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::{params, Connection, OptionalExtension, Statement};
 use serde::Deserialize;
@@ -73,7 +73,8 @@ struct Declared {
 }
 
 /// `structured_collections._parse_title_lookup`. The inner None is a collection without a declaration.
-fn declared(manifest: &str, control: &Control) -> Option<Option<Declared>> {
+fn declared(listed: &Listed, control: &Control, by_names: bool) -> Option<Option<Declared>> {
+    let manifest = &listed.manifest;
     let declaration = match header_value(manifest, "title_lookup", control)? {
         None | Some(Y::Null) => return Some(None),
         Some(declaration) => declaration,
@@ -84,10 +85,16 @@ fn declared(manifest: &str, control: &Control) -> Option<Option<Declared>> {
         Some(Y::Seq(names)) => names.iter().map(text_of).collect::<Option<_>>()?,
         Some(_) => return None,
     };
-    // `query_engine.indexes.normalize_indexes`
+    // A current name index needs only the declared details, even if the title has no index of its own.
+    let indexed = !by_names && indexed(listed, &field, control)?;
+    Some(Some(Declared { field, details, indexed }))
+}
+
+/// `query_engine.indexes.normalize_indexes`: a composite prefix suppresses a field's automatic index.
+fn indexed(listed: &Listed, field: &str, control: &Control) -> Option<bool> {
     let mut keys = Vec::new();
-    match header_value(manifest, "indexes", control)? {
-        None => {}
+    match header_value(&listed.manifest, "indexes", control)? {
+        None | Some(Y::Null) => {}
         Some(Y::Map(indexes)) => {
             for (_, index) in &indexes {
                 let Some(Y::Seq(fields)) = index.get("keys") else { return None };
@@ -96,12 +103,13 @@ fn declared(manifest: &str, control: &Control) -> Option<Option<Declared>> {
         }
         Some(_) => return None,
     }
-    let schema = header_value(manifest, "item_schema", control)??;
-    let spec = schema.get("fields")?.get(&field)?;
-    let flagged = ["filterable", "sortable"].iter().any(|flag| spec.get(flag) == Some(&Y::Bool(true)));
-    let covered = keys.iter().any(|fields| fields.first() == Some(&field));
-    let indexed = keys.iter().any(|fields| *fields == [field.as_str()]) || (flagged && !covered);
-    Some(Some(Declared { field, details, indexed }))
+    if keys.iter().any(|fields| fields.first().is_some_and(|first| first == field)) {
+        return Some(keys.iter().any(|fields| *fields == [field]));
+    }
+    // The writer stores the parsed item_schema alongside this manifest. Its fields can span several YAML lines.
+    let schema = J::from_canonical(&listed.schema)?;
+    let spec = schema.get("fields")?.get(field)?;
+    Some(["filterable", "sortable"].iter().any(|flag| spec.get(flag) == Some(&J::Bool(true))))
 }
 
 /// The place of the index on the title alone in the projection that the store has published, or none without it.
@@ -127,8 +135,9 @@ fn revised(query: &Query, id: &str, read: &[&str]) -> Result<bool, Reason> {
         .query_row("SELECT fields_json FROM query_cursor_state WHERE collection_id=?", [id], |row| row.get(0))
         .optional()
         .map_err(|error| query.failed(error))?;
-    let revisions = revisions.as_deref().and_then(J::from_canonical);
-    Ok(revisions.is_some_and(|fields| read.iter().all(|name| *name == "item_key" || fields.get(name).is_some())))
+    let Some(text) = revisions else { return Ok(false) };
+    let fields = J::from_canonical(&text).ok_or(Reason::CollectionShape)?;
+    Ok(read.iter().all(|name| *name == "item_key" || fields.get(name).is_some()))
 }
 
 /// What `query_engine.wire.wire_bytes` adds to the compact text: a space after each separator.
@@ -149,11 +158,12 @@ fn wire_bytes(value: &J) -> usize {
 }
 
 /// `title_lookup._unchecked_note`: the visible collections that a lookup in the declared fields left out.
-fn left_out(not_set_up: usize, unsupported: usize) -> String {
+fn left_out(not_set_up: usize, unsupported: usize, incomplete: usize) -> String {
     let mut parts = Vec::new();
     for (count, one, more) in [
         (not_set_up, "is not set up for exact-title lookup", "are not set up for exact-title lookup"),
         (unsupported, "cannot use exact-title lookup", "cannot use exact-title lookup"),
+        (incomplete, "could not be checked in full", "could not be checked in full"),
     ] {
         if count > 0 {
             let plural = if count > 1 { "s" } else { "" };
@@ -235,6 +245,13 @@ struct Hit<'a> {
     named: bool,
 }
 
+/// A row that fits alone can still displace the last shared filter on the first page.
+enum Fit {
+    Added,
+    TooLarge,
+    Displaced,
+}
+
 impl Page<'_> {
     fn collection(&self, collection: &Collection, title: &str) -> J {
         J::obj([
@@ -260,7 +277,7 @@ impl Page<'_> {
     fn add(
         &mut self, collection: &Collection, title: &str, details: &[String], statement: &mut Statement, hit: &Hit,
         holds: impl Fn(&str) -> bool,
-    ) -> Result<(), Reason> {
+    ) -> Result<Fit, Reason> {
         let (head, stored) = self.query.stored_row(statement, collection, hit.row_id)?;
         let J::Obj(mut values) = stored else { return Err(Reason::PageUnported) };
         let found = match values.iter().find(|(name, _)| name == hit.field) {
@@ -281,9 +298,18 @@ impl Page<'_> {
         }
         let age = age_members(collection);
         // `row_ages.reserve_bytes`: the members of the widest age and a comma for each.
-        self.size += wire_bytes(&J::Obj(row.clone())) + J::Obj(age.clone()).canonical().len() - 2 + age.len()
-            + if self.matches.is_empty() { 0 } else { 2 };
+        let cost = wire_bytes(&J::Obj(row.clone())) + J::Obj(age.clone()).canonical().len() - 2 + age.len();
+        self.size += cost + if self.matches.is_empty() { 0 } else { 2 };
         if self.size > self.lookup.page_bytes {
+            if hit.named && cost + 2 > self.lookup.page_bytes {
+                // A grant too small even for the references and age cannot establish a usable page.
+                let payload = wire_bytes(&row[0].1) + wire_bytes(&row[1].1) - 4;
+                if cost + 2 - payload <= self.lookup.page_bytes {
+                    return Ok(Fit::TooLarge);
+                }
+            } else if hit.named && self.matches.is_empty() {
+                return Ok(Fit::Displaced);
+            }
             return Err(Reason::PageUnported);
         }
         let source = (collection.path.clone(), String::new());
@@ -299,7 +325,7 @@ impl Page<'_> {
             whole: false,
         });
         self.matches.push(J::Obj(row));
-        Ok(())
+        Ok(Fit::Added)
     }
 }
 
@@ -340,36 +366,49 @@ fn by_declaration(
 ) -> Result<(J, Vec<Record>), Reason> {
     let title = J::str(wanted.title.as_str());
     let only = wanted.collection.as_ref().map(|name| query.without_tables(name)).transpose()?.map(|named| named.id);
-    let mut not_set_up = 0;
+    let (mut not_set_up, mut incomplete) = (0, 0);
     // Python counts the collections that are files when the caller names none.
     let unsupported = if only.is_none() { query.state.file_titles.len() } else { 0 };
     let mut searched = Vec::new();
-    for Listed { id, manifest, .. } in listed(query, only.as_deref())? {
+    for listed in listed(query, only.as_deref())? {
         let refused = || query.control.refusal(Reason::CollectionShape);
-        let declared = declared(&manifest, query.control).ok_or_else(refused)?.filter(|declared| declared.indexed);
+        let declared = declared(&listed, query.control, false).ok_or_else(refused)?.filter(|declared| declared.indexed);
         let Some(Declared { field, details, .. }) = declared else {
             not_set_up += 1;
             continue;
         };
-        let name = header_text(&manifest, "title", query.control).ok_or_else(refused)?;
-        let collection = query.without_tables(&Name::Id(id))?;
+        let name = header_text(&listed.manifest, "title", query.control).ok_or_else(refused)?;
+        let collection = query.without_tables(&Name::Id(listed.id))?;
         if !query.released_whole(&collection)? {
             return Err(Reason::Governance);
         }
         let read: Vec<&str> =
             collection.natural_key.iter().chain(&details).chain([&field]).map(String::as_str).collect();
-        let plain = |name: &&str| collection.field(name).is_some_and(|spec| spec.references.is_none());
-        let text = collection.field(&field).is_some_and(|spec| spec.kind == Kind::String);
-        if collection.kept != Kept::Summary || !text || !read.iter().all(plain)
-            || title_index(query, &collection.id, &field)?.is_none() || !revised(query, &collection.id, &read)?
+        let referenced = |name: &str| collection.field(name).map(|spec| spec.references.is_some());
+        if collection.kept != Kept::Summary || !collection.field(&field).is_some_and(|spec| spec.kind == Kind::String)
+            || details.iter().chain([&field]).any(|name| referenced(name) != Some(false))
+            || read.iter().any(|name| referenced(name).is_none())
         {
             return Err(Reason::CollectionShape);
+        }
+        // A reference in the key would identify a row of another collection. Python skips the whole register.
+        if collection.natural_key.iter().any(|name| referenced(name) == Some(true))
+            || matches!(collection.stored, Stored::Document)
+            || title_index(query, &collection.id, &field)?.is_none() || !revised(query, &collection.id, &read)?
+        {
+            incomplete += 1;
+            continue;
         }
         searched.push((collection, name, field, details));
     }
 
     if searched.is_empty() {
         let (code, summary) = match (not_set_up, unsupported) {
+            _ if incomplete > 0 => (
+                "TITLE_LOOKUP_INCOMPLETE",
+                "No Records collection set up for exact-title lookup could be checked in full. \
+                 Query one collection with a filter on its title field instead.",
+            ),
             (0, 0) => {
                 let reply = [
                     ("summary", J::str("No Records collections are available to check.")),
@@ -378,11 +417,11 @@ fn by_declaration(
                 ];
                 return Ok((J::obj(reply), Vec::new()));
             }
-            (0, _) => ("TITLE_LOOKUP_UNSUPPORTED", &lookup.unsupported),
-            _ => ("TITLE_LOOKUP_NOT_SET_UP", &lookup.not_set_up),
+            (0, _) => ("TITLE_LOOKUP_UNSUPPORTED", lookup.unsupported.as_str()),
+            _ => ("TITLE_LOOKUP_NOT_SET_UP", lookup.not_set_up.as_str()),
         };
         let reply = [
-            ("summary", J::str(summary.as_str())),
+            ("summary", J::str(summary)),
             ("coverage", J::str("unavailable")),
             ("matches", J::Arr(Vec::new())),
             ("diagnostics", J::obj([("code", J::str(code))])),
@@ -411,8 +450,8 @@ fn by_declaration(
         "Found matching Records rows."
     };
     let reply = [
-        ("summary", J::Str(format!("{said}{}", left_out(not_set_up, unsupported)))),
-        ("coverage", J::str(if not_set_up + unsupported > 0 { "partial" } else { "complete" })),
+        ("summary", J::Str(format!("{said}{}", left_out(not_set_up, unsupported, incomplete)))),
+        ("coverage", J::str(if not_set_up + unsupported + incomplete > 0 { "partial" } else { "complete" })),
         ("matches", J::Arr(page.matches)),
     ];
     Ok((J::obj(reply), page.records))
@@ -454,8 +493,8 @@ enum Reach {
 
 fn reach(query: &Query, listed: Listed, by_names: bool) -> Result<Reach, Reason> {
     let refused = || query.control.refusal(Reason::CollectionShape);
+    let declared = declared(&listed, query.control, by_names).ok_or_else(refused)?;
     let Listed { id, path, source, encoding, view_mode, generation, manifest_hash, manifest, schema } = listed;
-    let declared = declared(&manifest, query.control).ok_or_else(refused)?;
     if !by_names && !declared.as_ref().is_some_and(|declared| declared.indexed) {
         return Ok(Reach::NotSetUp);
     }
@@ -469,10 +508,22 @@ fn reach(query: &Query, listed: Listed, by_names: bool) -> Result<Reach, Reason>
         Some(stored @ Stored::Native(_)) => stored,
         Some(Stored::Document) => return Ok(Reach::Incomplete(title)),
         None => {
-            let published = "SELECT 1 FROM query_projection_mappings WHERE collection_id=?1 AND state='ready' \
-                             UNION ALL SELECT 1 FROM typed_encoding_mappings WHERE collection_id=?1 AND state='ready'";
-            // The store has published what this build cannot read.
-            return if query.exists(published, [&id])? { Err(Reason::TitleNames) } else { Ok(Reach::Incomplete(title)) };
+            // `ready_native_layouts(skip_invalid=True)` discards a missing pair or a changed descriptor.
+            // A sound pair in a format this build cannot read still needs Python.
+            let pair = query.conn.query_row(
+                "SELECT p.plan_json,p.plan_hash,t.layout_json,t.layout_hash FROM query_projection_mappings p \
+                 JOIN typed_encoding_mappings t USING(collection_id) \
+                 WHERE p.collection_id=? AND p.state='ready' AND t.state='ready'",
+                [&id],
+                |row| {
+                    let agrees = |at: usize| -> rusqlite::Result<bool> {
+                        let text: String = row.get(at)?;
+                        Ok(crate::sha256::hex_digest(text.as_bytes()) == row.get::<_, String>(at + 1)?)
+                    };
+                    Ok(agrees(0)? && agrees(2)?)
+                },
+            ).optional().map_err(|error| query.failed(error))?;
+            return if pair == Some(true) { Err(Reason::TitleNames) } else { Ok(Reach::Incomplete(title)) };
         }
     };
     let Schema { fields, natural_key } = serde_json::from_str(&schema).map_err(|_| Reason::CollectionShape)?;
@@ -580,7 +631,7 @@ enum Form {
 /// `title_lookup._name_groups`: the fields whose rows are few enough to show, or that hold titles, and what the reply
 /// says of a value that more rows share, with the place of its collection. The values of a collection stand together.
 fn groups<'a>(
-    page: &Page, scopes: &[Scope], keys: &'a [String], index: &Connection,
+    page: &Page, scopes: &[Scope], keys: &'a [String], index: &Connection, omitted: &mut HashSet<usize>,
 ) -> Result<(Vec<Group<'a>>, Vec<(usize, J)>), Reason> {
     let lost = |_: rusqlite::Error| page.query.control.refusal(Reason::TitleNames);
     let mut counted =
@@ -590,6 +641,7 @@ fn groups<'a>(
         .map_err(lost)?;
     let (mut groups, mut shared) = (Vec::new(), Vec::<(usize, J)>::new());
     let mut before = HashMap::new();
+    let mut used = 0;
     // A title that starts with a common word is looked for as it is typed first.
     for (key, form) in keys.iter().zip([Form::Spelled, Form::Short]) {
         let fields = counted
@@ -603,7 +655,7 @@ fn groups<'a>(
             let scope = &scopes[at];
             let known = matches!(scope.by, By::Names) && scope.names().any(|name| name == field);
             // Each row with the whole title has the form without the article too, so an equal count adds no row.
-            if !known || before.insert((at, field.clone()), rows) == Some(rows) {
+            if omitted.contains(&at) || !known || before.insert((at, field.clone()), rows) == Some(rows) {
                 continue;
             }
             if flags != 0 || rows <= MAX_ROWS {
@@ -615,8 +667,8 @@ fn groups<'a>(
             while let Some(row) = found.next().map_err(lost)? {
                 let spelling = J::Str(row.get(0).map_err(lost)?);
                 size += wire_bytes(&spelling);
-                if size > page.lookup.page_bytes {
-                    return Err(Reason::TitleNames);
+                if used + size > page.lookup.page_bytes {
+                    break;
                 }
                 spellings.push(spelling);
             }
@@ -628,6 +680,19 @@ fn groups<'a>(
                     ("column", J::str(field.as_str())), ("op", J::str("in")), ("value", J::Arr(spellings)),
                 ])])),
             ]);
+            // A non-empty array costs two extra bytes per item, including the brackets.
+            let cost = wire_bytes(&value) + 2;
+            if used + size > page.lookup.page_bytes || used + cost > page.lookup.page_bytes {
+                omitted.insert(at);
+                shared.retain(|(other, prior)| {
+                    if *other == at {
+                        used -= wire_bytes(prior) + 2;
+                    }
+                    *other != at
+                });
+                continue;
+            }
+            used += cost;
             let place = shared.iter().rposition(|(other, _)| *other == at).map_or(shared.len(), |last| last + 1);
             shared.insert(place, (at, value));
         }
@@ -741,7 +806,8 @@ fn by_names(
     let only = wanted.collection.as_ref().map(|name| chosen(query, name)).transpose()?;
     // Python counts the collections that are files when the caller names none.
     let mut unchecked = if only.is_none() { query.state.file_titles.len() } else { 0 };
-    let (mut behind, mut undeclared, mut unread) = (false, false, Vec::new());
+    let (mut behind, mut undeclared, mut unread) = (false, false, BTreeMap::new());
+    let mut checked = HashSet::new();
     let mut scopes: Vec<Scope> = Vec::new();
     for listed in listed(query, only.as_deref())? {
         let standing = *coverage.collections.get(&listed.id).ok_or(Reason::TitleNames)?;
@@ -749,64 +815,87 @@ fn by_names(
         // search, however the index stands to the collection.
         let held = matches!(standing, Standing::Current | Standing::Behind);
         let by_names = standing == Standing::Current && !keys.is_empty();
+        let id = listed.id.clone();
         let reached = reach(query, listed, by_names)?;
         let whole = matches!(reached, Reach::Read(_)) && (by_names || held && keys.is_empty());
-        if !whole {
+        if whole {
+            checked.insert(scopes.len());
+        } else {
             unchecked += 1;
             behind |= standing == Standing::Behind && !keys.is_empty();
             undeclared |= standing == Standing::Uncovered && matches!(reached, Reach::NotSetUp);
         }
         match reached {
             Reach::Read(scope) => scopes.push(*scope),
-            Reach::Incomplete(title) => unread.push(format!("\"{title}\"")),
+            Reach::Incomplete(title) => {
+                unread.insert(id, title);
+            }
             Reach::NotSetUp => {}
         }
     }
 
     let mut page = Page { query, lookup, matches: Vec::new(), records: Vec::new(), size: 0 };
-    let (groups, shared) = groups(&page, &scopes, &keys, index)?;
-    let (sharing, shared): (Vec<usize>, Vec<J>) = shared.into_iter().unzip();
-    let shared = J::Arr(shared);
-    page.size = wire_bytes(&shared);
-    if page.size > lookup.page_bytes {
-        return Err(Reason::TitleNames);
-    }
-    let mut hits = BTreeMap::new();
-    for (at, scope) in scopes.iter().enumerate() {
-        if let By::Title { field, index } = &scope.by {
-            for row_id in scope.titled(query, *index, title, limit + 1)? {
-                hits.insert((Form::Typed, at, row_id), field.clone());
+    let mut omitted = HashSet::new();
+    let (mut groups, mut shared) = groups(&page, &scopes, &keys, index, &mut omitted)?;
+    // `title_lookup._name_page` drops a whole collection, including its earlier matches and release records.
+    // Re-rank from the start: a group past the previous page boundary can now contribute a row.
+    'retry: loop {
+        groups.retain(|group| !omitted.contains(&group.scope));
+        shared.retain(|(at, _)| !omitted.contains(at));
+        page.matches.clear();
+        page.records.clear();
+        page.size = shared.iter().map(|(_, item)| wire_bytes(item) + 2).sum::<usize>().max(2);
+        let mut hits = BTreeMap::new();
+        for (at, scope) in scopes.iter().enumerate() {
+            if omitted.contains(&at) {
+                continue;
+            }
+            if let By::Title { field, index } = &scope.by {
+                for row_id in scope.titled(query, *index, title, limit + 1)? {
+                    hits.insert((Form::Typed, at, row_id), field.clone());
+                }
             }
         }
+        named(query, &scopes, &groups, index, title, limit + 1, &mut hits)?;
+        let mut statements = HashMap::new();
+        for ((form, at, row_id), field) in hits.iter().take(limit) {
+            let Scope { collection, title: name, details, by } = &scopes[*at];
+            let statement = match statements.entry(*at) {
+                Entry::Occupied(held) => held.into_mut(),
+                Entry::Vacant(free) => free.insert(query.whole_row(collection)?),
+            };
+            // An index cannot outlive the row's own value.
+            let holds = |text: &str| match by {
+                By::Title { .. } => text == title,
+                By::Names => {
+                    rules.keys(text).is_ok_and(|held| {
+                        let now = match keys.first() {
+                            _ if text == title => Form::Typed,
+                            Some(key) if held.contains(key) => Form::Spelled,
+                            _ => Form::Short,
+                        };
+                        now == *form && held.iter().any(|key| keys.contains(key))
+                    })
+                }
+            };
+            let hit = Hit { row_id: *row_id, field, named: true };
+            let drop = match page.add(collection, name, details, statement, &hit, holds)? {
+                Fit::Added => continue,
+                Fit::TooLarge => *at,
+                Fit::Displaced => shared.last().ok_or(Reason::TitleNames)?.0,
+            };
+            omitted.insert(drop);
+            continue 'retry;
+        }
+        // A fitting prefix still needs Python's cursor.
+        if hits.len() > limit {
+            return Err(Reason::TitleNames);
+        }
+        break;
     }
-    named(query, &scopes, &groups, index, title, limit + 1, &mut hits)?;
-    // The next page needs a cursor that only Python can make.
-    if hits.len() > limit {
-        return Err(Reason::TitleNames);
-    }
-    let mut statements = HashMap::new();
-    for ((form, at, row_id), field) in &hits {
-        let Scope { collection, title: name, details, by } = &scopes[*at];
-        let statement = match statements.entry(*at) {
-            Entry::Occupied(held) => held.into_mut(),
-            Entry::Vacant(free) => free.insert(query.whole_row(collection)?),
-        };
-        // An index cannot outlive the row's own value.
-        let holds = |text: &str| match by {
-            By::Title { .. } => text == title,
-            By::Names => {
-                rules.keys(text).is_ok_and(|held| {
-                    let now = match keys.first() {
-                        _ if text == title => Form::Typed,
-                        Some(key) if held.contains(key) => Form::Spelled,
-                        _ => Form::Short,
-                    };
-                    now == *form && held.iter().any(|key| keys.contains(key))
-                })
-            }
-        };
-        page.add(collection, name, details, statement, &Hit { row_id: *row_id, field, named: true }, holds)?;
-    }
+    unchecked += omitted.intersection(&checked).count();
+    let (sharing, shared): (Vec<usize>, Vec<J>) = shared.into_iter().unzip();
+    let shared = J::Arr(shared);
     for at in sharing {
         page.names(&scopes[at].collection);
     }
@@ -833,14 +922,21 @@ fn by_names(
         if undeclared {
             said += " For stored collections outside the index, declare title_lookup with an index on the title.";
         }
-        // Worth a name only when nothing was found, for some collections can never be read whole here.
-        if !found && !shares && !unread.is_empty() {
+        // Only omissions discovered during the search are named beside a match.
+        if found || shares {
+            unread.clear();
+        }
+        for &at in &omitted {
+            let scope = &scopes[at];
+            unread.insert(scope.collection.id.clone(), scope.title.clone());
+        }
+        if !unread.is_empty() {
             let more = unread.len().saturating_sub(NAMED);
-            unread.truncate(NAMED);
+            let names: Vec<_> = unread.values().take(NAMED).map(|name| format!("\"{name}\"")).collect();
             let more = if more > 0 { format!(" and {more} more") } else { String::new() };
             said += &format!(
                 " Search {}{more} directly: call query_records with the collection, a filter and only the columns needed.",
-                unread.join(", ")
+                names.join(", ")
             );
         }
     }
@@ -848,7 +944,7 @@ fn by_names(
         said += " The name index skips long text and links. Only declared title indexes can find titles over 300 \
                  characters or made only of signs, using their exact spelling.";
     }
-    let covered = match (unchecked, scopes.is_empty()) {
+    let covered = match (unchecked, scopes.len() == omitted.len()) {
         (0, _) => "complete",
         (_, false) => "partial",
         (_, true) => "unavailable",

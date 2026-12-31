@@ -14,7 +14,8 @@ use serde::Deserialize;
 use crate::fold;
 use crate::loose::{self, key_of, stem_of, Files, Title};
 use crate::protocol::{Reason, Record};
-use crate::read::Reader;
+use crate::read::{steady_file, Reader};
+use crate::sha256;
 use crate::silence::Silence;
 use crate::store::Control;
 
@@ -74,7 +75,7 @@ struct Waiting {
     title: OnceCell<Title>,
 }
 
-type Manifest = (i64, Option<String>);
+type LoosePage = (i64, Option<String>);
 
 /// Paths by the name that a lookup asks for.
 type Named<'a> = HashMap<&'a str, Vec<&'a str>>;
@@ -93,8 +94,8 @@ pub struct Links<'a> {
     loose_stems: Named<'a>,
     loose_titles: Named<'a>,
     loose_unread: Vec<(&'a str, Option<String>)>,
-    /// Each manifest that a link named: the generation of its collection and its title.
-    manifests: RefCell<HashMap<String, Option<Manifest>>>,
+    /// A named file's release revision and its title from the same bytes.
+    loose_pages: RefCell<HashMap<String, Option<LoosePage>>>,
     found: HashMap<String, Found>,
     /// Each file name's pages by `fold::name_key`, read when a link first gets as far as Obsidian's rule.
     names: Option<HashMap<String, Vec<String>>>,
@@ -122,7 +123,7 @@ impl<'a> Links<'a> {
             loose_stems: by_name(files.paths().map(|path| (stem_of(path), path))),
             loose_titles: by_name(files.titles()),
             loose_unread: files.unread(&|| !control.late())?,
-            manifests: RefCell::default(),
+            loose_pages: RefCell::default(),
             found: HashMap::new(),
             names: None,
         };
@@ -159,31 +160,51 @@ impl<'a> Links<'a> {
     pub fn show(&mut self, body: &str, titled: bool) -> Result<Shown, Reason> {
         let spans = links_of(body)?;
         let mut named = HashSet::new();
+        let mut pictures = BTreeSet::new();
+        let mut code = None;
         let mut pieces = String::new();
         let mut cursor = 0;
         let mut decided = BTreeSet::new();
         for (start, end) in spans {
             self.control.stop_reason().map_or(Ok(()), Err)?;
             let inner = &body[start + 2..end - 2];
-            let target = strip(inner.split_once('|').map_or(inner, |(target, _)| target));
-            // Python reads code in a target as blanks for the pictures, and as written for the title.
-            if target.contains('`') {
-                return Err(Reason::PageUnported);
-            }
-            let page = strip(target.split('#').next().unwrap_or_default());
+            let literal = inner.split_once('|').map_or(inner, |(target, _)| target);
+            let target = strip(literal);
+            let (key, anchor) = page_key(target);
+            let masked_page;
+            let (page, picture_key) = if target.contains('`') {
+                // A code span can hide a pipe or an anchor. Picture pointers read past the hidden mark,
+                // while the title rewrite still sees it in the stored text.
+                let masked = match &code {
+                    Some(masked) => masked,
+                    None if titled && origins(body).is_empty() => code.insert(without_code(body)),
+                    None => return Err(Reason::PageUnported),
+                };
+                if masked[start + 2..start + 2 + literal.len()].contains(&b'`') {
+                    return Err(Reason::PageUnported);
+                }
+                masked_page = target_in(body, masked, (start, end));
+                (masked_page.as_str(), page_key(&masked_page).0)
+            } else {
+                (strip(target.split('#').next().unwrap_or_default()), key.clone())
+            };
             if !page.is_empty() && named.insert(page.to_owned()) && named.len() > self.rules.budget {
                 return Err(Reason::PageUnported);
             }
-            let (key, anchor) = page_key(target);
-            let found = self.resolve(&key)?;
-            for path in found.paths() {
-                if decided.insert(path.clone()) && self.picture(path)? {
+            for path in self.resolve(&picture_key)?.paths() {
+                if pictures.insert(path.clone()) && self.picture(path)? {
                     return Err(Reason::PageUnported);
                 }
+                decided.insert(path.clone());
             }
+            if !titled {
+                continue;
+            }
+            let found = self.resolve(&key)?;
+            decided.extend(found.paths().iter().cloned());
             let Found::One(path) = found else { continue };
             // The title of a replaced Source can hold what its successor leaves out.
-            if !titled || self.silence.covers(&path) {
+            if self.silence.covers(&path) {
                 continue;
             }
             let Some(title) = self.title(&path)? else { continue };
@@ -207,8 +228,8 @@ impl<'a> Links<'a> {
     }
 
     fn record(&self, path: String) -> Result<Record, Reason> {
-        let revision = match self.manifest(&path)? {
-            Some((generation, _)) => generation,
+        let revision = match self.loose_page(&path)? {
+            Some((revision, _)) => revision,
             None => self
                 .conn
                 .query_row("SELECT revision FROM store_pages WHERE path = ?", [&path], |row| row.get(0))
@@ -228,7 +249,7 @@ impl<'a> Links<'a> {
     /// The page's title as the resolver holds it. The catalogue's title leaves out an origin comment and the
     /// resolver's does not, so a page with one is read from its bytes.
     fn title(&self, path: &str) -> Result<Option<String>, Reason> {
-        if let Some((_, title)) = self.manifest(path)? {
+        if let Some((_, title)) = self.loose_page(path)? {
             return Ok(title.map(|title| strip(&title).to_owned()).filter(|title| !title.is_empty()));
         }
         let (title, body): (Option<String>, Option<Vec<u8>>) = self
@@ -331,30 +352,56 @@ impl<'a> Links<'a> {
         }
     }
 
-    /// The generation and the title of a collection's manifest, which Python reads from its file. None for another file.
-    fn manifest(&self, path: &str) -> Result<Option<Manifest>, Reason> {
-        if !self.loose_paths.contains_key(key_of(path)) {
+    /// The record and title of a file that the resolver reads from disk.
+    fn loose_page(&self, path: &str) -> Result<Option<LoosePage>, Reason> {
+        if !self.loose_paths.get(key_of(path)).is_some_and(|paths| paths.contains(&path)) {
             return Ok(None);
         }
-        if let Some(read) = self.manifests.borrow().get(path) {
+        if let Some(read) = self.loose_pages.borrow().get(path) {
             return Ok(read.clone());
         }
-        let read = match self.reader.manifest_file(path)? {
-            Some((bytes, _, generation)) => {
-                Some((generation, loose::display_of_bytes(path, &bytes, &|| !self.control.late())?))
-            }
-            None => None,
+        let source = match self.reader.manifest_file(path)? {
+            Some((bytes, _, generation)) => Some((bytes, generation)),
+            None => self.catalogued_file(path)?,
         };
-        self.manifests.borrow_mut().insert(path.to_owned(), read.clone());
+        let read = source
+            .map(|(bytes, revision)| {
+                let title = loose::display_of_bytes(path, &bytes, &|| !self.control.late())?;
+                Ok((revision, title))
+            })
+            .transpose()?;
+        self.loose_pages.borrow_mut().insert(path.to_owned(), read.clone());
         Ok(read)
     }
 
-    /// The files outside the store that Python counts under a name beside the stored pages. Of these the engine knows a
-    /// collection's manifest, and any other refuses.
+    /// The door checks a loose note outside the managed root at the commit that read it. Its catalogue row
+    /// must describe these bytes too, because Python may use either the catalogue or a resident copy for pictures.
+    fn catalogued_file(&self, path: &str) -> Result<Option<(Vec<u8>, i64)>, Reason> {
+        if path.starts_with(self.managed_prefix) || self.waits(path) {
+            return Ok(None);
+        }
+        let indexed: Option<(String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT p.content_hash, CAST(m.value AS INTEGER) FROM pages p JOIN store_meta m ON m.key = 'commit_seq' \
+                 WHERE p.path = ? AND p.in_vault = 1 AND p.file_type IS NOT NULL \
+                 AND NOT EXISTS (SELECT 1 FROM store_pages s WHERE s.path = p.path)",
+                [path],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(self.fail(Reason::StoreError))?;
+        let Some((hash, revision)) = indexed else { return Ok(None) };
+        let root = self.reader.state.loose_rule().root;
+        let file = steady_file(root, path).filter(|(bytes, _)| sha256::hex_digest(bytes) == hash);
+        Ok(file.map(|(bytes, _)| (bytes, revision)))
+    }
+
+    /// The files outside the store that Python counts under a name beside the stored pages.
     fn beside(&self, files: &Named, name: &str) -> Result<BTreeSet<String>, Reason> {
         let mut found = BTreeSet::new();
         for path in files.get(name).into_iter().flatten() {
-            self.manifest(path)?.ok_or(Reason::PageUnported)?;
+            self.loose_page(path)?.ok_or(Reason::PageUnported)?;
             found.insert((*path).to_owned());
         }
         Ok(found)
@@ -578,13 +625,14 @@ pub(crate) fn targets(body: &str) -> Result<Vec<String>, Reason> {
         return Ok(Vec::new());
     }
     let masked = without_code(body);
-    let page = |(start, end): Span| {
-        let (from, inner) = (start + 2, &body[start + 2..end - 2]);
-        let read = |(at, letter): (usize, char)| if masked[from + at] == b' ' { ' ' } else { letter };
-        let target: String = inner.char_indices().map(read).take_while(|letter| !matches!(letter, '|' | '#')).collect();
-        strip(&target).to_owned()
-    };
-    Ok(links.into_iter().map(page).collect())
+    Ok(links.into_iter().map(|span| target_in(body, &masked, span)).collect())
+}
+
+fn target_in(body: &str, masked: &[u8], (start, end): Span) -> String {
+    let (from, inner) = (start + 2, &body[start + 2..end - 2]);
+    let read = |(at, letter): (usize, char)| if masked[from + at] == b' ' { ' ' } else { letter };
+    let target: String = inner.char_indices().map(read).take_while(|letter| !matches!(letter, '|' | '#')).collect();
+    strip(&target).to_owned()
 }
 
 /// Each `<!-- exomem-origin` comment at its longest: to the first `-->`, else to the end (`provenance.reserved_spans`).

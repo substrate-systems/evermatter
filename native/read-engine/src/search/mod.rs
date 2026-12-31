@@ -33,7 +33,7 @@ mod pointers;
 mod preview_links;
 pub mod query;
 mod question_text;
-pub use question_text::prove as prove_text;
+pub use question_text::{casefold as fold_case, prove as prove_text};
 pub mod rank;
 mod referents;
 mod refusal;
@@ -635,6 +635,7 @@ fn arguments(args: &Value, default_limit: i64) -> Result<Asked, Reason> {
                         ("categories" | "kinds", Value::Array(values)) if values.is_empty() => {}
                         ("rerank", Value::Bool(false)) => asked.never_rerank = true,
                         ("rerank", Value::Bool(true)) => return Err(Reason::Reranker),
+                        ("mode", Value::String(mode)) if mode == "hybrid" => {}
                         ("scope", Value::String(scope)) if scope == "vault" => asked.vault = true,
                         ("scope", Value::String(scope)) if scope == "kb" => {}
                         // A client with an older list of the arguments still sends `file_types` here.
@@ -691,6 +692,7 @@ struct Ranks {
     keyword: HashMap<String, i64>,
     vector: HashMap<String, (i64, f32)>,
     clip: HashMap<String, (i64, f32)>,
+    unstated: HashSet<String>,
     expansion: graph::Expansion,
 }
 
@@ -1377,10 +1379,6 @@ impl Run<'_> {
         self.lift(&mut selected, &leading, sure, eligible, |path| hit(path, None))?;
         self.cite(field, &mut selected, eligible, hit)?;
         selected.truncate(query.shown);
-        // Such a hit states the places and the scores that it ranked by.
-        if query.full && !selected.iter().all(|held| lane.states(&held.path) && clip.states(&held.path)) {
-            return Err(Reason::VectorLane);
-        }
         let scored = |lane: &Lane| -> Result<HashMap<String, (i64, f32)>, Reason> {
             let row = |path: &String| lane.best.get(path).ok_or(Reason::VectorLane);
             lane.ranking.iter().zip(1..).map(|(path, at)| Ok((path.clone(), (at, row(path)?.1)))).collect()
@@ -1390,6 +1388,7 @@ impl Run<'_> {
             keyword: places(keyword),
             vector: scored(lane)?,
             clip: scored(clip)?,
+            unstated: selected.iter().filter(|hit| query.full && !(lane.states(&hit.path) && clip.states(&hit.path))).map(|hit| hit.path.clone()).collect(),
             expansion,
         };
         Ok((selected, ranks))
@@ -1791,8 +1790,8 @@ impl Run<'_> {
         let most = if continued { usize::MAX } else { pagination::release_limit(query.asked) };
         let order = fused(selected.len(), self.found.len(), most);
         let (cut, order, selected) = self.cut(order, selected);
-        // A vault without collections says nothing of citations.
-        let kept = !selected.is_empty() && reader.has_table("collections")? && reader.has_table("collection_manifests")?;
+        // A missing citation table leaves the whole search to Python.
+        let kept = !selected.is_empty();
         let citations = if kept { Some(Citations::open(reader.conn, reader.control)?) } else { None };
         let mut links = links::Links::new(reader, pages.silence()?, pages.behind()?, &search.passages).with_files();
         let rest = reader.state.surface.kind == "rest";
@@ -1827,6 +1826,8 @@ impl Run<'_> {
             };
             let pointed = pointed.next().ok_or(Reason::StoreError)?;
             let Selected { path, page, stored, shown: Shown { excerpt, passage, said, .. }, seen, scene, lender } = held;
+            // Only hits on this page publish their places and scores.
+            if ranks.unstated.contains(path) { return Err(Reason::VectorLane); }
             let id = identity(reader, path)?;
             let named = if rest {
                 J::str(path)

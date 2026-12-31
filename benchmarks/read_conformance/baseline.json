@@ -128,6 +128,7 @@
   "records-sum-unknown-column@nested",
   "records-sum@nested",
   "records-title",
+  "records-title-cherokee-case",
   "records-title-collection-without-titles",
   "records-title-collection-without-titles@nested",
   "records-title-in-governed-vault",

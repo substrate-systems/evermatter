@@ -40,12 +40,12 @@ pub(super) fn refusal(
     let (state, page) = (reader.state, admitted.page.as_str());
     let reason = if no_path(page) {
         if !page.is_empty() {
-            plain(page)?;
+            plain(page, state)?;
             unnamed(reader, admitted)?;
         }
         "Memory identifier is unavailable.".to_owned()
     } else {
-        plain(page)?;
+        plain(page, state)?;
         nowhere(reader, page)?;
         unnamed(reader, admitted)?;
         // `get_page.missing_path_for`: the caller's own spelling, with the extension.
@@ -71,11 +71,18 @@ pub(super) fn refused(request: &Request, reply: J, revision: Option<i64>) -> Rep
 }
 
 /// Python takes the name for nothing but a name, and says it again as it is. It collapses the spaces of a refusal's
-/// text, and it gives no extension to a name that has a dot.
-fn plain(page: &str) -> Result<(), Reason> {
+/// text, and a dotted file needs an explicit `.md` to keep the ordinary Markdown lookup.
+fn plain(page: &str, state: &State) -> Result<(), Reason> {
     let named = page.strip_suffix(".md").unwrap_or(page);
-    let plain = |segment: &str| segment == ".." || (super::plain_segment(segment) && !segment.contains('.'));
-    if named.contains("  ") || !named.split('/').all(|segment| plain(segment) && segment.len() <= LONGEST_NAME) {
+    let plain = |segment: &str| segment == ".." || super::plain_segment(segment);
+    let mut segments = named.rsplit('/');
+    let leaf = segments.next().unwrap_or_default();
+    let dotted = page.ends_with(".md") && !no_path(page) && !leaf.starts_with('_') && super::plain_file(leaf, state);
+    if named.contains("  ")
+        || leaf.len() > LONGEST_NAME
+        || !(plain(leaf) || dotted)
+        || !segments.all(|segment| plain(segment) && segment.len() <= LONGEST_NAME)
+    {
         return Err(Reason::NameUnresolved);
     }
     Ok(())
@@ -97,7 +104,7 @@ fn unnamed(reader: &Reader, admitted: &Admitted) -> Result<(), Reason> {
     let bare = !named.contains('/');
     if !reader.paths("SELECT path FROM wikilink_keys WHERE title_key = ?", &title)?.is_empty()
         || (bare && !reader.paths("SELECT path FROM wikilink_keys WHERE stem_key = ?", stem)?.is_empty())
-        || left(reader, named, stem)?
+        || left(reader, named)?
         || (bare && identifies(reader, named)?)
     {
         return found;
@@ -117,19 +124,22 @@ fn unnamed(reader: &Reader, admitted: &Admitted) -> Result<(), Reason> {
 }
 
 /// Whether a page left a path with this name or this file name (`vault.prior_path_pages`, `vault.prior_stem_pages`).
-/// It counts a page that is gone since, and one that left the file name in another folder: both are Python's to judge.
-fn left(reader: &Reader, named: &str, stem: &str) -> Result<bool, Reason> {
+/// Only a bare name asks the prior-stem index. A candidate's liveness and visibility are still Python's to judge.
+fn left(reader: &Reader, named: &str) -> Result<bool, Reason> {
     // A store that an older build set up has no such table yet, and Python then finds no claim.
     if !reader.has_table("prior_paths")? {
         return Ok(false);
     }
-    let claims = "SELECT EXISTS(SELECT 1 FROM prior_paths WHERE prior_stem = ?1 \
-                  OR prior_path IN (?2, ?2 || '.md', ?3 || ?2, ?3 || ?2 || '.md'))";
-    let managed = reader.state.vault.managed_prefix.as_str();
-    reader
-        .conn
-        .query_row(claims, [stem, named, managed], |row| row.get(0))
-        .map_err(reader.fail(Reason::StoreError))
+    let claim = |row: &rusqlite::Row<'_>| row.get(0);
+    let found = if named.contains('/') {
+        let sql = "SELECT EXISTS(SELECT 1 FROM prior_paths \
+                   WHERE prior_path IN (?1, ?1 || '.md', ?2 || ?1, ?2 || ?1 || '.md'))";
+        reader.conn.query_row(sql, [named, &reader.state.vault.managed_prefix], claim)
+    } else {
+        let sql = "SELECT EXISTS(SELECT 1 FROM prior_paths WHERE prior_stem = ?)";
+        reader.conn.query_row(sql, [named], claim)
+    };
+    found.map_err(reader.fail(Reason::StoreError))
 }
 
 /// Whether the bare name may be an id (`page_names._page_of_stored_id`): a head that some page's id has, or the text of
@@ -138,7 +148,18 @@ fn identifies(reader: &Reader, named: &str) -> Result<bool, Reason> {
     let digits: Vec<char> = named.chars().filter(|c| *c != '-').collect();
     let digit = |c: &char| c.is_ascii_hexdigit() || matches!(c, '_' | '+' | ' ' | 'x' | 'X') || !c.is_ascii();
     if digits.len() == UUID_DIGITS && digits.iter().all(digit) {
-        return Ok(true);
+        if digits.iter().any(|c| !c.is_ascii_hexdigit()) {
+            return Ok(true);
+        }
+        // The UUID parser discards hyphens and emits lower-case hex in the same form as the identity index.
+        let mut id = String::with_capacity(UUID_DIGITS + 4);
+        for (at, digit) in digits.into_iter().enumerate() {
+            if matches!(at, 8 | 12 | 16 | 20) {
+                id.push('-');
+            }
+            id.push(digit.to_ascii_lowercase());
+        }
+        return reader.owners(&id).map(|(_owners, named)| named);
     }
     if named.len() != HEAD_CHARS || !named.chars().all(|c| c.is_ascii_lowercase() || ('2'..='7').contains(&c)) {
         return Ok(false);
@@ -159,6 +180,7 @@ fn nowhere(reader: &Reader, page: &str) -> Result<(), Reason> {
     if page.split('/').any(|segment| super::device_name(segment, state) || skipped(segment)) {
         return Err(Reason::NameUnresolved);
     }
+    let file = format!("{}.md", page.strip_suffix(".md").unwrap_or(page));
     for path in super::spellings(page, state) {
         let below = path.strip_prefix(&state.vault.managed_prefix).unwrap_or(&path);
         // A path in a collection layer can name a row, or a collection that was moved.
@@ -166,11 +188,15 @@ fn nowhere(reader: &Reader, page: &str) -> Result<(), Reason> {
             return Err(Reason::NameUnresolved);
         }
         super::no_symlinks(state, &path)?;
-        if super::present(&root.join(&path))? {
-            return Err(Reason::NameUnresolved);
+        match fs::symlink_metadata(root.join(&path)) {
+            // The name resolver only selects files. A directory at the unsuffixed spelling cannot replace the
+            // Markdown spelling that the direct read opens.
+            Ok(meta) if meta.is_dir() && !path.ends_with(".md") => {}
+            Ok(_) => return Err(Reason::NameUnresolved),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(Reason::VaultLayout),
         }
     }
-    let file = format!("{}.md", page.strip_suffix(".md").unwrap_or(page));
     unspelled_otherwise(reader, state, &file)
 }
 

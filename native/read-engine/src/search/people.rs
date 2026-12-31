@@ -332,6 +332,7 @@ pub(super) fn browse(
         keyword: HashMap::new(),
         vector: HashMap::new(),
         clip: HashMap::new(),
+        unstated: HashSet::new(),
         expansion: graph::Expansion::default(),
     };
     run.render(request, selected, &ranks, window.revision)

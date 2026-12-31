@@ -61,10 +61,13 @@
 {"args": {"include_timings": true, "turn": "What do we know about the harbor tides?"}, "fixture": "open", "id": "recall-with-timings", "op": "recall", "principal": "owner"}
 {"args": {"query": "harbor tide"}, "fixture": "open", "id": "search-query", "op": "search", "principal": "owner"}
 {"args": {"query": "stoneware"}, "fixture": "open", "id": "search-preview-link-cut", "op": "search", "principal": "owner"}
+{"args": {"options": {"mode": "hybrid"}, "query": "stoneware"}, "fixture": "open", "id": "search-preview-link-cut-hybrid", "op": "search", "principal": "owner"}
 {"args": {"query": ""}, "fixture": "open", "id": "search-empty-query", "op": "search", "principal": "owner"}
 {"args": {}, "fixture": "open", "id": "search-no-arguments", "op": "search", "principal": "owner"}
 {"args": {"query": "harbor", "types": ["insight"]}, "fixture": "open", "id": "search-by-type", "op": "search", "principal": "owner"}
 {"args": {"query": "harbor", "tags": ["tides"]}, "fixture": "open", "id": "search-by-tag", "op": "search", "principal": "owner"}
+{"args": {"filters": {"page.updated": {"$gte": "2025-01-01"}}, "query": "harbor"}, "fixture": "open", "id": "search-by-updated-day", "op": "search", "principal": "owner"}
+{"args": {"file_types": ["image"], "filters": {"page.capture_date": {"$gte": "2000-01-01"}}}, "fixture": "open", "id": "search-by-capture-day", "op": "search", "principal": "owner"}
 {"args": {"projects": ["harbor"], "query": "harbor"}, "fixture": "open", "id": "search-by-project", "op": "search", "principal": "owner"}
 {"args": {"limit": 1, "query": "harbor"}, "fixture": "open", "id": "search-limit-one", "op": "search", "principal": "owner"}
 {"args": {"limit": 100000, "query": "harbor"}, "fixture": "open", "id": "search-limit-huge", "op": "search", "principal": "owner"}
@@ -99,6 +102,7 @@
 {"args": {"title": "Breakwater chart"}, "fixture": "open", "id": "records-title", "op": "records", "principal": "owner"}
 {"args": {"collection": "Harbor charts", "title": "Inner basin chart"}, "fixture": "open", "id": "records-title-in-one-collection", "op": "records", "principal": "owner"}
 {"args": {"title": "Outer reef chart"}, "fixture": "open", "id": "records-title-no-match", "op": "records", "principal": "owner"}
+{"args": {"title": "\uab70"}, "fixture": "nested", "id": "records-title-cherokee-case", "op": "records", "principal": "owner"}
 {"args": {"collection": "Harbor deliveries", "title": "rope"}, "fixture": "open", "id": "records-title-collection-without-titles", "op": "records", "principal": "owner"}
 {"args": {"collection": "No such collection", "title": "Breakwater chart"}, "fixture": "open", "id": "records-title-missing-collection", "op": "records", "principal": "owner"}
 {"args": {"limit": 1, "title": "Breakwater chart"}, "fixture": "open", "id": "records-title-first-page", "op": "records", "principal": "owner"}

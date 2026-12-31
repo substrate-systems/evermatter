@@ -386,7 +386,10 @@ impl<'a> Pages<'a> {
         let Filed { text, hash, .. } = self.file(path, 0, |_| true)?;
         // The same newlines as `vault.markdown_lf`.
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        let Some((front, _)) = read::split_frontmatter(&text) else { return Ok((None, hash)) };
+        let Some((front, _)) = split_page(&text)? else { return Ok((None, hash)) };
+        if front.is_empty() {
+            return Ok((None, hash));
+        }
         let front = yaml::parse(front, Mode::Frontmatter).map_err(|_| Reason::PageUnported)?;
         Ok(match read::identity(&front, &self.reader.state.names.identity_keys)? {
             Identity::Valid(id) => (Some(id), hash),
@@ -477,15 +480,38 @@ impl<'a> Pages<'a> {
             return Ok(page.page_type.as_deref());
         }
         let front = self.reader.stored_frontmatter(path)?.ok_or(Reason::PageUnported)?;
-        for key in ["name", "description"] {
-            match front.get(key) {
-                // The store keeps an unquoted day as text, and Python reads it as no text at all.
-                Some(Value::String(text)) if dated(text) => return Err(Reason::PageUnported),
-                // `vault_skills.recognise` reads a name without its links.
-                Some(Value::String(text)) if key == "name" && text.contains("[[") => return Err(Reason::PageUnported),
-                Some(Value::String(text)) if !text.trim_matches(space).is_empty() => {}
-                _ => return Ok(None),
+        let (Some(Value::String(name)), Some(Value::String(description))) =
+            (front.get("name"), front.get("description"))
+        else {
+            return Ok(None);
+        };
+        if description.trim_matches(space).is_empty() {
+            return Ok(None);
+        }
+        // JSON has lost the distinction between YAML dates and quoted text. Only a
+        // possible date needs a second parse of the original bytes.
+        if dated(name) || dated(description) {
+            let text = self.owned(path)?.0.replace("\r\n", "\n").replace('\r', "\n");
+            let (header, _) = split_page(&text)?.ok_or(Reason::PageUnported)?;
+            let typed = yaml::parse(header, Mode::Frontmatter).map_err(|_| Reason::PageUnported)?;
+            if !matches!(typed.get("name"), Some(Y::Str(_)))
+                || !matches!(typed.get("description"), Some(Y::Str(_)))
+            {
+                return Ok(None);
             }
+        }
+        // `egress.without_wikilinks` removes the alias too. A removal can close an outer link.
+        static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"\[\[[^\[\]]+\]\]").expect("the fixed wikilink pattern compiles")
+        });
+        let mut rest = Cow::Borrowed(name.as_str());
+        while rest.contains("[[") {
+            self.reader.control.stop_reason().map_or(Ok(()), Err)?;
+            let Cow::Owned(next) = LINK.replace_all(&rest, "") else { break };
+            rest = Cow::Owned(next);
+        }
+        if rest.trim_matches(space).is_empty() {
+            return Ok(None);
         }
         Ok(Some(&self.config.skill_type))
     }
@@ -499,23 +525,27 @@ impl<'a> Pages<'a> {
 
     /// The same, of a page that lends its text to the hit of its Source.
     pub fn lending(&self, path: &str, page: &Page) -> Result<Stored, Reason> {
-        let (source, revision, file) = match self.filed(path)? {
-            Some(filed) => (filed.text.clone(), filed.version, Some(filed.hash.clone())),
+        let (source, revision, file, declared) = match self.filed(path)? {
+            Some(filed) => (filed.text.clone(), filed.version, Some(filed.hash.clone()), false),
             None => {
-                let (source, revision) = self.owned(path)?;
-                (source, revision, None)
+                let (source, revision, declared) = self.owned_page(path)?;
+                (source, revision, None, declared)
             }
         };
-        if source.starts_with('\u{feff}') {
-            return Err(Reason::PageUnported);
-        }
         // `vault.markdown_lf`
         let source = if source.contains('\r') { source.replace("\r\n", "\n").replace('\r', "\n") } else { source };
-        let (front, body) = read::split_frontmatter(&source).unwrap_or(("", source.as_str()));
+        let (front, body) = split_page(&source)?.unwrap_or(("", source.as_str()));
         self.silence()?.admit(front, &self.reader.state.names.identity_keys)?;
-        let lines = yaml::lines(front).ok_or(Reason::PageUnported)?;
-        let names = |key: &str| {
-            lines.clone().any(|line| line.strip_prefix(key).is_some_and(|rest| rest.starts_with(':')))
+        let confidence = &self.passages.confidence;
+        let has_confidence = match yaml::lines(front) {
+            Some(mut lines) => lines.any(|line| {
+                line.strip_prefix(confidence.as_str()).is_some_and(|rest| rest.starts_with(':'))
+            }),
+            // A flow mapping or indented keys defeat the line scan. For an owned page the writer
+            // has already parsed the mapping, including keys that are quoted or escaped.
+            None if file.is_none() => self.reader.stored_frontmatter(path)?
+                .filter(|fields| !fields.is_empty()).ok_or(Reason::PageUnported)?.contains_key(confidence),
+            None => return Err(Reason::PageUnported),
         };
         // Wherever the word stands: a quoted key, or one before a space, is a key too.
         let mut refused = self.config.refuse_keys.iter().chain([&self.config.stopped]);
@@ -523,15 +553,29 @@ impl<'a> Pages<'a> {
             return Err(Reason::PageUnported);
         }
         // Only a page of an extraction can hold words that the extraction withheld.
-        let extraction = page.media_type.is_some() || names(&self.passages.confidence);
-        let searched = if extraction { self.passages.searched(body)? } else { Cow::Borrowed(body) };
+        let extraction = page.media_type.is_some() || has_confidence;
+        let extracted = if page.part { self.passages.part(&source) } else { self.passages.extracted(body)? };
+        let attributed = self.passages.attributed(body);
+        // The spans address the original body. They cannot address a rewritten extraction,
+        // and a second passage from that extraction could show what the excerpt withheld.
+        let searched = if declared {
+            // A second source of prose could reintroduce a key outside the projected body.
+            if extraction || extracted.is_some() || page.part || attributed {
+                return Err(Reason::PageUnported);
+            }
+            declared_body(front, body)?
+        } else if extraction {
+            self.passages.searched(body)?
+        } else if attributed && extracted.is_none() && !page.part {
+            self.prose(path, body)?
+        } else {
+            Cow::Borrowed(body)
+        };
         let shown = searched.trim_matches(space);
-        // The catalogue's text is the worker's own reading of this page: any difference is a page that the
-        // worker reads in another way.
+        // The catalogue is the worker's own reading of this page, including every omission.
         if shown.to_lowercase() != page.body_norm {
             return Err(Reason::PageUnported);
         }
-        let extracted = if page.part { self.passages.part(&source) } else { self.passages.extracted(body)? };
         Ok(Stored {
             text: Text {
                 title_norm: page.title_norm.clone(),
@@ -541,10 +585,59 @@ impl<'a> Pages<'a> {
             revision,
             file,
             cut: searched != body,
-            attributed: self.passages.attributed(body),
+            attributed,
             extracted: extracted.map(str::to_owned),
             body: body.to_owned(),
         })
+    }
+
+    /// `provenance.withheld_prose`. The index knows where a mention in code ends and whether
+    /// the page is a raw capture. Use its positions only on the same body, in Python characters.
+    fn prose<'b>(&self, path: &str, body: &'b str) -> Result<Cow<'b, str>, Reason> {
+        #[derive(Deserialize)]
+        struct Coverage {
+            format: u8,
+            body_length: usize,
+            withheld: Vec<(usize, usize)>,
+        }
+        let held: String = self.column(path, "SELECT structure_json -> 'prose_carriers' FROM pages WHERE path = ?")?;
+        let coverage: Coverage = serde_json::from_str(&held).map_err(|_| Reason::PageUnported)?;
+        if coverage.format != 1 || coverage.body_length != body.chars().count() {
+            return Err(Reason::PageUnported);
+        }
+        if coverage.withheld.is_empty() {
+            return Ok(Cow::Borrowed(body));
+        }
+        let mut text: Vec<char> = body.chars().collect();
+        let mut limit = text.len();
+        // `provenance._carrier_removal` widens a cut on the text left by cuts to its right.
+        for (mut start, mut end) in coverage.withheld.into_iter().rev() {
+            self.reader.control.stop_reason().map_or(Ok(()), Err)?;
+            if start >= end || end > limit {
+                return Err(Reason::PageUnported);
+            }
+            let blank = |c: &char| matches!(c, ' ' | '\t');
+            let line = |at: usize| text[..at].iter().rposition(|&c| c == '\n').map_or(0, |i| i + 1);
+            let after = |at: usize| {
+                let end = at + text[at..].iter().take_while(|c| blank(c)).count();
+                match text.get(end) {
+                    Some('\n') => Some(end + 1),
+                    None => Some(end),
+                    _ => None,
+                }
+            };
+            let first = line(start);
+            if let Some(next) = after(end).filter(|_| text[first..start].iter().all(blank)) {
+                start = first;
+                end = next;
+                if first > 0 && text[line(first - 1)..first - 1].iter().all(blank) {
+                    end = after(end).unwrap_or(end);
+                }
+            }
+            text.drain(start..end);
+            limit = start;
+        }
+        Ok(Cow::Owned(text.into_iter().collect()))
     }
 
     /// The text below a page's front matter, with one kind of line end, and the revision that wrote it. A page whose
@@ -570,8 +663,13 @@ impl<'a> Pages<'a> {
     /// Refuses a page whose front matter holds a key that this port has no rule for, or says that the reading of its
     /// file was stopped.
     pub fn lacks_refused_keys(&self, path: &str) -> Result<(), Reason> {
+        if self.declared(path)? { Err(Reason::PageUnported) } else { Ok(()) }
+    }
+
+    /// The declaration is safe only for a caller that removes its keys before showing any text.
+    fn declared(&self, path: &str) -> Result<bool, Reason> {
         let lacks = self.reader.stored_frontmatter_lacks(path, &self.config.refuse_keys)?;
-        let stopped = self
+        let marked = self
             .reader
             .conn
             .prepare_cached("SELECT instr(coalesce(frontmatter_json, ''), ?) > 0 FROM store_pages WHERE path = ?")
@@ -580,7 +678,21 @@ impl<'a> Pages<'a> {
             })
             .map_err(self.reader.fail(Reason::StoreError))?
             .unwrap_or(false);
-        if lacks && !stopped { Ok(()) } else { Err(Reason::PageUnported) }
+        if lacks && !marked {
+            return Ok(false);
+        }
+        let fields = self.reader.stored_frontmatter(path)?.ok_or(Reason::PageUnported)?;
+        if self.stopped(fields.get("extracted_by"))
+            || self.config.refuse_keys.iter().any(|key| key != "declared_passages" && fields.contains_key(key))
+        {
+            return Err(Reason::PageUnported);
+        }
+        Ok(fields.contains_key("declared_passages"))
+    }
+
+    // Only the extraction engine can mark a stopped reading. The same text in a title is prose.
+    fn stopped(&self, engine: Option<&Value>) -> bool {
+        engine.and_then(Value::as_str).is_some_and(|text| text.contains(&self.config.stopped))
     }
 
     /// Applies the same front matter exclusions to the keys and text selected with a candidate.
@@ -589,17 +701,27 @@ impl<'a> Pages<'a> {
         keys: &[String],
         frontmatter: &str,
     ) -> Result<(), Reason> {
-        if keys.iter().any(|key| self.config.refuse_keys.contains(key))
-            || frontmatter.contains(&self.config.stopped)
-        {
+        if keys.iter().any(|key| self.config.refuse_keys.contains(key)) {
             return Err(Reason::PageUnported);
+        }
+        if frontmatter.contains(&self.config.stopped) {
+            let fields: serde_json::Map<String, Value> =
+                serde_json::from_str(frontmatter).map_err(|_| Reason::PageUnported)?;
+            if self.stopped(fields.get("extracted_by")) {
+                return Err(Reason::PageUnported);
+            }
         }
         Ok(())
     }
 
     /// The bytes and the revision of a page that the store owns.
     fn owned(&self, path: &str) -> Result<(String, i64), Reason> {
-        self.lacks_refused_keys(path)?;
+        let (text, revision, declared) = self.owned_page(path)?;
+        if declared { Err(Reason::PageUnported) } else { Ok((text, revision)) }
+    }
+
+    fn owned_page(&self, path: &str) -> Result<(String, i64, bool), Reason> {
+        let declared = self.declared(path)?;
         if self.reader.superseded(path)? {
             return Err(Reason::PageUnported);
         }
@@ -612,13 +734,17 @@ impl<'a> Pages<'a> {
             })
             .map_err(self.reader.fail(Reason::StoreError))?
             .ok_or(Reason::PageUnported)?;
-        Ok((String::from_utf8(body).map_err(|_| Reason::PageUnported)?, revision))
+        Ok((String::from_utf8(body).map_err(|_| Reason::PageUnported)?, revision, declared))
     }
 
     /// The page's `title` as its front matter writes it, which its chunks start with.
     pub fn written_title(&self, path: &str) -> Result<Option<String>, Reason> {
         let parsed = |text: &str| {
-            let (front, _) = read::split_frontmatter(text).ok_or(Reason::PageUnported)?;
+            let text = text.replace("\r\n", "\n").replace('\r', "\n");
+            let Some((front, _)) = split_page(&text)? else { return Ok(None) };
+            if front.is_empty() {
+                return Ok(None);
+            }
             let front = yaml::parse(front, Mode::Frontmatter).map_err(|_| Reason::PageUnported)?;
             Ok(match front.get("title") {
                 Some(Y::Str(title)) => Some(title.clone()),
@@ -712,6 +838,41 @@ impl<'a> Pages<'a> {
     }
 }
 
+/// `passage_evidence.without_passage_keys`. Even an invalid key block is private up to
+/// the capture heading, or up to the end of the page if that heading is missing.
+fn declared_body<'b>(front: &str, body: &'b str) -> Result<Cow<'b, str>, Reason> {
+    let header = yaml::parse(front, Mode::Frontmatter).map_err(|_| Reason::PageUnported)?;
+    if !read::captured_source(&header)? {
+        return Ok(Cow::Borrowed(body));
+    }
+    let head = body.split_once("## Capture\n\n").map_or(body, |(head, _)| head);
+    let Some(start) = head.find("## Passage keys\n\n```json\n") else { return Ok(Cow::Borrowed(body)) };
+    if start != 0 && !head[..start].ends_with('\n') {
+        return Ok(Cow::Borrowed(body));
+    }
+    Ok(Cow::Owned(format!("{}{}", &body[..start], &body[head.len()..])))
+}
+
+/// `vault._FM_PATTERN` on LF text. A single byte-order mark belongs to the opening fence
+/// alone. Without a fence it is part of the prose. An unfinished header could hide metadata.
+fn split_page(text: &str) -> Result<Option<(&str, &str)>, Reason> {
+    let marked = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if let Some(after) = marked.strip_prefix("---\n") {
+        // Empty YAML can share the opening newline or have one blank line of its own.
+        if let Some(rest) = after.strip_prefix('\n').unwrap_or(after).strip_prefix("---") {
+            if rest.is_empty() || rest.starts_with('\n') {
+                let body = rest.strip_prefix('\n').unwrap_or(rest);
+                return Ok(Some(("", body.strip_prefix('\n').unwrap_or(body))));
+            }
+        }
+        return read::split_frontmatter(marked).map(Some).ok_or(Reason::PageUnported);
+    }
+    if marked.trim_start_matches('\u{feff}').starts_with("---\n") {
+        return Err(Reason::PageUnported);
+    }
+    Ok(None)
+}
+
 /// Whether text of the store may be an unquoted day of the front matter.
 pub fn dated(text: &str) -> bool {
     text.get(..10).is_some_and(|day| rank::calendar_day(day).is_some())
@@ -746,7 +907,7 @@ mod tests {
         for path in ["Base/Records", "Base/Records.md", "Base/Recorde\u{301}s/a.md", "Bäse/Records/a.md", "a.md", "Base/a\\b.md"] {
             assert_eq!(below(path, layer), Some(false), "{path}");
         }
-        for path in ["Base/\u{ff32}ecords/a.md", "Base\u{ff0f}Records/a.md", "Base\\Records/a.md", "Base/\u{13a0}/a.md"] {
+        for path in ["Base/\u{ff32}ecords/a.md", "Base\u{ff0f}Records/a.md", "Base\\Records/a.md", "Base/\u{1c89}/a.md"] {
             assert_eq!(below(path, layer), None, "{path}");
         }
     }
