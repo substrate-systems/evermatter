@@ -1,7 +1,7 @@
 # Vault care
 
 This plugin has no tool for the upkeep of a whole memory: an audit, a repair of many links or names, a move of many
-pages in one plan, a conversion of originals or an export of a collection. The person can do it from another app that is connected to this memory, such as Claude. Say so, and never repair pages
+pages in one plan, a conversion of originals or an export of a collection. The person can do it from another app that is connected to this memory. Say so, and never repair pages
 one by one in its place.
 
 ## Curation

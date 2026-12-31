@@ -527,7 +527,7 @@ HELP = ListHelp(
 
 # --- What this list leaves out ----------------------------------------------------------------
 
-_ANOTHER_APP = "The person can do it from another app that is connected to this memory, such as Claude."
+_ANOTHER_APP = "The person can do it from another app that is connected to this memory."
 
 #: Every operation that no tool of this list carries, under where a person can do it. `PublicSurface` checks at the
 #: start that each operation of the doors is here or is one tool's, so a new operation has to be placed.

@@ -29,7 +29,7 @@ from . import openai_added_tools, public_surface
 from .capabilities import OPENAI_LIST
 
 _CURATE = "evermatter-curate"
-_ELSEWHERE = "The person can do it from another app that is connected to this memory, such as Claude."
+_ELSEWHERE = "The person can do it from another app that is connected to this memory."
 
 _VAULT_CARE = f"""# Vault care
 
@@ -135,7 +135,7 @@ _PASSAGES: dict[str, tuple[tuple[str, str] | tuple[str, str, bool], ...]] = {  #
          "(continue, capture, ingest, research, reflect, merge, review, media)"),
         ("Approve or revoke a procedure, by tool, CLI or a file under `_Approvals`, only when the user asks for that exact "
          "procedure in their own turn.",
-         "This plugin has no tool that approves or revokes one:\nthe person does it from another connected app."),
+         "This plugin has no tool that approves or revokes one:\nthe person does that in a memory on their own computer."),
         ("When none fits, propose a new relation type, or keep the link in prose in the body.",
          "When none fits, keep\nthe link in prose in the body."),
         _whole("`curation.work_item`, `curation.propose`, `curation.preview`", ""),

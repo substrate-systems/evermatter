@@ -69,7 +69,7 @@ The listing of the plugin, the notes to the reviewer and the public documentatio
 
 ### Requirement: The short list publishes every field that it accepts
 
-Each tool of the short list SHALL publish an input schema that names every key it accepts, also inside `options`. A key that the schema does not name SHALL be refused. The row fields of a record or a plan item, and the front matter of a page, belong to the person. Their texts SHALL say so, and the server SHALL check them as it does for every client.
+Each tool of the short list SHALL publish an input schema that names every key it accepts, also inside `options`, except in a field with free keys. A key that the schema does not name SHALL be refused. The row fields of a record or a plan item, and the front matter of a page, belong to the person. Their texts SHALL say so, and the server SHALL check them as it does for every client.
 
 #### Scenario: An unnamed key in a bag
 
@@ -81,9 +81,18 @@ Each tool of the short list SHALL publish an input schema that names every key i
 - **WHEN** a client with the short list changes a column that the person's collection declares
 - **THEN** the change is saved
 
-### Requirement: A grouped tool has one subject and one risk
+### Requirement: A field with free keys is explained
 
-A tool of the short list that covers more than one operation SHALL hold the choice in a field with published values, in words of the request and not as an operation name. It SHALL NOT mix a read with a write, except the trial run of that same write, and SHALL carry the destructive mark when one of its choices can replace or remove something.
+The short list MAY leave the keys of a query, a search filter, the facts of a new entity and a map of references open in the schema. The text of such a field or the help of its tool SHALL explain them.
+
+#### Scenario: An app builds a query
+
+- **WHEN** a client with the short list asks for the help of the tool that takes the query
+- **THEN** the answer explains the keys of the query and names no operation that the list does not hold
+
+### Requirement: An added tool has one subject and one risk
+
+A tool that the short list has and the full list has not SHALL cover one subject. When it covers more than one operation, a field with published values, or the published fields that are sent, SHALL decide which one runs. No field SHALL take the name of an operation as the server spells it. It SHALL NOT mix a read with a write, except the trial run of that same write, and SHALL carry the destructive mark when one of its choices can replace or remove something.
 
 #### Scenario: A choice that is not published
 

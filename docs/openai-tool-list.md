@@ -1,8 +1,8 @@
 # The tool list for ChatGPT and Codex
 
-On Evermatter Cloud, OpenAI's apps get a tool list of their own. Each thing that a person asks for in
-conversation has its own tool there, such as `find_entity`, `move_page` or `change_sharing`. The list has no
-tool that takes the name of an operation.
+On Evermatter Cloud, OpenAI's apps get a tool list of their own. Most things that a person asks for in
+conversation have a clearly named tool there, such as `find_entity`, `move_page` or `change_sharing`. Some tools
+hold a few fixed choices on one subject. The list has no tool that takes the name of an operation.
 
 Every other app on Evermatter Cloud, and every app on a memory that you run yourself, keeps the full list.
 That list has two general tools, `inspect_memory` and `manage_memory`, in addition. They carry the operations
@@ -23,7 +23,7 @@ The address of the memory is the same for all apps, and so is what the memory ho
 A call of an operation that the list leaves out runs nothing. The answer says that this list does not have it, and
 where a person can do it. The list leaves these operations out:
 
-- It changes how the memory is set up. The person can do it from another app that is connected to this memory, such as Claude.
+- It changes how the memory is set up. The person can do it from another app that is connected to this memory.
   `pack.disable`, `pack.enable`, `pack.export`, `pack.install`, `pack.list`, `pack.preview`,
   `pack.upgrade`, `schema.bind_project`, `schema.census`, `schema.diff`, `schema.history`,
   `schema.infer`, `schema.infer_and_save`, `schema.inspect`, `schema.inventory`, `schema.preview`,
@@ -31,7 +31,7 @@ where a person can do it. The list leaves these operations out:
   `schema.resolve_entity_type`, `schema.restore`, `schema.save`, `schema.save_conventions`,
   `schema.save_entity_types`, `schema.save_relations`, `schema.save_roles`, `schema.unbind_project`,
   `schema.validate`, `schema.validate_document`.
-- It is upkeep of the whole memory. The person can do it from another app that is connected to this memory, such as Claude.
+- It is upkeep of the whole memory. The person can do it from another app that is connected to this memory.
   `curation.apply`, `curation.apply_compensation`, `curation.preview`, `curation.propose`,
   `curation.propose_compensation`, `curation.relocate`, `curation.resume`, `curation.revert`,
   `curation.status`, `curation.work_item`, `governance.backfill_commit`,
@@ -43,7 +43,7 @@ where a person can do it. The list leaves these operations out:
   `maintenance.reconcile`, `maintenance.rewrite_identity`, `maintenance.rollback_identity`,
   `maintenance.structured_files`, `maintenance.tag_variants`, `maintenance.unit_reference_resolve`,
   `plans.rebaseline`, `records.rebaseline`, `writer.status`.
-- The person can do it from another app that is connected to this memory, such as Claude.
+- The person can do it from another app that is connected to this memory.
   `connections.context`, `connections.graph_context`, `connections.resolve_relation`,
   `connections.suggest_relations`, `files.append`, `files.folders`, `files.overview`,
   `files.revert_reclassification`, `governance.vocabulary_request`, `governance.vocabulary_status`,

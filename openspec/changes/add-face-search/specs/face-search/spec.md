@@ -49,7 +49,7 @@ On a Cloud or hosted deployment, faces SHALL be unavailable for every account un
 
 ### Requirement: Evermatter Cloud lists no face operation
 
-No tool list on Evermatter Cloud SHALL hold a face operation. There the operator SHALL run `evermatter faces` for the owner of a listed cell. A refusal there SHALL say its true cause without the name of a face operation.
+No tool list on Evermatter Cloud SHALL hold a face operation. There the operator SHALL run `evermatter faces` for the owner of a listed cell. Only a cell that the operator owns SHALL be listed until an owner can agree to faces and delete the face data without the operator. A refusal there SHALL say its true cause without the name of a face operation.
 
 #### Scenario: A cell that the operator lists
 

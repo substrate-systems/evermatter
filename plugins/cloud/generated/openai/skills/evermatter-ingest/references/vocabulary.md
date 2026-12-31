@@ -1,7 +1,7 @@
 # Vocabulary
 
 Types, relations, categories, statuses and domains are entries of the memory's own registries, not lists in this
-skill. This plugin uses the entries and has no tool that adds or changes one. The person can do it from another app that is connected to this memory, such as Claude.
+skill. This plugin uses the entries and has no tool that adds or changes one. The person can do it from another app that is connected to this memory.
 
 - A write that names an unknown type, relation or category is refused, and the refusal lists the entries that fit.
   Take the one that says what is meant.
