@@ -16,12 +16,13 @@ principal, session, scope, token and policy before it changes or releases anythi
 | Commit it after the user confirms | `manage_memory(operation="governance.commit", arguments={"proposal_id": ...})` |
 | Suspend, resume or undo a policy change | `governance.suspend`, `governance.resume`, `governance.undo` |
 | Inspect without changing policy | `inspect_memory(operation="governance.list")`, `governance.explain`, `governance.simulate` |
-| Grant a durable standing access, or withdraw it | `governance.grant_standing`, `governance.revoke_standing` |
+| Propose a durable standing access, or withdraw one | `governance.grant_standing` then `governance.commit`, `governance.revoke_standing` |
 | Preview or commit a governance backfill | `governance.backfill_preview`, `governance.backfill_commit` |
 
-With `propose`, explain the interpretation, scope, consequences, duration and reversal path. Use `commit` only
-after confirmation. Declare a purpose only when the applicable policy or reserved notice calls for one. A grant
-or a purpose declaration never authorizes more than Evermatter's current policy allows. After a refused write,
+With `propose` and `grant_standing`, explain the interpretation, scope, consequences, duration and reversal path.
+Use `commit` only after confirmation: until then nothing has changed and no access is open. Declare a purpose
+only when the applicable policy or reserved notice calls for one. A grant or a purpose declaration never
+authorizes more than Evermatter's current policy allows. After a refused write,
 `inspect_memory(operation="governance.vocabulary_request")` inspects a pending additive request, and
 `governance.vocabulary_status` inspects its activation. Approval belongs to the separate authenticated user
 control surface.

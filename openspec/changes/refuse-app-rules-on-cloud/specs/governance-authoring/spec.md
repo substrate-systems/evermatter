@@ -47,3 +47,18 @@ On a Cloud cell, `list` SHALL name to the owner the stored entries without effec
 - **WHEN** a Cloud cell holds a rule for one app, and the owner calls `list`
 - **THEN** the reply names the rule as an entry without effect and says how to withdraw it
 - **AND** the same `list` outside Cloud mode carries no such mark
+
+### Requirement: A standing grant is reviewed before it opens access
+
+A standing grant that is requested without a grant id SHALL return a proposal under an id that the server makes, and SHALL open no access until the owner commits that proposal. The result SHALL say that nothing is granted yet. When an identical grant is active, the operation SHALL return its id and write nothing. A request that carries an id SHALL work as before.
+
+#### Scenario: A person grants standing access through an app
+
+- **WHEN** the owner calls `governance.grant_standing` with a scope, an audience and a level, and without an id
+- **THEN** the result carries a proposal and the new grant id, and the active policy is unchanged
+- **AND** `governance.commit` of that proposal activates the grant, and `governance.revoke_standing` with that id withdraws it
+
+#### Scenario: The same access is asked for twice
+
+- **WHEN** an active grant already has the requested scopes, audience, level and terms
+- **THEN** the result names that grant, and no proposal and no policy file is written

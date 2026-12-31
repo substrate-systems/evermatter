@@ -13,11 +13,12 @@ import hmac
 import json
 import os
 import re
+import secrets
 import sqlite3
 import time
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
@@ -359,10 +360,7 @@ def _policy_publication_identities(
         b"exomem.governance-policy-generation.v1\0"
         + _canonical_json(identity).encode("utf-8")
     ).digest()[:10]
-    value = (milliseconds << 80) | int.from_bytes(entropy, "big")
-    generation_id = "".join(
-        _CROCKFORD32[(value >> shift) & 31] for shift in range(125, -1, -5)
-    )
+    generation_id = _ulid(milliseconds, entropy)
     authoring_event_id = receipts.critical_event_id(
         {
             "operation": "governance_policy_authoring_review",
@@ -1652,9 +1650,26 @@ def _standing_grant_relative_path(vault_root: Path, raw_grant_id: Any) -> tuple[
     return grant_id, f"grants/{grant_id}.yaml"
 
 
+def _ulid(milliseconds: int, entropy: bytes) -> str:
+    """A ULID from a time and ten bytes of entropy."""
+    value = (milliseconds << 80) | int.from_bytes(entropy, "big")
+    return "".join(_CROCKFORD32[(value >> shift) & 31] for shift in range(125, -1, -5))
+
+
+def _grant_terms(grant: policy_module.StandingGrant | policy_module.ReleaseGrant) -> object:
+    """What a grant opens and to whom, without its id, file, date or reason."""
+    if isinstance(grant, policy_module.ReleaseGrant):
+        return replace(grant, id="", source="", released_at="", why="")
+    return replace(grant, id="", source="")
+
+
 def _standing_grant(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
+    """Write a standing grant under the caller's id, or propose one under a new id for the owner to commit."""
     who = _require_owner(kwargs.get("principal"), vault_root=vault_root)
-    grant_id, rel = _standing_grant_relative_path(vault_root, kwargs.get("grant_id"))
+    now = float(kwargs.get("now", time.time()))
+    proposing = kwargs.get("grant_id") is None
+    grant_id, rel = _standing_grant_relative_path(
+        vault_root, _ulid(int(now * 1000), secrets.token_bytes(10)) if proposing else kwargs["grant_id"])
     reconciliation = reconcile_governance_operations(vault_root)
     if reconciliation["blocked"]:
         raise GovernanceError("GOVERNANCE_BLOCKED", "pending operation needs manual repair")
@@ -1718,6 +1733,26 @@ def _standing_grant(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
             "INVALID_STANDING_GRANT", _canonical_json(list(prospective.findings))
         )
     _refuse_cloud_rules(None, kwargs, lambda: current, lambda: prospective)
+    if proposing:
+        wanted = next(
+            grant for grant in (*prospective.grants, *prospective.release_grants) if grant.id == grant_id)
+        for grant in (*current.grants, *current.release_grants):
+            if _grant_terms(grant) == _grant_terms(wanted):
+                return {"operation": "grant_standing", "status": "active", "grant_id": grant.id,
+                        "outcome": "Already granted, so nothing changed"}
+        opened = (f"the original {kwargs['path']} with its location" if raw_release is not None else
+                  ", ".join(current.scopes[scope_id].name or scope_id for scope_id in document_data["scope_ids"])
+                  + f" up to level {ceiling}")
+        proposal = _proposal(
+            vault_root, principal=who, documents={rel: document}, now=now,
+            intent=str(kwargs.get("intent") or f"Give the audience `{audience}` standing access to {opened}"))
+        return {
+            **proposal, "operation": "grant_standing", "grant_id": grant_id,
+            "outcome": f"Not granted yet: this proposal would give the audience `{audience}` "
+                       f"standing access to {opened}",
+            "next_action": "Tell the person what this opens and to whom. After they agree, call "
+                           "governance.commit with this proposal_id.",
+        }
     transition = kwargs["_selection"]
     result = _yaml_transition(
         vault_root,
@@ -1725,7 +1760,7 @@ def _standing_grant(vault_root: Path, **kwargs: Any) -> dict[str, Any]:
         who=who,
         documents={rel: document},
         direction=_effective_transition_direction(vault_root, {rel: document}),
-        now=float(kwargs.get("now", time.time())),
+        now=now,
     )
     return {**result, "grant_id": grant_id}
 
