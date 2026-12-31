@@ -855,11 +855,8 @@ def _count_edits(
 ) -> list[_IndexEdit]:
     section = index.section(INDEX_COUNTS_HEADER)
     inside = list(index.items(section)) if section is not None else []
-    # A row that a person moved is kept right where it stands, unless the Counts section has one like it.
+    # A row that a person moved is kept right where it stands. A total in the Counts section comes first.
     elsewhere = [item for item in index.items((0, len(index.starts))) if item not in inside]
-    in_section: set[str] = set()
-    # A sentence that goes on below the row is the person's own; a remark under the row is not part of it.
-    whole = {t.map[0] for t in index.structure.tokens if t.type == "paragraph_open" and t.map[1] == t.map[0] + 1}
     edits: list[_IndexEdit] = []
     by_label = {"Notes": notes, "Entities": entities}
     totals = {label: f"- {label}: {sum(counts.values())}" for label, counts in by_label.items() if counts is not None}
@@ -868,9 +865,7 @@ def _count_edits(
         suffix = f" ({parts})" if parts else ""
         totals = {"Sources": f"- Sources: {sum(sources.values())}{suffix}", **totals}
 
-    for number, (line, _, _) in enumerate((*inside, *elsewhere)):
-        if line not in whole:
-            continue
+    for line, _, _ in (*inside, *elsewhere):
         raw = index.line(line)
         replacement = None
         if _SOURCES_TOTAL_LINE.fullmatch(raw):
@@ -879,10 +874,6 @@ def _count_edits(
             replacement = totals.pop(match[1], None)
         elif match := _TYPE_COUNT_LINE.fullmatch(raw):
             counts = by_label[match[2]]
-            if number < len(inside):
-                in_section.add(match[1])
-            elif match[1] in in_section:
-                continue
             if counts is not None and (actual := counts.get(match[3])) is not None:
                 replacement = match[1] + str(actual)
         if replacement is not None and replacement != raw:

@@ -462,7 +462,9 @@ def test_an_index_with_headings_that_a_person_changed_stays_up_to_date(recent: s
     "## Counts\n\n## Totals\n\n- Notes: 1\n- Notes (insight): 1\n",
     "## Countship\n\n- one\n\n## Totals\n\n- Notes: 1\n\n## More\n\n- Notes (insight): 1\n",
     "## Counts\n\n- Notes: 1\n  - without the drafts\n",
-], ids=["longer", "deeper", "own-title", "empty", "other-word", "remark"])
+    "## Counts\n\n- Notes: 1\nDrafts are counted too.\n",
+    "## Counts\n\n- Notes: 1\n- Notes (insight): 1\n\n## Mine\n\n- Notes (insight): 1\n",
+], ids=["longer", "deeper", "own-title", "empty", "other-word", "remark", "text-below", "twice"])
 def test_a_count_row_is_kept_right_where_it_stands(text: str) -> None:
     from evermatter import indexes
 
