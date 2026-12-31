@@ -24,8 +24,8 @@ from test_vault_store_served import call, commit, store_thread
 from evermatter import (
     cell_backup,
     cell_init,
-    cell_lease,
     cell_store,
+    embedded_lease,
     procedure_approval,
     state_paths,
     vault,
@@ -71,7 +71,7 @@ def _contents(root):
         history = db.execute("SELECT * FROM store_audit ORDER BY seq").fetchall()
         assert receipts and head[0] == len(receipts)
     marker = authority.parse_marker(root, authority.read_marker(root))
-    fence = SQLiteLeaseStore(cell_lease.database_path(root)).collection_store_fence(CELL)
+    fence = SQLiteLeaseStore(embedded_lease.database_path(root)).collection_store_fence(CELL)
     assert fence["generation"] == marker["collection_store_fence"]["generation"]
     assert fence["store_id"] == marker["store_id"]
     return pages, records["rows"], records["agent_history"], head, receipts, history, fence["generation"]
@@ -210,7 +210,7 @@ def test_restic_recovers_the_last_store_revision_and_its_fence(tmp_path, jobs, m
         store = state / connection.STORE_FILENAME
         wal = store.with_name(store.name + "-wal")
         assert wal.stat().st_size > 32
-        carried = [store, wal, state / cell_lease.DATABASE_NAME, state / (cell_lease.DATABASE_NAME + "-wal"),
+        carried = [store, wal, state / embedded_lease.DATABASE_NAME, state / (embedded_lease.DATABASE_NAME + "-wal"),
                    state / procedure_approval.KEY_FILENAME,
                    replica.replica_path(mount / "vault")]
         before = {path: _fingerprint(path) for path in carried}
