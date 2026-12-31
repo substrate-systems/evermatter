@@ -196,6 +196,7 @@ from . import retrieval_explain as retrieval_explain_module
 from . import review_context as review_context_module
 from . import review_ids as review_ids_module
 from . import review_state as review_state_module
+from . import save_findings as save_findings_module
 from . import semantic_authoring as semantic_authoring_module
 from . import semantic_contract as semantic_contract_module
 from . import semantic_kinds as semantic_kinds_module
@@ -14651,6 +14652,10 @@ def op_review_memory(
                 "queued saves are visible to the vault owner only",
                 "Ask the owner to check the save, or read the page once it is saved.",
             )
+        if save_findings_module.names_one(ref):
+            from . import save_findings_review
+
+            return save_findings_review.read(vault_root, ref)
         return write_intake.read(vault_root, ref=ref, limit=limit, principal=principal, continuation=continuation)
     if mode == "procedure_approvals":
         return procedure_approval_operation_module.listing(vault_root, limit)
@@ -15279,8 +15284,8 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
     from . import write_intake
     from .cli_ops import OpError
 
-    if isinstance(item_id, str) and context_refs.parse_ref(item_id, write_intake.NAMESPACE):
-        return arguments  # a kept save is on no review queue; the leaf takes its decision itself
+    if context_refs.parse_ref(item_id, write_intake.NAMESPACE) or save_findings_module.names_one(item_id):
+        return arguments  # a kept save or one that its check found wrong is on no review queue; the leaf takes its decision itself
     if context_refs.parse_ref(item_id, attention_module.HOLD_REVIEW_NAMESPACE) is not None:
         # A hold can be on a later page. The keyed triage path rechecks both the reference and its signal.
         ref, sep, version = item_id.rpartition("#")
@@ -15360,7 +15365,7 @@ def op_triage_memory(
         raise ValueError("INVALID_REVIEW_ACTION: overrides is only supported by redeem-save")
     named = item_id if item_id is not None else ref
     if str(action or "").strip().lower() in get_args(write_intake_settle.Decision) and (
-        context_refs.parse_ref(named, write_intake.NAMESPACE) if isinstance(named, str) else None
+        context_refs.parse_ref(named, write_intake.NAMESPACE) or save_findings_module.names_one(named)
     ):
         # Landed and superseded settle here. The person confirms dismissal and not-landed separately.
         others = (until, expected_fingerprint, source_path, decision)

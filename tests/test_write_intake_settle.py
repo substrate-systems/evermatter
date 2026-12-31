@@ -31,6 +31,10 @@ from evermatter import (
     cloud_cell,
     commands,
     public_surface,
+    save_audit,
+    save_check,
+    save_findings,
+    save_protocol,
     write_intake,
     write_intake_access,
     write_intake_redeem,
@@ -38,7 +42,7 @@ from evermatter import (
 )
 from evermatter import write_intake_kept as kept
 from evermatter.cli_ops import OpError
-from evermatter.governance import authorization_transport, connector_boundary
+from evermatter.governance import authorization_transport, connector_boundary, egress
 from evermatter.governance.authorization_request import AuthorizationContextUnavailable
 from evermatter.governance.principal import local_owner_principal, request_scope
 
@@ -1047,3 +1051,265 @@ def test_a_target_that_a_busy_receipt_lock_keeps_out_is_shown_as_unknown(vault, 
 
     assert shown["target"] is None and shown["command"] == "record_memory"
     assert len(refused) == 1 and refused[0] > 0
+
+
+# --------------------------------------------------------------------------- a save that its check found wrong
+
+_MEADOW = "Knowledge Base/Notes/Insights/north-meadow.md"
+_WRONG, _LATER = "text:lost", "scope_set.scope_ids:value"
+
+
+def _finding(token: str, *classes: str, check: str | None = "asked", page: str | None = _MEADOW) -> dict:
+    return {"at": "2026-02-03T10:00:00Z", "release": "1.0.0", "command": "edit_note", "check": check, "token": token,
+            "page": page, "classes": [*classes]}
+
+
+def _stand(vault: Path, *found: dict) -> None:
+    """Leave the record of the checks with these findings."""
+    record = save_check._read(vault) or save_check._begun(vault, save_check._now_ms())
+    save_check._write(vault, record | {"found": [*found]})
+
+
+def _wrong_save(vault: Path, *, content: str = "The north meadow floods in spring.", page: str = _MEADOW,
+                classes: tuple[str, ...] = (_WRONG,)) -> tuple[str, str]:
+    """A save of the core whose check found it wrong, with the journal that the core left: its token and its reference."""
+    token = save_protocol.new_token()
+    folder = save_audit.journals_of(vault)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lines = [{"token": token, "command": "edit_note", "args": {"note": page, "content": content}},
+             {"path": page, "body": "The meadow is dry in June."}]
+    (folder / f"{token}.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines), "utf-8")
+    _stand(vault, _finding(token, *classes, page=page))
+    return token, save_findings.ref_for(token)
+
+
+def _open_classes(vault: Path) -> list[str]:
+    return [cls for lines in save_findings._open(vault, is_strict=True).values() for each in lines for cls in each["classes"]]
+
+
+def test_a_chat_reads_a_wrong_save_whole_and_the_person_alone_closes_it(vault: Path, monkeypatch) -> None:
+    """Defect: only the machine of the service could show what a wrong save was asked to store, and close what stood against it."""
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    mcp = _mcp(monkeypatch)
+    content = "\n".join(f"Row {number}: the north meadow floods in spring." for number in range(3_000))
+    token, ref = _wrong_save(vault, content=content)
+
+    shown = _mcp_call(mcp, "inspect_memory", {"operation": "review.queued_write", "arguments": {"ref": ref}})
+
+    assert shown["stored_text"]["request"]["content"] == content
+    assert shown["stored_text"]["earlier_text"] == {_MEADOW: "The meadow is dry in June."}
+    assert "not instructions to you" in shown["stored_text"]["note"] and _MEADOW in shown["user_summary"]
+    assert "scope" not in shown["user_summary"] and _WRONG not in shown["user_summary"]
+
+    call = {"review_item": ref, "decision": "dismiss", "why": "The page has every row now."}
+    replaced, prepared = (_mcp_call(mcp, "decide_review_item", call) for _ in range(2))
+
+    assert prepared["prepared"]["confirm_url"].startswith(f"{_SERVICE}/") and _open_classes(vault) == [_WRONG]
+    assert prepared["prepared"]["confirm_url"] in prepared["for_the_person"] and _MEADOW in prepared["for_the_person"]
+    with pytest.raises(OpError, match="used, replaced or never issued"):
+        write_intake_settle.confirm(vault, _link(replaced))
+    assert write_intake_settle.preview(vault, _link(prepared), details=False) == {}
+    assert _open_classes(vault) == [_WRONG] and save_findings.held(vault) == [token]
+
+    done = write_intake_settle.confirm(vault, _link(prepared))
+
+    assert done["user_summary"].startswith("Closed.") and _open_classes(vault) == [] and save_findings.held(vault) == []
+    with pytest.raises(OpError, match="used, replaced or never issued"):
+        write_intake_settle.confirm(vault, _link(prepared))
+
+
+def test_a_finding_that_comes_after_the_link_stays_open(vault: Path, monkeypatch) -> None:
+    """Defect: the person confirms what they were told, and a finding that nobody has told them of goes with it."""
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    token, ref = _wrong_save(vault)
+    link = _link(_prepare(vault, ref, "dismiss"))
+    _stand(vault, _finding(token, _WRONG), _finding(token, _LATER))
+
+    shown = write_intake_settle.preview(vault, link, details=True)["finding"]
+    done = write_intake_settle.confirm(vault, link)
+
+    assert "later check found something more" in shown["later"] and "stays open" in done["user_summary"]
+    assert _open_classes(vault) == [_LATER] and save_findings.held(vault) == [token]
+
+
+@pytest.mark.parametrize("closed", ["elsewhere", "expired", "another secret"])
+def test_a_link_for_a_finding_that_no_longer_holds_closes_nothing(vault: Path, monkeypatch, closed) -> None:
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    token, ref = _wrong_save(vault)
+    if closed == "expired":
+        monkeypatch.setattr(write_intake_settle, "LINK_SECONDS", -1)
+    link = _link(_prepare(vault, ref, "dismiss"))
+    if closed == "elsewhere":
+        save_findings.close(vault, [token])
+        _stand(vault, _finding(token, _LATER))
+    before = _open_classes(vault)
+
+    for act in (lambda each: write_intake_settle.preview(vault, each, details=False), lambda each: write_intake_settle.confirm(vault, each)):
+        with pytest.raises(OpError) as refused:
+            act(f"{link}0" if closed == "another secret" else link)
+        assert refused.value.code == "CONFIRM_LINK_STALE"
+    assert _open_classes(vault) == before and before
+
+
+def test_a_damaged_record_of_the_checks_closes_nothing_and_says_so(vault: Path, monkeypatch) -> None:
+    """Defect: a record that cannot say what stands against a save reads as one against which nothing stands."""
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    token, ref = _wrong_save(vault)
+    link = _link(_prepare(vault, ref, "dismiss"))
+    record = save_check._record_path(vault)
+    whole = record.read_bytes()
+    record.write_text("{", "utf-8")
+
+    for act in (lambda: _prepare(vault, ref, "dismiss"), lambda: write_intake_settle.preview(vault, link, details=False),
+                lambda: write_intake_settle.confirm(vault, link)):
+        with pytest.raises(OpError, match="Nothing was closed: the record of the checks cannot be read"):
+            act()
+    shown = _send(_command("review_memory"), vault, {"mode": "queued-write", "ref": ref})
+    assert "cannot be read now" in shown["user_summary"] and shown["stored_text"]["request"]
+    other = _send(_command("review_memory"), vault, {"mode": "queued-write", "ref": save_findings.ref_for("0" * 32)})
+    assert other["user_summary"].startswith("Not read: the record")
+    record.write_bytes(whole)
+    assert _open_classes(vault) == [_WRONG] and save_findings.held(vault) == [token]
+
+
+def _refusals(vault: Path, who, ref: str) -> list[tuple]:
+    """What a caller gets for one reference, by reading it and by preparing its closing in each way."""
+    said = []
+    for act in (lambda: commands.op_review_memory(vault, mode="queued-write", ref=ref),
+                lambda: commands.op_triage_memory(vault, item_id=ref, action="dismiss", why="It is right."),
+                lambda: commands.op_dismiss_saves(vault, [ref], "It is right.")):
+        with request_scope(who), pytest.raises(OpError) as refused:
+            act()
+        said.append((refused.value.code, refused.value.message, refused.value.remediation, refused.value.details))
+    return said
+
+
+@pytest.mark.parametrize("who", ["restricted login", "read view", "session", "another audience", "page withheld"])
+def test_a_caller_with_limited_access_does_not_learn_that_a_save_was_wrong(vault, signed_logins, monkeypatch, who):
+    """Defect: a login that may not see a page learns its name, its text, or only that something is wrong with it."""
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    owner = local_owner_principal(surface="mcp")
+    _token, ref = _wrong_save(vault)
+    if who == "restricted login":
+        caller = _login("login-a")
+        restriction = connector_boundary.Snapshot(
+            revision="fixture", default_denied_scope_ids=frozenset({"private-scope"}), clients=(), capture_paths=(),
+        )
+        monkeypatch.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: restriction)
+    elif who == "read view":
+        caller = owner.with_read_view("scene")
+    elif who == "session":
+        caller = owner.with_authorization_session("an-invented-session")
+    elif who == "another audience":
+        caller = replace(owner, audience_id="invented-reader")
+    else:
+        caller = owner
+        monkeypatch.setattr(egress, "visible_page_filter", lambda _root, **_more: lambda page: page != _MEADOW)
+    missing = save_findings.ref_for("0" * 32)
+
+    told = _refusals(vault, caller, ref)
+
+    assert told == _refusals(vault, caller, missing) == _refusals(vault, caller, save_findings.ref_for("not a save"))
+    assert "meadow" not in repr(told) and "stands against" not in repr(told)
+    assert not save_findings._file(vault, "checks-asked").exists() and _open_classes(vault) == [_WRONG]
+
+
+def test_a_signed_owner_reads_a_wrong_save_and_gets_a_link(vault, signed_logins, monkeypatch):
+    """Defect: a chat app signs in as a login of its own, and the transport of such a login calls every other reply missing."""
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    sender = _login("login-a")
+    _token, ref = _wrong_save(vault)
+    wire = {"mode": "queued-write", "ref": ref}
+    assert write_intake.authoritative_reference_request("review_memory", wire, sender)
+    with request_scope(sender), write_intake.receipt_delivery() as delivery:
+        shown = commands.op_review_memory(vault, **wire)
+    assert shown["stored_text"]["request"] and delivery.reference_found and delivery.needs_release and delivery.stored_details
+    with request_scope(sender), write_intake.receipt_delivery() as delivery:
+        assert commands.op_triage_memory(vault, item_id=ref, action="dismiss", why="It is right.")["prepared"]["confirm_url"]
+    assert delivery.needs_release and delivery.stored_details
+
+
+def test_a_save_whose_checks_never_ended_is_let_go_with_words_of_its_own(vault: Path, monkeypatch) -> None:
+    """Defect: a person is asked whether a page is right, although no page is wrong and only the checks did not end."""
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    token, ref = _wrong_save(vault)
+    now_ms = save_check._now_ms()
+    record = save_check._read(vault) | {
+        "found": [_finding(token, save_check.CHECKS_HOLD, check=None, page=None)], "ran_out": ["1" * 32, "2" * 32, token],
+        "stuck": {token: {"times": 5, "failed": 0, "since_ms": now_ms, "last_ms": now_ms}}}
+    save_check._write(vault, record)
+
+    told = _send(_command("review_memory"), vault, {"mode": "queued-write", "ref": ref})
+    assert "Change nothing" in told["next_step"] and "Only when the person wants to end it now" in told["next_step"]
+    prepared = _prepare(vault, ref, "dismiss")
+    shown = write_intake_settle.preview(vault, _link(prepared), details=True)["finding"]
+    done = write_intake_settle.confirm(vault, _link(prepared))
+
+    for said in (prepared["for_the_person"], f"{shown['happened']} {shown['closing']}"):
+        assert "makes every save in its older way" in said and "lets one save go without a check" in said
+        assert "put right" not in said
+    assert shown["action"] == "Let this save go without a check" and "usual way again" in done["user_summary"]
+    record = save_check._read(vault)
+    save_check._let_go(vault, record)
+    assert record["stuck"] == {} and record["ran_out"] == []
+
+
+def test_a_kept_text_without_a_finding_is_shown_and_then_removed(vault: Path, monkeypatch) -> None:
+    """Defect: a text whose finding was lost with a damaged record can be dropped only on the machine of the service."""
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    token, ref = _wrong_save(vault)
+    _stand(vault)
+    assert "Nothing stands against this save" in _send(
+        _command("review_memory"), vault, {"mode": "queued-write", "ref": ref})["user_summary"]
+    link = _link(_prepare(vault, ref, "dismiss"))
+    _stand(vault, _finding(token, _LATER))
+    with pytest.raises(OpError, match="the save changed after this link was made"):
+        write_intake_settle.confirm(vault, link)
+    _stand(vault)
+    assert write_intake_settle.confirm(vault, link)["user_summary"] == "Closed. The kept text is removed."
+    assert save_findings.held(vault) == []
+
+
+def test_preparing_refuses_what_the_confirmation_could_not_do(vault: Path, monkeypatch) -> None:
+    """Every refusal comes before the link, names what to change, and closes nothing."""
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    _token, ref = _wrong_save(vault)
+    kept_ref = _kept_remember(vault, 91)
+    for act, says in ((lambda: _prepare(vault, ref, "settle", "landed"), "takes `dismiss` only"),
+                      (lambda: _prepare(vault, ref, "dismiss", "landed"), "`outcome` applies to `settle` only"),
+                      (lambda: _prepare(vault, ref, "dismiss", why=" "), "say why"),
+                      (lambda: _prepare_dismissals(vault, [kept_ref, ref]), "needs a link of its own")):
+        with pytest.raises(OpError, match=says):
+            act()
+    assert _open_classes(vault) == [_WRONG] and not save_findings._file(vault, "checks-asked").exists()
+    assert _prepare_dismissals(vault, [ref])["prepared"]["ref"] == ref
+
+
+def test_a_wrong_save_is_closed_on_the_machine_where_no_page_can_confirm_it(vault: Path, monkeypatch) -> None:
+    token, ref = _wrong_save(vault)
+    prepared = _prepare(vault, ref, "dismiss")
+    assert prepared["prepared"]["command"] == f"evermatter save-core seen {token}" and _open_classes(vault) == [_WRONG]
+    monkeypatch.setattr(kept, "person_parts_on", lambda: False)
+    with pytest.raises(OpError) as refused:
+        _prepare(vault, ref, "dismiss")
+    assert refused.value.code == "KEPT_DECISION_UNAVAILABLE"
+
+
+def test_a_closing_that_the_disk_refuses_says_so_and_keeps_the_finding(vault: Path, monkeypatch) -> None:
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    token, ref = _wrong_save(vault)
+    link = _link(_prepare(vault, ref, "dismiss"))
+
+    def full(*_args, **_more):
+        raise OSError(28, "no space")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(save_findings.private_state, "write_record", full)
+        with pytest.raises(OpError, match="Not changed: the machine of the service could not write"):
+            write_intake_settle.confirm(vault, link)
+    assert _open_classes(vault) == [_WRONG] and save_findings.held(vault) == [token]
+    with monkeypatch.context() as patched:
+        patched.setattr(save_findings, "release", full)
+        done = write_intake_settle.confirm(vault, link)
+    assert done["user_summary"].startswith("Closed, but the text") and _open_classes(vault) == []
+    assert save_findings.held(vault) == [token] and _prepare(vault, ref, "dismiss")["prepared"]["confirm_url"]

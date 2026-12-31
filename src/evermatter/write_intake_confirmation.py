@@ -49,6 +49,8 @@ def page(title: str, message: str, *, status_code: int) -> HTMLResponse:
 def review_form(review: dict[str, Any], txn_id: str, csrf_token: str) -> HTMLResponse:
     if "saves" in review:
         return _dismissal_form(review, txn_id, csrf_token)
+    if "finding" in review:
+        return _finding_form(review["finding"], txn_id, csrf_token)
     action = "Dismiss kept save" if review["decision"] == write_intake_settle.DISMISS else (
         "Confirm save landed" if review["outcome"] == write_intake_settle.LANDED
         else "Confirm save did not land"
@@ -106,6 +108,33 @@ def _form(action: str, txn_id: str, csrf_token: str) -> str:
         <button class="btn-primary" type="submit">{escape(action)}</button>
       </form>
     """
+
+
+def _finding_form(finding: dict[str, Any], txn_id: str, csrf_token: str) -> HTMLResponse:
+    """What stands against a save that its check found wrong (`save_findings_review`), and what closing it does."""
+    title = "Review a save"
+    texts = [("What was asked", finding["request"]),
+             *((f"Earlier text of {name}", text) for name, text in finding["earlier_text"].items())]
+    stored = "".join(
+        f'<details><summary>{escape(label)}</summary>'
+        f'<pre style="white-space: pre-wrap; overflow-wrap: anywhere">{escape(text)}</pre></details>'
+        for label, text in texts if text is not None
+    )
+    content = f"""
+    <main class="container">
+      <h1>{title}</h1>
+      <div style="text-align: left; overflow-wrap: anywhere">
+        <p>{escape(finding["happened"])}</p>
+        <p>{escape(finding["closing"])}</p>
+        {f'<p>{escape(finding["later"])}</p>' if finding["later"] else ""}
+        <dl><dt>Reason</dt><dd>{escape(finding["why"])}</dd></dl>
+        {"" if finding["request"] else "<p>The request cannot be read any more.</p>"}
+        {stored}
+      </div>
+      {_form(finding["action"], txn_id, csrf_token)}
+    </main>
+    """
+    return _page(title, content, status_code=200)
 
 
 def _dismissal_form(review: dict[str, Any], txn_id: str, csrf_token: str) -> HTMLResponse:

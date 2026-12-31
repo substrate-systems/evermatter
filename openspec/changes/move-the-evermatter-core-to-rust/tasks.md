@@ -38,6 +38,10 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: `native/test_save_bin.py` compares the rows and files of both writers and checks refusal, a late rename and a dead writer.
   - Proof: `note::lifecycle::delete::tests::a_side_file_prepared_for_one_slot_cannot_commit_to_another` checks a change of slot.
 
+- [x] 2.17 The owner reads a wrong save and closes its finding from a chat, with the confirmation of the kept saves (design D12).
+  - Proof: `tests/test_write_intake_settle.py` reads and closes through the public tools, and checks a later finding, a damaged record and callers with limited access.
+  - Proof: `tests/test_write_intake_confirmation.py` closes a finding at the signed-in page.
+
 ## 3. Reads 1 (design D10)
 
 - [x] 3.1 Answer page reads and records queries in the engine, and refuse every request that it cannot decide.

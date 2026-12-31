@@ -416,7 +416,13 @@ def test_drawn_saves_at_the_same_moment_are_all_there(tmp_path: Path, monkeypatc
             spec, key = draw.choice((FORMS, PROVIDERS)), f"form-{'abcd'[turn]}{step}"
             for attempt in range(200):
                 try:
-                    writers[turn % 2].save(f"{key}-{attempt}", _row(spec, key, f"Label of {key}"), _load(root, spec).content_hash, spec)
+                    now = _load(root, spec).content_hash
+                except PathGuardError as moved:  # the other writer put a new file in place during this read
+                    assert moved.code == "PATH_GUARD_CHANGED", moved
+                    overtaken += 1
+                    continue
+                try:
+                    writers[turn % 2].save(f"{key}-{attempt}", _row(spec, key, f"Label of {key}"), now, spec)
                     break
                 except registry.RegistryError as refused:
                     assert "STALE_REGISTRY" in str(refused), refused

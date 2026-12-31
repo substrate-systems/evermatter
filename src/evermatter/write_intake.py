@@ -5895,9 +5895,11 @@ def _already_sent(*, queued: bool) -> OpError:
 
 def authoritative_reference_request(command: str, arguments: Mapping[str, Any], principal: RequestPrincipal) -> bool:
     """Use strict issuer verification before serving a signed exact receipt lookup."""
+    from .save_findings import names_one
+
     ref = arguments.get("ref")
     return (command == "review_memory" and arguments.get("mode") == MODE
-            and bool(context_refs.parse_ref(ref, NAMESPACE))
+            and (bool(context_refs.parse_ref(ref, NAMESPACE)) or names_one(ref))
             and receipt_eligible(principal) and write_intake_access.needs_authoritative_release(principal))
 
 

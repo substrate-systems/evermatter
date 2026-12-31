@@ -6855,9 +6855,15 @@ def _replay_route(command: Any, kwargs: dict[str, Any]) -> _ReplayRoute:
     )
     settles_save = False
     if command.name == "triage_memory":
+        from .save_findings import names_one
         from .write_intake_settle import settles_immediately
 
-        settles_save = settles_immediately(str(kwargs.get("action") or "").strip().lower(), kwargs.get("outcome"))
+        settles_save = (settles_immediately(str(kwargs.get("action") or "").strip().lower(), kwargs.get("outcome"))
+                        or names_one(kwargs.get("item_id") or kwargs.get("ref")))
+    elif command.name == "dismiss_saves":
+        from .save_findings import names_one
+
+        settles_save = any(map(names_one, kwargs.get("refs") or ()))
     return _ReplayRoute(
         kwargs=kwargs,
         response_detail=response_detail,
@@ -6865,7 +6871,8 @@ def _replay_route(command: Any, kwargs: dict[str, Any]) -> _ReplayRoute:
         session_open_admission=session_open_admission,
         capture_attempt_control=capture_attempt_control,
         capture_attempt_operation=capture_attempt_operation,
-        # Erasure reports current progress. Save settlement checks receipt access again on every call.
+        # Erasure reports current progress. Save settlement checks receipt access again on every call. What a check found
+        # in a save can change between two equal calls, and a replayed link would leave the newer finding out.
         bypass_generic_replay=(authorization_issuance or capture_attempt_operation
                                or command.name == "erase_captured_source" or settles_save),
     )

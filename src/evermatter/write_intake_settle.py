@@ -208,9 +208,11 @@ def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -
     The row is a kept save, or a failed queued save for a `dismiss`. It is the caller's own, or one that the save
     notice names to the caller: a row of the caller's own client registration, for a caller that may read stored details.
     """
-    from . import write_intake, write_intake_redeem
+    from . import save_findings, save_findings_review, write_intake, write_intake_redeem
     from .governance.principal import effective_principal
 
+    if save_findings.names_one(ref):
+        return save_findings_review.prepare(vault_root, ref, decision, outcome, why)
     intake_id = _intake_id(ref)
     write_intake.touched(intake_id)
     _check_arguments(decision, outcome, why)
@@ -272,7 +274,13 @@ def prepare_dismissals(
     vault_root: Path, refs: list[str], why: str | None, *, outcome: str | None = None,
 ) -> dict[str, Any]:
     """Prepare a shared dismissal after checking every named save in the same transaction."""
-    from . import context_refs, write_intake, write_intake_access, write_intake_redeem
+    from . import (
+        context_refs,
+        save_findings,
+        write_intake,
+        write_intake_access,
+        write_intake_redeem,
+    )
     from .governance.principal import effective_principal
 
     # Both reference spellings may name the same row. Keep the first spelling in any refusal.
@@ -282,6 +290,14 @@ def prepare_dismissals(
         named.setdefault((bool(intake_id), intake_id or ref), ref)
     if not named:
         raise OpError("INVALID_ARGUMENT", "Not prepared: no saves were named.", "Name at least one kept save.")
+    if any(map(save_findings.names_one, named.values())):
+        if len(named) == 1:
+            return prepare(vault_root, refs[0], DISMISS, outcome, why)
+        raise OpError(
+            "INVALID_REVIEW",
+            "Not prepared: what a check found in a save needs a link of its own.",
+            f"Send each {save_findings.ref_for('<name>')} ref in a call of its own, and the other saves together.",
+        )
     if len(named) > _DISMISS_LIMIT:
         raise OpError(
             "INVALID_ARGUMENT",
@@ -396,9 +412,11 @@ def confirm(vault_root: Path, link: str) -> dict[str, Any]:
 
     Only the confirmation page calls this.
     """
-    from . import write_intake
+    from . import save_findings_review, write_intake
 
     require_confirmation_available()
+    if save_findings_review.takes(link):
+        return save_findings_review.confirm(vault_root, link)
     kept_inputs, pins = False, ()
     try:
         with write_intake._write(Path(vault_root)) as conn:  # noqa: SLF001
@@ -419,8 +437,10 @@ def confirm(vault_root: Path, link: str) -> dict[str, Any]:
 
 def preview(vault_root: Path, link: str, *, details: bool) -> dict[str, Any]:
     """Check a link without changing the row. Only the authenticated page reads its details."""
-    from . import write_intake, write_intake_kept
+    from . import save_findings_review, write_intake, write_intake_kept
 
+    if save_findings_review.takes(link):
+        return save_findings_review.preview(vault_root, link, details=details)
     try:
         with write_intake._store(Path(vault_root), mode="read") as conn:  # noqa: SLF001
             if not write_intake_kept.ready(conn):

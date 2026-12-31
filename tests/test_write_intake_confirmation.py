@@ -19,10 +19,12 @@ from test_write_intake_redeem import _kept_remember
 from test_write_intake_settle import (
     _failed_saves,
     _intake_rows,
+    _open_classes,
     _prepare,
     _prepare_dismissals,
     _row,
     _unknown_remember,
+    _wrong_save,
 )
 from test_write_no_loss import _command
 
@@ -315,3 +317,18 @@ def test_a_save_that_changes_after_the_shared_preview_is_named_on_the_result_pag
     assert "Sample save 1. Changed after this link was made." in completed.text
     assert "Ask your assistant for a new link" in completed.text
     assert list(_intake_rows(vault)) == [first]
+
+
+def test_the_owner_closes_a_wrong_save_at_the_page_after_seeing_what_was_asked(vault, browser):
+    """The signed-in page shows the request as text and says what closing does; only its form closes the finding."""
+    _token, ref = _wrong_save(vault, content="<script>flood()</script>", page="Knowledge Base/Notes/Dams & <b>dykes</b>.md")
+    prepared = _prepare(vault, ref, "dismiss", why="The page is <i>right</i> now.")
+    preview = _preview(browser, _begin(browser, prepared))
+    assert preview.status_code == 200 and "flood()" in preview.text and "The meadow is dry in June." in preview.text
+    form = _Form()
+    form.feed(preview.text)
+    assert not form.tags & {"script", "b", "i"} and _open_classes(vault) == ["text:lost"]
+    assert "nothing more needs to be put right" in preview.text and "No page is changed" in preview.text
+    completed = browser.post(CONFIRM_PATH, data=form.fields)
+    assert completed.status_code == 200 and "Closed." in completed.text and _open_classes(vault) == []
+    assert browser.post(CONFIRM_PATH, data=form.fields).status_code >= 400

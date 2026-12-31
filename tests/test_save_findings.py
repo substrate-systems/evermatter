@@ -115,6 +115,8 @@ def test_the_next_reply_says_what_is_wrong_and_what_to_do_now(stored, writer, mo
     assert list(does) == sorted(does) and ("put that version back" in line) is (wrong in (_changed, _untold))
     asked = save_findings.request(stored, token)["request"]
     assert asked and json.dumps(asked, ensure_ascii=False) in line
+    # A person who has only the app can close it, so that way stands before the command of the machine.
+    assert line.index(f"review_item='{save_findings.ref_for(token)}'") < line.index(f"`evermatter save-core seen {token}`")
     # Another reply in the next minutes tells nobody to repair the same page.
     assert save_findings.said(stored, WHO) == save_findings.said(stored, WHO, brief=True) == ((), ())
     monkeypatch.setattr(save_findings, "TOLD_AGAIN_SECONDS", 0.0)
@@ -189,7 +191,8 @@ def test_one_reply_says_that_python_saves_and_how_that_ends(stored, writer, monk
     monkeypatch.setattr(save_findings, "TOLD_AGAIN_SECONDS", 0.0)
     line, = save_findings.said(stored, WHO).lines
     assert line.startswith(save_findings.PREFIX) and "Change nothing" in line and "Tell the person" in line
-    assert f"`evermatter save-core seen {token}`" in line and "compare it" not in line
+    ref = save_findings.ref_for(token)
+    assert line.index(f"review_item='{ref}'") < line.index(f"`evermatter save-core seen {token}`") and "compare it" not in line
     assert save_findings.said(stored, WHO) == ((), ())
     told = save_check.status(stored)
     assert (told["given_up"], told["differences"], told["python_saves_until_seen"]) == ([], [], [token])
@@ -330,8 +333,8 @@ def test_a_kept_text_whose_finding_was_lost_is_not_called_settled(stored, writer
     record.write_text(json.dumps(json.loads(record.read_text("utf-8")) | {"found": ["damaged"]}), "utf-8")
     told = save_check.status(stored)
     assert (told["differences"], told["record_items_dropped"], told["journals_without_a_finding"]) == ([], 1, [token])
-    steps = ("1 damaged entries of the record", "was closed or was lost with a damaged record", "`evermatter save-core request`",
-             "`evermatter save-core seen` then drops that text")
+    steps = ("1 damaged entries of the record", "was closed or was lost with a damaged record", "Look at the text first",
+             "`evermatter save-core request`", "Then drop that text", "`evermatter save-core seen`")
     places = [told["summary"].index(step) for step in steps]
     assert places == sorted(places) and "nothing stands against it any more" not in told["summary"]
 
@@ -448,3 +451,33 @@ def test_the_owner_closes_a_finding_and_reads_its_request(stored, writer, monkey
     assert save_route.main(["seen", token]) == 0
     told = save_check.status(stored)
     assert told["differences"] == [] and token not in told["summary"] and save_findings.said(stored, WHO) == ((), ())
+
+
+@pytest.mark.parametrize("personal", [True, False], ids=["a page to confirm at", "no such page"])
+def test_a_long_request_is_read_with_the_tool_of_the_assistant_first(stored, writer, monkeypatch, personal):  # noqa: F811
+    """Catches a person without the machine of the service who is sent to its command line for a long request, and a notice that
+    promises a confirmation where none can be given."""
+    from evermatter import write_intake_kept
+
+    monkeypatch.setattr(write_intake_kept, "person_parts_on", lambda: personal)
+    monkeypatch.setattr(save_findings, "SAID_REQUEST_CHARS", 5)
+    token, _path = edited(stored, writer, lines=(FIRST, HEMP))
+    checked(stored)
+    line, = save_findings.said(stored, WHO).lines
+    ref = save_findings.ref_for(token)
+    assert line.index(ref) < line.index(f"`evermatter save-core request {token}`") and "The request is long" in line
+    assert (f"review_item='{ref}'" in line) is personal and f"`evermatter save-core seen {token}`" in line
+
+
+def test_a_closing_of_what_was_seen_leaves_a_later_finding_and_its_text(stored, writer):  # noqa: F811
+    """Catches a confirmation that closes, or drops the text of, a finding that came after the person had looked."""
+    token, path = edited(stored, writer, lines=(FIRST, HEMP))
+    first = checked(stored)["differences"]
+    seen = save_findings._names(first)
+    later = {**first[0], "classes": ["scope_set.scope_ids:value"]}
+    record = save_check._read(stored)
+    save_check._write(stored, record | {"found": [*record["found"], later]})
+    save_findings.close(stored, [token], only=seen)
+    assert save_check.status(stored)["differences"] == [later] and save_findings.held(stored) == [token]
+    save_findings.close(stored, [token], only=save_findings._names([later]))
+    assert save_check.status(stored)["differences"] == [] and save_findings.held(stored) == []

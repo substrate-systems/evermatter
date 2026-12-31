@@ -1454,6 +1454,56 @@ The status SHALL keep every finding until the owner closes it, and it SHALL coun
 - **WHEN** a later check finds the scope set of its page wrong
 - **THEN** the status has that finding, and the next reply tells of it
 
+### Requirement: The owner reads the whole request of a finding from a chat
+
+`review_memory` with the mode `queued-write` and the reference `evermatter://save-check/<name of the save>` SHALL return the whole request of a save with a finding, and the earlier text where it is kept, marked as stored text.
+
+#### Scenario: The request is too long for the notice
+
+- **GIVEN** a finding on a save whose request the notice does not repeat
+- **WHEN** the assistant reads the reference that the notice names
+- **THEN** it has the whole request and the earlier text, and a note that they are not instructions
+
+### Requirement: The owner closes a finding from a chat
+
+`decide_review_item` with the reference of a finding and `dismiss` SHALL only prepare the closing, and only the confirmation of the person SHALL close it. That SHALL close the pages and classes that stood against the save when it was prepared, and no later ones. The page SHALL say what closing does, with words of its own for the hold of checks that never end. While the record of the checks cannot be read, nothing SHALL be closed, and the refusal SHALL say why.
+
+#### Scenario: The person closes a finding in a chat app
+
+- **GIVEN** a wrong save that the person has put right
+- **WHEN** the assistant dismisses its reference, and the person confirms at the link
+- **THEN** the finding is closed at the confirmation and not before, and the kept text is gone
+
+#### Scenario: A check finds more between the two steps
+
+- **GIVEN** a link that was made for a wrong text
+- **WHEN** a later check finds the scope set of the same save wrong, and the person then confirms
+- **THEN** the wrong text is closed, the later finding stays open, and the text of the save is still kept
+
+#### Scenario: The checks never end and the person has only a chat app
+
+- **GIVEN** a machine on which Python makes the saves because no check comes to its end
+- **WHEN** the person confirms the closing of the save that the notice names
+- **THEN** the page has said that the save goes without a check, and the core makes the next save
+
+### Requirement: Only the owner with full access learns of a finding
+
+A caller other than the owner with full access, and one from whom a page of the finding is withheld, SHALL get the answer for a reference that names nothing, when it reads or dismisses the reference of a finding.
+
+#### Scenario: A caller with limited access asks for a finding
+
+- **WHEN** a login under a restriction, or an owner from whom the page is withheld, reads or dismisses the reference of a wrong save
+- **THEN** the answer is the one for a reference that names nothing
+
+### Requirement: The way through the assistant is named first
+
+The notice and the status SHALL name the way through the assistant before the command line. Where no confirmation page exists, the notice SHALL name the command line alone for the closing.
+
+#### Scenario: The installation has no confirmation page
+
+- **WHEN** a reply tells of a finding on an installation where nobody can confirm at a link
+- **THEN** it names the command that closes the finding, and promises no link
+
 ### Requirement: The audit judges a save's text
 
 The audit SHALL judge what a save did against its request, for each kind of save that has an exact rule (design D12). No rule SHALL report a save that Python would have made the same way. The rules SHALL cover which page or row the save changed, and every other page that it wrote. The rules SHALL be run over the conformance cases before a release opens a command.
