@@ -26,17 +26,16 @@ The held pass holds findings and their coverage only. Everything that decides wh
 - The worker runs a pass when a read asks for one. It also runs the first pass of the process
   once the vault has been quiet. Nothing else starts a pass: a pass that nobody reads is not
   renewed, and a failed pass is not tried again until a read asks.
-- A pass runs every review category in one audit, so one failing check fails the pass. A failed
+- A pass runs every review category, so one failing check fails the pass. A failed
   pass replaces nothing. The gap before the next pass doubles with each failure in a row.
-- The audit of a pass stops at the pass's limit, and a check may use all of that time. The checks that
-  finished are held. An unfinished one keeps what the pass before it found, with that pass's age. One
-  with nothing to keep is named: a read of such checks alone keeps the request path, and any other read
-  answers without them and says so. A look-up that misses its item runs them itself before it calls the
-  item missing. A pass that names a check is no failure, but it is never current: each read asks for the
-  next one, which starts after the ordinary gap. A pass in which no check finished is abandoned, except
-  one that gave its time to a stopped check first and still holds what the pass before it found.
-- The pass after one with unfinished checks starts with them (`_order`). The activation scan is one walk
-  with no such part to keep.
+- The audit of a pass stops at the pass's limit, and a check may use all of that time. The pass is then
+  held with the checks that finished, and it names the unfinished ones. A read of those alone keeps
+  the request path; any other read answers without them and says so. A look-up that misses its item
+  runs them itself before it calls the item missing. Such a pass is no failure, but
+  it is never current: each read asks for the next one, which starts after the ordinary gap. A pass in
+  which no check finished is abandoned. The activation scan is one walk with no such part to keep.
+- A check that a pass stopped runs after all others, until a pass finishes it (`_order`). So a check that
+  never fits costs the lists only itself.
 - A pass runs in the serving process beside requests, so it waits for a request in flight at the
   units of its work (`foreground_priority.bulk`). It only waits: the findings are those of a pass
   that no request met.
@@ -147,7 +146,7 @@ class _Pass:
     pages: dict[str, str]
     #: `(category, path)` of each due finding that the due-state projection held after the pass.
     projected: frozenset[tuple[str, str]]
-    #: The checks that have no findings here: time ended for them, and no pass before held any.
+    #: The checks that the audit's deadline cut or left out.
     unfinished: frozenset[str] = frozenset()
 
 
@@ -182,9 +181,10 @@ class _Worker:
     running_since: float | None = None
     cancel: threading.Event | None = None
     pending_counts: audit_counts.Measurement | None = None
-    #: The checks that the last review audit had no time to start, and those that it stopped.
-    not_started: frozenset[str] = frozenset()
-    stopped: frozenset[str] = frozenset()
+    #: The quick checks that the last review audit had no time to start.
+    behind: frozenset[str] = frozenset()
+    #: The checks that a pass stopped and none has finished since, the one tried longest ago first.
+    slow: tuple[str, ...] = ()
 
     def serving(self) -> bool:
         return self.thread is not None and self.thread.is_alive() and not self.stop.is_set()
@@ -401,98 +401,79 @@ def _fresh(held: _Pass, generation: int) -> bool:
     )
 
 
-def _order(worker: _Worker | None, checks: frozenset[str]) -> list[frozenset[str]]:
-    """The audits of one pass, in turn: all checks in one, or first those that the last pass did not finish.
-
-    A check that was stopped goes last, with all the time that the others leave. When it was already the
-    last and time still ended, it goes first and has the whole pass.
-    """
-    behind = worker.not_started if worker is not None else frozenset()
-    slow = worker.stopped if worker is not None else frozenset()
-    turns = [behind, checks - behind - slow, slow] if behind else [slow, checks - slow]
+def _order(worker: _Worker, checks: frozenset[str]) -> list[frozenset[str]]:
+    """The audits of one pass, in turn: the quick checks that the last pass did not start, the other quick
+    ones, and then each slow check alone, the one tried longest ago first."""
+    quick = checks - set(worker.slow)
+    turns = [quick & worker.behind, quick - worker.behind, *(frozenset({name}) for name in worker.slow)]
     return [turn for turn in turns if turn]
 
 
-def _run_audits(vault_root: Path, key: tuple, now: dt.datetime) -> dict[str, Any]:
-    """The fields of a review pass: what its audits found within the limit, and what the held pass keeps for the rest."""
+def _run_audits(worker: _Worker, now: dt.datetime) -> tuple[list[AuditFinding], Any, frozenset[str]]:
+    """The findings and the coverage of a review pass, and the checks that did not finish within the limit."""
     from . import attention, audit
 
     checks = frozenset(attention._TRIAGEABLE_CATEGORIES)
-    with _LOCK:
-        worker, held = _WORKERS.get(key[0]), _HELD.get(key)
     # The audit holds the delivery reserve back from its budget.
     budget = request_budget.RequestBudget(seconds=limit_seconds() + request_budget.DELIVERY_RESERVE_SECONDS)
-    turns = _order(worker, checks)
-    # A pass that starts with a stopped check can end in it, and the next pass then starts with the others.
-    retries = worker is not None and turns[0] == worker.stopped
     reports = [
         audit.audit(
-            vault_root, categories=sorted(turn), today=now.date(), now=now, budget=budget,
+            worker.vault_root, categories=sorted(turn), today=now.date(), now=now, budget=budget,
             collect_counts=False,  # a pass that nothing cut reads like an audit without a budget
             share_time=False,
         )
-        for turn in turns
+        for turn in _order(worker, checks)
     ]
-    findings = [finding for report in reports for finding in report.findings]
-    coverage = {k: v for report in reports for k, v in ((report.metadata or {}).get("coverage") or {}).items()}
     stopped = frozenset().union(*(report.interrupted for report in reports))
     not_started = frozenset().union(*(report.skipped for report in reports))
+    worker.behind = not_started - set(worker.slow)
+    worker.slow = (*(name for name in worker.slow if name in not_started), *sorted(stopped))
     unfinished = stopped | not_started
-    if worker is not None:
-        worker.not_started, worker.stopped = not_started, stopped
+    if unfinished == checks:
+        raise request_budget.ReadBudgetExhausted()
     if unfinished:
         log.warning(
             "review pass ended at its limit; %d of %d checks did not finish: %s",
             len(unfinished), len(checks), ", ".join(sorted(unfinished)),
         )
-    kept = unfinished - held.unfinished if held is not None else frozenset()
-    if unfinished == checks and not (kept and retries):
-        raise request_budget.ReadBudgetExhausted()
-    fields: dict[str, Any] = {"unfinished": unfinished - kept}
-    if held is not None and kept:
-        earlier, _changed = _still_true(vault_root, held, [f for f in held.findings if f.category in kept])
-        findings += earlier
-        coverage = {k: v for k, v in coverage.items() if k not in kept} | {
-            k: v for k, v in (held.coverage or {}).items() if k in kept
-        }
-        fields |= {"generation": held.generation, "day": held.day, "as_of": held.as_of, "started": held.started}
-        fields["pages"] = {rel: held.pages[rel] for f in earlier for rel in (f.path, *(f.paths or ())) if rel in held.pages}
-    return {**fields, "findings": findings, "coverage": coverage or None}
+    coverage = {k: v for report in reports for k, v in ((report.metadata or {}).get("coverage") or {}).items()}
+    return [finding for report in reports for finding in report.findings], coverage or None, unfinished
 
 
-def _compute(vault_root: Path, key: tuple, generation: int) -> _Pass:
+def _compute(worker: _Worker, key: tuple, generation: int) -> _Pass:
     """Run one pass under the worker's principal, and record what a stale read compares with it."""
-    part = key[1]
+    part, vault_root = key[1], worker.vault_root
     started = time.monotonic()
     now = dt.datetime.now(dt.UTC)
     live = dreamer_delta.all_signatures(vault_root) or {}
     fields: dict[str, Any] = {"part": part}
+    unfinished: frozenset[str] = frozenset()
     # The span's time counts the waits for requests; `waited_ms` lets a later comparison take them apart.
     with call_spans.span("review_pass.compute", fields), foreground_priority.recording_waits(fields):
         if part == AUDIT:
-            found = _run_audits(vault_root, key, now)
+            findings, coverage, unfinished = _run_audits(worker, now)
         else:
             from . import activation
 
             scan = activation.scan(vault_root)
-            found = {"findings": scan.findings, "coverage": scan.coverage}
-    findings = found["findings"]
+            findings, coverage = scan.findings, scan.coverage
     pages = {
         rel: live[rel]
         for finding in findings
         for rel in (finding.path, *(finding.paths or ()))
         if rel in live
     }
-    return _Pass(**{
-        "generation": generation,
-        "day": now.date(),
-        "as_of": now.isoformat(timespec="seconds").replace("+00:00", "Z"),
-        "started": started,
-        **found,
-        "findings": tuple(findings),
-        "pages": {**pages, **found.get("pages", {})},
-        "projected": _projected(vault_root, findings),
-    })
+    return _Pass(
+        findings=tuple(findings),
+        coverage=coverage,
+        generation=generation,
+        day=now.date(),
+        as_of=now.isoformat(timespec="seconds").replace("+00:00", "Z"),
+        started=started,
+        pages=pages,
+        projected=_projected(vault_root, findings),
+        unfinished=unfinished,
+    )
 
 
 def _projected(vault_root: Path, findings: list[AuditFinding]) -> frozenset[tuple[str, str]]:
@@ -785,7 +766,7 @@ def _refresh(worker: _Worker, key: tuple) -> None:
                 # The worker's own caller must be the caller that a pass is held for.
                 if generation is not None and _unrestricted(worker.vault_root):
                     timer.start()
-                    fresh = _compute(worker.vault_root, key, generation)
+                    fresh = _compute(worker, key, generation)
         if cancel.is_set():
             log.warning("review pass took longer than %.0f s; abandoned", limit_seconds())
             fresh, outcome = None, ABANDONED

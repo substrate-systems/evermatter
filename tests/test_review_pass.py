@@ -540,7 +540,7 @@ def test_a_pass_with_unfinished_checks_is_tried_again_after_the_ordinary_gap_whe
         unasked = len(passes.background())
         with request_scope(OWNER):
             partial = _list(vault)
-        _wait_for(lambda: len(passes.background()) == 2)
+        _wait_for(lambda: len(passes.background()) >= 2)
         _wait_for(lambda: review_pass.status(vault).state == "partial")
         failures = review_pass._LAST[key].failures
     with request_scope(OWNER):
@@ -553,13 +553,16 @@ def test_a_pass_with_unfinished_checks_is_tried_again_after_the_ordinary_gap_whe
     assert _from_held(whole) and whole["total"] >= 3
 
 
-def _slow_in_passes(monkeypatch: pytest.MonkeyPatch, check: str, slow: Callable[[float], bool]) -> None:
+def _slow(
+    monkeypatch: pytest.MonkeyPatch, check: str, slow: Callable[[float], bool], *, requests_too: bool = False
+) -> None:
     """Hold `check` in a background pass while `slow(seconds since it started)`. It heeds its deadline."""
     real = getattr(audit, check)
 
     def run(*args, **kwargs):
         began = time.monotonic()
-        while threading.current_thread().name == "exomem-review-pass" and slow(time.monotonic() - began):
+        held = threading.current_thread().name == "exomem-review-pass" or requests_too and request_budget.current()
+        while held and slow(time.monotonic() - began):
             request_budget.checkpoint()
             time.sleep(0.02)
         return real(*args, **kwargs)
@@ -576,7 +579,7 @@ def test_a_check_that_needs_most_of_the_limit_finishes(
     _keep(monkeypatch)
     monkeypatch.setenv("EVERMATTER_REVIEW_PASS_QUIET_SECONDS", "0.1")
     monkeypatch.setenv("EVERMATTER_REVIEW_PASS_LIMIT_SECONDS", "24")
-    _slow_in_passes(monkeypatch, "_check_stale_review", lambda seconds: seconds < 15)
+    _slow(monkeypatch, "_check_stale_review", lambda seconds: seconds < 15)
     key = (review_pass._canonical(vault), review_pass.AUDIT)
     review_pass.start(vault)
     _wait_for(lambda: key in review_pass._HELD, timeout=60)
@@ -584,19 +587,38 @@ def test_a_check_that_needs_most_of_the_limit_finishes(
     assert not review_pass._HELD[key].unfinished
 
 
-def test_a_check_that_is_stopped_runs_after_the_others_and_then_before_them(
+def _next_pass(vault: Path) -> review_pass._Pass:
+    """Let a read ask for a pass, or start the worker for the first one, and wait until the pass has ended."""
+    key = (review_pass._canonical(vault), review_pass.AUDIT)
+    last = review_pass._LAST.get(key)
+    if last is None:
+        review_pass.start(vault)
+    with request_scope(OWNER):
+        review_pass.view(vault, review_pass.AUDIT)
+    _wait_for(lambda: review_pass._LAST.get(key) is not last, timeout=60)
+    _wait_for(lambda: review_pass._WORKERS[key[0]].running is None)
+    assert review_pass._LAST[key].failures == 0
+    return review_pass._HELD[key]
+
+
+def _short_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_QUIET_SECONDS", "0.1")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_GAP_FACTOR", "0.001")
+    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_LIMIT_SECONDS", "12")
+
+
+def test_two_checks_that_never_fit_cost_the_passes_only_themselves(
     vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No pass repeats the cut of the last one, and one slow check costs the lists only itself."""
+    """Defect: the quick checks behind the second slow one ran in no pass."""
     _unlinked_notes(vault, 3)
     _serve(vault, warm_managed_cell)
-    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_QUIET_SECONDS", "0.1")
-    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_GAP_FACTOR", "0.01")
-    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_LIMIT_SECONDS", "16")
+    _short_passes(monkeypatch)
     stuck = threading.Event()
     stuck.set()
-    _slow_in_passes(monkeypatch, "_check_relation_debt", lambda _seconds: stuck.is_set())
-    real, runs, passes = audit.audit, [], []
+    for check in ("_check_stale_review", "_check_relation_debt"):
+        _slow(monkeypatch, check, lambda _seconds: stuck.is_set())
+    real, runs = audit.audit, []
 
     def run(*args, **kwargs):
         if threading.current_thread().name == "exomem-review-pass":
@@ -604,51 +626,65 @@ def test_a_check_that_is_stopped_runs_after_the_others_and_then_before_them(
         return real(*args, **kwargs)
 
     monkeypatch.setattr(audit, "audit", run)
-    key = (review_pass._canonical(vault), review_pass.AUDIT)
-    review_pass.start(vault)
+    slow = {"stale_review", "relation_debt"}
+    first = _next_pass(vault)
+    assert len(runs) == 1 and first.unfinished & slow and first.unfinished - slow
+    _next_pass(vault)  # each slow check has now been stopped once
+    tried = []
+    for _ in range(3):
+        runs.clear()
+        assert _next_pass(vault).unfinished == slow
+        assert not slow & set().union(*runs[:-2]) and runs[-2] | runs[-1] == slow
+        tried.append(runs[-2])
+    # They take turns, so one that never fits does not keep the other from its try.
+    assert tried[0] == tried[2] != tried[1]
+    stuck.clear()
+    assert not _next_pass(vault).unfinished
     with request_scope(OWNER):
-        for number in range(1, 5):
-            if number == 4:
-                stuck.clear()
-            last = review_pass._LAST.get(key)
-            review_pass.view(vault, review_pass.AUDIT)  # a read asks for the next pass
-            _wait_for(lambda last=last: review_pass._LAST.get(key) is not last, timeout=60)
-            _wait_for(lambda: review_pass._WORKERS[key[0]].running is None)
-            passes.append((runs[:], review_pass._LAST[key].failures, review_pass._HELD[key].unfinished))
-            runs.clear()
         whole = _list(vault)
-
-    first, second, third, fourth = passes
-    assert len(first[0]) == 1 and "relation_debt" in first[2] and "prediction_window" not in first[2]
-    # The checks that had no time start, and the slow one ends the pass with the time that is left.
-    assert second[0][0] == first[2] - {"relation_debt"} and second[0][-1] == {"relation_debt"}
-    # It had no check to wait for and still did not finish: now it has the whole pass, and the others stay listed.
-    assert third[0][0] == {"relation_debt"}
-    assert second[2] == third[2] == {"relation_debt"}
-    assert [failures for _runs, failures, _unfinished in passes] == [0, 0, 0, 0]
-    assert not fourth[2] and "user_summary" not in whole and whole["total"] >= 3
+    assert "user_summary" not in whole and whole["total"] >= 3
 
 
-def test_an_unfinished_check_keeps_what_the_last_pass_found(
-    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("requests_too", [False, True], ids=["slow in passes", "slow everywhere"])
+@pytest.mark.parametrize("stuck", [
+    ("_check_relation_debt",), ("_check_stale_review", "_check_corpus_contradictions"),
+], ids=["the check itself", "two checks before it"])
+def test_a_check_that_no_longer_finishes_is_named_although_an_earlier_pass_finished_it(
+    vault: Path, warm_managed_cell, monkeypatch: pytest.MonkeyPatch, stuck: tuple[str, ...], requests_too: bool
 ) -> None:
-    kept, removed = _unlinked_notes(vault, 2)
+    """Defect: the list served the older findings with a total, and refused each decision on an edited item."""
+    old = _note(vault, "old-fact", "# Old fact\n\nA measured fact.\n")
     _serve(vault, warm_managed_cell)
-    monkeypatch.setenv("EVERMATTER_REVIEW_PASS_GAP_FACTOR", "0.01")
-    _hold(vault)
-    key = (review_pass._canonical(vault), review_pass.AUDIT)
-    before = review_pass._HELD[key]
-    with request_scope(OWNER), _a_pass_that_cannot_finish(monkeypatch, {"relation_debt"}):
-        writer_lease.invoke_command(_command("manage_memory_file"), vault, operation="delete", path=removed, confirm=True,
-                                    force_orphan=True)
-        _list(vault)
-        _wait_for(lambda: review_pass._HELD[key] is not before)
-        listed = _list(vault, categories=["relation_debt"])
-
-    assert _from_held(listed) and "user_summary" not in listed
-    assert kept in _paths(listed) and removed not in _paths(listed)
-    # The list has the age of the older findings, so a next pass is due.
-    assert listed["as_of"] == before.as_of and listed["refreshing"] is True
+    _short_passes(monkeypatch)
+    holds = threading.Event()
+    for check in stuck:
+        _slow(monkeypatch, check, lambda _seconds: holds.is_set(), requests_too=requests_too)
+    assert not _next_pass(vault).unfinished
+    holds.set()
+    new = _unlinked_notes(vault, 3)
+    _serve(vault, warm_managed_cell)
+    with request_scope(OWNER):
+        _edit(vault, old)
+        for _ in range(3):
+            held = _next_pass(vault)
+            token = request_budget.set_current(request_budget.RequestBudget(seconds=20))
+            try:
+                listed = _list(vault, categories=["relation_debt"])
+            finally:
+                request_budget.reset_current(token)
+            if requests_too and stuck == ("_check_relation_debt",):
+                assert "could not be c" in listed["user_summary"] and listed["total"] is None
+            else:
+                assert {old, *new} <= set(_paths(listed)) and "user_summary" not in listed
+        if len(stuck) == 2:
+            assert "relation_debt" not in held.unfinished
+        if old in _paths(listed):
+            token = request_budget.set_current(request_budget.RequestBudget(seconds=30))
+            try:
+                decided = _decide(vault, "id", _item(listed, old))
+            finally:
+                request_budget.reset_current(token)
+            assert decided["state"] == "dismissed"
 
 
 @pytest.mark.parametrize("recorded", [True, False], ids=["the list was recorded", "not recorded"])

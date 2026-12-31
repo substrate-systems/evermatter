@@ -62,9 +62,9 @@ A read of a stale pass SHALL answer from it and ask for one background refresh. 
 
 The worker SHALL run a pass when a read asks for one, and SHALL run the first pass of the process once the service has been quiet. Nothing else SHALL start a pass. Two passes SHALL start at least a set multiple of the last pass's duration apart, and that gap SHALL double with each failure in a row. A failed pass SHALL replace nothing. After a failed pass, a read of a stale pass SHALL keep the request path until a pass succeeds.
 
-The audit of a pass SHALL stop its checks at the pass's limit and not before it, and a check SHALL be able to use all the time that is left. The service SHALL then hold the findings of the checks that finished. For a check that did not finish it SHALL keep the findings that the held pass has, and the new pass then takes the age of the held one. A check with no findings to keep SHALL be named as unfinished. The next pass SHALL start with the checks that did not finish. Of these, a check that was stopped SHALL run after the others, and SHALL run first when it was stopped although no other check waited.
+The audit of a pass SHALL stop its checks at the pass's limit and not before it, and a check SHALL be able to use all the time that is left. The service SHALL then hold the findings of the checks that finished, together with the names of the others. A check SHALL count as slow from the pass that stopped it until a pass finishes it. A pass SHALL first run the other checks, of these first the ones that the last pass did not start, and then the slow checks one at a time, first the one whose last try is the oldest.
 
-A listing SHALL say that it is not complete when a check that it asked for is unfinished. No field and no sentence of such a listing SHALL give the number of all its items. It SHALL name the next background review only when such a review runs every check that the listing asked for. A read whose checks are all unfinished SHALL keep the request path. A pass with an unfinished check SHALL count as no failure and SHALL never be current. A pass in which no check finished SHALL count as failed, unless it started with a stopped check and the service still holds findings.
+A listing SHALL say that it is not complete when a check that it asked for is unfinished. No field and no sentence of such a listing SHALL give the number of all its items. It SHALL name the next background review only when such a review runs every check that the listing asked for. A read whose checks are all unfinished SHALL keep the request path. A pass with an unfinished check SHALL count as no failure and SHALL never be current. A pass in which no check finished SHALL count as failed.
 
 A look-up of one item that the finished checks do not hold, or hold with another fingerprint than the caller named, SHALL run the unfinished checks within its own budget. It SHALL first run alone the check that a list recorded for the version that the caller named, and then the others. It SHALL take the version that the caller named as soon as a read shows it, also when its budget cut another check. It SHALL refuse the item as missing or changed only when every check completed, and as `REVIEW_QUEUES_WARMING` when one did not. A decision that names a reference without a fingerprint SHALL read the item with all its reasons.
 
@@ -120,11 +120,12 @@ A decision that binds an id from the review queues SHALL read each queue whole a
 - **WHEN** one check needs more than half of the limit, and all checks together need less than the limit
 - **THEN** the pass finishes every check
 
-#### Scenario: A check is stopped in two passes
+#### Scenario: Checks that do not fit are stopped in several passes
 
-- **WHEN** a pass stops a check although no other check waited
-- **THEN** the next pass runs that check first, with its whole limit
-- **AND** the findings that the held pass has for the other checks stay listed
+- **WHEN** some checks never finish within the limit, and passes have stopped each of them once
+- **THEN** each later pass finishes all other checks and names each of the slow ones as unfinished
+- **AND** a list that asks for a slow check says so or runs the check itself, also when an earlier pass finished that check
+- **AND** a slow check that finishes again is no longer named
 
 #### Scenario: An item of an unfinished check is decided
 
