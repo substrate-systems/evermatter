@@ -1901,7 +1901,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           # The when: chat clients get no setup-written instructions, so the tool they read at the moment of
           # choice has to say that a shown file is kept without being asked.
           # Each kind of code needs its own words: one rule against files with a "secret" also covers a gift voucher.
-          "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document); "
+          "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document) and each article they paste, whole; "
           "never a repository file you work on. A kept voucher, ticket or booking stays whole, code too; repeat the code only if asked. First "
           "add its plan item, dated the day to act by: title what it is, from whom and its last day, body its value. A "
           "password, secret key, payment card or login code stays out until the user asks to keep it: then keep it, and say "
@@ -1930,7 +1930,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           writes_pages=True,
           new_content=True),
     _tool("save_episode", "Save episode",
-          "Save a recap of this session: what was worked on, decided, left open or said. Give at least one. Call once at a stopping point when policy allows.",
+          "Save a recap of this session: what was worked on, decided, left open or said. Give at least one. Call once at a stopping point when policy allows. "
+          "It keeps no article or link that the user showed: save_source does.",
           SaveEpisode, "write", _save_episode,
           [Route("episode_memory", when={"action": "record"}, inverse={"response_detail": "detail"})],
           claims=(("episode_memory", "record"),),
