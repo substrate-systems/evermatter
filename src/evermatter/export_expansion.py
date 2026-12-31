@@ -299,7 +299,8 @@ def counts_by_format(root: Path, import_id: str) -> list[FormatCount]:
 def transcript_texts(root: Path, import_id: str) -> dict[str, tuple[str | None, str]]:
     """The format key and the sha256 of each item's transcript, by path in the stage; one pass over the rows.
 
-    The key is None where the format is lost. Filing stores equal bytes once, so items with one sha256 share one Source.
+    The key is None where the format is lost. Filing stores equal bytes once, so items with one sha256
+    share a Source, unless the vault's rules file the copies under different protection.
     """
     exports = _load(root, import_id).exports
     return {

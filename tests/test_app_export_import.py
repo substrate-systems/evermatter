@@ -717,8 +717,8 @@ def test_a_finished_import_that_is_filed_again_states_no_filed_number_until_it_e
     assert file_to_done(vault, import_id)["exports"] == done["exports"]
 
 
-def test_the_view_counts_the_conversations_after_an_agents_own_file_call(vault: Path) -> None:
-    """Catches an import that an agent files, whose view counts files alone until the cell takes it over."""
+def test_the_view_counts_the_conversations_after_and_during_an_agents_own_file_calls(vault: Path, monkeypatch) -> None:
+    """Catches an import that an agent files, whose view counts files alone, or whose counts go away during each call."""
     from evermatter import write_intake
     from evermatter.governance import principal as principal_module
 
@@ -733,6 +733,16 @@ def test_the_view_counts_the_conversations_after_an_agents_own_file_call(vault: 
 
     assert import_filing.read_view(vault, import_id)["exports"] == [chatgpt_row(items=3)]
 
+    listed: list[bool] = []
+    register = filer.register
+    monkeypatch.setattr(filer, "register", lambda *args, **kwargs: listed.append(register(*args, **kwargs)))
+    monkeypatch.setattr(import_filing, "filer_for", lambda _root: filer)
+    with principal_module.request_scope(principal_module.local_owner_principal(surface="mcp")):
+        with import_filing.agent_filing(vault, f"_Imports/{import_id}"):
+            during = import_filing.read_view(vault, import_id)
+    assert listed == [True]  # the call listed the stage again before it did its work
+    assert during["state"] == "working" and during["exports"] == [chatgpt_row(items=3)]
+
 
 def test_a_record_of_an_earlier_version_is_read_without_the_counts_it_does_not_have(vault: Path) -> None:
     """Catches a status read that fails on, or makes up zeros for, an import that ended before the counts existed."""
@@ -746,3 +756,41 @@ def test_a_record_of_an_earlier_version_is_read_without_the_counts_it_does_not_h
 
     assert view["state"] == "done" and "exports" not in view
     assert view["left_out"] == {"by_reason": {}, "items": [], "truncated": False}
+
+
+def stage_with_a_format_of_the_vault(vault: Path) -> str:
+    """A stage of 3 ChatGPT conversations and of 2 chats in a format that the vault declares, with no words for its items."""
+    path = source_formats.registry_path(vault)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "schema_version: 1\nentries:\n  club-chats:\n    label: Club chats\n    attributes:\n      file_glob: club.json\n"
+        "      item_keys: [mapping, current_node]\n      parser: chatgpt-conversations\n      item_kind: session\n"
+        "      roles: {user: Member, assistant: Club}\n      untitled: Untitled chat\n      attachment: Attachment\n", encoding="utf-8")
+    registry.invalidate(vault)
+    club = [chatgpt_conversation(number) for number in (5, 6)]
+    return stage_export(
+        vault, [chatgpt_conversation(number) for number in range(3)], beside={"club.json": json.dumps(club).encode()},
+        listed=["conversations.json", "club.json"])
+
+
+def test_two_formats_in_one_import_have_a_row_each_and_one_may_have_no_words_for_its_items(vault: Path) -> None:
+    """Catches one count over all formats, and a format without `item_names` that gets another format's words or no row."""
+    view = file_to_done(vault, stage_with_a_format_of_the_vault(vault))
+
+    rows = {row["format"]: row for row in view["exports"]}
+    assert rows == {
+        "chatgpt-conversations": chatgpt_row(items=3, in_vault=3),
+        "club-chats": chatgpt_row(format="club-chats", label="Club chats", item_names=None, items=2, in_vault=2)}
+
+
+def test_a_format_that_left_the_registry_during_the_import_has_no_row(vault: Path) -> None:
+    """Catches a view that fails on, or counts without a name, the items of a format that the vault removed meanwhile."""
+    import_id = stage_with_a_format_of_the_vault(vault)
+    export_expansion.expand(vault, import_id, keep_going=lambda: True)
+    source_formats.registry_path(vault).unlink()
+    registry.invalidate(vault)
+
+    view = file_to_done(vault, import_id)
+
+    assert session_count(vault) == 5  # its chats are filed all the same
+    assert view["exports"] == [chatgpt_row(items=3, in_vault=3)]

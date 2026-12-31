@@ -442,9 +442,11 @@ class Filer:
                 total = _stage_total(self.vault_root, import_id)
                 record = _fresh_record(import_id, principal, surface, collection, total=total, baseline=fresh_stage)
             else:
+                if record["state"] == DONE:
+                    record["exports"] = None  # its `in_vault` is of the last end; a stage in work keeps what it has found
                 record.update(
                     principal=principal, surface=surface, state=WORKING, stop=None, needs=[], person=[], busy=[],
-                    left_out=None, exports=None)
+                    left_out=None)
                 record["collection"] = collection or record.get("collection")
                 if record.get("total") is None:
                     record["total"] = _stage_total(self.vault_root, import_id)

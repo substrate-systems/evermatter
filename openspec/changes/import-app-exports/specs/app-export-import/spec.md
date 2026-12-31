@@ -112,6 +112,15 @@ The filing view SHALL carry `exports` once a filing call has read an app export:
 - **WHEN** a client reads the view between two calls that read an export
 - **THEN** the row counts the items found so far with `reading` true and `in_vault` null
 
+### Requirement: A finished row says when an export was not read to its end
+
+`reading` true at `done` SHALL mean, as `partial` does, that a file was not read to its end, so it can hold items that nobody counted.
+
+#### Scenario: A file was still being read when the import ended
+
+- **WHEN** a finished row has `reading` true
+- **THEN** a client says that the export was not read to its end, and not that it is still being read
+
 ### Requirement: A format that is no longer in the registry has no row
 
 The filing view SHALL carry no row for a format that is no longer in the registry, because nothing names its items.
@@ -123,7 +132,7 @@ The filing view SHALL carry no row for a format that is no longer in the registr
 
 ### Requirement: A finished import counts each text of an export once
 
-Before the stage is `done`, `items` SHALL be the sum of what the export files list, so that a status read stays cheap. At `done`, `items` SHALL count the distinct transcripts of the format and each item that could not be read, and `in_vault` SHALL count the distinct transcripts of which a Source holds at least one copy. `reading` true at `done` SHALL mean that a file was not read to its end, so it can hold items that nobody counted.
+Before the stage is `done`, `items` SHALL be the sum over the export files, so that each filing call stays cheap. At `done`, `items` SHALL count the distinct transcripts of the format and each item that could not be read, and `in_vault` SHALL count the distinct transcripts of which a Source holds at least one copy. `failed` and `skipped` SHALL be sums over the files, so an item that is unreadable in two files counts twice.
 
 #### Scenario: One export is dropped twice
 
@@ -137,7 +146,7 @@ Before the stage is `done`, `items` SHALL be the sum of what the export files li
 
 ### Requirement: Only a finished import says how many items are in the vault
 
-A row's `in_vault` SHALL be null until the stage is `done`, and a stage that is filed again SHALL drop its rows until a call counts them. At `done`, it SHALL count the items whose filing outcome says that a Source holds them, stored now or before. It SHALL NOT count an item that failed, or one of which every copy has no outcome or is listed as left out.
+A row's `in_vault` SHALL be null until the stage is `done`, and a `done` stage that is filed again SHALL drop its rows until a call counts them. A stage that is still being filed SHALL keep them. At `done`, it SHALL count the items whose filing outcome says that a Source holds them, stored now or before. It SHALL NOT count an item that failed, or one of which every copy has no outcome or is listed as left out.
 
 #### Scenario: A found item has no Source
 
