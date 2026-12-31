@@ -157,7 +157,7 @@ The lease client SHALL communicate through a documented HTTP JSON contract that 
 
 ### Requirement: Store mode requires a single-host coordinator
 
-A vault in store mode keeps its pages in the collection store, whose capability fence, head exchange and takeover live in the coordinator. Evermatter SHALL serve or activate a store-mode vault only under a configured single-host coordinator. The service and the activation command SHALL read this answer from one check. Single-host coordination SHALL reuse the existing lease, fence, and store-head protocol without changing governance, deadlines, or supported-reader admission.
+A vault in store mode keeps its pages in the collection store, whose capability fence, head exchange and takeover live in the coordinator. It SHALL be served or activated only under a single-host coordinator: a configured one, or the vault's own. The service and the activation command SHALL read this answer from one check. Coordination SHALL reuse the existing lease, fence, and store-head protocol without changing governance, deadlines, or supported-reader admission.
 
 #### Scenario: Store mode refuses a configuration for several machines
 
@@ -169,5 +169,44 @@ A vault in store mode keeps its pages in the collection store, whose capability 
 #### Scenario: Store mode refuses an install with no coordinator
 
 - **GIVEN** a vault is in store mode or is about to enter it
-- **WHEN** no writer-lease coordinator is configured in the process environment
+- **WHEN** no writer-lease coordinator is configured in the process environment, and the vault has none of its own
 - **THEN** the service refuses to start the vault and the activation command refuses, each with `COLLECTION_STORE_COORDINATION_REQUIRED`
+
+### Requirement: A new local vault has its own coordinator
+
+On Linux, the commands that create a vault for a person SHALL create it in store mode without a lease setting. Only they SHALL make the vault's coordinator database, in its state directory, with a random vault identifier that the store fence records. Each local process that opens the vault, also a one-off command or the terminal UI, SHALL serve that database on loopback and serve the store. A process whose environment names a coordinator SHALL start none.
+
+#### Scenario: A new vault without lease settings
+
+- **WHEN** a person runs `evermatter init` in an environment with no lease setting, then starts a server, saves, stops it and starts it again
+- **THEN** the vault is in store mode from its creation, the save succeeds and the restarted server reads it
+
+#### Scenario: A command saves with no server running
+
+- **WHEN** no server runs, and a person saves with a one-off command or in the terminal UI
+- **THEN** the save succeeds, and the next process can write
+
+#### Scenario: A new vault stays on files
+
+- **WHEN** a creating command cannot put the new vault in store mode, or runs on another platform than Linux without a configured coordinator
+- **THEN** it creates the vault on files and says so in one sentence with the reason
+
+#### Scenario: Another coordinator is configured later
+
+- **WHEN** the settings name a coordinator that does not serve the vault's own database, or name another vault identifier
+- **THEN** the service refuses to start with `VAULT_STORE_OTHER_COORDINATOR`, which names the database and the vault identifier to use
+- **AND** no vault byte changes
+
+### Requirement: Processes that share a vault's own coordinator pass the lease on request
+
+Processes that open a vault through its own coordinator SHALL ask each other for the writer lease when a request needs it. The holder SHALL release it between requests, never while a request of its own runs, and SHALL keep it while no process asks. A request that does not get the lease in its wait SHALL refuse as retryable and keep the person's input. A configured install and a Cloud cell SHALL keep their exclusive holder.
+
+#### Scenario: Two open chats save
+
+- **WHEN** two servers serve one such vault and each is asked to save
+- **THEN** both saves succeed and each server reads the other's page
+
+#### Scenario: The holder is killed
+
+- **WHEN** the process that holds the lease is killed and another process is asked to save
+- **THEN** that save succeeds after at most the wait for the lease to expire

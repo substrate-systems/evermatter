@@ -11,9 +11,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import signal
 import threading
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -62,7 +64,7 @@ def _migrate_file_mode_at_first_start(vault_root: Path) -> None:
     A Cloud cell serves the mode that it has. Only its cell-init changes that mode (``cell_store``), on a key inside
     an admitted upgrade hold, after cellctl has taken the restore point.
     """
-    from . import cloud_cell, vault_backup
+    from . import cloud_cell
     from .collection_store import capability
     from .vault_store import default_migration, mode
 
@@ -90,19 +92,12 @@ def _migrate_file_mode_at_first_start(vault_root: Path) -> None:
         )
         default_migration.migrate_by_default(vault_root, why="first start after file mode retired")
     except Exception as error:
-        code = getattr(error, "code", type(error).__name__)
-        remedy = (
-            " configure a backup target for this vault first."
-            if code == vault_backup.NOT_CONFIGURED
-            else ""
-        )
-        detail = getattr(error, "message", "") or getattr(error, "detail", "") or str(error)
-        refusal = code if detail in {"", code} else f"{code}: {detail}"
+        refusal = default_migration.journal_refusal(error).rstrip(".")
         raise RuntimeError(
             "this release no longer serves file mode, and the vault could not migrate: "
-            f"{refusal}.{remedy} The last release that serves file mode is "
+            f"{refusal}. The last release that serves file mode is "
             f"{LAST_FILE_MODE_RELEASE}."
-        ) from error
+        ) from None
 
 
 @dataclass(frozen=True)
@@ -695,10 +690,15 @@ class LocalRuntimeActivation:
                 continue
             try:
                 if worker is self.vault_projector:
+                    from . import embedded_lease
                     from .vault_store import projector
 
-                    # Last of the writers to stop, it first works through the queue, bounded.
-                    stop(drain=projector.DRAIN_ON_STOP_SECONDS)
+                    # A chat client can terminate the server shortly after EOF. Leave time for the lease
+                    # flush. Any projection beyond this pass is durable and resumes on the next start.
+                    drain = projector.DRAIN_ON_STOP_SECONDS
+                    if not self.serves_upload_sessions and embedded_lease.shares_lease():
+                        drain = min(drain, projector.POLL_SECONDS)
+                    stop(drain=drain)
                 else:
                     result = stop()
                     if label in {"media", "file watcher"} and result is not True:
@@ -1223,6 +1223,26 @@ class LocalRuntimeActivation:
             ):
                 await anyio.to_thread.run_sync(lexstore.settle_pending_managed_repair, self.vault_root)
 
+    @contextmanager
+    def _finish_chat(self):
+        """Let an already closing local stdio server finish handing back its lease on SIGTERM.
+
+        The client closes stdin, sends SIGTERM after its grace period and can still kill a stuck process.
+        Leave the signal alone during service, on HTTP and wherever the host installed its own handler.
+        """
+        from . import embedded_lease
+
+        if (self.serves_upload_sessions or not embedded_lease.shares_lease()
+                or threading.current_thread() is not threading.main_thread()
+                or signal.getsignal(signal.SIGTERM) != signal.SIG_DFL):
+            yield
+            return
+        previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        try:
+            yield
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+
     def lifespan(self):
         """Arm a fallback for clients that never call the liveness endpoint."""
         from fastmcp.server.lifespan import lifespan
@@ -1240,7 +1260,7 @@ class LocalRuntimeActivation:
             try:
                 yield {}
             finally:
-                with anyio.CancelScope(shield=True):
+                with self._finish_chat(), anyio.CancelScope(shield=True):
                     # Retain cleanup through repeated parent cancellation until owned workers finish.
                     cleanup = asyncio.create_task(self._finish_shutdown(server=_server))
                     cancellation = None

@@ -879,6 +879,14 @@ the embedding model is ready on CUDA; otherwise `find` falls back to keyword/BM2
 
 ### Single-host writer lease
 
+A new vault on Linux needs none of this section. `evermatter init` and `evermatter setup` give it a
+coordinator of its own. Each Evermatter process that opens the vault serves the database
+`writer-leases.sqlite` in the vault's state directory on a random loopback port, and the processes pass
+the lease to each other when a request needs it. A product backup carries that database with the store. A copy of
+the vault folder does not. Set the variables below only for a service that you want to run under a coordinator
+you manage. If the vault already has its own database, start your coordinator over that file and keep its vault
+identifier. Evermatter refuses with `VAULT_STORE_OTHER_COORDINATOR` if it cannot verify both.
+
 One managed service can use the included coordinator locally for collection
 store admission. Set the explicit single-host topology in that service's
 environment:
@@ -946,7 +954,7 @@ and supported reader admission. This setup does not enable store creation or
 migrate an existing collection.
 
 The collection store requires this coordination. On an install without a
-configured coordinator, including a stdio install, the migration preflight
+coordinator, configured or the vault's own, the migration preflight
 reports the vault `blocked`. Every store step refuses with
 `COLLECTION_STORE_COORDINATION_REQUIRED` and points to this section: migration,
 enrolment, a summary collection create, serving a store and adopt-local.
@@ -1301,8 +1309,10 @@ not turn the vault's summary collections back on.
 
 ### Store mode for vault pages
 
-On Linux and macOS a new vault starts in store mode when `evermatter init` runs with the operator credential and
-a loopback lease coordinator that answers. Otherwise it starts in file mode. A managed upgrade moves a file-mode vault to store mode after a
+On Linux a new vault starts in store mode without lease settings: `evermatter init`, `evermatter setup` and the
+terminal UI give it a lease coordinator of its own. With lease settings, on Linux and macOS, they need the operator
+credential and a loopback lease coordinator that answers. They say why a new vault starts in file mode.
+A managed upgrade moves a file-mode vault to store mode after a
 complete backup. That needs the operator credential in `operator.env` and a configured backup: without a
 configured backup, the vault stays in files. It also stays in files when another check refuses, or when you pass
 `--decline-store-migration` to `scripts/upgrade.sh`. To keep a vault in files for good, set
@@ -1326,7 +1336,9 @@ Start the service once to build the indexes, then stop it and set
 2. Take a backup, because this command takes none: `evermatter backup run`
    (`docs/personal-vault-backup.md`), or a copy of the vault and its state root.
 3. Run `evermatter store-mode migrate --apply --why 'Enable store mode'` to move the vault.
-   It creates the collection store first when the vault has none.
+   When the vault has no collection store, this creates one and moves each collection it can before moving the pages.
+   If a collection store already exists, `evermatter collections migrate --apply` moves the remaining eligible
+   file collections before you move the pages.
 4. Run `evermatter store-mode status` and check for `mode=store`.
 5. Start the service on the same state root so it serves the stored pages.
 

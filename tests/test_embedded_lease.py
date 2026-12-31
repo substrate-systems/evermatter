@@ -20,7 +20,13 @@ import pytest
 from test_collection_store_s1_gate import ab as ab  # noqa: F401
 from test_collection_store_s1_gate import abc as abc  # noqa: F401
 
-from evermatter import cell_lease, cuda_containment, media_worker, video_frames_worker, writer_lease
+from evermatter import (
+    cuda_containment,
+    embedded_lease,
+    media_worker,
+    video_frames_worker,
+    writer_lease,
+)
 from evermatter.cli_ops import OpError
 from evermatter.lease_coordinator import SQLiteLeaseStore, start_embedded
 
@@ -32,12 +38,12 @@ TTL = 2.0
 CHILD = r"""
 import json, sys, time
 from pathlib import Path
-from evermatter import cell_lease, writer_lease
+from evermatter import embedded_lease, writer_lease
 from evermatter.cli_ops import OpError
 
 role, vault, hold = sys.argv[1], Path(sys.argv[2]), sys.argv[3] == "hold"
 started = time.monotonic()
-cell_lease.embed(role, vault, operator=role in ("init", "import"))
+embedded_lease.embed(role, vault, operator=role in ("init", "import"))
 waited = time.monotonic() - started
 manager = writer_lease.get_manager()
 try:
@@ -150,7 +156,7 @@ def test_a_restored_state_directory_keeps_its_fence_generation(cell, tmp_path, m
     """Defect: a restore reseeds the coordinator database, so its fence restarts at generation 1."""
     vault, state = cell
     monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state))
-    database = cell_lease.database_path(vault)
+    database = embedded_lease.database_path(vault)
     store = SQLiteLeaseStore(database)
     for generation in range(3):
         _, accepted = store.transition_collection_store_fence(
@@ -195,8 +201,8 @@ def test_a_cell_processs_child_holds_no_lease_credential(vault, tmp_path, monkey
     token, and so holds the parent's lease."""
     cell = {"EVERMATTER_CLOUD_CELL": "1", "EVERMATTER_CLOUD_CELL_ID": CELL_ID,
             "EVERMATTER_STATE_ROOT": str(tmp_path / "cell-state")}
-    monkeypatch.setattr(cell_lease, "_EMBEDDED", None)
-    coordinator = cell_lease.embed("serve", vault, env=cell)
+    monkeypatch.setattr(embedded_lease, "_EMBEDDED", None)
+    coordinator = embedded_lease.embed("serve", vault, env=cell)
     try:
         assert coordinator is not None
         for name, value in cell.items():
@@ -213,7 +219,7 @@ def test_a_cell_processs_child_holds_no_lease_credential(vault, tmp_path, monkey
 def test_a_media_child_on_a_coordinated_install_stays_fenced_after_a_failover(vault, tmp_path, monkeypatch):
     """Defect: the media child of a process that embedded no coordinator lost its lease settings, so a child that
     started before a failover kept writing sidecars unfenced while another replica held the lease."""
-    monkeypatch.setattr(cell_lease, "_EMBEDDED", None)  # this process embedded no coordinator: a non-cell install
+    monkeypatch.setattr(embedded_lease, "_EMBEDDED", None)  # this process embedded no coordinator: a non-cell install
     coordinator = start_embedded(tmp_path / "leases.sqlite", bearer_token="writer", operator_token=None)
     try:
         replica = {"EVERMATTER_WRITER_LEASE_URL": coordinator.url, "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
@@ -236,7 +242,7 @@ def test_a_media_child_on_a_coordinated_install_stays_fenced_after_a_failover(va
 
 def test_outside_a_cell_nothing_is_embedded(tmp_path):
     environment = {"EVERMATTER_STATE_ROOT": str(tmp_path / "state")}
-    assert cell_lease.embed("serve", tmp_path / "vault", env=environment) is None
+    assert embedded_lease.embed("serve", tmp_path / "vault", env=environment) is None
     assert "EVERMATTER_WRITER_LEASE_URL" not in environment
 
 
@@ -246,14 +252,14 @@ OPEN_STORE = r"""
 import json, os, sys
 from dataclasses import replace
 from pathlib import Path
-from evermatter import cell_lease, records, writer_lease
+from evermatter import embedded_lease, records, writer_lease
 from evermatter.collection_store import admission, capability
 from evermatter.governance.principal import library_scope
 
 records._capture_sweep_carrier = records._due_state_carrier = lambda *a, **kw: None
 capability.RELEASED = frozenset({capability.RECORDS_SUMMARY_V1})
 root = Path(sys.argv[1])
-cell_lease.embed("init", root, operator=True)
+embedded_lease.embed("init", root, operator=True)
 config = writer_lease.LeaseConfig.from_env()
 operator = writer_lease.LeaseCoordinatorClient(
     replace(config, token=os.environ["EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN"]))

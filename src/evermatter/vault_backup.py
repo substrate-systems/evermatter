@@ -40,10 +40,12 @@ from urllib.parse import quote, unquote_to_bytes
 from filelock import FileLock, Timeout
 
 from . import (
+    embedded_lease,
     foreground_priority,
     originals,
     private_state,
     reserved_paths,
+    state_migration,
     state_paths,
     writer_lease,
 )
@@ -300,12 +302,13 @@ def _scrub(text: str, secrets: Iterable[str]) -> str:
 class _Restic:
     """Bounded restic calls for one configured vault."""
 
-    def __init__(self, vault: Path, config: Config, stop: threading.Event | None = None) -> None:
+    def __init__(self, vault: Path, config: Config, stop: threading.Event | None = None, *, log_details: bool = True) -> None:
         self.config = config
         self.vault = Path(vault)
         # The machine's name is recorded on each snapshot and used as a filter; it is one value for the whole call.
         self.host = socket.gethostname()
         self.stop = stop or threading.Event()
+        self.log_details = log_details
         cache = private_state.store(vault, STORE_DIRNAME) / "restic-cache"
         self.environment, self.secrets = _environment(config, cache)
         self.executable = shutil.which("restic")
@@ -375,9 +378,12 @@ class _Restic:
             else:
                 if done.returncode in ok:
                     return done
-                # Scrub the whole text, then cut: a secret that straddles the cut would otherwise leak its tail.
-                log.warning("restic %s exited %d: %s", args[0], done.returncode,
-                            _scrub(done.stderr.decode("utf-8", "replace"), self.secrets)[-300:])
+                if self.log_details:
+                    # Scrub before truncating so a secret cannot straddle the cut.
+                    log.warning("restic %s exited %d: %s", args[0], done.returncode,
+                                _scrub(done.stderr.decode("utf-8", "replace"), self.secrets)[-300:])
+                else:
+                    log.warning("restic %s exited %d", args[0], done.returncode)
                 code = _RESTIC_EXIT_CODES.get(done.returncode)
                 failure = BackupError(code or f"restic_exit_{done.returncode}", args[0])
                 if code != "repository_locked":
@@ -628,7 +634,9 @@ def stage_state(vault: Path, stage: Path, stop: threading.Event | None = None) -
 
     def visit(relative: str) -> int:
         try:
-            names = sorted(os.listdir(state_dir / relative))
+            # A store may be ahead of the head that its own coordinator recorded, never behind it, so the coordinator's
+            # copy is the older one of the two.
+            names = sorted(os.listdir(state_dir / relative), key=lambda name: (name != embedded_lease.DATABASE_NAME, name))
         except FileNotFoundError:
             return 0
         staged = 0
@@ -642,6 +650,11 @@ def stage_state(vault: Path, stage: Path, stop: threading.Event | None = None) -
         return staged
 
     staged = visit("")
+    # The coordinator and store still cannot serve a restored vault without their placement proof.
+    # The manifest binds the state to this vault and records whether the store owns its pages.
+    if (stage / embedded_lease.DATABASE_NAME).is_file():
+        manifest = state_migration.MANIFEST_NAME
+        staged += _stage_tree(state_dir / manifest, stage / manifest, findings, stopping, plain)
     return staged + _copy_plain(plain, findings, stopping), findings
 
 
@@ -1079,7 +1092,8 @@ def run_cycle(vault: Path, *, force: bool = False, init: bool = False, stop: thr
         # One bulk pass for the walks and the sample: they yield to foreground requests and end when the service stops.
         with foreground_priority.bulk(stop=stop):
             record = _read_record(vault) or {}  # another flight may have finished since the first look
-            restic = _Restic(vault, config, stop)
+            # The migration's backup can run at service start. Restic diagnostics can name pages.
+            restic = _Restic(vault, config, stop, log_details=not only_backup)
             try:
                 _prepare(restic, init=init)
             except BackupError as error:

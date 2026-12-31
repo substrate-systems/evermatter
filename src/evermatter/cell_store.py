@@ -82,6 +82,10 @@ STORE_LOST = "CELL_STORE_LOST"
 UNKNOWN = "unknown"
 #: The attempt's and the readiness block's count of collections that a successful move left in files.
 COLLECTIONS_IN_FILES = "collections_in_files"
+#: The readiness block's word for a cell that serves its pages and refuses its collections.
+COLLECTIONS_REFUSED = "refused"
+#: Per vault, why this serving process could not open the store of a file-mode cell's collections; absent when it did.
+_store_not_opened: dict[Path, str] = {}
 
 
 class RecordUnreadable(Exception):
@@ -239,7 +243,7 @@ def _finish_creation(vault_root: Path) -> None:
     volume that held none, and cell-init completes only after ``done``, so no service has accepted a save yet: the
     vault holds the scaffold alone, which cell-init can build again.
     """
-    from . import cell_lease
+    from . import embedded_lease
     from .cli_ops import OpError
     from .collection_store.connection import CollectionStoreError
     from .vault_store import default_migration, mode
@@ -247,7 +251,7 @@ def _finish_creation(vault_root: Path) -> None:
     admit_creation(vault_root)
     try:
         if not mode.store_mode_active(vault_root):  # a kill after the commit left only the record to write
-            cell_lease.embed("init", vault_root, operator=True)
+            embedded_lease.embed("init", vault_root, operator=True)
             default_migration.migrate_on_cell(vault_root, why="a new cell starts in the store")
         active = mode.store_mode_active(vault_root)
     except (OpError, CollectionStoreError) as error:
@@ -409,19 +413,19 @@ def _act(vault_root: Path, host_root: Path, key: Key) -> str:
 
 
 def _migrate(vault_root: Path, key: Key) -> str:
-    from . import cell_lease
+    from . import embedded_lease
     from .vault_store import default_migration
 
-    cell_lease.embed("init", vault_root, operator=True)
+    embedded_lease.embed("init", vault_root, operator=True)
     default_migration.migrate_on_cell(vault_root, why=f"cell upgrade hold, restore point {key.id}")
     return MIGRATED
 
 
 def _rollback(vault_root: Path, host_root: Path, key: Key) -> str:
-    from . import cell_lease
+    from . import embedded_lease
     from .vault_store import rollback
 
-    cell_lease.embed("init", vault_root, operator=True)
+    embedded_lease.embed("init", vault_root, operator=True)
     # Under the host root, so the next backup carries the audit trail and the canonicity records.
     rollback.apply_route(
         vault_root, export_to=host_root / "store-rollback" / key.id,
@@ -469,7 +473,9 @@ def space_shortfall(vault_root: Path) -> str | None:
 def readiness_block(vault_root: Path | None) -> dict[str, str | int | None]:
     """The readiness answer's ``vault_store`` block, as cellctl's ``cell_readiness`` reads it: ``mode``, read
     from the store, and ``last_outcome``, cell-init's last code, null before any attempt. For the operator,
-    ``collections_in_files`` says how many collections the last move left in files; it is absent when none."""
+    ``collections_in_files`` says how many collections the last move left in files; it is absent when none.
+    ``collections`` is ``refused``, with its code, while a cell that serves its pages from files refuses its
+    collections; it is absent when they answer."""
     from .vault_store import mode
 
     if vault_root is None:
@@ -487,9 +493,26 @@ def readiness_block(vault_root: Path | None) -> dict[str, str | int | None]:
         left = record["attempts"][-1].get(COLLECTIONS_IN_FILES, 0)
         if left != 0:
             block[COLLECTIONS_IN_FILES] = left if isinstance(left, int) and left > 0 else UNKNOWN
+    if current == mode.FILE_MODE and (code := _collections_refused(vault_root)):
+        block |= {"collections": COLLECTIONS_REFUSED, "collections_code": code}
     if retry := _retry_after(record, vault_root):
         block["retry_after"] = retry
     return block
+
+
+def _collections_refused(vault_root: Path) -> str | None:
+    """Why a file-mode cell refuses its collections, read from the state itself, or None when they answer.
+
+    The last outcome stays the same after a later start finished the step, so it cannot say this.
+    """
+    from .collection_store import takeover
+    from .vault_store import default_migration
+
+    try:
+        unfinished = default_migration.collections_unfinished(vault_root)
+    except Exception as error:  # noqa: BLE001 - a store that cannot be read answers for no collection
+        return getattr(error, "code", None) or type(error).__name__
+    return takeover.SYNC_PENDING if unfinished else _store_not_opened.get(Path(vault_root))
 
 
 def _finish_interrupted(vault_root: Path, host_root: Path) -> None:
@@ -507,11 +530,11 @@ def _finish_interrupted(vault_root: Path, host_root: Path) -> None:
     try:
         if current == mode.FILE_MODE and marker.rollback_owes(vault_root) is None:
             return
-        from . import cell_lease
+        from . import embedded_lease
         from .vault_store import rollback
 
         with _cell_owner("cell-init"):
-            cell_lease.embed("init", vault_root, operator=True)
+            embedded_lease.embed("init", vault_root, operator=True)
             # The store holds no page here, so the route clears the records and writes no export. It keeps the
             # collections, whose only current rows may already live in this store.
             rollback.apply_route(vault_root, export_to=host_root / "store-rollback" / "interrupted",
@@ -531,7 +554,7 @@ def run_in_cell(
     file-mode vault starts all the same: its pages are in files, and only its store collections stay refused.
     A new cell whose creation is pending moves into the store first, unless it already has a recorded backup.
     """
-    from . import cell_lease
+    from . import embedded_lease
     from .collection_store.connection import CollectionStoreError
     from .vault_store import cli_fence, mode
 
@@ -554,7 +577,7 @@ def run_in_cell(
         _finish_pending_import(vault_root)  # what this start's own move left, when it failed after its first try
         open_collections_of_files(vault_root, "init", operator=True)
         return readiness_block(vault_root)
-    cell_lease.embed("init", vault_root, operator=True)
+    embedded_lease.embed("init", vault_root, operator=True)
     try:
         _open_store(vault_root, "cell-init", operator=True)
     except CollectionStoreError as refused:
@@ -567,14 +590,14 @@ STORE_HELD = frozenset({"WRITER_LEASE_REQUIRED", "COLLECTION_STORE_BUSY", "COLLE
 
 
 def _may_hold_store(vault_root: Path) -> bool:
-    """`cell_lease.holds_store`, false when a file-mode vault's marker cannot be read."""
-    from . import cell_lease
+    """`embedded_lease.holds_store`, false when a file-mode vault's marker cannot be read."""
+    from . import embedded_lease
     from .vault_store import mode
 
     if mode.store_mode_active(vault_root):
         return True
     try:
-        return cell_lease.holds_store(vault_root)
+        return embedded_lease.holds_store(vault_root)
     except Exception:  # noqa: BLE001 - `open_collections_of_files` logs the cause
         return False
 
@@ -592,7 +615,7 @@ def _open_store(vault_root: Path, surface: str, *, operator: bool) -> None:
     """Admit the vault's store under this process's coordinator, finish a create that an ended process left in it,
     and hand it back. Neither an unfinished create nor a copy that kept entries hold makes the store unusable: the
     serving process finishes both."""
-    from . import cell_lease, writer_lease
+    from . import embedded_lease, writer_lease
     from .collection_store import admission
 
     with _cell_owner(surface):
@@ -600,7 +623,7 @@ def _open_store(vault_root: Path, surface: str, *, operator: bool) -> None:
                                             operator=operator, report_held_publication=True, resume_create=True)
     if opened.get("lease") == "expires":
         # The hand-back could not finish, so this step's lease would refuse the process's first request.
-        cell_lease.wait_for_predecessor(writer_lease.LeaseConfig.from_env())
+        embedded_lease.wait_for_predecessor(writer_lease.LeaseConfig.from_env())
 
 
 def _finish_pending_import(vault_root: Path) -> None:
@@ -609,7 +632,7 @@ def _finish_pending_import(vault_root: Path) -> None:
     Until then the vault refuses every collection, and neither the serving process nor a rollback can end that. A
     failure here leaves the pages served and the next start tries again.
     """
-    from . import cell_lease, writer_lease
+    from . import embedded_lease, writer_lease
     from .vault_store import default_migration
 
     try:
@@ -619,9 +642,9 @@ def _finish_pending_import(vault_root: Path) -> None:
         return
     try:
         with _cell_owner("cell-init"):
-            cell_lease.embed("init", vault_root, operator=True)
+            embedded_lease.embed("init", vault_root, operator=True)
             # A step of this process that failed can still hold the lease, for one TTL at most.
-            cell_lease.wait_for_predecessor(writer_lease.LeaseConfig.from_env())
+            embedded_lease.wait_for_predecessor(writer_lease.LeaseConfig.from_env())
             default_migration.finish_collections(vault_root)
     except Exception as error:  # noqa: BLE001 - see above
         _log_store_event(logging.ERROR, "cell_store_import_unfinished", error)
@@ -633,7 +656,7 @@ def _finish_pending_create(vault_root: Path) -> None:
     An interrupted move leaves a pending entry too, which `_finish_pending_import` finishes. Any failure is left to
     the move and to the opening after it, which name it.
     """
-    from . import cell_lease
+    from . import embedded_lease
     from .collection_store import authority, connection
 
     try:
@@ -643,7 +666,7 @@ def _finish_pending_create(vault_root: Path) -> None:
         with closing(connection.open_head_reader(store)) as reader:
             if not authority.routine_create(authority.pending_create(reader)):
                 return
-        cell_lease.embed("init", vault_root, operator=True)
+        embedded_lease.embed("init", vault_root, operator=True)
         _open_store(vault_root, "cell-init", operator=True)
     except Exception as error:  # noqa: BLE001 - see above
         _log_store_event(logging.WARNING, "cell_store_create_unfinished", error)
@@ -679,26 +702,30 @@ def open_collections_of_files(vault_root: Path, role: str, *, operator: bool = F
     stay refused. A store that another process of the cell holds is not broken, so its coordinator stays, unless its
     lease ends later than a live holder's can.
     """
-    from . import cell_lease
+    from . import embedded_lease
 
+    if role == "serve":
+        _store_not_opened.pop(Path(vault_root), None)
     try:
-        if cell_lease.holds_store(vault_root):
-            cell_lease.embed(role, vault_root, operator=operator)
+        if embedded_lease.holds_store(vault_root):
+            embedded_lease.embed(role, vault_root, operator=operator)
             _open_store(vault_root, f"cell-{role}", operator=operator)
     except Exception as error:  # noqa: BLE001 - a file-mode cell serves its pages whatever its store does
         if getattr(error, "code", None) in STORE_HELD and not _lease_outlasts_a_holder():
             _log_store_event(logging.WARNING, "cell_store_held", error)
             return
-        _log_store_event(logging.ERROR, "cell_store_not_opened", error)
-        cell_lease.withdraw()
+        code = _log_store_event(logging.ERROR, "cell_store_not_opened", error)
+        if role == "serve":
+            _store_not_opened[Path(vault_root)] = code
+        embedded_lease.withdraw()
 
 
 def embed_for_serving(vault_root: Path) -> None:
     """Start the serving process's coordinator, when the vault's pages or collections are in its store."""
-    from . import cell_lease
+    from . import embedded_lease
     from .vault_store import mode
 
     if mode.store_mode_active(vault_root):
-        cell_lease.embed("serve", vault_root)
+        embedded_lease.embed("serve", vault_root)
     else:
         open_collections_of_files(vault_root, "serve")

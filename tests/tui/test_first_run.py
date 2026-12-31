@@ -96,6 +96,15 @@ async def test_creating_a_vault_writes_a_pinned_receipt(make_app, tmp_path):
         assert "packs" in _text(app, "#question")
 
 
+async def test_a_vault_that_stays_on_files_says_why(make_app, tmp_path):
+    app, backend = await _first_run(make_app)
+    backend.init_report = {"store_mode": False, "store_mode_reason": "store mode is not yet supported on this platform"}
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _create_vault(app, pilot, tmp_path / "new-vault")
+        ledger = " ".join(_text(app, "#ledger").split())
+        assert "It is not in store mode because: store mode is not yet supported on this platform" in ledger
+
+
 async def test_create_on_an_existing_vault_connects_instead_of_failing(make_app, tmp_path):
     existing = tmp_path / "already-a-vault"
     backend = FakeBackend(initialized=False)

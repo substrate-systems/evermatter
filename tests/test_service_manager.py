@@ -443,16 +443,17 @@ def test_the_store_migration_probe_gets_a_vault_scale_budget(tmp_path):
         runtime = module.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
         seen = {}
 
-        async def probe(interpreter, code, *, env=None, timeout=None):
+        async def probe(interpreter, code, *, env=None, timeout=None, stop_tree=False):
             seen["timeout"] = timeout
             seen["token"] = env[module.OPERATOR_TOKEN_ENV]
+            seen["stop_tree"] = stop_tree
             return b'{"pages": 10, "store_mode": false, "downtime": {"expected_seconds": 2.5}}'
 
         runtime._interpreter_probe = probe
         runtime._operator_credential = lambda: ("token", None)
         plan = await runtime.store_default_plan({"python": sys.executable, "version": "1.2.3"})
         assert plan["downtime"]["expected_seconds"] == 2.5
-        assert seen == {"timeout": 60, "token": "token"}
+        assert seen == {"timeout": 60, "token": "token", "stop_tree": True}
 
     asyncio.run(scenario())
 
@@ -492,8 +493,8 @@ def test_a_failed_store_migrator_still_proves_its_process_tree_stopped(tmp_path)
             async def wait(self):
                 return 1
 
-        async def spawn(command, *, environment=None, stdout=None):
-            stdout.write(b'{"success": false, "error": {"message": "not_configured"}}')
+        async def spawn(command, *, environment=None, stdout=None, stderr=None):
+            stdout.write(b'{"success": false, "error": {"message": "not_configured", "journal_safe": true}}')
             stdout.flush()
             runtime.child = Child()
 
@@ -525,7 +526,7 @@ def test_a_store_migrator_without_its_result_cannot_be_reported_as_migrated(tmp_
             async def wait(self):
                 return 0
 
-        async def spawn(command, *, environment=None, stdout=None):
+        async def spawn(command, *, environment=None, stdout=None, stderr=None):
             stdout.write(b"not json")
             stdout.flush()
             runtime.child = Child()
@@ -558,7 +559,7 @@ def test_a_timed_out_store_migrator_is_stopped_and_named(tmp_path):
             async def wait(self):
                 await asyncio.sleep(60)
 
-        async def spawn(command, *, environment=None, stdout=None):
+        async def spawn(command, *, environment=None, stdout=None, stderr=None):
             runtime.child = Child()
 
         async def stop(timeout):
@@ -657,6 +658,57 @@ def test_a_resume_restores_service_and_does_not_repeat_a_move_that_began(tmp_pat
     asyncio.run(scenario())
 
 
+def test_moves_that_never_finish_stop_costing_every_upgrade_the_same_outage(tmp_path):
+    async def scenario():
+        for _ in range(3):
+            manager, _, worker, target = _store_default_supervisor(
+                tmp_path, migration_error=_manager().StoreMoveFailed("default vault-store migration timed out"),
+            )
+            result = await manager.upgrade(target)
+            assert result["ok"] and "store-migrate" in worker.events
+
+        manager, _, worker, target = _store_default_supervisor(tmp_path)
+        result = await manager.upgrade(target)
+        assert result["ok"] and worker.events.count("stop") == 1 and "store-migrate" not in worker.events
+        assert result["handoff"]["vault_store"]["reason"].startswith("VAULT_STORE_AUTOMATIC_MOVE_SUSPENDED")
+
+    asyncio.run(scenario())
+
+
+def test_repeated_supervisor_deaths_suspend_automatic_moves_across_upgrades(tmp_path):
+    async def dies(target, timeout):
+        raise asyncio.CancelledError
+
+    async def scenario():
+        for attempt in range(3):
+            manager, _, worker, target = _store_default_supervisor(tmp_path)
+            worker.migrate_store_default = dies
+            with pytest.raises(asyncio.CancelledError):
+                await manager.upgrade(target)
+
+            manager, _, worker, _ = _store_default_supervisor(tmp_path)
+            await manager.start()
+            resumed = await manager.upgrade(None, resume=True)
+            assert resumed["ok"] and "store-migrate" not in worker.events
+            assert manager.records.pending() is None
+            if attempt == 0:
+                # A refusal that the migrator reported neither uses up an attempt nor forgets the earlier one.
+                manager, _, worker, target = _store_default_supervisor(
+                    tmp_path, migration_error=_manager().StoreMoveFailed("the backup target refused the move", refused=True),
+                )
+                refused = await manager.upgrade(target)
+                assert refused["ok"] and "store-migrate" in worker.events
+
+        manager, _, worker, target = _store_default_supervisor(tmp_path)
+        result = await manager.upgrade(target)
+        assert result["ok"] and worker.events.count("stop") == 1
+        record = result["handoff"]["vault_store"]
+        assert record["state"] == "refused"
+        assert "stop the service" in record["reason"] and "store-mode migrate --apply" in record["reason"]
+
+    asyncio.run(scenario())
+
+
 def test_a_downtime_estimate_refusal_does_not_stop_or_replace_the_verified_worker(tmp_path):
     async def scenario():
         manager, ingress, runtime, target = _store_default_supervisor(
@@ -697,7 +749,7 @@ def test_the_owner_decline_survives_a_failed_transition_resume(tmp_path):
 def test_a_store_migration_refusal_leaves_the_verified_release_serving_file_mode(tmp_path):
     async def scenario():
         manager, ingress, runtime, target = _store_default_supervisor(
-            tmp_path, migration_error=RuntimeError("not_configured")
+            tmp_path, migration_error=_manager().StoreMoveFailed("not_configured")
         )
         result = await manager.upgrade(target)
         assert result["ok"] is True
@@ -720,7 +772,7 @@ def test_a_failed_or_timed_out_store_migration_reports_what_really_moved(tmp_pat
     """Defect: a migrator that committed and then failed or ran out of time was recorded as a refusal."""
     async def scenario():
         manager, _ingress, runtime, target = _store_default_supervisor(
-            tmp_path, migration_error=RuntimeError("default vault-store migration timed out")
+            tmp_path, migration_error=_manager().StoreMoveFailed("default vault-store migration timed out")
         )
         runtime.in_store = in_store
         result = await manager.upgrade(target)
@@ -729,7 +781,7 @@ def test_a_failed_or_timed_out_store_migration_reports_what_really_moved(tmp_pat
         assert recorded["state"] == state
         assert recorded["in_store"] == (None if state == "unknown" else in_store)
         assert "timed out" in recorded["reason"]
-        assert ("the records did not open" in recorded["reason"]) is (state == "unknown")
+        assert ("The store records could not be read" in recorded["reason"]) is (state == "unknown")
         assert runtime.events[-1] == "start"
 
     asyncio.run(scenario())
@@ -763,6 +815,49 @@ def test_a_plan_that_did_not_read_the_mode_never_says_that_the_vault_stays_in_fi
         assert result["handoff"]["vault_store"]["state"] == "unknown"
 
     asyncio.run(scenario())
+
+
+def test_a_timed_out_store_plan_stops_and_reaps_its_backup_tool(tmp_path, monkeypatch):
+    import ctypes
+    import signal
+    from contextlib import suppress
+
+    module = _manager()
+    pid_file = tmp_path / "backup.pid"
+    backup = (
+        "import os, signal, time; from pathlib import Path; "
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        f"Path({str(pid_file)!r}).write_text(str(os.getpid())); time.sleep(20)"
+    )
+    interpreter = tmp_path / "target-python"
+    interpreter.write_text(
+        f"#!{sys.executable}\nimport subprocess, sys\n"
+        f"subprocess.run([sys.executable, '-c', {backup!r}], stdout=subprocess.DEVNULL)\n"
+    )
+    interpreter.chmod(0o700)
+    monkeypatch.setattr(module, "STORE_PLAN_SECONDS", 3)
+    runtime = module.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+    runtime._operator_credential = lambda: ("operator", None)
+
+    # Match the managed supervisor's ownership so the test can prove reaping and clean up on failure.
+    libc = ctypes.CDLL(None, use_errno=True)
+    previous = ctypes.c_int()
+    assert libc.prctl(37, ctypes.byref(previous), 0, 0, 0) == 0
+    module.enable_subreaper()
+    try:
+        with pytest.raises(module.TargetProbeTimeout):
+            asyncio.run(runtime.store_default_plan({"python": str(interpreter)}))
+        pid = int(pid_file.read_text())
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+    finally:
+        if pid_file.exists():
+            pid = int(pid_file.read_text())
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+            with suppress(ChildProcessError):
+                os.waitpid(pid, 0)
+        assert libc.prctl(36, previous.value, 0, 0, 0) == 0
 
 
 @pytest.mark.parametrize(("token", "keep", "reason"), [

@@ -1182,7 +1182,7 @@ _REGISTRY = (
     ),
     InternalStateDescriptor(
         "writer-lease-coordinator",
-        "cell_lease",
+        "embedded_lease",
         StatePlacement.EXTERNAL_CANONICAL,
         # A Cloud cell's embedded writer-lease coordinator. Its store fence must survive with the
         # store it guards: a fresh database lets only a generation-1 marker cut a fence, so a

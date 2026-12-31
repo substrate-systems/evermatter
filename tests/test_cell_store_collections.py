@@ -9,6 +9,7 @@ from __future__ import annotations
 import errno
 import multiprocessing
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -34,7 +35,15 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import build_indexes
 from test_vault_store_rollback_stops import compactions, later_writes
 
-from evermatter import cell_lease, cell_store, epistemic_graph, lexstore, vault, writer_lease
+from evermatter import (
+    cell_backup_store,
+    cell_store,
+    embedded_lease,
+    epistemic_graph,
+    lexstore,
+    vault,
+    writer_lease,
+)
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import (
     admission,
@@ -45,6 +54,7 @@ from evermatter.collection_store import (
     replica,
     runtime,
     schema,
+    takeover,
 )
 from evermatter.governance.principal import library_scope
 from evermatter.vault_store import availability, default_migration, marker, mode, rollback
@@ -92,7 +102,7 @@ def _pages_stay_in_files(root: Path):
 
 def _own_process(monkeypatch) -> None:
     """Drop what an earlier step's coordinator left, as a new process of the cell starts."""
-    monkeypatch.setattr(cell_lease, "_EMBEDDED", None)
+    monkeypatch.setattr(embedded_lease, "_EMBEDDED", None)
     forget_lease(monkeypatch)
 
 
@@ -122,8 +132,8 @@ def served_now(root: Path, *, save: str | None = None, held: bool = False) -> se
 def test_a_cell_without_a_store_runs_no_coordinator(cell, monkeypatch):
     """Defect: every file-mode cell gets a lease that it never needed."""
     root, _host = cell
-    assert not cell_lease.holds_store(root)
-    assert cell_lease.embed_for_store("serve", root) is None
+    assert not embedded_lease.holds_store(root)
+    assert embedded_lease.embed_for_store("serve", root) is None
     assert not connection.store_path(root).exists()
 
 
@@ -136,7 +146,7 @@ def test_a_move_that_refuses_after_the_collections_leaves_every_row_served(cell,
         block = step(root, host, f"migrate:{FIRST}", monkeypatch)
 
     assert block["mode"] == mode.FILE_MODE and block["last_outcome"] != cell_store.MIGRATED
-    assert cell_lease.holds_store(root), "the collections moved, so this is the state under test"
+    assert embedded_lease.holds_store(root), "the collections moved, so this is the state under test"
     assert served(root, monkeypatch, save="after-the-refusal") == before | {"after-the-refusal"}
 
 
@@ -149,7 +159,7 @@ def test_a_move_refuses_two_names_that_differ_only_by_case_before_it_takes_the_c
     block = step(root, host, f"migrate:{FIRST}", monkeypatch)
 
     assert block["mode"] == mode.FILE_MODE and block["last_outcome"] != cell_store.MIGRATED
-    assert not cell_lease.holds_store(root)
+    assert not embedded_lease.holds_store(root)
     assert served(root, monkeypatch, save="after-the-refusal") == before | {"after-the-refusal"}
 
 
@@ -193,6 +203,50 @@ def test_a_rollback_keeps_every_row_with_those_saved_in_store_mode(cell, monkeyp
     assert served(root, monkeypatch, save="after-the-way-back") == everything
 
 
+def test_a_collection_created_after_the_way_back_is_backed_up_and_moves_again(cell, monkeypatch):
+    """Defect: a rolled back cell takes a new collection into its store, and a backup or the next move leaves it out."""
+    root, host = cell
+    state = host / ".local/state/evermatter/state"
+    state.parent.mkdir(parents=True)
+    Path(os.environ["EVERMATTER_STATE_ROOT"]).rename(state)
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state))
+    monkeypatch.setenv("EVERMATTER_CLOUD_STORE_BACKUP_CHECKS", "1")
+
+    def daily(*, create: bool = False) -> list[str]:
+        _own_process(monkeypatch)
+        cell_store.embed_for_serving(root)
+        availability.require_servable(root)
+        service = Service(root, writer_lease.start_server_lifecycle())
+        runtime.serve(root, service.manager)
+        try:
+            if create:
+                call(root, "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
+                     why="a new list after the way back", idempotency_key="after-the-way-back")
+                append_once_served(root, DAILY, why="its first row", item={"title": "Daily row"})
+            return [row["title"] for row in call(root, "record_memory", action="query", collection=DAILY)["rows"]]
+        finally:
+            service.stop()
+
+    before = served(root, monkeypatch)
+    assert step(root, host, f"migrate:{FIRST}", monkeypatch)["last_outcome"] == cell_store.MIGRATED
+    assert step(root, host, f"rollback:{SECOND}", monkeypatch)["last_outcome"] == cell_store.ROLLED_BACK
+    assert daily(create=True) == ["Daily row"]
+
+    # What a backup of this cell holds, read from a copy of the volume.
+    store = connection.store_path(root)
+    assert str(store) in cell_backup_store.members(root.parent, root)
+    copy = root.parent.with_name(f"{root.parent.name}-copy")
+    shutil.copytree(root.parent, copy, symlinks=True)
+    cell_backup_store.check_restore(copy, root)
+    with closing(sqlite3.connect(copy / store.relative_to(root.parent))) as restored:
+        assert restored.execute("SELECT count(*) FROM items WHERE collection_id = ?", (DAILY,)).fetchone() == (1,)
+
+    block = step(root, host, "migrate:89ab4567", monkeypatch)
+    assert (block["mode"], block["last_outcome"]) == (mode.STORE_MODE, cell_store.MIGRATED)
+    assert daily() == ["Daily row"]
+    assert served(root, monkeypatch) == before
+
+
 def test_a_cell_does_not_compact_its_store_again_after_its_rollback(cell, monkeypatch):
     """A cell that copies its whole store at each start, because later saves of its Records free pages."""
     root, host = cell
@@ -215,7 +269,7 @@ def test_a_build_without_the_release_still_takes_a_moved_cell_back(cell, monkeyp
 
 
 def _damage(root: Path, what: str) -> None:
-    store, leases = connection.store_path(root), cell_lease.database_path(root)
+    store, leases = connection.store_path(root), embedded_lease.database_path(root)
     marker = authority.marker_path(root)
     if what == "the store is no database":
         store.write_bytes(b"not a database " * 500)
@@ -255,6 +309,12 @@ def test_a_file_mode_cell_serves_its_pages_whatever_its_collection_store_does(ce
     _own_process(monkeypatch)
     cell_store.embed_for_serving(root)
     availability.require_servable(root)
+    shown = cell_store.readiness_block(root)
+    if what == "the lease database is damaged":  # the start makes a new one, so the collections answer
+        assert "collections" not in shown
+        assert "after" in served_now(root, save="after")
+    else:
+        assert shown["collections"] == "refused" and shown["collections_code"]
     if what == "the marker is a folder":
         return  # a marker that is no file refuses saves in every release: the vault's own check, not the cell's start
     call(root, "edit_memory", path=ALPHA, why="A save beside a damaged store",
@@ -285,14 +345,14 @@ def test_only_a_lease_that_a_live_process_can_hold_stops_the_page_saves(cell, mo
     with _pages_stay_in_files(root):
         step(root, host, f"migrate:{FIRST}", monkeypatch)
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", "30")
-    with closing(sqlite3.connect(cell_lease.database_path(root))) as db, db:
+    with closing(sqlite3.connect(embedded_lease.database_path(root))) as db, db:
         assert db.execute("UPDATE leases SET holder = 'another process', expires_at = ?",
                           (time.time() + ends_in,)).rowcount == 1
 
     _own_process(monkeypatch)
     cell_store.embed_for_serving(root)
 
-    assert (cell_lease._EMBEDDED is not None) is waits
+    assert (embedded_lease._EMBEDDED is not None) is waits
     if not waits:
         call(root, "edit_memory", path=ALPHA, why="A save beside a lease that no process holds",
              operation={"kind": "replace_string", "old_string": "Body.", "new_string": "Body, saved."})
@@ -367,9 +427,14 @@ def test_a_move_whose_copy_fails_keeps_the_records_as_soon_as_the_disk_allows(ce
     unfinished = [record for record in caplog.records
                   if getattr(record, "event", None) == "cell_store_import_unfinished"]
     assert bool(unfinished) is lasts
+    refused = {"collections": "refused", "collections_code": takeover.SYNC_PENDING}
+    assert {key: report[key] for key in refused if key in report} == (refused if lasts else {})
+    if lasts:
+        for _ in range(3):  # each start tries again, however often it failed before
+            assert refused.items() <= step(root, host, None, monkeypatch).items()
     monkeypatch.setattr(admission, "_publish_current_epoch", publish)
     if lasts:
-        step(root, host, None, monkeypatch)
+        assert "collections" not in step(root, host, None, monkeypatch)
 
     assert served(root, monkeypatch, save="after-the-room") == before | {"after-the-room"}
     moved = step(root, host, f"migrate:{report['retry_after']}:{SECOND}", monkeypatch)
@@ -461,7 +526,7 @@ def test_a_restore_with_an_unfinished_create_starts_on_a_fresh_lease_database(ce
     before = served(root, monkeypatch)
     _leave_a_create(root, host, monkeypatch, "store")
     for suffix in ("", "-wal", "-shm"):
-        Path(f"{cell_lease.database_path(root)}{suffix}").unlink(missing_ok=True)
+        Path(f"{embedded_lease.database_path(root)}{suffix}").unlink(missing_ok=True)
 
     assert step(root, host, None, monkeypatch)["mode"] == mode.STORE_MODE
 
