@@ -196,8 +196,7 @@ def test_destination_created_in_install_gap_is_preserved(store, monkeypatch, col
 
         return operation
 
-    monkeypatch.setattr(backend, "_link", racing(backend._link))
-    monkeypatch.setattr(backend, "_rename", racing(backend._rename))
+    monkeypatch.setattr(backend, "_rename_noreplace", racing(backend._rename_noreplace))
     update(store, first, "Two")
     assert "projection_pending" in store.reconcile_views()["warnings"]
     assert any(p.read_bytes() == human for p in path.parent.glob(".exomem-collection-aside-*"))

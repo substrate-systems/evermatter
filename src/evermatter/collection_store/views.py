@@ -816,7 +816,8 @@ class PublicationBatch:
                 install = fs.rename(stage, parent, target)
                 if install.ok:
                     self._record(str(Path(publication.path).parent / stage_leaf), None)
-                    fs.flush_directory(parent).require()
+                    if os.name == "nt":  # the POSIX rename has flushed the folder
+                        fs.flush_directory(parent).require()
                     break
                 if install.error.code != "DESTINATION_EXISTS" or slot == 1:
                     raise install.error

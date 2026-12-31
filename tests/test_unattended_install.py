@@ -1366,7 +1366,7 @@ def _recovery_required(
          "service environment sets EVERMATTER_KEEP_VAULT_IN_FILES=1."),
         ({"state": "refused", "reason": "no space",
           "in_store": {"pages": False, "collections": 2, "collections_unfinished": False, "collections_set_aside": True}},
-         "The vault stays in files. Reason: no space. In the store: 2 collections, and no pages. The state directory of "
+         "The vault stays in files. Reason: no space. The vault has 2 collections that it cannot reach. The state directory of "
          "the vault holds no collections.sqlite, so no collection can be read or saved. Stop the service, rename the "
          "most recently modified collections.sqlite.superseded-<suffix> there back to collections.sqlite, as "
          "docs/managed-service-upgrades.md describes under \"A migrator that timed out or left the store unsafe\", "

@@ -658,6 +658,23 @@ def test_a_resume_restores_service_and_does_not_repeat_a_move_that_began(tmp_pat
     asyncio.run(scenario())
 
 
+def test_moves_that_never_finish_stop_costing_every_upgrade_the_same_outage(tmp_path):
+    async def scenario():
+        for _ in range(3):
+            manager, _, worker, target = _store_default_supervisor(
+                tmp_path, migration_error=_manager().StoreMoveFailed("default vault-store migration timed out"),
+            )
+            result = await manager.upgrade(target)
+            assert result["ok"] and "store-migrate" in worker.events
+
+        manager, _, worker, target = _store_default_supervisor(tmp_path)
+        result = await manager.upgrade(target)
+        assert result["ok"] and worker.events.count("stop") == 1 and "store-migrate" not in worker.events
+        assert result["handoff"]["vault_store"]["reason"].startswith("VAULT_STORE_AUTOMATIC_MOVE_SUSPENDED")
+
+    asyncio.run(scenario())
+
+
 def test_repeated_supervisor_deaths_suspend_automatic_moves_across_upgrades(tmp_path):
     async def dies(target, timeout):
         raise asyncio.CancelledError
@@ -675,9 +692,9 @@ def test_repeated_supervisor_deaths_suspend_automatic_moves_across_upgrades(tmp_
             assert resumed["ok"] and "store-migrate" not in worker.events
             assert manager.records.pending() is None
             if attempt == 0:
-                # A normally reported refusal neither consumes a crash attempt nor forgets the earlier crash.
+                # A refusal that the migrator reported neither uses up an attempt nor forgets the earlier one.
                 manager, _, worker, target = _store_default_supervisor(
-                    tmp_path, migration_error=RuntimeError("the backup target refused the move"),
+                    tmp_path, migration_error=_manager().StoreMoveFailed("the backup target refused the move", refused=True),
                 )
                 refused = await manager.upgrade(target)
                 assert refused["ok"] and "store-migrate" in worker.events

@@ -1478,16 +1478,16 @@ tries three times, 30 s apart, then refuses.
 moved, stayed in files and why, was declined, or is unknown, and what is in the store.
 The report of an unattended run holds the same text in `vault_store`.
 The service journal omits page titles and paths from refusals. Run the owner's dry run in a
-private terminal to see which files stopped the preflight.
+private terminal, with the service's environment, to see which files stopped the preflight.
 
 After a failure or a timeout, the supervisor reads the vault's records again.
 `handoff.vault_store.in_store` then says whether the pages are in the store and how
 many collections are. The state is `migrated` when the pages are in the store,
 whatever the migrator reported, and `unknown` when the records could not be read.
 
-After three moves end without a recorded outcome, later upgrades leave the pages in files.
-The count survives a supervisor restart and a resumed upgrade. A refusal or timeout the
-supervisor reports does not use up an attempt. To try again, stop the service, run
+After three moves that did not finish, later upgrades leave the pages in files. A timeout
+counts, and so does a killed migrator or supervisor. A refusal that the migrator reports does
+not count. The count survives a supervisor restart and a resumed upgrade. To try again, stop the service, run
 `evermatter backup run`, then run `evermatter store-mode migrate --apply --why 'the owner moves this vault'`.
 
 When the move fails after its store is in place, its process waits for at most one
@@ -1517,7 +1517,7 @@ serves the vault until you act.
 
 1. Fix the cause that the journal names, and run `bash scripts/upgrade.sh --resume`. It
    starts the worker on what the records show: the store when the move finished, the
-   files when it did not. It does not try the move again; the next upgrade does.
+   files when it did not. It does not try the move again; the next upgrade does, until three moves did not finish.
 2. If the worker still does not start on the store, wait for the lease time-to-live,
    30 s by default. Then go back to files, from a directory outside the vault. Use the
    interpreter of the staged release, which `--status` shows as `pending.target.python`.

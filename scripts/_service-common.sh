@@ -1240,7 +1240,9 @@ partial = ""
 if isinstance(held, dict) and (held.get("pages") or held.get("collections")):
     count = held.get("collections") or 0
     collections = "{} collection{}".format(count, "" if count == 1 else "s")
-    if not held.get("pages"):
+    if held.get("collections_set_aside") and not held.get("pages"):
+        stored = " The vault has {} that it cannot reach.".format(collections)
+    elif not held.get("pages"):
         partial = "{} {} already in the store. The pages are still in files.".format(
             collections, "is" if count == 1 else "are")
     elif count:

@@ -654,11 +654,19 @@ def test_a_file_deleted_after_the_inspection_returns_as_the_stored_page(vault, e
     assert page.read_bytes() == PAGE and done.summary["held_deletes"] == [ALPHA]
 
 
-@pytest.mark.parametrize("arguments", [["--json"], []], ids=["for-the-service", "for-a-person"])
-def test_the_managed_move_says_what_a_person_can_do_about_a_refusal(tmp_path, monkeypatch, capsys, arguments):
+@pytest.mark.parametrize(("arguments", "code", "said"), [
+    ([], "VAULT_STORE_RELATIONS_JOINED", "VAULT_STORE_RELATIONS_JOINED: the page cannot move. Put one empty line there."),
+    (["--json"], "VAULT_STORE_RELATIONS_JOINED",
+     "VAULT_STORE_RELATIONS_JOINED: Run `evermatter store-mode migrate --dry-run` in a private terminal, with the service's environment, for details. "
+     f"If it finds nothing, {default_migration.OWNER_MOVE_STEPS}, which shows the whole reason."),
+    # The dry run does not ask the coordinator, so a pointer to it alone would lead nowhere.
+    (["--json"], "WRITER_COORDINATOR_UNAVAILABLE",
+     "WRITER_COORDINATOR_UNAVAILABLE: Check the coordinator URL, credentials, and service health; reads remain available."),
+], ids=["for-a-person", "for-the-service", "for-the-service-with-a-fixed-remedy"])
+def test_the_managed_move_says_what_a_person_can_do_about_a_refusal(tmp_path, monkeypatch, capsys, arguments, code, said):
     """An upgrade shows only this text, so without the remedy a person learns the fault and not the way on."""
     def refuse(_root, *, why):
-        raise OpError("VAULT_STORE_RELATIONS_JOINED", "the page cannot move.", "Put one empty line there.")
+        raise OpError(code, "the page cannot move.", "Put one empty line there.")
 
     monkeypatch.setattr(cli, "_run_offline_state_migration", lambda **_options: SimpleNamespace(state_dir=tmp_path))
     monkeypatch.setattr(cli, "_offline_vault_root", lambda _vault: tmp_path)
@@ -668,4 +676,4 @@ def test_the_managed_move_says_what_a_person_can_do_about_a_refusal(tmp_path, mo
     ]) == 1
     shown = capsys.readouterr()
     text = json.loads(shown.out)["error"]["message"] if arguments else shown.err
-    assert text.strip().endswith("VAULT_STORE_RELATIONS_JOINED: the page cannot move. Put one empty line there.")
+    assert text.strip().removeprefix("Error: ") == said

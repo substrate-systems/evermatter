@@ -63,7 +63,9 @@ from . import (
 )
 from .write import Origin, frontmatter_json
 
-PRIVATE_MOVE_PREFLIGHT = "Run `evermatter store-mode migrate --dry-run` in a private terminal for details."
+PRIVATE_MOVE_PREFLIGHT = (
+    "Run `evermatter store-mode migrate --dry-run` in a private terminal, with the service's environment, for details."
+)
 
 
 class MigrationRefusal(OpError):

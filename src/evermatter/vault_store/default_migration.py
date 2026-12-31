@@ -18,7 +18,7 @@ from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
 from .. import cloud_cell, state_paths, vault_backup, writer_lease
-from ..cli_ops import OpError
+from ..cli_ops import OpError, remediation_for
 from ..collection_store import admission as collection_admission
 from ..collection_store import (
     authority,
@@ -124,7 +124,11 @@ def journal_refusal(error: Exception) -> str:
         return f"{code}: the collection marker cannot be read. {vault_migrate.PRIVATE_MOVE_PREFLIGHT}"
     if isinstance(error, OSError) and error.errno == errno.ENOSPC:
         return "ENOSPC: free space for the move, then try again."
-    return f"{code}: {vault_migrate.PRIVATE_MOVE_PREFLIGHT}"
+    # The table's remedies are fixed text for a code. The refusal's own words can name a page.
+    if remedy := remediation_for(code):
+        return f"{code}: {remedy}"
+    return (f"{code}: {vault_migrate.PRIVATE_MOVE_PREFLIGHT} If it finds nothing, {OWNER_MOVE_STEPS}, "
+            "which shows the whole reason.")
 
 
 def downtime_estimate(vault_root: Path) -> dict:
@@ -211,6 +215,17 @@ def _settings_name_another_vault(root: Path) -> bool:
         return not os.path.samefile(path, root)  # one folder can have several spellings
     except OSError:
         return path.resolve() != root
+
+
+def require_own_settings(root: Path) -> None:
+    """Refuse a move that would take the fence of the vault that the settings name; that vault then refuses every save."""
+    if _settings_name_another_vault(root):
+        raise OpError(
+            SETTINGS_OF_ANOTHER_VAULT,
+            "EVERMATTER_VAULT_PATH names another vault, whose saves use these lease settings",
+            "Set EVERMATTER_VAULT_PATH and EVERMATTER_WRITER_LEASE_VAULT_ID to this vault's own values, then run the "
+            "command again.",
+        )
 
 
 def _lease_of_another_vault(root: Path) -> str | None:
@@ -400,13 +415,7 @@ def migrate_for_owner(vault_root: Path, *, why: str, aliases_from: Path | None =
     under its own.
     """
     root = Path(vault_root).resolve()
-    if _settings_name_another_vault(root):
-        raise OpError(
-            SETTINGS_OF_ANOTHER_VAULT,
-            "EVERMATTER_VAULT_PATH names another vault, whose saves use these lease settings",
-            "Set EVERMATTER_VAULT_PATH and EVERMATTER_WRITER_LEASE_VAULT_ID to this vault's own values, then run the "
-            "command again.",
-        )
+    require_own_settings(root)
     moved = {}
     with _migration_owner(root):
         if not connection.store_path(root).is_file() or _unfinished_import(root) is not None:

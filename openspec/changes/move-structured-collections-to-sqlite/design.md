@@ -1240,7 +1240,7 @@ An agent write landing in any of those gaps would rename staging over a human's 
 
 **Every publish is check-then-swap.** This covers asynchronous item, manifest and aggregate views and synchronous held views alike:
 1. Atomically rename the current view to a target-adjacent aside name (`.<name>.exomem-aside-<txn>`).
-2. Install staging at the view path with **no-clobber** semantics: `renameat2(RENAME_NOREPLACE)` or its equivalent on POSIX, `MoveFileEx` without `REPLACE_EXISTING` on Windows. A filesystem without that rename cannot hold a vault. The file never has two names, because a guarded read refuses such a file. A file that an editor created in the gap between the two renames is therefore never replaced. The install fails, and that file is treated exactly like a changed aside (step 4).
+2. Install staging at the view path with **no-clobber** semantics: `renameat2(RENAME_NOREPLACE)` or its equivalent on POSIX, `MoveFileEx` without `REPLACE_EXISTING` on Windows. A filesystem without that rename cannot hold a vault. The install never gives the file two names, because a guarded read refuses such a file. Recovery still accepts a pair of names that an earlier release left. A file that an editor created in the gap between the two renames is therefore never replaced. The install fails, and that file is treated exactly like a changed aside (step 4).
 3. Hash the aside copy.
 4. Compare the hash:
    - If it equals the view's expected on-disk hash (`published_sha256`, or `pending_sha256` when a previous install completed without being recorded, see A7), delete the aside.
@@ -1545,7 +1545,7 @@ A resume measures again each collection that no step of the run has changed yet,
 The orchestrator's rulings on #1459 are folded into the sections cited. The critic's amendments 1–11 are ruled and folded into §16 (A1–A11) and the sections it names. The four follow-up points were confirmed as implemented:
 
 - **N1 confirmed.** Views are stamped with `store_id` plus `instance_id`, and each store keeps an instance lineage `(instance_id, adopted_from, adopted_at_commit_seq, head_hash)`. Only instances outside the lineage are foreign (§16 A2, A4).
-- **N2 confirmed.** Install is no-clobber: `link` then unlink staging on POSIX, `MoveFileEx` without `REPLACE_EXISTING` on Windows, and `RENAME_NOREPLACE` where available. A file appearing between the aside rename and the install is held like a changed aside (§16 A1).
+- **N2 confirmed.** Install is no-clobber: `RENAME_NOREPLACE` or its equivalent on POSIX, and `MoveFileEx` without `REPLACE_EXISTING` on Windows. A file appearing between the aside rename and the install is held like a changed aside (§16 A1).
 - **N3 confirmed.** A coordinated vault, which since `make-vault-store-canonical` task 10.10 means a single-host coordinator, cannot migrate until its coordinator explicitly advertises `collections-store-v1`. This is acceptable because the coordinator is Exomem's own code and ships in the same release. The preflight refusal names the exact release to upgrade the coordinator to: the version of the running release that declares `collections-store-v1`, read from that release's own upgrade manifest at runtime rather than hard-coded (§8 C20, §16 A5).
 - **N4 confirmed.** The replica is published at most once per 60 s under steady writes (configurable), and synchronously at every orderly boundary: lease release, shutdown, quiesce, upgrade handoff and export (§16 A9).
 - **Amendment 11** (pinned links and the compiler-lane rewrite move to a follow-up change) is noted by the owner.

@@ -1084,8 +1084,8 @@ Once the owner's vault has switched, restricted callers get file mode's answers,
 - **THEN** it creates a working file-mode vault and exits 0
 - **AND** it reports file mode and names what is missing
 
-#### Scenario: A second vault does not take the first one's fence
-- **WHEN** `exomem init` or `store-mode migrate --apply` runs for one vault while `EVERMATTER_VAULT_PATH` names another
+#### Scenario: A second vault does not take the fence of the vault that the settings name
+- **WHEN** `exomem init`, `store-mode migrate --apply` or `collections migrate --apply` runs for one vault while `EVERMATTER_VAULT_PATH` names another
 - **THEN** no store is created and the vault stays in files, with the reason and what to set
 - **AND** the vault that the settings name can still save
 
@@ -1151,7 +1151,7 @@ From the release that makes store mode the default, a managed upgrade SHALL migr
 - **AND** the vault stays in file mode
 
 ### Requirement: A managed upgrade does not move a vault against its owner or without end
-A setting in the service environment SHALL keep a vault in files at every managed upgrade, and SHALL NOT bind the owner's own command. A resume SHALL NOT repeat a move that its upgrade began. An upgrade SHALL NOT begin a move whose expected downtime is above its limit. After three moves for the same vault and state directory end without a recorded outcome, further managed upgrades SHALL leave the pages in files and give the owner the offline move command.
+A setting in the service environment SHALL keep a vault in files at every managed upgrade, and SHALL NOT bind the owner's own command. A resume SHALL NOT repeat a move that its upgrade began. An upgrade SHALL NOT begin a move whose expected downtime is above its limit. After three moves for the same vault and state directory end without a commit or a refusal that the migrator reports, further managed upgrades SHALL leave the pages in files and give the owner the offline move command.
 
 #### Scenario: A move that ends its supervisor every time does not keep the service down
 - **WHEN** the supervisor died during a move that had not committed, and the operator resumes the upgrade
@@ -1161,7 +1161,7 @@ A setting in the service environment SHALL keep a vault in files at every manage
 #### Scenario: An interrupted move reaches its attempt limit across upgrades
 - **WHEN** three supervisors are interrupted during the move before it commits, and each upgrade resumes in file mode
 - **THEN** a fresh upgrade leaves the verified worker running in file mode after its first start and gives the owner the backup and offline move commands
-- **AND** a refusal or timeout that the supervisor reports does not use up an attempt
+- **AND** a refusal that the migrator reports does not use up an attempt, and a timeout or a killed migrator does
 
 #### Scenario: An owner says no once
 - **WHEN** the service environment sets `EVERMATTER_KEEP_VAULT_IN_FILES` to anything but an empty or off value

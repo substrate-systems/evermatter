@@ -482,15 +482,16 @@ def test_init_of_a_second_vault_leaves_the_first_one_able_to_save(vault_root, mo
     assert first_vaults_lease.acquire().granted
 
 
-def test_a_move_under_the_settings_of_another_vault_leaves_both_vaults_as_they_are(vault_root, monkeypatch, capsys):
-    """Defect: `store-mode migrate` of a second vault took the fence of the vault that the settings name."""
+@pytest.mark.parametrize("command", [["store-mode", "migrate", "--apply", "--why", "move the vault"],
+                                     ["collections", "migrate", "--apply"]], ids=["pages", "collections"])
+def test_a_move_under_the_settings_of_another_vault_leaves_both_vaults_as_they_are(vault_root, capsys, command):
+    """Defect: moving a second vault took the fence of the vault that the settings name."""
     for vault in (vault_root, second := vault_root.with_name("second")):
         init_vault(vault)
         stop_writer()
     lease = writer_lease.LeaseCoordinatorClient(writer_lease.LeaseConfig.from_env())
-    move = ["store-mode", "migrate", "--apply", "--why", "move the vault", "--vault", str(second)]
 
-    assert cli.main(move) == 1
+    assert cli.main([*command, "--vault", str(second)]) == 1
 
     shown = capsys.readouterr().err
     assert default_migration.SETTINGS_OF_ANOTHER_VAULT in shown and "Set EVERMATTER_VAULT_PATH" in shown
@@ -869,15 +870,6 @@ def test_store_move_refusals_keep_page_names_out_of_managed_output(vault_root, m
             await runtime.migrate_store_default({"python": str(older_python)}, timeout=10)
         assert all(name not in str(older.value) for name in names)
 
-        older_python.write_text(
-            f"#!{sys.executable}\nimport json, sys\nreason = {old_reason!r}\n"
-            "print(json.dumps({'data': {'collections': {'outcome': 'blocked', 'reason': reason}}}))\n"
-            "print(reason, file=sys.stderr)\n"
-        )
-        runtime.collections_migration = {"state": "requested"}
-        runtime.store_migration_owner = True
-        await runtime.migrate({"python": str(older_python)}, timeout=30)
-        assert runtime.collections_migration == {"state": "ran", "outcome": "blocked"}
         return str(planned.value)
 
     planned_refusal = asyncio.run(managed_refusals())
@@ -895,6 +887,29 @@ def test_store_move_refusals_keep_page_names_out_of_managed_output(vault_root, m
         assert "CASE_COLLISION" in refusal and "store-mode migrate --dry-run" in refusal
     assert all(name not in captured.out + captured.err for name in names)
     assert mode.state(vault_root) == mode.FILE_MODE
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="The test runs the Linux upgrade supervisor")
+@pytest.mark.parametrize("collections", [False, True], ids=["state", "state-and-collections"])
+def test_a_failed_offline_preparation_leaves_its_cause_in_the_journal(tmp_path, monkeypatch, capfd, collections):
+    """Defect: the service stayed stopped, and neither the journal nor the upgrade's answer said why."""
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(tmp_path))
+    target = tmp_path / "target-python"
+    target.write_text(f"#!{sys.executable}\nimport sys\nprint('the report names the cause')\n"
+                      "print('and so does the error stream', file=sys.stderr)\nsys.exit(1)\n")
+    target.chmod(0o700)
+
+    async def scenario():
+        runtime = service_manager.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+        runtime._operator_credential = lambda: (OPERATOR_SECRET, None)
+        runtime.store_migration_owner = True
+        runtime.collections_migration = {"state": "requested"} if collections else None
+        with pytest.raises(RuntimeError, match="offline target preparation failed"):
+            await runtime.migrate({"python": str(target)}, timeout=30)
+
+    asyncio.run(scenario())
+    shown = capfd.readouterr()
+    assert "the report names the cause" in shown.out and "and so does the error stream" in shown.err
 
 
 def test_a_rejected_operator_token_refuses_the_move_before_the_second_stop(vault_root, monkeypatch, tmp_path):

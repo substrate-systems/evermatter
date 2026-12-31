@@ -3215,6 +3215,10 @@ def _collections_main(argv: list[str]) -> int:
                 result = admission.rollback_route(Path(args.vault))
             print(json.dumps(result, sort_keys=True))
         elif args.command == "migrate":
+            if not args.dry_run:
+                from .vault_store import default_migration
+
+                default_migration.require_own_settings(Path(args.vault).resolve())
             with library_scope():
                 result = admission.migrate_route(
                     Path(args.vault), step="dry-run" if args.dry_run else "prepare" if args.prepare else "apply")
@@ -3270,7 +3274,8 @@ def _collections_main(argv: list[str]) -> int:
             print(json.dumps(result, sort_keys=True))
     except (CollectionError, CollectionStoreError, OpError, OSError, writer_lease.LeaseSettingsRefused) as error:
         code, message = getattr(error, "code", type(error).__name__), str(error)
-        print(message if message.startswith(f"{code}:") else f"{code}: {message}", file=sys.stderr)
+        remedy = f" {error.remediation}" if code == "VAULT_STORE_SETTINGS_OF_ANOTHER_VAULT" else ""
+        print((message if message.startswith(f"{code}:") else f"{code}: {message}") + remedy, file=sys.stderr)
         return 1
     return 0
 
@@ -5720,14 +5725,11 @@ def _simple_maintain_main(argv: list[str]) -> int:
             if args.migrate_store_default:
                 from .vault_store import default_migration
 
-                reason = default_migration.journal_refusal(error)
-                refusal["journal_safe"] = True
-            else:
-                reason = str(error)
+                refusal = {"message": default_migration.journal_refusal(error), "journal_safe": True}
             if args.json:
-                print(json.dumps({"success": False, "error": {"message": reason, **refusal}}))
+                print(json.dumps({"success": False, "error": {"message": str(error), **refusal}}))
             else:
-                print(f"Error: {reason}", file=sys.stderr)
+                print(f"Error: {error}", file=sys.stderr)
             return 1
         store_default = None
         if args.migrate_store_default:
@@ -5740,11 +5742,13 @@ def _simple_maintain_main(argv: list[str]) -> int:
                         _offline_vault_root(args.vault), why="managed upgrade to store mode"
                     )
             except Exception as error:  # noqa: BLE001 - the handoff needs the refusal's stable text
-                reason = default_migration.journal_refusal(error)
+                # The service's journal gets no page name; the owner's own terminal gets the whole refusal and its remedy.
                 if args.json:
+                    reason = default_migration.journal_refusal(error)
                     print(json.dumps({"success": False, "error": {"message": reason, "journal_safe": True}}))
                 else:
-                    print(f"Error: {reason}", file=sys.stderr)
+                    remedy = getattr(error, "remediation", None)
+                    print("Error:", *filter(None, (str(error) or type(error).__name__, remedy)), file=sys.stderr)
                 return 1
         collections, unsafe = None, False
         if args.migrate_collections:
