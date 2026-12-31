@@ -1293,6 +1293,107 @@ def test_promotion_rebuilds_an_equal_generation_without_producer_proof(
     )
 
 
+def test_the_standby_warm_builds_the_inventory_that_admits_the_first_save(monkeypatch, tmp_path: Path) -> None:
+    """Without it the first save after a handoff waits for the promoted worker's whole-vault walk."""
+    from evermatter import reserved_paths
+
+    vault_root = _promotion_vault(tmp_path, monkeypatch)
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    # Over a readable store this step reads no page, so it starts no inventory build either.
+    monkeypatch.setattr(service_standby, "_prove_reseeded_graph_snapshot", lambda root: False)
+    service_standby.warm(vault_root)
+    finish_walk = threading.Event()
+    scan = reserved_paths.IdentityCatalogue.from_vault.__func__
+
+    def blocked_scan(cls, root, **options):
+        assert finish_walk.wait(20)
+        return scan(cls, root, **options)
+
+    monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(blocked_scan))
+    try:
+        record = service_standby.promote(vault_root, migrated=False)
+        assert record["identity_catalogue"] == "carried-until-proved"
+        assert reserved_paths.identity_projection_wait(vault_root) > 0, "the promoted worker still owes its proof"
+        assert reserved_paths.identity_inventory_warming(vault_root) is False, "a save is admitted meanwhile"
+    finally:
+        finish_walk.set()
+    deadline = time.monotonic() + 20
+    while reserved_paths.identity_projection_wait(vault_root) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert reserved_paths.identity_projection_wait(vault_root) == 0
+
+
+def test_the_standby_warm_stops_an_identity_walk_that_outlasts_its_budget(monkeypatch, tmp_path: Path) -> None:
+    """A slow walk must not keep a release from its cutover, nor run on beside the promoted worker's own."""
+    from evermatter import reserved_paths
+    from evermatter.service_manager import STANDBY_WARM_ENV
+
+    vault_root = _promotion_vault(tmp_path, monkeypatch)
+    monkeypatch.setenv(STANDBY_WARM_ENV, str(service_standby.COLLECTIONS_PREIMPORT_MARGIN_SECONDS + 1.0))
+    walking, ended = threading.Event(), threading.Event()
+
+    def endless_scan(cls, root, *, checkpoint, **options):
+        walking.set()
+        try:
+            while True:
+                checkpoint()
+                time.sleep(0.01)
+        finally:
+            ended.set()
+
+    monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(endless_scan))
+    # Over a readable store this step reads no page, so nothing but the standby's own walk builds an inventory.
+    monkeypatch.setattr(service_standby, "_prove_reseeded_graph_snapshot", lambda root: False)
+    started = time.monotonic()
+    service_standby.warm(vault_root)
+
+    assert walking.is_set()
+    assert ended.wait(5), "the walk stopped with the warm"
+    assert time.monotonic() - started < 20
+    assert reserved_paths.identity_catalogue_ready(vault_root) is False
+    assert reserved_paths.identity_catalogue_refusal(vault_root) == "absent"
+
+
+def test_a_standby_walk_that_keeps_losing_its_generation_never_fences_the_serving_worker(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """The last-resort walk holds every private name still until it ends, so the serving worker's saves would wait."""
+    from evermatter import foreground_priority, reserved_paths, writer_lease
+
+    vault_root = _promotion_vault(tmp_path, monkeypatch)
+    manager = writer_lease.active_manager()
+    reserved_paths._baseline_identity_catalogue(vault_root)
+    reserved_paths.invalidate_identity_catalogue(vault_root)
+    scan = reserved_paths.IdentityCatalogue.from_vault.__func__
+    stop = foreground_priority.StopEvent()
+    walks = 0
+
+    def crossed_scan(cls, root, **options):
+        nonlocal walks
+        walks += 1
+        if walks > 3:
+            stop.set()
+        found = scan(cls, root, **options)
+        # Another worker's advance, which no change log names.
+        writer_lease._bump_reserved_identity_generation(manager.config.state_dir, vault_root)
+        return found
+
+    operations: list[str | None] = []
+    guard = manager.reserved_identity_guard
+
+    def observed_guard(*args, **options):
+        operations.append(options.get("operation"))
+        return guard(*args, **options)
+
+    monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(crossed_scan))
+    monkeypatch.setattr(manager, "reserved_identity_guard", observed_guard)
+    with pytest.raises(foreground_priority.BulkCancelled), foreground_priority.bulk(stop=stop):
+        reserved_paths.build_standby_identity_catalogue(vault_root)
+
+    assert walks > 3, "the walk ran again after the sliced scan lost its generation"
+    assert "reserved_identity_fallback" not in operations
+
+
 def test_a_failing_promotion_proof_keeps_retrying_and_names_the_wait(monkeypatch, tmp_path: Path) -> None:
     """The proof is the only thing that ends the pause, and a carried inventory starts no other walk."""
     from evermatter import reserved_paths

@@ -68,6 +68,8 @@ _collections_settled = False
 #: What a collections pre-import leaves of the warm budget, so that it settles before the
 #: supervisor discards a standby that never reported cutover readiness.
 COLLECTIONS_PREIMPORT_MARGIN_SECONDS = 10.0
+#: How long a stopped identity walk may take to reach its next checkpoint. Part of the margin above.
+IDENTITY_WALK_STOP_SECONDS = 2.0
 
 #: A readable canonical snapshot needs no file-sidecar proof or promotion carry.
 _STORE_GRAPH_READY = "canonical_store_readable"
@@ -1003,6 +1005,41 @@ def _carried_at_promotion(record: dict[str, Any]) -> frozenset[str]:
     return frozenset(carried)
 
 
+def _start_identity_walk(vault_root: Path, *, deadline: float) -> Callable[[], None]:
+    """Build the private-identity inventory beside the other warm steps; the returned call ends it.
+
+    Promotion carries a finished inventory, so the first save after a handoff does not wait for a
+    whole-vault walk. The walk stops at ``deadline`` (absolute monotonic), and the returned call waits
+    for its end. Without an inventory the promoted worker builds one, and its saves wait for that.
+    """
+    from . import foreground_priority, reserved_paths
+
+    stop = foreground_priority.StopEvent()
+
+    def walk() -> None:
+        try:
+            with foreground_priority.bulk(stop=stop):
+                reserved_paths.build_standby_identity_catalogue(vault_root)
+        except foreground_priority.BulkCancelled:
+            log.info("standby identity inventory: stopped at the warm budget")
+        except Exception as error:  # noqa: BLE001 - a standby warm must never die loudly
+            # The error message can name a private reserved path.
+            log.warning("standby identity inventory failed: %s", type(error).__name__)
+
+    # On its own clock: a warm step that reads a page can itself be waiting for this walk.
+    limit = threading.Timer(max(0.0, deadline - time.monotonic()), stop.set)
+    limit.daemon = True
+    thread = threading.Thread(target=walk, name="exomem-standby-identity-walk", daemon=True)
+    limit.start()
+    thread.start()
+
+    def finish() -> None:
+        thread.join(max(0.0, deadline - time.monotonic()) + IDENTITY_WALK_STOP_SECONDS)
+        limit.cancel()
+
+    return finish
+
+
 def warm(vault_root: Path) -> None:
     """Warm a standby to cutover readiness without owning any state.
 
@@ -1025,8 +1062,10 @@ def warm(vault_root: Path) -> None:
     # The last warm steps stop here, which leaves the collections pre-import its margin inside the supervisor's budget.
     optional_deadline = started + standby_warm_budget() - COLLECTIONS_PREIMPORT_MARGIN_SECONDS
     catalogue_proven = False
+    finish_identity_walk: Callable[[], None] | None = None
     readiness.begin_warm()
     try:
+        finish_identity_walk = _start_identity_walk(vault_root, deadline=optional_deadline)
         # Seed this process's recall registry before anything reads it. The
         # registry is process-local module state, so a standby seeding it
         # publishes nothing; without it `adopt_recall_origin` refuses a cold
@@ -1076,6 +1115,8 @@ def warm(vault_root: Path) -> None:
         log.warning("standby warm-up crashed", exc_info=True)
     finally:
         try:
+            if finish_identity_walk is not None:
+                finish_identity_walk()
             # Last, so its staging is as close to the handoff as the warm allows, and after
             # a crashed warm too, so that its own component always settles.
             prepare_collections_migration(vault_root, deadline=optional_deadline)

@@ -5118,6 +5118,24 @@ def _schedule_identity_catalogue_warm(vault_root: Path, *, defer_projections: bo
         log.warning("identity catalogue background warm could not start")
 
 
+def build_standby_identity_catalogue(vault_root: Path) -> None:
+    """Build the inventory that a promotion carries, on the calling thread.
+
+    A walk that the serving worker's changes crossed, or that found the gate busy, runs again.
+    The caller's `foreground_priority.bulk(stop=...)` scope ends the attempts with `BulkCancelled`.
+    """
+    while True:
+        try:
+            _baseline_identity_catalogue(vault_root, background=True)
+            return
+        except _IdentityBuildDeferred:
+            pass
+        except OpError as error:
+            if not _gate_busy(error):
+                raise
+        foreground_priority.wait_for_retry(_WARM_FAILURE_RETRY_SECONDS)
+
+
 def _install_baseline_identity_catalogue(
     vault_key: str,
     candidate: IdentityCatalogue,
@@ -5350,6 +5368,11 @@ def _walk_baseline_identity_catalogue(vault_root: Path, *, background: bool = Fa
         try:
             return _walk_resumable_identity_fallback(vault_root, vault_key, promotion=promotion)
         except _IdentityBuildDeferred:
+            from . import service_standby
+
+            if service_standby.in_standby():
+                # The fence would hold back the serving worker's saves for a whole walk.
+                raise
             return _walk_identity_fallback_with_readers(vault_root, vault_key, promotion=promotion)
 
     with _identity_coordination_scope(vault_root) as generation:
