@@ -486,7 +486,7 @@ _TRY_LATER = "call save_source again later"
 #: Nothing is kept of a link whose fetch fails. A model that is not told so writes its recap without the address.
 _CHECK_OR_KEEP = (
     "check the address, or give a different one; when the person gave this address, nothing holds it yet, so save it "
-    "with what they said about it as content"
+    "as content, with what they said about it and what it is for"
 )
 
 
