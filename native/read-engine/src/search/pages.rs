@@ -310,15 +310,6 @@ impl<'a> Pages<'a> {
         self.recalled_with(path, held, || self.manifest_file(path, manifest()?))
     }
 
-    /// The count checks recall admission for every parent proposed by the page query.
-    pub(super) fn recalled_by_count(&self, path: &str) -> Result<bool, Reason> {
-        self.recalled
-            .borrow()
-            .get(path)
-            .copied()
-            .ok_or(Reason::RowsOutdated)
-    }
-
     fn recalled_with(
         &self,
         path: &str,

@@ -216,8 +216,15 @@ impl Claim {
         }
         let (Some(old), true) = (found.pop(), found.is_empty()) else { return Err(back(NameUnresolved)) };
         if let Asked::Words(words) = &self.asked {
-            // Python looks at every line of a list, whether or not it is a unit.
-            require(body.matches(words.as_str()).count() == 1 && !has_markup(body), NameUnresolved)?;
+            // Python looks at every line of a list, whether or not it is a unit. It takes a claim that says exactly the
+            // words before one that holds them, so no space around them may hide another one.
+            let words = strip(words);
+            require(body.matches(words).count() == 1 && !has_markup(body), NameUnresolved)?;
+            // A unit with a heading holds its context in a row of its own, and says both for Python.
+            let is_said = |unit: &&Unit| {
+                unit.form == Form::Rich && (strip(&unit.content) == words || recalled(unit) == words)
+            };
+            require(!units.iter().any(is_said), NameUnresolved)?;
         }
         let is_alone = |anchor| units.iter().filter(|unit| unit.anchor.as_ref() == Some(anchor)).count() == 1;
         require(old.unit.anchor.as_ref().is_none_or(is_alone), PageUnported)?;
@@ -403,6 +410,14 @@ impl Old<'_> {
     pub fn references(&self, note: &Side) -> Result<Vec<String>, Refusal> {
         let own = format!("unit-{}", fingerprint(self.unit)?);
         Ok([&self.name, &own].map(|name| reference(STORED_MEMORY, &note.id, Some(name))).into())
+    }
+}
+
+/// What a unit with a heading says, with its context (`session_units.authored_text`).
+fn recalled(unit: &Unit) -> String {
+    match unit.context.as_deref() {
+        Some(context) if !context.is_empty() => format!("{} ({context})", unit.content),
+        _ => unit.content.clone(),
     }
 }
 

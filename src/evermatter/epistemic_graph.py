@@ -3522,6 +3522,44 @@ _RELATION_CANDIDATES_SHARE = 0.5
 #: The part of it that no statement may use: it is for the candidates' menus, the release rules and
 #: the reply, and never more than the delivery reserve.
 _RELATION_REPLY_SHARE = 0.25
+#: SQLite looks at that time once per this many instructions. Each look takes the interpreter lock, for which a
+#: busy thread makes it wait, so a look per 1,000 cost a list of a large vault more time than its reads.
+_RELATION_CHECK_INSTRUCTIONS = 10_000
+#: The pages that the list reads in one step, for the same reason.
+_RELATION_PAGES_PER_STEP = 500
+
+
+def _relation_list_pages(conn: sqlite3.Connection, nodes: str, open_ids: str) -> list[tuple[Any, ...]]:
+    """Every page's row for the relation list, in the order of the paths.
+
+    Python gives up the interpreter lock at every row that SQLite returns. Beside a busy thread a
+    statement of one row a page then waits once a page, so each step returns a block of pages.
+    """
+    from .query_engine import packed
+
+    select = (
+        "SELECT n.path, n.title, n.source_hash, n.activation_signal_version, "
+        "n.exomem_id, CASE WHEN n.exomem_id IS NULL THEN 0 ELSE "
+        f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
+        f"AND ids.exomem_id = n.exomem_id{open_ids}) END, n.page_type, n.tags_json, n.metadata, n.node_key "
+        f"FROM {nodes} n WHERE +n.kind = 'file' AND n.node_key > ? AND n.node_key < ? ORDER BY n.node_key LIMIT ?"
+    )
+    found: list[tuple[Any, ...]] = []
+    # The keys of all file nodes stand together, so no block reads the rows of units. The plus sign keeps SQLite
+    # off the index on the kind, through which each block would visit and sort every page of the vault.
+    after, end, size = "file:", "file;", _RELATION_PAGES_PER_STEP
+    while True:
+        try:
+            block = packed.rows(conn, select, (after, end, size), 10)
+        except sqlite3.Error as error:
+            if size == 1 or not packed.too_big(error):
+                raise
+            size //= 2
+            continue
+        found += (row[:9] for row in block)
+        if len(block) < size:
+            return sorted(found, key=lambda row: row[0])
+        after = max(row[9] for row in block)
 
 
 class GraphSnapshotUnavailable(RuntimeError):
@@ -12306,13 +12344,12 @@ class EpistemicGraphIndex:
     ) -> tuple[relation_list_measures.PageMeasure | None, bool]:
         """One page's measurement for the suggested-links list, and whether a later read may use it again.
 
-        The measurement is None for a page that is not live.
+        `view` holds the page's summary already. The measurement is None for a page that is not live.
         """
         from . import activation
         from .vocabulary import instances
 
         path = str(row[0])
-        view.hold(path, row[8])
         parent = view.parent(path)
         if parent is None:
             # Missing structural coverage is incomplete, never zero.
@@ -12412,9 +12449,13 @@ class EpistemicGraphIndex:
                 "filtered": {"authored_edge": 0, "placeholder_target": 0, "decided": 0},
                 "coverage": {"eligible_pages": 0, "relation_scan_complete": False},
             }
+        #: Why the read ended early, for the caller: "out_of_time" or "rules_moved".
+        cut_short: str | None = None
         try:
             if budget is not None:
-                conn.set_progress_handler(lambda: int(not budget.can_afford(reply_reserve)), 1000)
+                conn.set_progress_handler(
+                    lambda: int(not budget.can_afford(reply_reserve)), _RELATION_CHECK_INSTRUCTIONS
+                )
             coverage = dict.fromkeys(
                 (
                     "eligible_pages",
@@ -12450,67 +12491,81 @@ class EpistemicGraphIndex:
             # A page of a closed folder does not make the id of an open page ambiguous.
             open_ids = f" AND {kept}" if (kept := access.open_rows(conn, self.vault_root, "ids.path")) else ""
             both_lead_on = speaking_rows(conn, view.replaced, "e1.dst_key", "e2.source_path")
-            rows = conn.execute(
-                "SELECT n.path, n.title, n.source_hash, n.activation_signal_version, "
-                "n.exomem_id, CASE WHEN n.exomem_id IS NULL THEN 0 ELSE "
-                f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
-                f"AND ids.exomem_id = n.exomem_id{open_ids}) END, n.page_type, n.tags_json, n.metadata "
-                f"FROM {nodes} n WHERE n.kind = 'file' ORDER BY n.path"
-            ).fetchall()
+            rows = _relation_list_pages(conn, nodes, open_ids)
             # Retain these already-read endpoints for menus; no extra query or page read.
             menu_rows = {str(row[0]): row for row in rows}
-            rows = [
-                row for row in rows
-                if not view.replaced.covers(str(row[0])) and activation.structurally_eligible(
-                    self.vault_root,
-                    SimpleNamespace(
-                        path=self.vault_root / str(row[0]), rel_path=str(row[0]),
-                        page_type=row[6], tags=json.loads(row[7]),
-                    ),
-                    selects=note_types.governed_endpoint,
-                    type_basis=type_basis,
-                )
-            ]
-            not_reached = 0
-            try:
-                # Only pages of the public instance are kept, so no private vocabulary matters here.
-                dependency = view.interpretations.public_dependency()
-            except (ValueError, OSError):
-                # The definitions cannot be read. The scan counts their pages as unavailable, and nothing is kept.
-                dependency = None
-            kept_measures = {} if dependency is None else relation_list_measures.kept(self.vault_root, dependency)
-            new_measures: dict[str, relation_list_measures.Kept] = {}
-            for position, row in enumerate(rows):
-                if budget is not None and not budget.can_afford(candidates_reserve):
-                    not_reached = len(rows) - position
-                    if review_lookup.current() is None:
-                        # A look-up may find its item in the part that was read. The list says what
-                        # it did not reach, so a miss there is refused.
-                        budget.note_truncated(_RELATION_LIST_STAGE)
-                    break
-                path = str(row[0])
-                source = relation_list_measures.source_key(row[8] or "", row[6])
-                held = kept_measures.get(path)
-                if held is not None and held.source == source and view.allowed(path):
-                    measure = held.measure
-                else:
-                    measure, lasting = self._relation_list_measure(view, row, status_basis)
-                    if lasting:
-                        new_measures[path] = relation_list_measures.Kept(source, measure)
-                if measure is None:
-                    continue
-                for counter, count in measure.counts:
-                    coverage[counter] += count
-                if measure.priority is not None:
-                    source_rows.append((measure.priority, path, row[:6]))
-                    if len(source_rows) > 8 * source_cap:
-                        source_rows = heapq.nsmallest(source_cap + 1, source_rows)
+            # Every page's place is judged by the access rules, whose file each question would look at again.
+            with access.held_policy(self.vault_root) as rules_moved:
+                rows = [
+                    row for row in rows
+                    if not view.replaced.covers(str(row[0])) and activation.structurally_eligible(
+                        self.vault_root,
+                        SimpleNamespace(
+                            path=self.vault_root / str(row[0]), rel_path=str(row[0]),
+                            page_type=row[6], tags=json.loads(row[7]),
+                        ),
+                        selects=note_types.governed_endpoint,
+                        type_basis=type_basis,
+                    )
+                ]
+                not_reached = 0
+                try:
+                    # Only pages of the public instance are kept, so no private vocabulary matters here.
+                    dependency = view.interpretations.public_dependency()
+                except (ValueError, OSError):
+                    # The definitions cannot be read. The scan counts their pages as unavailable, and nothing is kept.
+                    dependency = None
+                kept_measures = {} if dependency is None else relation_list_measures.kept(self.vault_root, dependency)
+                new_measures: dict[str, relation_list_measures.Kept] = {}
+                for position, row in enumerate(rows):
+                    if budget is not None and not budget.can_afford(candidates_reserve):
+                        not_reached = len(rows) - position
+                        if review_lookup.current() is None:
+                            # A look-up may find its item in the part that was read. The list says what
+                            # it did not reach, so a miss there is refused.
+                            budget.note_truncated(_RELATION_LIST_STAGE)
+                        break
+                    if position % _RELATION_PAGES_PER_STEP == 0:
+                        # One question for the whole block. Asked page by page, each is a read of the store.
+                        block = rows[position:position + _RELATION_PAGES_PER_STEP]
+                        view.parents.admit(str(page[0]) for page in block)
+                        block_sources = {
+                            str(page[0]): relation_list_measures.source_key(page[8] or "", page[6]) for page in block
+                        }
+                        unmeasured = [
+                            page for page in block if (kept_page := kept_measures.get(str(page[0]))) is None
+                            or kept_page.source != block_sources[str(page[0])]
+                        ]
+                        for page in unmeasured:
+                            view.hold(str(page[0]), page[8])
+                        view.parents.prefetch(str(page[0]) for page in unmeasured)
+                    path = str(row[0])
+                    source = block_sources[path]
+                    held = kept_measures.get(path)
+                    if held is not None and held.source == source and view.allowed(path):
+                        measure = held.measure
+                    else:
+                        measure, lasting = self._relation_list_measure(view, row, status_basis)
+                        if lasting:
+                            new_measures[path] = relation_list_measures.Kept(source, measure)
+                    if measure is None:
+                        continue
+                    for counter, count in measure.counts:
+                        coverage[counter] += count
+                    if measure.priority is not None:
+                        source_rows.append((measure.priority, path, row[:6]))
+                        if len(source_rows) > 8 * source_cap:
+                            source_rows = heapq.nsmallest(source_cap + 1, source_rows)
+                if rules_moved():
+                    cut_short = "rules_moved"
+                    raise ValueError("ACCESS_RULES_MOVED")
             source_rows = heapq.nsmallest(source_cap + 1, source_rows)
             # Kept also when the read stopped early, so that the next one starts from these pages.
             if dependency is not None and (new_measures or len(kept_measures) > len(menu_rows)):
                 relation_list_measures.keep(self.vault_root, dependency, new_measures, menu_rows.keys())
             if not_reached:
                 if not source_rows:
+                    cut_short = "out_of_time"
                     raise ValueError("RELATION_SCAN_NOT_STARTED")
                 coverage["pages_not_reached"] = not_reached
             eligible_total = coverage["eligible_pages"]
@@ -12759,9 +12814,11 @@ class EpistemicGraphIndex:
             }
         except (sqlite3.Error, ValueError, KeyError, TypeError, OSError):
             if budget is not None and not budget.can_afford(reply_reserve):
+                cut_short = "out_of_time"
                 budget.note_truncated(_RELATION_LIST_STAGE)
             return {
                 "status": "warming",
+                **({"cut_short": cut_short} if cut_short else {}),
                 "groups": [],
                 "shown": 0,
                 "pages_shown": 0,

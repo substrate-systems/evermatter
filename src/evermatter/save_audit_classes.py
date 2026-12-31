@@ -18,7 +18,7 @@ from typing import Any
 from . import page_fields, page_ids, pointer_write, record_formats, sensitivity_classes, vault
 from .save_audit_moves import NO_WITNESS, Moves, asked
 from .save_audit_names import OTHER_VERSION, SETTINGS_CHANGED, with_reasons
-from .save_audit_pages import FRESH_SECONDS, PYTHON_REFUSES, Unsettled
+from .save_audit_pages import EARLIER_UNSAID, FRESH_SECONDS, PYTHON_REFUSES, Unsettled, Wrong
 from .save_audit_saves import Save
 from .vocabulary import registry
 
@@ -51,10 +51,10 @@ class Classes:
     def classify(
         self, save: Save, args: Mapping[str, Any], left: list[str], earlier: Mapping[str, str], revision: int | None,
     ) -> Iterator[str]:
-        if (path := save.path) not in earlier or revision is None:
-            raise Unsettled("earlier_text_unknown")
+        if (path := save.path) not in earlier:
+            raise Wrong(EARLIER_UNSAID)
         before = earlier[path]
-        if not self._moves.proves(before, path, save.replaced[path][0]):
+        if not self._moves.stood(before, path, save.replaced[path][0]):
             left.append(NO_WITNESS)  # a store that took over a vault of files; the journal has the text
         yield from with_reasons([self._moves.target(asked(args, "path"), path, before, revision)], left)
         if (expected := args.get("expected_hash")) and not page_ids.guard_matches(expected, _sha256(before)):

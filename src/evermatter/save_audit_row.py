@@ -31,10 +31,12 @@ from . import (
 from .cli_ops import OpError
 from .collection_store import timeline, tokens, typed_storage
 from .save_audit_names import OTHER_TARGET, OTHER_VERSION, TARGET, Names
-from .save_audit_pages import Unsettled
+from .save_audit_pages import Unsettled, Wrong
 
 #: What a save made of the fields of its collection, where the request does not explain it.
 OTHER_FIELDS = "row.fields:not_as_asked"
+#: The save wrote more rows than the one that was asked for, or ended that one.
+NOT_ONE_ROW = "row:not_one"
 #: Why a value is not judged that took effect at an earlier time than the row's own.
 PAST_VALUE = "value_of_the_past"
 
@@ -102,8 +104,13 @@ class StoredRows:
             "JOIN collections AS c ON c.collection_id = t.collection_id JOIN collection_manifests AS m "
             "ON m.collection_id = c.collection_id AND m.manifest_version = t.manifest_version_after "
             "WHERE t.transition_id = ? AND e.version_after IS NOT NULL", (transition,)).fetchall()
+        effects, left = self._conn.execute(
+            "SELECT count(*), count(version_after) FROM audit_effects JOIN txns USING (txn_id) WHERE transition_id = ?",
+            (transition,)).fetchone()
+        if effects > 1 or effects > left:
+            raise Wrong(NOT_ONE_ROW)
         if len(stored) != 1:
-            raise Unsettled("row_unknown")
+            raise Unsettled("row_unknown")  # its receipt or its collection is missing, which the check of the row itself finds
         row, request, key, collection, version, effect, before, path, text, is_revised = stored[0]
         earlier = None if effect == "insert" and self._was_taken_back(row, before) else before
         return StoredRow(row, request, key, collection, version, earlier, self._manifest(path, text), bool(is_revised),
@@ -127,16 +134,19 @@ class StoredRows:
 
     def fields_given(self, args: Mapping[str, Any], stored: StoredRow) -> str | None:
         """What sets the fields that a save gave its collection apart from the ones that Python declares for the request. It
-        declares the window of a plan that has none, in a write of its own before the row (`plan_memory._with_window_fields`).
-        That write leaves the access marks of the collection as they are."""
+        declares the window and the deferral that a plan lacks, in a write of its own before the row
+        (`plan_memory._with_own_fields`). That write leaves the access marks of the collection as they are."""
         if not stored.declared:
             return None
         (held, marks), (now, marks_now) = stored.declared[0], stored.declared[-1]
         before = self._manifest(stored.manifest.path, held)
-        added = planning.window_fields_to_add(before.schema, written(args)) if _is_plan(before) else ()
-        is_right = added and marks_now == marks and now == automatic_collection.with_added_fields(
-            held, dict.fromkeys(added, planning.WINDOW_FIELD_TYPE))
-        return None if is_right else OTHER_FIELDS
+        added = planning.fields_to_add(before, written(args)) if _is_plan(before) else None
+        if not added or marks_now != marks:
+            return OTHER_FIELDS
+        due = automatic_collection.with_added_fields(held, added.fields) if added.fields else held
+        if added.follow_up:
+            due = automatic_collection.with_follow_up(due, added.follow_up)
+        return None if now == due else OTHER_FIELDS
 
     def past(self, stored: StoredRow, asked: str | None, names: Mapping[str, Any]) -> dict[str, Any]:
         """The fields among ``names`` that held a later value than the time ``asked``, and what each had then. An edit leaves

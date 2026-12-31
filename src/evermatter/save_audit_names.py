@@ -394,11 +394,11 @@ class Places:
             yield from wrong
 
     def of_a_name(
-        self, folder: str, stem: str, plains: Iterable[tuple[str, str]], revision: int, own: str,
+        self, folder: str, stem: str, plains: Iterable[tuple[str, str]], revision: int, own: str, *, is_dated: bool = False,
     ) -> str | None:
         """What is wrong with the file name ``stem`` of the page ``own``, or why that cannot be told. ``plains`` are the names
         that the writer can have given it, each with the date that it begins with, before it looked for another page with that
-        name."""
+        name. ``is_dated``: the page is a source."""
         plains = list(plains)
         if stem in {plain for plain, _ in plains}:
             taken = self._names.in_the_way(folder, stem, revision, own)
@@ -406,8 +406,8 @@ class Places:
         if (number := _NUMBER.search(stem)) is None:
             return OTHER_NAME
         last = int(number[1] or number[2])
-        plains = [each for each in plains if stem == self._numbered(*each, last)]
-        if any(all(self._names.in_the_way(folder, self._numbered(*each, before), revision, own)
+        plains = [each for each in plains if stem == self._numbered(*each, last, is_dated=is_dated)]
+        if any(all(self._names.in_the_way(folder, self._numbered(*each, before, is_dated=is_dated), revision, own)
                    for before in range(1, last)) for each in plains):
             return None
         return PLACE_NUMBER if plains else OTHER_NAME  # another page, a title or a page that moved holds the name
@@ -426,10 +426,10 @@ class Places:
             home_set=homes.load(self._root), topics=topics if isinstance(topics, list) else (), predecessor=older)
         return vault.relative_posix(placed.folder, self._root), placed.stem, prefix
 
-    def _numbered(self, plain: str, prefix: str, number: int) -> str:
+    def _numbered(self, plain: str, prefix: str, number: int, *, is_dated: bool) -> str:
         if number < 2:
             return plain
-        if layout.of(self._root) is layout.Layout.ROOT and vault.derives_title_name(None, self._root):
+        if layout.of(self._root) is layout.Layout.ROOT and vault.derives_title_name(None, self._root, dated=is_dated):
             fitted = vault.fit_filename(plain.removeprefix(prefix), date_prefix=prefix, number=number)
             if fitted is not None:
                 return fitted[0]

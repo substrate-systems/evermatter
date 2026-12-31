@@ -3301,8 +3301,8 @@ def _store_mode_main(argv: list[str]) -> int:
         prog="evermatter store-mode",
         description=(
             "Owner operations that move this vault's pages, lexical rows and graph rows into the "
-            "collection store and back. File mode is the default. The explicit migrate command "
-            "enables store mode without rewriting vault files. "
+            "collection store and back. A managed upgrade on Linux moves a vault by itself when its "
+            "conditions hold; the migrate command moves it by hand. Neither rewrites vault files. "
             "`relayout --plan` reads the vault and writes nothing."
         ),
     )

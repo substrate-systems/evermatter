@@ -60,7 +60,7 @@ from . import (
     vault,
 )
 from .collection_store import timeline
-from .save_audit import ANOTHER_RELEASE, JUDGED, NO_JOURNAL, Order
+from .save_audit import ANOTHER_RELEASE, JUDGE_FAILED, JUDGED, NO_JOURNAL, Order, raised_at
 from .save_audit_bin import Bin
 from .save_audit_classes import Classes
 from .save_audit_files import FILE_UNASKED, NO_ARGUMENT_RULE, UNPACKED, KeptFiles
@@ -78,7 +78,9 @@ from .save_audit_packs import Packs
 from .save_audit_pages import (
     ASKED_FORM,
     ASKED_TEXT,
+    EARLIER_MISSTATED,
     EARLIER_TEXT,
+    EARLIER_UNSAID,
     REPLACED_HEADER,
     REPLACED_NOTE,
     REPLACED_TEXT,
@@ -138,9 +140,9 @@ class Asked:
         self._names = Names(conn, root)
         self._places = Places(conn, root, self._names)
         self._rows = StoredRows(conn, self._names, manifest)
-        self._others = OtherPages(conn, root, self._names, self._left, self._proves, trail or {})
+        self._others = OtherPages(conn, root, self._names, self._left, self._stood, trail or {})
         self._files = KeptFiles(conn, self._names, self._places, self._left, self._proves, self._committed)
-        self._moves = Moves(conn, self._names, self._others, self._left, self._proves)
+        self._moves = Moves(conn, self._names, self._others, self._left, self._proves, self._stood)
         self._bin = Bin(conn, root, self._names, self._moves, self._committed)
         self._classes = Classes(root, records, self._moves, self._left, self._committed)
         self._packs = Packs(conn, order, self._names, self._left, manifest)
@@ -198,6 +200,13 @@ class Asked:
             left.append(str(why))  # what was found before that stands
         except Wrong as why:
             classes.append(str(why))
+        except MemoryError:
+            raise
+        except Exception as error:  # noqa: BLE001 - what was found before the error is a difference all the same
+            if not classes:
+                raise
+            left.append(JUDGE_FAILED)
+            return {"classes": list(dict.fromkeys(classes)), "unjudged": sorted(set(left)), "error": raised_at(error)}
         return {"classes": list(dict.fromkeys(classes)), "unjudged": sorted(set(left))}
 
     def _request(self, save: Save) -> tuple[str, dict[str, Any], dict[str, str]]:
@@ -322,7 +331,8 @@ class Asked:
         older = None
         if save.command == "supersede_note":
             if (path := save.leaf.get("old_path")) not in earlier:
-                raise Unsettled("replaced_note_unknown")
+                raise Wrong(EARLIER_UNSAID)  # it replaced no note, or did not keep the text of the one that it replaced
+            self._stood(earlier[path], path, save.replaced[path][0])
             yield from self._target(args, path, earlier[path], revision, left)
             older = path, Page.before(_with_line_feeds(earlier[path], left))
         title = _text(args, "title")
@@ -382,9 +392,9 @@ class Asked:
     def _sides(self, save: Save, earlier: Mapping[str, str], revision: int | None, left: list[str]) -> tuple[Page, Page]:
         """The page that ``save`` changed, before and after it."""
         if save.path not in earlier:
-            raise Unsettled("earlier_text_unknown")
+            raise Wrong(EARLIER_UNSAID)  # it made a page instead, or did not keep the text of the one that it changed
         before = earlier[save.path]
-        if not self._proves(before, save.path, save.replaced[save.path][0]):
+        if not self._stood(before, save.path, save.replaced[save.path][0]):
             raise Unsettled("earlier_text_unproved")
         if (after := self._left(save.path, revision, before)) is None:
             raise Unsettled("changed_since")
@@ -431,6 +441,15 @@ class Asked:
         """Whether the trail of the store has the hash of ``text`` for the page at ``revision``."""
         return self._conn.execute("SELECT 1 FROM store_audit WHERE path = ? AND revision = ? AND sha256 = ?",
                                   (path, revision, _sha256(text))).fetchone() is not None
+
+    def _stood(self, text: str, path: str, revision: int) -> bool:
+        """Whether the trail proves that the page had ``text`` at ``revision``, as the journal of a save says. A store that took
+        over a vault of files has no entry of the pages that it found. An entry with another hash shows a wrong journal."""
+        if self._proves(text, path, revision):
+            return True
+        if self._conn.execute("SELECT 1 FROM store_audit WHERE path = ? AND revision = ?", (path, revision)).fetchone():
+            raise Wrong(EARLIER_MISSTATED)
+        return False
 
     def _kept(self, path: str, revision: int, earlier: str | None) -> Iterator[str]:
         """The texts of the page that may be the one that the commit of ``revision`` left."""

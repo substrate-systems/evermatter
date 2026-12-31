@@ -74,6 +74,10 @@ class Save:
         return not self.has_pages and self.path is None
 
 
+#: The history does not hold the text that the save replaced. Putting back what the history says would lose that text.
+EARLIER_UNKEPT = "history.prior:value"
+
+
 @dataclass
 class Found:
     """What the store and the journals say of the core's saves."""
@@ -83,6 +87,8 @@ class Found:
     kept: list[Save] = field(default_factory=list)
     #: The saves of the window whose journal cannot say what they were, and why.
     unread: list[tuple[str, str]] = field(default_factory=list)
+    #: The saves of which the store itself cannot say what they were, although the core writes that in the save's own commit.
+    unsettled: list[tuple[str, str]] = field(default_factory=list)
     outcomes: dict[str, str] = field(default_factory=dict)
     #: Every token with a result, readable or not.
     results: set[str] = field(default_factory=set)
@@ -178,8 +184,10 @@ def read(conn: sqlite3.Connection, order: Order) -> Found:
         (len(save_settle.RESULT) + 1, f"{save_settle.RESULT}*"),
     ):
         found.results.add(token)
+        if token in order.without:
+            continue
         if not is_token(token):
-            found.unread.append(("result_unreadable", token))
+            found.unsettled.append(("result_unreadable", token))
             continue
         made = made_ms(token)
         # A save of a clock that ran ahead is complete, however young its token says that it is.
@@ -187,12 +195,12 @@ def read(conn: sqlite3.Connection, order: Order) -> Found:
         if not is_due and not order.kept_ms <= made < order.until_ms:
             continue
         if found.outcomes.get(token) != save_settle.SAVED:
-            found.unread.append(("outcome_not_saved", token))
+            found.unsettled.append(("outcome_not_saved", token))
             continue
         try:
             save = _read_result(token, raw)
         except _DAMAGED:
-            found.unread.append(("result_unreadable", token))
+            found.unsettled.append(("result_unreadable", token))
             continue
         if save is None:
             found.by_python += is_due

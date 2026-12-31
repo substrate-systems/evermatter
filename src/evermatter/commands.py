@@ -19396,7 +19396,8 @@ def op_govern_memory(
         operation: For session, set session_action.
         session_action: Required when operation is session.
         documents: Policy documents proposed for a new version.
-        proposal_id: Single-use reviewed proposal id for commit.
+        proposal_id: Single-use reviewed proposal id for commit. For undo, the change that must
+            be the latest one; undo refuses when it is not.
         scope: Grant or revoke scope; `standing` only for a durable grant.
         audience: Standing grant audience, or the audience explain/simulate
             evaluates; non-owners may inspect only their own.

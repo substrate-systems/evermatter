@@ -376,7 +376,8 @@ def _of_a_header(head: str, below: str, is_new: bool, before: str) -> Iterator[t
         return "\n".join([first, *rows[:starts[0]], *(line for entry in instead for line in entry), last, end]) + below
 
     yield "header entry added", "header", but(*entries, ["invented_entry: 1"])
-    yield "header entries moved", "header", but(entries[-1], *entries[:-1])
+    if len(entries) > 1:  # one entry alone has no other order
+        yield "header entries moved", "header", but(entries[-1], *entries[:-1])
     yield "blank line below the header", "text", head + ("\n" + below if not below.startswith("\n") else below[1:])
     for number, entry in enumerate(entries):
         others, key = (entries[:number], entries[number + 1:]), entry[0].partition(":")[0]

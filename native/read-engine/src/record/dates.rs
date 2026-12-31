@@ -125,6 +125,11 @@ impl<'a> Roles<'a> {
 }
 
 impl Dates {
+    /// Whether the plan names a field of its own for the day until which its owner put an item off.
+    pub fn is_deferrable(&self) -> bool {
+        self.plan.as_ref().is_some_and(|plan| plan.deferred.is_some())
+    }
+
     /// What the manifest says of the dates of its rows, or none where it says nothing. A plan always has a state, and a
     /// window where it names no other dates (`date_index.effective`).
     pub fn declared(

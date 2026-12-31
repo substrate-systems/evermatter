@@ -261,7 +261,8 @@ def _stored(conn, manifest, held: dict[int, dict[str, Any]], titles: dict[int, s
 
 def test_the_agenda_cases_are_what_python_answers(monkeypatch, tmp_path) -> None:
     """Catches a change of Python's agenda that the engine's fixture, and so its port, does not have yet."""
-    found = agenda_cases(monkeypatch, tmp_path, seed=101, count=10)
+    # The last case holds more dated rows than the agenda keeps, with rows to raise far down their part.
+    found = agenda_cases(monkeypatch, tmp_path, seed=101, count=16)
     assert json.loads(AGENDA_CASES.read_text("utf-8")) == json.loads(json.dumps(found))
 
 

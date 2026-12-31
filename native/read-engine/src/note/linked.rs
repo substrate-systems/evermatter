@@ -131,6 +131,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         unit: added,
         suffix: None,
         dates: 0,
+        replaced: None,
         warnings: &[],
         body: &new.text.body,
         before: &held.base.sha256,

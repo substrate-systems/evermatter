@@ -1205,7 +1205,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [served, written, filed, histories, planned, linked, edited, rows, door, moves, files]
+        part: [served, written, revised, filed, histories, planned, linked, edited, rows, door, moves, files]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
@@ -1224,10 +1224,10 @@ jobs:
           echo "EVERMATTER_READ_ENGINE_BINARY=$RUNNER_TEMP/engine/bin/evermatter-read" >> "$GITHUB_ENV"
           echo "EVERMATTER_SAVE_TEST_BINARY=$PWD/native-target/debug/evermatter-read-tests" >> "$GITHUB_ENV"
           echo "PYTHONPATH=$PWD/src:$PWD/benchmarks:$PWD/tests:$PWD/native" >> "$GITHUB_ENV"
-      # What each command stores and answers in the real service. The new notes and the edits take longest, so each of
-      # their layouts has a worker for itself. A test that no other line names runs in `served`.
+      # What each command stores and answers in the real service. The new notes and the edits take longest, so each has
+      # a job for itself, with a worker for each layout. A test that no other line names runs in `served`.
       - name: Compare the saves in the service
-        if: matrix.part == 'served' || matrix.part == 'written' || matrix.part == 'filed'
+        if: matrix.part == 'served' || matrix.part == 'written' || matrix.part == 'revised' || matrix.part == 'filed'
         env:
           PART: ${{ matrix.part }}
         run: |
@@ -1235,7 +1235,8 @@ jobs:
           export -f part
           sed -n "s/^$PART: //p" > "$RUNNER_TEMP/lines" <<'PARTS'
           served: native/test_served_saves.py -k 'not create_note and not edit_note and not memory_file'
-          written: native/test_served_saves.py -k 'create_note or edit_note'
+          written: native/test_served_saves.py -k create_note
+          revised: native/test_served_saves.py -k edit_note
           filed: native/test_served_saves.py -k memory_file
           filed: native/test_note_append.py native/test_observation_twins.py native/test_observation_save_audit.py native/test_saves_right_after.py
           PARTS
@@ -1618,7 +1619,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           fetch-depth: 0
@@ -1642,7 +1643,7 @@ jobs:
       pull-requests: write
       actions: read
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           fetch-depth: 0

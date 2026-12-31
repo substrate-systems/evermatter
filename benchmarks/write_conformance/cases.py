@@ -32,6 +32,7 @@ _ROSTER, _UNICODE, _LONG, _CHECKLIST = (
 _DELIVERIES = "Harbor deliveries"
 _DREDGING = "Dredging season"
 _BUOY = "Bell buoy watch"
+_SPAN = "The chain was oiled from the hook up to the wheel, and then the wheel from the axle down to the hook, on each invented day of the winter"
 _AGREED = {"status": "planned", "commitment": "committed", "horizon": "quarter"}
 
 KEPT_ORIGINAL = "bell-count.csv"
@@ -467,6 +468,16 @@ CASES: tuple[Case, ...] = (
         _edit(_LONG, "supersede_observation", span="Fog came in at dusk", text="Fog came in before dusk"),
         _read(_LONG, "units"),
     )),
+    # The first words are all that one line says, with its context, and a part of another line. The second line is too long
+    # to be quoted whole.
+    Case("edit_note/supersede_what_a_line_says", (
+        _create("Crane rota", f"Look at the crane each week.\n\n## Observations\n- [finding] {_SPAN}\n"
+                "- [finding] The hook was bent (winter) by the ice"),
+        _observe("Crane rota", "The hook was bent", kind="hypothesis", context="winter"),
+        _edit("Crane rota", "supersede_observation", span="The hook was bent (winter)", text="The hook was straight"),
+        _edit("Crane rota", "supersede_observation", span="chain was oiled", text="The chain was dry"),
+        _read("Crane rota"), _read("Crane rota", "units"),
+    )),
     # A page says in its header and in lines of its prose what it relates to. The answer to an edit of it, and to one of a
     # page at the other end, has every one of these, although the save changes none. Another hand wrote relations that a save
     # of Python's would refuse.
@@ -818,14 +829,14 @@ CASES: tuple[Case, ...] = (
             Edit("_Schema/semantic-language-registry.yaml", "kinds: {}\n", "kinds: {}\n# Another hand wrote here.\n"),)),
         _observe(_ROSTER, "The rota was read again"),
     )),
-    # The id of this page is uncertain, so no note can be saved until someone repairs or removes it.
+    # The id of this page is uncertain. Python saves other notes beside it, and the core leaves these saves to Python until
+    # someone repairs or removes the page.
     Case("add_observation/meanwhile_page_with_a_key_twice", (
-        _observe(_ROSTER, "The rota has a gap", expect="DUPLICATE_FRONTMATTER_KEY",
+        _observe(_ROSTER, "The rota has a gap",
                  meanwhile=(_page("Ice hook ledger", 0xE7, front="severity: low\nseverity: high\n"),)),
-        _observe(_ROSTER, "The rota has a gap", expect="DUPLICATE_FRONTMATTER_KEY"),
-        _edit(_TIDE, "replace_text", expect="DUPLICATE_FRONTMATTER_KEY", old_text="Tides were logged", new_text="Tides were read"),
-        _create("Ice hook care", "Dry the hooks.\n\n## Observations\n- [finding] A wet hook rusts #harbor",
-                expect="DUPLICATE_FRONTMATTER_KEY"),
+        _observe(_ROSTER, "The rota has a gap"),
+        _edit(_TIDE, "replace_text", old_text="Tides were logged", new_text="Tides were read"),
+        _create("Ice hook care", "Dry the hooks.\n\n## Observations\n- [finding] A wet hook rusts #harbor"),
         _episode("Ice hooks", "Sharpened the hooks", worked_on=["Oiled the grips"]),
         _observe(_ROSTER, "The rota has no gap", meanwhile=(Edit("Ice hook ledger", "severity: low\n", ""),)),
         _observe(_ROSTER, "The rota is full"),

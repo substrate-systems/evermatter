@@ -12,8 +12,10 @@ from types import SimpleNamespace
 import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_save_audit import DELTA, GAMMA, MOORINGS, MOORINGS_ID, SIGMA, body, commit, spoil
+from test_save_audit_scopes import FRAME, governed, passed  # noqa: F401
+from test_save_audit_scopes import page as titled
 from test_vault_store_migration import ALPHA, vault  # noqa: F401
-from test_vault_store_read_write import stored, writer  # noqa: F401
+from test_vault_store_read_write import rows, stored, writer  # noqa: F401
 
 from evermatter import (
     due_state_queue,
@@ -446,6 +448,33 @@ def test_a_page_that_points_to_one_the_core_made_gets_its_rows_again(stored, wri
         commit(writer, "python", path, made(" Edited since."))
     _replay(writer)
     assert edges() == expected
+
+
+OPEN_TO_ALL = "scope_set_id = (SELECT scope_set_id FROM scope_set WHERE scope_ids = '[]')"
+
+
+@pytest.mark.parametrize(("path", "more", "statement"), [
+    pytest.param(GAMMA, "sensitivity: [health]\n", f"UPDATE page_scope_set SET {OPEN_TO_ALL} WHERE path = ?", id="open to all"),
+    pytest.param(GAMMA, "sensitivity: [health]\n", "DELETE FROM page_scope_set WHERE path = ?", id="a lost entry"),
+    pytest.param(FRAME, "parent_media: Knowledge Base/Evidence/Video/harbour.mp4\n",
+                 f"UPDATE page_scope_set SET state = 'resolved', inherit_path = NULL, {OPEN_TO_ALL} WHERE path = ?",
+                 id="an entry where Python makes none"),
+])
+def test_a_wrong_entry_of_who_may_read_a_page_is_right_after_the_rebuild_alone(governed, writer, path, more, statement):  # noqa: F811
+    """Catches a page that stays open to a reader whom the policy keeps out, after the notice said that Evermatter makes its
+    entry anew and that nothing is left to do."""
+    entry = ("SELECT p.epoch, p.sha256, p.state, p.inherit_path, p.inherit_sha256, s.scope_ids FROM page_scope_set AS p "
+             "LEFT JOIN scope_set AS s USING (scope_set_id) WHERE p.path = ?")
+    assert _open(writer)
+    commit(writer, COMMAND, path, titled("Gamma log", "The tide table.", more))
+    derivation.drain(governed, writer)
+    passed(governed, writer)
+    right = rows(governed, entry, path)
+    spoil(writer, (statement, (path,)))
+    passed(governed, writer)
+    assert right and rows(governed, entry, path) != right, "the pass of the scopes takes an entry of this policy for a right one"
+    _replay(writer)
+    assert rows(governed, entry, path) == right
 
 
 @pytest.mark.parametrize("part", BESIDE_THE_PAGE)

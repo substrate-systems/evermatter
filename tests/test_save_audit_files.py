@@ -38,6 +38,10 @@ from test_save_audit import (  # noqa: F401 - a fixture among them
 from test_save_audit import commit as committed
 from test_save_audit_asked import judged
 from test_save_audit_kept import copied, replaced
+from test_vault_store_default_migration import (  # noqa: F401 - a fixture among them
+    _recording_backup,
+    vault_root,
+)
 from test_vault_store_migration import vault  # noqa: F401 - a fixture
 from test_vault_store_read_write import rows, stored, writer  # noqa: F401 - fixtures
 from test_vault_store_write_path import served  # noqa: F401 - a fixture
@@ -67,10 +71,12 @@ from evermatter import save_audit_files as files
 from evermatter.collection_store import connection, preview
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.init import init_vault
+from evermatter.kbdir import Layout
 from evermatter.save_audit import JUDGED
 from evermatter.save_audit_names import OTHER_FOLDER, OTHER_NAME, PLACE_NUMBER, TAKEN_NAME
-from evermatter.save_audit_pages import ASKED_TEXT, HEADER_LINE
-from evermatter.vault_store import derivation, projector, write
+from evermatter.save_audit_pages import ASKED_TEXT, HEADER_LINE, Clock
+from evermatter.vault_store import default_migration, derivation, projector, write
 
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 
@@ -239,7 +245,7 @@ RIGHT: dict[str, tuple[str, dict[str, Any], Upload | None, tuple[str, ...]]] = {
         "save_source", {**FULL, "title": "The anchor log"},
         Upload("anchor log.txt", b"The anchor holds.\n", None, {"file_name": "Anchor: log.txt", "mime_type": "Text/Plain; charset=utf-8"}), ()),
     "a page of Markdown": ("save_source", {**BUOY, "title": "A page"}, Upload("page.md", b"# Page\n", None, {"file_name": "page.md"}), ()),
-    "a photo": ("save_source", {**BUOY, "title": "The pier"}, Upload("pier.png", PNG, None, {"file_name": "pier.png", "mime_type": "image/png"}), ()),
+    "a photo": ("save_source", {**BUOY, "title": "The pier"}, Upload("pier.png", PNG, None, {"file_name": "pier.png", "mime_type": "image/png"}), ("preview_setting",)),
     "a talk": ("save_source", {**BUOY, "title": "The briefing"},
                Upload("talk.mp3", b"ID3 no sound", None, {"file_name": "talk.mp3", "diarize": True}), ()),
     "a talk on two tracks": (
@@ -255,7 +261,7 @@ RIGHT: dict[str, tuple[str, dict[str, Any], Upload | None, tuple[str, ...]]] = {
     "a file as evidence": ("save_evidence", dict(QUAY), Upload("bell.pdf", b"%PDF-1.4 no page", "application/pdf"), ("content_type", "file_name")),
     "a photo as evidence": (
         "save_evidence", {**QUAY, "description": "The bell of the pier. It is cracked.", "domain": "seamanship"},
-        Upload("bell.png", PNG, None, {"file_name": "bell.png", "mime_type": "image/png"}), ()),
+        Upload("bell.png", PNG, None, {"file_name": "bell.png", "mime_type": "image/png"}), ("preview_setting",)),
     "a table as evidence": ("save_evidence", {**QUAY, "title": "The heights"}, Upload(
         "height.csv", b"day,height\n1,4\n", "text/csv", {"file_name": "height.csv"}), ("content_type", "inspected_text")),
     "a tree as evidence": ("save_evidence", dict(QUAY), Upload(
@@ -449,7 +455,7 @@ def test_a_call_of_several_files_with_one_hash_reaches_no_core(served, monkeypat
 def _page_of(root: Path, token: str) -> str:
     """The page that a save wrote, as its result names it."""
     (raw,), = rows(root, "SELECT value FROM store_meta WHERE key = ?", save_settle.RESULT + token)
-    return next(each for each in json.loads(raw)["intents"][0]["wrote"] if "/_" not in each and each.count("/") > 2)
+    return next(each for each in json.loads(raw)["intents"][0]["wrote"] if "/_" not in each and each.removeprefix("Knowledge Base/").count("/") > 1)
 
 
 def _text_at(root: Path, page: str) -> str:
@@ -607,7 +613,9 @@ def test_a_file_whose_name_ends_in_two_numbers_is_right(served, writer, change):
             derivation.drain(served, writer)
             projector.drain(served, writer)  # moves the file, as the service does
             (served / page.removesuffix(".md")).unlink(missing_ok=True)
-    assert [_page_of(served, token).partition("-the-bell")[2] for token in tokens] == [".wav.md", "-2.wav.md", "-2-2.wav.md"]
+    # A file that moved with its page leaves the name free.
+    numbers = ("-2", "-2-2") if change is _without_its_file else ("", "-2")
+    assert [_page_of(served, token).partition("-the-bell")[2] for token in tokens] == [f"{each}.wav.md" for each in ("", *numbers)]
     made = audited(served)
     assert judged(made) == ({}, {}, 3)
     if change is _without_its_file:  # the trail has each step
@@ -758,6 +766,24 @@ def serving(root: Path) -> Iterator[CollectionWriter]:
             preview._BOUND.reset(token)
 
 
+@pytest.mark.parametrize(("style", "names"), [
+    (None, ["-the-bell.md", "-the-bell-2.md", "-the-bell-3.md"]), ("slug", ["-the-bell.md", "-the-bell-2.md", "-the-bell-3.md"]),
+    ("title", ["-The bell.md", "-The bell (2).md", "-The bell (3).md"])])
+def test_the_number_of_a_source_is_right_in_a_vault_without_a_knowledge_folder(vault_root, monkeypatch, style, names):  # noqa: F811
+    """Catches a rule that numbers a source as a note of such a vault. A source has a name of the title's own style, and the
+    number that goes with it, only where somebody chose that style."""
+    init_vault(vault_root, vault_layout=Layout.ROOT)
+    if style is not None:
+        with (vault_root / "_Schema/project-keys.yaml").open("a", encoding="utf-8") as keys:
+            keys.write(f"\nfilename_style: {style}\n")
+    _recording_backup(monkeypatch, [])
+    default_migration.migrate_by_default(vault_root, why="drill")
+    with serving(vault_root) as handle:
+        tokens = [kept(vault_root, handle, "save_source", {**BUOY, "title": "The bell", "content": f"Bell {number}."}) for number in range(3)]
+        assert [_page_of(vault_root, token).rpartition("/")[2][10:] for token in tokens] == names
+        assert judged(audited(vault_root)) == ({}, {}, 3)
+
+
 def test_a_save_of_another_release_is_not_judged(served, writer, monkeypatch):
     """Catches an audit that blames the right saves of yesterday because an upgrade changed what Python writes."""
     kept(served, writer, "save_source", FULL, HORN)
@@ -770,16 +796,17 @@ def test_a_save_of_another_release_is_not_judged(served, writer, monkeypatch):
 
 @pytest.mark.parametrize("is_asked", [True, False])
 def test_a_preview_is_asked_for_by_a_setting_and_not_by_the_request(served, writer, monkeypatch, is_asked):
-    """Catches an audit that blames each photo of the day on which the owner switched previews on or off."""
+    """Catches an audit that blames each photo of the day on which the owner switched previews on or off, and one that calls a
+    photo right whose page lost the line."""
     monkeypatch.setattr(media_previews.media_engines, "preview_generation_enabled", lambda: is_asked)
     photo = Upload("pier.png", PNG, None, {"file_name": "pier.png"})
     tokens = [kept(served, writer, "save_source", BUOY, photo), kept(served, writer, "save_evidence", QUAY, photo)]
     assert all((media_previews._INTENT_DIGEST in _text_at(served, _page_of(served, token))) == is_asked for token in tokens)
     made = audited(served)
     assert judged(made) == ({}, {}, 2)
-    # The process of the audit has the setting of the machine, under which nothing asks for one here.
+    # No record says what the setting was at the save.
     assert {command: checks["asked"]["unjudged"].get(files.PREVIEW, 0) for command, checks in made["commands"].items()} == {
-        "save_source": int(is_asked), "save_evidence": int(is_asked)}
+        "save_source": 1, "save_evidence": 1}
 
 
 def test_a_file_that_the_vault_had_already_is_kept_twice(served, writer):
@@ -862,6 +889,13 @@ def test_a_file_whose_row_in_the_store_has_another_hash_is_found(served, writer)
     made = audited(served)
     assert made["stopped"] is None, f"the audit ended early: {made['stopped']}"
     assert {each["token"]: each["check"] for each in made["examples"]} == dict.fromkeys(tokens, "pages"), made
+
+
+@pytest.mark.parametrize("at", [None, dt.datetime(2026, 12, 29, 15, tzinfo=dt.UTC).timestamp()], ids=["no moment", "the 29th"])
+def test_a_name_with_no_day_in_it_has_no_right_day(at):
+    """Catches a rule that compares days as texts: this one stands between the 29th and the 30th."""
+    days = {day: Clock(at, []).right_day(day) == day for day in ("2026-12-2x", "2026-W53-2", "", "2026-12-29", "2026-12-30")}
+    assert days == {"2026-12-2x": False, "2026-W53-2": False, "": False, "2026-12-29": True, "2026-12-30": True}
 
 
 def test_each_fault_planted_in_a_right_save_is_found_or_named(served, writer, tmp_path, monkeypatch):

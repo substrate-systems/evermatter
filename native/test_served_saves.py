@@ -43,14 +43,15 @@ CORE = {"manage_memory_file/append": "manage_memory_file/append_archived"}
     # A case in which another writer leaves a page, or cites a source of a class, hands saves back; so do its other steps.
     ("add_observation", {"args_unported", "move_pending", "name_unresolved", "not_owner", "page_unported", "registry_skew",
                          "Python: create_note page_unported", "Python: edit_note page_unported",
-                         "Python: save_episode derivation_behind", "Python: save_source args_unported"}),
+                         "Python: save_source args_unported", "Python: schema_memory args_unported"}),
     # So does a page that states a relation to the note which no registry holds, whoever wrote it.
     # And one that would take a class by a relation of the vault.
     ("create_note", {"args_unported", "class_scope", "derivation_behind", "page_unported", "vault_layout",
                      "Python: add_observation page_unported", "Python: add_observation registry_skew",
                      # A title or a tag with a tab in it.
                      "Python: edit_note args_unported", "Python: supersede_note args_unported",
-                     "Python: save_source args_unported"}),
+                     # The categories and relations of a vault's own.
+                     "Python: save_source args_unported", "Python: schema_memory args_unported"}),
     # A page that becomes one whose relations are reviewed stays with Python. So do a new method, and a new note that
     # relates to a collection, and a new relation to a page without an id.
     ("edit_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner", "page_unported",
@@ -131,7 +132,7 @@ def test_each_engine_save_exposes_another_wrong_write_count_in_a_root_vault(
         "add_observation/plain", "create_note/plain", "edit_note/replace_text", "supersede_note/plain",
         "save_episode/new_and_revised", "add_record/plain", "edit_record/plain", "add_plan_item/plain",
         "edit_plan_item/plain", "change_records/retract", "manage_memory_file/append", "save_source/plain",
-        "save_evidence/plain_text",
+        "save_evidence/plain_text", "connect_memory/each_type", "schema_memory/binding_no_domain", "manage_packs/collection",
     )
     selection = [arg for case in cases for arg in ("--case", case)]
     code = cli.main(["--candidate", "served", "--layout", "root", *selection, "--out", str(tmp_path)])

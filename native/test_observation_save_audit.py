@@ -389,7 +389,7 @@ def test_a_core_that_answers_half_a_save_makes_no_second_one(monkeypatch, tmp_pa
     """Catches a route that takes an answer without an outcome for a refusal: the store is asked first, and the save that
     it holds is the answer. Python would else save the remark twice."""
     asked: list[str] = []
-    settled = SimpleNamespace(saved=True, result={"leaf_result": {"title": "Willow bank"}}, intents=[{"wrote": []}])
+    settled = SimpleNamespace(saved=True, left=False, result={"leaf_result": {"title": "Willow bank"}}, intents=[{"wrote": []}])
     monkeypatch.setattr(save_route, "_request", lambda *_, **__: (SimpleNamespace(heard=lambda _reason: None), {}, lambda: True))
     monkeypatch.setattr(save_route, "_ask", lambda *_: save_protocol.SaveReply(save_protocol.UNSETTLED, "engine_protocol"))
     monkeypatch.setattr(save_settle, "settle", lambda _root, token, _made: asked.append(token) or settled)
@@ -404,7 +404,7 @@ def test_a_core_that_denies_a_save_which_stands_is_not_believed(stored, writer, 
     """Catches a reply "Not saved" about a save that the store holds. The person then makes it a second time, or gives it up."""
     token = core_save(stored, writer, "add_observation", ALPHA, body("Alpha", "The keeper logs the tide."))
     asked: list[str] = []
-    settled = SimpleNamespace(saved=True, result={"leaf_result": {"title": "Alpha"}}, intents=[{"wrote": [ALPHA]}])
+    settled = SimpleNamespace(saved=True, left=False, result={"leaf_result": {"title": "Alpha"}}, intents=[{"wrote": [ALPHA]}])
     monkeypatch.setattr(save_route, "_request", lambda *_, **__: (SimpleNamespace(heard=lambda _reason: None), {}, lambda: True))
     monkeypatch.setattr(save_route, "_ask", lambda *_: save_protocol.SaveReply(status, "stale_version"))
     monkeypatch.setattr(save_settle, "settle", lambda _root, token, _made: asked.append(token) or settled)

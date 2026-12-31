@@ -267,6 +267,10 @@ def by_core(history: History, run: Run, commands: Sequence[str]) -> tuple[Counte
     return Counter(save.command for save in asked), Counter(save.command for save in asked if judged[save.step].python_made is None)
 
 
+#: The reason that the engine gives back a save with while the rows of an earlier one are not derived yet.
+BEHIND = "derivation_behind"
+
+
 def thin(history: History, run: Run, commands: Sequence[str]) -> list[str]:
     """Why this run of a history says little about the core, though nothing in it may differ: Python makes in both twins what
     the core hands back. ``commands`` are those that the core saves, or none where the candidate is no core."""
@@ -278,8 +282,11 @@ def thin(history: History, run: Run, commands: Sequence[str]) -> list[str]:
     asked, core = by_core(history, run, commands)
     if 2 * core.total() < asked.total():
         found.append(f"the core made {core.total()} of the {asked.total()} saves that ported commands asked for, less than half")
-    found += [f"{command}: the core made none of its {asked[command]} saves" for command in commands if not core[command]]
     judged = {step.at.step: step for step in run.steps if step.at != OPENING}
+    # A store that is still behind gives back every save, so that reason says nothing about the command.
+    late = {save.command for save in history.saves if save.step in judged and judged[save.step].python_made == BEHIND}
+    found += [f"{command}: the core made none of its {asked[command]} saves" for command in commands
+              if not core[command] and command not in late]
     if not any(save.other and save.step in judged and judged[save.step].python_made is None for save in history.saves):
         found.append("no second writer came between a plan and a commit that the core then made")
     return found

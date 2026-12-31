@@ -585,11 +585,11 @@ def _said(answer: dict[str, Any]) -> dict[str, Any]:
 
 def _codes(answer: dict[str, Any]) -> set[str]:
     """The codes with which a call was refused, whole or for a file. The text around them speaks of other saves too."""
-    said = _said(answer)
+    said = _reply(answer)
     return {code for part in (said.get("error") or {}, *said.get("files", ())) if (code := part.get("code"))}
 
 
-def _said(answer: dict[str, Any]) -> dict[str, Any]:
+def _reply(answer: dict[str, Any]) -> dict[str, Any]:
     return answer.get("structuredContent") or json.loads(answer["content"][0]["text"])
 
 
@@ -774,8 +774,9 @@ def test_a_call_that_stops_and_is_swept_ends_with_each_file_once(service: Servic
         assert ([after[kind] for kind in KINDS], after["claims"]) == (ended, []), (how, answers)
         # The upload of a file that is stored is used up, so nothing can store it again.
         assert all(_codes(answer) == {"HELD_UPLOAD_UNAVAILABLE"} for answer in answers), (how, answers)
-        stored = [sum("code" not in row for row in _said(answer).get("files", ())) for answer in answers]
-        assert stored == [len(ended[0]) - len(stopped[0]), 0], (how, answers)  # and the answer says so
+        stored = [sum("code" not in row for row in _reply(answer).get("files", ())) for answer in answers]
+        # The answer names the file that this resend stored, and a further resend hears the same.
+        assert stored == [len(ended[0]) - len(stopped[0])] * 2, (how, answers)
 
 
 @COMMANDS

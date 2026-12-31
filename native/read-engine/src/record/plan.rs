@@ -24,6 +24,8 @@ const MAX_FIELD_BYTES: usize = 32 * 1024;
 pub const STATUS: &str = "status";
 pub const COMMITMENT: &str = "commitment";
 pub const WINDOW: [&str; 2] = ["window_start", "window_end"];
+/// `planning.DEFERRED_UNTIL`: the day until which the owner put an item off.
+pub const DEFERRED: &str = "deferred_until";
 const TITLE: &str = "title";
 const KIND: &str = "kind";
 const LIFECYCLE: &str = "lifecycle";

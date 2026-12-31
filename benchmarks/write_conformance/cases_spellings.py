@@ -133,20 +133,20 @@ CASES: tuple[Case, ...] = (
         _create("!!int x", f"No such type.{_FOUND.format('The type was left out')}", tags=["!!int"]), _shown(4),
         _edit(_reply(0, "path"), "set_fields", fields={"keeper": "!!bool x"}), _shown(0),
     )),
-    # In a header the line of a list holds texts: a number or a truth in it comes back as a text, and `?` before a text makes
-    # a key.
+    # In a header the line of a list holds texts: a number or a truth in it comes back as a text. Python puts a text with a
+    # `?` in quotes, since the mark could open a key.
     Case("add_record/filed_list_values", (
         *_taken_in(_TALLY, "f5", _LISTS),
         _add(_TALLY, _LOST, bird="tern", counts=[1, 2]), _add(_TALLY, _LOST, bird="tern", weights=[1.5]),
-        _add(_TALLY, _LOST, bird="tern", lit=[True]), _add(_TALLY, _LOST, bird="tern", tags=["?ebb"]),
+        _add(_TALLY, _LOST, bird="tern", lit=[True]), _add(_TALLY, bird="plover", tags=["?ebb"]),
         _add(_TALLY, _LOST, bird="tern", tags=["ebb", None]),
         _add(_TALLY, bird="gull", counts=[], lit=[], tags=["7", "true", "ebb?", "a ?b"]), _add(_TALLY, bird="tern", weights=[]),
         _rows(_TALLY),
     )),
     Case("edit_record/filed_list_values", (
         *_taken_in(_LAMPS, "f6", _LISTS), _add(_LAMPS, bird="tern", tags=["ebb"]),
-        _change(_LAMPS, _reply(3, "id"), _LOST, counts=[1, 2]), _change(_LAMPS, _reply(3, "id"), _LOST, tags=["ebb", "?low"]),
-        _change(_LAMPS, _reply(3, "id"), tags=["ebb", "low"]), _rows(_LAMPS),
+        _change(_LAMPS, _reply(3, "id"), _LOST, counts=[1, 2]), _change(_LAMPS, _reply(3, "id"), tags=["ebb", "?low"]),
+        _change(_LAMPS, _reply(5, "id"), tags=["ebb", "low"]), _rows(_LAMPS),
     )),
     # The name of a field stands in a header without quotes, and YAML takes this one for a truth.
     Case("add_record/a_filed_field_that_yaml_renames", (

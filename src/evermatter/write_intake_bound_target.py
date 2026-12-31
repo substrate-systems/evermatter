@@ -134,13 +134,20 @@ def _observation(root: Path, path: str, leaf: Mapping[str, Any]) -> Target | Non
         unit = located.unit
     else:
         state = semantic_index.selected_parent_index_state(root, page.path, source=page.content)
-        unit_id = leaf.get("unit")
-        if isinstance(unit_id, str):
-            bind = (observe_memory._bind_claim_id if leaf.get("operation") in ("assess", "supersede")  # noqa: SLF001
-                    else observe_memory._bind_unit_id)  # noqa: SLF001 - the observation leaf's typed binder
-            ref, fingerprint = bind(root, state.document, unit_id, definitions_unavailable=state.definitions_unavailable)
-            unit = state.document.resolve_unit(ref, expected_fingerprint=fingerprint).unit
-        elif isinstance(span := leaf.get("span"), str):
+        unit_id, span, unavailable = leaf.get("unit"), leaf.get("span"), state.definitions_unavailable
+        bound = None
+        if isinstance(unit_id, str) and leaf.get("operation") in ("assess", "supersede"):
+            bound = observe_memory._bind_claim_id_or_text(  # noqa: SLF001 - the observation leaf's typed binder
+                root, state.document, page.body, unit_id, definitions_unavailable=unavailable,
+            )
+            span = unit_id if bound is None else None
+        elif isinstance(unit_id, str):
+            bound = observe_memory._bind_unit_id(  # noqa: SLF001 - the observation leaf's typed binder
+                root, state.document, unit_id, definitions_unavailable=unavailable,
+            )
+        if bound is not None:
+            unit = state.document.resolve_unit(bound[0], expected_fingerprint=bound[1]).unit
+        elif isinstance(span, str):
             claim = observe_memory._span_claim_target(  # noqa: SLF001 - the claim writer's exact span parser
                 page.body, span, state.document, {unit.anchor for unit in state.document.units},
             )

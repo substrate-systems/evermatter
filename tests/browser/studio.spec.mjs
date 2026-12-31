@@ -68,8 +68,8 @@ function contextFor(item) {
     graph: {available: true, nodes: [{title: "Related", path: "related.md", ref: "exomem://vault/related", node_key: "file:related"}], edges: [], truncated_nodes: 0, truncated_edges: 0},
     history: {available: true, items: [{date: "2026-07-11", op: "edit", summary: "Recorded edit"}], truncated: 0},
     evolution: {available: true, truncation: [], timelines: [{versions: [
-      {title: "Earlier conclusion", path: "old.md", ref: "exomem://vault/old", date: "2026-01-01", status: "superseded", claims: ["Earlier claim"], transition: {reason: "New evidence", date: "2026-06-01", replaced_by: {path: item.path, title: item.title}}},
-      {title: item.title, path: item.path, ref: item.target_ref, date: "2026-06-01", status: "active", claims: ["Current claim"], transition: null},
+      {title: "Earlier conclusion", path: "old.md", ref: "exomem://vault/old", date: "2026-01-01", status: "superseded", claims: {title: "Earlier", type: "insight", lede: "Earlier claim", sections: [], outline: []}, transition: {reason: "New evidence", date: "2026-06-01", replaced_by: {path: item.path, title: item.title}}},
+      {title: item.title, path: item.path, ref: item.target_ref, date: "2026-06-01", status: "active", claims: {title: "Current", type: "insight", lede: "Current claim", sections: [], outline: []}, transition: null},
     ]}]},
     availability: {target: true, related: true, provenance: true, graph: true, history: true, evolution: true},
     truncation: [],

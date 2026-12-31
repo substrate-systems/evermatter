@@ -347,6 +347,7 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         unit: added,
         suffix,
         dates: call.dates,
+        replaced: old.as_ref().filter(|(claim, _)| claim.act == Act::Supersede).map(|(_, old)| old.unit.content.as_str()),
         warnings: &linked.warnings,
         body: &new.text.body,
         before: &held.base.sha256,

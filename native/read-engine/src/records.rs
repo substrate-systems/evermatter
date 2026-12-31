@@ -44,6 +44,10 @@ pub(crate) struct State {
     pub(crate) admitted: Vec<String>,
     /// Governance releases every row of every collection to this caller, but for `tombstones`.
     released: bool,
+    /// `not egress.caller_restricted`: a row shows a link that names no page as its saved text, and nothing for
+    /// any other caller (`record_governance.LinkText`).
+    #[serde(default)]
+    link_text: bool,
     /// The tombstoned identities, case-folded. Null when Python cannot read them.
     pub(crate) tombstones: Option<Vec<String>>,
     /// The keys (`vault.title_key`) of the records collections that are files, which the store does not list.
@@ -120,6 +124,25 @@ struct Args {
     aggregate: Option<String>,
     #[serde(flatten)]
     other: BTreeMap<String, Value>,
+}
+
+impl Args {
+    /// Whether the caller names an output format, which keeps `rendered` on every surface.
+    fn exported(&self) -> bool {
+        self.other.get("output_format").is_some_and(Value::is_string)
+    }
+}
+
+/// Whether `capabilities.project_call_routes` could respell a part of the reply: it takes an object with a text
+/// `tool` for a route, also where a row or a filter holds it.
+fn holds_route(value: &J) -> bool {
+    match value {
+        J::Obj(members) => {
+            members.iter().any(|(name, held)| (name == "tool" && matches!(held, J::Str(_))) || holds_route(held))
+        }
+        J::Arr(items) => items.iter().any(holds_route),
+        _ => false,
+    }
 }
 
 /// A refusal as the surface that asked shows it, worded by Python.
@@ -260,7 +283,9 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     // Python refuses an argument that no query has, whatever it holds.
     let absent = |(name, value): (&String, &Value)| match name.as_str() {
         "expand_children" | "include_agent_history" => value.is_null() || *value == Value::Bool(false),
-        "view" | "expand_child" | "output_format" | "query" | "item_key" | "timeline" => value.is_null(),
+        "view" | "expand_child" | "query" | "item_key" | "timeline" => value.is_null(),
+        // The text of the rows that a reply holds anyway. The other two print each value as Python does.
+        "output_format" => value.is_null() || value.as_str() == Some("json"),
         _ => false,
     };
     if args == (Args { action: "inspect".into(), ..Args::default() }) {
@@ -284,6 +309,10 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     }
     if !matches!(args.detail.as_deref(), None | Some("full")) {
         return Err(unported("detail"));
+    }
+    // Python refuses a detail beside an export.
+    if args.detail.is_some() && args.exported() {
+        return Err(Reason::ArgsUnported);
     }
     if args.action != "query"
         || args.title.is_some()
@@ -414,6 +443,12 @@ impl Spec {
     /// Whether a filter or a sort reads the stored value as it is, so that the port can too.
     fn selects(&self) -> bool {
         !self.links() && !matches!(self.kind, Kind::Array | Kind::Object)
+    }
+
+    /// Whether the port can filter and sort by the field: by its stored value, or for a link by what a row shows.
+    /// A list of links stays with Python, which compares it as it prints a list.
+    fn orders(&self) -> bool {
+        self.selects() || self.kind == Kind::Link
     }
 
     /// `structured_collections._validate_field_value`. A value that fails it withholds Python's whole reply.
@@ -987,16 +1022,18 @@ impl Query<'_> {
     /// `query_engine.sqlite.scan`: show `visit` each current row's position and the value of `column` when selected.
     /// Check every child table in this scan unless the scan only infers the date column.
     fn scan(
-        &self, collection: &Collection, filters: &[Filter], column: Option<&str>, check_tables: bool,
+        &self, collection: &Collection, filters: &[Filter], column: Option<&str>, check_tables: bool, every_link: bool,
         mut visit: impl FnMut(i64, Place<&str>, Option<J>) -> Result<(), Reason>,
     ) -> Result<(), Reason> {
         let mut roots: Vec<&str> =
             filters.iter().map(|filter| filter.column.as_str()).filter(|name| *name != RECORD_ID).collect();
         roots.extend(column);
         let tables = if check_tables { collection.tables.as_slice() } else { &[] };
-        // Python projects every link and child table before selection. Read them together with the filter and sort keys.
+        // Where Python selects by a link, lists values beside one, or the collection has child tables, it projects every
+        // link of every row first, and its note can name a dead one that no selected row holds. Read them here too.
+        let by_link = every_link || roots.iter().any(|name| collection.field(name).is_some_and(Spec::is_link));
         let mut linked = Vec::new();
-        if !tables.is_empty() {
+        if by_link || !tables.is_empty() {
             linked.extend(collection.linked());
             roots.extend(linked.iter().copied());
             roots.extend(tables.iter().map(|table| table.field.as_str()));
@@ -1039,14 +1076,22 @@ impl Query<'_> {
                 // Only links in rows on the page earn a note for a child column.
                 table.rows(cells, &Links::default()).ok_or(Reason::PageUnported)?;
             }
+            // What a filter or a sort reads: for a link, what a row shows of it.
+            let read = |name: &str| -> Result<J, Reason> {
+                let stored = value(name)?;
+                Ok(match collection.field(name).filter(|spec| spec.kind == Kind::Link) {
+                    Some(spec) => visible(stored, Some(spec), &self.links).unwrap_or(J::Null),
+                    None => stored,
+                })
+            };
             let mut selected = true;
             for filter in filters {
-                selected = filter.matches(&value(&filter.column)?).map_err(|_| Reason::ArgsUnported)?;
+                selected = filter.matches(&read(&filter.column)?).map_err(|_| Reason::ArgsUnported)?;
                 if !selected {
                     break;
                 }
             }
-            let shown = if selected { Some(column.map_or(Ok(J::Null), value)?) } else { None };
+            let shown = if selected { Some(column.map_or(Ok(J::Null), read)?) } else { None };
             visit(row_id, place, shown)?;
         }
         Ok(())
@@ -1059,7 +1104,7 @@ impl Query<'_> {
     ) -> Result<Selection, Reason> {
         let (mut page, mut leading) = (Smallest::new(window.end), Smallest::new(lead));
         let mut matched = 0;
-        self.scan(collection, filters, sort_by, !window.is_empty(), |row_id, place, value| {
+        self.scan(collection, filters, sort_by, !window.is_empty(), false, |row_id, place, value| {
             leading.push((None, place, row_id));
             let Some(value) = value else { return Ok(()) };
             matched += 1;
@@ -1152,18 +1197,23 @@ impl Query<'_> {
 
     /// Refuse a page that shows a text of a link which names nothing for sure: Python can add a note on it.
     fn proved(&self, parts: &[Shown]) -> Result<(), Reason> {
+        self.proved_values(parts.iter().flat_map(|part| &part.row).map(|(_, value)| value))
+    }
+
+    /// Python's note names each text of the reply that equals a link with no page (`LinkText.shown_in`).
+    fn proved_values<'v>(&self, mut values: impl Iterator<Item = &'v J>) -> Result<(), Reason> {
         let targets = Targets {
             conn: self.conn,
             managed: &self.state.managed_prefix,
             admitted: &self.state.admitted,
             tombstones: self.state.tombstones.as_deref().ok_or(Reason::Governance)?,
         };
-        for (_, value) in parts.iter().flat_map(|part| &part.row) {
+        values.try_for_each(|value| {
             if !self.links.prove(value, &targets).map_err(|error| self.failed(error))? {
                 return Err(Reason::ProjectedLinks);
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// The statement that `row` runs for each row of the page.
@@ -1492,7 +1542,17 @@ fn listed_within(names: &[&str]) -> Option<String> {
     Some(listed)
 }
 
-/// The filters of a query over columns that both sides read as they are stored.
+/// Whether each text in a filter's value is already spelled as a row shows a reference (`context_refs.emitted`).
+fn as_shown(value: &Value) -> bool {
+    match value {
+        Value::String(text) => links::emitted(text) == *text,
+        Value::Array(items) => items.iter().all(as_shown),
+        Value::Object(entries) => entries.values().all(as_shown),
+        _ => true,
+    }
+}
+
+/// The filters of a query over columns that both sides read alike.
 fn filters_of(collection: &Collection, raw: &[Value], max_bytes: usize) -> Option<(Vec<Filter>, J)> {
     let written = J::Arr(raw.iter().map(from_value).collect::<Option<_>>()?);
     if raw.len() > MAX_FILTERS || written.canonical().len() > max_bytes || !bounded_json(&written) {
@@ -1503,7 +1563,10 @@ fn filters_of(collection: &Collection, raw: &[Value], max_bytes: usize) -> Optio
         .map(|raw| {
             let raw: RawFilter = serde_json::from_value(raw.clone()).ok()?;
             let as_string = match collection.field(&raw.column) {
-                Some(spec) => spec.selects().then_some(spec.kind == Kind::String)?,
+                // Python respells a reference in a filter on a link, and repeats and fingerprints it respelled
+                // (`record_formats._emitted_link_filters`). The port compares and repeats what the caller wrote.
+                Some(spec) if spec.kind == Kind::Link && !as_shown(&raw.value) => return None,
+                Some(spec) => spec.orders().then_some(spec.kind == Kind::String)?,
                 // Python compares a row's key as it compares a field that is not declared a string.
                 None => (raw.column == RECORD_ID).then_some(false)?,
             };
@@ -1666,7 +1729,11 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
                 type_name: "records",
             };
             let found = match work {
-                Work::Query { args, collection } => page_of(&query, args, collection),
+                Work::Query { args, collection } => page_of(&query, args, collection).and_then(|found| {
+                    // Over MCP, Python respells a route in a reply that keeps its rendering, and in an aggregate.
+                    let respelled = args.exported() || args.aggregate.is_some();
+                    if respelled && holds_route(&found.0) { Err(Reason::PageUnported) } else { Ok(found) }
+                }),
                 Work::Title(wanted) => {
                     let lookup = admitted.state.titles.as_ref().ok_or(Reason::BadFrame)?;
                     titles::serve(&query, lookup, wanted, names.map(|names| window.opened(names)).transpose()?)
@@ -1715,7 +1782,14 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
             && columns.iter().all(|name| collection.field(name).is_some() || BESIDE.contains(&name.as_str()))
     };
     let date_column = args.date_column.as_deref();
-    if !sort_by.is_none_or(selectable) || !date_column.is_none_or(selectable) || !columns.is_none_or(known) {
+    let orders = |name: &str| collection.field(name).is_some_and(Spec::orders);
+    if !sort_by.is_none_or(orders) || !date_column.is_none_or(selectable) || !columns.is_none_or(known) {
+        return Err(Reason::ArgsUnported);
+    }
+    let link = |name: &str| collection.field(name).is_some_and(|spec| spec.kind == Kind::Link);
+    let by_link = filters.iter().any(|filter| link(&filter.column)) || sort_by.is_some_and(link);
+    // Without that right Python shows a link that names no page as no value at all, and selects by that.
+    if by_link && !state.link_text {
         return Err(Reason::ArgsUnported);
     }
     for (op, bound) in [(Op::Gte, &args.date_from), (Op::Lte, &args.date_to)] {
@@ -1765,7 +1839,8 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
         }
         let asked = asked(J::str(aggregate.as_str()))?;
         let refused = state.refusals.aggregate.as_ref();
-        return aggregates::serve(query, &collection, reduction, aggregate, &filters, asked, refused);
+        let named = (aggregate.as_str(), args.date_column.as_deref());
+        return aggregates::serve(query, &collection, reduction, named, &filters, asked, refused);
     }
     let limit = match args.limit {
         Some(limit) if limit > 0 => limits.max_rows.min(limit as usize),
@@ -1877,7 +1952,7 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
 
     envelope.omitted = named(&omitted);
     // Where Python reads the whole collection, it names the files in the order of that read.
-    let in_order = by_key || !collection.tables.is_empty();
+    let in_order = by_key || by_link || !collection.tables.is_empty();
     let sources = |count: usize| sources_of(&collection, &parts[..count], in_order);
 
     // A row's id goes on before the count, its last change after it.

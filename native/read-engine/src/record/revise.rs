@@ -1,5 +1,5 @@
 //! The revision of a collection that a save makes for its new fields, before its row, in the same commit
-//! (`record_memory._with_new_fields`, `plan_memory._with_window_fields`, `writer.revise_collection`).
+//! (`record_memory._with_new_fields`, `plan_memory._with_own_fields`, `writer.revise_collection`).
 //!
 //! It is a transaction of its own in the chain. The save's row then goes on from the state that it leaves. What Python
 //! would check, build or move beside the manifest, for a collection that has more than rows and pages, goes back.
@@ -173,10 +173,13 @@ fn asked_for(
     Ok(added)
 }
 
-/// The window fields that a plan lacks, for an item that sets one of them (`planning.window_fields_to_add`).
+/// The window fields that a plan lacks, for an item that sets one of them (`planning.fields_to_add`). Python also names a
+/// field for the day of a put-off in a plan that names none, and that save is Python's.
 fn window(target: &Target, values: &[(String, J)]) -> Result<Vec<Added>, Refusal> {
     let is_declared = |name: &str| target.found.fields.iter().any(|(field, _)| field == name);
     let value = |wanted: &str| values.iter().find(|(name, _)| name == wanted).map(|(_, value)| value);
+    let is_put_off = value(plan::DEFERRED).is_some_and(|value| *value != J::Null);
+    require(!is_put_off || target.dates.as_ref().is_some_and(Dates::is_deferrable), ArgsUnported)?;
     if plan::WINDOW.iter().all(|name| value(name).is_none_or(|value| *value == J::Null)) {
         return Ok(Vec::new());
     }

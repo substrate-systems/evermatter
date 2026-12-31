@@ -9,13 +9,16 @@ from __future__ import annotations
 import json
 import os
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from read_door_service import Service
 from test_collection_store_s1_gate import _until
 from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_read_door_service import store_mode_service
 from test_read_engine import built_engine  # noqa: F401
-from test_save_route import ON, _made, service  # noqa: F401
+from test_save_route import ON, _made, open_every_command, service  # noqa: F401
 from test_save_state import Door, door  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_served import stored  # noqa: F401
@@ -40,12 +43,12 @@ _WRITERS: dict[str, list[str | None]] = {
     # The engine takes it to the first one in the same save, and leaves a new note that cites a page with a class to Python.
     "sensitivity/note_cited": [None, None, "class_scope", None],
     "sensitivity/page_marked": [None, "lineage_owed", None, "lineage_owed", None],
-    # A removal leaves the counts of the index pages to the next save, which is Python's.
-    "sensitivity/page_removed": [None, None, "vault_layout", None, None, None],
+    # The core makes the removal too. A removal leaves the counts of the index pages to the next save, which is Python's.
+    "sensitivity/page_removed": [None, None, None, "vault_layout", None, None, None],
     "sensitivity/note_unknown": ["args_unported", "args_unported", None],
     # A turn that declares other classes than the page has, or one that nobody knows, is Python's to refuse.
     "sensitivity/recap_classes": [*[None] * 4, *["args_unported"] * 2, *[None] * 3, *["args_unported"] * 2],
-    "sensitivity/own_and_retired": [*[None] * 3, *["args_unported"] * 2, *[None] * 2],
+    "sensitivity/own_and_retired": ["args_unported", *[None] * 3, *["args_unported"] * 3, *[None] * 2],
     "sensitivity/policy_without_class": ["vault_layout", "vault_layout", None, None, "args_unported"],
     # The recap is in the caller's ledger at once, where Python first waits for the classes of its page.
     "sensitivity/policy_with_class": [*["vault_layout"] * 3, *["class_scope"] * 3],
@@ -68,7 +71,8 @@ def test_each_save_with_a_class_is_as_python_makes_it_or_is_pythons(
     left = {step: said.partition(": ")[2] for said, steps in board["uncompared_reasons"].items() for step in steps}
     ending = " nested" if layout == "nested" else ""
     writers = {
-        case.id: [left.get(f"{case.id}#{number}{ending}") for number, step in enumerate(case.steps) if step.tool in _SAVES]
+        case.id: [left.get(f"{case.id}#{number}{ending}") for number, step in enumerate(case.steps)
+                  if step.tool in (*_SAVES, "manage_memory")]
         for case in CASES
     }
     assert writers == _WRITERS
@@ -178,8 +182,17 @@ save_protocol._confirmed = arriving
 """
 
 
-def test_a_policy_that_comes_after_the_state_was_read_is_never_answered_as_none(service) -> None:  # noqa: F811
+@pytest.fixture
+def own_service(tmp_path: Path, built_engine) -> Iterator[Service]:  # noqa: F811
+    """A service with a vault of its own, since the policy that a test leaves in one changes who makes the later saves."""
+    with store_mode_service(tmp_path / "cell", built_engine) as found:
+        open_every_command(found)
+        yield found
+
+
+def test_a_policy_that_comes_after_the_state_was_read_is_never_answered_as_none(own_service: Service) -> None:
     """A page that the engine saves with the answer that governance is off, though the owner has just added a policy."""
+    service = own_service
     packages = next((service.root / "release").glob("lib/python*/site-packages"))
     (packages / "policy_arrives.py").write_text(_ARRIVES)
     (packages / "z_policy_arrives.pth").write_text(
@@ -198,7 +211,8 @@ def test_a_policy_that_comes_after_the_state_was_read_is_never_answered_as_none(
         save(f"Oar count number {sum(_made(service, 'create_note').values())}", [])
         return _made(service, "create_note")["core"] > before
 
-    service.running(**ON, OAR_POLICY="arrives")  # a new setting starts the worker again
+    service.running(**ON)
+    service.owner = service.token()
     service.until(core_saved, 120)
     before = _made(service, "create_note")
     (service.root / "arrives").write_text(

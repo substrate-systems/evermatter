@@ -504,6 +504,9 @@ def test_a_change_of_another_page_than_the_request_explains_is_a_fault(stored, w
     for number, (case, (command, source, other, header_before, left, says)) in enumerate(OTHERS.items()):
         path, before, new, args = of_the_note(number, command, source)
         other, held, after = beside(number, path, other, header_before, left)
+        if "/_Compiled/history/" in other:  # it keeps the text that the save replaced
+            earlier = before.decode()
+            after = json.dumps({"path": path, "before_hash": hashlib.sha256(earlier.encode()).hexdigest(), "prior": {"source": earlier}}).encode()
         for each, text in ((path, before), (other, held)):
             if text is not None:
                 commit(writer, "save_source", each, text)

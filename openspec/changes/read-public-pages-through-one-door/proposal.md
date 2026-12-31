@@ -10,7 +10,7 @@ The supplier's own tool server is the closest existing option. It adds one tool 
 - One reviewed data file says which reads exist and what they cost. A new read or site is an entry in that file and no code.
 - On Cloud, Evermatter pays. Each account has one monthly allowance. The person sets up nothing.
 - On a personal server, the tool is there when the owner has set a supplier key.
-- A save that could keep only the link also names this tool, when it is listed and an open read covers the link's site. The advice that such a save gives today stays. The opening instructions stay as they are, so whether a link is saved follows the person's setting for saving, as today.
+- A save that could keep only the link also names this tool, when it is listed and an open read covers the link's site. The advice that such a save gives today stays. The opening instructions name this tool for posts, after memory and the search for videos, if it is listed. Whether a link is saved follows the person's setting for saving, as today.
 - Reads about the supplier account stay closed for good. Guessing age and gender from a photo and finding e-mail addresses stay closed until the privacy page describes them.
 
 ## Capabilities

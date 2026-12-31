@@ -181,7 +181,7 @@ print(json.dumps(found))
 """
 
 #: One wrong row for each kind of save, as a fault of the core would leave it, the lost links of the pages that name what
-#: the core made or moved, the lost classes of a page, and the rows of a page at a path that it has left.
+#: the core made or moved, and the lost classes of a page.
 PLANT_KIND_FAULTS = KEY_TABLES + """
 import json, os
 from pathlib import Path
@@ -195,12 +195,6 @@ with connection.open_writer(connection.store_path(root), lease_check=lambda: Tru
             assert tx.execute("DELETE FROM graph_edges WHERE source_path = ?", (path,)).rowcount > 0, path
         assert tx.execute("DELETE FROM sensitivity_support WHERE item_id = (SELECT item_id FROM sensitivity_items WHERE key = ?)",
                           (os.environ["SPOILED_CLASSES"],)).rowcount > 0
-        for left, stands in json.loads(os.environ["SPOILED_LEFT"]).items():
-            for table in json.loads(os.environ["NAMED_BY_PATH"]):
-                names = [name for _, name, *_ in tx.execute(f"PRAGMA table_info({table})")]
-                said = ", ".join("?" if name == "path" else name for name in names)
-                copied = tx.execute(f"INSERT INTO {table}({', '.join(names)}) SELECT {said} FROM {table} WHERE path = ?", (left, stands))
-                assert copied.rowcount == 1, (table, left)
         for collection, path in tx.execute("SELECT collection_id, manifest_path FROM collections").fetchall():
             for key, values in [*typed_storage.collection_values(tx, collection)]:
                 if (name := f"{path}: {values['title']}") not in rows:
@@ -210,6 +204,22 @@ with connection.open_writer(connection.store_path(root), lease_check=lambda: Tru
                 for table in ("item_dates", *key_tables(tx, path)):
                     assert tx.execute(f"DELETE FROM {table} WHERE row_id = ?", (row,)).rowcount > 0, (name, table)
         assert not rows, rows
+print(json.dumps(True))
+"""
+
+#: The rows of a page at a path that it has left.
+PLANT_LEFT_PATHS = """
+import json, os
+from pathlib import Path
+from evermatter.collection_store import connection
+with connection.open_writer(connection.store_path(Path(os.environ["EVERMATTER_VAULT_PATH"])), lease_check=lambda: True) as handle:
+    with handle.transaction() as tx:
+        for left, stands in json.loads(os.environ["SPOILED_LEFT"]).items():
+            for table in json.loads(os.environ["NAMED_BY_PATH"]):
+                names = [name for _, name, *_ in tx.execute(f"PRAGMA table_info({table})")]
+                said = ", ".join("?" if name == "path" else name for name in names)
+                copied = tx.execute(f"INSERT INTO {table}({', '.join(names)}) SELECT {said} FROM {table} WHERE path = ?", (left, stands))
+                assert copied.rowcount == 1, (table, left)
 print(json.dumps(True))
 """
 
@@ -714,7 +724,11 @@ def test_one_save_of_each_kind_is_rebuilt_as_python_writes_it(tmp_path, built_en
                                 "SPOILED_ROWS": json.dumps(spoiled_rows), "SPOILED_CLASSES": classed,
                                 "SPOILED_LEFT": json.dumps(dict.fromkeys(left, page)), "NAMED_BY_PATH": json.dumps(NAMED_BY_PATH)}
         assert service.run(PLANT_KIND_FAULTS)
-        service.start(**on)
+        # This drill asks what the rebuild drops. The watcher and each opening of the store drop rows of a path that no page
+        # has, so the watcher is off, and these rows come after the service has opened its store.
+        service.start(**on, EVERMATTER_DISABLE_FILE_WATCHER="1")
+        assert _derived(service, page)
+        assert service.run(PLANT_LEFT_PATHS)
         pages = (*spoiled_pages, index, pier, *left)
         spoiled, rows = _kinds(service, (*pages, _in_the_bin(service, binned_title)))
         assert len(_still_named(service, left)) == len(left) * len(NAMED_BY_PATH)

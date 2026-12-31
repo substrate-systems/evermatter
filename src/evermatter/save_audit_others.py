@@ -33,9 +33,9 @@ class OtherPages:
 
     def __init__(
         self, conn: sqlite3.Connection, root: Path | None, names: Names, left: Callable[[str, int | None, str | None], str | None],
-        proves: Callable[[str, str, int], bool], trail: Mapping[int, Iterable[str]],
+        stood: Callable[[str, str, int], bool], trail: Mapping[int, Iterable[str]],
     ) -> None:
-        self._conn, self._root, self._names, self._left, self._proves, self._trail = conn, root, names, left, proves, trail
+        self._conn, self._root, self._names, self._left, self._stood, self._trail = conn, root, names, left, stood, trail
 
     def judge(
         self, save: Save, args: Mapping[str, Any], earlier: Mapping[str, str], revision: int | None, left: list[str],
@@ -47,7 +47,7 @@ class OtherPages:
             if path not in earlier:
                 yield SECOND_PAGE  # the journal has the text of each page that was there
             elif path in cited.values():
-                if (now := self._left(path, revision, earlier[path])) is None or not self._proves(
+                if (now := self._left(path, revision, earlier[path])) is None or not self._stood(
                         earlier[path], path, save.replaced[path][0]):
                     left.append(OTHER_PAGES)
                 elif now != self._with_link(earlier[path], now, str(save.path), revision):

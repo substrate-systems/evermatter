@@ -255,7 +255,7 @@ def test_a_switch_that_stops_says_what_is_done_and_that_the_same_call_ends_it(se
     target.write_bytes(zipped(with_shelf_skill(files_of())))
     source = {"zip": ZIP}
     plan_id = leaf(call(service, action="preview", source=source))["plan_id"]
-    leaf(call(service, action="install", source=source, plan_id=plan_id))
+    finished(lambda: leaf(call(service, action="install", source=source, plan_id=plan_id)))
     set_field, seen = switch.set_frontmatter_field, []
 
     def interrupt(root, *, path, **arguments):

@@ -94,11 +94,19 @@ def searches(service) -> dict:
         "a list of units": ("served", search(service, "", options={"kinds": ["observation"]})),
         "the first unit of a list": ("served", search(service, "", limit=1, options={"kinds": ["observation"]})),
         "a list of units, deep": ("unit_search_unported", search(service, "", options={"kinds": ["observation"]}, deep=True)),
-        "a short list of a category": ("not_ported", search(service, "", options={"categories": ["operating constraint"]})),
+        "units by a word": ("served", search(service, "wait", options={"result_level": "unit"})),
+        "units by a word, deep": ("unit_search_unported", search(service, "wait", options={"result_level": "unit"}, deep=True)),
+        "a list of units with a word": ("served", search(service, "wait", options={"kinds": ["observation"], "mode": "keyword"})),
+        "the categories in use": ("served", search(service, "", options={"list_categories": True})),
+        "the numbers of a category": ("served", search(service, "", options={"list_categories": True, "categories": ["fact"]})),
+        "the categories in use, deep": ("unit_search_unported", search(service, "", options={"list_categories": True}, deep=True)),
+        "a short list of a category": ("served", search(service, "", options={"categories": ["operating constraint"]})),
         "deep, with its neighbourhood": (
             "graph_enrich_unported", search(service, "policy", deep=True, options={"graph_enrich": True})),
         "a rerank": ("reranker", search(service, "policy", options={"rerank": True})),
-        "a project": ("projects_unported", search(service, "policy", projects=["harbor"])),
+        "a project": ("served", search(service, "policy", projects=["harbor"])),
+        "a project, deep": ("projects_unported", search(service, "policy", projects=["harbor"], deep=True)),
+        "a value that no search returned": ("refused", search(service, "policy", more="rp1.invented")),
         "a stranger": ("not_owner", search(service, "policy", stranger=True)),
         "a stranger who asks for the newest pages": ("not_owner", search(service, "", stranger=True)),
     }
@@ -229,14 +237,18 @@ def test_the_title_of_a_closed_page_does_not_leave_in_a_link(service):
     ({"query": "kelp", "deep": True, "graph_enrich": True}, {}),
     ({"query": "kelp", "rerank": True}, {}),
     ({"query": "kelp", "projects": ["harbor"]}, {}),
+    ({"query": "kelp", "projects": ["harbor"], "deep": True}, {}),
     ({"query": "kelp", "projects": []}, {}),
     ({"query": "links kelp counted grew twice"}, {"auto_rerank": True}),
     ({"query": "kelp"}, {"auto_rerank": True, "embeddings": True}),
     ({"query": "kelp"}, {"auto_rerank": True}),
     ({"query": ""}, {"auto_rerank": True, "embeddings": True}),
     ({"query": "kelp", "categories": ["finding"]}, {}),
-    ({"query": "kelp", "categories": ["finding"]}, {"embeddings": True}),
+    ({"query": "kelp", "categories": ["finding"], "detail": "full"}, {"embeddings": True}),
+    ({"list_categories": True}, {"embeddings": True}),
+    ({"list_categories": True, "deep": True}, {}),
     ({"query": "links kelp counted grew twice", "rerank": False}, {"auto_rerank": True}),
+    ({"query": "links kelp counted grew twice", "result_level": "unit"}, {"auto_rerank": True}),
 ])
 def test_the_door_asks_the_engine_everything_but_what_it_refuses(vault_root, engine, monkeypatch, args, state):  # noqa: F811
     """Catches a search that the door takes from the engine although the engine answers it, and one that waits for a
@@ -246,15 +258,16 @@ def test_the_door_asks_the_engine_everything_but_what_it_refuses(vault_root, eng
         monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     else:
         monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
-    options = {name: args[name] for name in ("deep", "graph_enrich", "rerank", "categories") if name in args}
-    public = {name: args[name] for name in ("query", "projects") if name in args} | ({"options": options} if options else {})
+    options = {name: args[name] for name in ("deep", "graph_enrich", "rerank", "categories", "list_categories", "result_level")
+               if name in args}
+    public = {name: args[name] for name in ("query", "projects", "detail") if name in args} | ({"options": options} if options else {})
     asker = read_engine_client.ReadEngineClient(engine[1])
     asker.reopen_store(1)
     found = engine_search(asker, vault_root, public, **state)
     known = read_door_search.known_refusal(args)
     # No worker holds this vault's gate. So a search that the engine takes ends at the closed store, and one that it does not
     # take ends before that: at its arguments, at the reranker, or at the vectors that this vault has none of.
-    reasons = ("store_closed",) if known is None else ("args_unported", "args_unported_projects", "reranker", "vector_lane")
+    reasons = ("store_closed",) if known is None else ("args_unported", "reranker", "vector_lane")
     assert (found.status, found.reason in reasons) == ("not_served", True), (args, found.reason)
 
 
@@ -306,14 +319,30 @@ def test_the_rest_switch_serves_and_counts_only_the_hook_path(rest_service):
     assert service.through(lambda: service.post_rest("ask_memory", {"query": "veldrin"}))[1] == ""
 
 
-def test_a_rest_search_refuses_a_stored_link_without_a_release_record(rest_service):
+@pytest.mark.parametrize(("word", "text", "shown", "way"), [
+    ("Quavren", "[[Veldrin chart]] by Quavren", "[[Knowledge Base/Notes/Insights/Veldrin chart", "served"),
+    ("Corvelin", "[quay](https://a.example) by Corvelin", "](https://a.example)", "search_rest_links_unported"),
+    ("Ravensil", "Ravensil points to [the harbour office](https://charts.example/ravensil)", None, "served"),
+], ids=["a page of the vault", "an address that no record can name", "a link that the preview leaves out"])
+def test_a_rest_search_shows_a_link_only_where_a_record_names_its_page(rest_service, word, text, shown, way):
+    """Catches a link that leaves over REST although the door could not decide whether its page may be named."""
     service = rest_service
     service.running(**{REST_SETTING: "on"})
-    page = pages.created(service, "Quavren pennant", "Quavren points to [[Veldrin chart]].")
-    ask = hook(service, "quavren", limit=1)
+    page = pages.created(service, f"{word} pennant", f"{text}.")
+    ask = hook(service, word.lower(), limit=1)
     service.until(lambda: page["path"] in ask().text, 120)
-    reply, way = pages.in_time(service, ask)
-    assert way == "search_rest_links_unported" and page["path"] in reply.text
+    reply, found = pages.in_time(service, ask)
+    [hit] = reply.json()["data"]["hits"]
+    assert (found, hit["path"]) == (way, page["path"]), hit
+    links = [part for part in ("[[", "](") if part in hit["excerpt"]]
+    assert shown in hit["excerpt"] if shown else not links, hit
+    if shown and found == "served":
+        service.closed([service.page["path"]])
+        try:
+            # Only the door sees this decision, and only about the page that the link names.
+            assert pages.in_time(service, ask)[1] == "withheld"
+        finally:
+            service.closed(None)
 
 
 def test_a_withheld_or_deleted_page_cannot_leave_in_a_rest_search(rest_service):

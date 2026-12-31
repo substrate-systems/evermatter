@@ -416,7 +416,7 @@ class FilePlaces:
         def named(words: str) -> str | None:
             """What is wrong with the name if the writer made ``words`` of the title, or why that cannot be told."""
             verdicts = [
-                self._places.of_a_name(folder, name.removesuffix(each), [(f"{prefix}{words}", prefix)], revision, page)
+                self._places.of_a_name(folder, name.removesuffix(each), [(f"{prefix}{words}", prefix)], revision, page, is_dated=True)
                 if file is None else self._of_a_pair(folder, name.removesuffix(each), each, f"{prefix}{words}", revision, page)
                 for each in endings]
             return next((verdict for verdict in verdicts if verdict != OTHER_NAME), OTHER_NAME)
@@ -697,7 +697,7 @@ class KeptFiles:
                 left.append("line_ends")
             made = pages(now, left)
             page = next((each for each in made if each == now.whole), made[0])
-            if page != made[0]:
+            if len({*made}) > 1:  # the setting of today does not say what the one of the save was
                 left.append(PREVIEW)
             return now, [*difference(page, now.whole)]
         if self._conn.execute(
@@ -714,7 +714,7 @@ class KeptFiles:
                     break
                 proved = next((page for page in made if self._proves(page, str(save.path), revision)), None)
                 if proved is not None:
-                    left.extend([*open_parts, *([PREVIEW] if proved != made[0] else [])])
+                    left.extend([*open_parts, *([PREVIEW] if len({*made}) > 1 else [])])
                     return now, []
             else:
                 if is_to_the_byte and self._is_known(save, now, clock, moments, settings, open_parts):

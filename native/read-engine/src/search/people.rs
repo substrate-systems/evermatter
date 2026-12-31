@@ -161,15 +161,8 @@ impl Restriction {
 }
 
 /// The shared word rankers and dataset lane still read outside the member set.
-/// Give them only a bounded corpus, and leave the full-width vector lanes to Python.
-pub(super) fn words_fit(
-    window: &Window,
-    search: &super::State,
-    limit: usize,
-) -> Result<(), Reason> {
-    if search.vectors.is_some() || search.images.is_some() {
-        return Err(Reason::PeopleUnported);
-    }
+/// Give them only a bounded corpus. `admit` leaves the full-width vector lanes to Python.
+pub(super) fn words_fit(window: &Window, limit: usize) -> Result<(), Reason> {
     let conn = window.opened(Path::new(STORE_FILE))?;
     let bound = limit.max(4) * 64;
     let wide: bool = conn
@@ -332,6 +325,7 @@ pub(super) fn browse(
         meaning: None,
         pictures: None,
         found: &[],
+        unfiled: &[],
     };
     let ranks = Ranks {
         bm25: HashMap::new(),

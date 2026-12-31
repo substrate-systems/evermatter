@@ -94,6 +94,11 @@ class Unsettled(Exception):
     """No rule can settle this save, for the reason that it states."""
 
 
+#: What the journal of a save has of a page that the save replaced: no text at all, or one that the page did not have. The
+#: core puts that text on the disk before it commits, so neither is a save that cannot be judged.
+EARLIER_UNSAID, EARLIER_MISSTATED = "journal.earlier:missing", "journal.earlier:value"
+
+
 class Wrong(Exception):
     """The save did what no right one does: the class that it states."""
 
@@ -177,8 +182,10 @@ class Clock:
 
     def right_day(self, stated: str) -> str:
         """The day ``stated``, or one that no page has when no zone had it at that moment."""
-        if not stated or (self.at is not None and stated in self.days()):
-            return stated or _NO_TIME
+        if not _is_day(stated):  # a file name can have anything there, and as a text it can stand between two days
+            return _NO_TIME
+        if self.at is not None and stated in self.days():
+            return stated
         if self.at is not None and not _day(self.at - FRESH_SECONDS + _ZONES[0]) <= stated <= _day(
                 self.at + FRESH_SECONDS + _ZONES[1]):
             return _NO_TIME
@@ -189,6 +196,13 @@ class Clock:
         """The days on which the writer's clock may have stood, by the zone that the machine has now."""
         return set() if self.at is None else {
             dt.datetime.fromtimestamp(self.at + off).date().isoformat() for off in (-FRESH_SECONDS, 0, FRESH_SECONDS)}
+
+
+def _is_day(text: str) -> bool:
+    try:
+        return dt.date.fromisoformat(text).isoformat() == text
+    except ValueError:
+        return False
 
 
 def _day(at: float) -> str:

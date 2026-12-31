@@ -59,7 +59,7 @@ def _call(tool: str, title: str, part: str, given: dict[str, Any], expect: str =
 
 _PAGE: Callable[[Replies], Any] = _reply(0, "ref")
 _LAST: Callable[[Replies], Any] = _reply(-1, "id")
-_BIRDS, _PAPERS, _AIMS, _TURNS = "Quay birds", "Quay papers", "Quay aims", "Quay turns"
+_BIRDS, _PAPERS, _AIMS, _TURNS, _WAITS = "Quay birds", "Quay papers", "Quay aims", "Quay turns", "Quay waits"
 
 CASES = (
     Case("add_record/links", (
@@ -81,6 +81,14 @@ CASES = (
             "title": "Count the terns", "tags": ["Bird"], "motivation": [_PAGE], "results": [_PAGE],
             "execution": [{"kind": "issue", "ref": "https://example.org/7", "label": "The count"}]}),
         Step("query_plan_items", {"collection": _AIMS}, READ),
+    )),
+    # The plan has a field for the day, but its manifest does not say so. Python adds that with the first item that is put off.
+    Case("add_plan_item/put_off", (
+        *_made(_WAITS, "e7", is_plan=True, fields="    deferred_until: {type: date}\n"),
+        _call("add_plan_item", _WAITS, "item", {"title": "Paint the bell", **_AGREED}),
+        _call("add_plan_item", _WAITS, "item", {"title": "Paint the lamp", "deferred_until": "2026-05-01", **_AGREED}),
+        _call("add_plan_item", _WAITS, "item", {"title": "Paint the gate", "deferred_until": "2026-05-02", **_AGREED}),
+        Step("query_plan_items", {"collection": _WAITS}, READ),
     )),
     Case("edit_plan_item/links", (
         *_made(_TURNS, "f4", is_plan=True),

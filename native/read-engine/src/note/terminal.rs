@@ -11,6 +11,7 @@ use super::{back, require, Suffix};
 use crate::derive::inputs::Inputs;
 use crate::derive::page::{MEMORY, STORED_MEMORY};
 use crate::derive::pyjson::{dumps, DEFAULT};
+use crate::derive::unicode::{is_space, split_space};
 use crate::derive::units::{Form, Unit, GOVERNED_KEYS};
 use crate::json::J;
 use crate::protocol::Reason::PageUnported;
@@ -28,6 +29,8 @@ pub(crate) const MAX_ANSWER_BYTES: usize = 120 * 1024;
 /// The derivations that the save's own commit holds (`Plan::derived`), and how an answer says that they are done.
 const DERIVED: [&str; 3] = ["memory_refs", "lexstore", "epistemic_graph"];
 const DONE: &str = "store_derivation";
+/// `observe_memory._QUOTED_LINE`: the characters of a replaced line that an answer quotes.
+const QUOTED_LINE: usize = 120;
 
 /// The note as the save leaves it, and what the registries make of it.
 #[derive(Clone, Copy)]
@@ -48,6 +51,8 @@ pub struct Added<'a> {
     pub suffix: Option<Suffix<'a>>,
     /// How many dates gave the unit its kind (`observe_memory._dated_default_outcome`).
     pub dates: usize,
+    /// The words of the older claim that this one takes the place of.
+    pub replaced: Option<&'a str>,
     /// What the caller learns of the links in the new text.
     pub warnings: &'a [String],
     /// The body that holds the units.
@@ -220,6 +225,9 @@ impl Added<'_> {
             let said = if self.dates > 1 { "Saved with its dates." } else { "Saved with its date." };
             leaf.push(("outcome", J::str(said)));
         }
+        if let Some(words) = self.replaced {
+            leaf.extend([("line_replaced", J::Bool(true)), ("outcome", J::Str(quoted(words)))]);
+        }
         if let Some(suffix) = &self.suffix {
             leaf.push(("suffix_read", J::obj([("tags", texts(suffix.tags)), ("context", text(suffix.context))])));
             leaf.push(("outcome", J::Str(said(suffix))));
@@ -380,6 +388,16 @@ impl Saved<'_> {
     }
 }
 
+/// `_replaced_outcome` of a save.
+fn quoted(words: &str) -> String {
+    let line = split_space(words).collect::<Vec<_>>().join(" ");
+    let line = match line.char_indices().nth(QUOTED_LINE) {
+        Some((end, _)) => format!("{}…", line[..end].trim_end_matches(is_space)),
+        None => line,
+    };
+    format!("It replaces “{line}”, which stays readable.")
+}
+
 /// `_suffix_read_outcome`.
 fn said(suffix: &Suffix) -> String {
     let tags = suffix.tags.iter().map(|tag| format!("#{tag}"));
@@ -498,6 +516,17 @@ mod tests {
         let (first, last) = (found("generic", "*", "c"), found("untyped", "*", "c"));
         assert_eq!(lists(&first), [&[named("generic", "c")][..], &those[..]].concat());
         assert_eq!(lists(&last), [&those[..], &[named("untyped", "c")][..]].concat());
+    }
+
+    /// Catches a quote that Python cuts at another character, or whose spaces it writes in another way.
+    #[test]
+    fn an_answer_quotes_the_first_characters_of_the_line_that_it_replaced() {
+        let said = |line: &str| format!("It replaces “{line}”, which stays readable.");
+        assert_eq!(quoted(" Two\u{a0}\tfeet \n of ebb "), said("Two feet of ebb"));
+        let whole = "ö".repeat(QUOTED_LINE);
+        assert_eq!(quoted(&whole), said(&whole));
+        let cut = "ö".repeat(QUOTED_LINE - 1);
+        assert_eq!(quoted(&format!("{cut} more")), said(&format!("{cut}…")));
     }
 
     /// Catches an answer that leaves warnings out and does not say so.

@@ -651,7 +651,7 @@ def test_a_kept_edit_that_is_sent_again_is_held_to_the_page_that_it_was_kept_on(
     """Catches a redeem whose guard the core never hears of, so it lands over what somebody saved in the meantime."""
     page = created(service, "Kept berth", "The invented berth is green.")["path"]
     _on_core(service, page)
-    unit = service.mcp("read_page", {"page": page, "part": "units"}, service.owner)["units"][0]["unit_ref"]
+    unit = service.mcp("read_page", {"page": page, "part": "units"}, service.owner)["units"][0]["id"]
     kept = service.mcp("edit_note", {
         "note": page, "action": "edit_observation", "observation": "zzzzzzz.zzzz", "text": "The invented berth is short.",
         "why": "An invented check."}, service.owner)

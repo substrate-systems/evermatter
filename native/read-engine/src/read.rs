@@ -1899,8 +1899,11 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     }
     no_symlinks(state, &page.path)?;
     let raw = raw_page(&page, state)?;
+    // A read of one unit reads the whole page and says nothing of its text, its file or its video
+    // (`commands._read_unit_page`), so what only shapes those does not send it back.
+    let one_unit = matches!(admitted.part, Part::Unit(_));
     let (page, correction) = match identity(&page.frontmatter, &state.names.identity_keys)? {
-        Identity::Valid(id) if raw && !matches!(admitted.part, Part::Unit(_)) => corrections::follow(&reader, page, &id)?,
+        Identity::Valid(id) if raw && !one_unit => corrections::follow(&reader, page, &id)?,
         Identity::Valid(id) => {
             state.current(&id)?;
             (page, None)
@@ -1915,12 +1918,12 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     if manifest && matches!(admitted.part, Part::Units | Part::Unit(_)) {
         return Err(Reason::PageUnported);
     }
-    if !header_only && state.sources.may_be_video(&page.frontmatter) {
+    if !header_only && !one_unit && state.sources.may_be_video(&page.frontmatter) {
         return Err(Reason::PageUnported);
     }
     let whole = admitted.part == Part::Raw;
     let offset = if let Part::Text(offset) = admitted.part { offset } else { None };
-    let cut = if header_only || whole { None } else { state.sources.cut(&page, raw, offset)? };
+    let cut = if header_only || whole || one_unit { None } else { state.sources.cut(&page, raw, offset)? };
     // Python releases the replaced file's own bytes before it follows the correction, so a secret in them refuses the read.
     if correction.is_some() && (whole || history || cut.is_some() || admitted.part == Part::Units) {
         return Err(Reason::Replaced);
@@ -1928,14 +1931,18 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     if history && cut.is_some() {
         return Err(Reason::HistoryUnported);
     }
+    let windowed = cut.as_ref().is_some_and(|cut| cut.fields.iter().any(|(name, _)| name == "window"));
     // Python answers an offset into a text that it shows whole with an error, once it has read the page.
     let unused = match &cut {
         _ if offset.is_none_or(|offset| offset == 0) => None,
-        Some(cut) if cut.fields.iter().any(|(name, _)| name == "window") => None,
+        Some(_) if windowed => None,
         _ => Some(state.refusals.offset.as_ref().ok_or(Reason::ArgsUnported)?),
     };
     let ocr = state.sources.ocr_told(&page.frontmatter);
-    if (cut.is_some() && !matches!(admitted.part, Part::Text(_))) || (ocr.is_some() && matches!(admitted.part, Part::Unit(_))) {
+    // Python lists a page's units from the whole page and after its window (`commands.read_memory_stored`). It leaves
+    // a block of readings out later, so the note of that stands after the list, which this port does not write.
+    let listed_whole = matches!(admitted.part, Part::Text(_)) || (admitted.part == Part::Units && windowed);
+    if cut.is_some() && !listed_whole {
         return Err(Reason::PageUnported);
     }
     let refused = if header_only { &state.refuse_header_keys } else { &state.refuse_keys };
@@ -2001,9 +2008,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         _ => None,
     };
     if let (Part::Unit(asked), Some(units)) = (&admitted.part, &units) {
-        let (mut fields, found) = units.one(&reader, asked, &page.frontmatter)?;
+        let (mut fields, found, named) = units.one(&reader, asked, &page.frontmatter)?;
         fields.extend(evidence_version(&page).filter(|_| raw && found));
-        return Ok(served(request, &page, memory_ref, fields, Vec::new(), false, revision));
+        return Ok(served(request, &page, memory_ref, fields, named, false, revision));
     }
     // A part of a page says nothing of what cites it (`commands._with_cited_by`).
     let cited = match &reference {
@@ -2022,10 +2029,12 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     // captured with.
     let titled = state.surface.links_by_title && !raw;
     let body = cut.as_ref().map_or(&page.body, |cut| &cut.body);
+    // The units are those of the whole page, also where the body is one window of it.
+    let linked_from = if units.is_some() { &page.body } else { body };
     // Only a link asks which Sources are silent.
     let silence =
-        if admitted.links || body.contains("[[") { Silence::read(&reader)? } else { Silence::default() };
-    let (shown, listed) = shown_text(&reader, admitted, body, titled, units.as_ref(), &silence)?;
+        if admitted.links || linked_from.contains("[[") { Silence::read(&reader)? } else { Silence::default() };
+    let (shown, listed) = shown_text(&reader, admitted, [body, linked_from], titled, units.as_ref(), &silence)?;
     // Python takes the page's own links from its whole stored text, also where the reply shows one window of it.
     let (linked, linking) = if admitted.links {
         let (links, records) =
@@ -2221,12 +2230,13 @@ fn evidence_version(page: &Page) -> Option<(String, J)> {
 /// The body, and the units that the read asks for, with their links shown by title where Python shows them, and the
 /// linked pages that decided it.
 fn shown_text(
-    reader: &Reader, admitted: &Admitted, body: &str, titled: bool, units: Option<&Units>, silence: &Silence,
+    reader: &Reader, admitted: &Admitted, [body, linked_from]: [&str; 2], titled: bool, units: Option<&Units>,
+    silence: &Silence,
 ) -> Result<(Shown, Option<J>), Reason> {
     let state = &admitted.state;
     let listed;
-    // A unit's text is a part of the body, so it has no link where the body has none.
-    let mut links = if body.contains("[[") {
+    // `linked_from` holds the body and the text of every unit, so neither has a link where it has none.
+    let mut links = if linked_from.contains("[[") {
         let files = match &admitted.loose {
             Some(files) => files,
             None => {
@@ -2490,9 +2500,10 @@ pub(crate) mod tests {
         assert_eq!(hashed("Old berth.md"), Err(Reason::NameUnresolved), "a row that an older release moved");
     }
 
-    /// Catches an engine that answers for a unit whose links Python shows, or of which Python says that it cannot tell.
+    /// Catches an engine that does not look for the links of a unit whose links Python shows, or of which Python says
+    /// that it cannot tell.
     #[test]
-    fn a_unit_with_a_stored_link_is_left_to_python() {
+    fn a_unit_that_may_have_a_stored_link_is_looked_up() {
         let conn = Connection::open_in_memory().unwrap();
         let (state, control) = (state(), Control::until(Instant::now() + Duration::from_secs(60)));
         let reader = Reader { conn: &conn, control: &control, state: &state };

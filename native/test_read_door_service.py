@@ -615,8 +615,8 @@ def test_a_shadowed_read_gets_the_workers_reply_and_is_compared(service, query):
         assert found["differs"]["count"] == 0, found
         # So few reads say nothing of the share that a busy machine left without a comparison.
         assert [why for why in found["blocks_a_switch"] if not why.startswith("too_many_not_compared: ")] == [
-            f"not known yet: {found['compared']} of the 1000 comparisons that a switch needs",
-            f"not known yet: {found['distinct_inputs']} of the 100 different requests that a switch needs"], found
+            f"not known yet: {found['compared']} of the 1000 comparisons that firm evidence has",
+            f"not known yet: {found['distinct_inputs']} of the 100 different requests that firm evidence has"], found
         assert "marks_unknown" not in found["not_compared"] and {"engine", "filter", "receipt", "worker", "door"} <= found["ms"].keys()
         assert found["reads"] == found["answered"]["count"] + sum(part["count"] for part in found["handed_back"].values())
     assert pages["handed_back"]["surface"]["count"] >= 1 and pages["not_an_owners_read"]["not_owner"] >= 1
@@ -681,7 +681,7 @@ def test_a_sample_of_what_the_door_served_is_compared_with_the_workers_reply(ser
     assert counts()["reads"] == reads and receipt_count(service) == receipts
     status = service.door()
     assert "$.reply.body:value" in status["door"]["on_unproven"]["read_memory"], status
-    assert "read_memory is on, and its comparisons in this release forbid that" in status["summary"]
+    assert "read_memory is on, and its comparisons in this release name against that" in status["summary"]
 
     assert "$.reply.body:value" in status["door"]["withdrawn"]["read_memory"]["classes"]
     assert "the worker answers read_memory since" in status["summary"]

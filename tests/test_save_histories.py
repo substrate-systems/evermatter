@@ -15,7 +15,7 @@ from read_conformance.fixtures import NESTED, ROOT
 from write_conformance import child, cli, histories, report
 from write_conformance.cases import READ, SAVED, Row, Step
 from write_conformance.histories import ANOTHER, WINDOW, History, history
-from write_conformance.score import OPENING, READS, At, Run, Scored, _named, score, thin
+from write_conformance.score import BEHIND, OPENING, READS, At, Run, Scored, _named, score, thin
 from write_conformance.sources import Mint
 
 from evermatter import save_route
@@ -139,6 +139,14 @@ def test_a_ported_command_without_a_save_of_the_core_is_red(command: str) -> Non
     python = {save.step: "args_unported" for save in made.saves if save.command == command}
     [reason] = _thin(made, _run(made, python=python))
     assert reason.startswith(command)
+
+
+def test_a_save_that_met_a_store_that_was_behind_says_nothing_about_its_command() -> None:
+    """Catches a history that is red by chance: its one save of a command came right after a large one."""
+    made = history(1, STEPS)
+    rarest = min(save_route.commands(), key=[save.command for save in made.saves].count)
+    python = {save.step: BEHIND for save in made.saves if save.command == rarest}
+    assert _thin(made, _run(made, python=python)) == []
 
 
 def test_a_second_writer_whom_the_core_never_met_is_red() -> None:

@@ -326,17 +326,18 @@ CAPTURE_RULES_KEY = "rules"
 #: ignores every other key, so `say` keeps the one-sentence form above. MCP-only clients, which have no
 #: hook, receive the whole block. The rule is one principle (a claim is never saved stronger than its
 #: source made it) and the classes that follow from it. It is not a vocabulary: each class names a
-#: kind of claim the agent judges, never a word the server matches.
+#: kind of claim the agent judges, never a word the server matches. What gets no note stands in `say` alone
+#: (`_BASELINE_CAPTURE`): this text decides whether a first recall of the default size can hold the rules at all.
 _CAPTURE_RULES = (
     "Save what a later session needs. Never make a claim more certain, general or settled than its source. "
     "Whatever the task, save lasting facts about the person's aims, priorities, people they know, belongings "
     "and past, said or shown, even in passing or in a picture. How to reach a person they know goes on "
     "that person's page. Keep a picture they share, and save what it means. For a goal you offer as a profile line, "
-    "the profiles block says when to save it. A held view or "
-    "hypothesis the evidence does not settle is saved attributed to its holder, with its doubt. A person's unsure report that later work could use is saved as unsure, attributed, never "
+    "the profiles block says when to save. A held view or "
+    "hypothesis the evidence does not settle is saved attributed to its holder, with its doubt. An unsure report that later work could use is saved as unsure, attributed, never "
     "as fact or baseline. An open question the work leaves is saved as open, even whether something "
-    "happened. Values a task settled (times, prices, contacts, limits) are saved in full, never "
-    "as a pointer to a file. Trivia, one-offs and momentary reactions get no note."
+    "happened. Settled values (times, prices, contacts, limits) are saved in full, never "
+    "as a pointer to a file."
 )
 
 #: The recognition cue for recurring structured work, appended to `_CAPTURE_RULES` in the per-turn
@@ -352,14 +353,19 @@ _STRUCTURED_WORK_CAPTURE = (
 #: Where a stated commitment goes, per-turn only like the cue above. An MCP-only client never loads
 #: the capture skill, and a real-model capture on such a client (2026-12-11) saved a course and an awaited
 #: approval as a note, which the agenda cannot read. It names kinds the agent judges, never words the server
-#: matches.
+#: matches. A thing that ends is dated on the day to act by, because the agenda warns only from the week before the
+#: item's date, and its title keeps the true last day, because a recall finds an item by its title.
 _PLANNING_CAPTURE = (
-    "A stated commitment goes in Planning, even without a date. A booked event goes to a dated Records "
-    "collection when one fits. If saving is allowed and there is no plan collection, use the planning example "
-    "from records.describe in plans.create before adding the item. Put a stated day or period in window_start "
-    "and window_end. Put a deadline in the plan's due field if it declares one, otherwise in window_end alone. "
-    "In the inbox, keep the commitment in the item text without inventing a date or parent. Put items awaited "
-    "from others in waiting. When the person reports one done, dropped or moved, update its item."
+    "A stated commitment goes in Planning, even without a date. A booked event goes to a fitting dated Records "
+    "collection. "
+    "With no plan and saving allowed, pass records.describe's planning example to plans.create. "
+    "A day or period goes in window_start/window_end, a deadline in a declared due field, "
+    "else window_end alone. "
+    "A thing that ends (a voucher): item before picture, true last day and giver in title, "
+    "deadline = day to act by (to be booked, how early unstated: at least two weeks before the end; say so). "
+    "Invent no other date or parent. Put items awaited from others in waiting. "
+    "Used, done, dropped or moved: update at once; "
+    "extended: new last day in title, date as long before it as the text says."
 )
 
 #: What a generated file is worth as a save, positive rule first. Handing a file to the user is the
