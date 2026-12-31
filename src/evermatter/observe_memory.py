@@ -667,10 +667,7 @@ def observe_memory(
         assert content is not None
         page_projects = project_membership.page_projects(frontmatter)
         page_type = _page_type(frontmatter)
-        if not _omitted(category) and _labels_the_line(
-            language, kind, category, projects=page_projects, page_type=page_type
-        ):
-            kind = None
+        kind = _kind_of_new_text(language, kind, category, projects=page_projects, page_type=page_type)
         selected_kind = _select_kind(
             language,
             kind=kind,
@@ -2282,6 +2279,16 @@ def _labels_the_line(
     )
 
 
+def _kind_of_new_text(
+    language: semantic_language_registry.SemanticLanguageRegistry, kind: str | None,
+    category: str | list[str] | None, *, projects: tuple[str, ...], page_type: str | None,
+) -> str | None:
+    """The kind that a caller gives new text, or None where the word it sent only labels the line's category."""
+    if not _omitted(category) and _labels_the_line(language, kind, category, projects=projects, page_type=page_type):
+        return None
+    return kind
+
+
 def _select_kind(
     language: semantic_language_registry.SemanticLanguageRegistry,
     *,
@@ -2921,6 +2928,36 @@ def _page_kinds_remediation(
         projects=project_membership.page_projects(frontmatter),
         page_type=_page_type(frontmatter),
     )
+
+
+def new_unit_kind_refusal(
+    vault_root: Path, rel_path: str, frontmatter: dict[Any, Any], *,
+    kind: str | None, category: str | list[str] | None,
+) -> ObserveMemoryError | None:
+    """The refusal that an add to the page `rel_path`, which has this `frontmatter`, gets for its `kind`, or None.
+
+    It judges the kind as `observe_memory` does for a new unit, by the definitions that the page selects there
+    (`semantic_index.selected_parent_index_state`), and parses no unit of the page, so a long page costs no more than
+    a short one. A page or definitions that this caller cannot read are left to the commit.
+    """
+    from .vocabulary import instances
+
+    if egress.page_visibility(vault_root, rel_path) is not egress.PageVisibility.VISIBLE:
+        return None
+    try:
+        definitions = instances.page_definitions(vault_root, rel_path, dict(frontmatter), ("categories", "relations"))
+    except (ValueError, OSError):
+        return None
+    language = definitions.snapshots["categories"].typed
+    projects, page_type = project_membership.page_projects(frontmatter), _page_type(frontmatter)
+    try:
+        _select_kind(
+            language, kind=_kind_of_new_text(language, kind, category, projects=projects, page_type=page_type),
+            current_unit=None, projects=projects, page_type=page_type,
+        )
+    except ObserveMemoryError as refusal:
+        return refusal
+    return None
 
 
 def _core_kinds_remediation() -> str:

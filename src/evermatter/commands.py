@@ -20137,7 +20137,7 @@ def _refusal_stands_ahead_of_the_queue(
 ) -> bool:
     """Whether no save that is queued or open ahead of this one can undo the preview's refusal `error`.
 
-    The caller has already ruled out a queued or in-flight save that sets a frontmatter field. Four refusals
+    The caller has already ruled out a queued or in-flight save that sets a frontmatter field. Five refusals
     are certain on that ground, each by what it reads:
 
     - the barrier's refusal of a generic relation or a plain link, which reads the page's status and the
@@ -20150,7 +20150,11 @@ def _refusal_stands_ahead_of_the_queue(
       Both read the page that the call names, so for a title or a bare file name they stand only while no save
       may make that name mean another page;
     - a cited source that resolves to no captured material, which a save that adds a page may supply, so it
-      stands only while none is open, accepted since the mark, or in flight (`Command.creates_no_page`).
+      stands only while none is open, accepted since the mark, or in flight (`Command.creates_no_page`);
+    - an edit whose page has no compiled type in a folder that needs one, which the page's path, its type and the
+      note-type registry decide (`semantic_contract.compiled_structure_finding`). A preview raises it only for a typed
+      tool; the grouped edit's preview reports it in its result, so that edit is left to the replay. A title or a bare
+      file name stands as it does for the kind.
     """
     from . import save_answer, write_intake
 
@@ -20165,6 +20169,9 @@ def _refusal_stands_ahead_of_the_queue(
         isinstance(cause, observe_memory_module.ObserveMemoryError)
         and code in _REGISTRY_REFUSALS and not cause.reads_target_unit
         for code, cause in codes
+    ) and not any(
+        finding.code == "COMPILED_TYPE_MISMATCH"
+        for _code, cause in codes for finding in getattr(cause, "validation_findings", None) or ()
     ):
         return False
     raw = str(arguments.get("path") or "").strip()
@@ -20581,10 +20588,40 @@ def refusal_before_waiting(command: Command, vault_root: Path, arguments: Mappin
 _DECLARED_REFUSAL_SECONDS = 0.5
 
 
-def _unreviewed_profile_observation_refusal(
+def _frontmatterless_page_refusal(
+    vault_root: Path, arguments: Mapping[str, Any], resolved: str,
+) -> Exception | None:
+    """The `FRONTMATTER_REQUIRED` refusal that an observation's commit gives the page `resolved`, or None.
+
+    The page is loaded first as the commit loads it, so the save's own preview runs only for a page that it refuses
+    at that same step, before it reads anything else.
+    """
+    def requires_frontmatter(error: Exception) -> bool:
+        return any(getattr(cause, "code", None) == "FRONTMATTER_REQUIRED"
+                   for cause in relation_barrier_module.causes(error))
+
+    try:
+        edit_module.load_editable(vault_root, resolved)
+    except edit_module.EditError as error:
+        if not requires_frontmatter(error):
+            return None
+    else:
+        return None
+    try:
+        _preview_observe_memory(vault_root, {**arguments, "path": resolved})
+    except Exception as error:  # noqa: BLE001 - any other refusal is the commit's to give
+        return error if requires_frontmatter(error) else None
+    return None
+
+
+def _observed_page_refusal(
     vault_root: Path, arguments: Mapping[str, Any], budget: Any,
 ) -> Exception | None:
-    """The `PROFILE_PREVIEW_REQUIRED` refusal that an observation's commit gives a profile page, or None.
+    """The refusal that an observation's commit gives for what the page it names is now, or None.
+
+    It gives the first of three, in the commit's order: the page has no front matter (`FRONTMATTER_REQUIRED`); a new
+    unit's kind is not one that the registry admits for the page's project and type (`UNSUPPORTED_SEMANTIC_KIND`),
+    which needs no corpus here; the page is a profile (`PROFILE_PREVIEW_REQUIRED`).
 
     A commit that changes a profile page needs the transition token of its preview (`require_profile_preview`,
     which `semantic_writes.preflight_existing` runs), so a call without one is refused when the page it names is a
@@ -20592,11 +20629,11 @@ def _unreviewed_profile_observation_refusal(
     built here, and the page's write admission, as the commit's own resolution does (`_unknown_target_page_refusal`).
     A unit reference can move the call to another page, so it is left to the replay.
 
-    The refusal reads the page's type and the registry that makes a type a profile, and a title can name another
-    page once a save adds one. So it stands only while no queued or in-flight save may set a frontmatter field of
-    any page, with no narrowing to the pages that hold a declaration: the save may set this very page's type. For
-    a title or a bare file name it stands only while no save open or accepted since the mark may add a page that
-    the name could mean either.
+    Each refusal reads the page's front matter, and the last two a registry, and a title can name another page once
+    a save adds one. So it stands only while no queued or in-flight save may set a frontmatter field of any page,
+    with no narrowing to the pages that hold a declaration: the save may give this very page its front matter or its
+    type. For a title or a bare file name it stands only while no save open or accepted since the mark may add a page
+    that the name could mean either.
     """
     from . import save_answer, write_intake
 
@@ -20622,11 +20659,24 @@ def _unreviewed_profile_observation_refusal(
                 vault_root, raw, prefer=page_names_module.prefer_editable, field="path", resolver_for=lambda: resolver,
                 by_stem=True,
             )
-            source, _guard = vault.read_guarded_text(vault_root, vault_root / edit_module.admitted_target(vault_root, resolved))
-            semantic_writes_module.require_profile_preview(
-                vault_root, vault.parse_frontmatter(source)[0].get("type"), previewed=False,
-                step=observe_memory_module.profile_preview_step(str(leaf["operation"]).strip().lower()),
-            )
+            rel_path = edit_module.admitted_target(vault_root, resolved)
+            source, _guard = vault.read_guarded_text(vault_root, vault_root / rel_path)
+            frontmatter = vault.parse_frontmatter(source)[0]
+            operation = str(leaf["operation"]).strip().lower()
+            if not frontmatter:
+                refusal = _frontmatterless_page_refusal(vault_root, arguments, resolved)
+            if refusal is None and observe_memory_module.names_a_rich_kind(leaf["kind"]) and (
+                observe_memory_module.writes_new_unit(
+                    operation, validate_only=False, unit=leaf["unit"], unit_ref=leaf["unit_ref"])
+            ):
+                unsupported = observe_memory_module.new_unit_kind_refusal(
+                    vault_root, rel_path, frontmatter, kind=leaf["kind"], category=leaf["category"])
+                refusal = None if unsupported is None else unsupported.leaf_error()
+            if refusal is None:
+                semantic_writes_module.require_profile_preview(
+                    vault_root, frontmatter.get("type"), previewed=False,
+                    step=observe_memory_module.profile_preview_step(operation),
+                )
     except semantic_writes_module.SemanticWriteError as error:
         refusal = observe_memory_module.ObserveMemoryError(error.code, error.reason).leaf_error()
     # `ReadBudgetExhausted` is a `BaseException` on purpose, so `Exception` alone lets it escape the intake and lose the save.
@@ -20988,7 +21038,7 @@ def _observation_source_refusal(vault_root: Path, arguments: Mapping[str, Any], 
     return (
         _edited_source_refusal(vault_root, arguments, lambda error: observe_memory_module.page_refusal(error).leaf_error())
         or _unknown_observed_page_refusal(vault_root, arguments, budget)
-        or _unreviewed_profile_observation_refusal(vault_root, arguments, budget)
+        or _observed_page_refusal(vault_root, arguments, budget)
     )
 
 
@@ -21030,7 +21080,8 @@ def declared_refusal_before_queueing(
     `refusal_before_queueing` decides from the arguments alone. This one reads the vault, so the intake runs it only for a save
     that is about to queue. Every read shares one budget, and an answer after it queues the save. It checks
     the target that the commit refuses first (`_TARGET_REFUSALS`: a page or collection title that names nothing, an
-    observation of a profile page sent without its reviewed preview), then what a collection or the note types
+    observation of a profile page sent without its reviewed preview, of a page without front matter, or of a kind
+    that the page's registry does not admit), then what a collection or the note types
     declare (`_declared_value_refusal`), then the generic relation that a `remember` or an `observe_memory` save
     names in its own lines (`_generic_line_refusal`), then what the save's own preview refuses (`_added_relation_refusal`):
     the generic relation or plain link that a `remember` or an `edit_memory` save adds, a cited source that

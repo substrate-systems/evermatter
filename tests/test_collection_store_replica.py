@@ -1216,6 +1216,17 @@ def test_callback_refusal_and_wrong_vault_binding_have_no_publication_effect(sto
     assert not replica.replica_path(other).parent.exists()
 
 
+def test_a_store_that_another_program_holds_is_published_later(store):
+    root, writer = store
+    path = connection.store_path(root)
+    writer.connection.execute("PRAGMA busy_timeout=0")
+    with closing(sqlite3.connect(path, isolation_level=None)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        assert _publish(root, writer).status == "retry_pending"
+        other.execute("ROLLBACK")
+    assert _publish(root, writer).status == "published"
+
+
 def test_missing_knowledge_base_is_retryable_without_bootstrapping(store):
     root, writer = store
     (root / kb_dirname()).rename(root / "saved-kb")
