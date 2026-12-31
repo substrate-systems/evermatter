@@ -316,11 +316,7 @@ def edit(
     if tags is not None:
         tags_clean = _clean_tags(tags)
         tag_warnings = tag_variants.advise_authored(vault_root, tags_clean)
-        fm_text = _remove_yaml_key(fm_text, "tags")
-        if tags_clean:
-            fm_text = fm_text.rstrip() + "\ntags: " + yaml_flow_list(tags_clean)
-        else:
-            fm_text = fm_text.rstrip() + "\ntags: []"
+        fm_text = with_tags(fm_text, tags_clean)
 
     # Resolve the new body across the three modes.
     body_warnings: list[str] = []
@@ -1275,7 +1271,32 @@ def apply_section_edit(
     `content` is wikilink-normalized — the rest of the body is left byte-for-byte
     untouched (matching `apply_surgical_replace`).
     """
+    from .governance import egress
+
+    warnings: list[str] = []
+
+    def normalized(text: str) -> str:
+        text, found = normalize_body_wikilinks(
+            text, vault_root, resolver=(resolver_of or (lambda: find_module.shared_resolver(vault_root)))()
+        )
+        warnings.extend(found)
+        return text
+
+    # A restricted caller names a heading as it reads it, so no answer here confirms a hidden name.
+    by_view = egress.stored_values_by_view(vault_root)
     where = f" in {rel_path}" if rel_path else ""
+    return place_in_section(
+        body, heading, position, content, normalized, create_missing=create_missing, by_view=by_view, where=where), warnings
+
+
+def place_in_section(
+    body: str, heading: str, position: str, content: str, normalized: Callable[[str], str], *,
+    create_missing: bool = False, by_view: Callable[[list[str]], list[str]] | None = None, where: str = "",
+) -> str:
+    """``body`` with ``content``, once ``normalized``, in the section under ``heading``, as `apply_section_edit` says.
+
+    ``by_view`` gives the titles as the caller reads them.
+    """
     # The relation parser decides what counts as a section (case-blind, outside
     # code fences), so this match follows it; a stricter match would append a
     # second `## Relations` heading beside one the parser already reads.
@@ -1283,10 +1304,6 @@ def apply_section_edit(
     want = markdown_relations.heading_key(want_title)
     lines = body.split("\n")
     headings = list(markdown_relations.iter_headings(lines))
-    from .governance import egress
-
-    # A restricted caller names a heading as it reads it, so no answer here confirms a hidden name.
-    by_view = egress.stored_values_by_view(vault_root)
     titles = [title for _, _, title in headings]
     readable = titles if by_view is None else by_view(titles)
 
@@ -1318,22 +1335,15 @@ def apply_section_edit(
                 reason="`heading` must be one non-empty line to create a section.",
             )
         # Append a new level-2 section (the scaffold's convention) with `content`.
-        content_norm, warnings = normalize_body_wikilinks(
-            content, vault_root, resolver=(resolver_of or (lambda: find_module.shared_resolver(vault_root)))()
-        )
         prefix = body.rstrip("\n")
         joiner = "\n\n" if prefix else ""
-        new_body = f"{prefix}{joiner}## {want_title}\n\n{content_norm}\n"
-        return new_body, warnings
+        return f"{prefix}{joiner}## {want_title}\n\n{normalized(content)}\n"
 
     end = next(
         (j for j, level, _ in headings if j > h_idx and level <= h_level), len(lines),
     )
 
-    content_norm, warnings = normalize_body_wikilinks(
-        content, vault_root, resolver=(resolver_of or (lambda: find_module.shared_resolver(vault_root)))()
-    )
-    content_lines = content_norm.split("\n")
+    content_lines = normalized(content).split("\n")
 
     before = lines[:h_idx]
     head_line = lines[h_idx]
@@ -1350,7 +1360,7 @@ def apply_section_edit(
             trimmed.pop()
         new_section = trimmed + content_lines
 
-    return "\n".join(before + [head_line] + new_section + after), warnings
+    return "\n".join(before + [head_line] + new_section + after)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1639,6 +1649,11 @@ def _remove_yaml_key(fm_text: str, key: str) -> str:
             continue
         out.append(line)
     return "\n".join(out)
+
+
+def with_tags(fm_text: str, tags: list[str]) -> str:
+    """The header with ``tags``, which `_clean_tags` made, as its whole list, at its end."""
+    return f"{_remove_yaml_key(fm_text, 'tags').rstrip()}\ntags: {yaml_flow_list(tags)}"
 
 
 def _clean_tags(tags: list[str]) -> list[str]:

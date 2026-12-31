@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
-import functools
 import re
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
@@ -68,9 +67,9 @@ _ANY_LINK = re.compile(r"\[\[[^\]]*\]\]")
 #: The heading over the observations of one line, which the first of them brings along.
 SECTION = "## Observations"
 #: The name of a unit, at the end of its line or in its row.
-_NAME = re.compile(r"(?:^- id:|.\s\^)\s*([0-9A-Za-z-]+)$")
+UNIT_NAME = re.compile(r"(?:^- id:|.\s\^)\s*([0-9A-Za-z-]+)$")
 #: What follows the name that a unit's words give when the page has or had that name (`unit_anchors.allocate`).
-_AGAIN = r"(?:-\d+)?(?:-[0-9a-f]{12}(?:-\d+)?)?"
+NAME_AGAIN = r"(?:-\d+)?(?:-[0-9a-f]{12}(?:-\d+)?)?"
 #: The lists of a recap, in the order in which its body shows them.
 _RECAP_LISTS = ("worked_on", "decided", "open", "said")
 #: The start of an entry of a header: a key at the start of its line.
@@ -337,12 +336,17 @@ def with_observation(
     The writer's own functions render and place the unit. The words that only the vault's registry knows come from the
     lines that the save ``added``.
     """
-    day = SimpleNamespace(isoformat=functools.cache(lambda: clock.day(now, "updated")))
     try:
         for body, unread in _placed(before.body, args, text, added):
-            yield observe_memory._rebuild_source(before.whole, before.header, body, today=day), unread
+            yield with_body(before, now, body, clock), unread
     except observe_memory.ObserveMemoryError:
         raise Wrong(PYTHON_REFUSES) from None
+
+
+def with_body(before: Page, now: Page, body: str, clock: Clock) -> str:
+    """The page ``before`` with ``body``, as Python writes it after a change of a unit: with the day of the save."""
+    day = SimpleNamespace(isoformat=lambda: clock.day(now, "updated"))
+    return observe_memory._rebuild_source(before.whole, before.header, body, today=day)
 
 
 def _placed(before: str, args: Mapping[str, Any], text: str, added: list[str]) -> Iterator[tuple[str, list[str]]]:
@@ -354,7 +358,7 @@ def _placed(before: str, args: Mapping[str, Any], text: str, added: list[str]) -
     context = observe_memory._canonical_context(args.get("context"))
     days = {name: observe_memory._canonical_date(value, name)
             for name in ("check_by", "as_of", "until") if str(value := args.get(name) or "").strip()}
-    verdict = _verdict(str(args.get("verdict") or ""), rows.get("verdict"), unread, "unit_verdict")
+    verdict = stated_verdict(str(args.get("verdict") or ""), rows.get("verdict"), unread, "unit_verdict")
     kind = args.get("kind")
     is_dated = kind is None and bool(days.keys() & {"as_of", "until"}) and verdict is None and "check_by" not in days
     if is_dated:
@@ -399,10 +403,10 @@ def _unit_name(before: str, given: Any, base: str, added: list[str], unread: lis
         if (name := str(given).strip()) in taken:
             raise Wrong(NAME_TAKEN)
         return name
-    names = [found[1] for line in added if (found := _NAME.search(line))]
+    names = [found[1] for line in added if (found := UNIT_NAME.search(line))]
     if (name := semantic_units.available_name(base, taken)) in names:
         return name
-    again = next((each for each in names if re.fullmatch(re.escape(base) + _AGAIN, each)), None)
+    again = next((each for each in names if re.fullmatch(re.escape(base) + NAME_AGAIN, each)), None)
     if again in taken:
         raise Wrong(NAME_TAKEN)
     if again is None and (is_certain or not names):
@@ -432,7 +436,7 @@ def with_sources_of(page: Page, now: Page, more: int) -> Page | None:
         page, header=record_formats.splice_frontmatter_fields(f"{page.header}\n", {"sources": listed}).removesuffix("\n"))
 
 
-def _verdict(asked: str, stored: str | None, left: list[str], reason: str) -> str | None:
+def stated_verdict(asked: str, stored: str | None, left: list[str], reason: str) -> str | None:
     """The key that ``asked`` spells, which the vault's registry alone knows when the shipped one does not."""
     if not asked.strip():
         return None
@@ -454,10 +458,14 @@ def with_text_replaced(
     Beside it: what ``judge`` says of the links in the new words, as `linked` gives it.
     """
     text = before.below
-    if _NEW_LINK in text or any(_NEW_LINK in new for _old, new, _is_all in edits):
-        raise Unsettled("linked_text")
+    refuse_marks(text, *(new for _old, new, _is_all in edits))
     for old, new, is_all in edits:
         text = _replaced(text, old, new, is_all=is_all)
+    return with_text(before, now, text, clock, judge)
+
+
+def with_text(before: Page, now: Page, text: str, clock: Clock, judge: JudgeLink) -> tuple[Page, list[str]]:
+    """The page ``before`` with ``text``, in which `marked` words are new, and what ``judge`` says of the links in them."""
     text, said = _with_new_links(text.rstrip() + "\n", now.below, judge)
     header = None if before.header is None else edit._set_or_append(
         before.header, "updated", clock.stamp(now, "updated", before))
@@ -497,9 +505,20 @@ def _replaced(body: str, old: str, new: str, *, is_all: bool) -> str:
     # A caller reads a link by the title of its page, so old words that touch one may have stood elsewhere for it.
     if count == 0 or (count > 1 and not is_all) or any(start < at + len(old) and at < end for start, end in links):
         raise Unsettled("matched_by_title")
+    return body.replace(old, marked(new))
+
+
+def refuse_marks(*texts: str) -> None:
+    """Leave a save open whose own words have the character that `marked` puts before a link."""
+    if any(_NEW_LINK in text for text in texts):
+        raise Unsettled("linked_text")
+
+
+def marked(new: str) -> str:
+    """The new words of a page with a mark before each link that a writer may rewrite, for `with_text`."""
     for start, _end in reversed(vault.rewritable_link_ranges(new)):
         new = f"{new[:start]}{_NEW_LINK}{new[start:]}"
-    return body.replace(old, new)
+    return new
 
 
 # --- a new note, and the one that it replaces -------------------------------------------------
@@ -536,7 +555,7 @@ class NewNote:
         asked = str(self._args.get("type") or note_types.DEFAULT_TYPE).strip()
         known = self.definition = self._type_of(asked)
         typed = {name: self._fields[name] for name in note_types.WRITER_FIELDS if name in self._fields}
-        typed["outcome"] = _verdict(str(typed.get("outcome") or ""), self._stored.get("outcome"), self._left, "header")
+        typed["outcome"] = stated_verdict(str(typed.get("outcome") or ""), self._stored.get("outcome"), self._left, "header")
         definition = known or SimpleNamespace(project_field=None, partition="none", statuses=("",), fields=())
         kind = str(self._stored.get("type") or "")
         if kind != asked and (kind.casefold() != asked.casefold() if known is None else kind != known.key):

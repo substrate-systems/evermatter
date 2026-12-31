@@ -955,39 +955,9 @@ def observe_memory(
             else:
                 after_body = nested_body
         elif current_unit is not None and proposal_mode == "update":
-            start, end = current_unit.span.start_offset, current_unit.span.end_offset
-            depth = current_unit.level or 2
-            section = _observation_section_containing(body, start) if depth > 2 else None
-            if section is not None and compact:
-                after_body = _add_compact(
-                    _remove_unit(body, start, end), render(2), section_start=section.start,
-                )
-            elif section is not None:
-                rendered = render(depth)
-                if _fits_nested_block(rendered, depth):
-                    after_body = _replace_unit(body, start, end, rendered)
-                else:
-                    after_body = _append_visible_record(_remove_unit(body, start, end), render(2))
-                    placement_outcome = _end_placement_notice(previewing)
-            elif current_unit.form == "compact" and not compact:
-                # A promoted compact line cannot become a rich block in place:
-                # the compact lines after it would fall inside the new block.
-                # The line leaves and the block lands at the body end instead.
-                after_body = _append_rich(
-                    _remove_unit(
-                        body,
-                        current_unit.span.start_offset,
-                        current_unit.span.end_offset,
-                    ),
-                    render(2),
-                )
-            else:
-                after_body = _replace_unit(
-                    body,
-                    current_unit.span.start_offset,
-                    current_unit.span.end_offset,
-                    render(2),
-                )
+            after_body, went_to_the_end = _put_back(body, current_unit, render, compact=compact)
+            if went_to_the_end:
+                placement_outcome = _end_placement_notice(previewing)
         else:
             after_body = (
                 _add_compact(body, render(2)) if compact else _append_rich(body, render(2))
@@ -3405,6 +3375,31 @@ def _remove_unit(body: str, start: int, end: int) -> str:
     if end < len(body) and body[end] == "\n":
         end += 1
     return body[:start] + body[end:]
+
+
+def _put_back(
+    body: str, unit: semantic_units.SemanticUnit, render: Callable[[int], str], *, compact: bool,
+) -> tuple[str, bool]:
+    """The body with the changed `unit`, which `render` writes under a heading of the given level.
+
+    Beside it: whether a record that stood inside the observations had to go to the end of the body.
+    """
+    start, end = unit.span.start_offset, unit.span.end_offset
+    depth = unit.level or 2
+    section = _observation_section_containing(body, start) if depth > 2 else None
+    if section is not None and compact:
+        return _add_compact(_remove_unit(body, start, end), render(2), section_start=section.start), False
+    if section is not None:
+        rendered = render(depth)
+        if _fits_nested_block(rendered, depth):
+            return _replace_unit(body, start, end, rendered), False
+        return _append_visible_record(_remove_unit(body, start, end), render(2)), True
+    if unit.form == "compact" and not compact:
+        # A promoted compact line cannot become a rich block in place:
+        # the compact lines after it would fall inside the new block.
+        # The line leaves and the block lands at the body end instead.
+        return _append_rich(_remove_unit(body, start, end), render(2)), False
+    return _replace_unit(body, start, end, render(2)), False
 
 
 def _add_compact(body: str, rendered: str, *, section_start: int | None = None) -> str:

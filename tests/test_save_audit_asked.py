@@ -70,6 +70,7 @@ from evermatter.save_audit_names import (
     OTHER_NAME,
     OTHER_TARGET,
     OTHER_VERSION,
+    PLACE,
     TAKEN_NAME,
     TARGET,
     TO_SEVERAL,
@@ -181,7 +182,7 @@ PAGES = {
         ("The first gong rang.", "The second gong rang.", HEMP), None),
     "a word replaced and another line changed": ("edit_note", SWAP, ("The first bell rings.", THIRD, HEMP), REPLACED_TEXT),
     "a word replaced twice": ("edit_note", {**SWAP, "old_text": "bell", "new_text": "gong"}, LINES, "matched_by_title"),
-    "a tag": ("edit_note", {"action": "set_tags", "tags": ["quay"]}, LINES, "no_rule_for_set_tags"),
+    "a take of a row": ("edit_note", {"action": "fill_row", "row": "Hemp", "take": "It rots."}, LINES, "no_rule_for_fill_row"),
     "an argument that no rule reads": ("edit_note", {**SWAP, "heading": "Tides"}, (FIRST, THIRD, HEMP), NO_ARGUMENT_RULE),
     "an argument that no rule reads, left out": ("edit_note", {**SWAP, "heading": None}, (FIRST, THIRD, HEMP), None),
     "a note": ("create_note", NOTE, LINES, None),
@@ -743,10 +744,10 @@ def test_a_name_in_a_request_is_read_as_it_stood_at_the_save(stored, writer):  #
         if later is not None:
             late[f"Knowledge Base/Notes/{later[0]}.md"] = as_its_own(later[1], page((SECOND,), KEPT.format(identity=later[2])))
     for path, text in late.items():  # a save of the core keeps the text that it replaced
-        core_save(stored, writer, "edit_note", path, text, args={"action": "set_tags"})
+        core_save(stored, writer, "edit_note", path, text, args={"action": "fill_row"})
     derivation.drain(stored, writer)
     made = audited(stored)
-    assert judged(made) == (expected, {"no_rule_for_set_tags": len(late)}, 5)
+    assert judged(made) == (expected, {"no_rule_for_fill_row": len(late)}, 5)
     assert made["commands"]["edit_note"]["asked"]["unjudged"] == {TARGET: len(unjudged)}
 
 
@@ -874,6 +875,27 @@ def test_a_new_page_in_another_place_than_python_gives_it_is_a_fault(stored, wri
     made = audited(stored)
     assert judged(made) == (expected, {}, 11)
     assert made["commands"]["create_note"]["asked"]["unjudged"] == dict(unjudged)
+
+
+@pytest.mark.parametrize(("then", "now"), [("slug", "title"), ("title", "slug")])
+def test_a_service_that_starts_with_another_style_blames_no_name_of_a_note(stored, writer, monkeypatch, then, now):  # noqa: F811
+    """Catches an audit that names a note only as the service of today would: after a restart with another style, each right
+    note of before is a fault, and the core loses the command. A name of neither style is still one."""
+    folder = FOLDERS["insight"]
+    name = {"title": str, "slug": lambda title: title.lower().replace(" ", "-")}
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", now)
+    expected = {}
+    for number, (title, stem, says) in enumerate((
+        ("Bell log 1", name[then]("Bell log 1"), None), ("Bell log 2", name[now]("Bell log 2"), None),
+        ("Bell log 3", "Bell", OTHER_NAME), ("Bell log 1", vault_text.numbered_stem(name[then]("Bell log 1"), 2), None),
+        ("Bell log 2", vault_text.numbered_stem(name[now]("Bell log 2"), 2), None),
+    )):
+        new = page(LINES, NEW.format(identity=uuid.UUID(int=number + 1, version=4)))
+        token = core_save(stored, writer, "create_note", f"{folder}/{stem}.md", as_its_own(title, new), args=as_its_own(title, NOTE))
+        expected |= {token: [says]} if says else {}
+    made = audited(stored)
+    assert judged(made) == (expected, {}, 5)
+    assert made["commands"]["create_note"]["asked"]["unjudged"] == {PLACE: 2}
 
 
 def test_a_new_note_over_a_page_that_the_store_took_over_is_a_fault(stored, writer):  # noqa: F811

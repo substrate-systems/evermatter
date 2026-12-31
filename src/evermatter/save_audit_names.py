@@ -304,6 +304,12 @@ class Names:
             (f"*-ep{group}-*", revision, own))]
 
 
+def name_in(style: str, title: str, prefix: str = "") -> str:
+    """The name that ``title`` gives a page in a vault or a service of that ``style``, without the ``prefix`` that is a date."""
+    fitted = vault.title_filename(title, prefix) if style == "title" else None
+    return vault.slugify_with_truncation_check(title)[0] if fitted is None else fitted[0].removeprefix(prefix)
+
+
 def _stem(path: str) -> str:
     return path.rpartition("/")[2].removesuffix(".md")
 
@@ -369,7 +375,10 @@ class Places:
         try:
             if self._root is None or definition is None:
                 raise ValueError("only the vault knows the type")
-            places = [self._place(title, definition, stored, older, day) for day in sorted(clock.days())]
+            today = vault.derived_filename_style(self._root)[0]
+            by_style = {style: self._places_of(title, style, definition, stored, older, clock)
+                        for style in dict.fromkeys((today, *vault.FILENAME_STYLES))}
+            places = by_style[today]
         except (AssertionError, LookupError, OSError, TypeError, ValueError):  # what the writer needs is not there any more
             places = []
         if not places:
@@ -383,22 +392,25 @@ class Places:
                 wrong.append(OTHER_FOLDER)
         elif folder != places[0][0]:
             left.append(PLACE)  # a folder of the vault can have another spelling
-        verdict = self.of_a_name(folder, name.removesuffix(".md"), [place[1:] for place in places], revision, path)
-        if verdict == TAKEN_NAME:
-            yield verdict
-        elif verdict is not None:
-            (wrong if verdict == OTHER_NAME else left).append(verdict)
+        verdicts = [self.of_a_name(folder, name.removesuffix(".md"), [place[1:] for place in each], revision, path, style=style)
+                    for style, each in by_style.items()]
+        if TAKEN_NAME in verdicts:
+            yield TAKEN_NAME
+        elif (verdict := verdicts[0]) == OTHER_NAME and all(each == OTHER_NAME for each in verdicts):
+            wrong.append(verdict)
+        elif verdict is not None:  # a number, or a name in the style that the service was not set to
+            left.append(PLACE if verdict == OTHER_NAME else verdict)
         if wrong and not self._is_as_it_was(revision, clock.at):
             left.append(SETTINGS_CHANGED)
         else:
             yield from wrong
 
     def of_a_name(
-        self, folder: str, stem: str, plains: Iterable[tuple[str, str]], revision: int, own: str, *, is_dated: bool = False,
+        self, folder: str, stem: str, plains: Iterable[tuple[str, str]], revision: int, own: str, *, style: str | None = None,
     ) -> str | None:
         """What is wrong with the file name ``stem`` of the page ``own``, or why that cannot be told. ``plains`` are the names
         that the writer can have given it, each with the date that it begins with, before it looked for another page with that
-        name. ``is_dated``: the page is a source."""
+        name. ``style``: the one of a source's name, which is not always the one of the vault's notes."""
         plains = list(plains)
         if stem in {plain for plain, _ in plains}:
             taken = self._names.in_the_way(folder, stem, revision, own)
@@ -406,14 +418,20 @@ class Places:
         if (number := _NUMBER.search(stem)) is None:
             return OTHER_NAME
         last = int(number[1] or number[2])
-        plains = [each for each in plains if stem == self._numbered(*each, last, is_dated=is_dated)]
-        if any(all(self._names.in_the_way(folder, self._numbered(*each, before, is_dated=is_dated), revision, own)
+        plains = [each for each in plains if stem == self._numbered(*each, last, style)]
+        if any(all(self._names.in_the_way(folder, self._numbered(*each, before, style), revision, own)
                    for before in range(1, last)) for each in plains):
             return None
         return PLACE_NUMBER if plains else OTHER_NAME  # another page, a title or a page that moved holds the name
 
+    def _places_of(
+        self, title: str, style: str, definition: note_types.NoteType, stored: Mapping[str, Any], older: str | None, clock: Clock,
+    ) -> list[tuple[str, str, str]]:
+        """What `_place` gives for each day that the save can have had, with the name that ``title`` gives in ``style``."""
+        return [self._place(title, style, definition, stored, older, day) for day in sorted(clock.days())]
+
     def _place(
-        self, title: str, definition: note_types.NoteType, stored: Mapping[str, Any], older: str | None, day: str,
+        self, title: str, style: str, definition: note_types.NoteType, stored: Mapping[str, Any], older: str | None, day: str,
     ) -> tuple[str, str, str]:
         """The folder and the file name of a note that Python's writer makes on ``day``, and how a dated name begins."""
         started = str(stored["started"]) if stored.get("started") else None
@@ -421,15 +439,16 @@ class Places:
         topics = stored.get("topics")
         placed = note._place(
             vault_root=self._root, definition=definition, project=stored.get("project"), domain=stored.get("domain"),
-            slug=vault.resolve_filename_slug(title, None, vault_root=self._root, date_prefix=prefix)[0],
+            slug=name_in(style, title, prefix),
             medium=stored.get("medium"), started=started, date_iso=day, project_registry=note._load_keys(self._root),
             home_set=homes.load(self._root), topics=topics if isinstance(topics, list) else (), predecessor=older)
         return vault.relative_posix(placed.folder, self._root), placed.stem, prefix
 
-    def _numbered(self, plain: str, prefix: str, number: int, *, is_dated: bool) -> str:
+    def _numbered(self, plain: str, prefix: str, number: int, style: str | None) -> str:
         if number < 2:
             return plain
-        if layout.of(self._root) is layout.Layout.ROOT and vault.derives_title_name(None, self._root, dated=is_dated):
+        style = style or vault.derived_filename_style(self._root)[0]
+        if layout.of(self._root) is layout.Layout.ROOT and style == "title":
             fitted = vault.fit_filename(plain.removeprefix(prefix), date_prefix=prefix, number=number)
             if fitted is not None:
                 return fitted[0]

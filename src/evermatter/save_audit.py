@@ -159,9 +159,12 @@ JUDGED: dict[str, Judged] = {  # nosemgrep: ep-word-dict -- the commands, operat
         ("unlinked_reason", "review", "preview", "detail"),
         ("replaces", "why")),
     "edit_note": Judged(
-        ("note", "action", "old_text", "new_text", "replace_all", "edits.old_text", "edits.new_text", "edits.replace_all"),
+        ("note", "action", "old_text", "new_text", "replace_all", "edits.old_text", "edits.new_text", "edits.replace_all", "tags",
+         "fields", "heading", "position", "create_missing", "observation", "expected_revision", "category", "text", "context",
+         "links.relation", "links.page", "kind", "as_of", "verdict", "unit", "span"),
         ("why", "retire_units", "unlinked_reason", "review", "preview", "detail"),
-        operations=("replace_text",)),
+        operations=("replace_text", "replace_section append", "replace_section prepend", "replace_section replace", "set_tags",
+                    "set_fields", "edit_observation", "supersede_observation")),
     "create_note": Judged(
         ("title", "content", "type", "project", "projects", "sources", "tags", "domain", "fields", "sensitivity"),
         ("unlinked_reason", "suggest_links", "review", "preview", "detail"),
@@ -236,6 +239,12 @@ PYTHON = "python"
 NO_JOURNAL = "no_journal"
 #: The most memory that this process may take. The names of every page of a large vault fit in a fraction of it.
 MEMORY_BYTES = 1 << 30
+
+
+def edit_operation(args: Mapping[str, Any]) -> str | None:
+    """The name of an edit as `save_route._ACCEPTED` spells it: its action, with the place for the text of a section."""
+    action = args.get("action")
+    return f"{action} {args.get('position') or 'append'}" if action == "replace_section" else action
 
 
 def enabled() -> bool:

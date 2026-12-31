@@ -573,7 +573,7 @@ def test_a_command_whose_saves_the_audit_cannot_judge_is_shown_as_not_ready(
     lacking = save_route.not_ready()
     assert {*PORTED} - lacking.keys() == {"save_episode", "add_plan_item", "edit_plan_item"}
     assert lacking["add_observation"] == ["replaces", "why"]
-    assert "set_tags" in lacking["edit_note"] and "replace_text" not in lacking["edit_note"]
+    assert "fill_row" in lacking["edit_note"] and "replace_text" not in lacking["edit_note"]
     assert lacking["add_record"] == ["new_collection", "held", "sensitivity", "options"]
     assert (lacking["create_note"], lacking["change_records"]) == (["vocabulary_decision"], ["records.retract"])
     assert (lacking["save_source"], lacking["save_evidence"]) == (["upload", "sensitivity"], ["upload", "sensitivity", "options"])
@@ -584,6 +584,13 @@ def test_a_command_whose_saves_the_audit_cannot_judge_is_shown_as_not_ready(
     record, recap = sorted(save_route.lines(save_route.status()))
     assert "the service makes new_collection, held, sensitivity, options itself, because the daily audit has no rule for it" in record
     assert "no rule" not in recap
+
+
+#: The edits that the audit judges by their requests, so the core may make them.
+JUDGED_EDITS = (
+    "replace_text", "replace_section append", "replace_section prepend", "replace_section replace", "set_tags", "set_fields",
+    "edit_observation", "supersede_observation",
+)
 
 
 @pytest.mark.parametrize("operation", save_route._ACCEPTED["edit_note"])
@@ -598,7 +605,7 @@ def test_the_core_gets_only_the_edits_that_the_audit_judges(
     monkeypatch.setattr(save_route, "_save", lambda *_, **__: {"leaf_result": "core"})
     leaf = SimpleNamespace(name="edit_memory", leaf=lambda *_: "python")
     made, _ = save_route.run(SimpleNamespace(), leaf, (Path(),), {}, key=None, public_key=None)
-    assert made == ("core" if operation == "replace_text" else "python")
+    assert made == ("core" if operation in JUDGED_EDITS else "python")
 
 
 def _declared(command: str) -> Iterator[str]:

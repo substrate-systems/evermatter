@@ -294,7 +294,7 @@ def arguments(command: str) -> Mapping[str, Any]:
     declared = public_tools.TOOLS[command].model.model_fields
     if command != "edit_note":
         return declared
-    taken = public_tools.edit_arguments(save_audit.JUDGED[command].operations)
+    taken = public_tools.edit_arguments(each.partition(" ")[0] for each in save_audit.JUDGED[command].operations)
     return {name: field for name, field in declared.items() if name in taken}
 
 
@@ -583,8 +583,7 @@ def _operation(public: str, wire: Mapping[str, Any]) -> str | None:
     if public not in _ACCEPTED:
         return public
     if public == "edit_note":  # an edit through `observe_memory` is spelled as one of these too
-        action = wire.get("action")
-        return f"{action} {wire.get('position') or 'append'}" if action == "replace_section" else action
+        return save_audit.edit_operation(wire)
     if public == "add_record":
         return "new_collection" if wire.get("new_collection") else "row"
     return "status" if wire.get("status") is not None else "changes"

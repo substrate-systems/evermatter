@@ -20,6 +20,8 @@ Every save of the core is to run in Rust. A command that does not yet run there 
 | Command | State | Harm that holds it | Date |
 |---|---|---|---|
 | Observations, new, edited and replaced notes, recaps, new and edited rows, plan items | A switch for each, shipped `off` | A new user's store would get a writer whose faults only its own checks show: a wrong text or row soon after the save, a wrong derived row up to a day later, and some faults never (design D12) | 8 January 2027 |
+| `edit_note` with `replace_body`, `fill_row`, `remove_observation`, `assess_observation`, `link_observation` and `revert` | Python, port written | The daily audit has no rule for them | 15 January 2027 |
+| `edit_note` with `edit_observation` when the request has `links` or `expected_revision`, or when the observation has relations in its text; `supersede_observation` of a claim under a heading without a name | Python | The core has no port of these forms. The daily audit has no rule for the links of `edit_observation` either | 15 January 2027 |
 | `capture_source` (the save `save_source`) | Python, port written | What holds evidence below | 31 January 2027 |
 | `preserve_evidence`, `preserve_artifacts`, appending to a file | Python, port written | After a crash in the middle of a save, its file can stay without its page, or without its reading (tasks 2.12, 2.13, 2.15) | 31 December 2026 |
 | `reserve_source_capture`, `settle_source_capture`, `erase_captured_source` | Python, no port | An erasure must also reach the core's own copies of earlier text (task 2.11) | 31 January 2027 |

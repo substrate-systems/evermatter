@@ -74,7 +74,7 @@ from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.init import init_vault
 from evermatter.kbdir import Layout
 from evermatter.save_audit import JUDGED
-from evermatter.save_audit_names import OTHER_FOLDER, OTHER_NAME, PLACE_NUMBER, TAKEN_NAME
+from evermatter.save_audit_names import OTHER_FOLDER, OTHER_NAME, PLACE, PLACE_NUMBER, TAKEN_NAME
 from evermatter.save_audit_pages import ASKED_TEXT, HEADER_LINE, Clock
 from evermatter.vault_store import default_migration, derivation, projector, write
 
@@ -784,6 +784,22 @@ def test_the_number_of_a_source_is_right_in_a_vault_without_a_knowledge_folder(v
         tokens = [kept(vault_root, handle, "save_source", {**BUOY, "title": "The bell", "content": f"Bell {number}."}) for number in range(3)]
         assert [_page_of(vault_root, token).rpartition("/")[2][10:] for token in tokens] == names
         assert judged(audited(vault_root)) == ({}, {}, 3)
+
+
+@pytest.mark.parametrize(("then", "now"), [("slug", "title"), ("title", "slug")])
+def test_a_service_that_starts_with_another_style_blames_no_number(vault_root, monkeypatch, then, now):  # noqa: F811
+    """Catches a rule that tries the words of each style with the number of today's. The setting can be a variable of the
+    service, and no file says that it changed."""
+    init_vault(vault_root, vault_layout=Layout.ROOT)
+    _recording_backup(monkeypatch, [])
+    default_migration.migrate_by_default(vault_root, why="drill")
+    monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", then)
+    with serving(vault_root) as handle:
+        for number in range(3):
+            kept(vault_root, handle, "save_source", {**BUOY, "title": "The bell", "content": f"Bell {number}."})
+        monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", now)
+        made = audited(vault_root)
+    assert (judged(made), made["commands"]["save_source"]["asked"]["unjudged"]) == (({}, {}, 3), {PLACE: 3})
 
 
 def test_a_save_of_another_release_is_not_judged(served, writer, monkeypatch):

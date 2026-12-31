@@ -193,6 +193,8 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: `tests/test_save_findings.py`: the request and the earlier text are still printed after the daily run removed the old journals, and closing the finding drops them. The unit tests of `journal.rs`: the core's own removal leaves that journal too.
 - [ ] Let the real engine save each kind on a live store, and judge it before its derived rows are made.
   - Proof: `native/test_saves_right_after.py`: no difference for a right save of each kind, and one for the same save with one other value in its request.
+- [ ] Judge each edit of a note by its request, and leave an edit without a rule to Python.
+  - Proof: `tests/test_save_check_edits.py`: for each edit that the core may make, right pages that the audit leaves alone, wrong ones that it finds, and an edit of a text that its caller had not read. `native/test_saves_right_after.py`: the engine's own save of the same edit.
 - [ ] Run drawn, invented saves through both programs on a copy of a large vault, once for each command, with a bounded time. Explain every difference before the command is switched on.
 - [ ] In the same run, time one check of a save on that copy and read the memory of its process, before the first command is switched on. Until then the 60 seconds and the 1 GiB of a check are provisional.
 - [ ] Change the shared config file under one lock, and read the switch back.
