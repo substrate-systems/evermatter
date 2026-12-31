@@ -9402,6 +9402,11 @@ class LeaseManager:
                 nonlocal kwargs
                 wide_hold["timing"] = None
                 prepare = getattr(command, "prepare_arguments", None)
+                if intake_replay is not None:
+                    from .write_intake_bound_target import refuse_another_page
+
+                    claim = intake_replay.claim
+                    refuse_another_page(mutation_subject, command, claim.arguments, claim.page_keys, claim.id)
                 if prepare is None:
                     with admitted_operation():
                         yield

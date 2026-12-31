@@ -59,6 +59,85 @@ When the service refuses a covered save after authorization, on any cell, Cloud 
 - **THEN** the reply names the held candidate and its resume
 - **AND** the intake holds no row for the call
 
+### Requirement: A queued save is refused when its name moved and no save ahead can have moved it
+
+The intake SHALL begin a bounded reading of the page that each page field names when a call starts, and SHALL NOT delay a save that never reaches an acceptance. When a name leads to another page at the replay, and no save ahead that can have written ended meanwhile, the save SHALL be refused with its input kept and SHALL write nothing. The replay SHALL NOT choose a page. Otherwise the operation SHALL run by name.
+
+#### Scenario: Another page takes the name of the intended page
+
+- **WHEN** a queued save names a page by title or path
+- **AND** that page moves and another page takes its name before the replay
+- **AND** no save ahead that can have written ended meanwhile
+- **THEN** the save is refused, both pages are unchanged, and the refusal names the reference of the intended page
+
+#### Scenario: The refused save is sent again with that reference
+
+- **WHEN** the caller sends the refused save again with the reference that the refusal names
+- **THEN** it lands on the intended page
+
+#### Scenario: A save ahead in the queue ended after this one was sent
+
+- **WHEN** a create or a rename that gives another page the name is queued, and then a save that names its page by it
+- **THEN** the later save reads the name after the earlier one has run
+- **AND** it is refused as ambiguous when two pages hold the name by then
+
+#### Scenario: A save ahead failed without a write
+
+- **WHEN** the only save ahead that ended was refused with nothing written, and another page took the name
+- **THEN** the later save is refused and both pages are unchanged
+
+#### Scenario: The queue cannot be read when the name has moved
+
+- **WHEN** the name leads to another page and the queue cannot say whether a save ahead ended
+- **THEN** the save writes nothing, stays queued and is retried until the head wait ends it
+
+#### Scenario: The page is gone at the replay
+
+- **WHEN** the page that a queued save named no longer exists, and no page or only a withheld page holds the name
+- **THEN** the save gets the refusal of a name that leads nowhere, the same in both cases, with its input kept
+
+#### Scenario: A second page gets the same title
+
+- **WHEN** a queued save names a page by title and another save gives that title to a second page
+- **THEN** the save is refused as ambiguous and both pages are unchanged
+
+#### Scenario: Only a Source holds the title when an edit is sent
+
+- **WHEN** an edit that queues names a title that only a Source holds
+- **THEN** no page is kept for it, and it runs on the note that has the title at the replay
+
+#### Scenario: A save that gave up is sent again
+
+- **WHEN** a queued save gave up, its name moved to another page, and the caller sends the save again
+- **THEN** the save lands on the page that has the name when it is sent again
+
+#### Scenario: The page is renamed while the save waits to be accepted
+
+- **WHEN** a save waits for a busy boundary and its page loses the name to another page during the wait
+- **AND** no save ahead that can have written ended meanwhile
+- **THEN** the accepted save is refused at the replay
+
+#### Scenario: The call has spent its time before the save is accepted
+
+- **WHEN** a save queues because its call has no time left
+- **THEN** the save still keeps the page that its call named
+
+#### Scenario: A withheld copy of the page
+
+- **WHEN** a page that the caller may not see holds the same reference as the intended page or the page that took its name
+- **THEN** the save gets the same answer as without that copy
+
+#### Scenario: A save that does not queue
+
+- **WHEN** a save applies at once while the reading of its page is still blocked
+- **THEN** the save answers without waiting for the reading
+- **AND** the reading stops when it is released
+
+#### Scenario: Saves queue together
+
+- **WHEN** several saves queue at one moment and their readings compete for the same resources
+- **THEN** each reading waits its turn within its bounded time and each save keeps its page
+
 ### Requirement: One writer records each exit of a covered save
 
 The write-intake seam SHALL record every synchronous outcome of a covered save, because only it knows whether the save queued, whether authority refused it, whether it runs as a replay and whether the caller still waits. It SHALL write no row for a busy refusal that the absorb loop retries, for a save that the drainer owns, or for any exit of an intake replay. A covered call that leaves with a proven full apply SHALL write no row.
