@@ -1534,7 +1534,7 @@ def test_an_operator_can_finish_cancellations_without_a_launcher_deadline(upload
     ("upload_files", {"lane": "evidence", "scope": "Trip", "category": "Photos"}, False),
     ("upload_files", {"lane": "source"}, True),
 ])
-def test_a_client_without_the_skill_can_send_a_file_from_the_replies_alone(
+def test_the_described_upload_request_is_the_one_that_each_ticket_takes(
         upload_env, tmp_path, monkeypatch, tool, arguments, held):
     """Defect: the reply sent such a client to the skill's upload block, so its picture was never kept."""
     from fastmcp import Client
@@ -1570,6 +1570,43 @@ def test_a_client_without_the_skill_can_send_a_file_from_the_replies_alone(
         assert "saved" in answer["outcome"].lower() and "not" not in answer["outcome"].lower(), answer
     else:
         assert bool(answer.get("file")) is held and bool(answer.get("stored_path")) is not held, answer
+
+
+def test_what_the_upload_description_says_of_an_answer_is_true(upload_env):
+    """Defect: it sent an agent to `reason`, so a used ticket whose file was saved read as a failure."""
+    from evermatter import upload_handoff
+
+    answers = upload_handoff.send_request_help()["answer"]
+    data = b"tide table\n"
+    saving = _prepare(upload_env, data, lane="evidence", destination={"scope": "harbour", "category": "tables"})
+    first = _post(upload_env, saving, data, filename="tides.txt", lane="evidence")
+    assert first.status_code == 201 and first.json()["stored_path"], first.text
+    again = _post(upload_env, saving, data, filename="tides.txt", lane="evidence")
+    assert again.status_code == 401 and "may have been saved" in again.json()["outcome"], again.text
+    assert "already used" in answers["unclear"] and "uploads.status" in answers["unclear"]
+
+    # A form header written by hand has no boundary. The file is small, and the ticket still works.
+    held = _prepare(upload_env)
+
+    async def without_boundary():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=upload_env[-1]), base_url="https://capture.example") as http:
+            return await http.post("/upload", content=b"exact original\n", headers={
+                "Authorization": "Bearer " + held["token"], "Content-Type": "multipart/form-data"})
+
+    broken = asyncio.run(without_boundary())
+    assert broken.status_code == 413 and broken.json()["code"] == "TOO_LARGE" and broken.json()["outcome"], broken.text
+    assert "TOO_LARGE" in answers["too_large"] and "boundary" in answers["too_large"]
+    sent = _post(upload_env, held)
+    assert sent.status_code == 201 and sent.json()["file"], sent.text
+
+
+def test_an_upload_that_one_request_cannot_take_does_not_name_the_described_request(upload_env):
+    from evermatter import upload_handoff, upload_sessions
+
+    large = _prepare(upload_env, size_bytes=upload_sessions.ticket_request_max_bytes() + 1)
+    assert large["resumable"] and upload_handoff.SEND_TOPIC not in json.dumps(large)
+    assert upload_handoff.SEND_TOPIC not in json.dumps(_prepare(upload_env, lane="import"))
+    assert upload_handoff.SEND_TOPIC in json.dumps(_prepare(upload_env))
 
 
 def test_a_source_reply_names_the_send_that_holds_the_file(upload_env, tmp_path, monkeypatch):

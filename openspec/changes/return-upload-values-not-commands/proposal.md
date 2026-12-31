@@ -35,7 +35,7 @@ The release that carries this change must ship by 2026-12-24.
 
 The served sender script and its routes stay in this release, so a line issued before a cell moves keeps working. A follow-up change removes them after the fleet runs this release.
 
-Deferred to the next batch: a browser page that sends in parts, for clients with no shell. It spans another repository and would miss the date. A connector-only agent with no skill gets no command and no route for a file on its disk on Cloud until that page ships. Such a client keeps `files` and `page` as today. A direction for a follow-up is a short-lived download ticket that the packaged block fetches with `curl`; D7 lists what is open. Until then an agent fetches a Cloud original only where its shell has `uvx` and a browser on the same computer; every other agent gives the person the reply's link. Agents on a personal server keep downloads.
+Deferred to the next batch: a browser page that sends in parts, for clients with no shell. It spans another repository and would miss the date. A connector-only agent with no skill gets no command. Without its own way to the web it has no route for a file on its disk on Cloud until that page ships. Such a client keeps `files` and `page` as today. A direction for a follow-up is a short-lived download ticket that the packaged block fetches with `curl`; D7 lists what is open. Until then an agent fetches a Cloud original only where its shell has `uvx` and a browser on the same computer; every other agent gives the person the reply's link. Agents on a personal server keep downloads.
 
 ## Capabilities
 

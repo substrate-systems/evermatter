@@ -26,7 +26,7 @@ This change fixes the verified upload and download cause only.
 
 - A directory may give more reasons than the commands in replies.
 - D8 covers the listed Claude edition's `read_instructions` and `read_page` wording. That this wording caused a refusal is not proven.
-- A connector-only agent with no skill gets no command and no route for a file on its disk on Cloud until the page in parts ships (D7).
+- A connector-only agent with no skill gets no command. Without its own way to the web it has no route for a file on its disk on Cloud until the page in parts ships (D7).
 
 ## Goals
 
