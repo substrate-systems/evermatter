@@ -34,7 +34,8 @@ A rule, a grant and `default_deny` act on an audience, and an app that signs in 
 
 - On Evermatter Cloud, every app the person connects signs in as the owner. `governance.propose` refuses a new
   rule or grant for another audience and a new `default_deny`, and `governance.list` marks stored ones under
-  `without_effect`. To stop one app, the person disconnects it on Home. A rule for `owner` closes the pages to
+  `without_effect`. To stop one app, the person disconnects it on Home. An import that this app started can still
+  run for up to one hour, and any other app of the person can cancel it. A rule for `owner` closes the pages to
   all the person's own apps, the one in use included.
 - On a server that the person runs, an app that signs in with an account bound as the owner is the owner too. A
   rule for another audience holds back other sign-ins, not that app. To hold back one such app, the host gives

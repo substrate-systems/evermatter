@@ -102,8 +102,8 @@ def test_a_cloud_cell_refuses_policy_for_one_app_before_it_writes(vault: Path, m
     else:
         assert reason.startswith(
             "Nothing was changed. On Evermatter Cloud every app you connect signs in as you, so a rule for one app has "
-            "no effect. To stop one app, disconnect it on Home. A rule for `owner` closes the pages to all your own "
-            "apps, this one included. Without effect here: ")
+            "no effect. To stop one app, disconnect it on Home. An import that it started can still run for up to one "
+            "hour. A rule for `owner` closes the pages to all your own apps, this one included. Without effect here: ")
     assert _state(vault) == before
 
 

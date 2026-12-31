@@ -19,8 +19,8 @@ from .transaction import GovernanceError
 CODE = "RULE_WITHOUT_EFFECT_ON_CLOUD"
 EXPLANATION = (
     "On Evermatter Cloud every app you connect signs in as you, so a rule for one app has no effect. "
-    "To stop one app, disconnect it on Home. A rule for `owner` closes the pages to all your own apps, this one "
-    "included."
+    "To stop one app, disconnect it on Home. An import that it started can still run for up to one hour. "
+    "A rule for `owner` closes the pages to all your own apps, this one included."
 )
 GRANT_EXPLANATION = (
     "On Evermatter Cloud nobody but you signs in to your memory, so a grant for another audience opens nothing."

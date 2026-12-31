@@ -66,7 +66,7 @@ On a Cloud cell, `list` SHALL name to the owner the stored entries without effec
 
 ### Requirement: A standing grant is reviewed before it opens access
 
-A standing grant that is requested without a grant id SHALL return a proposal under an id that the server makes, and SHALL open no access until the owner commits that proposal. The result SHALL say that nothing is granted yet, and what the level opens in plain words. When an identical grant is active, the operation SHALL return its id and write nothing. A request that carries an id SHALL work as before.
+Where policy is not published as one generation, a standing grant that is requested without a grant id SHALL return a proposal under an id that the server makes. It SHALL open no access until the owner commits that proposal. The result SHALL say that nothing is granted yet, and what the level opens in plain words. When an identical grant is active, the operation SHALL return its id and write nothing.
 
 #### Scenario: A person grants standing access through an app
 
@@ -78,6 +78,20 @@ A standing grant that is requested without a grant id SHALL return a proposal un
 
 - **WHEN** an active grant already has the requested scopes, audience, level and terms
 - **THEN** the result names that grant, and no proposal and no policy file is written
+
+### Requirement: A standing grant with a chosen id activates at once
+
+Where policy is not published as one generation, a standing grant that carries a grant id SHALL be active when the call returns, with no proposal. Only the command line and the REST interface SHALL take that id. The public tool SHALL NOT accept it, so a grant through an app is always proposed first.
+
+#### Scenario: An operator grants under a chosen id
+
+- **WHEN** the owner sends a standing grant with an id on the command line or over REST
+- **THEN** the grant is active under that id, and the result carries no proposal
+
+#### Scenario: An app sends an id
+
+- **WHEN** an app calls `governance.grant_standing` with a grant id
+- **THEN** the call is refused, and the active policy is unchanged
 
 ### Requirement: A proposal is not reported as saved
 

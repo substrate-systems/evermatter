@@ -17,6 +17,7 @@ from evermatter.governance.principal import RequestPrincipal, owner_principal, r
 from evermatter.governance.tool import GovernanceError, op_govern_memory
 
 ACCESS = {"scope_ids": [SCOPE_ID], "audience": "external", "ceiling": 5}
+CHOSEN_ID = "01ARZ3NDEKTSV4RRFFQ69G5FB1"
 
 
 @pytest.fixture(autouse=True)
@@ -70,6 +71,33 @@ def test_the_public_tool_proposes_a_standing_grant_and_a_commit_activates_it(vau
     assert (grant.id, grant.scope_ids, grant.audience, grant.ceiling) == (
         proposed["grant_id"], (SCOPE_ID,), "external", 5)
     assert policy.load(vault).grants == ()
+
+
+def test_an_app_cannot_choose_the_id_of_a_standing_grant(vault: Path) -> None:
+    """A call with an id activates at once, so an app that could send one would open access without a review."""
+    _committed_policy(vault)
+
+    async def scenario():
+        async with Client(server.build_server(require_auth=False)) as client:
+            listed = {tool.name for tool in await client.list_tools()}
+            return listed, [await client.call_tool(name, arguments, raise_on_error=False) for name, arguments in (
+                ("manage_memory", {"operation": "governance.grant_standing",
+                                   "arguments": {**ACCESS, "grant_id": CHOSEN_ID}}),
+                ("govern_memory", {"operation": "grant", "scope": "standing", "grant_id": CHOSEN_ID, **ACCESS}),
+            )]
+
+    try:
+        listed, replies = asyncio.run(scenario())
+    finally:
+        writer_lease.reset_managers_for_tests()
+    assert "govern_memory" not in listed
+    public, flat = replies
+    assert public.structured_content["error"]["code"] == "INVALID_OPERATION_ARGUMENTS", public
+    assert flat.is_error, flat
+    assert policy.load(vault).grants == ()
+    chosen = _grant(vault, grant_id=CHOSEN_ID)  # the command line and the REST interface take the id
+    assert "proposal_id" not in chosen
+    assert [grant.id for grant in policy.load(vault).grants] == [CHOSEN_ID]
 
 
 @pytest.mark.parametrize(("level", "opens"), [
