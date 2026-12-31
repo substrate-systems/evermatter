@@ -37,6 +37,7 @@ from evermatter import (
     graph_sync,
     lexstore,
     record_formats,
+    row_name_index,
     vault,
     vault_portability,
 )
@@ -175,21 +176,18 @@ def warm_files(root):
 
 
 def recall(root, word):
-    """A recall once the background has read every row name: until then, and on a loaded machine, a reply says that it
-    did not check them all, which is no difference between files and store."""
-    replies = []
-
-    def checked():
-        replies.append(call(root, "activate_context", turn=word))
-        return not any("Names in Records were not checked" in limit for limit in replies[-1].get("limits", ()))
-
-    _until(checked, seconds=60)
-    return replies[-1]
+    """A recall after the pass that the service's background thread makes over the row names of a store. This test runs
+    no service, and without that pass a reply from the store says that it did not check every name."""
+    if mode.store_mode_active(root):
+        row_name_index.run_pass(root)
+    return call(root, "activate_context", turn=word)
 
 
 def settle_views(root):
     """Wait until the store has written its row pages, then read the folder as the service's file watcher does."""
     def written():
+        if "exomem_view:" not in (root / ITEM).read_text(encoding="utf-8"):
+            return False  # A page that came with the move is queued a moment after the service starts.
         with closing(sqlite3.connect(f"file:{connection.store_path(root)}?mode=ro", uri=True)) as store:
             return store.execute("SELECT 1 FROM projection_state WHERE state='pending' LIMIT 1").fetchone() is None
 
@@ -371,6 +369,7 @@ if SEED_COUNT < 1:
     raise ValueError("Set EVERMATTER_VAULT_PARITY_SEEDS to a positive integer.")
 
 
+@pytest.mark.timeout(240)  # Two whole vaults, a move, a rollback and an export.
 @pytest.mark.parametrize("seed", range(SEED_COUNT))
 def test_generated_vault_has_the_same_answers(seed, pair, tmp_path, capsys, monkeypatch):
     word, files = generate(seed)
@@ -379,6 +378,8 @@ def test_generated_vault_has_the_same_answers(seed, pair, tmp_path, capsys, monk
     for root in roots:
         export = exported(root, tmp_path / f"before-{root.name}")
         with serve(root, monkeypatch) as stored:
+            if stored:
+                settle_views(root)  # The store writes a moved row's page again soon after the move.
             before.append(observe(root, word, files))
             changed.append(mutations(root, stored=stored))
             if stored:

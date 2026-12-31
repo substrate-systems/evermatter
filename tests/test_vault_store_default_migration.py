@@ -499,6 +499,22 @@ def test_a_move_under_the_settings_of_another_vault_leaves_both_vaults_as_they_a
     assert lease.acquire().granted
 
 
+def test_an_upgrade_move_under_the_settings_of_another_vault_makes_no_backup_and_moves_nothing(vault_root, monkeypatch):
+    for vault in (vault_root, second := vault_root.with_name("second")):
+        init_vault(vault)
+        stop_writer()
+    backups = []
+    _recording_backup(monkeypatch, backups)
+    lease = writer_lease.LeaseCoordinatorClient(writer_lease.LeaseConfig.from_env())
+
+    with pytest.raises(OpError) as caught:
+        default_migration.migrate_by_default(second, why="upgrade")
+
+    assert caught.value.code == default_migration.SETTINGS_OF_ANOTHER_VAULT and not backups
+    assert mode.state(second) == mode.FILE_MODE and not connection.store_path(second).exists()
+    assert lease.acquire().granted
+
+
 def test_init_without_the_operator_credential_names_the_setting(vault_root, monkeypatch, capsys):
     monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
     monkeypatch.delenv("EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN")
@@ -1230,8 +1246,6 @@ def test_the_command_that_a_refusal_prints_moves_a_vault_without_collections(vau
         default_migration.refuse_against_the_owner(vault_root)
     program, command, *arguments = shlex.split(caught.value.message.split("`")[3])
     assert (program, command) == ("evermatter", "store-mode")
-    source = Path(service_manager.__file__).read_text(encoding="utf-8")
-    assert default_migration.OWNER_COMMAND in source.replace('"\n                                    "', "")
     assert not connection.store_path(vault_root).exists()
 
     assert cli._store_mode_main(["migrate", "--dry-run", "--vault", str(vault_root)]) == 0

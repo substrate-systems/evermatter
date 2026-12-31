@@ -1030,7 +1030,7 @@ A store with twins SHALL start and allow writes in either spelling, moves into t
 - **AND** `x.md` keeps its stored bytes and its file, and the projector deletes no file
 
 ### Requirement: The migration preflight refuses case twins
-The migration preflight SHALL refuse a vault that holds case twins, a folder split included, with `CASE_COLLISION`. The owner's command SHALL name up to five pairs, count the rest, and name the rename that resolves them: the path-variants merge, or a hand rename where path-variants declines. The dry run, the managed upgrade and the first-start migration SHALL each run it, and the vault SHALL stay in file mode. Service-unit output SHALL omit page titles and paths from every refusal of the pages' move.
+The migration preflight SHALL refuse a vault that holds case twins, a folder split included, with `CASE_COLLISION`. The owner's command SHALL name up to five pairs, count the rest, and name the rename that resolves them: the path-variants merge, or a hand rename where path-variants declines. The dry run, the managed upgrade and the first-start migration SHALL each run it, and the vault SHALL stay in file mode. Service output SHALL name no page in a refusal of the pages' move.
 
 #### Scenario: A vault with a folder split keeps file mode at migration
 - **WHEN** `store-mode migrate` runs a dry run on a vault that holds `Notes/Research Food/` and `Notes/Research food/`
@@ -1151,7 +1151,7 @@ From the release that makes store mode the default, a managed upgrade SHALL migr
 - **AND** the vault stays in file mode
 
 ### Requirement: A managed upgrade does not move a vault against its owner or without end
-A setting in the service environment SHALL keep a vault in files at every managed upgrade, and SHALL NOT bind the owner's own command. A resume SHALL NOT repeat a move that its upgrade began. An upgrade SHALL NOT begin a move whose expected downtime is above its limit. After three moves for the same vault and state directory end without a commit or a refusal or error that the migrator itself reports, further managed upgrades SHALL leave the pages in files and give the owner the offline move command.
+A setting in the service environment SHALL keep a vault in files at every managed upgrade, and SHALL NOT bind the owner's own command. A resume SHALL NOT repeat a move that its upgrade began. An upgrade SHALL NOT begin a move whose expected downtime is above its limit. After three moves of the same vault and state directory without a commit or the migrator's own refusal or error, further managed upgrades SHALL leave the pages in files and give the owner the offline move command.
 
 #### Scenario: A move that ends its supervisor every time does not keep the service down
 - **WHEN** the supervisor died during a move that had not committed, and the operator resumes the upgrade
