@@ -1,4 +1,4 @@
 ---
-title: Memory answers right after an update
+title: Fewer stalls right after an update
 ---
-Your assistant no longer waits up to half a minute for each look at your memory in the first minutes after Evermatter updates or restarts.
+After Evermatter updates, your assistant no longer stalls on a file that is still being checked: it answers without that file and says so.
