@@ -118,7 +118,7 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] 5.27 Decide whether a command that was withdrawn for a proven wrong reply may come back on the next release's own comparisons alone.
 - [ ] 5.28 Give the latency judge a limit below one second for the commands that the core serves.
 
-## Cloud cells (design D12)
+## Cloud cells (design D19)
 
 - [x] C1 Build the matching engine and notices into the Cloud image. Check an offline start under the pod restrictions.
 - [x] C2 Share the worker's sign-in, gate, release checks and save queue for page reads and row queries. Prove Python fallback.

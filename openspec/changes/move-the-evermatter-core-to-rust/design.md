@@ -354,9 +354,9 @@ The release publishes the package in jobs that no other job needs. A wheel on th
 
 Alternatives considered: a dependency of the main package, which would make every install fail where no wheel exists; a hash of the engine in the main wheel, or the wheels on PyPI before the main package, which would both make the main package wait for the engine's builds, and a build that waits for a runner has no time limit; the engine among the service's own packages, which would put its files on the service's import path.
 
-The first wheels are for Linux on x86_64 and aarch64. macOS has no build yet. Windows needs another transport first, because the engine answers on a Unix socket. The Cloud image builds the same binary from its own release (D12).
+The first wheels are for Linux on x86_64 and aarch64. macOS has no build yet. Windows needs another transport first, because the engine answers on a Unix socket. The Cloud image builds the same binary from its own release (D19).
 
-### D12. A Cloud cell keeps its HTTP worker and runs the engine as a child
+### D19. A Cloud cell keeps its HTTP worker and runs the engine as a child
 
 The cell serves one vault in one container. The worker keeps the listener, sign-in, writer lease and save queue.
 A separate door would keep another Python runtime and copies of the vault's file names and pending saves.
