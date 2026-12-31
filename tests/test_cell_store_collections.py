@@ -310,7 +310,11 @@ def test_a_file_mode_cell_serves_its_pages_whatever_its_collection_store_does(ce
     cell_store.embed_for_serving(root)
     availability.require_servable(root)
     shown = cell_store.readiness_block(root)
-    assert shown["collections"] == "refused" and shown["collections_code"]
+    if what == "the lease database is damaged":  # the start makes a new one, so the collections answer
+        assert "collections" not in shown
+        assert "after" in served_now(root, save="after")
+    else:
+        assert shown["collections"] == "refused" and shown["collections_code"]
     if what == "the marker is a folder":
         return  # a marker that is no file refuses saves in every release: the vault's own check, not the cell's start
     call(root, "edit_memory", path=ALPHA, why="A save beside a damaged store",

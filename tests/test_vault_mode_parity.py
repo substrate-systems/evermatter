@@ -174,6 +174,19 @@ def warm_files(root):
     assert vault.prime_inbound_index(root, eager=True)
 
 
+def recall(root, word):
+    """A recall once the background has read every row name: until then, and on a loaded machine, a reply says that it
+    did not check them all, which is no difference between files and store."""
+    replies = []
+
+    def checked():
+        replies.append(call(root, "activate_context", turn=word))
+        return not any("Names in Records were not checked" in limit for limit in replies[-1].get("limits", ()))
+
+    _until(checked, seconds=60)
+    return replies[-1]
+
+
 def settle_views(root):
     """Wait until the store has written its row pages, then read the folder as the service's file watcher does."""
     def written():
@@ -230,7 +243,7 @@ def observe(root, word, files):
     responses.update(
         title=call(root, "read_memory", path="Shared"),
         search=call(root, "search", query=word),
-        recall=call(root, "activate_context", turn=word),
+        recall=recall(root, word),
         folder=call(root, "list_directory", path=NOTES, recursive=True),
         records=query(root),
         csv=call(root, "record_memory", action="query", collection=COLLECTION, sort_by="title",

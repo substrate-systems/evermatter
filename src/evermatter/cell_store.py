@@ -84,8 +84,8 @@ UNKNOWN = "unknown"
 COLLECTIONS_IN_FILES = "collections_in_files"
 #: The readiness block's word for a cell that serves its pages and refuses its collections.
 COLLECTIONS_REFUSED = "refused"
-#: Why this serving process could not open the store of a file-mode cell's collections; None when it did.
-_store_not_opened: str | None = None
+#: Per vault, why this serving process could not open the store of a file-mode cell's collections; absent when it did.
+_store_not_opened: dict[Path, str] = {}
 
 
 class RecordUnreadable(Exception):
@@ -512,7 +512,7 @@ def _collections_refused(vault_root: Path) -> str | None:
         unfinished = default_migration.collections_unfinished(vault_root)
     except Exception as error:  # noqa: BLE001 - a store that cannot be read answers for no collection
         return getattr(error, "code", None) or type(error).__name__
-    return takeover.SYNC_PENDING if unfinished else _store_not_opened
+    return takeover.SYNC_PENDING if unfinished else _store_not_opened.get(Path(vault_root))
 
 
 def _finish_interrupted(vault_root: Path, host_root: Path) -> None:
@@ -702,11 +702,10 @@ def open_collections_of_files(vault_root: Path, role: str, *, operator: bool = F
     stay refused. A store that another process of the cell holds is not broken, so its coordinator stays, unless its
     lease ends later than a live holder's can.
     """
-    global _store_not_opened
     from . import cell_lease
 
     if role == "serve":
-        _store_not_opened = None
+        _store_not_opened.pop(Path(vault_root), None)
     try:
         if cell_lease.holds_store(vault_root):
             cell_lease.embed(role, vault_root, operator=operator)
@@ -717,7 +716,7 @@ def open_collections_of_files(vault_root: Path, role: str, *, operator: bool = F
             return
         code = _log_store_event(logging.ERROR, "cell_store_not_opened", error)
         if role == "serve":
-            _store_not_opened = code
+            _store_not_opened[Path(vault_root)] = code
         cell_lease.withdraw()
 
 
