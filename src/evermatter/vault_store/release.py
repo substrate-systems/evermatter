@@ -10,6 +10,11 @@ instead of reasserting its claim.
 Release never touches pages. A holder that returns is displaced: it keeps its store's rows and
 cannot serve them, and its own rollback runs as it does today, writing the store's versions of the
 files.
+
+A vault that never had lease settings brings its own coordinator, so its owner needs none for this
+step. Two states of such a vault have no other root's claim, and the owner names them the same way:
+a copy that is on files, whose Records are only in the replica, by the store's id; and a vault whose
+own lease database is gone, by this root's claim.
 """
 
 from __future__ import annotations
@@ -17,8 +22,9 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from .. import embedded_lease
 from ..cli_ops import OpError
-from ..collection_store import admission
+from ..collection_store import admission, connection
 from . import marker, mode
 
 log = logging.getLogger(__name__)
@@ -40,6 +46,20 @@ def _refuse_if_pages_here(root: Path) -> None:
             "claim does not refuse it",
             f"Run {ROLLBACK} on this root to return its pages to files.",
         )
+
+
+def _alone(root: Path) -> str | None:
+    """The id to name for a vault whose store no coordinator admits here, though no other root claims it.
+
+    None when the vault has a coordinator, or its owner has to set the one that it is configured with.
+    """
+    if not embedded_lease.local_install() or embedded_lease.database_path(root).exists():
+        return None
+    found = marker.read_replica(root)
+    if not connection.store_path(root).is_file():
+        return found.store_id if found.state == marker.CLEAR else None
+    here = marker.view(root).here
+    return here.claim if here.holds else None if here.elsewhere else found.store_id
 
 
 def _require_releasable(here: marker.Standing, found: marker.Replica, claim: str | None) -> str:
@@ -90,6 +110,14 @@ def dry_run(vault_root: Path) -> dict:
     """The claim that a release would override, from the records alone: no lease, no write."""
     root = Path(vault_root).resolve()
     admission.require_owner(root, "store-mode release")
+    alone = _alone(root)
+    if alone is not None:
+        return {
+            "outcome": f"No lease database admits this vault's saved data here. `--apply --claim {alone}` makes "
+            "one. If the vault has a configured coordinator, set its lease settings instead.",
+            "status": "dry-run",
+            "diagnostics": {"claim": alone, "decision": None, "vault_marker": marker.read_replica(root).state},
+        }
     _refuse_if_pages_here(root)
     seen = marker.view(root)
     claim = _require_releasable(seen.here, seen.replica, None)
@@ -122,7 +150,13 @@ def apply_route(vault_root: Path, *, claim: str, why: str) -> dict:
         raise ValueError("a store-mode release needs the claim id")
     root = Path(vault_root).resolve()
     admission.require_owner(root, "store-mode release")
+    if claim.strip() == _alone(root):
+        return _make_coordinator(root, claim=claim.strip(), why=why.strip())
     _refuse_if_pages_here(root)
+    if embedded_lease.local_install() and not connection.store_path(root).is_file():
+        # No process guards a store of this root yet, so the vault gets a coordinator of its own, as from `init`. A
+        # root that has a store and no such coordinator belongs to a configured one: the route below asks for it.
+        embedded_lease.embed_local(root, operator=True, create=True)
     result = admission.store_mode_route(
         root,
         "store-mode release",
@@ -148,6 +182,24 @@ def apply_route(vault_root: Path, *, claim: str, why: str) -> dict:
             "vault_marker": shown.state,
             **{key: result[key] for key in ("lease", "lease_reason") if key in result},
         },
+    }
+
+
+def _make_coordinator(root: Path, *, claim: str, why: str) -> dict:
+    """Give a vault that has none its own coordinator, and continue its store under it."""
+    embedded_lease.embed_local(root, operator=True, create=True)
+    if connection.store_path(root).is_file():
+        preview = admission.adopt_local_route(root)
+        admission.adopt_local_route(root, why=why, preview_id=preview["preview_id"])
+    else:
+        # Admission takes the store in from the folder's replica.
+        admission.store_mode_route(root, "store-mode release", lambda session, token, writer: {})
+    log.info("Made a lease database for a vault that had none: %s", why)
+    return {
+        "outcome": "This vault has its own lease database now, so its pages, Records and Plans open here.",
+        "status": "released",
+        "diagnostics": {"released": claim, "why": why, "decision": None,
+                        "vault_marker": marker.read_replica(root).state},
     }
 
 

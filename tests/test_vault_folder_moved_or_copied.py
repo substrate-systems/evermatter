@@ -1,0 +1,288 @@
+"""A store vault whose folder was renamed, copied or restored opens again (make-vault-store-canonical, design D15).
+
+The first cases run the real command in an empty home, as a person would. The rest run in this process and hold what
+the take-over of a state directory must never do.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import sqlite3
+import sys
+import time
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+from test_local_store_lease import OPERATOR, Install, _new_vault, clean, install  # noqa: F401
+
+from evermatter import embedded_lease, state_paths
+from evermatter.cli_ops import OpError
+from evermatter.collection_store.connection import CollectionStoreError
+from evermatter.governance.principal import library_scope
+from evermatter.vault_store import availability, marker, mode, moved_folder, release
+
+pytestmark = [pytest.mark.timeout(400),
+              pytest.mark.skipif(sys.platform != "linux", reason="only a new vault on Linux brings its own coordinator")]
+
+COLLECTION = "0b1c2d3e-4f50-4a61-8b72-9c83ad94be05"
+MANIFEST = f"""---
+type: collection
+exomem_id: {COLLECTION}
+title: Garden log
+semantic_profile: records
+collection_version: 1
+schema_version: 1
+lifecycle: active
+storage:
+  strategy: sqlite
+  source: Items
+  format_version: 1
+item_schema:
+  natural_key: [title]
+  fields:
+    title:
+      type: string
+      required: true
+---
+# Garden log
+"""
+
+
+# --- the real command ------------------------------------------------------------------------
+
+
+def _done(ran) -> str:
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    return ran.stdout
+
+
+def _start(install: Install) -> None:  # noqa: F811
+    """A new vault with one saved page and one record."""
+    _done(install.command("init", "--vault", str(install.vault)))
+    install.save_by_command("copper kettle")
+    _done(install.command("record_memory", "--action", "create", "--manifest-path", "Records/Garden/_collection.md",
+                          "--manifest-text", MANIFEST, "--why", "start a log"))
+    _add_record(install, "tomato bed")
+
+
+def _add_record(install: Install, title: str) -> None:  # noqa: F811
+    _done(install.command("record_memory", "--action", "append", "--collection", COLLECTION,
+                          "--item", json.dumps({"title": title}), "--why", "a row"))
+
+
+def _records(install: Install) -> str:  # noqa: F811
+    return _done(install.command("record_memory", "--action", "query", "--collection", COLLECTION))
+
+
+def _page(install: Install, name: str) -> str:  # noqa: F811
+    found = _done(install.command("search_memory", f"Where is the {name}?"))
+    assert name in found.split('"next_action"')[0], found[:900]
+    return found
+
+
+def _states(install: Install) -> list[str]:  # noqa: F811
+    return sorted(path.parent.name for path in install.home.rglob("collections.sqlite"))
+
+
+def test_a_renamed_vault_folder_opens_with_its_pages_and_records(install):  # noqa: F811
+    """Defect: a renamed folder refused every command, and the way out asked for an operator token."""
+    _start(install)
+    assert _states(install) == [state_paths.vault_state_key(install.vault)]
+
+    install.vault = install.vault.rename(install.root / "renamed")
+
+    _page(install, "copper kettle")
+    assert "tomato bed" in _records(install)
+    install.save_by_command("green lamp")
+    _add_record(install, "rose bed")
+    assert _states(install) == [state_paths.vault_state_key(install.vault)], "the state did not follow the folder"
+
+
+def test_a_copied_vault_folder_opens_after_the_one_command_that_the_refusal_names(install):  # noqa: F811
+    """Defect: the only way out of a copied folder needed a coordinator's operator token."""
+    _start(install)
+    original = install.vault
+    install.vault = Path(shutil.copytree(original, install.root / "copied"))
+
+    refused = install.command("record_memory", "--action", "query", "--collection", COLLECTION)
+
+    said = refused.stdout + refused.stderr
+    assert refused.returncode != 0 and "VAULT_STORE_ELSEWHERE" in said, said
+    assert "copy" in said and "Markdown files" in said and "give up" in said, said
+    claim = said.split("--claim ")[1].split()[0]
+    _done(install.command("store-mode", "release", "--vault", str(install.vault), "--apply", "--claim", claim,
+                          "--why", "the copy goes on by itself"))
+    assert "tomato bed" in _records(install)
+    _add_record(install, "herb bed")
+    install.save_by_command("green lamp")
+    _page(install, "green lamp")
+
+    install.vault = original
+    _page(install, "copper kettle")
+    assert "herb bed" not in _records(install)
+
+    # A copy of the released copy has its Records in the replica only, with no claim to release.
+    install.vault = Path(shutil.copytree(install.root / "copied", install.root / "again"))
+    refused = install.command("record_memory", "--action", "query", "--collection", COLLECTION)
+    assert refused.returncode != 0 and "store-mode release --dry-run" in refused.stderr, refused.stderr
+    named = _done(install.command("store-mode", "release", "--vault", str(install.vault), "--dry-run"))
+    claim = named.split("--claim ")[1].split("`")[0]
+    _done(install.command("store-mode", "release", "--vault", str(install.vault), "--apply", "--claim", claim,
+                          "--why", "the second copy goes on by itself"))
+    assert "herb bed" in _records(install)
+
+
+def test_a_vault_that_lost_its_lease_database_continues_after_one_command(install):  # noqa: F811
+    """Defect: without its lease database a vault refused reads, `rollback` and `release`."""
+    _start(install)
+    database = install.state(embedded_lease.DATABASE_NAME)
+    for path in database.parent.glob(f"{embedded_lease.DATABASE_NAME}*"):
+        path.unlink()
+
+    refused = install.command("search_memory", "Where is the copper kettle?")
+
+    assert refused.returncode != 0 and "store-mode release --dry-run" in refused.stderr, refused.stderr
+    named = _done(install.command("store-mode", "release", "--vault", str(install.vault), "--dry-run"))
+    claim = named.split("--claim ")[1].split("`")[0]
+    _done(install.command("store-mode", "release", "--vault", str(install.vault), "--apply", "--claim", claim,
+                          "--why", "the lease database is gone"))
+    _page(install, "copper kettle")
+    install.save_by_command("green lamp")
+    _add_record(install, "rose bed")
+
+
+# --- what the take-over never does -----------------------------------------------------------
+
+
+@pytest.fixture
+def renamed(clean):  # noqa: F811
+    """A store vault whose folder has a new name: the folder, and its state directory under the old name."""
+    _new_vault(clean)
+    return clean.rename(clean.with_name("renamed")), state_paths.vault_state_dir(clean)
+
+
+def _refused(vault: Path) -> str:
+    with pytest.raises(CollectionStoreError) as caught:
+        availability.require_servable(vault)
+    assert caught.value.code == availability.STORE_ELSEWHERE
+    return caught.value.reason
+
+
+def test_a_folder_that_still_holds_the_vault_keeps_its_state(renamed):
+    """Prevents: a copy that takes the state away from the vault it was copied from."""
+    vault, state = renamed
+    shutil.copytree(vault, vault.with_name("vault"))
+
+    assert "copy" in _refused(vault)
+
+    assert mode.state(vault.with_name("vault")) == mode.STORE_MODE
+    assert (state / embedded_lease.DATABASE_NAME).is_file()
+
+
+@pytest.mark.parametrize("left", ["a schema without its replica", "a replica that no reader opens"])
+def test_an_old_folder_that_may_still_hold_the_vault_keeps_its_state(renamed, left):
+    """Prevents: a take-over while a folder sync has written only a part of the old folder."""
+    vault, state = renamed
+    old = Path(shutil.copytree(vault, vault.with_name("vault")))
+    replica = next(old.rglob("collections.sqlite"))
+    if left == "a schema without its replica":
+        replica.unlink()
+    else:
+        replica.write_bytes(b"not a database")
+
+    _refused(vault)
+
+    assert (state / embedded_lease.DATABASE_NAME).is_file()
+
+
+def test_a_vault_that_is_open_under_its_old_name_is_not_moved(renamed):
+    """Prevents: a state directory that moves away under the process that writes in it."""
+    vault, state = renamed
+    with closing(sqlite3.connect(state / embedded_lease.DATABASE_NAME)) as leases, leases:
+        leases.execute("UPDATE leases SET holder = 'another-window', expires_at = ?", (time.time() + 60,))
+
+    assert "Close it" in _refused(vault)
+
+    assert state.is_dir()
+    with closing(sqlite3.connect(state / embedded_lease.DATABASE_NAME)) as leases, leases:
+        leases.execute("UPDATE leases SET holder = NULL, expires_at = NULL")
+    availability.require_servable(vault)
+    assert mode.state(vault) == mode.STORE_MODE and not state.exists()
+
+
+def test_two_state_directories_with_one_claim_are_left_alone(renamed):
+    """Prevents: a guess between a state directory and a backup of it."""
+    vault, state = renamed
+    shutil.copytree(state, state.with_name("vault-backup"))
+
+    _refused(vault)
+
+    assert state.is_dir() and state.with_name("vault-backup").is_dir()
+
+
+@pytest.mark.parametrize("damaged", [True, False])
+def test_a_store_that_is_not_whole_is_not_moved(renamed, damaged):
+    """Prevents: a move that hides damage under a new name, or takes a store that its lease database does not guard."""
+    vault, state = renamed
+    if damaged:
+        with (state / "collections.sqlite").open("r+b") as store:
+            store.seek(-8192, 2)
+            store.write(b"\xff" * 8192)
+    else:
+        with closing(sqlite3.connect(state / embedded_lease.DATABASE_NAME)) as leases, leases:
+            leases.execute("UPDATE lease_collection_store_fences SET store_id = 'another-store'")
+
+    _refused(vault)
+
+    assert state.is_dir()
+
+
+def test_a_kill_between_the_two_steps_of_the_move_is_finished_by_the_next_start(renamed, monkeypatch):
+    """Prevents: a state directory that names neither path, which every later start would refuse."""
+    vault, state = renamed
+
+    class Killed(BaseException):
+        pass
+
+    def killed(source, target):
+        raise Killed
+
+    with monkeypatch.context() as patched:
+        patched.setattr(moved_folder.os, "rename", killed)
+        with pytest.raises(Killed):
+            availability.require_servable(vault)
+    assert state.is_dir()
+
+    availability.require_servable(vault)
+
+    assert mode.state(vault) == mode.STORE_MODE and not state.exists()
+
+
+def test_an_install_with_lease_settings_takes_nothing_over_and_keeps_its_refusal(renamed, monkeypatch):
+    """Holds: a configured coordinator's answers, whose remedy names the operator token."""
+    vault, state = renamed
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:1")
+
+    assert OPERATOR in _refused(vault)
+
+    assert state.is_dir()
+
+
+def test_release_makes_no_coordinator_beside_a_store_that_another_one_guards(renamed, monkeypatch):
+    """Prevents: a terminal without the service's lease settings that gives the vault a second authority."""
+    vault, state = renamed
+    availability.require_servable(vault)
+    embedded_lease.reset_local_for_tests()
+    database = embedded_lease.database_path(vault)
+    database.unlink()
+    claim = marker.view(vault).here.claim
+
+    with library_scope(), pytest.raises(OpError) as caught:
+        release.apply_route(vault, claim="another-claim", why="a wrong id")
+
+    assert caught.value.code == "VAULT_STORE_RELEASE_PAGES_HERE" and not database.exists()
+    with library_scope():
+        assert release.dry_run(vault)["diagnostics"]["claim"] == claim
+    assert not database.exists(), "a preview made a coordinator"

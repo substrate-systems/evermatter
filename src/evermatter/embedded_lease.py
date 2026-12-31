@@ -14,16 +14,18 @@ operator routes.
 sidecar coordinator has no place and a shared one would join tenants' fences. The vault id is the
 cell id. A new process waits out its predecessor's lease, at most one TTL, and never forces a release.
 
-**A local install** (`embed_local`). Only `init` of a new vault on Linux creates the database, and it draws a
-random vault id. The store's fence row records that id, and every later process reads it back from
-there, so no setting has to carry it and no two vaults share one. An install whose environment names
-a coordinator embeds nothing. Several processes of one person write such a vault: the service, a
-stdio server for each open chat, a command. They ask each other for the lease (`LeasePeers`).
+**A local install** (`embed_local`). Only `init` of a new vault on Linux and an owner's `store-mode release` create
+the database, and they draw a random vault id. The database records that id with the vault's folder (`OwnVault`)
+before a store has a fence in it, and every later process reads it back from there, so no setting has to carry it
+and no two vaults share one. An install whose environment names a coordinator embeds nothing. Several processes of
+one person write such a vault: the service, a stdio server for each open chat, a command. They ask each other for
+the lease (`LeasePeers`).
 """
 
 from __future__ import annotations
 
 import atexit
+import json
 import logging
 import os
 import secrets
@@ -75,26 +77,49 @@ def database_path(vault_root: Path) -> Path:
     return state_paths.vault_state_dir(vault_root) / DATABASE_NAME
 
 
-def fenced_vault(database: Path, *, for_export: bool = False) -> str | None:
-    """Return the sole vault id, or None for a database with no fence.
-
-    An offline Cloud export can use its own id on its private copy. A live local vault must never
-    accept another authority merely because the existing fence could not be read.
-    """
+def fenced_vaults(database: Path) -> list[str]:
+    """The vault ids that have a store fence in ``database``: none for a database that does not exist."""
     if not database.exists():
-        return None
+        return []
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as reader:
+        if not _has_table(reader, "lease_collection_store_fences"):
+            return []  # an `init` that was killed while it made the database
+        return [row[0] for row in reader.execute("SELECT vault_id FROM lease_collection_store_fences ORDER BY vault_id")]
+
+
+def _has_table(reader: sqlite3.Connection, name: str) -> bool:
+    return reader.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone() is not None
+
+
+def fenced_vault(database: Path, *, configured: str | None = None, for_export: bool = False) -> str | None:
+    """Return the vault id that the vault's own lease database answers for, or None for a database with none.
+
+    The database says which vault it was made for. It can hold the fences of other vaults too, because its owner
+    may run one coordinator over it for all of them, so ``configured``, the id in the lease settings, decides where
+    the database does not say. An offline Cloud export can use its own id on its private copy. A live local vault
+    must never accept another authority merely because the existing fence could not be read.
+    """
     try:
-        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as reader:
-            rows = reader.execute("SELECT vault_id FROM lease_collection_store_fences LIMIT 2").fetchall()
+        rows = fenced_vaults(database)
+        own = None if for_export else own_vault(database)
     except sqlite3.Error as error:
         if for_export and isinstance(error, sqlite3.OperationalError):
             return None
         raise _refusal(OTHER_AUTHORITY, f"Could not read the vault's lease database at {database}.") from error
-    if len(rows) > 1:
-        if for_export:
-            return None
-        raise _refusal(OTHER_AUTHORITY, f"More than one vault has a fence in {database}.")
-    return rows[0][0] if rows else None
+    if own is not None:
+        return own.vault_id
+    if len(rows) < 2:
+        return rows[0] if rows else None
+    if for_export:
+        return None
+    if configured in rows:
+        return configured
+    raise _refusal(
+        OTHER_AUTHORITY,
+        f"The lease database at {database} serves several vaults and "
+        + (f"none of them is {configured}, the EVERMATTER_WRITER_LEASE_VAULT_ID of this process. " if configured
+           else "does not say which one this is. ")
+        + f"Set EVERMATTER_WRITER_LEASE_VAULT_ID to this vault's own id, one of {', '.join(rows)}.")
 
 
 def embed(role: str, vault_root: Path, *, operator: bool = False,
@@ -209,6 +234,39 @@ def wait_for_predecessor(config: writer_lease.LeaseConfig) -> None:
 
 # --- a local install ---------------------------------------------------------------------
 
+#: The shared-state key under which a lease database records the one local vault that it was made for.
+_OWN_VAULT = "own-vault"
+
+
+@dataclass(frozen=True)
+class OwnVault:
+    """The local vault that a lease database was made for: its id, and the folder that it was last opened in."""
+
+    vault_id: str
+    folder: Path
+
+
+def own_vault(database: Path) -> OwnVault | None:
+    """The vault that ``database`` was made for, or None: a Cloud cell's database does not say, nor does a shared one."""
+    if not database.exists():
+        return None
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as reader:
+        if not _has_table(reader, "shared_state"):
+            return None
+        row = reader.execute("SELECT value FROM shared_state WHERE namespace = ? AND collection = '' AND key = ?",
+                             (_NAMESPACE, _OWN_VAULT)).fetchone()
+    if row is None:
+        return None
+    value = json.loads(row[0])
+    return OwnVault(value["vault_id"], Path(value["folder"]))
+
+
+def _record_own_vault(database: Path, vault: OwnVault) -> None:
+    from .lease_coordinator import SQLiteStateStore
+
+    SQLiteStateStore(database).put(
+        _NAMESPACE, None, _OWN_VAULT, {"vault_id": vault.vault_id, "folder": str(vault.folder)}, None)
+
 
 @dataclass(frozen=True)
 class _Local:
@@ -228,21 +286,46 @@ _LOCAL_LOCK = threading.Lock()
 _EMBEDDED_BY = "EVERMATTER_WRITER_LEASE_EMBEDDED_BY"
 
 
+def local_install() -> bool:
+    """Whether a vault of this process has, or may have, its own coordinator: nothing else grants its lease here."""
+    if _LOCAL is not None:
+        return True
+    if not _may_embed_local():
+        return False
+    _drop_inherited()
+    return not _names_a_coordinator()
+
+
+def _may_embed_local() -> bool:
+    from . import read_door
+    from .collection_store import capability
+
+    return not (cloud_cell.cloud_mode_enabled() or read_door.in_door()
+                or capability.vault_store_migration_platform_refusal() is not None)
+
+
+def _drop_inherited() -> None:
+    if (owner := os.environ.get(_EMBEDDED_BY)) is not None and owner != str(os.getpid()):
+        _forget_lease_authority()
+
+
+def _names_a_coordinator() -> bool:
+    return any(os.environ.get(name, "").strip()
+               for name in ("EVERMATTER_WRITER_LEASE_URL", "EVERMATTER_WRITER_LEASE_TOPOLOGY"))
+
+
 def embed_local(vault_root: Path, *, operator: bool = False, create: bool = False) -> bool:
     """Give this process of a local install the coordinator that its vault was created with.
 
     Returns whether the process has it. It has none in a Cloud cell, in a read door, on a platform that no
     new vault enters store mode on, where the environment names a coordinator, and where the vault has no
     such database: a vault on files, or one whose own coordinator this process was not told about. Those
-    keep exactly the answers they had. ``create`` is for ``init`` alone, which makes the database. An
-    implicit creation would give a store that another coordinator guards a second authority.
+    keep exactly the answers they had. ``create`` is for ``init`` and for the owner's release of a store claim,
+    which make the database. An implicit creation would give a store that another coordinator guards a second
+    authority.
     """
     global _EMBEDDED, _LOCAL
-    from . import read_door
-    from .collection_store import capability
-
-    if (cloud_cell.cloud_mode_enabled() or read_door.in_door()
-            or capability.vault_store_migration_platform_refusal() is not None):
+    if not _may_embed_local():
         return False
     database = database_path(vault_root)
     with _LOCAL_LOCK:
@@ -255,17 +338,19 @@ def embed_local(vault_root: Path, *, operator: bool = False, create: bool = Fals
                     or os.environ.get("EVERMATTER_WRITER_LEASE_REPLICA_ID") != _LOCAL.replica_id):
                 raise _refusal(OTHER_AUTHORITY, "The lease settings changed while the vault was open. Restart Evermatter.")
             return True
-        if (owner := os.environ.get(_EMBEDDED_BY)) is not None and owner != str(os.getpid()):
-            _forget_lease_authority()
-        if (os.environ.get("EVERMATTER_WRITER_LEASE_URL", "").strip()
-                or os.environ.get("EVERMATTER_WRITER_LEASE_TOPOLOGY", "").strip()):
+        _drop_inherited()
+        if _names_a_coordinator():
             _require_same_authority(database)
             return False
-        vault_id = fenced_vault(database)
+        vault_id = fenced_vault(database, configured=os.environ.get("EVERMATTER_WRITER_LEASE_VAULT_ID"))
         if vault_id is None:
             if not create:
                 return False
             vault_id = f"local-{secrets.token_hex(16)}"
+        own = OwnVault(vault_id, state_paths.resolved_vault_path(vault_root))
+        if own_vault(database) != own:
+            # Before the store gets its fence, so an `init` that a kill ends here is finished under the same id.
+            _record_own_vault(database, own)
         # A preference or an idle release would move the lease for no process that asked (`LeasePeers`).
         for name in ("EVERMATTER_WRITER_LEASE_PREFERRED", "EVERMATTER_WRITER_LEASE_IDLE_SECONDS"):
             os.environ.pop(name, None)
@@ -364,7 +449,7 @@ def _require_same_authority(database: Path) -> None:
     configured one proves that it opens the same database by answering a random value that this process wrote
     there. A coordinator that cannot answer now may grant a lease later, so the owner must retry the check.
     """
-    vault_id = fenced_vault(database)
+    vault_id = fenced_vault(database, configured=os.environ.get("EVERMATTER_WRITER_LEASE_VAULT_ID", "").strip())
     if vault_id is None:
         return
     from .lease_coordinator import SQLiteStateStore

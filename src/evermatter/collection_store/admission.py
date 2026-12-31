@@ -1253,7 +1253,8 @@ def coordination_required(operation):
     return CollectionStoreError(
         COORDINATION_REQUIRED, f"{operation} needs writer-lease coordination, and EVERMATTER_WRITER_LEASE_URL is not "
         "set in this process's environment; run it with the service's lease environment, or, where no "
-        f"coordinator exists, {COORDINATION_SETUP}")
+        f"coordinator exists, {COORDINATION_SETUP}. A vault that never had lease settings has lost its own lease "
+        "database: `evermatter store-mode release --dry-run` names the command that makes a new one")
 
 
 def enrollment_required():

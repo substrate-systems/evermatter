@@ -30,6 +30,17 @@ def unavailable():
     return OpError("COLLECTION_STORE_UNAVAILABLE", "collection ownership is unavailable", "Retry shortly.")
 
 
+def unadmitted():
+    """The refusal of collections that this folder has only as a replica, on a host without a coordinator."""
+    from ..cli_ops import OpError
+
+    return OpError(
+        "COLLECTION_STORE_UNAVAILABLE",
+        "This folder is a copy, so its Records and Plans are not open on this computer yet.",
+        "Set the lease settings if this vault has a configured coordinator. Otherwise run "
+        "`evermatter store-mode release --dry-run`, which names the command that opens them here.")
+
+
 def _manager(root):
     from ..writer_lease import active_manager, get_manager
     from .runtime import _SERVED, _SERVING
@@ -326,7 +337,7 @@ def _canonical(root, conn, placement, recorded, *, private=False, restored=None,
 
         manager = manager or _manager(root)
         if manager.client is None:
-            raise unavailable()
+            raise unavailable() if restored is None else unadmitted()
         if private:
             fence = _coordinator_fence(manager.client)
         else:

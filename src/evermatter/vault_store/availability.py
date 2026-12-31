@@ -42,6 +42,10 @@ ELSEWHERE_REASON = (
     "The vault's replica says another state root holds this vault's pages in the collection store, "
     "so a file-mode service here would write Markdown beside them."
 )
+ELSEWHERE_REASON_LOCAL = (
+    "This folder is a copy, or its saved state is gone: another folder or computer holds this vault's pages in "
+    "its own store."
+)
 
 
 def elsewhere_remedy(order) -> str:
@@ -64,6 +68,16 @@ def elsewhere_remedy(order) -> str:
             "so `evermatter store-mode release` is not available: use a build that reads it."
         )
     claim = LEGACY_CLAIM if order.decision is None else order.decision.id
+    if embedded_lease.local_install():
+        return (
+            "To use the vault there, open it there. To use it here, close every Evermatter window and service of "
+            f"this vault and run `evermatter store-mode release --apply --claim {claim} --why REASON`. This folder "
+            "then works from its Markdown files, which hold the pages up to the last write that reached them. You "
+            "give up what the other place saved and did not write to these files, and if both places share this "
+            "folder, the other one stops opening the vault. If this vault has a configured coordinator, set its "
+            f"lease settings and EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN first, or run {ROLLBACK} on the state "
+            "root that holds the store."
+        )
     return (
         f"{start} If that root is gone, stop every service, set "
         "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN and run "
@@ -73,9 +87,8 @@ def elsewhere_remedy(order) -> str:
 
 def elsewhere_error(order) -> connection.CollectionStoreError:
     """The refusal for a root that another root's store claim stands against."""
-    return connection.CollectionStoreError(
-        STORE_ELSEWHERE, f"{ELSEWHERE_REASON} {elsewhere_remedy(order)}"
-    )
+    reason = ELSEWHERE_REASON_LOCAL if embedded_lease.local_install() else ELSEWHERE_REASON
+    return connection.CollectionStoreError(STORE_ELSEWHERE, f"{reason} {elsewhere_remedy(order)}")
 
 
 def require_supported_lease() -> None:
@@ -150,9 +163,14 @@ def require_servable(vault_root: Path, *, operator: bool = False) -> None:
     An unreadable decision needs a compatible build. File mode warns about an
     interrupted mode change and checks whether another root holds the store. A
     vault with its own coordinator gets it in both modes, because its collection
-    store stays under the fence after a rollback of its pages.
+    store stays under the fence after a rollback of its pages. Such a vault whose
+    folder a person renamed gets its state directory at the new path first.
     """
+    from . import moved_folder
+
     embedded_lease.embed_local(vault_root, operator=operator)
+    if not mode.store_mode_active(vault_root) and moved_folder.take_over(vault_root):
+        embedded_lease.embed_local(vault_root, operator=operator)
     if not mode.store_mode_active(vault_root):
         inconsistency = marker_inconsistency(vault_root)
         if inconsistency is not None:
