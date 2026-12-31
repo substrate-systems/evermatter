@@ -243,15 +243,18 @@ def _commit_offline(vault_root: Path, operation: str, change_of) -> dict:
     or None when there is nothing to commit.
     """
     from .collection_store import admission
-    from .vault_store import read, write
+    from .vault_store import folder_side, read, write
+
+    root = Path(vault_root).resolve()
 
     def step(_session, _token, writer) -> None:
         with read.snapshot(vault_root) as view:
             change = change_of(view)
         if change is not None:
             write.commit(writer, change)
+            folder_side.write_owner_step(root, writer)
 
-    return admission.store_mode_route(Path(vault_root).resolve(), operation, step)
+    return admission.store_mode_route(root, operation, step)
 
 
 def scaffold_folders() -> tuple[str, ...]:

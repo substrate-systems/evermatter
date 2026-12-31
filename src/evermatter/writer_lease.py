@@ -109,6 +109,7 @@ from .privacy_log import content_private_logging_enabled
 
 if TYPE_CHECKING:
     from .collection_store.runtime import StoreServer
+    from .vault_store.folder_side import FolderSide
     from .vocabulary.registry import RegistrySpec
 
 _COORDINATOR_USER_AGENT = (
@@ -7308,6 +7309,8 @@ class LeaseManager:
         self._peer_draining = False
         self._peer_closing = False
         self._peer_requests = 0
+        # Set where a process that shares its lease serves the store.
+        self._folder_side: FolderSide | None = None
 
     def _record_coordinator_error(self, code: str) -> None:
         self._last_coordinator_error = (code, time.monotonic())
@@ -11434,6 +11437,9 @@ class LeaseManager:
                 self._record_lease_op("renew", "error")
 
     def close(self, *, deadline=None, cancelled=None, drain_views=True) -> None:
+        folder, self._folder_side = self._folder_side, None
+        if folder is not None:
+            folder.stop()  # it writes files under the lease that this close hands back
         if self._peers is not None:
             # A peer handoff may already be flushing on the renewer. Do not stop its coordinator under it.
             if deadline is None:
@@ -12004,6 +12010,8 @@ def _busy_write_intake(
                 turn = nullcontext()
                 if injected and embedded_lease.shares_lease():
                     manager = get_manager()
+                    if manager._folder_side is not None:
+                        manager._folder_side.take_in()
                     turn = manager.peer_read() if _invocation_reads_only(command, kwargs) else manager.peer_request()
                 with turn:
                     return _serve(command, injected, kwargs, proof)
@@ -13916,10 +13924,15 @@ def start_server_lifecycle(*, serve_collection_store: bool = True) -> LeaseManag
 def serve_vault_collection_store(manager: LeaseManager) -> None:
     """Serve the vault's collection store, if its marker routes any collection to one (S1)."""
     try:
+        from . import embedded_lease
         from .collection_store import runtime as store_runtime
         from .vault import resolve_vault
+        from .vault_store import folder_side
 
-        store_runtime.serve(resolve_vault(), manager)
+        root = resolve_vault()
+        store_runtime.serve(root, manager)
+        if embedded_lease.shares_lease():
+            manager._folder_side = folder_side.of(root, manager, service=True)
     except Exception:  # noqa: BLE001 - file collections serve regardless; store routes refuse
         logger.warning("collection store serving did not start", exc_info=True)
 
@@ -13931,28 +13944,33 @@ def serve_own_store(vault_root: Path) -> None:
     """Serve the vault's store from a command or the terminal UI, whose process starts no service.
 
     Only a serving process writes a store. A vault with its own coordinator has no service to send a save to, so
-    each of its processes serves the store and takes its turn (`LeaseManager.peer_request`). A process with a
-    configured coordinator returns at once, and its save still refuses in favour of the service.
+    each of its processes serves the store and takes its turn (`LeaseManager.peer_request`), and keeps the vault
+    folder and the store together (`folder_side`). A process with a configured coordinator returns at once, and its
+    save still refuses in favour of the service.
     """
     from . import embedded_lease
 
     if not embedded_lease.shares_lease():
         return
     from .collection_store import runtime as store_runtime
+    from .vault_store import folder_side
 
     # The terminal UI runs its commands on several threads; a second one waits until the store is served.
     with _OWN_STORE_LOCK:
         manager = get_manager()
-        if manager._serves_collection_store:
-            return
-        manager._serves_collection_store = True
-        try:
-            manager.start_renewer()
-            store_runtime.serve(vault_root, manager)
-        except BaseException:
-            _stop_serving(manager)
-            raise
-        atexit.register(_stop_serving, manager)
+        if not manager._serves_collection_store:
+            manager._serves_collection_store = True
+            try:
+                manager.start_renewer()
+                store_runtime.serve(vault_root, manager)
+                manager._folder_side = folder_side.of(vault_root, manager)
+            except BaseException:
+                _stop_serving(manager)
+                raise
+            atexit.register(_stop_serving, manager)
+        folder = manager._folder_side
+    if folder is not None:
+        folder.take_in()
 
 
 def stop_server_lifecycle() -> None:

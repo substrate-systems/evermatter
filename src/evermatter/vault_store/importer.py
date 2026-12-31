@@ -373,7 +373,7 @@ class Importer:
             self._derive_media(report)
         return report
 
-    def sweep(self, *, on_listing: Callable[..., None] | None = None) -> ImportReport:
+    def sweep(self, *, on_listing: Callable[..., None] | None = None, upkeep: bool = True) -> ImportReport:
         """Hash every file that the store owns and settle what differs from the store's records.
 
         A file whose walk shows the version that an earlier sweep hashed (identity, size,
@@ -385,6 +385,8 @@ class Importer:
         missing only when the walk that looked for it was whole: a folder or file that the walk
         could not read leaves its paths as they are. ``on_listing`` hears of each owned folder's listing
         (``ownership.iter_owned``), which the listing cache compares with what it holds.
+        Without ``upkeep`` it only settles what a person changed, so a vault with no change costs no commit: the
+        media text, the name advice and the record of the sweep are left to the next service.
         """
         report = ImportReport()
         skipped: list[ownership.Skipped] = []
@@ -454,6 +456,8 @@ class Importer:
             left_before = set(report.unjudged)
             self._sweep_unowned(filesystem, report)
             self._refresh_noted(report)
+            if not upkeep:
+                return report
             if report.unjudged.keys() <= left_before:
                 # A sweep that left an unowned file unjudged leaves the record of the last complete
                 # one, which is still the oldest that any unowned row can be.

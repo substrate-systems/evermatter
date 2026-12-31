@@ -1010,13 +1010,16 @@ def store_mode_write(vault_root, operation, work, *, operator=False):
     binary record in the store, and a file that the store does not hold through the native file writer. The
     committed result stands without the hand-back's publication, so a held publication is reported on it.
     """
+    from ..vault_store import folder_side
     from .preview import offline_owner
 
     root = Path(vault_root).resolve()
 
     def step(session, _token, writer):
         with offline_owner(root, writer, production=session.production):
-            return work()
+            result = work()
+        folder_side.write_owner_step(root, writer)
+        return result
 
     return store_mode_route(root, operation, step, operator=operator, report_held_publication=True)
 
