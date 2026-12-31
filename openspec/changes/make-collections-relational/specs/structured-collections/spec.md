@@ -159,3 +159,12 @@ A revise SHALL add, change or remove a field's `unit`, or give a unit to a field
 #### Scenario: An empty field takes a unit
 - **WHEN** a revise adds unit `gram` to a field that never stored a value
 - **THEN** the revise is stored, and a later `{value: 0.002, unit: "kg"}` stores 2
+
+### Requirement: An ordered filter leaves out a row without a value
+
+A `filters` predicate `gt`, `gte`, `lt` or `lte`, and a `date_from` or `date_to` bound on the date column that the query uses, SHALL NOT match a row whose field is missing, null or empty text. `missing` SHALL still select such a row. The Python and the native reader SHALL answer alike.
+
+#### Scenario: What is due by a day
+- **WHEN** a query asks for rows with `due` at most `2026-03-01`, and one row has that date, one a later date and one no date
+- **THEN** only the row with that date is returned
+- **AND** `missing` on `due` returns only the row without a date

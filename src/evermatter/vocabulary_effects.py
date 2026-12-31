@@ -18,6 +18,7 @@ from typing import Any
 import yaml
 
 from . import (
+    bounded_yaml,
     entity_types,
     memory_refs,
     note_types,
@@ -134,13 +135,13 @@ def _yaml_image(image: CanonicalWriteImage, value: bytes | None) -> dict[str, An
     if text is None:
         return None
     try:
-        node = yaml.compose(text)
+        node = bounded_yaml.compose(text)
     except yaml.YAMLError:
         return None
     if not _unique_yaml_keys(node):
         return None
     try:
-        parsed = yaml.safe_load(text)
+        parsed = bounded_yaml.safe_load(text)
     except yaml.YAMLError:
         return None
     return parsed if isinstance(parsed, dict) else None

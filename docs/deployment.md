@@ -1301,7 +1301,15 @@ not turn the vault's summary collections back on.
 
 ### Store mode for vault pages
 
-New vaults start in file mode. An owner can opt in with `evermatter store-mode migrate`.
+On Linux and macOS a new vault starts in store mode when `evermatter init` runs with the operator credential and
+a loopback lease coordinator that answers. Otherwise it starts in file mode. A managed upgrade moves a file-mode vault to store mode after a
+complete backup. That needs the operator credential in `operator.env` and a configured backup: without a
+configured backup, the vault stays in files. It also stays in files when another check refuses, or when you pass
+`--decline-store-migration` to `scripts/upgrade.sh`. To keep a vault in files for good, set
+`EVERMATTER_KEEP_VAULT_IN_FILES=1` in `service.env`, and for `init` in its own environment. `init` also leaves a new
+vault in files when its lease settings already serve another vault: give each vault its own
+`EVERMATTER_WRITER_LEASE_VAULT_ID`. On Windows every vault stays in file mode. An owner can
+also move a vault with `evermatter store-mode migrate`, or return with `evermatter store-mode rollback`.
 Store mode uses SQLite as the source for vault pages and indexes. The service
 projects the stored pages back to Markdown. Migration has been tested on
 Linux. Windows migration awaits NTFS acceptance.
@@ -2169,6 +2177,22 @@ Two consequences follow:
   multilingual fixture this reranking can put a same-language look-alike above
   the English answer. This is an open gap.
 - A Japanese query written mostly in kanji reads as Han and is reranked.
+
+## Reading public pages
+
+With a key of [ScrapeCreators](https://scrapecreators.com), an agent can read public posts, comments, videos and
+profiles that a plain fetch does not get. Put the key in `EVERMATTER_SCRAPECREATORS_API_KEY` and restart the server.
+Without a key the tool `read_public_page` is not listed.
+
+- The service gets the address or the words of each read. It gets nothing from your vault.
+- One read costs one credit of your key. Finding a read, opening a kept reply and repeating a read while its reply
+  is kept cost nothing. Replies are kept for up to six hours. The oldest go first if the cache fills.
+- A personal server makes at most 500 reads in a calendar month (UTC). To change that, set
+  `EVERMATTER_PUBLIC_PAGE_READS_A_MONTH` to a whole number above 0 and restart the server.
+- An agent can ask for only the passages of a long reply that hold some words. That is free while the reply is kept.
+- To turn a site off, set its host to `off` in `EVERMATTER_LINK_ACQUISITION`, for example `{"hosts": {"reddit.com": "off"}}`.
+- Agents see neither the key nor the balance. When the service refuses the key or its credits are used up, the tool
+  says so, and names the setting.
 
 ## Words on pictures
 

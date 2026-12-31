@@ -2341,7 +2341,7 @@ def test_a_compact_update_names_the_relations_it_loses_without_asking_to_send_th
         )
 
     assert result["relations_dropped"] == [{"kind": "contradicts", "target": "[[Other]]"}]
-    assert "compact observation, which carries no relations" in result["outcome"]
+    assert "compact observation, which has no `relations:` line" in result["outcome"]
     assert "contradicts: [[Other]]" in result["outcome"]
     assert "`relations`" not in result["outcome"]
 

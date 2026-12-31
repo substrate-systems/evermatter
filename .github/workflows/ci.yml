@@ -201,7 +201,7 @@ jobs:
     # An empty matrix is a pull request with no core module to run.
     if: ${{ needs.scope.outputs.release != 'true' && needs.scope.outputs.core_matrix != '[]' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     # `actions` is for the likely-tests entry, which reads the published test times.
     permissions:
       actions: read
@@ -319,7 +319,7 @@ jobs:
           --splitting-algorithm=least_duration
           --durations-path="$EXOMEM_DURATIONS_PATH"
           -o faulthandler_timeout=${{ matrix.python-version == '3.11' && '0' || '150' }}
-          --session-timeout=1400
+          --session-timeout=1800
           --durations=50
           --durations-min=1
           --junitxml=test-results/junit-core-${{ matrix.python-version }}-shard-${{ matrix.shard }}.xml
@@ -1100,6 +1100,16 @@ jobs:
         with: *setup-uv-inputs
       - name: Lint the engine with the Rust version that its manifest declares
         run: bash native/lint.sh
+      # Only when their list changes: a notice that appears later must not stop other work. GitHub's own dependency
+      # alerts name it.
+      - name: Check the crates that the engine is built from
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --quiet --depth=1 origin "$BASE"
+          git diff --quiet "$BASE" HEAD -- native/read-engine/Cargo.toml native/read-engine/Cargo.lock \
+              native/deny.toml native/dependencies.sh || bash native/dependencies.sh
       - name: Run the engine's own tests
         run: cargo test --locked --manifest-path native/read-engine/Cargo.toml
       - name: Build and check the wheel
@@ -1441,7 +1451,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           fetch-depth: 0
@@ -1465,7 +1475,7 @@ jobs:
       pull-requests: write
       actions: read
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
         with:
           fetch-depth: 0

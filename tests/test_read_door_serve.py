@@ -7,6 +7,7 @@ the test's own, then lets the change land.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sqlite3
@@ -17,7 +18,9 @@ from types import SimpleNamespace
 
 import pytest
 from test_browse_listing_pages import _deny_unrelated_folder_to_owner
+from test_read_door_on import on  # noqa: F401
 from test_vault_store_availability import LEASE_ENV, _enter_store_mode
+from test_vault_store_rederive import settle_to_the_end
 
 from evermatter import (
     access,
@@ -122,13 +125,15 @@ def ask(vault, tmp_path, monkeypatch):
     monkeypatch.setattr(read_door_release, "read", fake_store_evidence)
 
     def asked(name, arguments, reply, records=(), meanwhile=lambda: None, before_append=lambda: None, spare=60,
-              shadow=False, sampled=False, confirms=False, intents=()):
+              shadow=False, sampled=False, confirms=False, intents=(), refusal=None):
         with principal.request_scope(principal.owner_principal(surface="mcp")):
             answer = reply(ready[name]) if callable(reply) else reply
 
             def request(_operation, args, **frame):
                 frames.append({"args": args, **frame})
                 meanwhile()
+                if refusal is not None:
+                    return read_engine_client.EngineReply("not_served", refusal, None)
                 return read_engine_client.EngineReply(
                     "served", None, answer, records=list(records), intents=list(intents))
 
@@ -182,6 +187,56 @@ def test_a_reply_of_the_engine_leaves_scrubbed_and_receipted(door):
     way, reply, receipts = door()
     assert way == "served" and "# Deploy" in str(reply) and "abcdef0123456789" not in str(reply)
     assert len(receipts) == 1
+
+
+def test_an_engine_refusal_for_linked_pages_goes_back_to_the_worker(on, door, vault, monkeypatch):  # noqa: F811
+    """Catches a page with stored links whose reply the caller gets without them, once the engine has refused it."""
+    from test_read_door_on import mcp
+
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.vault_store import relationships, write
+
+    for name in LEASE_ENV:
+        monkeypatch.delenv(name, raising=False)
+    _enter_store_mode(vault)
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(vault, handle)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Link the two pages.",
+            puts=(write.PagePut(PAGE, b"---\ntype: insight\ntitle: Ship\n---\n\n# Ship\n\n- [rule] Ship on Friday. ^ship\n"),),
+            relationship_change=relationships.Change(
+                actor="owner", identities=(relationships.UnitIdentity("ship", PAGE, "ship"),),
+                added=(relationships.Relationship("ship-link", "ship", "supports", target_page_path=OTHER),),
+            ),
+        ))
+        # The links are read only once the store has recorded the running parser.
+        settle_to_the_end(vault, writer)
+    way, reply, receipts = door(OTHER, refusal="link_page")
+    assert (way, reply, receipts) == ("link_page", None, [])
+
+    command = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    from_the_worker = []
+
+    def engine(attempt):
+        attempt.reason, refused, _ = door(OTHER, refusal="link_page")
+        return refused
+
+    def worker():
+        with principal.request_scope(principal.owner_principal(surface="mcp")):
+            from_the_worker.append(writer_lease.invoke_command(command, vault, path=OTHER))
+        return mcp(from_the_worker[-1])
+
+    async def scenario():
+        async with on:
+            on.engine, on.worker = engine, worker
+            worker()
+            # `read` asserts that the caller gets this reply, whole.
+            assert await on.read(gets=from_the_worker[0]) == "link_page"
+            assert on.in_door == on.in_worker == ["read_page"]
+
+    asyncio.run(scenario())
+    incoming = from_the_worker[-1]["stored_links"]["incoming"]
+    assert (incoming["total"], incoming["items"][0]["source_path"]) == (1, PAGE)
 
 
 @pytest.mark.parametrize(("stop", "reason"), [
@@ -761,6 +816,29 @@ def _shorten_unrelated_folder_for_owner(vault):
     rule.write_text(rule.read_text(encoding="utf-8").replace("ceiling: 0", f"ceiling: {egress.RELEASE_FLOOR}"), encoding="utf-8")
 
 
+@pytest.mark.parametrize("why", ["warming citation", "correction hop"])
+def test_a_page_released_in_part_goes_back_without_a_mark_that_only_the_door_has(ask, vault, why):
+    """Catches a hand-back that counts as a page which only the door kept back, while the worker shows the same page."""
+    asked = PAGE if why == "warming citation" else OTHER
+
+    def read(rule):
+        def reply(command):
+            shown = command.leaf(vault, path=asked)
+            return {**shown, "cited_by": {"state": "warming"}} if asked == PAGE else shown
+
+        intents = [] if asked == PAGE else [{"kind": "correction_check", "path": PAGE}]
+        way, _, receipts = ask("read_memory", {"path": asked}, reply, [{"path": path} for path in {asked, PAGE}],
+                               meanwhile=lambda: rule(vault), intents=intents, sampled=True)
+        return way, receipts, ask.attempts[-1].kept_back
+
+    assert read(_shorten_unrelated_folder_for_owner) == ("released_in_part", [], {})
+    marks = _workers_marks(vault, PAGE)
+    assert not any(mark.startswith(f"{read_door.WITHHELD}:") for mark in marks), "the worker shows this page"
+    way, receipts, kept_back = read(_deny_unrelated_folder_to_owner)
+    assert (way, receipts, list(kept_back.values())) == ("withheld", [], ["withheld $.records[]"])
+    assert kept_back.keys() <= _workers_marks(vault, PAGE), "both keep back a page that may not leave at all"
+
+
 @pytest.mark.parametrize("stored", [False, True], ids=["files", "store"])
 @pytest.mark.parametrize(("rule", "closes"), [
     (None, False), (_exclude_unrelated_folder, True), (_deny_unrelated_folder_to_owner, True),
@@ -1018,6 +1096,23 @@ def test_a_query_waits_for_the_saves_of_its_login_and_python_answers_when_they_t
     assert ask("record_memory", QUERY, reply, spare=0)[0] == "saves_pending" and ask.frames == []
     runtime_state.vault_file(runtime_state.SAVES_FILE, vault).unlink()
     assert ask("record_memory", QUERY, reply)[0] == "saves_unknown"
+
+
+@pytest.mark.parametrize(("arguments", "way"), [
+    ({"action": "inspect"}, "full_list"), ({"action": "inspect", "collection": CID}, "args_unported"),
+    ({"action": "query", "query": {"version": 1, "sql": "SELECT 1"}}, "args_unported_query"),
+    ({"action": "query", "query": {"version": 1, "describe": {}}}, "args_unported_query"),
+    ({"action": "find_title", "title": "Gannet", "continuation": "c1.junk"}, "title_names"),
+    ({**QUERY, "limit": 0, "expand_children": False}, "it took a place"),
+])
+def test_a_query_that_the_engine_never_answers_does_not_wait(ask, monkeypatch, arguments, way):
+    """Catches a caller who waits for a save, a place and the engine, only to be sent to the worker."""
+    def slot(*_args, **_how):
+        raise read_door_serve.Pass("it took a place")
+
+    monkeypatch.setattr(read_door_serve, "_slot", slot)
+    # The server hands over each published default too.
+    assert ask("record_memory", {**read_door_serve._defaults("record_memory"), **arguments}, {})[0] == way
 
 
 def test_a_read_during_which_the_lease_coordinator_fails_is_counted_under_its_name(ask):

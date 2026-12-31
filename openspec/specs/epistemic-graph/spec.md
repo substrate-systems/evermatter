@@ -322,7 +322,8 @@ The batched relation-review queue SHALL assemble activation eligibility, coverag
 
 #### Scenario: Small queue limit does bounded work at vault scale
 - **WHEN** a current graph represents 3,600 eligible synthetic pages and the relation queue requests five source groups
-- **THEN** candidate assembly uses one graph snapshot and a bounded number of indexed queries independent of the page count
+- **THEN** candidate assembly uses one graph snapshot and a fixed number of indexed queries, beside one key-ordered query for each block of 500 pages that lists the pages
+- **AND** a block query visits only the rows of its own block
 - **AND** it performs zero full-vault Markdown parses and zero corpus cosine searches
 
 #### Scenario: Concurrent mutations do not serialize the queue read
@@ -339,6 +340,11 @@ The batched relation-review queue SHALL assemble activation eligibility, coverag
 - **WHEN** an unchanged synthetic corpus is evaluated by the pre-change deterministic generators and by the graph-native batch
 - **THEN** every candidate's public evidence object, stable ref, signal version, fingerprint, ordering, and dismissal visibility are byte-for-byte equivalent
 - **AND** a body-wikilink candidate retains its authored target spelling and first-occurrence behavior while its public evidence remains exactly `source_path` plus `target`
+
+#### Scenario: A read that was cut short says why
+- **WHEN** the time of the call ends before the queue can answer, or the access rules change while its pages are judged
+- **THEN** the queue returns `warming` with no candidate groups, names that reason and offers a retry at once
+- **AND** it does not say that the graph is being rebuilt
 
 ### Requirement: Relation review decisions revalidate one hinted source
 

@@ -7,7 +7,7 @@ use serde::Deserialize;
 use crate::json::J;
 use crate::protocol::Reason;
 
-use super::rows::{FollowUp, AGREED, ENDED, PARTS};
+use super::rows::{keep, FollowUp, AGREED, ENDED, PARTS};
 
 pub const KEY: &str = "agenda";
 
@@ -19,6 +19,8 @@ pub struct Texts {
     #[serde(rename = "move")]
     pub raise: String,
     pub move_alone: String,
+    /// What the agent does with the rows that carry a mark.
+    pub raise_rule: String,
     /// `declare_line` of one plan with the title `{plans}`.
     pub declare: String,
     pub declare_titles: usize,
@@ -48,6 +50,8 @@ pub struct Shown {
     pub id: Option<String>,
     /// The day and the words of a deferral that has passed.
     pub deferral: Option<(J, J)>,
+    /// Whether the agent names this row unasked.
+    pub raised: bool,
 }
 
 /// A plan that the agenda read.
@@ -158,20 +162,22 @@ fn counted(all: &BTreeMap<String, i64>) -> J {
 }
 
 /// What the block still shows. Each step of the fit takes one of these away.
-struct Fit {
+struct Fit<'a> {
     names: bool,
     zeros: bool,
     flag: bool,
     day: bool,
     plans: bool,
     cut_names: bool,
-    /// The same for the part `agreed_undated`, which is added when the rest fits.
+    /// The marks and their rule, which are added when the dated rows fit.
+    marks: bool,
+    /// The same for the part `agreed_undated`, which is added last.
     part: bool,
     part_names: bool,
     read: bool,
     declare: bool,
-    /// How many of the live rows and of the drawn ones stay.
-    live: usize,
+    /// The live rows that stay, and how many of the drawn ones.
+    live: Vec<&'a Shown>,
     agreed: usize,
 }
 
@@ -190,11 +196,12 @@ pub fn fitted(reading: &Reading, texts: &Texts, cap: i64) -> Result<J, Reason> {
         day: true,
         plans: true,
         cut_names: true,
+        marks: false,
         part: false,
         part_names: true,
         read: true,
         declare: true,
-        live: reading.live.len(),
+        live: reading.live.iter().collect(),
         agreed: reading.agreed.len(),
     };
     let mut block = builder.block(&fit)?;
@@ -202,8 +209,9 @@ pub fn fitted(reading: &Reading, texts: &Texts, cap: i64) -> Result<J, Reason> {
         fit.names = false;
         block = builder.block(&fit)?;
     }
-    while size(&block) > cap && fit.live > 0 {
-        fit.live -= 1;
+    while size(&block) > cap && !fit.live.is_empty() {
+        let limit = fit.live.len() - 1;
+        keep(&mut fit.live, limit, |row| row.raised);
         block = builder.block(&fit)?;
     }
     let last: [fn(&mut Fit); 3] = [|fit| fit.day = false, |fit| fit.zeros = false, |fit| fit.flag = false];
@@ -224,7 +232,11 @@ pub fn fitted(reading: &Reading, texts: &Texts, cap: i64) -> Result<J, Reason> {
         block = builder.block(&fit)?;
     }
     // The part takes the room that the dated rows leave, and at least its own share.
-    let limit = cap.max(size(&block) + cap * texts.follow_up_tenths / 10);
+    let unmarked = size(&block);
+    let limit = cap.max(unmarked + cap * texts.follow_up_tenths / 10);
+    // The marks and their rule add their own size to the limit, so they take none of the part's room.
+    fit.marks = true;
+    let limit = limit + size(&builder.block(&fit)?) - unmarked;
     fit.part = true;
     block = builder.block(&fit)?;
     if size(&block) > limit {
@@ -252,7 +264,7 @@ pub fn fitted(reading: &Reading, texts: &Texts, cap: i64) -> Result<J, Reason> {
 impl Builder<'_> {
     fn block(&self, fit: &Fit) -> Result<J, Reason> {
         let reading = self.reading;
-        let live = &reading.live[..fit.live];
+        let live = &fit.live;
         let mut block: Vec<(&str, J)> = Vec::new();
         if fit.flag {
             block.push(("available", J::Bool(true)));
@@ -276,8 +288,11 @@ impl Builder<'_> {
         if reading.closed != 0 {
             block.push(("closed_left_out", J::Int(reading.closed)));
         }
+        if fit.marks && live.iter().any(|row| row.raised) {
+            block.push(("raise_rule", J::str(&self.texts.raise_rule)));
+        }
         for (part, name) in PARTS.into_iter().enumerate().take(ENDED) {
-            let rows: Vec<J> = live.iter().filter(|row| row.part == part).map(dated).collect();
+            let rows: Vec<J> = live.iter().filter(|row| row.part == part).map(|row| dated(row, fit.marks)).collect();
             if !rows.is_empty() {
                 block.push((name, J::Arr(rows)));
             }
@@ -311,7 +326,7 @@ impl Builder<'_> {
     }
 
     /// The rows that the counts hold and the block does not show, and the collections that hold them.
-    fn cut(&self, live: &[Shown], fit: &Fit) -> Option<J> {
+    fn cut(&self, live: &[&Shown], fit: &Fit) -> Option<J> {
         let mut left = self.reading.per.clone();
         for row in live {
             if let Some(count) = left.get_mut(row.label.as_deref().unwrap_or_default()) {
@@ -473,9 +488,9 @@ fn body<const N: usize>(fields: [(&str, Option<&String>); N]) -> Vec<(String, J)
         .collect()
 }
 
-/// `agenda._row_body`.
-fn dated(row: &Shown) -> J {
-    J::Obj(body([
+/// `agenda._row_body`, with the mark of a row to raise when `marks` are shown.
+fn dated(row: &Shown, marks: bool) -> J {
+    let mut shown = body([
         ("title", Some(&row.title)),
         ("in", row.label.as_ref()),
         ("state", row.state.as_ref()),
@@ -483,7 +498,11 @@ fn dated(row: &Shown) -> J {
         ("ends", row.ends.as_ref()),
         ("due", row.due.as_ref()),
         ("id", row.id.as_ref()),
-    ]))
+    ]);
+    if marks && row.raised {
+        shown.push(("raise".to_owned(), J::Bool(true)));
+    }
+    J::Obj(shown)
 }
 
 /// `agenda._agreed_body`.

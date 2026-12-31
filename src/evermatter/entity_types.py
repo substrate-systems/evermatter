@@ -548,6 +548,7 @@ def save_registry(
 
     path = instances.selected_overlay(vault_root, SPEC, authoring=True)
     inspected = vocabulary_registry.load(SPEC, Path(vault_root))
+    vocabulary_registry.require_readable(Path(path).name, inspected.overlay_text)
     current_hash: str | None = None
     if inspected.overlay_text is not None:
         current_hash = inspected.content_hash

@@ -13,9 +13,7 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 
-import yaml
-
-from . import semantic_labels
+from . import bounded_yaml, semantic_labels
 from .vocabulary import registry as vocabulary_registry
 
 #: The closed kind-trait set. Each member is something code does with a unit of that kind, read
@@ -88,7 +86,7 @@ def pack() -> dict[str, PackKind]:
 
 
 def _from_pack(text: str) -> dict[str, PackKind]:
-    data = yaml.safe_load(text)
+    data = bounded_yaml.safe_load(text)
     kinds: dict[str, PackKind] = {}
     spellings: dict[str, str] = {}
     for section, fields, compact in (

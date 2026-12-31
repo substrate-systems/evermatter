@@ -150,6 +150,16 @@ When the lookup of names was cut by time or left out, or its index has not read 
 - **WHEN** a recall ran out of time after it found a row by its name
 - **THEN** the reply serves the row, and its first sentence says that the time ran out
 
+#### Scenario: The pages cannot be counted
+
+- **WHEN** the count of the pages that hold the words of a name of two words fails or takes too long
+- **THEN** recall treats that name as a weak one and serves the names that need no count, and `limits` says that names were not checked in full
+
+#### Scenario: No time is left for the rows
+
+- **WHEN** a recall found a row by its name and has no time left to read it
+- **THEN** the reply names the collection and gives the title lookup of that name
+
 #### Scenario: The name stands in a long message
 
 - **WHEN** a turn has more than 512 words, or its lookup ran out of time, and a name was found before that

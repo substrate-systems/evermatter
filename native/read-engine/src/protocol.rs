@@ -46,6 +46,18 @@ pub enum Reason {
     ArgsUnported,
     /// The same with the argument's own name, which [`unported`] gives.
     Unported(&'static str),
+    /// The grouped REST arguments ask for a search outside the hook's form.
+    SearchRestArgsUnported,
+    /// A REST search shows a link, as it is written, to a page that no release record can name.
+    SearchRestLinksUnported,
+    /// A search continuation belongs to the worker's governed projection runtime.
+    SearchMoreUnported,
+    /// A nonpositive search limit cannot be represented exactly in the query log.
+    SearchLimitUnported,
+    /// A category or kind search needs an interpretation, option or candidate window the port cannot prove.
+    UnitSearchUnported,
+    /// The history log or a retained snapshot needs the worker's admission.
+    HistoryUnported,
     /// The vault reads from files, not from the store.
     FileMode,
     /// The vault's layout, custody or file tree is one the port does not read.
@@ -111,6 +123,14 @@ pub enum Reason {
     ImageLane,
     /// A record of a small dataset holds what the query asks for, or its index waits for Python.
     DatasetValues,
+    /// The people restriction needs a form of search or media membership the engine does not carry.
+    PeopleUnported,
+    /// The face stores are disabled, unavailable, unreadable or changed since the door admitted the request.
+    PeopleStore,
+    /// A name has no named group. Python words the refusal.
+    PeopleUnknown,
+    /// Resolving the complete membership would exceed the search's bounded read.
+    PeopleDepth,
     /// The engine is still loading a model or the vectors that the request ranks by.
     Warming,
     /// What the request ranks by does not fit the memory that the worker granted.
@@ -121,6 +141,16 @@ pub enum Reason {
     ProjectionBehind,
     /// SQLite would rank by this question for longer than one look at the clock may take (`search::lexical`).
     QuestionTooLong,
+    /// A Unicode version can change a search question’s word edges or spelling.
+    QuestionUnicodeVersion,
+    /// A zero byte is not a literal needle the SQLite port can compare.
+    QuestionNul,
+    /// The worker’s all-needles expression can exceed SQLite’s expression depth.
+    QuestionLiteralLimit,
+    /// A spaced word needs a Snowball stemmer that the engine does not carry.
+    QuestionStemmer,
+    /// The cue may read a non-ASCII number as the requested count.
+    QuestionNumericCue,
     /// The collection's storage or schema is one the port does not read.
     CollectionShape,
     /// A row that the reply depends on holds a link, whose text Python derives.
@@ -132,10 +162,22 @@ pub enum Reason {
     DueStateBehind,
     /// The door did not say in time, or could not say, what is due on the pages that the recall reaches.
     DueRowsLate,
-    /// Python shows stored links for this page or unit, or reports that it could not check the unit.
+    /// Python shows the stored links of this unit, or reports that it could not check them.
     UnitLinks,
+    /// The page has stored links, and the vocabulary that says what they are cannot be read.
+    LinkVocabulary,
+    /// A stored link of the page ends at a place that is none of the store's plainly named pages.
+    LinkPlace,
+    /// The units at an end of a stored link have a form that the port does not read.
+    LinkPage,
+    /// A stored link leads through a replaced Source, and the way to the page that speaks now is not a plain one.
+    LinkCorrection,
     /// More pages link the page than the door decides within one read.
     LinkingPages,
+    /// A link spells the path of the page in another letter case, and Python finds the page that it leads to.
+    LinkCase,
+    /// A link keeps the name of the page as a quoted header writes it, and Python reads it as the name.
+    LinkEscaped,
 }
 
 macro_rules! named {
@@ -145,7 +187,7 @@ macro_rules! named {
 /// What the tools' descriptions offer and the port does not serve, so that the shadow counts each by itself. A name
 /// that is not here comes from the caller, and no count may carry it.
 const NAMED: &[(&str, &str)] = named!(
-    "brief" "categories" "continuation" "detail" "expand_child" "expand_children" "expand_embeds" "filters" "history"
+    "brief" "categories" "continuation" "detail" "expand_child" "expand_children" "expand_embeds" "filters"
     "include_agent_history" "item_key" "kinds" "links" "mode" "more" "options" "output_format" "pending_write_refs"
     "people" "projects" "query" "relations" "relationship_after" "relationship_limit" "result_level" "timeline" "view"
 );
@@ -182,10 +224,20 @@ impl Reason {
             Reason::Surface => "surface",
             Reason::ArgsUnported => "args_unported",
             Reason::Unported(token) => token,
+            Reason::SearchRestArgsUnported => "search_rest_args_unported",
+            Reason::SearchRestLinksUnported => "search_rest_links_unported",
+            Reason::SearchMoreUnported => "search_more_unported",
+            Reason::SearchLimitUnported => "search_limit_unported",
+            Reason::UnitSearchUnported => "unit_search_unported",
+            Reason::HistoryUnported => "history_unported",
             Reason::FileMode => "file_mode",
             Reason::VectorLane => "vector_lane",
             Reason::ImageLane => "image_lane",
             Reason::DatasetValues => "dataset_values",
+            Reason::PeopleUnported => "people_unported",
+            Reason::PeopleStore => "people_store",
+            Reason::PeopleUnknown => "people_unknown",
+            Reason::PeopleDepth => "people_depth",
             Reason::Warming => "warming",
             Reason::MemoryGrant => "memory_grant",
             Reason::Reranker => "reranker",
@@ -219,6 +271,11 @@ impl Reason {
             Reason::NameUnresolved => "name_unresolved",
             Reason::Citations => "citations",
             Reason::QuestionTooLong => "question_too_long",
+            Reason::QuestionUnicodeVersion => "question_unicode_version",
+            Reason::QuestionNul => "question_nul",
+            Reason::QuestionLiteralLimit => "question_literal_limit",
+            Reason::QuestionStemmer => "question_stemmer",
+            Reason::QuestionNumericCue => "question_numeric_cue",
             Reason::CollectionShape => "collection_shape",
             Reason::ProjectedLinks => "projected_links",
             Reason::UpkeepDue => "upkeep_due",
@@ -226,7 +283,13 @@ impl Reason {
             Reason::DueStateBehind => "due_state_behind",
             Reason::DueRowsLate => "due_rows_late",
             Reason::UnitLinks => "unit_links",
+            Reason::LinkVocabulary => "link_vocabulary",
+            Reason::LinkPlace => "link_place",
+            Reason::LinkPage => "link_page",
+            Reason::LinkCorrection => "link_correction",
             Reason::LinkingPages => "linking_pages",
+            Reason::LinkCase => "link_case",
+            Reason::LinkEscaped => "link_escaped",
         }
     }
 

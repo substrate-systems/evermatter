@@ -55,6 +55,7 @@ from . import (
     note_types,
     project_membership,
     recall_policy,
+    relation_list_measures,
     relation_registry,
     request_budget,
     reserved_paths,
@@ -3521,6 +3522,58 @@ _RELATION_CANDIDATES_SHARE = 0.5
 #: The part of it that no statement may use: it is for the candidates' menus, the release rules and
 #: the reply, and never more than the delivery reserve.
 _RELATION_REPLY_SHARE = 0.25
+#: SQLite looks at that time once per this many instructions. Each look takes the interpreter lock, for which a
+#: busy thread makes it wait, so a look per 1,000 cost a list of a large vault more time than its reads. This many
+#: take a few hundredths of a second, so a statement still ends soon after its time.
+_RELATION_CHECK_INSTRUCTIONS = 50_000
+#: The pages that the list reads in one step, for the same reason.
+_RELATION_PAGES_PER_STEP = 500
+
+
+def _relation_list_pages(conn: sqlite3.Connection, nodes: str, open_ids: str) -> list[tuple[Any, ...]]:
+    """Every page's row for the relation list, in the order of the paths.
+
+    Python gives up the interpreter lock at every row that SQLite returns. Beside a busy thread a
+    statement of one row a page then waits once a page, so each step returns a block of pages.
+    """
+    from .query_engine import packed
+
+    select = (
+        "SELECT n.path, n.title, n.source_hash, n.activation_signal_version, "
+        "n.exomem_id, CASE WHEN n.exomem_id IS NULL THEN 0 ELSE "
+        f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
+        f"AND ids.exomem_id = n.exomem_id{open_ids}) END, n.page_type, n.tags_json, n.metadata, n.node_key "
+        f"FROM {nodes} n WHERE +n.kind = 'file' AND n.node_key > ? AND n.node_key < ? ORDER BY n.node_key LIMIT ?"
+    )
+    found: list[tuple[Any, ...]] = []
+    # The keys of all file nodes stand together, so no block reads the rows of units. The plus sign keeps SQLite
+    # off the index on the kind, through which each block would visit and sort every page of the vault.
+    after, end, size = "file:", "file;", _RELATION_PAGES_PER_STEP
+    while True:
+        try:
+            block = packed.rows(conn, select, (after, end, size), 10)
+        except sqlite3.Error as error:
+            if size == 1 or not packed.too_big(error):
+                raise
+            size //= 2
+            continue
+        found += (row[:9] for row in block)
+        if len(block) < size:
+            return sorted(found, key=lambda row: row[0])
+        after = max(row[9] for row in block)
+
+
+def _ranked_rows(
+    conn: sqlite3.Connection, sql: str, parameters: Sequence[Any], width: int, *, source: int = 0
+) -> list[tuple[Any, ...]]:
+    """The `width` columns of one candidate family's rows, by their source page in column `source` and its rank.
+
+    The rank is the column after them in `sql`, which holds one row of each rank for a page.
+    """
+    from .query_engine import packed
+
+    found = packed.ordered(conn, sql, parameters, width + 1, key=lambda row: (row[source], row[-1]))
+    return [row[:-1] for row in found]
 
 
 class GraphSnapshotUnavailable(RuntimeError):
@@ -11769,7 +11822,9 @@ class EpistemicGraphIndex:
             # Without a re-derived page, the stored rows already are the reader's view.
             rederived = view.changed_sources() if keep is not None else set()
             if rederived:
-                candidates = [row for row in candidates if row[2][0] not in rederived]
+                candidates = [
+                    row for row in candidates if row[2][0] not in rederived or _is_stored_relationship(row[3])
+                ]
                 for page in sorted(rederived):
                     for index, edge in enumerate(view.authored_edges(page) or ()):
                         src_path = view.node_path(str(edge["src_key"]))
@@ -12218,7 +12273,9 @@ class EpistemicGraphIndex:
                                 if keep(source) and view.authored_edges(source) is not None:
                                     rederived.add(source)
                 if rederived:
-                    candidates = [row for row in candidates if row[2][0] not in rederived]
+                    candidates = [
+                        row for row in candidates if row[2][0] not in rederived or _is_stored_relationship(row[3])
+                    ]
                     for page in sorted(rederived):
                         view._check()
                         for index, authored in enumerate(view.authored_edges(page) or ()):
@@ -12295,6 +12352,59 @@ class EpistemicGraphIndex:
             status="available", sources=frozenset(source for source, _raw in rows)
         )
 
+    @staticmethod
+    def _relation_list_measure(
+        view: GraphView, row: Sequence[Any], status_basis: lifecycle_statuses.Basis,
+    ) -> tuple[relation_list_measures.PageMeasure | None, bool]:
+        """One page's measurement for the suggested-links list, and whether a later read may use it again.
+
+        `view` holds the page's summary already. The measurement is None for a page that is not live.
+        """
+        from . import activation
+        from .vocabulary import instances
+
+        path = str(row[0])
+        parent = view.parent(path)
+        if parent is None:
+            # Missing structural coverage is incomplete, never zero.
+            raise ValueError("SEMANTIC_STRUCTURE_UNAVAILABLE")
+        status = parent.frontmatter.get("status")
+        lasting = (
+            parent.instance_id == instances.PUBLIC_INSTANCE
+            and parent.structure.complete
+            and lifecycle_statuses.canonical_class(status) is not None
+        )
+        if not status_basis.classify(status, path=path, frontmatter=dict(parent.frontmatter)).live:
+            return None, lasting
+        if not parent.structure.complete:
+            # Its selected relations are unknown here: count, never measure.
+            return relation_list_measures.PageMeasure(
+                None, (("eligible_pages", 1), ("definitions_unavailable_pages", 1))
+            ), False
+        measurement = activation.measure_document(
+            parent.structure, parent.relations, language=parent.language,
+            project=project_membership.single_project(parent.frontmatter), page_type=row[6],
+            body_wikilinks=int(parent.metadata["body_wikilinks"]),
+            frontmatter_counts=dict(parent.metadata["frontmatter_link_counts"]),
+        )
+        connected = measurement["connected"]
+        typed = measurement["typed_relations"]
+        assertions = measurement["assertion_blocks"]
+        provenance = measurement["provenance_relations"]
+        unregistered = len(measurement["unregistered"])
+        priority = (0 if unregistered else 1 if assertions and not provenance else
+                    2 if connected and not typed else 3 if not connected else 4)
+        return relation_list_measures.PageMeasure(priority, tuple((name, int(count)) for name, count in (
+            ("eligible_pages", 1),
+            ("connected_pages", bool(connected)),
+            ("typed_relation_pages", typed > 0),
+            ("generic_only_pages", bool(connected) and typed == 0),
+            ("disconnected_pages", not connected),
+            ("provenance_candidate_pages", assertions > 0),
+            ("provenance_linked_pages", assertions > 0 and provenance > 0),
+            ("unregistered_relation_observations", unregistered),
+        ) if count)), lasting
+
     def relation_review_batch(
         self,
         *,
@@ -12353,9 +12463,13 @@ class EpistemicGraphIndex:
                 "filtered": {"authored_edge": 0, "placeholder_target": 0, "decided": 0},
                 "coverage": {"eligible_pages": 0, "relation_scan_complete": False},
             }
+        #: Why the read ended early, for the caller: "out_of_time" or "rules_moved".
+        cut_short: str | None = None
         try:
             if budget is not None:
-                conn.set_progress_handler(lambda: int(not budget.can_afford(reply_reserve)), 1000)
+                conn.set_progress_handler(
+                    lambda: int(not budget.can_afford(reply_reserve)), _RELATION_CHECK_INSTRUCTIONS
+                )
             coverage = dict.fromkeys(
                 (
                     "eligible_pages",
@@ -12391,83 +12505,89 @@ class EpistemicGraphIndex:
             # A page of a closed folder does not make the id of an open page ambiguous.
             open_ids = f" AND {kept}" if (kept := access.open_rows(conn, self.vault_root, "ids.path")) else ""
             both_lead_on = speaking_rows(conn, view.replaced, "e1.dst_key", "e2.source_path")
-            rows = conn.execute(
-                "SELECT n.path, n.title, n.source_hash, n.activation_signal_version, "
-                "n.exomem_id, CASE WHEN n.exomem_id IS NULL THEN 0 ELSE "
-                f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
-                f"AND ids.exomem_id = n.exomem_id{open_ids}) END, n.page_type, n.tags_json, n.metadata "
-                f"FROM {nodes} n WHERE n.kind = 'file' ORDER BY n.path"
-            ).fetchall()
+            rows = _relation_list_pages(conn, nodes, open_ids)
             # Retain these already-read endpoints for menus; no extra query or page read.
             menu_rows = {str(row[0]): row for row in rows}
-            rows = [
-                row for row in rows
-                if not view.replaced.covers(str(row[0])) and activation.structurally_eligible(
-                    self.vault_root,
-                    SimpleNamespace(
-                        path=self.vault_root / str(row[0]), rel_path=str(row[0]),
-                        page_type=row[6], tags=json.loads(row[7]),
-                    ),
-                    selects=note_types.governed_endpoint,
-                    type_basis=type_basis,
-                )
-            ]
-            not_reached = 0
-            for position, row in enumerate(rows):
-                if budget is not None and not budget.can_afford(candidates_reserve):
-                    not_reached = len(rows) - position
-                    if review_lookup.current() is None:
-                        # A look-up may find its item in the part that was read. The list says what
-                        # it did not reach, so a miss there is refused.
-                        budget.note_truncated(_RELATION_LIST_STAGE)
-                    break
-                path = str(row[0])
-                view.hold(path, row[8])
-                parent = view.parent(path)
-                if parent is None:
-                    # Missing structural coverage is incomplete, never zero.
-                    raise ValueError("SEMANTIC_STRUCTURE_UNAVAILABLE")
-                classification = status_basis.classify(
-                    parent.frontmatter.get("status"),
-                    path=path,
-                    frontmatter=dict(parent.frontmatter),
-                )
-                if not classification.live:
-                    continue
-                coverage["eligible_pages"] += 1
-                if not parent.structure.complete:
-                    # Its selected relations are unknown here: count, never measure.
-                    coverage["definitions_unavailable_pages"] += 1
-                    continue
-                measurement = activation.measure_document(
-                    parent.structure, parent.relations, language=parent.language,
-                    project=project_membership.single_project(parent.frontmatter), page_type=row[6],
-                    body_wikilinks=int(parent.metadata["body_wikilinks"]),
-                    frontmatter_counts=dict(parent.metadata["frontmatter_link_counts"]),
-                )
-                connected = measurement["connected"]
-                typed = measurement["typed_relations"]
-                assertions = measurement["assertion_blocks"]
-                provenance = measurement["provenance_relations"]
-                unregistered = len(measurement["unregistered"])
-                coverage["connected_pages"] += bool(connected)
-                coverage["typed_relation_pages"] += typed > 0
-                coverage["generic_only_pages"] += bool(connected) and typed == 0
-                coverage["disconnected_pages"] += not connected
-                coverage["provenance_candidate_pages"] += assertions > 0
-                coverage["provenance_linked_pages"] += assertions > 0 and provenance > 0
-                coverage["unregistered_relation_observations"] += unregistered
-                priority = (0 if unregistered else 1 if assertions and not provenance else
-                            2 if connected and not typed else 3 if not connected else 4)
-                source_rows.append((priority, path, row[:6]))
-                source_rows = heapq.nsmallest(source_cap + 1, source_rows)
+            # Every page's place is judged by the access rules, whose file each question would look at again.
+            with access.held_policy(self.vault_root) as rules_moved:
+                rows = [
+                    row for row in rows
+                    if not view.replaced.covers(str(row[0])) and activation.structurally_eligible(
+                        self.vault_root,
+                        SimpleNamespace(
+                            path=self.vault_root / str(row[0]), rel_path=str(row[0]),
+                            page_type=row[6], tags=json.loads(row[7]),
+                        ),
+                        selects=note_types.governed_endpoint,
+                        type_basis=type_basis,
+                    )
+                ]
+                not_reached = 0
+                try:
+                    # Only pages of the public instance are kept, so no private vocabulary matters here.
+                    dependency = view.interpretations.public_dependency()
+                except (ValueError, OSError):
+                    # The definitions cannot be read. The scan counts their pages as unavailable, and nothing is kept.
+                    dependency = None
+                kept_measures = {} if dependency is None else relation_list_measures.kept(self.vault_root, dependency)
+                new_measures: dict[str, relation_list_measures.Kept] = {}
+                for position, row in enumerate(rows):
+                    if budget is not None and not budget.can_afford(candidates_reserve):
+                        not_reached = len(rows) - position
+                        if review_lookup.current() is None:
+                            # A look-up may find its item in the part that was read. The list says what
+                            # it did not reach, so a miss there is refused.
+                            budget.note_truncated(_RELATION_LIST_STAGE)
+                        break
+                    if position % _RELATION_PAGES_PER_STEP == 0:
+                        # One question for the whole block. Asked page by page, each is a read of the store.
+                        block = rows[position:position + _RELATION_PAGES_PER_STEP]
+                        view.parents.admit(str(page[0]) for page in block)
+                        block_sources = {
+                            str(page[0]): relation_list_measures.source_key(page[8] or "", page[6]) for page in block
+                        }
+                        unmeasured = [
+                            page for page in block if (kept_page := kept_measures.get(str(page[0]))) is None
+                            or kept_page.source != block_sources[str(page[0])]
+                        ]
+                        for page in unmeasured:
+                            view.hold(str(page[0]), page[8])
+                        view.parents.prefetch(str(page[0]) for page in unmeasured)
+                    path = str(row[0])
+                    source = block_sources[path]
+                    held = kept_measures.get(path)
+                    if held is not None and held.source == source and view.allowed(path):
+                        measure = held.measure
+                    else:
+                        measure, lasting = self._relation_list_measure(view, row, status_basis)
+                        if lasting:
+                            new_measures[path] = relation_list_measures.Kept(source, measure)
+                    if measure is None:
+                        continue
+                    for counter, count in measure.counts:
+                        coverage[counter] += count
+                    if measure.priority is not None:
+                        source_rows.append((measure.priority, path, row[:6]))
+                        if len(source_rows) > 8 * source_cap:
+                            source_rows = heapq.nsmallest(source_cap + 1, source_rows)
+                if rules_moved():
+                    cut_short = "rules_moved"
+                    raise ValueError("ACCESS_RULES_MOVED")
+            source_rows = heapq.nsmallest(source_cap + 1, source_rows)
+            # Kept also when the read stopped early, so that the next one starts from these pages.
+            if dependency is not None and (new_measures or len(kept_measures) > len(menu_rows)):
+                relation_list_measures.keep(self.vault_root, dependency, new_measures, menu_rows.keys())
             if not_reached:
                 if not source_rows:
+                    cut_short = "out_of_time"
                     raise ValueError("RELATION_SCAN_NOT_STARTED")
                 coverage["pages_not_reached"] = not_reached
             eligible_total = coverage["eligible_pages"]
             selected_rows = [item[2] for item in source_rows[:source_cap]]
             selected = [str(row[0]) for row in selected_rows]
+            for path in selected:
+                # A kept measurement did not read the page's summary, which its registry needs below.
+                view.hold(path, menu_rows[path][8])
             if not selected or page_cap == 0 or item_cap == 0:
                 return {
                     "status": "available",
@@ -12497,7 +12617,8 @@ class EpistemicGraphIndex:
                 f"AND ids.exomem_id = d.exomem_id{open_ids}) END"
             )
             # Debt (wikilink producer): the authored-match check names the plain link's raw label.
-            wiki_and_authored_rows = conn.execute(
+            wiki_and_authored_rows = _ranked_rows(
+                conn,
                 "WITH combined AS ("
                 "SELECT 0 AS candidate_kind, e.source_path AS source_path, "
                 "d.path AS target_path, e.review_evidence AS review_evidence, "
@@ -12521,11 +12642,11 @@ class EpistemicGraphIndex:
                 "raw_relation, exomem_id, "
                 "CASE WHEN exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
-                f"AND ids.exomem_id = ranked.exomem_id{open_ids}) END, authored_match, source_total "
+                f"AND ids.exomem_id = ranked.exomem_id{open_ids}) END, authored_match, source_total, source_rank "
                 "FROM ranked WHERE source_rank <= ? "
                 "ORDER BY source_path, candidate_kind, source_rank, target_path LIMIT ?",
-                (*selected, per_source_cap, branch_cap + 1),
-            ).fetchall()
+                (*selected, per_source_cap, branch_cap + 1), 9, source=1,
+            )
             # Selected meanings decide suppression and candidates before any
             # rank: SQL rows below are interpreted facts, never stored guesses.
             authored_pages, authored_raw = _authored_relations(conn, view, selected)
@@ -12619,7 +12740,8 @@ class EpistemicGraphIndex:
                 "json_extract(value, '$[2]'), json_extract(value, '$[3]'), "
                 "json_extract(value, '$[4]') FROM json_each(?))"
             )
-            frontmatter_rows = conn.execute(
+            frontmatter_rows = _ranked_rows(
+                conn,
                 f"WITH {authored_cte}, ranked AS (SELECT e.source_path, "
                 "COALESCE(d.path, SUBSTR(e.dst_key, 6)) AS target_path, "
                 "d.exomem_id, "
@@ -12648,16 +12770,17 @@ class EpistemicGraphIndex:
                 "CASE WHEN exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
                 f"AND ids.exomem_id = ranked.exomem_id{open_ids}) END, target_exists, "
-                "authored_match, source_total "
+                "authored_match, source_total, source_rank "
                 "FROM ranked WHERE source_rank <= ? "
                 "ORDER BY source_path, source_rank, target_path LIMIT ?",
                 (
                     authored_json, *sources_labels, *selected,
                     sources_field, sources_relation, sources_relation,
                     per_source_cap, branch_cap + 1,
-                ),
-            ).fetchall()
-            shared_source_rows = conn.execute(
+                ), 7,
+            )
+            shared_source_rows = _ranked_rows(
+                conn,
                 f"WITH {authored_cte}, ranked AS (SELECT e1.source_path, "
                 "e2.source_path AS target_path, e1.dst_key, d.exomem_id, "
                 "CASE WHEN d.exomem_id IS NULL THEN 0 ELSE "
@@ -12684,15 +12807,15 @@ class EpistemicGraphIndex:
                 "SELECT source_path, target_path, dst_key, exomem_id, "
                 "CASE WHEN exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
-                f"AND ids.exomem_id = ranked.exomem_id{open_ids}) END, authored_match, source_total "
+                f"AND ids.exomem_id = ranked.exomem_id{open_ids}) END, authored_match, source_total, source_rank "
                 "FROM ranked WHERE source_rank <= ? "
                 "ORDER BY source_path, target_path, dst_key LIMIT ?",
                 (
                     authored_json, generic, *selected,
                     sources_field, sources_relation, sources_field, sources_relation,
                     generic, per_source_cap, branch_cap + 1,
-                ),
-            ).fetchall()
+                ), 7,
+            )
             # relation.type's authored plain-link/generic bullets, from the same
             # rows the graph already published. Only candidates with a current
             # relation verdict survive the read below; without readings the
@@ -12708,9 +12831,11 @@ class EpistemicGraphIndex:
             }
         except (sqlite3.Error, ValueError, KeyError, TypeError, OSError):
             if budget is not None and not budget.can_afford(reply_reserve):
+                cut_short = "out_of_time"
                 budget.note_truncated(_RELATION_LIST_STAGE)
             return {
                 "status": "warming",
+                **({"cut_short": cut_short} if cut_short else {}),
                 "groups": [],
                 "shown": 0,
                 "pages_shown": 0,
@@ -13406,7 +13531,7 @@ def _query_meaning(
                 summary = view._summaries([anchor]).get(anchor, {})
                 stored_fields = summary.get("frontmatter_yaml")
                 fields = (
-                    vault_module.yaml_safe_load(stored_fields)
+                    vault_module.yaml_safe_load(stored_fields, own=True)
                     if isinstance(stored_fields, str) else None
                 )
             else:
@@ -18377,6 +18502,36 @@ class GraphView:
         self._evidence: dict[str, dict[str, dict[str, Any]]] = {}
         self._node_paths: dict[str, str | None] = {}
         self._family_target_proofs: dict[tuple[str, str], vault_module.WikilinkMatches] = {}
+        self._full: dict[str, bool] = {}
+
+    def _released_in_full(self, paths: Iterable[str]) -> bool:
+        """Whether this view's reader gets these pages whole, as a page read needs it to list a stored link of a line.
+
+        `keep` alone also admits a page of which the reader gets no more than an excerpt.
+        """
+        if self.keep is None:
+            return True
+        from .governance import egress
+        from .governance.principal import declared_purpose_scope
+
+        paths = tuple(paths)
+        if unknown := [path for path in paths if path not in self._full]:
+            with declared_purpose_scope(getattr(self.keep, "purpose", None)):
+                full = (
+                    egress.full_release_among(self.vault_root, unknown)
+                    if egress.caller_restricted(self.vault_root) else unknown
+                )
+            self._full.update((path, path in full) for path in unknown)
+        return all(self._full[path] for path in paths)
+
+    @staticmethod
+    def _pages_of_lines(row: Mapping[str, Any]) -> list[str]:
+        """The pages that have a line of this stored link. The page read's rule: each is released in full."""
+        metadata = row.get("metadata") or {}
+        if not metadata.get("stored_relationship"):
+            return []
+        target = [str(metadata["bound_target_path"])] if metadata.get("target_fragment") else []
+        return [str(row["source_path"]), *target]
 
     def _require_current_parser(self) -> None:
         """Only answers can serve through a pass. Exact views check at construction."""
@@ -18958,6 +19113,8 @@ class GraphView:
             if parent is None:
                 return None
             if metadata.get("stored_relationship"):
+                if not self._released_in_full(self._pages_of_lines(row)):
+                    return None
                 target = self.parent(str(metadata["bound_target_path"]))
                 target_ref = metadata["bound_target_parent"]
                 if (target is None or context_refs.stored(parent.structure.parent_ref)
@@ -18966,9 +19123,15 @@ class GraphView:
                             and context_refs.stored(target.structure.parent_ref)
                             != context_refs.stored(target_ref))):
                     return None
+                # A page that waits for its derivation has no addresses, so a line that an edit removed is gone at once.
                 fragment = metadata.get("target_fragment")
                 if fragment and target.structure.resolve_fragment(fragment).index is None:
                     return None
+                metadata.update(
+                    parent_generation=parent.metadata.get("parent_generation"),
+                    parent_source_hash=parent.metadata.get("parent_source_hash"),
+                    parser_version=parent.metadata.get("parser_version"),
+                )
             occurrence = metadata.get("occurrence_key")
             unit = parent.structure.unit(str(occurrence)) if occurrence else None
             if occurrence and unit is None:
@@ -19395,7 +19558,7 @@ class GraphView:
         return edges
 
     def page_edges(self, rel_path: str) -> list[dict[str, Any]] | None:
-        """`rel_path`'s link edges in the reader's view, or `None` when unchanged."""
+        """The link edges that replace rows in the frontier's indexed graph stream."""
         edges = self.authored_edges(rel_path)
         if edges is None:
             return None
@@ -19479,15 +19642,24 @@ class GraphView:
                         evidence[edge.edge_key] = json.loads(json.dumps(
                             edge.review_evidence or {}, ensure_ascii=False, sort_keys=True,
                         ))
-                    rows.append(json.loads(json.dumps(edge.as_dict(), sort_keys=True)))
-                # Name mentions come from the vault-wide name index, not from the reader's view of
-                # links, so the page's stored rows carry through, after its written edges as stored.
+                    if in_store:
+                        # The indexed and re-derived forms must serialize alike in a caller's view.
+                        values = tuple(getattr(edge, field) for field in _EDGE_FIELDS[:-1])
+                        metadata = json.dumps(edge.metadata or {}, sort_keys=True)
+                        rows.append(_edge_row_to_dict((*values, metadata)))
+                    else:
+                        rows.append(json.loads(json.dumps(edge.as_dict(), sort_keys=True)))
+                # Name mentions come from the name index. Stored unit links stay in the indexed
+                # adjacency streams, so re-deriving text links never spends their inspection budget.
                 stored_edges = trusted_source(self.conn, "graph_edges")
-                rows.extend(_edge_row_to_dict(row) for row in self.conn.execute(
-                    f"SELECT {EDGE_COLUMNS} FROM {stored_edges} e WHERE e.source_path = ? "
-                    f"AND {derived_edge_sql('e')} ORDER BY e.rowid",
+                with closing(self.conn.execute(
+                    f"SELECT {EDGE_COLUMNS} FROM {stored_edges} e "
+                    f"WHERE e.source_path = ? AND {derived_edge_sql('e')} ORDER BY e.rowid",
                     (rel_path,),
-                ))
+                )) as mentions:
+                    for row in mentions:
+                        self._check()
+                        rows.append(_edge_row_to_dict(row))
                 if prepared is not None:
                     prepared.guard.recheck(self.vault_root)
                 self._evidence[rel_path] = evidence
@@ -19672,9 +19844,12 @@ class GraphView:
             authors = {str(row["source_path"]) for row in batch}
             paths = {path for key in ends if (path := self._node_paths[key]) is not None}
             self.parents.admit(paths | authors)
+            self._released_in_full({path for row in batch for path in self._pages_of_lines(row)})
             for row in batch:
                 if not self.parents.allowed(str(row["source_path"])):
                     continue
+                if not self._released_in_full(self._pages_of_lines(row)):
+                    continue  # it would leave the reply later, and must not take a place here
                 other = row["dst_key"] if row["src_key"] in frontier else row["src_key"]
                 if other not in frontier:
                     path = self._node_paths[other]
@@ -19852,13 +20027,20 @@ def _merge_rederived(
         while at < len(keys) and keys[at] < key:
             yield added[keys[at]]
             at += 1
-        if row.get("source_path") in affected and row.get("origin") in _RESOLVED_LINK_ORIGINS:
+        if (
+            row.get("source_path") in affected and row.get("origin") in _RESOLVED_LINK_ORIGINS
+            and not _is_stored_relationship(row)
+        ):
             continue
         if at < len(keys) and keys[at] == key:
             at += 1
         yield row
     yield from (added[key] for key in keys[at:])
     return cut
+
+
+def _is_stored_relationship(edge: dict[str, Any]) -> bool:
+    return bool((edge.get("metadata") or {}).get("stored_relationship"))
 
 
 #: Rows per statement of a seed's derived seek: a larger page no longer speeds a withheld seek
@@ -19989,13 +20171,11 @@ def _neighbor_rows(
             affected.update(view.inbound_sources(page))
     positioned: dict[str, list[tuple[Any, ...]]] = {
         direction: [
-            (
-                (source_path, rowid), seed_key, other_path,
-                # The reader takes a core edge's relation, origin and history and none of its text.
-                _edge_row_to_dict(edge_row, served=edge_row[6] == CANDIDATE_STATUS),
-            )
+            ((source_path, rowid), seed_key, other_path, edge)
             for source_path, rowid, seed_key, other_path, *edge_row in batch
-            if source_path not in affected
+            # The reader takes a core edge's relation, origin and history and none of its text.
+            for edge in (_edge_row_to_dict(edge_row, served=edge_row[6] == CANDIDATE_STATUS),)
+            if source_path not in affected or _is_stored_relationship(edge)
         ]
         for direction, batch in batches.items()
     }
@@ -20706,6 +20886,15 @@ def _authored_page_relations(
     return _authored_relations(conn, view, sources)[0]
 
 
+def _edge_rows(conn: sqlite3.Connection, where: str, parameters: Sequence[Any]) -> list[tuple[Any, ...]]:
+    """The stored edges `e` that `where` keeps, each with its `dst_page_key`, in the order they were stored."""
+    from .query_engine import packed
+
+    sql = f"SELECT {EDGE_COLUMNS}, e.dst_page_key, e.rowid FROM {trusted_source(conn, 'graph_edges')} e WHERE {where}"
+    found = packed.ordered(conn, sql, parameters, len(_EDGE_FIELDS) + 2, key=itemgetter(-1))
+    return [row[:-1] for row in found]
+
+
 def _authored_relations(
     conn: sqlite3.Connection, view: GraphView, sources: list[str]
 ) -> tuple[dict[str, set[tuple[str, str, str]]], set[tuple[str, str, str]]]:
@@ -20720,11 +20909,9 @@ def _authored_relations(
     raw: set[tuple[str, str, str]] = set()
     if not sources:
         return authored, raw
-    found = conn.execute(
-        f"SELECT {EDGE_COLUMNS}, e.dst_page_key FROM {trusted_source(conn, 'graph_edges')} e "
-        f"WHERE e.source_path IN ({_marks(sources)}) AND e.src_key = ('file:' || e.source_path)",
-        sources,
-    ).fetchall()
+    found = _edge_rows(
+        conn, f"e.source_path IN ({_marks(sources)}) AND e.src_key = ('file:' || e.source_path)", sources,
+    )
     view.prefetch([*sources, *(str(row[-1] or "").removeprefix("file:") for row in found)])
     for *edge_row, dst_page_key in found:
         stored = _edge_row_to_dict(edge_row)
@@ -20751,12 +20938,12 @@ def _specific_pairs(
     if not pages:
         return set()
     keys = [_file_key(page) for page in pages]
-    found = conn.execute(
-        f"SELECT {EDGE_COLUMNS}, e.dst_page_key FROM {trusted_source(conn, 'graph_edges')} e "
-        "WHERE e.origin = 'markdown_relation' AND e.src_key = ('file:' || e.source_path) "
+    found = _edge_rows(
+        conn,
+        "e.origin = 'markdown_relation' AND e.src_key = ('file:' || e.source_path) "
         f"AND (e.source_path IN ({_marks(pages)}) OR e.dst_page_key IN ({_marks(keys)}))",
         [*pages, *keys],
-    ).fetchall()
+    )
     view.prefetch(
         [
             *(str(row[10]) for row in found),
@@ -20803,12 +20990,7 @@ def _unit_relation_rows(
             clauses.append(f"{column} IN ({_marks(values)})")
             params.extend(values)
     rows: list[dict[str, Any]] = []
-    edges = trusted_source(conn, "graph_edges")
-    found = conn.execute(
-        f"SELECT {EDGE_COLUMNS}, e.dst_page_key FROM {edges} e WHERE "
-        + " AND ".join(clauses) + " ORDER BY e.rowid",
-        params,
-    ).fetchall()
+    found = _edge_rows(conn, " AND ".join(clauses), params)
     view.prefetch(
         path for row in found
         for path in (str(row[10]), str(row[-1] or "").removeprefix("file:"))
@@ -20892,6 +21074,8 @@ def _question_units(
     questions: Iterable[str] | None = None,
 ) -> list[tuple[str, str, str | None, str | None]]:
     """Question units as (page, normalized question, unit ref, anchor)."""
+    from .query_engine import packed
+
     norm = _NORMALIZED_QUESTION_SQL.format(column="text")
     clause, params = _question_label_clause(conn, view)
     clauses = ["kind = ?", clause]
@@ -20904,11 +21088,11 @@ def _question_units(
         clauses.append(f"{norm} IN ({_marks(wanted)})")
         values.extend(wanted)
     found: list[tuple[str, str, str | None, str | None]] = []
-    rows = conn.execute(
-        f"SELECT {NODE_COLUMNS}, {norm} FROM {trusted_source(conn, 'graph_node_rows')} WHERE "
-        + " AND ".join(clauses) + " ORDER BY path, node_key",
-        values,
-    ).fetchall()
+    rows = packed.ordered(
+        conn,
+        f"SELECT {NODE_COLUMNS}, {norm} FROM {trusted_source(conn, 'graph_node_rows')} WHERE " + " AND ".join(clauses),
+        values, 11, key=itemgetter(2, 0),
+    )
     view.prefetch(str(row[2]) for row in rows)
     for row in rows:
         node = view.serve(_node_row_to_dict(row[:10]))

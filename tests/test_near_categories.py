@@ -435,6 +435,32 @@ def test_a_deadline_in_the_middle_of_the_counts_keeps_what_was_counted_and_says_
 
 
 @needs_fts5
+@pytest.mark.parametrize("listing", [False, True])
+def test_a_search_whose_counts_the_clock_stopped_is_marked_as_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: bool
+) -> None:
+    """Defect: the read engine counts without this clock, so its fuller reply looked wrong, and a right search command
+    could be taken away from it."""
+    from evermatter import read_door
+
+    vault = _goal_vault(tmp_path)
+    asked = {"list_categories": True} if listing else {"categories": ["goal"]}
+
+    def marks() -> list[str]:
+        token = read_door._LEFT.set([])
+        try:
+            _search(vault, query="", **asked)
+            return read_door._LEFT.get()
+        finally:
+            read_door._LEFT.reset(token)
+
+    cut = read_door.mark({"kind": read_door.CUT_SEARCH})
+    assert cut not in marks(), "control: a whole count is a measure"
+    _slow_counts(monkeypatch, cap=0.0, each=0.0)
+    assert cut in marks()
+
+
+@needs_fts5
 def test_the_counts_leave_the_reply_its_delivery_reserve(tmp_path: Path) -> None:
     """Catches counts that spend the time the reply needs to reach the agent."""
     from evermatter import request_budget

@@ -15,7 +15,7 @@ import json
 import os
 import sqlite3
 import threading
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -229,7 +229,7 @@ class StoreSnapshot:
             # The completed corpus read proves absence too, at this same pinned revision.
             metadata.update(dict.fromkeys(missing))
             return
-        found = {row[0]: PageMeta(*row) for row in self._each(missing, _META_COLUMNS)}
+        found = {row[0]: PageMeta(*row) for row in self._in_steps(missing, _META_COLUMNS, 6, "store_pages_meta")}
         metadata.update((rel, found.get(rel)) for rel in missing)
 
     def page_sources(self) -> Iterator[StoredPage]:
@@ -493,8 +493,8 @@ class StoreSnapshot:
         return found
 
     def held_pages(self, rels: Iterable[str]) -> frozenset[str]:
-        """The paths in ``rels`` that the store holds a page at, read in a few queries."""
-        return frozenset(path for path, in self._each(rels, "path"))
+        """The paths in ``rels`` that the store holds a page at, read in a few steps."""
+        return frozenset(path for path, in self._in_steps(rels, "path", 1, "store_pages"))
 
     def page_paths(self) -> frozenset[str]:
         """The path of every page that the store holds, in one query over the key."""
@@ -507,6 +507,17 @@ class StoreSnapshot:
             f"SELECT path FROM {self._trusted('store_pages_meta')} "
             "WHERE instr(frontmatter_json, ?) AND json_extract(frontmatter_json, ?) = ?",
             (name, f"$.{name}", value),
+        ))
+
+    def pages_without_field(self, field: str) -> frozenset[str]:
+        """The path of every page whose stored frontmatter proves that it has no ``field``, from the metadata index.
+
+        A page without readable frontmatter proves nothing, so it is left out, and so is a page that only names ``field``.
+        """
+        return frozenset(path for path, in self.connection.execute(
+            f"SELECT path FROM {self._trusted('store_pages_meta')} "
+            "WHERE substr(frontmatter_json, 1, 1) = '{' AND NOT instr(frontmatter_json, ?)",
+            (json.dumps(field, ensure_ascii=False),),
         ))
 
     def pages_with_text(self, field: str, part: str, *, beside: str) -> list[tuple[str, str]]:
@@ -596,13 +607,29 @@ class StoreSnapshot:
                 prefix = body.read(limit)
             yield path, prefix
 
+    def _in_steps(self, rels: Iterable[str], columns: str, width: int, table: str) -> list[tuple]:
+        """The ``width`` text and integer ``columns`` of each page in ``rels`` that the store holds.
+
+        Each query returns its pages in one row. Python gives up the interpreter lock at every row that SQLite
+        returns, so beside a busy thread a query of one row a page would wait once a page.
+        """
+        from ..query_engine import packed
+
+        source = self._trusted(table)
+
+        def read(chunk: Sequence[str]) -> list[tuple]:
+            return packed.rows(
+                self.connection, f"SELECT {columns} FROM {source} WHERE path IN ({', '.join('?' * len(chunk))})",
+                chunk, width, plain_prefix=width,
+            )
+
+        return packed.in_chunks(read, list(dict.fromkeys(rels)), KEYS_PER_QUERY)
+
     def _each(
         self, rels: Iterable[str], columns: str, *, source: str | None = None,
     ) -> Iterator[tuple]:
         wanted = list(dict.fromkeys(rels))
-        # Metadata batches use the same covering index as point metadata reads.
-        if source is None:
-            source = self._trusted("store_pages_meta" if columns == _META_COLUMNS else "store_pages")
+        source = source or self._trusted("store_pages")
         for start in range(0, len(wanted), KEYS_PER_QUERY):
             chunk = wanted[start : start + KEYS_PER_QUERY]
             yield from self.connection.execute(
@@ -1200,7 +1227,7 @@ def parser_notice(parser_pass: ParserPass | None) -> dict | None:
     return {"notice": PARSER_PASS_SUMMARY, "lag": figures, "degraded": [PARSER_PASS_LANE]}
 
 
-def registry_notice(state: StoreReadiness) -> dict | None:
+def registry_notice(state: StoreReadiness, *, include_pending_pages: bool = True) -> dict | None:
     """The notice and lag figures for a reader to attach, or None when the registry is current.
 
     A reader serves the rows of its snapshot in every state: a pass re-derives pages in path order
@@ -1209,7 +1236,7 @@ def registry_notice(state: StoreReadiness) -> dict | None:
     """
     from . import rederive
 
-    behind = state.derived_pending or state.derived_failed
+    behind = include_pending_pages and (state.derived_pending or state.derived_failed)
     if state.registry == rederive.CURRENT and not behind:
         return None
     parser = parser_notice(state.parser_pass)
@@ -1242,13 +1269,61 @@ def notice_for_caller(notice: dict, *, restricted: bool) -> dict:
     return {key: value for key, value in notice.items() if key != "lag"} if restricted else notice
 
 
-def request_registry_notice(vault_root: Path) -> dict | None:
-    """``registry_notice`` at this request's snapshot, or None when the vault is not in store mode."""
+#: How many of the newest waiting saves are looked at when a restricted caller's notice is decided.
+_WAITING_PAGES = 256
+#: How many of them one release decision takes. The request's time is read before each.
+_DECIDED_TOGETHER = 16
+
+
+def _a_visible_page_waits(root: Path) -> bool:
+    """Whether the rows of a stored page that this request's caller may see still wait to be derived.
+
+    Only the pages that the caller may see are asked for, so a waiting page that is withheld from it
+    never causes the notice. A page that is gone has no label left to judge, so it never counts.
+
+    A page that waits has no derived rows, so each one is decided alone. The look therefore ends after the
+    newest `_WAITING_PAGES` saves, or when the request's time is up. Nothing says that it ended early, in the
+    reply or on the budget: the caller would learn that withheld saves wait.
+
+    Several parts of one reply can ask this. The snapshot fixes the queue and the pages, so an answer
+    stays for the rest of the request while the caller and its rules are the same.
+    """
+    from ..governance import egress
+    from . import derivation
+
+    with snapshot(root) as view:
+        rules = egress.release_identity(root)
+        key = ("a_visible_page_waits", rules)
+        if rules is not None and key in view.memo:
+            return view.memo[key]
+        paths = derivation.waiting_pages(view.connection, limit=_WAITING_PAGES)
+        budget, found = request_budget.current(), False
+        for start in range(0, len(paths), _DECIDED_TOGETHER):
+            if found or (budget is not None and budget.remaining() <= 0):
+                break
+            found = bool(egress.release_among(
+                root, paths[start:start + _DECIDED_TOGETHER], level=egress.RELEASE_FLOOR,
+            ))
+        if rules is not None:
+            view.memo[key] = found
+    return found
+
+
+def request_registry_notice(vault_root: Path, *, restricted: bool = False) -> dict | None:
+    """``registry_notice`` at this request's snapshot, or None when the vault is not in store mode.
+
+    The counts cover the whole vault. A ``restricted`` caller is told that recent saves wait only
+    when a page that it may see is among them.
+    """
     root = _as_path(vault_root)
     if not mode.store_mode_for_reads(root):
         return None
     try:
-        return registry_notice(readiness(root))
+        state = readiness(root)
+        waits = bool(state.derived_pending or state.derived_failed)
+        return registry_notice(
+            state, include_pending_pages=waits and (not restricted or _a_visible_page_waits(root)),
+        )
     except connection.CollectionStoreError as error:
         if error.code != NOT_ACTIVE:
             raise

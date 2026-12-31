@@ -141,6 +141,7 @@ import yaml
 from . import (
     access,
     audit_pages,
+    bounded_yaml,
     call_spans,
     capabilities,
     context_refs,
@@ -437,6 +438,13 @@ class AuditReport:
     #: collection id and claims signal, for the recompute to persist. Never
     #: serialized.
     backfill_cursors: dict | None = None
+    #: Internal: the checks that the budget stopped, and those that it left no time to start.
+    interrupted: frozenset[str] = frozenset()
+    skipped: frozenset[str] = frozenset()
+
+    @property
+    def unfinished(self) -> frozenset[str]:
+        return self.interrupted | self.skipped
 
     def as_dict(self) -> dict:
         value = {
@@ -653,15 +661,18 @@ def audit(
     status_basis: lifecycle_statuses.Basis | None = None,
     source_context: bool = True,
     budget: request_budget.RequestBudget | None = None,
-    collect_counts: bool = False,
+    collect_counts: bool | None = None,
     enrich_sensing: bool = True,
+    share_time: bool = True,
 ) -> AuditReport:
     """Scan the KB and return a structured findings report.
 
     `categories` filters which checks to run (default: all). Read-only.
     `today` is dependency-injectable for tests (used by unprocessed-source aging).
     `source_context=False` builds no reader context on an unprocessed-source finding.
-    `collect_counts` exposes check coverage even when running without a request budget.
+    `collect_counts` exposes the coverage of every check. The default does so under a budget; True does it
+    without one too, and False only names the checks that a budget cut.
+    `share_time=False` lets one check use all the time of the budget, also while others wait.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     selected = set(categories) if categories else set(ALL_CATEGORIES)
@@ -682,8 +693,9 @@ def audit(
     release = _AUDIT_RELEASE_DEFAULT
     # An explicit entity-recurrence sweep reads only the pages that changed since the last one.
     from_store = selected == {"entity_recurrence"}
-    find_unreadable = collect_counts
-    collect_counts = collect_counts or budget is not None
+    find_unreadable = bool(collect_counts)
+    if collect_counts is None:
+        collect_counts = budget is not None
     corpus_complete = True
     unreadable: list[str] = []
     pages = []
@@ -747,7 +759,7 @@ def audit(
         if "coverage" in metadata:
             previous_metadata["coverage"] = dict(metadata["coverage"])
         # A check may use half of the time left while others wait, so a slow one ends as unfinished and they still run.
-        allowance = request_budget.current() if budget is not None and pending else None
+        allowance = request_budget.current() if budget is not None and share_time and pending else None
         reserve = allowance.remaining() / 2 if allowance else 0.0
         try:
             with (
@@ -1167,6 +1179,8 @@ def audit(
         metadata=metadata or None,
         role_state=role_state,
         backfill_cursors=backfill_cursors,
+        interrupted=frozenset(name for name, status in check_statuses.items() if status == "interrupted"),
+        skipped=frozenset(name for name, status in check_statuses.items() if status == "skipped"),
     )
 
 
@@ -3074,7 +3088,7 @@ def _unreadable_inputs(vault_root: Path) -> list[str]:
             continue
         try:
             # The reader of the registries: it takes the store's bytes where the store owns the file.
-            yaml.safe_load(vault_module.read_bytes_without_pinning(path, vault_root).decode("utf-8"))
+            bounded_yaml.safe_load(vault_module.read_bytes_without_pinning(path, vault_root).decode("utf-8"))
         except FileNotFoundError:
             continue
         except (OSError, vault_module.PathGuardError, UnicodeDecodeError, yaml.YAMLError):
@@ -5131,7 +5145,7 @@ def _relevance_golden_queries(path: Path) -> set[str]:
     if not path.exists():
         return set()
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or []
+        raw = bounded_yaml.safe_load(path.read_text(encoding="utf-8")) or []
     except yaml.YAMLError:
         return set()
     return {e["query"].strip().lower() for e in raw if isinstance(e, dict) and e.get("query")}

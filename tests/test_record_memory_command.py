@@ -164,7 +164,7 @@ def test_record_memory_rejects_invalid_saved_view_before_create(tmp_path: Path) 
 @pytest.mark.parametrize(
     ("kwargs", "code"),
     [
-        ({"action": "describe", "collection": "x"}, "INVALID_RECORD_ARGUMENTS"),
+        ({"action": "describe", "collection": "x", "limit": 1}, "INVALID_RECORD_ARGUMENTS"),
         ({"action": "inspect", "collection": "x", "limit": 1}, "INVALID_RECORD_ARGUMENTS"),
         ({"action": "validate", "manifest_path": "a"}, "INVALID_RECORD_ARGUMENTS"),
         ({"action": "validate", "manifest_path": "a", "manifest_text": "x", "why": "no"}, "INVALID_RECORD_ARGUMENTS"),
@@ -192,29 +192,26 @@ def test_record_memory_unknown_argument_refusal_lists_what_the_action_accepts(
     from evermatter.record_memory import record_memory
 
     with pytest.raises(OpError) as describe:
-        record_memory(tmp_path, action="describe", collection="x")
+        record_memory(tmp_path, action="describe", limit=5)
     with pytest.raises(OpError) as inspect:
         record_memory(tmp_path, action="inspect", limit=5)
 
-    assert "unexpected for describe: collection" in describe.value.message
-    assert "describe allowed: none" in describe.value.message
-    assert "inspect reads one collection" in describe.value.message
+    assert "unexpected for describe: limit" in describe.value.message
+    assert "describe allowed: collection" in describe.value.message
     assert "unexpected for inspect: limit" in inspect.value.message
     assert "inspect allowed: collection" in inspect.value.message
 
 
 def test_a_refused_argument_names_the_reads_that_take_it(tmp_path: Path) -> None:
-    """A fresh agent sent a collection to describe; the refusal said "allowed: none" and it lost a turn finding inspect."""
+    """An agent that sends an argument to the wrong read loses a turn when the refusal does not name the right one."""
     from evermatter.cli_ops import OpError
     from evermatter.record_memory import record_memory
 
     with pytest.raises(OpError) as describe:
-        record_memory(tmp_path, action="describe", collection="x")
+        record_memory(tmp_path, action="describe", manifest_path="x")
 
-    taken = next(part for part in describe.value.message.split("; ") if part.startswith("collection is taken by: "))
-    takers = set(taken.removeprefix("collection is taken by: ").split(", "))
-    assert "inspect" in takers and "query" in takers
-    assert not takers & {"append", "update", "create"}  # a read is never sent to a write
+    # `create` takes it too, and a read is never sent to a write.
+    assert "manifest_path is taken by: validate; " in describe.value.message
 
 
 def test_record_memory_missing_argument_refusal_lists_required_arguments(

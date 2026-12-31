@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -745,6 +745,7 @@ def companion_paths(relative: str) -> tuple[str, ...]:
 
 def companion_candidates(
     vault: Path, relative: str, *, companions: Mapping[str, bytes] | None = None,
+    visible: Callable[[str], bool] | None = None,
 ) -> Iterator[tuple[str, bytes]]:
     """Each companion candidate of this original that exists, as its path and bytes.
 
@@ -755,6 +756,8 @@ def companion_candidates(
     from . import reserved_paths
 
     for companion in companion_paths(relative):
+        if visible is not None and not visible(companion):
+            continue
         if companions is not None:
             if (held := companions.get(companion)) is not None:
                 yield companion, held
@@ -770,6 +773,7 @@ def companion_candidates(
 
 def bound_companion(
     vault: Path, relative: str, *, companions: Mapping[str, bytes] | None = None,
+    visible: Callable[[str], bool] | None = None,
 ) -> tuple[str, dict[str, object], bytes] | None:
     """Return the first companion candidate whose pointer fields all name this original.
 
@@ -783,7 +787,7 @@ def bound_companion(
 
     if access.holds_access_rules(vault, relative):
         return None
-    for companion, data in companion_candidates(vault, relative, companions=companions):
+    for companion, data in companion_candidates(vault, relative, companions=companions, visible=visible):
         fields, _body, marker = parse_frontmatter(data.decode("utf-8"), custody=True)
         if marker is not None and bound_path(fields) == relative:
             return companion, fields, data

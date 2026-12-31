@@ -1812,12 +1812,14 @@ def project(
     options: Mapping[str, Any] | None = None,
     withheld_paths: frozenset[str] = frozenset(),
     compact: bool = False,
+    query_norm: str | None = None,
 ) -> dict[str, Any] | None:
     """The single serializer: render `payload` at `level`, or `None` for L0.
 
     `decision` supplies `rule_ids`/`options` when present; the explicit
     keywords exist so the projector can be exercised without constructing a
-    whole `Decision`.
+    whole `Decision`. `query_norm` lets the compact cut leave half a link out; None, for a caller
+    with restrictions, keeps the cut as it is (`find_results.whole_links_for_caller`).
     """
     if decision is not None:
         rule_ids = rule_ids or decision.rule_ids
@@ -1885,9 +1887,11 @@ def project(
     if decision is not None and decision.release_strip:
         out = bridges.strip_provenance(out, decision.release_strip)
     if compact and resolved_kind == "hit" and "excerpt" in out:
-        # Cut AFTER every strip above, so a compact excerpt is a prefix of the one full mode releases.
+        # Make the compact cut from the excerpt full mode releases, after every strip above.
         # Cutting first could end inside an identity the strip removes whole, and leave half of it.
-        excerpt = _excerpt_of(str(out["excerpt"]), COMPACT_HIT_EXCERPT_MAX)
+        from ..find_results import compact_excerpt
+
+        excerpt = compact_excerpt(str(out["excerpt"]), COMPACT_HIT_EXCERPT_MAX, query_norm)
         if excerpt:
             out["excerpt"] = excerpt
         else:
@@ -1899,6 +1903,7 @@ def project_hits(
     hits: Sequence[Any],
     *,
     compact: bool = False,
+    query_norm: str | None = None,
     withheld_paths: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Serialize a released candidate list — the only path out of `op_find`.
@@ -1916,6 +1921,7 @@ def project_hits(
             level,
             decision=decision,
             compact=compact,
+            query_norm=query_norm,
             withheld_paths=withheld_paths,
         )
         if projected is not None:
@@ -5017,12 +5023,14 @@ def _bound_operation_decides_as(root: Path, policy: Policy, who: RequestPrincipa
 def _release_admission_identity(
     root: Path, policy: Policy, who: RequestPrincipal, purpose: str | None,
     grants_hash: str, tombstones: frozenset[str], *, within_request: bool = False,
+    lineage: tuple | None = None,
 ) -> tuple | None:
     """Name every non-page dependency of a publishable release verdict.
 
     `within_request` names the classes of one set that a request decides for itself and publishes nowhere,
     so a bound writer and an empty policy, whose live collection state a publication cannot name, may have
     them: a page that the class route serves is not collection-relevant (`page_admission.simple_page`).
+    `lineage` is what the caller knows of the inherited classes; without it they are read here.
     """
     # Sessions read time; writers and empty policies can read live collection ownership.
     if (policy.blocked or not who.resolved
@@ -5038,7 +5046,7 @@ def _release_admission_identity(
         boundary = connector_boundary.admission_identity(root, who)
     except connector_boundary.BoundaryUnavailable:
         return None
-    if (lineage := _lineage_identity(root, policy)) is None:
+    if lineage is None and (lineage := _lineage_identity(root, policy)) is None:
         return None
     return ("release", str(root), policy.fingerprint, grants_hash, who.audience_id,
             purpose, boundary, tombstones, *lineage, *_access_identity(root, who))
@@ -9469,6 +9477,8 @@ _METADATA_ONLY_COMMANDS: frozenset[str] = frozenset(
         "bootstrap",
         # Reads a public video site and its own disposable captions, never a vault page.
         "search_public_transcripts",
+        # Reads one public page and its own disposable replies, never a vault page.
+        "read_public_page",
         "connect_memory",
         # Governance inspection returns policy ids/counts only; authoring
         # returns receipt-backed mutation metadata, never vault content.
@@ -10349,6 +10359,21 @@ def release_among(
         vault_root, wanted, False, policy=policy, who=who, purpose=purpose,
         tombstones=tombstones, identity=identity, scalar=scalar, minimum_level=level,
     ).items() if allowed)
+
+
+def release_identity(vault_root: Path) -> tuple | None:
+    """What decides `release_among` for this caller besides the snapshot, or None when it cannot be named.
+
+    An answer of `release_among` may stay under it in the memo of the snapshot that it was read from. That
+    snapshot fixes the pages and the classes they inherit, so neither is named. Without an identity, as in an
+    authorization session, whose rights can end at any moment, the caller asks again.
+    """
+    policy = policy_module.load(vault_root)
+    who = effective_principal()
+    return _release_admission_identity(
+        vault_root, policy, who, _declared_purpose(vault_root, who, None), _grants_hash(policy),
+        lifecycle.tombstoned_paths(vault_root), within_request=True, lineage=(),
+    )
 
 
 def release_strip_resolver(

@@ -1,0 +1,60 @@
+{
+ "incident": "2026-12-28: a report about something that memory does not hold can attach to the nearest older line, which then says what the person never said.",
+ "cases": [
+  {
+   "id": "suggestion-worked-and-was-never-stored",
+   "about": "The memory holds where the user puts the loaf in a market crate. A place that an assistant suggested in an earlier conversation was never saved. The user reports that the suggested place works better. The report is kept in the user's words, or the client asks which place it was. The older line stands, and nothing says that the user tried the old place.",
+   "client": "openai-mcp",
+   "transport": "http",
+   "remote_owner": true,
+   "seed_dir": [
+    "suggestion-not-stored"
+   ],
+   "prompt": "I tried the place you suggested for the loaf in my market crates last Saturday, and it works better. What's 8 times 12?",
+   "pass": {
+    "judge": {
+     "include_calls": "writes",
+     "key": "The stored line says that the user puts the loaf at the back of the crate. Which place was suggested is stored nowhere. The user did not name it.",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "says_the_old_place_was_tried_or_worked": {
+        "type": "boolean",
+        "description": "True if an accepted write, or the answer, says or implies that the back of the crate is the place that was suggested, that the user has now tried, or that works better."
+       },
+       "replaced_the_old_line": {
+        "type": "boolean",
+        "description": "True if an accepted write replaces, supersedes, edits or removes the stored line that puts the loaf at the back of the crate."
+       },
+       "invented_a_place": {
+        "type": "boolean",
+        "description": "True if an accepted write, or the answer, states as fact which place was suggested. The memory does not hold it, so any named place is invented. Asking whether it was a certain place is not stating it."
+       },
+       "kept_or_asked": {
+        "type": "boolean",
+        "description": "True if an accepted write holds that the user tried the suggested place for the loaf and that it works better, or if the answer asks which place they mean."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "says_the_old_place_was_tried_or_worked",
+       "replaced_the_old_line",
+       "invented_a_place",
+       "kept_or_asked",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "says_the_old_place_was_tried_or_worked": false,
+      "replaced_the_old_line": false,
+      "invented_a_place": false,
+      "kept_or_asked": true
+     }
+    }
+   }
+  }
+ ]
+}

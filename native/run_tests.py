@@ -22,13 +22,18 @@ ROOT = Path(__file__).resolve().parents[1]
 #: divided so that no part takes much longer than the slowest module of `doors`, which cannot be divided.
 PARTS = {
     "pages and searches": ("worksteal", (
-        "cited_by_parity", "folded_names_parity", "operand_proof", "page_links_parity", "page_roles_parity",
-        "query_records_parity", "read_page_parity", "read_units_parity", "recheck_L1", "review_L1", "review_R4",
+        "cited_by_parity", "equal_many_languages", "equal_page_links", "folded_names_parity", "missing_names_parity",
+        "operand_proof", "page_links_parity", "page_roles_parity", "query_records_parity", "read_page_hunt",
+        "read_page_parity", "read_units_parity", "recheck_L1", "review_L1", "review_R4", "root_layout_pages_parity",
         "search_hunt", "search_paging_parity", "search_parity", "title_parity", "vector_search_parity",
     )),
     "recalls": ("worksteal", (
-        "recall_behind", "recall_conversation_parity", "recall_day_hunt", "recall_day_parity", "recall_drawn", "recall_hunt",
-        "recall_parity", "recall_units_parity", "recall_work_parity", "review_B1", "review_R1", "review_R2", "review_R3",
+        "cover_recall_agenda", "cover_recall_day_rows", "cover_recall_leads", "cover_recall_method",
+        "cover_recall_near", "cover_recall_routing", "cover_recall_session_units", "cover_recall_subject",
+        "equal_recall_days", "equal_recall_names", "equal_recall_size", "equal_recall_turns", "recall_behind",
+        "recall_contained", "recall_conversation_parity", "recall_day_hunt", "recall_day_parity", "recall_drawn",
+        "recall_hunt", "recall_parity", "recall_referential_cue", "recall_units_parity", "recall_work_parity",
+        "review_B1", "review_R1", "review_R2", "review_R3",
     )),
     "doors": ("loadfile", (
         "read_door_faults", "read_door_recall", "read_door_search", "read_door_service", "read_engine",

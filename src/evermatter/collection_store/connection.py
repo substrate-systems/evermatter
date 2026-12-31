@@ -574,7 +574,10 @@ class WriterConnection:
         try:
             self.core.begin()
         except DBAPIError as error:
-            raise error.orig from error
+            if (getattr(error.orig, "sqlite_errorcode", 0) & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                # A refusal with a code: a save that it ends keeps its text, and the caller hears that it may retry.
+                raise busy("another program holds the store") from None
+            raise error.orig from None  # its wrapper names it as its cause: `from error` would close a circle
         cache.begin(collection_free=collection_free, lineage_only=lineage_only, owner=owner)
         self._owns_transaction = True
         try:
@@ -605,7 +608,7 @@ class WriterConnection:
             rollback(self.core)
             cache.finish(False)
             if isinstance(error, DBAPIError):
-                raise error.orig from error
+                raise error.orig from None  # its wrapper names it as its cause: `from error` would close a circle
             raise
         finally:
             self._close_write_scope()
@@ -637,7 +640,7 @@ class WriterConnection:
         try:
             return self.core.execute(statement, parameters)
         except DBAPIError as error:
-            raise error.orig from error
+            raise error.orig from None  # its wrapper names it as its cause: `from error` would close a circle
 
     def checkpoint(self, *, passive: bool = False) -> bool:
         """Copy every WAL commit into the store file and empty the WAL (design §11).
@@ -1178,7 +1181,7 @@ def open_writer(
         with _WRITERS_GUARD:
             _WRITER_PATHS.remove(target)
         if isinstance(error, DBAPIError):
-            raise error.orig from error
+            raise error.orig from None  # its wrapper names it as its cause: `from error` would close a circle
         raise
 
 
