@@ -972,11 +972,17 @@ def test_a_save_without_a_journal_is_saved_once_and_not_by_the_core(shared, fold
     finally:
         if journal.is_symlink() or journal.is_file():
             journal.unlink()
-        elif journal.exists():
-            shutil.rmtree(journal)
+        elif journal.exists():  # made anew, and a save of the core has kept in it the text that it replaced
+            for kept in journal.iterdir():
+                kept.rename(aside / kept.name)
+            journal.rmdir()
         aside.rename(journal)
     assert shared.copies(f"sanderling{number}q") == 1
     warm(shared, PAGES[0])
+    # The audit of a later test asks for the text of each save of this store.
+    saves = {token for (token,) in shared.rows(
+        "SELECT substr(key, 13) FROM store_meta WHERE key LIKE 'core.result.%' AND json_extract(value, '$.by') IS NULL")}
+    assert saves <= {kept.stem for kept in journal.iterdir()}
 
 
 @unhurried

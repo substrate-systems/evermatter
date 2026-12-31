@@ -81,13 +81,15 @@ CORE = {"manage_memory_file/append": "manage_memory_file/append_archived"}
                                  "Python: create_note derivation_behind", "Python: create_note registry_skew",
                                  "Python: create_note vault_layout"}),
     # A delete that Python refuses, a link that came in between, an entity, and a compiled note that comes back.
+    # `save_source` stands here and in most rows for one reason: the cases keep a source of the kind "letter". That word is
+    # another name of the kind "correspondence", and the engine takes a kind by its own key alone (`source::original::read`).
     ("manage_memory_file/bin", {"args_unported", "dependents", "governance", "name_unresolved", "page_unported",
-                                "Python: create_note vault_layout"}),
+                                "Python: create_note vault_layout", "Python: save_source args_unported"}),
     # A classification that changes nothing is answered without a save. A new note that cites classed pages is Python's, and
     # so is the registry of the classes.
     ("manage_memory_file/classify", {"answered", "args_unported", "governance", "name_unresolved", "page_unported",
                                      "Python: create_note class_scope", "Python: create_note vault_layout",
-                                     "Python: schema_memory args_unported"}),
+                                     "Python: save_source args_unported", "Python: schema_memory args_unported"}),
 ])
 def test_a_save_of_the_engine_stores_and_answers_what_python_does(
     command: str, python_keeps: set[str], layout: str, tmp_path: Path, capsys: pytest.CaptureFixture[str],

@@ -4,10 +4,10 @@ A rule that calls every right save right (`save_audit_asked`) proves nothing unt
 rule judged is judged again with one fault in what the save left. The faults are what another program can get wrong when it
 does the work of Python's writers: the page that it changes, a line of the text, white space, a link, the name, the kind or
 the verdict of a unit, an entry of the header, the marks around it, a moment, the place of a new page or file, the bytes of
-a file, the mark on a replaced note, a relation, a value of a row, the key of a new one, its access marks, a field that a row
-gave its collection. They come from the text of the page alone, but for the other page that a link or a request can name. A
-fault stands only in what the rule reads, but for those in the columns of a stored row: they go into this run's own copy of
-the store and out of it again.
+a file, the mark on a replaced note, the record that takes a change of classes back, a relation, a value of a row, the key
+of a new one, its access marks, a field that a row gave its collection. They come from the text of the page alone, but for
+the other page that a link or a request can name. A fault stands only in what the rule reads, but for those in the columns
+of a stored row: they go into this run's own copy of the store and out of it again.
 
 A fault is found when the audit names a difference. It counts as unjudged when the audit names none and says itself that it
 did not judge that part of the save. Every other one is missed, and fails the run: also one that turns a save that was judged
@@ -60,7 +60,7 @@ _UNJUDGED = {  # nosemgrep: ep-word-dict -- the reasons that the rules give, by 
     "text": (save_audit_files.INSPECTED,), "link": (save_audit_names.UNNAMED, save_audit_names.TO_SEVERAL, asked.LINKED_VALUE),
     "name": ("unit_name", "unit_kind"), "kind": ("unit_kind",), "verdict": ("unit_verdict",), "header": ("header",),
     "moment": ("moment",), "time": (save_audit_row.PAST_VALUE,), "target": (save_audit_names.TARGET,), "other": (OTHER_PAGES,),
-    "relation": ("links",), "place": (
+    "relation": ("links",), "record": (), "place": (
         save_audit_names.PLACE, save_audit_names.PLACE_NUMBER, save_audit_names.SETTINGS_CHANGED, save_audit_names.EPISODE_PAGES,
         save_audit_files.FILE_NAME)}
 #: The entries of a header that have a reason of their own.
@@ -97,6 +97,8 @@ class Fault(NamedTuple):
     stood: bool = False
     #: The key of the row instead.
     key: str | None = None
+    #: The records of pointer writes that stand instead, by their ids. None for one that is gone.
+    records: Mapping[str, dict[str, Any] | None] = {}
 
 
 class _Standing(save_audit_row.StoredRows):
@@ -114,6 +116,12 @@ class _Doctored(asked.Asked):
     at: float | None = None
     #: The revision of the save that has the fault.
     revision: int | None = None
+
+    def __init__(self, *given: Any) -> None:
+        super().__init__(*given)
+        read = self._classes._read
+        self._classes._read = lambda record: (  # type: ignore[method-assign]
+            self.fault.records[record] if record in self.fault.records else read(record))
 
     def _left(self, path: str | None, revision: int | None, earlier: str | None = None) -> str | None:
         return self.fault.texts[path] if path in self.fault.texts else super()._left(path, revision, earlier)
@@ -256,6 +264,8 @@ def _faults(
         yield Fault("replaced note: left as it was", "text", {older: earlier[older]})
         for name, part, wrong in of_a_text(now, now):
             yield Fault(f"replaced note: {name}", part, {older: wrong})
+    if (record := rules._classes._read(own := save.leaf.get("pointer_write"))) is not None:
+        yield from _of_a_record(own, record)
     yield from _of_other_pages(rules, save, revision, earlier)
     if args.get("links") and (relations := rules._relations_of(revision)):
         yield from of_relations(relations)
@@ -305,6 +315,22 @@ def _of_a_file(file: save_audit_files.File, text: str | None, args: Mapping[str,
         page = file._replace(path=path).page
         named = text.replace(file.path, path).replace(file.path.rpartition("/")[2], path.rpartition("/")[2])
         yield Fault(name.replace("page", "file"), "place", {page: named}, path=page, originals={path: file.sha256})
+
+
+def _of_a_record(own: str, record: Mapping[str, Any]) -> Iterator[Fault]:
+    """Faults in the ``record`` that takes the change of a page's classes back, which has the id ``own``."""
+    yield Fault("record lost", "record", records={own: None})
+    earlier = (dt.datetime.fromisoformat(record["at"]) - dt.timedelta(days=1)).isoformat()
+    for name, part, wrong in (
+        ("record with another reason", "record", {"reason": f"{record['reason']}x"}),
+        ("record of another page", "record", {"page": kbdir.managed_join("Notes/Invented page.md")}),
+        ("record of a change to another text", "record", {"after_hash": "0" * 64}),
+        ("record that restores other classes", "record", {
+            "spans": [{**span, "before": f"{span['before']}x"} for span in record["spans"]]}),
+        ("record without a way back", "record", {"spans": []}),
+        ("record of another day", "moment", {"at": earlier}),
+    ):
+        yield Fault(name, part, records={own: {**record, **wrong}})
 
 
 def of_relations(relations: list[tuple[str, str, str]]) -> Iterator[Fault]:

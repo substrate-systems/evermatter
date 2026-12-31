@@ -29,7 +29,8 @@ COMMAND = "manage_memory_file"
 def test_the_route_hands_each_ported_file_operation_to_the_engine_and_no_other(
     arguments: dict[str, Any], asks: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Catches an operation that the switch cannot bring to the engine, and one that reaches it as another."""
+    """Catches an operation that the switch cannot bring to the engine, one that reaches it as another, and an append that goes
+    there although this release leaves it to Python."""
     from evermatter import commands, save_route
 
     asked: list[tuple[str, str]] = []
@@ -42,5 +43,15 @@ def test_the_route_hands_each_ported_file_operation_to_the_engine_and_no_other(
     monkeypatch.setattr(save_route, "_save", save)
     leaf = next(command.leaf for command in commands.PRODUCT_COMMANDS if command.name == COMMAND)
     command = SimpleNamespace(name=COMMAND, leaf=functools.wraps(leaf)(lambda *_injected, **_arguments: {}))
-    save_route.run(None, command, (tmp_path,), arguments, key=None, public_key=None)  # type: ignore[arg-type]
-    assert asked == ([(COMMAND, f"files.{arguments['operation']}")] if asks else [])
+    operation = f"files.{arguments['operation']}"
+
+    def handed() -> list[tuple[str, str]]:
+        asked.clear()
+        save_route.run(None, command, (tmp_path,), arguments, key=None, public_key=None)  # type: ignore[arg-type]
+        return [*asked]
+
+    ported = [(COMMAND, operation)] if asks else []
+    assert handed() == (ported if operation in save_route._ACCEPTED[COMMAND] else [])
+    monkeypatch.delitem(save_route._ACCEPTED, COMMAND)  # and the kinds of change to a file that it still leaves to Python
+    monkeypatch.setattr(save_route, "not_ready", dict)  # and those without a rule of the audit
+    assert handed() == ported

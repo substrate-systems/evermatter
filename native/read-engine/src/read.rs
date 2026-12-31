@@ -425,33 +425,37 @@ impl Sources {
             ("parts".to_owned(), J::Int(1)),
         ]);
         let mut fields = vec![("body_truncated".to_owned(), J::Bool(true)), ("window".to_owned(), window)];
-        fields.extend(self.notes_beside(&rest[end..], offset));
+        fields.extend(self.notes_beside(&rest[end..], offset)?);
         Ok(Some(Cut { body: shown.to_owned(), fields }))
     }
 
     /// `commands._notes_beside_window`, of the page from the end of its text on.
-    fn notes_beside(&self, after: &str, offset: usize) -> Vec<(String, J)> {
+    fn notes_beside(&self, after: &str, offset: usize) -> Result<Vec<(String, J)>, Reason> {
         let field = |name: &str, text: &str| (name.to_owned(), J::Str(text.to_owned()));
         // The first of the ends is the mark of the notes.
         let marked = self.ends.first().and_then(|mark| after.strip_prefix(&format!("\n{mark}\n")));
         let Some(notes) = marked.map(|notes| notes.trim_start_matches('\n')) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let notes = py_strip(notes.strip_prefix(OLD_ENDS[1].trim_start_matches('\n')).unwrap_or(notes));
         if notes.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         if offset > 0 {
-            return vec![field("notes_left_out", &self.notes.left_out)];
+            return Ok(vec![field("notes_left_out", &self.notes.left_out)]);
         }
         // `preserve.cut_between_words`.
         let Some((most, next)) = notes.char_indices().nth(self.notes.most) else {
-            return vec![field("notes", notes)];
+            return Ok(vec![field("notes", notes)]);
         };
         let start = &notes[..most];
-        let whole = if fold::is_space(next) { most } else { start.rfind([' ', '\n']).unwrap_or(0) };
+        let whole = if fold::is_space(next) { most } else { start.trim_end_matches(|c| !fold::is_space(c)).len() };
+        // Python cuts a script without spaces inside its run, by a table that only it holds.
+        if !start[whole..].is_ascii() {
+            return Err(Reason::PageUnported);
+        }
         let kept = py_strip(&start[..whole]);
-        vec![field("notes", if kept.is_empty() { start } else { kept }), field("notes_cut", &self.notes.cut)]
+        Ok(vec![field("notes", if kept.is_empty() { start } else { kept }), field("notes_cut", &self.notes.cut)])
     }
 
     /// `commands._without_readings`: the page of a kept file without the block of its readings.

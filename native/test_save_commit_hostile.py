@@ -52,6 +52,7 @@ from test_save_commit import (  # noqa: E402, F401
 )
 from test_save_commit import ROSTER as TIDE  # noqa: E402
 from test_save_route import _switched_back  # noqa: E402
+from test_store_save_settling import sent_after_a_start  # noqa: E402
 from test_store_second_writer import coordinator, refusal, serve  # noqa: E402
 
 from evermatter import save_protocol, save_route, save_settle, state_paths  # noqa: E402
@@ -196,7 +197,8 @@ def saves(tmp_path_factory, save_binary) -> Iterator[dict[str, Planned]]:  # noq
     with (pytest.MonkeyPatch.context() as patch, arranged(_built(tmp_path_factory)) as (root, url),
           arranged(_built(tmp_path_factory)) as (second, its_url)):
         with serve(second, its_url) as running:
-            assert refusal(reply := running.ask("call", *EARLIER)) is None, reply
+            reply = sent_after_a_start(running, EARLIER)
+            assert refusal(reply) is None, reply
             row = _row(running)
         patch.setenv(planned.BINARY, save_binary)
         yield {

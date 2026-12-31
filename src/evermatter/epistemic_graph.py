@@ -3523,8 +3523,9 @@ _RELATION_CANDIDATES_SHARE = 0.5
 #: the reply, and never more than the delivery reserve.
 _RELATION_REPLY_SHARE = 0.25
 #: SQLite looks at that time once per this many instructions. Each look takes the interpreter lock, for which a
-#: busy thread makes it wait, so a look per 1,000 cost a list of a large vault more time than its reads.
-_RELATION_CHECK_INSTRUCTIONS = 10_000
+#: busy thread makes it wait, so a look per 1,000 cost a list of a large vault more time than its reads. This many
+#: take a few hundredths of a second, so a statement still ends soon after its time.
+_RELATION_CHECK_INSTRUCTIONS = 50_000
 #: The pages that the list reads in one step, for the same reason.
 _RELATION_PAGES_PER_STEP = 500
 
@@ -3560,6 +3561,19 @@ def _relation_list_pages(conn: sqlite3.Connection, nodes: str, open_ids: str) ->
         if len(block) < size:
             return sorted(found, key=lambda row: row[0])
         after = max(row[9] for row in block)
+
+
+def _ranked_rows(
+    conn: sqlite3.Connection, sql: str, parameters: Sequence[Any], width: int, *, source: int = 0
+) -> list[tuple[Any, ...]]:
+    """The `width` columns of one candidate family's rows, by their source page in column `source` and its rank.
+
+    The rank is the column after them in `sql`, which holds one row of each rank for a page.
+    """
+    from .query_engine import packed
+
+    found = packed.ordered(conn, sql, parameters, width + 1, key=lambda row: (row[source], row[-1]))
+    return [row[:-1] for row in found]
 
 
 class GraphSnapshotUnavailable(RuntimeError):
@@ -12603,7 +12617,8 @@ class EpistemicGraphIndex:
                 f"AND ids.exomem_id = d.exomem_id{open_ids}) END"
             )
             # Debt (wikilink producer): the authored-match check names the plain link's raw label.
-            wiki_and_authored_rows = conn.execute(
+            wiki_and_authored_rows = _ranked_rows(
+                conn,
                 "WITH combined AS ("
                 "SELECT 0 AS candidate_kind, e.source_path AS source_path, "
                 "d.path AS target_path, e.review_evidence AS review_evidence, "
@@ -12627,11 +12642,11 @@ class EpistemicGraphIndex:
                 "raw_relation, exomem_id, "
                 "CASE WHEN exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
-                f"AND ids.exomem_id = ranked.exomem_id{open_ids}) END, authored_match, source_total "
+                f"AND ids.exomem_id = ranked.exomem_id{open_ids}) END, authored_match, source_total, source_rank "
                 "FROM ranked WHERE source_rank <= ? "
                 "ORDER BY source_path, candidate_kind, source_rank, target_path LIMIT ?",
-                (*selected, per_source_cap, branch_cap + 1),
-            ).fetchall()
+                (*selected, per_source_cap, branch_cap + 1), 9, source=1,
+            )
             # Selected meanings decide suppression and candidates before any
             # rank: SQL rows below are interpreted facts, never stored guesses.
             authored_pages, authored_raw = _authored_relations(conn, view, selected)
@@ -12725,7 +12740,8 @@ class EpistemicGraphIndex:
                 "json_extract(value, '$[2]'), json_extract(value, '$[3]'), "
                 "json_extract(value, '$[4]') FROM json_each(?))"
             )
-            frontmatter_rows = conn.execute(
+            frontmatter_rows = _ranked_rows(
+                conn,
                 f"WITH {authored_cte}, ranked AS (SELECT e.source_path, "
                 "COALESCE(d.path, SUBSTR(e.dst_key, 6)) AS target_path, "
                 "d.exomem_id, "
@@ -12754,16 +12770,17 @@ class EpistemicGraphIndex:
                 "CASE WHEN exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
                 f"AND ids.exomem_id = ranked.exomem_id{open_ids}) END, target_exists, "
-                "authored_match, source_total "
+                "authored_match, source_total, source_rank "
                 "FROM ranked WHERE source_rank <= ? "
                 "ORDER BY source_path, source_rank, target_path LIMIT ?",
                 (
                     authored_json, *sources_labels, *selected,
                     sources_field, sources_relation, sources_relation,
                     per_source_cap, branch_cap + 1,
-                ),
-            ).fetchall()
-            shared_source_rows = conn.execute(
+                ), 7,
+            )
+            shared_source_rows = _ranked_rows(
+                conn,
                 f"WITH {authored_cte}, ranked AS (SELECT e1.source_path, "
                 "e2.source_path AS target_path, e1.dst_key, d.exomem_id, "
                 "CASE WHEN d.exomem_id IS NULL THEN 0 ELSE "
@@ -12790,15 +12807,15 @@ class EpistemicGraphIndex:
                 "SELECT source_path, target_path, dst_key, exomem_id, "
                 "CASE WHEN exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
-                f"AND ids.exomem_id = ranked.exomem_id{open_ids}) END, authored_match, source_total "
+                f"AND ids.exomem_id = ranked.exomem_id{open_ids}) END, authored_match, source_total, source_rank "
                 "FROM ranked WHERE source_rank <= ? "
                 "ORDER BY source_path, target_path, dst_key LIMIT ?",
                 (
                     authored_json, generic, *selected,
                     sources_field, sources_relation, sources_field, sources_relation,
                     generic, per_source_cap, branch_cap + 1,
-                ),
-            ).fetchall()
+                ), 7,
+            )
             # relation.type's authored plain-link/generic bullets, from the same
             # rows the graph already published. Only candidates with a current
             # relation verdict survive the read below; without readings the
@@ -20869,6 +20886,15 @@ def _authored_page_relations(
     return _authored_relations(conn, view, sources)[0]
 
 
+def _edge_rows(conn: sqlite3.Connection, where: str, parameters: Sequence[Any]) -> list[tuple[Any, ...]]:
+    """The stored edges `e` that `where` keeps, each with its `dst_page_key`, in the order they were stored."""
+    from .query_engine import packed
+
+    sql = f"SELECT {EDGE_COLUMNS}, e.dst_page_key, e.rowid FROM {trusted_source(conn, 'graph_edges')} e WHERE {where}"
+    found = packed.ordered(conn, sql, parameters, len(_EDGE_FIELDS) + 2, key=itemgetter(-1))
+    return [row[:-1] for row in found]
+
+
 def _authored_relations(
     conn: sqlite3.Connection, view: GraphView, sources: list[str]
 ) -> tuple[dict[str, set[tuple[str, str, str]]], set[tuple[str, str, str]]]:
@@ -20883,11 +20909,9 @@ def _authored_relations(
     raw: set[tuple[str, str, str]] = set()
     if not sources:
         return authored, raw
-    found = conn.execute(
-        f"SELECT {EDGE_COLUMNS}, e.dst_page_key FROM {trusted_source(conn, 'graph_edges')} e "
-        f"WHERE e.source_path IN ({_marks(sources)}) AND e.src_key = ('file:' || e.source_path)",
-        sources,
-    ).fetchall()
+    found = _edge_rows(
+        conn, f"e.source_path IN ({_marks(sources)}) AND e.src_key = ('file:' || e.source_path)", sources,
+    )
     view.prefetch([*sources, *(str(row[-1] or "").removeprefix("file:") for row in found)])
     for *edge_row, dst_page_key in found:
         stored = _edge_row_to_dict(edge_row)
@@ -20914,12 +20938,12 @@ def _specific_pairs(
     if not pages:
         return set()
     keys = [_file_key(page) for page in pages]
-    found = conn.execute(
-        f"SELECT {EDGE_COLUMNS}, e.dst_page_key FROM {trusted_source(conn, 'graph_edges')} e "
-        "WHERE e.origin = 'markdown_relation' AND e.src_key = ('file:' || e.source_path) "
+    found = _edge_rows(
+        conn,
+        "e.origin = 'markdown_relation' AND e.src_key = ('file:' || e.source_path) "
         f"AND (e.source_path IN ({_marks(pages)}) OR e.dst_page_key IN ({_marks(keys)}))",
         [*pages, *keys],
-    ).fetchall()
+    )
     view.prefetch(
         [
             *(str(row[10]) for row in found),
@@ -20966,12 +20990,7 @@ def _unit_relation_rows(
             clauses.append(f"{column} IN ({_marks(values)})")
             params.extend(values)
     rows: list[dict[str, Any]] = []
-    edges = trusted_source(conn, "graph_edges")
-    found = conn.execute(
-        f"SELECT {EDGE_COLUMNS}, e.dst_page_key FROM {edges} e WHERE "
-        + " AND ".join(clauses) + " ORDER BY e.rowid",
-        params,
-    ).fetchall()
+    found = _edge_rows(conn, " AND ".join(clauses), params)
     view.prefetch(
         path for row in found
         for path in (str(row[10]), str(row[-1] or "").removeprefix("file:"))
@@ -21055,6 +21074,8 @@ def _question_units(
     questions: Iterable[str] | None = None,
 ) -> list[tuple[str, str, str | None, str | None]]:
     """Question units as (page, normalized question, unit ref, anchor)."""
+    from .query_engine import packed
+
     norm = _NORMALIZED_QUESTION_SQL.format(column="text")
     clause, params = _question_label_clause(conn, view)
     clauses = ["kind = ?", clause]
@@ -21067,11 +21088,11 @@ def _question_units(
         clauses.append(f"{norm} IN ({_marks(wanted)})")
         values.extend(wanted)
     found: list[tuple[str, str, str | None, str | None]] = []
-    rows = conn.execute(
-        f"SELECT {NODE_COLUMNS}, {norm} FROM {trusted_source(conn, 'graph_node_rows')} WHERE "
-        + " AND ".join(clauses) + " ORDER BY path, node_key",
-        values,
-    ).fetchall()
+    rows = packed.ordered(
+        conn,
+        f"SELECT {NODE_COLUMNS}, {norm} FROM {trusted_source(conn, 'graph_node_rows')} WHERE " + " AND ".join(clauses),
+        values, 11, key=itemgetter(2, 0),
+    )
     view.prefetch(str(row[2]) for row in rows)
     for row in rows:
         node = view.serve(_node_row_to_dict(row[:10]))

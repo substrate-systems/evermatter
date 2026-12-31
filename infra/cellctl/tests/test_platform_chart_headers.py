@@ -2501,6 +2501,7 @@ def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(mo
         monkeypatch.setenv(name, value)
     dark = main.build_cluster_config()
     assert not dark.store_migration_estimates and not dark.store_creation_images
+    assert dark.store_creation_all_images is False
     assert not dark.store_backup_checks and not dark.store_migration_retry_after
     assert (dark.store_migration_cell_ids, dark.store_migration_fleet_default,
             dark.store_migration_rollback_cell_ids) == ((), False, ())
@@ -2511,6 +2512,7 @@ def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(mo
     for name, value in cellctl_env("--set", "cellctl.storeBackupChecks=true",
                                    "--set-json", "cellctl.storeMigrationEstimates=" + json.dumps(estimates),
                                    "--set-json", "cellctl.storeCreationImages=" + json.dumps([qualified]),
+                                   "--set", "cellctl.storeCreationAllImages=true",
                                    "--set-json", "cellctl.storeMigrationRetryAfter=" + json.dumps({canary: "c" * 64}),
                                    "--set-json", f"cellctl.storeMigrationCellIds={json.dumps([canary])}",
                                    "--set-json", f"cellctl.storeMigrationRollbackCellIds={json.dumps([rollback])}",
@@ -2518,11 +2520,13 @@ def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(mo
         monkeypatch.setenv(name, value)
     listed = main.build_cluster_config()
     assert listed.store_migration_estimates == estimates and listed.store_creation_images == (qualified,)
+    assert listed.store_creation_all_images is True
     assert listed.store_backup_checks and listed.store_migration_retry_after == {canary: "c" * 64}
     assert (listed.store_migration_cell_ids, listed.store_migration_fleet_default,
             listed.store_migration_rollback_cell_ids) == ((canary,), False, (rollback,))
     # A store whose backups nobody checks is refused. The way back stays open.
-    for value, listed_value in (("storeCreationImages", [qualified]), ("storeMigrationCellIds", [canary])):
+    for value, listed_value in (("storeCreationImages", [qualified]), ("storeCreationAllImages", True),
+                                ("storeMigrationCellIds", [canary])):
         result = _helm_render("--set-json", f"cellctl.{value}={json.dumps(listed_value)}")
         assert result.returncode != 0 and "storeBackupChecks" in result.stderr, (value, result.stderr)
     assert _helm_render("--set-json", f"cellctl.storeMigrationRollbackCellIds={json.dumps([rollback])}").returncode == 0
@@ -2533,7 +2537,8 @@ def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(mo
     assert result.returncode != 0 and "sourceErasureCellIds" in result.stderr, result.stderr
     assert _helm_render(*erasing, "--set-json", f"cellctl.storeMigrationCellIds={json.dumps([rollback])}").returncode == 0
     # The fleet stays off even when a cell can retry.
-    for value, bad in (("storeCreationImages", ["mutable"]), ("storeMigrationCellIds", ["not-a-cell"]), ("storeMigrationFleetDefault", "yes"),
+    for value, bad in (("storeCreationImages", ["mutable"]), ("storeCreationAllImages", "yes"),
+                       ("storeMigrationCellIds", ["not-a-cell"]), ("storeMigrationFleetDefault", "yes"),
                        ("storeMigrationFleetDefault", True), ("storeMigrationRollbackCellIds", [canary, canary])):
         result = _helm_render("--set-json", f"cellctl.{value}={json.dumps(bad)}")
         assert result.returncode != 0 and value in result.stderr, (value, result.stderr)

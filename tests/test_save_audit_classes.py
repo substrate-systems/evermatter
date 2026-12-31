@@ -7,8 +7,11 @@ a wrong one the test commits other pages than Python planned, or leaves another 
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 import pytest
@@ -27,6 +30,7 @@ from test_save_audit_moves import (  # noqa: F401 - a fixture among them
 )
 from test_vault_store_default_migration import vault_root  # noqa: F401 - a fixture
 from test_vault_store_read_write import rows
+from write_conformance import planted
 
 from evermatter import (
     kbdir,
@@ -37,6 +41,8 @@ from evermatter import (
     save_audit,
     save_audit_classes,
     save_audit_moves,
+    save_door,
+    save_route,
     sensitivity_classes,
     vault,
 )
@@ -104,6 +110,56 @@ def test_a_right_change_of_classes_has_no_difference(harbour):  # noqa: F811
     audit = audited(harbour.root)
     assert judged(audit) == ({}, {}, 8)
     assert unjudged(audit) == {}
+
+
+def test_the_audit_reads_the_records_where_the_service_has_the_core_leave_them(harbour, monkeypatch, tmp_path):  # noqa: F811
+    """Catches a service that grants the core another folder for the records, or for the journals, than its audit reads. Every
+    right change of classes is then blamed, and the command goes back to Python for good."""
+    granted: dict[str, Any] = {}
+    monkeypatch.setattr(save_door, "serve", lambda *_: None)
+    lock = SimpleNamespace(lock_path=tmp_path / "boundary.lock", metadata_path=tmp_path / "boundary.json")
+    manager = SimpleNamespace(
+        store_grant=lambda: (("store", "instance", 1), 1.0), _mutation_coordinator_for=lambda _root: lock,
+        config=SimpleNamespace(enabled=False, state_dir=tmp_path))
+    client = SimpleNamespace(is_open=True, grant=lambda **given: granted.update(given))
+    route = SimpleNamespace(root=harbour.root, client=client, _turn=nullcontext(), _silent=0)
+    save_route.Route.grant(route, manager)
+
+    path = harbour.at("Skiff")
+    harbour.write(pages(harbour, "Skiff"))
+    made(harbour, CLASSIFY, classifying(path, ["health"]))
+    made(harbour, CLASSIFY, classifying(path, revert_record=record_of(harbour, path)))
+    left = {"journal": save_audit.journals_of(harbour.root), "pointer_writes": private_state.store(harbour.root, pointer_write.STORE)}
+    for name, folder in left.items():  # Python and the test stand in for the core, which writes where its grant says
+        files = {file.name: file.read_bytes() for file in folder.iterdir()}
+        assert files, f"no file of the {name} stands in for the core"
+        for file in files:
+            (folder / file).unlink()
+        for file, content in files.items():
+            (granted[name] / file).write_bytes(content)
+    audit = audited(harbour.root)
+    assert (judged(audit), unjudged(audit)) == (({}, {}, 2), {})
+
+
+def test_each_fault_planted_in_a_right_change_of_classes_is_found(harbour, tmp_path):  # noqa: F811
+    """Catches a part of the page, or of the record that takes the change back, that the rules neither compare nor say that
+    they leave."""
+    harbour.write(pages(harbour, "Skiff", "Barge"))
+    made(harbour, CLASSIFY, classifying(harbour.at("Skiff"), ["health"]))
+    made(harbour, CLASSIFY, classifying(harbour.at("Barge"), ["identity", "health"]))
+    made(harbour, CLASSIFY, classifying(harbour.at("Barge"), revert_record=record_of(harbour, harbour.at("Barge"))))
+    window = save_audit.Report(0, 1 << 47)
+    found, without = planted.planted(harbour.root, save_audit.Order(
+        vault=str(harbour.root), store=str(save_audit._copy(harbour.root, tmp_path, threading.Event())),
+        journals=str(save_audit.journals_of(harbour.root)), since_ms=window.since_ms, until_ms=window.until_ms, base_seq=0,
+        base_head=None, pages=save_audit.PAGES, own_pages=save_audit.OWN_PAGES, seconds=600))
+    assert without == {}
+    (faults,) = found.values()
+    assert {fault: count["missed"] for fault, count in faults.items() if count["missed"]} == {}
+    records = {fault: (count["planted"], count["found"]) for fault, count in faults.items() if fault.startswith("record ")}
+    assert records == dict.fromkeys((
+        "record lost", "record with another reason", "record of another page", "record of a change to another text",
+        "record that restores other classes", "record without a way back", "record of another day"), (3, 3))
 
 
 def test_what_no_longer_stands_for_a_change_is_not_called_right(harbour):  # noqa: F811

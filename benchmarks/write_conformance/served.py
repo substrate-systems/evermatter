@@ -127,11 +127,14 @@ class Core:
         if (held := manager.store_grant()) is None:
             raise save_route._Passed("no_lease")
         (_store_id, _instance_id, fencing_token), _expires = held
+        # The records of the twin itself, which Python reads and the comparison sees. The daily audit looks for them beside
+        # the journals, where the service has them (`save_audit.journals_of`).
+        (records := self.store.with_name(pointer_write.STORE)).mkdir(mode=0o700, exist_ok=True)
+        if not (beside := self.private / pointer_write.STORE).is_symlink():
+            beside.symlink_to(records)
         if not self._frame or self._frame["grant"]["fencing_token"] != fencing_token:
             with closing(sqlite3.connect(f"{self.store.as_uri()}?mode=ro", uri=True)) as conn:
                 self._frame = planned.frame(self.store, conn, {}, {}, self.private, save={}, fencing_token=fencing_token)
-        # The records of the twin itself, which Python reads and the comparison sees.
-        (records := self.store.with_name(pointer_write.STORE)).mkdir(mode=0o700, exist_ok=True)
         grant = {**self._frame["grant"], "pointer_writes": records, "coordinated": manager.config.enabled,
                  "boundary": self._boundary, "journal": Path(self._frame["grant"]["journal"]),
                  "expires_ns": time.clock_gettime_ns(time.CLOCK_BOOTTIME) + 600_000_000_000}

@@ -70,13 +70,14 @@ FAULTS = """
 import os, signal, threading
 from pathlib import Path
 from evermatter import activation_manifest, capture_sweep, kbdir, prominence, read_engine_client, save_protocol, save_route
-from evermatter import save_check, semantic_contract
+from evermatter import save_check, semantic_contract, write_intake_kept
 from evermatter.governance import catalog_publication, policy
 
 save_route._OPEN = tuple(save_route.commands())  # the commands that a release still keeps in the service too
 save_route.not_ready = dict  # and the operations that the daily audit has no rule for
 save_check.BEHIND_SAVES = 1 << 30  # a test sends more saves in a moment than a person, and few tests are about the checks
 save_route._ACCEPTED.pop("manage_memory_file", None)  # and the kinds of change to a file that it still leaves to Python
+write_intake_kept.WRITE_BOUND_SECONDS = 5.0  # as `tests/conftest.py` has it: no test here is about that time
 sent = save_protocol.SaveClient.save
 
 def ask(self, *arguments, **options):
@@ -663,7 +664,10 @@ def test_what_a_caller_says_of_the_version_it_read_is_checked(service: Service) 
 
 
 def test_a_kept_edit_that_is_sent_again_is_held_to_the_page_that_it_was_kept_on(service: Service) -> None:
-    """Catches a redeem whose guard the core never hears of, so it lands over what somebody saved in the meantime."""
+    """Catches a redeem whose guard the core never hears of, so it lands over what somebody saved in the meantime.
+
+    A service that has too little time to read the page as it keeps the edit keeps no guard, and then Python refuses each
+    redeem of it, with the core and without."""
     page = created(service, "Kept berth", "The invented berth is green.")["path"]
     _on_core(service, page)
     unit = service.mcp("read_page", {"page": page, "part": "units"}, service.owner)["units"][0]["id"]

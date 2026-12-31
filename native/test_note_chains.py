@@ -66,6 +66,9 @@ SHORT = {
     "chain/70-900": ("revert", "set_tags", "fill_row"), "chain/134-905": ("add",),
     "chain/70-901": ("set_fields", "replace_section", "episode", "assess_observation"),
     "chain/72-903": ("remove_observation", "link_observation", "supersede_observation"), "chain/116-904": ("create",),
+    # A claim replaced by one with a category is an `add_observation` with `replaces`, which Python saves, as in 72-903.
+    # The core makes the one here, which names no category.
+    "chain/72-906": ("supersede_observation",),
 }
 
 THINGS = ("winch", "buoy", "lantern", "anchor", "ferry", "capstan", "hawser", "rudder")
@@ -503,7 +506,7 @@ def named_chain(name: str) -> Chain | None:
 BY_DESIGN = ("derived_sync", "derived_components", "operational.projection")
 #: The vaults of the short run: the seed, the layout, and the chains.
 SHORT_RUN = ((58, "nested", ("chain/58-902",)), (70, "nested", ("chain/70-900", "chain/134-905")),
-             (70, "nested", ("chain/70-901",)), (72, "root", ("chain/72-903", "chain/116-904")))
+             (70, "nested", ("chain/70-901",)), (72, "root", ("chain/72-903", "chain/116-904", "chain/72-906")))
 needs_engine = pytest.mark.skipif(SERVES not in os.environ, reason=f"{SERVES} names no engine")
 
 

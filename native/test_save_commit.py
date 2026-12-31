@@ -38,6 +38,7 @@ from test_store_save_settling import (  # noqa: E402, F401
     copies,
     landed_once,
     outcome,
+    sent_after_a_start,
     service,
     template,
 )
@@ -294,8 +295,8 @@ def test_python_asks_for_no_row_that_the_core_does_not_know(template, call):  # 
     forbids a save, and then belongs into both lists above and into the core's, or forbids nothing."""
     with arranged(template) as (root, url), Process("watched", root, url) as process:
         process.answer()
-        said = process.ask("asked", *call)
-    assert refusal(said["reply"]) is None, said["reply"]
+        said = sent_after_a_start(process, call, "asked")
+    assert refusal(said) is None, said["reply"]
     asked = set(said["keys"])
     assert asked >= FENCES.keys() - {authority.PENDING_CREATE}, "the watch does not see what a save asks for"
     assert asked - FENCES.keys() <= ASKED_TOO, sorted(asked - FENCES.keys() - ASKED_TOO)
@@ -377,7 +378,7 @@ def test_the_edges_of_stored_relationships_are_those_that_python_writes(template
             for number, relation in enumerate(("supports", "contradicts")):
                 call = {**OBSERVE[1], "text": f"Kelp was counted on day {number}.",
                         "links": [{"relation": relation, "page": "Lighthouse keeper roster"}]}
-                assert refusal(service.ask("call", OBSERVE[0], call, f"kelp-{number}")) is None
+                assert refusal(sent_after_a_start(service, (OBSERVE[0], call, f"kelp-{number}"))) is None
             assert service.ask("settle")
         copy, inputs = to_derive(root, tmp_path)
         with closing(sqlite3.connect(copy)) as copied:

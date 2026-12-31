@@ -8,6 +8,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from read_conformance.fixtures import NESTED
+
 from .cases import (
     _PYTHONS,
     _TIDE,
@@ -176,10 +178,11 @@ CASES: Sequence[Case] = (
         _move("../Patterns/Chafe guard method.md"), _at(1), _at(2), _move("CHAFE guard method.md", ANY, of=2), _at(1),
     )),
     # A file beside the store links to the page, and its review from the time when it stood alone holds no longer.
-    # It goes back, because the other cases look for it at its place.
+    # It goes back, because the other cases look for it at its place. A root vault has no file beside its store, so the engine
+    # makes both moves there.
     Case("manage_memory_file/move_linked_beside", (
         _read(_TIDE), _move("Tides/Harbor tide log.md"), _at(1), _move("", of=1, back=True), _at(3),
-    ), python=_PYTHONS),
+    ), python=_PYTHONS, python_in=(NESTED,)),
     Case("manage_memory_file/move_governed", (
         _create("Beacon glass method", "Wipe it dry." + _UNIT), _move("Glass/Beacon glass method.md"), _at(1),
     ), GOVERNED, python="the engine gives a move back in a vault with an access policy"),

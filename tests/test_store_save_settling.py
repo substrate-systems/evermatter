@@ -156,10 +156,14 @@ def test_a_core_that_keeps_the_boundary_and_the_turn_is_killed_and_the_save_land
     landed_once(running, token, NOTE, reply)
 
 
-def sent_after_a_start(service: Process, call: tuple) -> Any:
+#: What a process that has just started refuses a save with, before anything is saved, until it has read the pages again.
+WARMING = ("MUTATION_WARMING", "RETRIEVAL_INDEX_WARMING")
+
+
+def sent_after_a_start(service: Process, call: tuple, step: str = "call") -> Any:
     """The answer of a process that has just started. A client sends a save again that it refuses until it is warm."""
     ends = time.monotonic() + 60
-    while refusal(answer := service.ask("call", *call)) == "MUTATION_WARMING" and time.monotonic() < ends:
+    while refusal(answer := service.ask(step, *call)) in WARMING and time.monotonic() < ends:
         time.sleep(0.2)
     return answer
 

@@ -251,9 +251,9 @@ def watch_statements() -> None:
 
 
 def keys_asked() -> list[str]:
-    """The keys of `store_meta` that the thread which saved asked for, up to the save's COMMIT."""
-    first, thread = next((at, thread) for at, (thread, sql) in enumerate(RAN) if sql.startswith(_SAVES))
-    last = next(at for at, ran in enumerate(RAN) if at > first and ran == (thread, "COMMIT"))
+    """The keys of `store_meta` that the thread which saved asked for, up to the save's COMMIT. None without a save."""
+    first, thread = next(((at, thread) for at, (thread, sql) in enumerate(RAN) if sql.startswith(_SAVES)), (0, None))
+    last = next((at for at, ran in enumerate(RAN) if at > first and ran == (thread, "COMMIT")), 0)
     asked = [sql for asker, sql in RAN[:last] if asker == thread and not sql.startswith(("INSERT", "UPDATE", "DELETE"))]
     return sorted({key.replace("''", "'") for sql in asked for keys in _ASKED.findall(sql)
                    for key in re.findall(r"'((?:[^']|'')*)'", keys)})
@@ -520,7 +520,7 @@ async def serve(root: Path, build: bool) -> None:
                 RAN.clear()
                 meta = {command_surface.MCP_IDEMPOTENCY_META_KEY: step[3]}
                 reply = (await door.call(step[1], step[2], meta=meta)).envelope()
-                answer({"reply": reply, "keys": keys_asked()})
+                answer({**reply, "keys": keys_asked()})
             elif kind == "outside":
                 answer(await asyncio.to_thread(outside_call, vault, step[1], step[2]))
             elif kind == "settle":

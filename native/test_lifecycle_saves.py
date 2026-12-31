@@ -29,6 +29,7 @@ from test_store_save_settling import (  # noqa: F401
     LOST_REPLY,
     Process,
     outcome,
+    sent_after_a_start,
     service,
     template,
 )
@@ -152,7 +153,7 @@ def _is_back(running: Process) -> bool:
 @pytest.fixture
 def paper(core_dies, service) -> Process:  # noqa: F811
     running, _restarted = service
-    made = running.ask("call", *_call("files.create", "frame", path=PAGE, content=TEXT, parents=True))
+    made = sent_after_a_start(running, _call("files.create", "frame", path=PAGE, content=TEXT, parents=True))
     assert refusal(made) is None, made
     assert places(running) == [PAGE]
     return running

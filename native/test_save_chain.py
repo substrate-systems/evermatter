@@ -23,6 +23,7 @@ from test_store_save_settling import (  # noqa: F401
     RECORD,
     Process,
     outcome,
+    sent_after_a_start,
     service,
     template,
 )
@@ -85,7 +86,8 @@ def once(template, counted, kind) -> int:  # noqa: F811
             running = serve(root, url)
             try:
                 arrange(running, kind)
-                assert refusal(reply := running.ask("call", *CALLS[kind])) is None, reply
+                reply = sent_after_a_start(running, CALLS[kind])
+                assert refusal(reply) is None, reply
                 counted[kind] = times(running, kind)
             finally:
                 running.child.kill()
@@ -111,7 +113,8 @@ def core_dies(request, monkeypatch, once, kind) -> None:
 def arrange(running: Process, kind: str) -> None:
     """What the call of ``kind`` needs in the vault, which holds nothing of its own yet."""
     for call in {"plan item": (PLANS,), "recap": (EARLIER,)}.get(kind, ()):
-        assert refusal(reply := running.ask("call", *call)) is None, reply
+        reply = sent_after_a_start(running, call)
+        assert refusal(reply) is None, reply
     assert times(running, kind) == 0
 
 
