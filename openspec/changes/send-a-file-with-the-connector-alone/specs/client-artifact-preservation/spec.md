@@ -21,7 +21,12 @@
 
 ### Requirement: The description sends the person's words to the outcome
 
-The description SHALL name `outcome` as the sentence for the person, for a saved and for a refused file. It SHALL say that no answer, a server error without `outcome` and an answer that is not JSON leave the result unknown until the status read. It SHALL say that the code `TOO_LARGE` also answers a form without its boundary.
+The description SHALL name `outcome` as the sentence for the person, for a saved and for a refused file. It SHALL say that no answer, a server error without `outcome` and an answer that is not JSON leave the result unknown until the status read, as does the refusal of a used ticket. For an upload that saves on arrival and has no status, it SHALL call the result unknown and never not saved. It SHALL say that the code `TOO_LARGE` also answers a form without its boundary.
+
+#### Scenario: An Evidence upload with a place on Exomem Cloud
+
+- **WHEN** the send of a ticket with `saves_to` and no status gets no answer
+- **THEN** the topic tells the client to look for the file in the memory, and to say that the outcome is not known when it is not there
 
 #### Scenario: A form without its boundary
 

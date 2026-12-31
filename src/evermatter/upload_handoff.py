@@ -886,8 +886,8 @@ def send_request_help() -> dict:
     """
     return {
         "topic": SEND_TOPIC,
-        "use": ("Only for a client without the upload block of the Evermatter skill. Where the skill is installed, use its "
-                "block, which also sends a large file in parts."),
+        "use": ("Only for a client without the Evermatter skill. Where the skill is installed, use its upload block, which "
+                "also sends a large file in parts."),
         "request": {
             "method": "POST",
             "address": "the reply's `send.url`; follow no redirect",
@@ -901,23 +901,25 @@ def send_request_help() -> dict:
             },
         },
         "answer": {
-            "outcome": ("The sentence for the person, whether the file is saved or refused. Where the answer has it, tell them "
-                        "that; `reason` and `code` are only for you."),
+            "outcome": ("The sentence for the person, whether the file is saved or refused; `reason` and `code` are only for "
+                        "you. Where `unclear` applies, settle that first."),
             "stored_path": "The file is saved as Evidence.",
-            "file": ("The file is held and not saved yet, unless `save.state` is `unknown`. Do the step in the `next` beside it; "
-                     "with none there, pass this value in `files` of the save that the upload reply's `next` names."),
-            "unclear": ("No answer, a server error with no `outcome`, or an answer that is not JSON: say neither saved nor not "
-                        "saved. First read inspect_memory operation uploads.status with the upload reply's "
-                        "`diagnostics.status` or `status`, and do the same when a ticket was already used. A reply with "
-                        "neither had only asked to hold the file, so it is not saved."),
+            "file": ("The file is held and not saved yet. Do the step in the `next` beside it; with none there, pass this value "
+                     "in `files` of the save that the upload reply's `next` names."),
+            "unclear": ("The file may be saved after no answer, a server error with no `outcome`, an answer that is not JSON or "
+                        "has none of these fields, a `save.state` of `unknown`, or the refusal of a ticket that was already "
+                        "used. Send and save nothing yet. Read inspect_memory operation uploads.status with the upload "
+                        "reply's `diagnostics.status` or `status`. If the reply has neither but has `saves_to`, look for the "
+                        "file in the memory, and if it is not there say that the outcome is not known. With none of the "
+                        "three, the file was only to be held, so it is not saved."),
             "too_large": ("The code TOO_LARGE also comes for a form without its boundary. Check the file's size before you call "
                           "it too large."),
         },
         "limits": ("Send each ticket's file once, only to that reply's own address. The ticket is a secret: show it to nobody, "
                    "but a `page` link that a reply gives for the person is theirs. One request usually takes up to 100 MB; "
-                   "`max_bytes` can name the larger limit for parts. A larger file, a reply with `resumable`, a batch and an "
-                   "import need the skill's block, and some servers take no larger file: tell the person that the file is "
-                   "not saved, and why."),
+                   "`max_bytes` can name the larger limit for parts. Ask for several files one by one, each with a call of its "
+                   "own. A larger file, a reply with `resumable` and an import need the skill's block, and some servers "
+                   "take no larger file: tell the person that the file is not saved, and why."),
     }
 
 
@@ -1213,12 +1215,12 @@ def _destination_steps(has_page: bool) -> list[dict]:
 
 #: For an agent whose client has no Evermatter skill, and so no upload block: where the request is described.
 _NO_SKILL = (f" No Evermatter skill in this client? read_instructions(topic='{SEND_TOPIC}') describes the request that "
-             "sends the file, for a client that can reach the web.")
+             "sends the file, for a client that can reach the web. With no way to send it, tell the person that it is not saved.")
 #: A held Source needs no send when its text is short, so its reply names that way first.
 _NO_SKILL_TEXT = (" No Evermatter skill in this client? For a short text file whose whole text you have already read, pass "
                   "that text unchanged in `content` of save_source with a title instead. For any other file, "
                   f"read_instructions(topic='{SEND_TOPIC}') describes the request that sends it, for a client that can "
-                  "reach the web.")
+                  "reach the web. With no way to send it, tell the person that it is not saved.")
 
 
 def _without_skill(send: dict) -> dict:
