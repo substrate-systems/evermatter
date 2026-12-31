@@ -63,6 +63,7 @@ from . import (
     published_admission,
     read_door,
     request_budget,
+    reserved_paths,
     skills_context,
     source_corrections,
     source_taxonomy,
@@ -1415,7 +1416,7 @@ def _select(
                 # The check of private paths has not cleared this entry's file. It goes without a state, which is not
                 # held, so a later request reads it. Only for an unrestricted caller: the gate on the way out needs the
                 # check for the page of an entry that a restricted caller's reply names.
-                if caller.restricted or error.code != "MUTATION_WARMING":
+                if caller.restricted or not reserved_paths.is_identity_warming(error):
                     raise
         return _map_item(view, row)
 

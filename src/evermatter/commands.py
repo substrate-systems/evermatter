@@ -9160,7 +9160,7 @@ def op_activate_context(
                         try:
                             packet = compile_packet()
                         except OpError as error:
-                            if not (path_check.refused and error.code == "MUTATION_WARMING"):
+                            if not (path_check.refused and reserved_paths_module.is_identity_warming(error)):
                                 raise
                             packet = None
                         # A skipped wait may leave out single files, never a whole section or the answer. Where it
@@ -9170,7 +9170,7 @@ def op_activate_context(
                                 try:
                                     waited = compile_packet()
                                 except OpError as error:
-                                    if packet is None or error.code != "MUTATION_WARMING":
+                                    if packet is None or not reserved_paths_module.is_identity_warming(error):
                                         raise
                                     waited = None
                             # A check that outlasts the wait can leave the second reply with nothing at all. The first
