@@ -257,7 +257,7 @@ _PASSAGES: dict[str, tuple[tuple[str, str] | tuple[str, str, bool], ...]] = {  #
          "natural-language request and choose the\nmatching call below."),
         ("`read_instructions(topic=\"governance.propose\")` lists an operation's fields.",
          "This plugin shows the sharing rules and can pause, resume or undo them. It has no tool that writes\na new rule: "
-         "the person does that from another connected app."),
+         "it does not offer that yet."),
         _whole("| Turn an intent into a reviewable policy change |", ""),
         _whole("| Commit it after the user confirms |", ""),
         ("| `governance.suspend`, `governance.resume`, `governance.undo` |",

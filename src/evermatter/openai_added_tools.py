@@ -101,7 +101,7 @@ class CreateEntity(Wire):
     aliases: list[str] | None = None
     relationship: str | None = _option("To the person, such as dentist.")
     affiliation: str | None = _option("Where they work or belong.")
-    facts: dict[str, Any] | None = _option("Only the facts that this kind declares, by name. Save others, such as a phone number, with add_observation.")
+    facts: dict[str, Any] | None = _option("By name. A name that this kind does not declare is refused with the names that it has. Save others, such as a phone number, with add_observation.")
     links: list[EntityLink] | None = None
     tags: list[str] | None = None
     candidate_fingerprint: str | None = _option("From the refusal, when the person says that it is somebody else.")
@@ -718,8 +718,8 @@ _SHAPES: tuple[WireTool, ...] = (
                                 shape=_new_plan, reverse=_spell_plan, derived=frozenset({"manifest_text"})),
              }, complete=_write_plan),
     _grouped("change_collection", "Change collection",
-             "Change how a collection or a plan is set up: its columns, their allowed values, its title, its purpose or an "
-             "overview to keep. For rows use edit_record. No column can be renamed.",
+             "Change how a collection or a plan is set up: its columns, their allowed values, its title or its purpose. Also "
+             "keep an overview for next time, such as cheapest first. For rows use edit_record. No column can be renamed.",
              ChangeCollection, "write", "kind", {
                  "records": _Way("record_memory", ("revise",), {"action": "revise"}, _REVISED, ("why",), shape=_revision,
                                  reverse=_spell_revision("records"), derived=_MANIFEST),

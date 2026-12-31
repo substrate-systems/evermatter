@@ -2721,7 +2721,7 @@
           },
           "facts": {
             "type": "object",
-            "description": "Only the facts that this kind declares, by name. Save others, such as a phone number, with add_observation."
+            "description": "By name. A name that this kind does not declare is refused with the names that it has. Save others, such as a phone number, with add_observation."
           },
           "links": {
             "items": {
@@ -3503,7 +3503,7 @@
     },
     "change_collection": {
       "title": "Change collection",
-      "description": "Change how a collection or a plan is set up: its columns, their allowed values, its title, its purpose or an overview to keep. For rows use edit_record. No column can be renamed.",
+      "description": "Change how a collection or a plan is set up: its columns, their allowed values, its title or its purpose. Also keep an overview for next time, such as cheapest first. For rows use edit_record. No column can be renamed.",
       "inputSchema": {
         "properties": {
           "collection": {

@@ -69,7 +69,7 @@ The listing of the plugin, the notes to the reviewer and the public documentatio
 
 ### Requirement: The short list publishes every field that it accepts
 
-Each tool of the short list SHALL publish an input schema that names every key it accepts, also inside `options`, except in a field with free keys. A key that the schema does not name SHALL be refused. The row fields of a record or a plan item, and the front matter of a page, belong to the person. Their texts SHALL say so, and the server SHALL check them as it does for every client.
+Each tool of the short list SHALL publish an input schema that names every key it accepts, also inside `options`, except in the fields that the next requirement lists. A key that the schema does not name SHALL be refused. The row fields of a record or a plan item, and the front matter of a page, belong to the person. Their texts SHALL say so, and the server SHALL check them as it does for every client.
 
 #### Scenario: An unnamed key in a bag
 
@@ -83,7 +83,7 @@ Each tool of the short list SHALL publish an input schema that names every key i
 
 ### Requirement: A field with free keys is explained
 
-The short list MAY leave the keys of a query, a search filter, the facts of a new entity and a map of references open in the schema. The text of such a field or the help of its tool SHALL explain them.
+Only these fields of the short list SHALL leave their keys open in the schema: a row or a change of a row, the front matter of a page, `references`, `filters` of `search_memory`, `query`, `facts` of `create_entity`, `names` of `name_speakers`, and `notices` and `sensitivity_lineage` of `memory_settings`. The text of the field, the help of its tool or the refusal of a wrong key SHALL say which keys count.
 
 #### Scenario: An app builds a query
 

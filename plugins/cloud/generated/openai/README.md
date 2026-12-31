@@ -57,7 +57,7 @@ Most Evermatter tools only read your memory. These tools change something in you
 - `transcribe_recording` (Transcribe recording): Transcribe a kept recording, try again after a fault, or do it again, such as in another language; can overwrite, supersede or delete content.
 - `change_sharing` (Change sharing): Undo the latest change to the sharing rules, or pause or resume rules; can overwrite, supersede or delete content.
 - `create_plan` (Create plan): Start a plan, when query_plan_items finds none that fits.
-- `change_collection` (Change collection): Change how a collection or a plan is set up: its columns, their allowed values, its title, its purpose or an overview to keep; can overwrite, supersede or delete content.
+- `change_collection` (Change collection): Change how a collection or a plan is set up: its columns, their allowed values, its title or its purpose; can overwrite, supersede or delete content.
 - `transfer_memory` (Cancel or discard an import, or request an export): Cancel or discard an import, or request an export of this Evermatter Cloud memory; can overwrite, supersede or delete content.
 
 ## Recordings and voices

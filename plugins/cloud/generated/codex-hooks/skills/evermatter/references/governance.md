@@ -8,7 +8,7 @@ natural-language request and choose the
 matching call below. Evermatter deterministically validates the
 principal, session, scope, token and policy before it changes or releases anything.
 This plugin shows the sharing rules and can pause, resume or undo them. It has no tool that writes
-a new rule: the person does that from another connected app.
+a new rule: it does not offer that yet.
 
 ## Lifecycle
 

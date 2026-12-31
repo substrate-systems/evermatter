@@ -244,3 +244,30 @@ def test_a_choice_keeps_the_order_of_its_own_table():
     schema = TypeAdapter(_choice(("sooner", "later"))).json_schema()
 
     assert schema["anyOf"][0]["enum"] == ["sooner", "later"]
+
+
+#: The fields whose keys the list does not publish. The requirement "A field with free keys is explained" names them.
+OPEN_FIELDS = {
+    "search_memory.filters", "query_records.options.query", "change_collection.overview.query", "create_entity.facts",
+    "name_speakers.names", "memory_settings.change.notices", "memory_settings.change.sensitivity_lineage",
+    "create_note.fields", "edit_note.fields", "supersede_note.fields",
+    "add_record.item", "edit_record.changes", "add_records.rows.item", "add_plan_item.item", "edit_plan_item.changes",
+    "add_record.new_collection.references", "add_record.options.references", "edit_record.options.references",
+}
+
+
+def _open_fields(schema, path):
+    if schema.get("type") == "object" and not schema.get("properties") and path.count("."):
+        yield path
+    for name, field in (schema.get("properties") or {}).items():
+        yield from _open_fields(field, f"{path}.{name}")
+    for part in (schema.get("items"), *schema.get("anyOf", ())):
+        if isinstance(part, dict):
+            yield from _open_fields(part, path)
+
+
+def test_no_other_field_leaves_its_keys_open():
+    # Failure caught: a new free object, which OpenAI's rule on unpublished operations can object to, went in unseen.
+    tools = json.loads(FIXTURE.read_text(encoding="utf-8"))["tools"]
+
+    assert {path for name, tool in tools.items() for path in _open_fields(tool["inputSchema"], name)} == OPEN_FIELDS
