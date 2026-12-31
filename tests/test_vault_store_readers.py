@@ -877,11 +877,13 @@ def _held_path_check(stored, monkeypatch):
     return release, waits
 
 
+@pytest.mark.parametrize("who", ["owner", "guest"])
 def test_a_collection_that_the_path_check_has_not_cleared_does_not_cost_the_whole_recall(
-    vault, request, monkeypatch,  # noqa: F811
+    vault, request, monkeypatch, who,  # noqa: F811
 ):
     """Recall skipped the wait, one empty file collection's state could not be read, and the whole reply came back
-    unavailable where it used to wait and answer.
+    unavailable where it used to wait and answer. A guest must get a reply too, not an error: the gate on the way out
+    cannot release a page that the check has not cleared.
     """
     from evermatter import commands, request_budget
 
@@ -894,12 +896,15 @@ def test_a_collection_that_the_path_check_has_not_cleared_does_not_cost_the_whol
     build_indexes(vault)
     stored = request.getfixturevalue("stored")
     writer = request.getfixturevalue("writer")
+    if who == "guest":
+        restrict_external(stored, 'paths: ["Reference/**"]')
+    caller = EXTERNAL if who == "guest" else owner_principal(surface="mcp")
     path, body = generated_page(0)
     write.commit(writer, put(path, body))
     project(writer, stored)
     settle_to_the_end(stored, writer)
     turn = "the lantern at the lighthouse harbour"
-    assert not _activate(stored, turn=turn, max_chars=8000).get("abstained")
+    assert not _activate(stored, caller, turn=turn, max_chars=8000).get("abstained")
     real_body = commands._op_activate_context_body
     runs = []
 
@@ -911,17 +916,22 @@ def test_a_collection_that_the_path_check_has_not_cleared_does_not_cost_the_whol
     release, waits = _held_path_check(stored, monkeypatch)
     try:
         with request_budget.bound_to(50):
-            packet = _activate(stored, turn=turn, max_chars=8000)
-        assert not packet.get("abstained"), packet.get("abstention")
-        assert waits == [] and len(runs) == 1
+            packet = _activate(stored, caller, turn=turn, max_chars=8000)
+        if who == "owner":
+            assert not packet.get("abstained"), packet.get("abstention")
+            assert waits == [] and len(runs) == 1
     finally:
         release.set()
 
 
+@pytest.mark.parametrize("still_checking", [False, True])
 def test_recall_runs_again_and_waits_when_skipping_the_wait_lost_a_whole_section(
-    stored, writer, monkeypatch,  # noqa: F811
+    stored, writer, monkeypatch, still_checking,  # noqa: F811
 ):
     from evermatter import commands, request_budget
+
+    if still_checking:
+        monkeypatch.setattr(reserved_paths, "identity_catalogue_ready", lambda root: False)
 
     path, body = generated_page(0)
     write.commit(writer, put(path, body))
@@ -944,7 +954,8 @@ def test_recall_runs_again_and_waits_when_skipping_the_wait_lost_a_whole_section
         packet = _activate(stored, turn="the lantern at the lighthouse harbour", max_chars=8000)
     assert skipped_runs == [True, False]
     assert (packet.get("map") or {}).get("state") != "unavailable"
-    assert "path_check" not in packet["generation"]
+    # The second run cannot tell what it left out, so while the check is still open the reply says that it is.
+    assert ("path_check" in packet["generation"]) is still_checking
 
 
 def test_a_rule_that_names_a_unit_of_another_page_as_replaced_is_served(stored, writer, monkeypatch):  # noqa: F811

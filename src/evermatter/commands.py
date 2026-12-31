@@ -9178,7 +9178,8 @@ def op_activate_context(
                             if waited is not None and (packet is None or packet.get("abstained")
                                                        or not waited.get("abstained")):
                                 packet = waited
-                                path_check.refused = False
+                                # A check that is still open may have left a file out of this reply as well.
+                                path_check.refused = not reserved_paths_module.identity_catalogue_ready(vault_root)
                         # Spend the reserved move before optional carriers share the public ceiling.
                         if isinstance(packet.get("budget"), dict):
                             packet["budget"]["limit_chars"] = requested_chars

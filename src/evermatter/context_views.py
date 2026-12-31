@@ -1413,8 +1413,9 @@ def _select(
                 available = False
             except OpError as error:
                 # The check of private paths has not cleared this entry's file. It goes without a state, which is not
-                # held, so a later request reads it.
-                if error.code != "MUTATION_WARMING":
+                # held, so a later request reads it. Only for an unrestricted caller: the gate on the way out needs the
+                # check for the page of an entry that a restricted caller's reply names.
+                if caller.restricted or error.code != "MUTATION_WARMING":
                     raise
         return _map_item(view, row)
 
