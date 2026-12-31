@@ -1527,6 +1527,11 @@ answers and saves both, and the next attempt moves the pages only.
 A cell can be `moved` while its Records and Planning stay in files, because one of them could not be imported. They still
 answer and save. `vault_store.collections_in_files` of the cell's readiness answer gives their number.
 
+A cell that serves its pages from files can refuse its Records and Planning. Its readiness answer then carries
+`vault_store.collections: refused`, and `vault_store.collections_code` gives the cause: `COLLECTION_STORE_SYNC_PENDING`
+is the unfinished step of the table above, and every other code is the store that could not be opened at this start. Both
+fields are read when the process starts, and a start that opens the store no longer shows them.
+
 When the rollout is paused with `UPGRADE_READINESS_TIMEOUT` and the cell still has its `upgrade` hold, the cell served
 after its move and then lost its pod. cellctl restores nothing, because the restore point is older than the saves made
 since. The hold keeps its image, so a new release does not reach the cell, and every other update waits. Take the first

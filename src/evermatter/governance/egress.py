@@ -14863,6 +14863,9 @@ def _directory_of(node: Mapping[str, Any]) -> str | None:
 #: cross-check decides every path in them.
 # nosemgrep: ep-word-set -- the closed field names of our own answers, a protocol and no vocabulary.
 _OWN_ITEM_FIELDS = ("path", "paths")
+#: Where the receipt of a collection write lists the pages that it changed, in its short and its full form.
+# nosemgrep: ep-word-set -- the closed field names of our own answers, a protocol and no vocabulary.
+_CHANGED_PAGE_FIELDS = (("paths",), ("diagnostics", "operational", "affected_paths"))
 #: The mappings of an answer whose keys a writer chose: the metadata of a unit, a block or a graph node, the tags of a
 #: provenance comment, the fields and views of a collection, the filters of a saved query, the key of a reference to a
 #: row and the plan titles of the agenda. A `path` directly in one of them is the writer's text and no item of the answer.
@@ -15284,6 +15287,28 @@ def filter_withheld_entries(
         verdicts[rel_path] = allowed
         return allowed
 
+    committed = _collection_notices and isinstance(payload, Mapping) and payload.get("outcome") == "committed"
+
+    def _permits_changed_page(rel_path: str) -> bool:
+        """`_permitted` for a page that the receipt of a collection write names as changed.
+
+        The store writes the page after the reply, so its file still holds the text from before, which no caller may
+        read. The text that the store will write decides the name. This verdict stays out of `verdicts`: any other
+        field that names the page, or shows its text, waits for the file.
+        """
+        from ..collection_store import preview
+
+        decision = None if fail_closed or _tombstoned(rel_path) else preview.waiting_page_decision(vault_root, rel_path)
+        if decision is None:
+            return _permitted(rel_path)
+        decision = _resolve_l4_bridge(vault_root, decision, policy=policy, audience=who.audience_id)
+        allowed = decision.level >= RELEASE_FLOOR
+        _outcome_for_decision(
+            vault_root, rel_path, decision=decision, policy=policy, audience=who.audience_id, principal=who,
+            outcome="released" if allowed else "withheld", purpose=declared_purpose,
+        )
+        return allowed
+
     def _full_text(rel_path: str) -> bool:
         return _permitted(rel_path) and releases_body(decisions_by_path[rel_path])
 
@@ -15651,7 +15676,9 @@ def filter_withheld_entries(
                     return None
                 continue
             # A spelling that several items share is released only when each of them is.
-            permits = _full_text if raw_diff else _permitted
+            permits = (_full_text if raw_diff
+                       else _permits_changed_page if committed and location[:-1] in _CHANGED_PAGE_FIELDS
+                       else _permitted)
             if not all(permits(path) for path in resolved):
                 return None
         return None if raw_diff and not found_path else candidates

@@ -777,6 +777,44 @@ def waiting_manifest_is_released(vault_root, path):
     return egress.content_permits(vault_root, path, operation.who, snapshot=written)
 
 
+@canonical_read(projection=True, unavailable=lambda: None)
+def waiting_page_decision(vault_root, path):
+    """The release decision for the page at `path` over the text that the store will write there, while the file still
+    holds the text from before a commit. `waiting_manifest_is_released` does the same for a manifest.
+
+    None where no such page waits, so that the ordinary decision over the file counts.
+    """
+    from ..governance import egress
+    from ..governance.decisions import Decision
+    from . import views
+
+    writer = bound_writer(vault_root)
+    if writer is None:
+        return None
+    # The two kinds of page that show rows, one each or all in one log, and that wait for a new text.
+    found = writer.connection.execute(
+        "SELECT collection_id,row_id,kind FROM projection_state WHERE path=? AND state='pending' "
+        "AND pending_row_version IS NOT NULL AND kind IN ('item','log')", (path,)).fetchone()
+    if found is None:
+        return None
+    operation = writer._operation
+    named = operation.projection_decision(path)
+    if named is None or named.level < egress.RELEASE_FLOOR:
+        return named  # The rows alone refuse it, so nothing is rendered.
+
+    def manifest_for(cid):
+        return writer._collection_manifest(writer._collection_row(cid))[0]
+
+    projection = {"path": path, **dict(zip(("collection_id", "row_id", "kind"), found, strict=True))}
+    _version, text = views.render_view(
+        writer.connection, views.store_identity(writer.connection), projection, manifest_for(found[0]),
+        root=writer.root, cache=operation.cache, operation=operation, check=request_budget.checkpoint)
+    written = text.encode("utf-8")
+    if not egress.content_permits(vault_root, path, operation.who, snapshot=written):
+        return Decision(0)
+    return operation.projection_decision(path, content=written, manifest_for=manifest_for)
+
+
 def presentation_wikilinks(vault_root):
     """Use a bound canonical namespace; offline migration supplies its own verified snapshot."""
     from .. import vault

@@ -24,7 +24,7 @@ from test_vault_store_migration import vault  # noqa: F401 - the store fixtures'
 from test_vault_store_served import store_thread
 from test_working_set_withheld_twins import _withhold
 
-from evermatter import context_catalogue, context_views, working_set_index
+from evermatter import context_catalogue, context_views, stored_latest_rows, working_set_index
 from evermatter.collection_store import capability, runtime, views
 from evermatter.governance import egress, principal
 from evermatter.vault_store import derivation, projector
@@ -283,17 +283,12 @@ def test_a_reader_is_told_at_once_of_a_collection_that_it_may_see(kept, monkeypa
 @pytest.mark.parametrize("caller", [OWNER, _external()], ids=["owner", "restricted"])
 @pytest.mark.parametrize("change", ["edited", "removed"])
 def test_a_state_is_not_said_again_once_its_row_changed(kept, monkeypatch, caller, change):
-    """The manifest stays as it was, so only the collection's rows tell that the state is old.
-
-    A recall quotes no row of a collection that the store holds, as each would cost a request of its own. There the
-    case says that no row is quoted at all.
-    """
+    """The manifest stays as it was, so only the collection's rows tell that the state is old."""
     if caller is not OWNER:
         _withhold(kept.root, ROPE, ceiling=0)
         _reset_caches()
     kept.warm()
-    quoted = not kept.live
-    assert (CRACKED in _state(_recall(kept.root, "", caller), CRANE)) == quoted, "control: the row is the state"
+    assert CRACKED in _state(_recall(kept.root, "", caller), CRANE), "control: the row is the state"
     with monkeypatch.context() as held:
         _freeze(held)
         if change == "edited":
@@ -306,11 +301,33 @@ def test_a_state_is_not_said_again_once_its_row_changed(kept, monkeypatch, calle
                 packet = _recall(kept.root, "", caller)
                 assert CRACKED not in str(packet), files
                 if _served_map(packet, caller) and change == "edited":
-                    assert (REPAIRED in _state(packet, CRANE)) == quoted, files
+                    assert REPAIRED in _state(packet, CRANE), files
 
     kept.warm()
     state = _state(_recall(kept.root, "", caller), CRANE)
-    assert CRACKED not in state and (REPAIRED in state) == (quoted and change == "edited")
+    assert CRACKED not in state and (REPAIRED in state) == (change == "edited")
+
+
+@pytest.mark.parametrize("kept", ["store"], indirect=True)
+def test_a_map_reads_the_rows_of_every_stored_collection_in_one_session(kept, monkeypatch):
+    """Catches a read for each line of the map, and a "no state" that is kept after the store refused one read."""
+    kept.row(DEPOT, REPAIRED)
+    kept.write_files()
+    kept.warm()
+    opened, close = [], stored_latest_rows._Reader.close
+
+    def refused(*_arguments):
+        raise OSError("an invented refusal")
+
+    with monkeypatch.context() as held:
+        _reset_caches()
+        held.setattr(stored_latest_rows._Reader, "session", refused)
+        assert CRACKED not in str(_recall(kept.root, "", OWNER)["map"])
+    monkeypatch.setattr(stored_latest_rows._Reader, "close",
+                        lambda reader: (opened.append(reader._session is not None), close(reader))[1])
+    packet = _recall(kept.root, "", OWNER)
+    assert CRACKED in _state(packet, CRANE) and REPAIRED in _state(packet, DEPOT)
+    assert opened.count(True) == 1
 
 
 @pytest.mark.parametrize("kept", ["store"], indirect=True)

@@ -3007,6 +3007,10 @@ def collection_signature(vault_root: Path, path: str) -> str:
         if writer is not None:
             with writer.read_snapshot():
                 return writer._container(writer._collection_row(path))
+        from .collection_store.runtime import projection_route
+
+        if projection_route(root, path) is not None:
+            return ""  # The files of a collection that the store holds trail its rows, or hold none of them.
         stored = _storage_signature(root, collections.load_manifest(root, path))
         return hashlib.sha256(repr(stored).encode("utf-8")).hexdigest()
     except Exception:  # noqa: BLE001 - an unreadable collection vouches for no text, so its reader reads it again

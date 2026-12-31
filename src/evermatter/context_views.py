@@ -68,6 +68,7 @@ from . import (
     source_taxonomy,
     stance,
     state_paths,
+    stored_latest_rows,
     topic_carriers,
     vault_skills,
     vocabulary_resolution,
@@ -1412,7 +1413,8 @@ def _select(
         return _map_item(view, row)
 
     try:
-        with find_types.timing_span(timings, "working_set.map_state", source=source):
+        with (find_types.timing_span(timings, "working_set.map_state", source=source),
+              stored_latest_rows.shared(prepared.root) as stored):
             selected, overflow = map_within(view, max_chars, item_for=item_for, omitted=len(owner.rows) - len(rows))
     finally:
         if index is not None:
@@ -1427,9 +1429,11 @@ def _select(
     )
     if not available:
         return compiled, owner
-    # A state whose page could not be signed is served this once and never held.
+    # A state whose page could not be signed is served this once and never held. Nor is "no state" held, once the
+    # store refused a read: the next request may read that row.
     read = {
-        key: state for key, state in states.items() if key not in owner.states and (state is None or key in quoted)
+        key: state for key, state in states.items()
+        if key not in owner.states and (key in quoted if state is not None else not stored.unread)
     }
     return compiled, owner.with_states(read, quoted)
 
@@ -2712,20 +2716,21 @@ def _slice_within(
     used = 0
     footer = len(_slice_overflow(len(rows) + unread)) + 1
     try:
-        for position, row in enumerate(rows):
-            # Room for the count is kept back until the last row, which needs none when every row is shown.
-            remaining = available - used - (0 if position == len(rows) - 1 and not unread else footer)
-            item = {**row.item(), **extras[row.entry_id]}
-            # State can only add text, so a line that does not fit without it needs no state read.
-            if len(slice_item_line(item)) + 1 > remaining:
-                break
-            read_state(row)
-            line = len(slice_item_line({**item, "state": states.get(row.entry_id)})) + 1
-            if line > remaining:
-                states.pop(row.entry_id, None)
-                break
-            chosen.append(row)
-            used += line
+        with stored_latest_rows.shared(prepared.root):
+            for position, row in enumerate(rows):
+                # Room for the count is kept back until the last row, which needs none when every row is shown.
+                remaining = available - used - (0 if position == len(rows) - 1 and not unread else footer)
+                item = {**row.item(), **extras[row.entry_id]}
+                # State can only add text, so a line that does not fit without it needs no state read.
+                if len(slice_item_line(item)) + 1 > remaining:
+                    break
+                read_state(row)
+                line = len(slice_item_line({**item, "state": states.get(row.entry_id)})) + 1
+                if line > remaining:
+                    states.pop(row.entry_id, None)
+                    break
+                chosen.append(row)
+                used += line
     finally:
         index.close()
     return chosen, len(rows) - len(chosen) + unread

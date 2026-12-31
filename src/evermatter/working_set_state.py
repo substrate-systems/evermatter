@@ -283,8 +283,25 @@ def current_state_for(
     state_fields = tuple(state_fields)
     date_fields = tuple(date_fields)
     manifests = _records_manifests(root, index_generation, index_token)
+    claimed = {
+        position: manifest
+        for position, anchor in enumerate(anchors)
+        if getattr(anchor, "kind", "") in STATEFUL_KINDS and getattr(anchor, "kind", "") not in CANONICAL_KINDS
+        and (manifest := _claiming_manifest(anchor, manifests)) is not None
+    }
+    # One read of the store answers for every collection that it holds.
+    stored = {
+        path: manifest
+        for path, manifest in {str(manifest.path): manifest for manifest in claimed.values()}.items()
+        if _store_held_outside_a_bound_request(root, path)
+    }
+    latest = {}
+    if stored:
+        from . import stored_latest_rows
+
+        latest = stored_latest_rows.read(root, stored, date_fields)
     out: list[dict[str, Any]] = []
-    for anchor in anchors:
+    for position, anchor in enumerate(anchors):
         if getattr(anchor, "kind", "") in CANONICAL_KINDS:
             entry = _from_canonical_page(
                 root,
@@ -302,7 +319,9 @@ def current_state_for(
             _from_records(
                 root,
                 anchor,
-                manifests,
+                claimed.get(position),
+                stored=stored,
+                latest=latest,
                 purpose=purpose,
                 state_fields=state_fields,
                 date_fields=date_fields,
@@ -415,11 +434,11 @@ def _records_manifests(
 
 
 def _store_held_outside_a_bound_request(vault_root: Path, path: str) -> bool:
-    """Whether reading this collection's latest row would cost its own collection-store request.
+    """Whether a governed query of this collection would cost its own collection-store request.
 
     A request that the store does not bind decides each store-held collection on the store thread, one
-    request per collection and several per query. Recall offers such a collection without its latest row,
-    as it offered none of them before the store's collections were anchored.
+    request per collection and several per query. Recall reads the latest rows of all of them in one
+    session of its own instead (`stored_latest_rows`).
     """
     if bound_writer(vault_root) is not None:
         return False
@@ -430,7 +449,7 @@ def _store_held_outside_a_bound_request(vault_root: Path, path: str) -> bool:
     try:
         return projection_route(vault_root, path) is not None
     except (CollectionStoreError, OpError):
-        return True  # an unreadable store is no cheaper to ask
+        return True  # an unreadable store gives no row, and its files are no substitute
 
 
 def _governing_manifest(vault_root: Path, routed: Any) -> Any | None:
@@ -509,20 +528,24 @@ def _claiming_manifest(anchor: Any, manifests: Sequence[Any]) -> Any | None:
 def _from_records(
     vault_root: Path,
     anchor: Any,
-    manifests: Sequence[Any],
+    routed: Any | None,
     *,
+    stored: Mapping[str, Any],
+    latest: Mapping[str, Any],
     purpose: str | None,
     state_fields: Sequence[str] = _STATE_FIELDS,
     date_fields: Sequence[str] = _DATE_FIELDS,
 ) -> dict[str, Any] | None:
-    routed = _claiming_manifest(anchor, manifests)
     if routed is None:
         return None
+    path = str(routed.path)
+    if path in stored:
+        found = latest.get(path)
+        return None if found is None else _records_entry(
+            anchor, path, found.row, found.fields, found.date_column, state_fields=state_fields)
     # The routing decision above may be stale; what is governed below may not.
     manifest = _governing_manifest(vault_root, routed)
     if manifest is None:
-        return None
-    if _store_held_outside_a_bound_request(vault_root, str(manifest.path)):
         return None
     from . import record_governance
 
@@ -556,13 +579,25 @@ def _from_records(
     row = rows[0]
     if not isinstance(row, Mapping):
         return None
+    return _records_entry(anchor, str(manifest.path), row, fields, date_column, state_fields=state_fields)
+
+
+def _records_entry(
+    anchor: Any,
+    path: str,
+    row: Mapping[str, Any],
+    fields: Sequence[str],
+    date_column: str | None,
+    *,
+    state_fields: Sequence[str],
+) -> dict[str, Any] | None:
     statement = _statement_from(row, fields, state_fields=state_fields)
     if not statement:
         return None
     return {
         "anchor": _anchor_ref(anchor),
         "source": RECORDS,
-        "path": str(manifest.path),
+        "path": path,
         "as_of": str(row.get(date_column) or "") if date_column else "",
         "statement": statement,
     }
