@@ -17,7 +17,6 @@ import posixpath
 import re
 import threading
 import time
-import unicodedata
 from collections import ChainMap, OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import (
@@ -47,6 +46,7 @@ from . import (
     identity_change_log,
     private_state,
     request_budget,
+    unicode_forms,
 )
 from .cli_ops import OpError
 from .kbdir import (
@@ -171,7 +171,7 @@ _DRIVE_RE = re.compile(r"^[a-zA-Z]:")
 
 def _fold(text: str) -> str:
     """The comparison key of a path component: compatibility-normalised, then case-folded."""
-    return unicodedata.normalize("NFKC", text).casefold()
+    return unicode_forms.normalize("NFKC", text).casefold()
 
 
 class PathDisposition(StrEnum):
@@ -1753,7 +1753,7 @@ def _reserved_after_bounded_dot_collapse(value: object) -> PathClassification | 
     raw = os.fspath(value)
     if not isinstance(raw, str) or not raw or "\x00" in raw:
         return None
-    text = unicodedata.normalize("NFKC", raw).replace("\\", "/")
+    text = unicode_forms.normalize("NFKC", raw).replace("\\", "/")
     if text.startswith("/") or _DRIVE_RE.match(text) or ":" in text:
         return None
     parts = text.split("/")
@@ -1842,7 +1842,7 @@ def _leaf_spelling(value: object, *, physical: bool = False) -> tuple[str, str]:
             # Only the name found on disk (`physical=True`) opens such a file. A path the caller spelled never
             # opens or creates one, so no writer makes a name that today's naming rule refuses.
             raise ReservedPathLeafError("UNSAFE_PATH")
-        spelling = unicodedata.normalize("NFKC", spelling)
+        spelling = unicode_forms.normalize("NFKC", spelling)
     relative = spelling.replace("\\", "/")
     parent, separator, leaf = relative.rpartition("/")
     if not separator:
@@ -1878,7 +1878,7 @@ def _require_literal_source_entries(
     """A colon may name a source only when an exact entry names its held identity."""
     ancestors = () if parent_path == "." else tuple(parent_path.split("/"))
     for index, component in enumerate((*ancestors, leaf)):
-        if ":" not in unicodedata.normalize("NFKC", component):
+        if ":" not in unicode_forms.normalize("NFKC", component):
             continue
         container_path = "/".join(ancestors[:index]) or "."
         with filesystem.parent(container_path).require() as container:
@@ -2148,7 +2148,7 @@ def physical_spelling_refusal(vault_root: Path, value: object) -> tuple[str, str
     physical, refusal = physical_spelling(vault_root, value)
     if refusal is not None or physical is None:
         return refusal
-    if physical == unicodedata.normalize("NFKC", physical):
+    if physical == unicode_forms.normalize("NFKC", physical):
         return None
     return (
         "NON_CANONICAL_NAME",
@@ -4059,7 +4059,7 @@ def _classify_logical(value: object, *, allow_colon: bool = False) -> PathClassi
     raw = os.fspath(value)
     if not isinstance(raw, str) or not raw or "\x00" in raw:
         return _invalid("path spelling is invalid")
-    normal = unicodedata.normalize("NFKC", raw)
+    normal = unicode_forms.normalize("NFKC", raw)
     classified = _classify_spelling(normal, allow_colon=allow_colon)
     if classified.disposition is PathDisposition.RESERVED or raw == normal:
         return classified
@@ -4114,7 +4114,7 @@ def omission_code(value: str) -> str | None:
         return None
     if classification.invalid_code is not None:
         return classification.invalid_code
-    return None if _protected_alias(unicodedata.normalize("NFKC", value), streams=True) else REFUSED_NAME
+    return None if _protected_alias(unicode_forms.normalize("NFKC", value), streams=True) else REFUSED_NAME
 
 
 def _classify_spelling(text: str, *, allow_colon: bool) -> PathClassification:
@@ -4156,17 +4156,17 @@ def kept_as_written(value: str) -> bool:
     """
     # Per component: a fold that adds a separator (`＼`) keeps its NFKC key, so it is not kept as written.
     return any(
-        name_key(component) != unicodedata.normalize("NFKC", component)
+        name_key(component) != unicode_forms.normalize("NFKC", component)
         for component in value.replace("\\", "/").split("/")
     )
 
 
 def name_key(name: str) -> str:
     """The key under which a door finds one file name in its folder: `open_spelling` of one component."""
-    folded = unicodedata.normalize("NFKC", name)
+    folded = unicode_forms.normalize("NFKC", name)
     # A folder lookup keys every entry, so the grammar runs only where the NFC form could win: never for a
     # decomposed (NFD) name, whose NFC form is its NFKC form, and once per compatibility-character name.
-    if folded == name or unicodedata.normalize("NFC", name) == folded:
+    if folded == name or unicode_forms.normalize("NFC", name) == folded:
         return folded
     return _compatibility_name_key(name)
 
@@ -4177,9 +4177,9 @@ def _compatibility_name_key(name: str) -> str:
 
     The cache holds because the grammar refuses one component by its fixed spelling rules (`_classify_spelling`).
     """
-    folded = unicodedata.normalize("NFKC", name)
+    folded = unicode_forms.normalize("NFKC", name)
     if not changes_path_boundaries(name, folded) and _refused_name(folded):
-        composed = unicodedata.normalize("NFC", name)
+        composed = unicode_forms.normalize("NFC", name)
         if not _refused_name(composed):
             return composed
     return folded
@@ -5619,7 +5619,7 @@ def _needs_fresh_physical_catalogue(values: tuple[object, ...]) -> bool:
         return False
     return any(
         isinstance(value, (str, os.PathLike))
-        and "~" in unicodedata.normalize("NFKC", os.fspath(value))
+        and "~" in unicode_forms.normalize("NFKC", os.fspath(value))
         for value in values
     )
 

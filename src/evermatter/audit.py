@@ -126,7 +126,6 @@ import re
 import stat
 import sys
 import threading
-import unicodedata
 import weakref
 from collections import deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
@@ -164,6 +163,7 @@ from . import (
     source_coverage,
     source_taxonomy,
     temporal,
+    unicode_forms,
 )
 from . import entity_evidence as entity_evidence_module
 from . import entity_recurrence as entity_recurrence_module
@@ -6923,14 +6923,14 @@ def _record_observation_support(
         ):
             return {"support": "link"}
     matched = {
-        unicodedata.normalize("NFKC", str(term)).strip().casefold()
+        unicode_forms.normalize("NFKC", str(term)).strip().casefold()
         for term in matched_terms
     }
     key_terms = sorted(
         {
             term
             for name in manifest.schema.natural_key
-            if (term := unicodedata.normalize("NFKC", str(values.get(name) or ""))
+            if (term := unicode_forms.normalize("NFKC", str(values.get(name) or ""))
                 .strip()
                 .casefold())
             and term in matched
