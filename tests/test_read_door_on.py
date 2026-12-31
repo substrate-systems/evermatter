@@ -1725,6 +1725,47 @@ def test_a_command_that_no_switch_turns_on_is_not_held_over(on, given_back, monk
     given_back(then)
 
 
+def test_the_owner_stops_a_comparison_and_starts_it_again_without_a_restart(on, command, next_door, clear, monkeypatch):
+    """Catches a comparison that slows the service until somebody restarts it, one that comes back with the next door, and
+    a stop that outlives its release or keeps the command from its callers once the switch says on."""
+    switch = f"EVERMATTER_READ_DOOR_{command.upper()}"
+    monkeypatch.setenv(switch, "shadow")
+    copies = lambda door: [*door.status()["shadowed"]["tools"].values(), *door.status()["shadowed"]["paths"].values()]  # noqa: E731
+
+    async def scenario():
+        async with on:
+            assert command in copies(next_door())
+            for posted, compared in ((f"withdraw {command}", False), (command, True), (f"withdraw {command}", False)):
+                assert (await clear(posted.encode())).status_code == 200
+                assert (command in copies(read_door_process.DOOR)) is compared
+            door = next_door()
+            assert command not in copies(door) and list(door.status()["withdrawn"]) == [command]
+            said = read_door_supervisor.status(SimpleNamespace(
+                read_door=SimpleNamespace(status=lambda: {"summary": "", "door": door.status()}), ingress=on.ingress))
+            assert f"the comparison of {command} is stopped" in said["summary"] and "was wrong" not in said["summary"]
+            with monkeypatch.context() as later:
+                later.setattr(read_door_shadow, "__version__", "99.0.0")
+                assert command in copies(next_door())
+            monkeypatch.setenv(switch, "on")
+            assert next_door().status()["withdrawn"] == {}
+
+    asyncio.run(scenario())
+
+
+def test_stopping_a_comparison_forgets_no_wrong_reply(on, next_door, clear, monkeypatch):
+    """Catches a wrong reply of this release that a stop writes over, so that the switch serves the command again."""
+    DOOR.shadow.withdraw("read_memory", "2026-01-01T00:00:00+00:00", ["truth"])
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_READ_MEMORY", "shadow")
+
+    async def scenario():
+        async with on:
+            next_door()
+            assert (await clear(b"withdraw read_memory")).status_code == 404
+
+    asyncio.run(scenario())
+    assert DOOR.shadow.withdrawn()["read_memory"]["classes"] == ["truth"]
+
+
 def test_a_door_that_cannot_read_what_was_withdrawn_serves_nothing(on, next_door, clear, caplog):
     """Catches an unreadable store that counts as one without a withdrawal."""
     DOOR.shadow.withdraw("record_memory", "2026-01-01T00:00:00+00:00", ["truth"])

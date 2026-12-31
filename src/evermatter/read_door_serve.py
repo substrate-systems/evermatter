@@ -875,9 +875,10 @@ def _rest_paths(names: Collection[str]) -> dict[str, str]:
     return paths
 
 
-def shadowed(held_over: Collection[str] = ()) -> read_door.Routes:
-    """The requests this door wants copies of, including REST paths counted as surface hand-backs."""
-    names = [*read_door.commands_in("shadow"), *held_over]
+def shadowed(held_over: Collection[str] = (), stopped: Collection[str] = ()) -> read_door.Routes:
+    """The requests this door wants copies of, including REST paths counted as surface hand-backs. The owner stopped the
+    comparison of the ``stopped`` commands."""
+    names = [*(command for command in read_door.commands_in("shadow") if command not in stopped), *held_over]
     commands = [command for command in names if command not in read_door.REST_COMMANDS]
     paths = {f"/api/{name}": command for command in commands if command not in (read_door.RECALL, read_door.RECORDS)
              for name in ((command,) if command == read_door.SEARCH else (command, _tool(command)))}

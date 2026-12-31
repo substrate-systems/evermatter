@@ -702,6 +702,9 @@ reply is proven wrong.
    `blocks_a_switch` for that release is empty, its warnings included, and no difference in what a caller may see is still undecided, or once you
    post the name (step 3). Until then the status names the command, the release that gave it back and what still forbids it.
 
+   The same call for a command in the shadow stops its comparison, for example when the comparison slows the service.
+   Its name alone starts it again, and so does the next release.
+
    A 503 means that the service did not keep this: a door that starts again would serve the command. The running door
    has stopped serving it, and the status names the command under `withdrawn_unkept` as long as that lasts. A door that
    still starts serves nothing yet, and its status names no command. Repeat the call until it succeeds.
