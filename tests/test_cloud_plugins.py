@@ -947,7 +947,8 @@ def test_gemini_archive_carries_the_cloud_address_release_and_every_skill(
         names = set(archive.namelist())
         manifest = json.loads(archive.read("gemini-extension.json"))
         pages = {name: archive.read(name).decode() for name in names if name.endswith(".md")}
-        other = zipfile.ZipFile(tmp_path / "openai.zip")
+        # Grok's package, which keeps the full list of tools as this one does; OpenAI's skill names its own tools.
+        other = zipfile.ZipFile(tmp_path / "grok.zip")
         core = "skills/evermatter/SKILL.md"
         assert archive.read(core) == other.read(core)
     assert manifest["mcpServers"] == {"evermatter": {"type": "http", "url": definition["resource"]}}

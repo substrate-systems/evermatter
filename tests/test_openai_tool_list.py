@@ -229,3 +229,18 @@ def test_the_public_page_lists_every_operation_that_the_list_leaves_out_with_its
         reason, _, names = entry.partition("\n")
         listed[reason] = sorted(re.findall(r"`([a-z_]+\.[a-z_]+)`", names))
     assert {reason: sorted(names) for reason, names in openai_tools.LEFT_OUT.items()}.items() <= listed.items()
+
+
+def test_a_choice_keeps_the_order_of_its_own_table():
+    # Failure caught: `typing` holds two unions of the same values as one, so the listed order of a setting's values
+    # followed whichever tool was built first, and the listed bytes changed with the Python version.
+    from typing import Literal
+
+    from pydantic import TypeAdapter
+
+    from evermatter.openai_tools import _choice
+
+    assert Literal["later", "sooner"] | None  # another tool's union of the same values
+    schema = TypeAdapter(_choice(("sooner", "later"))).json_schema()
+
+    assert schema["anyOf"][0]["enum"] == ["sooner", "later"]

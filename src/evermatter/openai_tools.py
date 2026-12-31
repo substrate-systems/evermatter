@@ -174,7 +174,12 @@ class _PlanOptions(Wire):
 
 
 def _choice(values) -> Any:
-    return Literal[*values] | None
+    """One of these values, listed in this order.
+
+    `typing` caches a union by its members and holds two `Literal` of the same values as equal, whatever their order.
+    The order as metadata keeps this union apart from another tool's.
+    """
+    return Annotated[Literal[*values], tuple(values)] | None
 
 
 class _DomainSaving(Wire):
