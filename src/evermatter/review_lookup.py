@@ -6,7 +6,7 @@ here (`note_unread`), so the look-up never calls an item missing that it did not
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -29,12 +29,31 @@ INDEXING = Unread("Recently saved pages are still being indexed.")
 @dataclass
 class Lookup:
     unread: Unread | None = None
-    #: Whether a read left out a check that the held review pass did not finish.
-    unfinished: bool = False
-    #: Whether the reads run those checks themselves. A miss is only proved by a look-up that does.
+    #: The checks that the held review pass did not finish, as far as a read asked for them.
+    unfinished: frozenset[str] = frozenset()
+    #: Which of them the reads run themselves: `only` these, or all with `finish`.
+    only: frozenset[str] = frozenset()
     finish: bool = False
-    #: The reports of the checks that this look-up ran while it finishes, so its next read runs none twice.
-    ran: dict[frozenset[str], Any] = field(default_factory=dict)
+    #: The checks that this look-up ran, each with the report it is in, so its next read runs none twice.
+    ran: dict[str, Any] = field(default_factory=dict)
+    #: Whether time ended for a check that this look-up ran. The version that the caller named is then
+    #: still proved when a read shows it, but no miss and no other version is.
+    cut: bool = False
+
+    def read_more(self, shown_by: Callable[[], str | None]) -> bool:
+        """Let the next read run more of the unfinished checks. False when the last read left none out.
+
+        The check that showed the item (`shown_by`) runs first and alone, so that no slow one takes its
+        time. The others then run in one audit, as each audit reads the pages again.
+        """
+        if self.finish or not self.unfinished:
+            return False
+        if not self.only:
+            self.only = self.unfinished & {shown_by()}
+        else:
+            self.only = frozenset()
+        self.finish = not self.only
+        return True
 
 
 _LOOKUP: ContextVar[Lookup | None] = ContextVar("evermatter_review_lookup", default=None)
