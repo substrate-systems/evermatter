@@ -47,7 +47,7 @@ COMPILED_DESTINATIONS = {
 }
 EXPECTED_NORMATIVE_IDENTITY = (
     15,
-    "sha256:3afe0c3b2d170600de13e268c9dafb4e845359b655fae1ff433033e202a31e16",
+    "sha256:c01e86e31519e55a6de72b326622911df4ff2d7dc3766ce25640334b9d43e041",
 )
 
 
@@ -143,9 +143,8 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
         ],
         "relation_rule": (
             "Compact units have no `relations:` line. Links that are all provenance, such "
-            "as the Source a unit came from, are recorded on the page. Other links sent "
-            "with a compact unit are stored where stored links are supported; where they "
-            "are refused, use a canonical note-level relation or the rich form."
+            "as a Source, go on the page. Others are stored if supported; "
+            "if refused, use a canonical note-level relation or the rich form."
         ),
     }
     rich = dict(contract["rich"])
