@@ -239,12 +239,17 @@ A request to the supplier SHALL hold the read and its options only, and no accou
 
 ### Requirement: A skill teaches how to answer from public pages
 
-Evermatter SHALL ship a skill that says which kind of read answers which question, when to stop, and how to report the sample. The skill SHALL send every read through `read_public_page` and SHALL name no key, no address of the supplier and no list of reads. Evermatter SHALL offer the skill only where `read_public_page` is served.
+Evermatter SHALL ship a skill that says which kind of read answers which question, when to stop, and how to report the sample. The skill SHALL send every read through `read_public_page` and SHALL name no key, no address of the supplier and no list of reads. Where `read_public_page` is not served, the instructions and the Cloud plugins SHALL leave the skill out, and an installed copy SHALL say that this service cannot read such pages.
 
 #### Scenario: A server without a key
 
 - **WHEN** a personal server has no key for public pages, or the service is Evermatter Cloud before it reads them
-- **THEN** its instructions and its plugins do not offer the skill
+- **THEN** its instructions do not name the skill, and no Cloud plugin holds it
+
+#### Scenario: An installed skill without the tool
+
+- **WHEN** a skills folder or the Claude Code plugin holds the skill, and the connected server does not list `read_public_page`
+- **THEN** the assistant says that this service cannot read such pages, and uses its own web search
 
 #### Scenario: A question about an account
 

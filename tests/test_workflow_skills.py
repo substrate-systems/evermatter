@@ -295,7 +295,7 @@ def test_shipped_records_guidance_routes_observed_state_without_magic_verbs() ->
 
 
 def test_a_skill_is_offered_only_where_the_tool_that_it_needs_is_served(monkeypatch) -> None:
-    from evermatter import cloud_plugins, commands, public_pages
+    from evermatter import cloud_plugin_tools, cloud_plugins, commands, public_pages
 
     needing = {str(skill["name"]): skill["needs"] for skill in workflow_skills.list_skills() if "needs" in skill}
     assert needing == {"evermatter-social-research": "read_public_page"}
@@ -308,8 +308,11 @@ def test_a_skill_is_offered_only_where_the_tool_that_it_needs_is_served(monkeypa
     assert offered() == set(EXPECTED_WORKFLOW_SKILLS)
     monkeypatch.delenv(public_pages.KEY_ENV)
     assert offered() == set(EXPECTED_WORKFLOW_SKILLS) - set(needing)
-    # Evermatter Cloud reads no public page, so none of its plugins carries the skill.
+    # Evermatter Cloud lists no reader of public pages, so none of its plugins carries the skill until it does.
     assert not any(path.startswith(tuple(needing)) for path in cloud_plugins.skill_files("1.2.3"))
+    listed = cloud_plugin_tools.tool_names()
+    monkeypatch.setattr(cloud_plugin_tools, "tool_names", lambda: [*listed, *needing.values()])
+    assert {f"{name}/SKILL.md" for name in needing} <= set(cloud_plugins.skill_files("1.2.3"))
 
 
 def test_the_licence_of_adapted_text_travels_with_each_copy() -> None:

@@ -31,8 +31,9 @@ agent is doing right now.
 - `evermatter-merge` - merge duplicate, stale, or conflicting memory.
 - `evermatter-review` - drain review and audit queues.
 - `evermatter-media` - search and inspect PDFs, images, audio, video, and other artifacts.
-- `evermatter-social-research` - study public posts, comments, profiles and ads. It needs `read_public_page`, so
-  Evermatter offers it only where that tool is served. Parts are adapted from the social media research skills of
+- `evermatter-social-research` - study public posts, comments, profiles and ads. It needs `read_public_page`.
+  Where that tool is not served, `read_instructions` and the Cloud plugins leave the skill out. An installed skills
+  folder always holds it, and without the tool it says so and uses the assistant's own web search. Parts are adapted from the social media research skills of
   ScrapeCreators, and their licence is in the skill's folder.
 
 ## Installation and discovery

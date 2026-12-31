@@ -1,8 +1,8 @@
 """package-skills - build uploadable archives for clients with no filesystem.
 
 claude.ai and ChatGPT offer no install API, so a human uploads an archive. The
-value here is that all ten skills get built from the one scaffold source, instead
-of one being hand-zipped and the other nine forgotten.
+value here is that all eleven skills get built from the one scaffold source, instead
+of one being hand-zipped and the other ten forgotten.
 """
 
 from __future__ import annotations

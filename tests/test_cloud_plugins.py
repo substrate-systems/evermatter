@@ -826,7 +826,8 @@ def test_openai_submission_icons_are_contained_square_pngs(tmp_path: Path) -> No
 
 def _cloud_workflow_skills() -> list[str]:
     """The workflow skills that a Cloud package carries: one that needs a tool Cloud does not list stays out."""
-    return [str(item["name"]) for item in workflow_skills.list_skills() if "needs" not in item]
+    listed = {None, *cloud_plugin_tools.tool_names()}
+    return [str(item["name"]) for item in workflow_skills.list_skills() if item.get("needs") in listed]
 
 
 def test_cloud_packages_share_complete_canonical_skill_bytes(tmp_path: Path) -> None:

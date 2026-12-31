@@ -19,7 +19,7 @@ Windows (PowerShell) differences are called out inline.
 If you're comfortable in Claude Code, this is ~20–30 minutes.
 
 > **Just want it working?** One command does all of it — and wires every agent
-> client on the machine (Claude Code *and* Codex: MCP server, all ten skills,
+> client on the machine (Claude Code *and* Codex: MCP server, all eleven skills,
 > hooks):
 >
 > ```bash

@@ -66,7 +66,8 @@ skills:
       - look inside this recording
       - what image/PDF/audio evidence do I have?
   - name: evermatter-social-research
-    # The tool without which this skill cannot work. Where the tool is not served, the skill is not offered.
+    # The tool that this skill reads with. Where it is not served, the instructions and the Cloud plugins leave the
+    # skill out; an installed skills folder always holds it.
     needs: read_public_page
     standalone_authoring: true
     purpose: Answer a question about public accounts, posts, comments or ads from what was read.
