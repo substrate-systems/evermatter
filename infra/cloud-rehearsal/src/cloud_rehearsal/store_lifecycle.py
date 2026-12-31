@@ -32,11 +32,11 @@ from .store_measure_docker import Arm, Docker, Volumes, run_wrapped, translate
 WRITER = """
 import json, sqlite3
 from pathlib import Path
-from evermatter import cell_lease, cloud_cell
+from evermatter import embedded_lease, cloud_cell
 from evermatter.collection_store import authority
 root = Path('/data/vault')
 marker = authority.parse_marker(root, authority.read_marker(root))
-db = sqlite3.connect(cell_lease.database_path(root).as_uri() + '?mode=ro', uri=True)
+db = sqlite3.connect(embedded_lease.database_path(root).as_uri() + '?mode=ro', uri=True)
 row = db.execute('SELECT f.store_id, f.generation, l.fencing_token FROM lease_collection_store_fences f '
                  'JOIN leases l USING(vault_id) WHERE f.vault_id=? AND l.holder IS NOT NULL '
                  'AND l.expires_at > unixepoch()', (cloud_cell.configured_cell_id(),)).fetchone()

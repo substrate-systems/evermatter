@@ -679,6 +679,15 @@ _state_of_a_module = pytest.fixture(scope="module", autouse=True)(_served_vault_
 
 
 @pytest.fixture(autouse=True)
+def _no_local_lease():
+    """No test leaves the coordinator of a vault that it opened, or its lease settings, for the next test."""
+    yield
+    from evermatter import embedded_lease
+
+    embedded_lease.reset_local_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _no_listing_cache_guard():
     """No test leaves a listing cache guard or its entries for the next test.
 
