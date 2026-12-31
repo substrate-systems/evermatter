@@ -123,18 +123,20 @@ class History(Both):
                 timeline_index.backfill(accounted(conn), types(conn, collection_id), limit=500)
             conn.execute("COMMIT")
 
-    async def quiet(self) -> None:
-        """Wait until the pages are written. A save that adds a field starts from the page of the manifest."""
+    async def quiet(self, *kinds: str) -> None:
+        """Wait until the pages are written, or those of these kinds."""
+        only = f" AND kind IN ({','.join('?' * len(kinds))})" if kinds else ""
         for _ in range(1200):
-            if not self.rows("SELECT 1 FROM projection_state WHERE pending_sha256 IS NOT NULL OR state='pending' LIMIT 1"):
+            if not self.rows(f"SELECT 1 FROM projection_state WHERE (pending_sha256 IS NOT NULL OR state='pending'){only} LIMIT 1", *kinds):
                 return
             await asyncio.sleep(0.02)
 
     async def ask(self, tool: str, args: dict[str, Any]) -> dict[str, Any] | None:
         """Give Python the call and keep it for the engine. What Python says of a save that it made."""
         name = f"{len(self.calls):04}"
-        if (args.get("options") or {}).get("new_fields"):
-            await self.quiet()
+        # A save that adds a field starts from the page of the manifest. The service can also end that page between the two
+        # copies of any other save, and `overtaken` does not follow it there.
+        await self.quiet(*([] if (args.get("options") or {}).get("new_fields") else ["manifest"]))
         self.copy(f"{name}.sqlite")
         self.copy_pages(name)
         with capabilities.active_surface(PUBLIC):

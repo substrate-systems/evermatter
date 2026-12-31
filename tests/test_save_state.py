@@ -671,10 +671,18 @@ def test_a_collections_own_page_has_a_place_for_the_save_that_asks_and_for_no_la
     _until(manifest.exists, seconds=120)
     assert place(FAUNA)["admitted"] and place(FAUNA)["structured"]
     assert place() is None, "the next save asks again"
-    manifest.write_text("No collection any more.\n", encoding="utf-8")
-    assert not place(FAUNA)["admitted"]
-    manifest.unlink()
-    assert place(FAUNA) is None
+
+    # The service writes the page that its store has out again, so each change is made until the place is read behind it.
+    def changed() -> bool:
+        manifest.write_text("No collection any more.\n", encoding="utf-8")
+        return not (place(FAUNA) or {"admitted": True})["admitted"]
+
+    def removed() -> bool:
+        manifest.unlink(missing_ok=True)
+        return place(FAUNA) is None
+
+    _until(changed, seconds=60)
+    _until(removed, seconds=60)
 
 
 def test_a_move_states_only_the_ends_at_which_a_page_may_stand(stored):  # noqa: F811

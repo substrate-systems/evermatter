@@ -98,7 +98,7 @@ def landed_once(service: Process, token: str, call: tuple, reply: Any, *, reply_
     The start of a process ends the claims that a dead one left (`write_intake_sweep`). A retry that comes after that
     saves without the token, whose outcome then stays ``cancelled``: under the token nothing was saved.
     """
-    for answer in (reply, service.ask("call", *call)):
+    for answer in (reply, sent_after_a_start(service, call)):
         assert refusal(answer) == (LOST_REPLY if reply_lost else None), answer
     assert copies(service, call) == 1
     assert outcome(service, token) in ([["saved"], ["cancelled"]] if service.ask("swept") else [["saved"]])

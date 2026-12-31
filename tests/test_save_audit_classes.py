@@ -37,6 +37,7 @@ from evermatter import (
     page_ids,
     pointer_write,
     private_state,
+    read_gate,
     record_formats,
     save_audit,
     save_audit_classes,
@@ -117,6 +118,7 @@ def test_the_audit_reads_the_records_where_the_service_has_the_core_leave_them(h
     right change of classes is then blamed, and the command goes back to Python for good."""
     granted: dict[str, Any] = {}
     monkeypatch.setattr(save_door, "serve", lambda *_: None)
+    monkeypatch.setattr(read_gate, "frame_paths", lambda *_: {})
     lock = SimpleNamespace(lock_path=tmp_path / "boundary.lock", metadata_path=tmp_path / "boundary.json")
     manager = SimpleNamespace(
         store_grant=lambda: (("store", "instance", 1), 1.0), _mutation_coordinator_for=lambda _root: lock,
