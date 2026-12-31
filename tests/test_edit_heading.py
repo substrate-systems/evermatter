@@ -421,28 +421,23 @@ def test_a_restricted_reader_only_gets_visible_titles_in_the_refusal(vault) -> N
     assert "unreleased-method" not in refused.value.reason
 
 
-def test_adoption_relation_acceptance_names_a_way_to_disambiguate_headings(vault) -> None:
+def test_an_adopted_relation_goes_to_the_first_of_two_relations_sections(vault) -> None:
     from evermatter import adoption_proposals
     from evermatter.vault import content_hash
 
     p = _seed(vault)
-    p.write_text(BODY + "\n\n## relations\n\n## RELATIONS\n", encoding="utf-8")
-    before = p.read_bytes()
-    with pytest.raises(adoption_proposals.AdoptionProposalError) as refused:
-        adoption_proposals._apply_relation_edit(
-            vault, edit_module, from_path=NOTE_REL, to_path="Notes/Insights/other.md",
-            relation_type="supports", why="accept the relation",
-            expected_hash=content_hash(before.decode()),
-        )
+    p.write_text(BODY + "\n\n### Relations\n\n## relations\n\n## RELATIONS\n", encoding="utf-8")
+    adoption_proposals._apply_relation_edit(
+        vault, edit_module, from_path=NOTE_REL, to_path="Notes/Insights/other.md",
+        relation_type="supports", why="accept the relation",
+        expected_hash=content_hash(p.read_bytes().decode()),
+    )
 
-    assert refused.value.code == "AMBIGUOUS_MATCH"
-    assert "replace_string" in refused.value.reason
-    assert "Keep one '## Relations' heading" in refused.value.reason
-    assert "retry acceptance" in refused.value.reason
-    assert p.read_bytes() == before
+    first, second = p.read_text(encoding="utf-8").split("## relations", 1)[1].split("## RELATIONS")
+    assert "- supports [[" in first and "supports" not in second
 
 
-def test_queued_relation_acceptance_names_a_way_to_disambiguate_headings(vault) -> None:
+def test_a_queued_relation_goes_to_the_first_of_two_relations_sections(vault) -> None:
     from test_relation_queue import _seed as seed_queue
 
     from evermatter import epistemic_graph, relation_queue
@@ -454,22 +449,44 @@ def test_queued_relation_acceptance_names_a_way_to_disambiguate_headings(vault) 
         p.read_text(encoding="utf-8") + "\n## relations\n\n## RELATIONS\n",
         encoding="utf-8",
     )
-    before = p.read_bytes()
     epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
     queue = relation_queue.build_queue(vault)
     group = next(group for group in queue["groups"] if group["path"] == rel_path)
     item = next(item for item in group["items"] if item["to"].endswith("/beta.md"))
+    relation = item["options"][0]["key"]
+    commands.op_connect_memory(
+        vault, operation="accept-relation", path=rel_path, ref=item["ref"],
+        expected_hash=group["content_hash"], expected_fingerprint=item["fingerprint"],
+        requested_relation=relation, why="accept the relation",
+    )
 
-    with pytest.raises(ValueError, match="AMBIGUOUS_MATCH") as refused:
-        commands.op_connect_memory(
-            vault, operation="accept-relation", path=rel_path, ref=item["ref"],
-            expected_hash=group["content_hash"], expected_fingerprint=item["fingerprint"],
-            requested_relation=item["options"][0]["key"], why="accept the relation",
-        )
+    first, second = p.read_text(encoding="utf-8").split("## relations", 1)[1].split("## RELATIONS")
+    assert f"- {relation} [[" in first and "[[" not in second
 
-    message = str(refused.value)
-    assert "replace_string" in message
-    assert "Keep one '## Relations' heading" in message
-    assert "retry acceptance" in message
-    assert "missing:" not in message
-    assert p.read_bytes() == before
+
+@pytest.mark.parametrize("text, below", [
+    ("- Call Ana", "Buy the paint."),
+    ("Call Ana.", "---\n\nBuy the paint."),
+    ("Call Ana.", "    paint --blue"),
+    ("> Call Ana", "> Buy the paint."),
+    ("Call Ana.", "[shop]: https://shop.example\n\nSee [shop]."),
+], ids=["list", "rule", "code", "quote", "definition"])
+def test_a_blank_line_keeps_new_text_apart_from_the_text_below(vault, text, below) -> None:
+    body = f"## Tasks\n\n{below}\n"
+    written, _ = edit_module.apply_section_edit(body.replace("\n\n", "\n", 1), "Tasks", "prepend", text, vault)
+    assert written == f"## Tasks\n{text}\n\n{below}\n"
+
+
+@pytest.mark.parametrize("text, below", [
+    ("- Call Ana", "- Buy the paint."), ("1. Call Ana", "2. Buy the paint."),
+    ("Call Ana.", "- Buy the paint."), ("Call Ana.", "## Shops"),
+], ids=["bullets", "numbers", "text-above-list", "next-heading"])
+def test_new_text_that_changes_no_block_below_gets_no_extra_line(vault, text, below) -> None:
+    written, _ = edit_module.apply_section_edit(f"## Tasks\n{below}\n", "Tasks", "prepend", text, vault)
+    assert written == f"## Tasks\n{text}\n{below}\n"
+
+
+def test_a_list_that_would_take_in_an_indented_heading_is_refused(vault) -> None:
+    with pytest.raises(edit_module.EditError) as refused:
+        edit_module.apply_section_edit("## Tasks\n\n  ## Shops\n", "Tasks", "append", "- Call Ana", vault)
+    assert "line of ordinary text" in refused.value.reason

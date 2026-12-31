@@ -718,7 +718,8 @@ def _is_written_row(row: str) -> bool:
     """Whether `row` is an activity row as a writer left it, with nothing added after its end.
 
     A title may hold any mark, so only the text before it and the end of the row are read.
-    A row with words after its end was extended by hand: it stays, and the cap does not count it.
+    A row with words after its end was extended by hand: it stays, and the cap does not count it. Words that end in a
+    quotation mark read as a part of the title, so such a row can drop off.
     """
     if not _ROW_START.match(row):
         return False
@@ -749,15 +750,19 @@ class _TopIndex:
         return self.text[self.starts[line]:self.ends[line]]
 
     def section(self, header: str) -> tuple[int, int] | None:
-        """The lines below `header`, or below the first such heading that adds a remark in parentheses."""
+        """The lines below `header`, or below the heading nearest to it that a person made of it.
+
+        The exact heading comes first, then one with a remark in parentheses, then any that starts with its words.
+        """
         title = header.removeprefix("## ")
-        second = [(i, heading) for i, heading in enumerate(self.headings) if heading.level == 2]
-        found = next((pair for pair in second if pair[1].title == title), None) or next(
-            (pair for pair in second if pair[1].title.startswith(f"{title} (")), None)
-        if found is None:
+        named = [(i, heading) for i, heading in enumerate(self.headings)
+                 if heading.level >= 2 and heading.title.startswith(title)]
+        if not named:
             return None
-        end = next((h.start for h in self.headings[found[0] + 1:] if h.level <= 2), len(self.starts))
-        return found[1].end, end
+        found, heading = min(named, key=lambda pair: (
+            pair[1].level != 2, pair[1].title != title, not pair[1].title.startswith(f"{title} ("), pair[0]))
+        end = next((h.start for h in self.headings[found + 1:] if h.level <= heading.level), len(self.starts))
+        return heading.end, end
 
     def items(self, section: tuple[int, int]) -> Iterable[tuple[int, int, str]]:
         start, end = section
@@ -849,8 +854,8 @@ def _count_edits(
     entities: Mapping[str, int] | None,
 ) -> list[_IndexEdit]:
     section = index.section(INDEX_COUNTS_HEADER)
-    if section is None:
-        return []
+    # Without that heading, the rows that a person moved are still kept right, and none is added.
+    rows = section or (0, len(index.starts))
     edits: list[_IndexEdit] = []
     by_label = {"Notes": notes, "Entities": entities}
     totals = {label: f"- {label}: {sum(counts.values())}" for label, counts in by_label.items() if counts is not None}
@@ -860,7 +865,7 @@ def _count_edits(
         totals = {"Sources": f"- Sources: {sum(sources.values())}{suffix}", **totals}
 
     first_item = None
-    for line, stop, _ in index.items(section):
+    for line, stop, _ in index.items(rows):
         if first_item is None:
             first_item = line
         if not index.unextended(line, stop):
@@ -877,7 +882,7 @@ def _count_edits(
                 replacement = match[1] + str(actual)
         if replacement is not None and replacement != raw:
             edits.append((index.offset(line), index.ends[line], replacement))
-    if totals:
+    if totals and section is not None:
         edits.insert(0, index.insert_rows(section, first_item, totals.values()))
     return edits
 

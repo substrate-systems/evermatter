@@ -438,6 +438,30 @@ def test_a_count_row_is_refreshed_whatever_a_folder_is_called(folder: str) -> No
     assert text == f"# Index\n\n## Counts\n\n- Sources: 5 (articles: 2, {folder.lower()}: 3)\n- Notes: 3\n"
 
 
+@pytest.mark.parametrize("recent, counts", [
+    ("## Recent activity: newest first", "## Counts:"),
+    ("### Recent activity", "### Counts"),
+    ("## Recent activity 2026", "## Counts and totals"),
+    ("## Recent activity", "# Counts"),
+    ("## Recent activity", "## Totals"),
+], ids=["colon", "level", "words", "top-level", "own-title"])
+def test_an_index_with_headings_that_a_person_changed_stays_up_to_date(recent: str, counts: str) -> None:
+    from evermatter import indexes
+
+    text = f"# Index\n\n{recent}\n\n- {_activity(1)}\n\n{counts}\n\n- Sources: 0\n- Notes: 1\n"
+    written, _ = indexes._patch_top_index(
+        text, entries=[_activity(2).split(" — ", 1)], sources_counts={}, notes_counts={"insight": 2})
+    assert written == text.replace(f"- {_activity(1)}", f"- {_activity(2)}\n- {_activity(1)}").replace(
+        "- Notes: 1", "- Notes: 2")
+
+
+def test_the_exact_index_heading_wins_over_a_longer_one() -> None:
+    from evermatter import indexes
+
+    text = "## Counts of my own\n\n- Notes: 7\n\n## Counts\n\n- Notes: 1\n"
+    assert indexes._patch_top_index(text, notes_counts={"insight": 2})[0] == text.replace("- Notes: 1", "- Notes: 2")
+
+
 def test_note_refreshes_sources_only_in_counts_and_preserves_line_endings(vault: Path) -> None:
     top = vault / "Knowledge Base" / "index.md"
     manual = f"- {_activity(1)}\r\n- Sources: read the field notes\n- {_activity(2)}\r\n"

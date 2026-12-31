@@ -1271,9 +1271,27 @@ def _section_text_edit_tools() -> tuple[str, str]:
     return read, f"Use {edit_tool} with {action}"
 
 
-def _heading_offsets(text: str) -> list[int]:
-    starts, _ = markdown_regions.line_bounds(text)
-    return [starts[heading.start] for heading in markdown_regions.BlockStructure(text).headings()]
+#: Two lists that meet become one, which changes no line of either.
+_LISTS = frozenset({"bullet_list_open", "ordered_list_open"})
+_CONTAINERS = _LISTS | {"list_item_open", "blockquote_open"}
+
+
+def _keeps_blocks(above: str, below: str) -> bool:
+    """Whether `below` reads as the same Markdown blocks under `above` as it does alone."""
+    skipped = len(_BLANK_LINES.match(below)[0])
+    above, below = above + below[:skipped], below[skipped:]
+    first = len(markdown_regions.line_bounds(above)[0]) - 1
+
+    def blocks(tokens, line: int) -> list[tuple[str, int, int]]:
+        return [
+            (token.type, token.level, token.map[0] - line) for token in tokens
+            if token.map is not None and token.map[0] >= line and token.type not in _LISTS
+        ]
+
+    joined = markdown_regions.BlockStructure(above + below).tokens
+    if any(t.map is not None and t.map[0] < first < t.map[1] and t.type not in _CONTAINERS for t in joined):
+        return False
+    return blocks(joined, first) == blocks(markdown_regions.BlockStructure(below).tokens, 0)
 
 
 #: The blank lines at the start of a text; a line of spaces is blank in Markdown too.
@@ -1302,6 +1320,14 @@ def apply_section_edit(
     want_title = supplied.title if supplied is not None and supplied.start == 0 else heading.strip()
     want = markdown_relations.heading_key(want_title)
     headings = list(markdown_regions.BlockStructure(body).headings())
+    starts, ends = markdown_regions.line_bounds(body)
+
+    def offset(line: int) -> int:
+        return starts[line] if line < len(starts) else len(body)
+
+    def holds_relations(item: markdown_regions.BlockHeading) -> bool:
+        text = body[offset(item.start):offset(item.end)]
+        return markdown_relations.scan_markdown_relations(text).canonical_section_present
 
     # A restricted caller can only match or receive titles as that caller reads them.
     titles = [item.title for item in headings]
@@ -1313,16 +1339,13 @@ def apply_section_edit(
     if len(matches) > 1 and supplied is not None and supplied.start == 0:
         # The caller gave the level too.
         matches = [i for i in matches if headings[i].level == supplied.level] or matches
+    if fixed_heading:
+        # The relation reader reads every such section, so a reviewed relation goes to the first one.
+        matches = [i for i, item in enumerate(headings) if holds_relations(item)][:1] or matches[:1]
     if len(matches) > 1:
         spelled = [f"{'#' * headings[i].level} {readable[i]}" for i in matches]
         choices = ", ".join(f"'{name}' ({n} of {len(matches)})" for n, name in enumerate(spelled, start=1))
-        if fixed_heading:
-            read, replace_tool = _section_text_edit_tools()
-            next_step = (
-                f"{read} {replace_tool} and nearby text to give the other headings distinct titles. "
-                f"Keep one '## {want_title}' heading. Reread the page, refresh the review item, and retry acceptance."
-            )
-        elif len(set(spelled)) == len(matches):
+        if len(set(spelled)) == len(matches):
             next_step = "Retry with one of the headings exactly as shown."
         else:
             read, replace_tool = _section_text_edit_tools()
@@ -1357,16 +1380,9 @@ def apply_section_edit(
         joiner = newline * 2 if prefix else ""
         return f"{prefix}{joiner}## {want_title}{newline * 2}{inserted}{newline}", warnings
 
-    starts, ends = markdown_regions.line_bounds(body)
-
-    def offset(line: int) -> int:
-        return starts[line] if line < len(starts) else len(body)
-
     index = matches[0]
     target = headings[index]
-    if fixed_heading and not markdown_relations.scan_markdown_relations(
-        body[offset(target.start):offset(target.end)]
-    ).canonical_section_present:
+    if fixed_heading and not holds_relations(target):
         # A reviewed relation must land where the relation reader will recognize it.
         read, replace_tool = _section_text_edit_tools()
         raise EditError(
@@ -1387,19 +1403,14 @@ def apply_section_edit(
             inserted = newline + inserted
         if (after or body.endswith(("\r", "\n"))) and not inserted.endswith(newline):
             inserted += newline
-        # A paragraph next to an underlined title would otherwise become part of that title.
-        adjacent = next((h for h in headings[index + 1:] if offset(h.start) == stop), None)
-        if adjacent is not None and adjacent.end - adjacent.start > 1 and not inserted.endswith(newline * 2):
-            inserted += newline
-    if inserted and after.strip():
-        # A heading in the place of what follows is found only when no block of the text above it is still open.
-        # The blank lines that follow count: they end a block of HTML.
-        lead = before + inserted + _BLANK_LINES.match(after)[0]
-        if not any(starts_at == len(lead) for starts_at in _heading_offsets(f"{lead}# x")):
+    if inserted and after.strip() and not _keeps_blocks(before + inserted, after):
+        # A blank line ends a paragraph or a list item that would take in the line below it.
+        inserted += newline
+        if not _keeps_blocks(before + inserted, after):
             raise EditError(
                 code="INVALID_EDIT", missing=[],
                 reason="The new text leaves a Markdown block open that would take in the text below it. "
-                "Close the block, or end the new text with a blank line, and retry.",
+                "Close the block, or end the new text with a line of ordinary text, and retry.",
             )
     return before + inserted + after, warnings
 

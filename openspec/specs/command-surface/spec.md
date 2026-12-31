@@ -4312,7 +4312,7 @@ A worker that may run and for two hours neither processed a page nor found that 
 
 ### Requirement: A section edit never picks between equal headings
 
-An `edit_section` edit SHALL change a section only when the given heading names exactly one. An exact title MUST win over a title that differs only in case or separators, and the level given by `#` marks MUST choose between equal titles. When several sections still match, the server MUST refuse with `AMBIGUOUS_MATCH`, list the matches, say what to send instead, and write nothing.
+An `edit_section` edit SHALL change a section only when the given heading names exactly one. An exact title MUST win over a title that differs only in case or separators, and the level given by `#` marks MUST choose between equal titles. When several sections still match, the server MUST refuse with `AMBIGUOUS_MATCH`, list the matches, say what to send instead, and write nothing. An accepted relation is not such an edit: it SHALL go to the first section that the relation reader reads.
 
 #### Scenario: Two sections match
 
@@ -4326,7 +4326,7 @@ An `edit_section` edit SHALL change a section only when the given heading names 
 
 ### Requirement: A section edit leaves the text around it alone
 
-The change of a section MUST keep the bytes of the body outside it, line endings included. Only a section that is added at the end of the page replaces the blank lines that ended the page. The server MUST refuse new text that leaves a Markdown block open over the text below it.
+The change of a section MUST keep the bytes of the body outside it, line endings included. Only a section that is added at the end of the page replaces the blank lines that ended the page. New text MUST NOT take in or change a Markdown block of the text below it: the server MUST add a blank line where that keeps them apart, and MUST refuse the text otherwise.
 
 #### Scenario: New text leaves a block open
 
