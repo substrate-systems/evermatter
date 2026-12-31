@@ -269,7 +269,7 @@ class AttentionReport:
 def _held_pass(vault_root: Path, part: str, **selection: Any) -> review_pass.View | None:
     """The held pass that answers this read, or None where the read runs its own."""
     held = review_pass.view(vault_root, part, **selection)
-    if held is not None and (held.stale or held.changed):
+    if held is not None and (held.refreshing and not held.fresh or held.changed):
         # A page written after the pass can hold an item that the pass does not list.
         review_lookup.note_unread(review_lookup.Unread())
     lookup = review_lookup.current()

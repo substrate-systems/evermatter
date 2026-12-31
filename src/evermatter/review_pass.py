@@ -160,10 +160,10 @@ class View:
     as_of: str
     #: Whether a background refresh of this pass is due or running.
     refreshing: bool
-    #: Whether something since the pass can have changed what its checks found.
-    stale: bool
     #: The checks that the caller asked for and the pass did not finish.
     unfinished: frozenset[str] = frozenset()
+    #: Whether nothing since the pass can have changed what its finished checks found.
+    fresh: bool = False
 
 
 @dataclass
@@ -489,8 +489,8 @@ def _view(
         changed=frozenset(changed),
         as_of=held.as_of,
         refreshing=refreshing,
-        stale=generation is None or not _fresh(held, generation),
         unfinished=held.unfinished if wanted is None else held.unfinished & wanted,
+        fresh=generation is not None and _fresh(held, generation),
     )
 
 
