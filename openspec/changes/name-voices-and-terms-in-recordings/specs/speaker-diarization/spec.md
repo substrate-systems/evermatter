@@ -155,7 +155,7 @@ Every speaker threshold SHALL be read from the speaker policy in `media_models.j
 
 ### Requirement: A Line That Spans A Speaker Change Is Split At The Turn
 
-When a transcript line overlaps another speaker's turn for at least the speaker policy's `min_split_seconds`, the stage SHALL split the line at the turn boundary: by word timing where the engine returns it, else by decoding each part again as a clip in the line's language. Each part SHALL take its turn's label. A part without text, or parts that together lack a word of the line, SHALL leave the line whole under the speaker with the larger overlap. The sidecar SHALL count the lines split and the lines left whole.
+When a line overlaps another speaker's turn for at least the policy's `min_split_seconds`, the stage SHALL split it at the turn edge: by word timing where the engine returns it, else by decoding each part again in the line's language. Each part SHALL take its turn's label. A part without text, or parts that together lack a word of the line, SHALL leave the line whole under the speaker with the larger overlap. The sidecar SHALL count the lines split and left whole.
 
 #### Scenario: An interjection inside a long line
 
@@ -240,7 +240,7 @@ While prints are on, each unclaimed cluster, with named turns below `named_share
 
 ### Requirement: The Voice-Print Store Is Private And Short-Lived
 
-The print store SHALL be a SQLite database in the private state directory with `secure_delete` on, rebuildable so backups leave it out, never in pages or the index. Where the removal of a Source has a state-file registry, the store's entry SHALL be `clear` by Source ref, so the removal deletes the prints; elsewhere the next sweep SHALL delete them. A sweep at each print write and worker start SHALL delete one-recording voices older than `single_recording_days` and prints whose recording was removed. Diarizing again SHALL replace a recording's prints, keeping voices by turn overlap.
+The print store SHALL be a SQLite database in the private state directory with `secure_delete` on, rebuildable so no backup holds it, never in pages or the index. Removing a Source SHALL delete its prints through the `clear` entry of the state-file registry, where there is one. A sweep at each print write and worker start SHALL delete one-recording voices older than `single_recording_days` and prints whose recording was removed. Diarizing again SHALL replace a recording's prints.
 
 #### Scenario: The recording of a voice is removed
 
