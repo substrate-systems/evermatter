@@ -204,21 +204,25 @@ def test_a_history_without_the_earlier_text_turns_its_command_off(stored, writer
 
 
 @pytest.mark.parametrize("is_right", [True, False], ids=["the right version", "another version"])
-def test_a_registry_without_its_earlier_version_turns_its_command_off(stored, writer, is_right):  # noqa: F811
-    """Catches a core that changes the words of a vault and keeps another version than the one that it replaced."""
-    save_route.switch(["schema.save"], "on")
+def test_a_registry_without_its_earlier_version_turns_its_command_off(stored, writer, monkeypatch, is_right):  # noqa: F811
+    """Catches a core that changes the words of a vault and keeps another version than the one that it replaced, and a right save
+    of these words that holds the whole core, because its check waits for entries of who may read them that nothing makes."""
+    command = "schema_memory"
+    monkeypatch.setattr(save_route, "_OPEN", (*save_route._OPEN, command))  # no release sends this command to the core yet
+    save_route.switch([command], "on")
     overlay, before = "Knowledge Base/_Schema/relations.yaml", "schema_version: 1\nrelations: {}\n"
     commit(writer, "schema.save", overlay, before.encode())
     version = f"{registry_history._HEADER_PREFIX}{{}}\n{before if is_right else registry_history.NO_OVERRIDE}"
-    token = core_save(stored, writer, "schema.save", overlay, b"schema_version: 1\nrelations: {}\nretired: []\n",
+    assert save_route.state(command) == "on"
+    token = core_save(stored, writer, command, overlay, b"schema_version: 1\nrelations: {}\nretired: []\n",
                       beside={"Knowledge Base/_Schema/history/relations/20260203T000000000000Z-0a1b2c3d.yaml": version.encode()})
-    # Python makes the saves of every command while an entry of who may read a page is still due.
-    derivation.drain(stored, writer)
-    passed(stored, writer)
     told = checked(stored)
     found = [(each["token"], each["page"], each["classes"]) for each in told["differences"]]
     assert found == ([] if is_right else [(token, overlay, [save_audit_saves.EARLIER_UNKEPT])])
-    assert save_route.state("schema.save") == ("on" if is_right else "off")
+    assert (save_route.state(command), {*states().values()}) == ("on" if is_right else "off", {"on"})
+    assert (told["scope_sets_waiting"], told["commands"][command]["rows"]["checked"]) == (0, 2)
+    monkeypatch.setattr(save_check, "BEHIND_MS", -1)
+    assert not save_check.holds(stored)
 
 
 @pytest.mark.parametrize(("statement", "found"), [
@@ -288,13 +292,14 @@ def _here(order, _scratch, report, _stop) -> None:
 
 @pytest.mark.parametrize("is_raised", [False, True], ids=["a frame without its video", "a derivation that raises"])
 def test_a_page_whose_scope_set_python_cannot_make_either_is_judged(governed, writer, monkeypatch, is_raised):  # noqa: F811
-    """Catches a page that waits for good for an entry that Python cannot make either, and that holds the whole core for it."""
+    """Catches a page that waits for good for an entry that Python cannot make either, and that holds the whole core for it. The
+    core that leaves the page open instead is in `test_save_check_scopes`."""
     save_route.switch(["create_note"], "on")
     path, more = (GAMMA, "") if is_raised else (FRAME, "parent_media: Knowledge Base/Evidence/Video/harbour.mp4\n")
-    core_save(governed, writer, "create_note", path, titled("Gamma log", "The tide table.", more))
-    if is_raised:
+    if is_raised:  # before the save, because the commit of the store's own writer derives the page at once
         monkeypatch.setattr(save_audit, "_judge", _here)
         monkeypatch.setattr(membership, "evaluate_subject", lambda *_args: 1 // 0)
+    core_save(governed, writer, "create_note", path, titled("Gamma log", "The tide table.", more))
     derivation.drain(governed, writer)
     passed(governed, writer)
     assert rows(governed, "SELECT state FROM page_scope_set WHERE path = ?", path) == [(scope_sets.UNRESOLVED,)]

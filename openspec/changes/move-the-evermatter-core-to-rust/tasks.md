@@ -162,11 +162,13 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: `tests/test_save_check.py`: little memory, a failed check, a dead thread, an unreadable record and a page without its scope set each lead there, and no switch moves.
 - [ ] Judge the scope set of a saved page in the check, and report damage from before a save without blame.
 - [ ] Take a scope set of the core that is resolved where Python's is not, or the other way round, as a difference.
-  - Proof: `tests/test_save_check_scopes.py`: a frame without its video that the core opened withdraws the command in a vault of either layout, at once and after seven days. A frame whose video waits for its derivation, a store right after an upgrade and a policy that cannot be read withdraw nothing.
+  - Proof: `tests/test_save_check_scopes.py`: a frame without its video that the core opened withdraws the command in a vault of either layout, at once and after seven days. A page that the core opened and at which Python fails withdraws it too. A frame whose video waits for its derivation, a store right after an upgrade and a policy that cannot be read withdraw nothing.
 - [ ] Let a page go by name whose scope set is not made for seven days, without a withdrawal.
   - Proof: `tests/test_save_check.py`: a set that both programs leave `unresolved` is judged as right, and one that is never made holds the core for seven days and no longer.
+- [ ] Take a page that Python gives no scope set as right without one at once.
+  - Proof: `tests/test_save_check_scopes.py`: a file of the registries, a part of a container, a frame of such a part and a page whose front matter does not read hold nothing while the pass of the scopes cannot run.
 - [ ] Say who can read a page without its scope set, without a promise that one is made, and say that the rebuild after the withdrawal makes a wrong one anew.
-  - Proof: `tests/test_save_rebuild.py`: a set that opens a page to all, a lost one and one that Python cannot make are right again after the rebuild alone. `tests/test_save_check.py`: the pass of the scopes leaves a wrong set as it is, and the status says what holds for a page without one. `tests/test_save_findings.py`: the notice says it for a missing and for a wrong set.
+  - Proof: `tests/test_save_rebuild.py`: a set that opens a page to all, a lost one, one that Python cannot make and one at which Python fails are right again after the rebuild alone. `tests/test_save_check.py`: the pass of the scopes leaves a wrong set as it is, and the status says what holds for a page without one. `tests/test_save_findings.py`: the notice says it for a missing and for a wrong set.
 - [ ] Withdraw the command of a save whose outcome cannot be read, and judge the earlier text that a save keeps in the history.
   - Proof: `tests/test_save_check.py`: a spoiled result withdraws the command of its journal, or all that are on without one, and a history entry with another text is a difference.
 - [ ] Take a save as wrong that lacks the evidence which the core itself has to leave.

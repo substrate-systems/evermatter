@@ -22,7 +22,7 @@ import pytest
 from read_door_service import Service
 from test_read_door_service import created
 from test_read_engine import built_engine  # noqa: F401
-from test_save_route import _made, _until_none_waits, service  # noqa: F401
+from test_save_route import _made, _telling_writers, _until_none_waits, service  # noqa: F401
 
 from evermatter.collection_store import connection
 
@@ -88,11 +88,8 @@ def _ready(service: Service, command: str) -> tuple[str, int]:  # noqa: F811
         once[:] = [_held(service, words)]
         return _made(service, command)["core"] > before
 
-    try:
+    with _telling_writers(service, command):
         service.until(core_saved, 120)
-    except AssertionError as error:
-        error.add_note(f"The saves of {command} by writer: {dict(_made(service, command))}")
-        raise
     assert once[0]
     return page, once[0]
 

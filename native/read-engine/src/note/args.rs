@@ -37,6 +37,9 @@ pub(super) struct Wire {
     unlinked_reason: Option<String>,
     review: Option<String>,
     preview: Option<bool>,
+    /// The line that this one takes the place of, and why. Python makes that save, as a correction.
+    replaces: Option<String>,
+    why: Option<String>,
     /// How long the reply is. The door makes the reply from the stored terminal.
     #[serde(rename = "detail")]
     _detail: Option<Detail>,
@@ -95,6 +98,7 @@ const MAX_REASON_BYTES: usize = 8_192;
 pub fn read(args: &Value, inputs: &Inputs, rules: &Rules) -> Result<Call, Refusal> {
     let wire = Wire::deserialize(args).map_err(|_| back(ArgsUnported))?;
     require(wire.preview != Some(true), ArgsUnported)?; // it commits nothing
+    require(wire.replaces.is_none() && wire.why.is_none(), ArgsUnported)?;
     let categories = categories(wire.category, inputs)?;
     let (content, context) = words(&wire.text, wire.context, rules)?;
     let is_kindless = wire.kind.is_none();
@@ -171,7 +175,7 @@ pub(super) struct WireNote {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)] // A decision for the vocabulary is applied by Python.
-struct VocabularyDecision {
+pub(super) struct VocabularyDecision {
     evidence_fingerprint: String,
     outcome: VocabularyOutcome,
     canonical: Option<String>,

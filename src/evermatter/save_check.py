@@ -30,14 +30,15 @@ the save: it is told once by name (`check_ran_out`). When that happens to three 
 machine, and Python saves until a check comes to its end or the owner lets the third save go (`evermatter save-core seen`).
 
 The check reads the live store in one transaction, because a copy for each save would cost the whole store each time. Of the
-rows that are derived from a page it judges only the scope set, which decides who may read the page. The core writes that one in
-the save's own commit, and Python makes it anew when the page, the page that it comes from or the policy has changed. One that
-says other than Python's is a difference. Only while the store has yet to derive one of these pages, or the policy cannot be
-read, the page waits in the record, and its save waits with it. After seven days a scope set that stands is judged as it is. A
-page without one is let go then: its save is told once by name (`scope_unmade`), and nothing waits for it any longer. Nothing
-promises that the page gets one after that. Until then it is closed to readers whose access is limited, unless its own bytes and
-the policy open it. The other derived rows, the receipts of the store, a kept save that is spoiled later and a store that was
-put back stay with the daily audit.
+rows that are derived from a page it judges only the scope set, which decides who may read the page. The core writes that one
+in the save's own commit, and Python makes it anew when the page, the page that it comes from or the policy has changed. One
+that says other than Python's is a difference. Only while the store has yet to derive one of these pages, or the policy cannot
+be read, the page waits in the record, and its save waits with it. A page that Python gives none, such as a registry, is right
+without one at once. After seven days a scope set that stands is judged as it is. A page that is owed one and has none is let
+go then: its save is told once by name (`scope_unmade`), and nothing waits for it any longer. Nothing promises that the page
+gets one after that. Until then it is closed to readers whose access is limited, unless its own bytes and the policy open it.
+The other derived rows, the receipts of the store, a kept save that is spoiled later and a store that was put back stay with
+the daily audit.
 """
 
 from __future__ import annotations
@@ -733,12 +734,18 @@ def _standing(vault: Path, pages: list[str]) -> set[str] | None:
     """Those of the ``pages`` that have a scope set by which readers go now, or None where the store cannot say."""
     from .collection_store import connection
     from .governance import scope_sets
+    from .vault_store import sensitivity_lineage
 
     try:
         with closing(connection.open_reader(connection.store_path(vault), governed=False)) as conn:
+            # A row that was made under a policy with a class selector names the classes that it was made from. Readers go by it
+            # only while the page still has these and they are proven.
+            settled = ("AND (s.sensitivity_generation IS NULL OR "
+                       f"{sensitivity_lineage.settled_sql('s.path', 's.sha256', 's.sensitivity_generation')})"
+                       if sensitivity_lineage.owner_tables_present(conn) else "")
             return {path for path, in conn.execute(
                 f"SELECT p.path FROM store_pages AS p JOIN page_scope_set AS s ON {scope_sets.proof_conditions('s', 'p', None)} "  # noqa: S608
-                "WHERE p.path IN (SELECT value FROM json_each(?))", (json.dumps(pages),))}
+                f"WHERE p.path IN (SELECT value FROM json_each(?)) {settled}", (json.dumps(pages),))}
     except Exception:  # noqa: BLE001 - it must not cost the owner the rest of the status
         log.warning("which pages have a scope set could not be read", exc_info=True)
         return None

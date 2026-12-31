@@ -599,9 +599,13 @@ def test_a_name_that_another_page_had_is_no_fault(served, writer):
     assert judged(audited(served)) == ({}, {"changed_since": 2}, 4)
 
 
-@pytest.mark.parametrize("change", [_without_its_file, _moved_by_a_tool],
-                         ids=["a page without its file", "a page that moved with its file"])
-def test_a_file_whose_name_ends_in_two_numbers_is_right(served, writer, change):
+@pytest.mark.parametrize(("change", "numbers"), [
+    pytest.param(_without_its_file, ("-2", "-2-2"), id="a page without its file"),
+    pytest.param(_moved_by_a_tool, ("-2", "-2-2"), id="a page that moved with its file"),
+    # Without a note of its earlier place on the page that moved, the name is free.
+    pytest.param(_moved, ("", "-2"), id="a page that moved without a note of it"),
+])
+def test_a_file_whose_name_ends_in_two_numbers_is_right(served, writer, change, numbers):
     """Catches a rule that knows one number at the end of a name. Where the name beside a file has a page and no file, Python
     numbers the title, and it numbers the next file of that title behind the first number."""
     tokens = []
@@ -613,8 +617,6 @@ def test_a_file_whose_name_ends_in_two_numbers_is_right(served, writer, change):
             derivation.drain(served, writer)
             projector.drain(served, writer)  # moves the file, as the service does
             (served / page.removesuffix(".md")).unlink(missing_ok=True)
-    # A file that moved with its page leaves the name free.
-    numbers = ("-2", "-2-2") if change is _without_its_file else ("", "-2")
     assert [_page_of(served, token).partition("-the-bell")[2] for token in tokens] == [f"{each}.wav.md" for each in ("", *numbers)]
     made = audited(served)
     assert judged(made) == ({}, {}, 3)

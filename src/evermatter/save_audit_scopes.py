@@ -109,21 +109,24 @@ class Scopes:
         readers take that row. Such a difference waits only while the store has yet to derive the page, or the page that the set
         comes from. An unresolved row where Python makes a resolved one waits for the scope pass, which tries it again within
         minutes: no reader takes it, and an error that went by can have left it. With ``is_last`` a row that stands for the
-        present bytes and policy waits for none of that any longer.
+        present bytes and policy waits for none of that any longer. A page that Python gives no row, such as a registry of the
+        vault, is right without one at once: the scope pass would make none for it either, and it can wait for long.
         """
         if self._basis is None or self.reason is not None:
             return [], self.reason or MISSING
-        if self._is_owed(path):
-            return [], WAITS  # no reader takes the row before the scope pass has made it anew
         stored = self._conn.execute(
             "SELECT p.epoch, p.sha256, p.state, p.inherit_path, p.inherit_sha256, s.scope_ids "
             "FROM page_scope_set AS p LEFT JOIN scope_set AS s USING (scope_set_id) WHERE p.path = ?", (path,)).fetchone()
+        if stored is None and self._made(path, body) is None:
+            return [], None
+        if self._is_owed(path):
+            return [], WAITS  # no reader takes the row before the scope pass has made it anew
         made = self._made(path, body)
         if stored is not None and made is not None and stored[2] == made.state == scope_sets.UNRESOLVED:
             return [], None  # no reader takes the row, and the scope pass tries it again
         present = self._basis.epoch, hashlib.sha256(body).hexdigest()
         if stored is None or made is None:
-            classes = [] if stored is made else [f"page_scope_set:{'missing' if stored is None else 'extra'}"]
+            classes = [f"page_scope_set:{'missing' if stored is None else 'extra'}"]
         else:
             right = (*present, made.state, made.inherit_path, made.inherit_sha256,
                      None if made.scope_ids is None else scope_sets._set_id(made.scope_ids)[1])
@@ -164,8 +167,10 @@ class Scopes:
         """The classes of a page's differences that can be judged, and why those of its scope set cannot."""
         classes = list(classes)
         about_scopes = [cls for cls in classes if is_of_scopes(cls)]
-        waits = about_scopes and (self._is_owed(path) or self._is_tried_again(path) or self._has_debt([path]))
-        reason = self.reason or (WAITS if waits else None)
+        reason = self.reason
+        # Without a policy that could be read there is nothing to ask the rest of.
+        if reason is None and about_scopes and (self._is_owed(path) or self._is_tried_again(path) or self._has_debt([path])):
+            reason = WAITS
         return (classes, None) if reason is None else ([cls for cls in classes if cls not in about_scopes], reason)
 
     def _is_owed(self, path: str) -> bool:

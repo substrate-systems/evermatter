@@ -11,20 +11,22 @@ import json
 
 import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
-from test_save_audit import GAMMA, commit, core_save, spoil
+from test_save_audit import GAMMA, commit, core_save, figures, spoil
 from test_save_audit_moves import harbour, vault_root  # noqa: F401
 from test_save_audit_scopes import governed, page, passed  # noqa: F401
-from test_save_check import checked, switched_on  # noqa: F401
+from test_save_check import _here, checked, switched_on  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import rows, stored, writer  # noqa: F401
 
-from evermatter import save_audit_saves, save_audit_scopes, save_check, save_route
-from evermatter.governance import scope_sets
-from evermatter.vault_store import derivation, rederive, sensitivity_lineage
+from evermatter import save_audit, save_audit_saves, save_audit_scopes, save_check, save_route
+from evermatter.governance import membership, scope_sets
+from evermatter.vault_store import derivation, rederive, scope_pass, sensitivity_lineage
 
 pytestmark = pytest.mark.timeout(600)
 
 STATE = "SELECT state FROM page_scope_set WHERE path = ?"
+#: A video that is a part of a container, so that Python gives neither its page nor its frames an entry.
+CHAIN = "Knowledge Base/Evidence/Video/chain.mp4"
 
 
 def _settled(root, writer) -> None:  # noqa: F811
@@ -82,6 +84,46 @@ def test_a_page_that_the_core_opens_and_python_cannot_place_turns_its_command_of
     assert "without the entry" not in told["summary"]
 
 
+def test_a_page_that_the_core_opens_and_python_fails_at_turns_its_command_off(governed, writer, monkeypatch):  # noqa: F811
+    """Catches a page that a reader whose access is limited finds on the word of the core alone, because Python fails at its entry.
+    The pass takes the entry of the core for a current one, so only the check sees it, and the rebuild after the withdrawal
+    closes the page (`test_save_rebuild`)."""
+    save_route.switch(["create_note"], "on")
+    token = core_save(governed, writer, "create_note", GAMMA, page("Gamma log", "The tide table."))
+    monkeypatch.setattr(save_audit, "_judge", _here)
+    monkeypatch.setattr(membership, "evaluate_subject", lambda *_args: 1 // 0)
+    _settled(governed, writer)
+    assert save_check._standing(governed, [GAMMA]) == {GAMMA}, "readers go by this entry"
+    told = checked(governed)
+    assert _found(told) == [(token, GAMMA, {"page_scope_set.state:value", "scope_set.scope_ids:value"})]
+    assert (told["scope_sets_waiting"], told["given_up"], save_route.state("create_note")) == (0, [], "off")
+
+
+@pytest.mark.parametrize(("path", "text"), [
+    pytest.param("Knowledge Base/_Schema/relations.yaml", b"schema_version: 1\nrelations: {}\nretired: []\n", id="a registry"),
+    pytest.param("Knowledge Base/_Schema/invented-tides.json", b"{}\n", id="another file beside the registries"),
+    pytest.param("Knowledge Base/Notes/Claim.md", page("Claim", "A mast.", "container_member: null\n"), id="a part of a container"),
+    pytest.param(f"{CHAIN}.frames/scene-001.jpg.md", page("Scene", "A mast.", f"parent_media: {CHAIN}\n"), id="a frame of such a part"),
+    pytest.param("Knowledge Base/Notes/Torn.md", b"---\ntitle: [\n---\nA mast.\n", id="a front matter that does not read"),
+])
+def test_a_page_that_never_gets_an_entry_waits_for_none(stored, writer, monkeypatch, path, text):  # noqa: F811
+    """Catches a save that holds the whole core for up to a week, because its check waits for an entry that Python never makes.
+    The pass of the scopes cannot say so before its end, and it waits for a registry whose file a person has yet to settle."""
+    save_route.switch(["create_note"], "on")
+    commit(writer, "a save of Python", f"{CHAIN}.md", page("Chain", "A film.", "container_member: null\n"))
+    commit(writer, "a save of Python", "Knowledge Base/_Schema/source-kinds.yaml", b"schema_version: 1\n")
+    token = core_save(stored, writer, "create_note", GAMMA, page("Gamma log", "The tide table."), beside={path: text})
+    derivation.drain(stored, writer)
+    assert scope_pass.settle(stored, writer, scope_pass.Retry()) == rederive.WAITING
+    assert rows(stored, STATE, path) == []
+    told = checked(stored)
+    # The request asks for one page, so the check says of the other one that nobody asked for it, and no more.
+    assert (told["scope_sets_waiting"], _found(told)) == (0, [(token, GAMMA, {"other_pages:created"})])
+    assert told["commands"]["create_note"]["rows"] == figures(2)
+    monkeypatch.setattr(save_check, "BEHIND_MS", -1)
+    assert not save_check.holds(stored)
+
+
 @pytest.mark.parametrize("is_made", [True, False], ids=["made anew", "never made"])
 def test_an_entry_that_could_not_be_made_waits_until_python_tries_it_again(governed, writer, monkeypatch, is_made):  # noqa: F811
     """Catches a check that blames a right save because the entry of its page could not be made for a moment, and one that waits
@@ -123,8 +165,12 @@ def test_a_right_entry_waits_while_python_has_yet_to_derive_the_page_that_it_com
     root, writer = harbour.root, harbour.writer  # noqa: F811
     token, path, video = _frame(harbour)
     film = page("Harbour film", "The tide turns.")
-    commit(writer, "a save of Python", video, film)
+    with monkeypatch.context() as queued:
+        # The store took this save in and derives its page later. The entry of the frame then stands.
+        queued.setattr(derivation, "committed", lambda *_arguments: None)
+        commit(writer, "a save of Python", video, film)
     _opened(writer, path, video, hashlib.sha256(film).hexdigest())
+    assert save_check._standing(root, [path]) == {path}, "readers go by this entry"
     if is_late:
         _later(monkeypatch, token)
         told = checked(root)

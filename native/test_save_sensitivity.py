@@ -18,7 +18,7 @@ from test_collection_store_s1_gate import _until
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_read_door_service import store_mode_service
 from test_read_engine import built_engine  # noqa: F401
-from test_save_route import ON, _made, open_every_command, service  # noqa: F401
+from test_save_route import ON, _made, _telling_writers, open_every_command, service  # noqa: F401
 from test_save_state import Door, door  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_served import stored  # noqa: F401
@@ -151,7 +151,8 @@ def test_the_owner_of_a_page_with_a_class_is_told_its_class(service) -> None:  #
 
     service.running(**ON)
     told: list[dict] = []
-    service.until(lambda: told.append(by_core(len(told), sensitivity=["Health"])) or told[-1], 120)
+    with _telling_writers(service, "save_episode"):
+        service.until(lambda: told.append(by_core(len(told), sensitivity=["Health"])) or told[-1], 120)
     first = told[-1]
     later = by_core(1000, episode=first["episode"])
     assert later, service.tail()
@@ -192,41 +193,41 @@ def own_service(tmp_path: Path, built_engine) -> Iterator[Service]:  # noqa: F81
 
 def test_a_policy_that_comes_after_the_state_was_read_is_never_answered_as_none(own_service: Service) -> None:
     """A page that the engine saves with the answer that governance is off, though the owner has just added a policy."""
-    service = own_service
-    packages = next((service.root / "release").glob("lib/python*/site-packages"))
+    packages = next((own_service.root / "release").glob("lib/python*/site-packages"))
     (packages / "policy_arrives.py").write_text(_ARRIVES)
     (packages / "z_policy_arrives.pth").write_text(
         "import os, sys; 'EVERMATTER_LOG_DIR' in os.environ and __import__('policy_arrives')\n")
 
     def save(title: str, classes: list[str]) -> dict:
-        reply = service.mcp("create_note", {
+        reply = own_service.mcp("create_note", {
             "title": title, "type": "insight", "content": "Two oars.\n\n## Observations\n- [finding] Two oars are left #harbor",
             "sensitivity": classes, "unlinked_reason": "An invented note stands alone.",
-        }, service.owner)
-        assert "error" not in reply, (reply, service.tail())
+        }, own_service.owner)
+        assert "error" not in reply, (reply, own_service.tail())
         return reply
 
     def core_saved() -> bool:
-        before = _made(service, "create_note")["core"]
-        save(f"Oar count number {sum(_made(service, 'create_note').values())}", [])
-        return _made(service, "create_note")["core"] > before
+        before = _made(own_service, "create_note")["core"]
+        save(f"Oar count number {sum(_made(own_service, 'create_note').values())}", [])
+        return _made(own_service, "create_note")["core"] > before
 
-    service.running(**ON)
-    service.owner = service.token()
-    service.until(core_saved, 120)
-    before = _made(service, "create_note")
-    (service.root / "arrives").write_text(
+    own_service.running(**ON)
+    own_service.owner = own_service.token()
+    with _telling_writers(own_service, "create_note"):
+        own_service.until(core_saved, 120)
+    before = _made(own_service, "create_note")
+    (own_service.root / "arrives").write_text(
         "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FE1\nname: Oar ledgers\nsensitivity: [health]\n")
     save("Oar count after the policy", [])
     # A save that waits in the queue is counted once it is made.
-    service.until(lambda: _made(service, "create_note") != before, 60)
-    assert _made(service, "create_note") - before == Counter({"conflict": 1})
+    own_service.until(lambda: _made(own_service, "create_note") != before, 60)
+    assert _made(own_service, "create_note") - before == Counter({"conflict": 1})
     save("Oar doctor bill", ["health"])
-    service.until(lambda: sum((_made(service, "create_note") - before).values()) > 1, 60)
-    assert _made(service, "create_note") - before == Counter({"conflict": 1, "vault_layout": 1})
+    own_service.until(lambda: sum((_made(own_service, "create_note") - before).values()) > 1, 60)
+    assert _made(own_service, "create_note") - before == Counter({"conflict": 1, "vault_layout": 1})
 
     def stored() -> bool:  # noqa: F811 - it is counted when the core hands it back, and Python then makes it
-        page = service.mcp("read_page", {"page": "Oar doctor bill"}, service.owner)
+        page = own_service.mcp("read_page", {"page": "Oar doctor bill"}, own_service.owner)
         return page.get("frontmatter", {}).get("sensitivity") == ["health"]
 
-    service.until(stored, 60)
+    own_service.until(stored, 60)

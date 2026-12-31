@@ -30,7 +30,8 @@ Every save of the core is to run in Rust. A command that does not yet run there 
 | Rows taken back (`change_records`) | Python, port written | The daily audit has no rule for them | 15 January 2027 |
 | Installing and upgrading packs | Python | The core never replaces a file that stands, and an upgrade must replace the installed record | 15 January 2027 |
 | `create_guarded_note`, `supersede_guarded_note`, `set_guarded_note_status`, `triage_memory` | Python, no port | Nothing proves yet that the core keeps a guarded note from a reader as Python does | 15 January 2027 |
-| `memory_settings`, `configure_memory`, `connect_memory`, `schema_memory`, `dismiss_saves` | Python, no port | They change settings and vocabulary that Python still reads from files, and two writers of these files could lose a change | 31 January 2027 |
+| A new Entity (`connect_memory`), and saving and restoring a vocabulary registry whose shipped entries are fixed, binding a project and unbinding it (`schema_memory`) | Python, port written. This release has no switch for them, so no setting of an owner sends one to the core | The daily audit has no rule for them. Python also still reads the registries and the bindings from files, and two writers of these files could lose a change | 31 January 2027 |
+| `memory_settings`, `configure_memory`, `dismiss_saves`, and the other writes of `connect_memory` and `schema_memory` | Python, no port | They change settings and vocabulary that Python still reads from files, and two writers of these files could lose a change | 31 January 2027 |
 
 Two commands need a note:
 - `search_memory` with a deep context pack is measured apart from an ordinary search.

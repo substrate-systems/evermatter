@@ -286,6 +286,7 @@ def _wire_types(root, module, name):
     ("EditNote", [(f"note/{kind}", "Wire") for kind in (
         "edit", "fields", "claim", "linked", "unlinked", "take", "reverted",
     )]),
+    ("SupersedeNote", [("note/superseded", "Wire")]),
     ("AddRecord", [("record/append", "Call")]),
     ("AddRecord", [("record/create", "Call")]),
     ("NewCollection", [("record/create", "Declared")]),

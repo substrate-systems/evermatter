@@ -1256,6 +1256,9 @@ jobs:
         env:
           PART: ${{ matrix.part }}
         run: |
+          # The real service sends no save to the core on the SQLite of this machine.
+          LD_PRELOAD=$(PATH="$PWD/.venv/bin:$PATH" bash native/shared_store_sqlite.sh "$RUNNER_TEMP")
+          export LD_PRELOAD
           part() {
             said=$(.venv/bin/python -m pytest -q -p conftest --timeout=3000 "$@" 2>&1)
             code=$?
@@ -1349,6 +1352,9 @@ jobs:
       - name: Compare the sources, the evidence and their files
         if: matrix.part == 'files'
         run: |
+          # The real service sends no save to the core on the SQLite of this machine.
+          LD_PRELOAD=$(PATH="$PWD/.venv/bin:$PATH" bash native/shared_store_sqlite.sh "$RUNNER_TEMP")
+          export LD_PRELOAD
           .venv/bin/python -m pytest -q -p conftest -n 4 --dist worksteal --timeout=900 native/test_source_saves.py \
               native/test_source_file_saves.py native/test_evidence_saves.py native/test_save_original.py \
               native/test_source_save_hunt.py native/test_source_upload_hunt.py native/test_evidence_save_hunt.py native/test_file_save_races.py \

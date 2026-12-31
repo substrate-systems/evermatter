@@ -160,6 +160,8 @@ def test_a_state_that_does_not_fit_the_core_is_refused_with_what_is_wrong(client
 
 
 @pytest.mark.parametrize(("command", "args"), [
+    ("add_observation", {"note": "Jetty", "category": "finding", "text": "The bell was rung.", "replaces": "bell"}),
+    ("supersede_note", {"note": "Jetty", "by": "Quay"}),
     ("edit_note", {"action": "link_observation", "unit": "bell", "links": [{"relation": "supports", "page": "Quay"}],
                    "review": "seen"}),
     ("edit_note", {"action": "remove_observation", "observation": "bell", "review": "seen"}),

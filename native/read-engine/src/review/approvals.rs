@@ -567,7 +567,7 @@ impl Files {
             files.folders.push(entries(&ledger, &id, rules)?);
         }
         if files.folders.iter().any(|folder| matches!(folder, Folder::Items(items, _) if !items.is_empty())) {
-            files.key = key(rules);
+            files.key = key(rules)?;
         }
         Ok(files)
     }
@@ -601,16 +601,20 @@ fn entries(ledger: &held::Folder, id: &str, rules: &Rules) -> Result<Folder, Rea
     Ok(Folder::Items(items, changed))
 }
 
-/// `_read_key`: a file of exactly 32 bytes with one name, on a way without links.
-fn key(rules: &Rules) -> Key {
+/// `_read_key`: a file of exactly 32 bytes with one name, on a way without links. Python takes no key that another account
+/// may use, and says how to repair that (`private_state.require_owner_only`), so such a file gives the call back. Some rights
+/// of a group are right to Python: it then answers the call.
+fn key(rules: &Rules) -> Result<Key, Reason> {
     let read = held::Folder::anchor(&rules.key.anchor)
         .and_then(|anchor| anchor.below(&rules.key.folders))
         .and_then(|folder| folder.file(&rules.key_file, KEY_BYTES));
-    match read {
-        Ok(file) if file.links == 1 => file.data.try_into().map_or(Key::Failed, Key::Held),
+    Ok(match read {
+        Ok(file) if file.links != 1 => Key::Failed,
+        Ok(file) if !file.is_private => return Err(Reason::Approval),
+        Ok(file) => file.data.try_into().map_or(Key::Failed, Key::Held),
         Err(held::Failure::Missing) => Key::Missing,
-        Ok(_) | Err(_) => Key::Failed,
-    }
+        Err(held::Failure::Refused) => Key::Failed,
+    })
 }
 
 /// Files and folders by a way that no link can bend (`evermatter._held_fs_posix`).
@@ -651,6 +655,8 @@ mod held {
     pub struct Bytes {
         pub data: Vec<u8>,
         pub links: u64,
+        /// Whether the file is this account's, and no other one has a right to it.
+        pub is_private: bool,
     }
 
     pub struct Folder(OwnedFd);
@@ -830,7 +836,12 @@ mod held {
             }
             let mut data = Vec::new();
             (&mut file).take(most as u64 + 1).read_to_end(&mut data)?;
-            if data.len() > most { Err(Failure::Refused) } else { Ok(Bytes { data, links: found.nlink() }) }
+            if data.len() > most {
+                return Err(Failure::Refused);
+            }
+            // SAFETY: the call takes nothing and cannot fail.
+            let is_private = found.uid() == unsafe { libc::geteuid() } && found.mode() & 0o077 == 0;
+            Ok(Bytes { data, links: found.nlink(), is_private })
         }
     }
 }

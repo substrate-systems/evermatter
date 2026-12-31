@@ -571,7 +571,8 @@ def test_a_command_whose_saves_the_audit_cannot_judge_is_shown_as_not_ready(
     """Catches a clean audit that is read as proof for a save that no rule of it judges, a switch that does not say which saves
     the service goes on making, and one that calls this a failure: a script would then stop, though the command is on."""
     lacking = save_route.not_ready()
-    assert {*PORTED} - lacking.keys() == {"add_observation", "save_episode", "add_plan_item", "edit_plan_item"}
+    assert {*PORTED} - lacking.keys() == {"save_episode", "add_plan_item", "edit_plan_item"}
+    assert lacking["add_observation"] == ["replaces", "why"]
     assert "set_tags" in lacking["edit_note"] and "replace_text" not in lacking["edit_note"]
     assert lacking["add_record"] == ["new_collection", "held", "sensitivity", "options"]
     assert (lacking["create_note"], lacking["change_records"]) == (["vocabulary_decision"], ["records.retract"])

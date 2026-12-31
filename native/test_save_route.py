@@ -17,7 +17,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -240,6 +240,24 @@ def _made(service: Service, command: str = "add_observation") -> Counter[str]:
         if entry["name"] == save_route.SAVES_METRIC and (said := entry["labels"])["command"] == command})
 
 
+@contextmanager
+def _telling_writers(service: Service, command: str = "add_observation") -> Iterator[None]:
+    """A failed wait for a save of the core also tells who saves the command here, and why."""
+    try:
+        yield
+    except AssertionError as error:
+        error.add_note(_by_writer(service, command))
+        raise
+
+
+def _by_writer(service: Service, command: str = "add_observation") -> str:
+    """The saves of the command by writer and reason. A service that never offers one to the core counts none of them, as
+    on an SQLite that may not share a store, so its setting stands beside the counts."""
+    setting = service.run(f"import json, os\nos.environ.update({service.settings!r})\nfrom evermatter import save_route\n"
+                          f"print(json.dumps(save_route._setting({command!r})))")
+    return f"The core for {command}: {setting}. The saves of this worker by writer: {dict(_made(service, command))}"
+
+
 INTAKE = """
 import json, os
 from pathlib import Path
@@ -282,11 +300,8 @@ def _on_core(service: Service, page: str, **settings: str) -> None:
         return _made(service)["core"] > before
 
     service.running(**{**ON, **settings})
-    try:
+    with _telling_writers(service):
         service.until(core_saved, 120)
-    except AssertionError as error:
-        error.add_note(f"The saves of this worker by writer: {dict(_made(service))}")
-        raise
 
 
 def _switch(service: Service, *said: str) -> None:

@@ -36,7 +36,7 @@ from evermatter.collection_store import (
     reference_index,
     runtime,
 )
-from evermatter.governance import egress
+from evermatter.governance import egress, membership
 from evermatter.governance.principal import library_scope
 from evermatter.structured_collections import CollectionError
 from evermatter.vault_store import derivation, read, verify, write
@@ -459,14 +459,20 @@ OPEN_TO_ALL = "scope_set_id = (SELECT scope_set_id FROM scope_set WHERE scope_id
     pytest.param(FRAME, "parent_media: Knowledge Base/Evidence/Video/harbour.mp4\n",
                  f"UPDATE page_scope_set SET state = 'resolved', inherit_path = NULL, {OPEN_TO_ALL} WHERE path = ?",
                  id="an entry where Python makes none"),
+    pytest.param(GAMMA, None, f"UPDATE page_scope_set SET state = 'resolved', {OPEN_TO_ALL} WHERE path = ?",
+                 id="an entry where Python fails"),
 ])
-def test_a_wrong_entry_of_who_may_read_a_page_is_right_after_the_rebuild_alone(governed, writer, path, more, statement):  # noqa: F811
+def test_a_wrong_entry_of_who_may_read_a_page_is_right_after_the_rebuild_alone(
+    governed, writer, monkeypatch, path, more, statement,  # noqa: F811
+):
     """Catches a page that stays open to a reader whom the policy keeps out, after the notice said that Evermatter makes its
     entry anew and that nothing is left to do."""
+    if more is None:
+        monkeypatch.setattr(membership, "evaluate_subject", lambda *_args: 1 // 0)
     entry = ("SELECT p.epoch, p.sha256, p.state, p.inherit_path, p.inherit_sha256, s.scope_ids FROM page_scope_set AS p "
              "LEFT JOIN scope_set AS s USING (scope_set_id) WHERE p.path = ?")
     assert _open(writer)
-    commit(writer, COMMAND, path, titled("Gamma log", "The tide table.", more))
+    commit(writer, COMMAND, path, titled("Gamma log", "The tide table.", more or ""))
     derivation.drain(governed, writer)
     passed(governed, writer)
     right = rows(governed, entry, path)

@@ -31,6 +31,7 @@ from test_save_route import (
     _made,
     _observe,
     _switch,
+    _telling_writers,
     _times,
     _until_none_waits,
     open_every_command,
@@ -386,11 +387,8 @@ def test_owner_off_during_a_save_and_restart_during_its_rebuild(tmp_path, built_
             _until_none_waits(service)
             return _made(service)["core"] > before
 
-        try:
+        with _telling_writers(service):
             service.until(core_accepted, 120)
-        except AssertionError as error:
-            error.add_note(f"The saves of this worker by writer: {dict(_made(service))}")
-            raise
         opened = service.run(STATUS)["store"]
         assert (opened["state"], opened["commands"]) == ("open", [COMMAND])
 
@@ -510,13 +508,28 @@ def _unclocked(value):
     return value
 
 
+def _stored(service, page):
+    """The text of the page as the store has it, or None where no page is. A reply shows a link by the title of its page once
+    the titles are at hand, and as it is stored until then."""
+    with closing(stored_rows.reader(service.state() / connection.STORE_FILENAME)) as conn:
+        [text] = conn.execute("SELECT CAST(body AS TEXT) FROM store_pages WHERE path = ?", (page,)).fetchone() or (None,)
+    return text
+
+
+def _body(service, page):
+    """What the store has below the header of the page."""
+    return _stored(service, page).partition("\n---\n")[2]
+
+
 def _kinds(service, pages):
-    """What is derived from the pages and the rows, in the terms in which two runs at two times agree."""
+    """The texts of the pages, and what is derived from them and from the rows, in the terms in which two runs at two times
+    agree."""
     found = {}
     for page in pages:
         for address, row in _derived(service, page).items():
             key = (address.table, *(str(_unclocked(part)) for part in address.key))
             found[key] = {name: _unclocked(value) for name, value in row.items()}
+        found["text", _unclocked(page)] = {"text": _unclocked(_stored(service, page))}
         with closing(stored_rows.reader(service.state() / connection.STORE_FILENAME)) as conn:
             found["classes", _unclocked(page)] = {"classes": conn.execute(
                 "SELECT s.class, s.basis FROM sensitivity_support s JOIN sensitivity_items i USING (item_id) WHERE i.key = ? "
@@ -691,7 +704,7 @@ def test_one_save_of_each_kind_is_rebuilt_as_python_writes_it(tmp_path, built_en
             def by_the_core(kind=kind, arguments=arguments) -> bool:
                 before, number = _made(service, _command(kind))["core"], sum(each[1] == kind for each in sent)
                 if kind == "edit_note":
-                    bodies.append(page_of(service, page)["body"])
+                    bodies.append(_body(service, page))
                 _save(service, *_spelled(kind, arguments(number)), f"kind-{len(sent)}")
                 sent.append((f"kind-{len(sent)}", kind, arguments, number))
                 return _made(service, _command(kind))["core"] > before
@@ -749,11 +762,11 @@ def test_one_save_of_each_kind_is_rebuilt_as_python_writes_it(tmp_path, built_en
 
         # The last replacement in the edited note was the core's too. Its owner puts the earlier text back.
         undone = service.mcp("read_page", {"page": page, "part": "history"}, service.owner)["revision_history"]["revisions"][0]
-        assert page_of(service, page)["body"] != bodies[-1]
+        assert _body(service, page) != bodies[-1]
         _save(service, "edit_note", {"note": page, "action": "revert", "revision": undone["version"],
                                      "why": "Take back an invented change.",
                                      "unlinked_reason": "An invented remark stands alone."}, "take-back")
-        assert page_of(service, page)["body"] == bodies[-1]
+        assert _body(service, page) == bodies[-1]
         service.stop()
 
         with _python_from(service, opening, tmp_path / "mixed"):

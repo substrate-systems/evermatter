@@ -975,6 +975,19 @@ def test_the_saves_of_the_engine_are_compared_wherever_the_engine_is_built() -> 
     assert files and [file for file in sorted(files) if not (ROOT / file).is_file()] == []
 
 
+def test_each_step_whose_service_saves_with_the_engine_has_the_sqlite_for_it() -> None:
+    """Catches a step on the runner's own SQLite. Its service offers no save to the engine, so the tests of those saves fail,
+    or pass on the saves of Python."""
+    started = re.compile(r"\bstore_mode_service\b|^from test_save_route import", re.MULTILINE)
+    serving = {path.name for path in (ROOT / "native").glob("test_*.py") if started.search(path.read_text(encoding="utf-8"))}
+    steps = [step.get("run", "") for step in _workflow()["jobs"]["engine-saves"]["steps"]]
+    found = [run for run in steps if serving & set(re.findall(r"native/(test_\w+\.py)", run))]
+    assert len(found) >= 3
+    for run in found:
+        before, _, _ = run.partition("-m pytest")
+        assert "native/shared_store_sqlite.sh" in before and "export LD_PRELOAD" in before, run
+
+
 def _engine_test_runner():
     spec = importlib.util.spec_from_file_location("engine_run_tests", ROOT / "native/run_tests.py")
     assert spec and spec.loader

@@ -1052,7 +1052,8 @@ def test_a_recall_over_rest_that_quotes_an_error_is_served(over_rest):
 
 def test_a_reply_over_rest_carries_the_notice_of_failed_saves(over_rest, monkeypatch):
     """Catches a hook's packet that says nothing of a save that failed, because only the worker counts them."""
-    monkeypatch.setattr(write_intake_notice, "save_notice", lambda _root, who: f"One save of {who.surface} failed.")
+    monkeypatch.setattr(write_intake_notice, "save_notice",
+                        lambda _root, who, carries: f"One save of {who.surface} failed." if carries() else None)
     way, reply = over_rest(**HOOK)
     assert way == "served" and reply["data"]["save_notice"] == "One save of rest failed."
 

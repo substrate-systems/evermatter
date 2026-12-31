@@ -67,11 +67,8 @@ def straight_after(service: Service, command: str, save: Callable[[str], dict], 
             made.append((name, replies[0], reply, way))
         return len(made) == SAVES
 
-    try:
+    with saves._telling_writers(service, command):
         service.until(by_the_engine, 240)
-    except AssertionError as error:
-        error.add_note(f"The saves by writer: {dict(saves._made(service, command))}")
-        raise
     print(f"{command}: a read straight after went {dict(Counter(way or 'nowhere' for *_, way in made))}")
     return made
 

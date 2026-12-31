@@ -29,6 +29,7 @@ from test_save_audit import (  # noqa: F401
     spoil,
 )
 from test_save_audit_asked import FIRST, HEMP, KEPT, LINES, NOTE, key_of, page, short_named
+from test_save_audit_scopes import passed
 from test_save_check import _history, checked, edited, switched_on  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
@@ -48,11 +49,12 @@ from evermatter import (
 )
 from evermatter import vault as vault_module
 from evermatter.collection_store import preview, runtime
+from evermatter.governance.principal import owner_principal
 
 pytestmark = pytest.mark.timeout(600)
 
 #: The caller of a reply. Who may hear what is decided by `write_intake`, which the fixture answers for.
-WHO = object()
+WHO = owner_principal(surface="mcp")
 
 
 @pytest.fixture(autouse=True)
@@ -435,6 +437,7 @@ def test_a_finding_that_comes_after_the_owner_closed_the_save_is_told(stored, wr
 def test_the_owner_closes_a_finding_and_reads_its_request(stored, writer, monkeypatch, capsys, wrong):  # noqa: F811
     """Catches a false alarm that the owner cannot clear, and a request that only the journal's own file shows."""
     token, _place, _step = wrong(stored, writer)
+    passed(stored, writer)  # the status also names a save whose page has no entry yet of who may read it
     assert checked(stored)["differences"]
     monkeypatch.setattr(vault_module, "resolve_local_vault", lambda: Path(stored))
     capsys.readouterr()

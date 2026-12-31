@@ -1258,7 +1258,7 @@ The check SHALL compare the scope set of each page that the core saved with the 
 
 ### Requirement: A scope set waits only for what can change it
 
-A saved page SHALL wait for the judgement of its scope set only while a derivation is due that can change that set or the one that Python makes, or while the stored set alone is `unresolved` and Python has yet to try it again. After seven days a set that stands SHALL be judged as it is.
+A saved page SHALL wait for the judgement of its scope set only while a derivation is due that can change that set or the one that Python makes, or while the stored set alone is `unresolved` and Python has yet to try it again. After seven days a set that stands SHALL be judged as it is. A page that Python gives no scope set SHALL be right without one at once, also while the pass of the scopes has yet to end.
 
 #### Scenario: A set that could not be made for a moment
 
@@ -1270,6 +1270,12 @@ A saved page SHALL wait for the judgement of its scope set only while a derivati
 
 - **WHEN** the core saved a frame with the scope set of its video, and Python has yet to derive that video
 - **THEN** the page waits, no switch moves, and the check judges it once the video is derived
+
+#### Scenario: A registry is saved while the pass of the scopes cannot run
+
+- **GIVEN** a change of the policy, and a file of the registries that waits for a person, so that the pass of the scopes cannot start
+- **WHEN** the core saves another file of the registries
+- **THEN** the check judges that save at once, and the core makes the next saves
 
 ### Requirement: The check judges the earlier text that a save keeps
 

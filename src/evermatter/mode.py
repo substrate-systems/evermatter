@@ -479,6 +479,15 @@ class UnreadableConfig(ValueError):
         self.path = path
 
 
+class ConfigBusy(UnreadableConfig):
+    """A settings write refused because another program is changing the config; nothing was changed."""
+
+    def __init__(self, path: Path) -> None:
+        ValueError.__init__(self, "another program is changing this machine's Evermatter settings. Try again in a moment; "
+                                  "nothing was changed")
+        self.path = path
+
+
 @contextmanager
 def changed_config() -> Iterator[dict]:
     """Yield the settings, and replace the whole config file with them at the end: synced, then renamed into place.
@@ -488,13 +497,17 @@ def changed_config() -> Iterator[dict]:
     has just turned off. A power cut leaves the old file or the new one, never a truncated one that `read_config` would
     read as `{}`. Nothing is written when the block raises.
     """
-    from filelock import FileLock
+    from filelock import FileLock, Timeout
 
     path = config_path()
     # Replace the link's target, not the link: a regular file in its place would leave the target unread.
     target = path.resolve() if path.is_symlink() else path
     target.parent.mkdir(parents=True, exist_ok=True)
-    with FileLock(target.with_name(f".{target.name}.lock"), timeout=CONFIG_LOCK_SECONDS):
+    try:
+        turn = FileLock(target.with_name(f".{target.name}.lock")).acquire(timeout=CONFIG_LOCK_SECONDS)
+    except Timeout:
+        raise ConfigBusy(path) from None
+    with turn:
         # Callers read leniently, so a damaged file reads as {} and a rewrite would drop an opt-out it holds.
         if (problem := config_state()[1]) is not None:
             raise UnreadableConfig(path, problem)

@@ -478,24 +478,30 @@ def test_the_key_is_read_by_the_same_rules(bench):
     raw, away = key.read_bytes(), key.with_name("set aside")
     key.rename(away)
     link = lambda: key.symlink_to(away)  # noqa: E731
+    # Evermatter writes the key for its own account alone. `rights` says what another file has.
+    written = lambda data, rights=0o600: lambda: (key.write_bytes(data), key.chmod(rights))  # noqa: E731
     states = {
-        "as it was": (lambda: key.write_bytes(raw), "approved"),
+        "as it was": (written(raw), "approved"),
         "missing": (lambda: None, "foreign_or_tampered"),
-        "short": (lambda: key.write_bytes(raw[:31]), "unavailable"),
-        "empty": (lambda: key.write_bytes(b""), "unavailable"),
-        "long": (lambda: key.write_bytes(raw + b"\n"), "unavailable"),
-        "another key": (lambda: key.write_bytes(raw[::-1]), "foreign_or_tampered"),
-        "one bit off": (lambda: key.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1])), "foreign_or_tampered"),
+        "short": (written(raw[:31]), "unavailable"),
+        "empty": (written(b""), "unavailable"),
+        "long": (written(raw + b"\n"), "unavailable"),
+        "another key": (written(raw[::-1]), "foreign_or_tampered"),
+        "one bit off": (written(raw[:-1] + bytes([raw[-1] ^ 1])), "foreign_or_tampered"),
         "a link": (link, "unavailable"),
         "a folder": (key.mkdir, "unavailable"),
         "a second name": (lambda: os.link(away, key), "unavailable"),
     }
     if os.geteuid():
-        states["without a right to read"] = (lambda: (key.write_bytes(raw), key.chmod(0)), "unavailable")
-    for shape, (make, expected) in states.items():
+        states["without a right to read"] = (written(raw, 0), "unavailable")
+    # Python takes no key that another account can use, and says how to repair the file, so the engine leaves these to it.
+    others = {"that others may read": (written(raw, 0o604), "unavailable"),
+              "that others may write": (written(raw, 0o602), "unavailable"),
+              "short, that others may read": (written(raw[:31], 0o604), "unavailable")}
+    for shape, (make, expected) in (states | others).items():
         make()
         try:
-            found = bench.same(shape)
+            found = bench.same(shape, reason="approval" if shape in others else None)
             [row] = found["approvals"]
             said = [finding["kind"] for finding in found["findings"]] or [row["verdict"]]
             assert said == [expected], shape
@@ -509,7 +515,7 @@ def test_the_key_is_read_by_the_same_rules(bench):
     (bench.ledger / uuid(1)).mkdir(parents=True)
     key.write_bytes(b"x")
     assert bench.same("no entry and a broken key")["findings"] == []
-    bench.report(answered=len(states) + 1)
+    bench.report(answered=len(states) + 1, refused=len(others))
 
 
 def test_a_key_is_read_only_from_a_folder_that_python_can_hold(bench):

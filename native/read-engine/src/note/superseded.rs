@@ -4,7 +4,8 @@
 //! header names the note (`save::plan::Write::Superseded`). No history entry keeps the older text, as Python keeps none.
 
 use rusqlite::{params, Connection};
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{Map, Value};
 
 use super::args::{self, NewCall};
 use super::create::{activity, ADVICE_SKIPPED};
@@ -55,20 +56,32 @@ struct Asked<'a> {
     new: NewCall<'a>,
 }
 
-pub(super) fn check_frame(args: &Value) -> Result<(), crate::save::wire::BadField> {
-    use crate::save::wire::{check, need};
+/// The public tool's arguments (`public_tools.SupersedeNote`), for the shape alone. `Asked` reads their values, and gives a
+/// call back to Python that names a page which is there already (`by`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct Wire {
+    note: String,
+    by: Option<String>,
+    title: Option<String>,
+    content: Option<String>,
+    why: String,
+    #[serde(rename = "type")]
+    note_type: Option<String>,
+    project: Option<String>,
+    projects: Option<Vec<String>>,
+    sources: Option<Vec<String>>,
+    tags: Option<Vec<String>>,
+    fields: Option<Map<String, Value>>,
+    unlinked_reason: Option<String>,
+    vocabulary_decision: Option<args::VocabularyDecision>,
+    preview: Option<bool>,
+    detail: Option<args::Detail>,
+}
 
-    let mut fields = args.as_object().ok_or("args")?.clone();
-    for key in ["note", "why"] {
-        check::<String>(need(&fields, "args", key)?, &format!("args.{key}"))?;
-        fields.remove(key);
-    }
-    if let Some(key) = ["domain", "review", "sensitivity", "suggest_links"].iter()
-        .find(|key| fields.contains_key(**key))
-    {
-        return Err(format!("args.{key}"));
-    }
-    check::<args::WireNote>(&Value::Object(fields), "args")
+pub(super) fn check_frame(args: &Value) -> Result<(), crate::save::wire::BadField> {
+    crate::save::wire::check::<Wire>(args, "args")
 }
 
 impl<'a> Asked<'a> {

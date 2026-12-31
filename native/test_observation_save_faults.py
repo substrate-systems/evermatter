@@ -526,6 +526,17 @@ def settled(rig: Rig, call: tuple[str, dict[str, Any]], key: str, reply: Any = N
     return said
 
 
+def audit_of(rig: Rig) -> dict[str, Any]:
+    """What the daily audit finds in the store of ``rig``, once no save of it is under way."""
+    for tries in itertools.count(1):  # an own copy of the store that a kill cut off takes a moment
+        assert rig.ask("settle") is True
+        report = rig.ask("audit", seconds=300)
+        if "broke" not in report:
+            return report
+        print(f"audit {tries} broke off: {report['broke']}")
+        assert tries < 4, report["broke"]
+
+
 def proofs(store: Path) -> dict[str, Any]:
     """SQLite's own check, and Python's verifier over the chain of the records, which raises for a broken one."""
     from write_conformance.child import _proofs
@@ -630,11 +641,7 @@ class Generator:
     def whole(self) -> None:
         """All that must hold of the store after any number of rounds."""
         rig = self.rig
-        for tries in itertools.count():  # an own copy of the store that a kill cut off takes a moment
-            assert rig.ask("settle") is True
-            report = rig.ask("audit", seconds=300)
-            if "broke" not in report or tries == 3:
-                break
+        report = audit_of(rig)
         assert proofs(rig.store)["integrity"] == ["ok"]
         for command, checks in report["commands"].items():
             for check, figures in checks.items():
@@ -938,8 +945,7 @@ def test_the_audit_tells_the_time_of_the_save_and_not_that_of_a_clock_that_once_
     assert by_the_core(shared) == before + 1
     rows = shared.rows("SELECT path, at FROM store_audit WHERE seq > ? AND unixepoch(at) > unixepoch('now', '+1 hour')", last)
     assert rows == [], "saved now, and the audit says next week"
-    assert shared.ask("settle") is True
-    report = shared.ask("audit", seconds=300)
+    report = audit_of(shared)
     figures = [checks for command in report["commands"].values() for checks in command.values()]
     assert sum(each["checked"] for each in figures) and not any(each["different"] for each in figures), report
     assert not report["kept"]["different"], report["kept"]
@@ -999,8 +1005,7 @@ def test_a_commit_that_the_disk_has_no_room_for_is_settled_before_python_saves(s
         time.sleep(0.5)
     warm(shared, PAGES[0])
     # The daily audit reads that journal too. A sound save must not cost it its `equal` for as long as the text stays.
-    assert shared.ask("settle") is True
-    report = shared.ask("audit", seconds=300)
+    report = audit_of(shared)
     assert report["saves_by_python"] >= 1 and "result_missing" not in report["saves_unread"], report["saves_unread"]
 
 

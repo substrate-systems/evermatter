@@ -156,7 +156,8 @@ JUDGED: dict[str, Judged] = {  # nosemgrep: ep-word-dict -- the commands, operat
     "add_observation": Judged(
         ("note", "category", "text", "tags", "context", "links.relation", "links.page", "kind", "verdict", "anchor", "as_of",
          "until", "check_by"),
-        ("unlinked_reason", "review", "preview", "detail")),
+        ("unlinked_reason", "review", "preview", "detail"),
+        ("replaces", "why")),
     "edit_note": Judged(
         ("note", "action", "old_text", "new_text", "replace_all", "edits.old_text", "edits.new_text", "edits.replace_all"),
         ("why", "retire_units", "unlinked_reason", "review", "preview", "detail"),
