@@ -1,7 +1,7 @@
 # One pull request a week for the locks that Dependabot can write here, with minor and patch versions that are at least a
-# week old. A new major version is a change of its own. The Python locks are left out: Dependabot brings its own uv, which
-# this repository refuses, and drops the version marks that a release needs. /infra/seccomp/cellctl is left out, because
-# its containerd version follows the K3s release.
+# week old. A new major version is a change of its own. The Python locks are left out, and python-locks.yml has them:
+# Dependabot brings its own uv, which this repository refuses, and drops the version marks that a release needs.
+# /infra/seccomp/cellctl is left out, because its containerd version follows the K3s release.
 version: 2
 multi-ecosystem-groups:
   weekly-locks:

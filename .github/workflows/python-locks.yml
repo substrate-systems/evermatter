@@ -1,0 +1,71 @@
+name: weekly Python locks
+
+# Opens one pull request a week that brings the Python locks up to date (scripts/refresh_python_locks.py), so that
+# repaired versions arrive without anybody asking. .github/dependabot.yml covers the other locks. It merges nothing, and
+# it leaves an open pull request of an earlier week as it is.
+on:
+  schedule:
+    - cron: "40 3 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: weekly-python-locks
+
+jobs:
+  refresh:
+    name: Refresh the Python locks
+    # A scheduled workflow also runs in a fork that switches it on.
+    if: github.repository == 'substrate-systems/evermatter'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      BRANCH: chore/weekly-python-locks
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+          persist-credentials: false
+      # The action installs the version that pyproject.toml requires.
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Refresh the locks
+        id: locks
+        run: |
+          status=0
+          uv run --script scripts/refresh_python_locks.py > "$RUNNER_TEMP/changed.txt" || status=$?
+          cat "$RUNNER_TEMP/changed.txt"
+          [ "$status" = 0 ] || [ "$status" = 3 ] || exit "$status"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          git diff --quiet || echo "changed=true" >> "$GITHUB_OUTPUT"
+      - name: Open the pull request
+        if: steps.locks.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          open="$(gh pr list --head "$BRANCH" --state open --json isCrossRepository --jq 'map(select(.isCrossRepository | not)) | length')"
+          if [ "$open" != 0 ]; then
+            echo "An earlier week's pull request is still open."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch --create "$BRANCH"
+          git commit --all --message "chore(deps): refresh the Python locks"
+          gh auth setup-git
+          git push --force origin "$BRANCH"
+          { echo "The newest releases of the same major version that are at least a week old:"; echo
+            sed 's/^/- /' "$RUNNER_TEMP/changed.txt"; echo
+            echo "GitHub starts no checks for a pull request that a workflow opens: close and reopen it to start them."; echo
+            echo "User note: none"; } > "$RUNNER_TEMP/body.md"
+          gh pr create --base main --head "$BRANCH" --title "chore(deps): refresh the Python locks" --body-file "$RUNNER_TEMP/body.md"
+      - name: Fail when a lock was left as it is
+        if: steps.locks.outputs.status == '3'
+        run: |
+          grep 'left as it is' "$RUNNER_TEMP/changed.txt"
+          exit 1

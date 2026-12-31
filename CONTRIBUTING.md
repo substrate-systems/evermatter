@@ -43,6 +43,20 @@ declare the same version, and
 `tests/test_uv_lock_policy.py::test_uv_writer_version_is_pinned_across_repository_surfaces`
 fails if any of the four drifts. Bumping uv means bumping all four together.
 
+## The Python locks are refreshed once a week
+
+The workflow `weekly Python locks` opens one pull request on Mondays with the newest releases of the same major version
+that are at least a week old. GitHub starts no checks for it: close and reopen it once. To refresh the locks yourself,
+run the same script with the pinned uv:
+
+```
+uv run --script scripts/refresh_python_locks.py
+```
+
+No platform gets a lower version, and the packages that make a vault's stored vectors keep theirs (`HELD` in the script).
+A run that ends red left a whole lock as it is and says why: that change needs a pull request of its own. The lock of
+the speaker sidecar is refreshed by hand, with a test on a graphics card.
+
 ## The privacy gate runs anywhere — run it before you push
 
 `public_artifact_privacy` refuses a drive-absolute path literal in any
