@@ -264,20 +264,26 @@ def test_no_refused_call_names_a_tool_of_the_other_list(cell):
     assert not found, found
 
 
-def test_a_reply_that_routes_to_a_missing_tool_is_logged_on_a_cloud_server(cell, caplog, monkeypatch):
-    """The Cloud log blanks a plain line, so the report is an event that it keeps, without a word of the reply."""
+@pytest.mark.parametrize(("reply", "logged"), [
+    ({"error": {"redeem": {"tool": "triage_memory", "args": {"ref": "a private word"}}}}, ["triage_memory"]),
+    ({"text": "Call manage_memory about a private word."}, ["manage_memory"]),
+    ({"rows": [{"tool": "a private word", "args": "x"}, {"tool": "private_word", "arguments": "x"}]}, None),
+    ({"rows": [{"tool": "private_word", "args": {"tool": "triage_memory", "args": {}}}]}, ["triage_memory"]),
+    ({"next": {"tool": "read_page", "args": {"page": "a private word"}}}, None),
+])
+def test_the_report_of_a_missing_tool_reaches_the_cloud_log_without_a_word_of_the_reply(
+        cell, caplog, monkeypatch, reply, logged):
+    """The Cloud log blanks a plain line, so the report is an event. A person's row can have a field `tool` too."""
     key, app, _ = cell
-    monkeypatch.setattr(openai_serving, "_parts_of_a_tool_result", lambda result: {
-        "error": {"redeem": {"tool": "triage_memory", "args": {"ref": "a private word"}}}})
+    monkeypatch.setattr(openai_serving, "_tool_reply", lambda result: reply)
 
     async def read(client):
         return await _ask(client, "tools/call", {"name": "list_pages", "arguments": {}}, _mcp_origin(key, CHATGPT))
 
     _run(app, read)
-    logged = [record for record in caplog.records if getattr(record, "event", "") == "unlisted_tool_named"]
-    assert [record.fields for record in logged] == [
-        {"call": "tool list_pages", "part": "error", "named": ["triage_memory"]}]
-    assert "a private word" not in caplog.text
+    events = [record for record in caplog.records if getattr(record, "event", "") == "unlisted_tool_named"]
+    assert [record.fields for record in events] == ([{"call": "tool", "named": logged}] if logged else [])
+    assert "private" not in str([vars(record) for record in events]) + caplog.text
 
 
 def test_no_prompt_or_resource_names_a_general_tool_to_chatgpt(cell, caplog):
