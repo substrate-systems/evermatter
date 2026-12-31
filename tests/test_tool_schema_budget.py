@@ -292,8 +292,8 @@ TOOL_CEILINGS: dict[str, int] = {
     "recall_context": 3500,
     # The writers release names a page as `evermatter://`, 4 B longer than `exomem://`, in one save_episode
     # description (rename-stored-identifiers-to-evermatter): 1,601 B. `about` naming the page-ref shape and the refs
-    # it refuses took it to 1,627 B on 2026-12-09.
-    "save_episode": 1700,
+    # it refuses took it to 1,627 B on 2026-12-09. The sentence that a recap keeps no article or link took it to 1,739 B.
+    "save_episode": 1740,
     "save_evidence": 2790,
     # The one-call fetch sentence (acquire-sources-from-links), `options.link` (add-link-capture-local-file)
     # and `upload` (keep-a-sandbox-file-in-one-step), and when to keep a file unasked (keep-shown-files-unasked).
