@@ -58,6 +58,11 @@ def _way_on(reply: dict) -> dict:
     return steps[at + 1]
 
 
+def _in_order(text: str, *parts: str) -> bool:
+    places = [text.find(part) for part in parts]
+    return -1 not in places and places == sorted(places)
+
+
 def _small_requests(monkeypatch) -> None:
     """A server that takes a file above 1 MiB in parts."""
     monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", str(1024 * 1024))
@@ -78,6 +83,9 @@ def test_every_cloud_upload_reply_gives_the_home_link(cell, monkeypatch, call): 
     assert step["step"] == "no_send" and step["home_url"] == HOME_URL, step
     assert "not kept yet" in step["text"] and "do not look for a sender" in step["text"], step
     assert '"Add files"' in step["text"] and "kept only when the filing reads `done`" in step["text"], step
+    # A file that the app already holds needs no person, so it comes before the link that a person must open.
+    as_text = "`text` of save_evidence" if "evidence" in call or "destination" in call else "`content` of save_source"
+    assert _in_order(step["text"], "pass it in `files`", as_text, "`home_url`"), step
     # Home files a Source, so the person does not hear that proof was kept as proof.
     assert ("not as proof" in step["text"]) is ("evidence" in call or "destination" in call), step
     assert not _command_findings(reply), _command_findings(reply)
@@ -104,6 +112,8 @@ def test_an_import_archive_on_cloud_is_refused_with_the_home_link(cell):  # noqa
 
     assert "UPLOAD_LANE_UNAVAILABLE" in str(refused) and HOME_URL in str(refused), refused
     assert '"Add files"' in str(refused).replace('\\"', '"') and not _command_findings(refused), refused
+    # A phone cannot pick a folder, so the person hears where they can.
+    assert "On a computer" in str(refused), refused
 
 
 def _personal(env, monkeypatch, tmp_path, *calls):
@@ -136,6 +146,9 @@ def test_every_personal_upload_reply_says_what_works_without_the_block(
     assert ("`text` of save_evidence" if "evidence" in call else "`content` of save_source") in step["text"], step
     # A file that goes in parts is too large for the page, so the reply does not offer one.
     assert ("`page` link" in step["text"]) is ("in-parts" not in call), step
+    # That page keeps the file as proof, which an app that asked for a Source must tell the person.
+    assert ("kept as proof, not as a Source" in step["text"]) is ("`page` link" in step["text"] and "source" in call
+                                                                  or call == "batch"), step
 
 
 def test_the_call_that_a_personal_reply_names_gives_the_person_a_page(upload_env, monkeypatch, tmp_path):  # noqa: F811
@@ -192,6 +205,7 @@ def test_read_instructions_answers_for_the_block_on_a_personal_server(upload_env
     for answer in answers:
         assert answer["topic"] == "upload-block" and "home_url" not in answer, answer
         assert "`page` link" in answer["guide"] and "Home" not in answer["guide"], answer
+        assert "kept as proof" in answer["guide"], answer
         assert not _command_findings(answer), answer
     assert "INVALID_OPERATION" in unknown["text"], unknown
 

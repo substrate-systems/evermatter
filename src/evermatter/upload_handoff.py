@@ -1303,7 +1303,7 @@ def prepare_upload(
             # A Cloud cell takes an import as an encrypted archive from the person's own computer; this unpacker is not on that path.
             raise ValueError(
                 "UPLOAD_LANE_UNAVAILABLE: lane import is for a personal server. "
-                "A folder reaches Evermatter Cloud through the skill's import steps, on the person's computer, or "
+                "On a computer, the person brings a folder to Evermatter Cloud through the skill's import steps, or "
                 f"through their {file_routes.ON_HOME} the folder: {file_routes.home_url()}")
         if who.client_binding is None or who.origin_session is None:
             if cloud:

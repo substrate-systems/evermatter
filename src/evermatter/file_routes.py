@@ -47,10 +47,12 @@ def no_send_step(lane: str, *, home: str | None, page_call: bool = True, picture
     if home is not None:
         proof = " Home keeps it as a Source, not as proof." if lane == "evidence" else ""
         return {"step": "no_send", "home_url": home, "text": (
-            f"{_CANNOT} For a text file that you have read, pass {as_text}. For any other file, say that it is not "
-            f"kept yet and give the person `home_url`, their {ON_HOME} the file.{proof} Then follow observe_transfer: "
-            f"the file is {WHEN_FILED}.{meaning}")}
-    from_a_device = f"; or {_PAGE_CALL}, whose `page` link lets the person send the file" if page_call else ""
+            f"{_CANNOT} A file that this app holds: pass it in `files`. A text file you have read: pass {as_text}. "
+            f"Any other file: say it is not kept yet and give the person `home_url`, their {ON_HOME} the file.{proof} "
+            f"Follow observe_transfer: it is {WHEN_FILED}.{meaning}")}
+    # That page files Evidence only, so an app that asked for a Source must tell the person what the file becomes.
+    as_proof = ", kept as proof, not as a Source" if lane == "source" else ""
+    from_a_device = f"; or {_PAGE_CALL}, whose `page` link lets the person send the file{as_proof}" if page_call else ""
     return {"step": "no_send", "text": (
         f"{_CANNOT} Say that the file is not kept. What works: a file handle that this app holds, in `files`; for a "
         f"text file that you have read, {as_text}{from_a_device}.{meaning}")}
@@ -86,8 +88,8 @@ def guide(*, home: str | None) -> dict:
                  f"observe_transfer: the file is {WHEN_FILED}.")
     else:
         other = (f"call {_PAGE_CALL}. Say that the file is not kept yet and give the person the reply's `page` link. "
-                 f"{_ON_THE_PAGE} The file is kept only when the reply's `status` step reads `saved`. If the server "
-                 "gives no such link, say that this app cannot keep the file.")
+                 f"{_ON_THE_PAGE} The file is kept as proof, and only when the reply's `status` step reads `saved`. If "
+                 "the server gives no such link, say that this app cannot keep the file.")
     return {
         "topic": "upload-block",
         **({"home_url": home} if home is not None else {}),

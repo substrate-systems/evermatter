@@ -10,4 +10,4 @@
 
 ## 3. Proof on a real app
 
-- [ ] 3.1 After the release, one chat on a disposable Cloud cell with the connector alone is asked to keep a file from the disk. Verify: the app tells the person that the file is not kept yet and gives the Home link.
+- [ ] 3.1 After the release, two chats on a disposable Cloud cell with the connector alone: one is asked to keep a file from the disk, one gets a file attached. Verify: the first app tells the person that the file is not kept yet and gives the Home link; the second passes the attached file in `files`, and the stored bytes equal the sent ones.
