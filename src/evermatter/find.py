@@ -1825,6 +1825,7 @@ def find(
     dimension_check_out: dict[str, int] | None = None,
     dimension_groups_out: list[dimension_display.GroupRequest] | None = None,
     partial_coverage_out: list[str] | None = None,
+    pages_waiting_out: list[int | None] | None = None,
     unit_listing: unit_listing_module.UnitListing | None = None,
     released_out: set[str] | None = None,
     _catalog_admission: Any | None = None,
@@ -1863,6 +1864,11 @@ def find(
     scan appends `KEYWORD_SCAN_BOUND` instead, which the caller settles on its
     released hits with `settle_partial_coverage`. `STATEMENTS_WITHOUT_VECTOR`
     says that the filter admitted statements that only their words could match.
+
+    `pages_waiting_out`: optional caller-owned list. When pages that this search
+    ranks still wait for their vector, so that only their words could match, it
+    receives one entry: their number, or None for a caller who may not learn it.
+    Such a result is never cached.
 
     `dimension_groups_out`: optional caller-owned list. When the filter asks for
     dimension groups (`structured_filters.requested_groups`) and the search
@@ -2384,6 +2390,7 @@ def find(
     degraded = degraded_out if degraded_out is not None else []
     failed = failed_out if failed_out is not None else []
     partial_coverage = partial_coverage_out if partial_coverage_out is not None else []
+    pages_waiting = pages_waiting_out if pages_waiting_out is not None else []
 
     def _note_projection_lag() -> None:
         with _span(
@@ -3175,6 +3182,7 @@ def find(
                 prepared_queries=_prepared_queries,
                 defer_finish=_defer_finish,
                 select_pages=select_pages,
+                pages_waiting_out=pages_waiting,
             )
 
     if mixed_widening is not None:
@@ -3438,6 +3446,8 @@ def find(
             and not failed
             and not _budget_yielded()
             and not unproven_graph_key
+            # The drain can settle a waiting page without a new sidecar generation, which the key would miss.
+            and not pages_waiting
             and _publishable()
         ):
             with _FIND_CACHE_LOCK:
@@ -8602,6 +8612,7 @@ def _find_semantic(
     prepared_queries: find_candidates.PreparedQueryInputs | None = None,
     defer_finish: bool = False,
     select_pages: Callable[[list[str]], set[str]] | None = None,
+    pages_waiting_out: list[int | None] | None = None,
 ) -> list[Hit] | _SelectedHits:
     """Hybrid (BM25+vector) or vector-only mode.
 
@@ -8743,6 +8754,7 @@ def _find_semantic(
             prepared_queries=prepared_queries,
             shadow=(pending.shadow if pending is not None and not pending.empty else None),
             waiting=(pending.waiting if pending is not None else frozenset()),
+            pages_waiting_out=pages_waiting_out,
         )
     except lexstore.CatalogUnavailable as error:
         # `collect_candidates` lets only its ranking query's refusal out, so a deadline stop names that lane.
