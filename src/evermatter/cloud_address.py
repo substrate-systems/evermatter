@@ -19,6 +19,8 @@ MCP_URL = "https://mcp.evermatter.ai/mcp"
 #: keep the old spelling so checkpoints and kept keys written before the move still match.
 LEGACY_API_ORIGIN = "https://substratesystems.io"
 PRODUCTION_API_ORIGIN = "https://evermatter.ai"
+#: Home: where a person signs in to their Cloud account, and connects a source account.
+HOME_URL = f"{PRODUCTION_API_ORIGIN}/home"
 
 
 def moved(url: str) -> str:

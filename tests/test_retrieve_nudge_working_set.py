@@ -991,12 +991,19 @@ def test_a_raising_transport_requests_native_activation(
     assert checkpoint.MEMORY_CITATION_GUIDANCE in context
 
 
-@pytest.mark.parametrize("mode", ["mcp", "working_set"])
+@pytest.mark.parametrize("mode", ["", "mcp", "working_set", "1"])
 @pytest.mark.parametrize(("level", "prompt", "asked"), [
     ("balanced", "[Image #7]", True),
     ("maximal", "[Image #3] [Image #4] what do you make of these?", True),
     ("light", "[Image #7] what is this?", False),
     ("maximal", "Which image should go on the cover?", False),
+    ("maximal", 'The notes say "[Image #1]" where the cover was. Can you find it?', False),
+    ("maximal", "The log ends like this:\n```\nsent [Image #1]\n```\nWhy?", False),
+    ("maximal", "The log ends like this:\n~~~\nsent [Image #1]\n~~~\nWhy?", False),
+    ("maximal", "The log ends like this:\n```\nsent it\n\nAnd what is this? [Image #1]", True),
+    ("maximal", "<pasted_content id=1>\nsent it\n\nAnd what is this? [Image #1]", True),
+    ("maximal", "> [Image #1] from the last chat\n\nWhat was that about?", False),
+    ("maximal", "`[Image #1]` is what I saw before. Now this one: [Image #2]", True),
 ])
 def test_a_pasted_picture_asks_for_its_bytes_and_its_meaning_once(
     monkeypatch, capsys, tmp_path, mode, level, prompt, asked,
@@ -1009,6 +1016,36 @@ def test_a_pasted_picture_asks_for_its_bytes_and_its_meaning_once(
     context = _context(_run(monkeypatch, capsys, _event(prompt), tmp_path / "home"))
 
     assert context.count(hook._PICTURE_CAPTURE) == int(asked)
+
+
+@pytest.mark.parametrize("mode", ["", "mcp", "working_set", "1"])
+def test_a_level_that_is_not_known_still_asks_for_the_picture(monkeypatch, capsys, tmp_path, mode) -> None:
+    """The picture is gone by the time the agent learns that it may save."""
+    monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
+    monkeypatch.setattr(hook, "_account_level", False)  # restored after `main` sets it
+    for name in ("HOME", "USERPROFILE", "EVERMATTER_HOOK_HOME"):
+        monkeypatch.setenv(name, str(tmp_path / "home"))
+    monkeypatch.setattr(hook.sys, "stdin", io.StringIO(json.dumps(_event("[Image #1] look"))))
+
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", mode)
+    _serve(monkeypatch, None)
+
+    hook.main(["--account-level"])
+
+    assert hook._prominence() is None
+    assert _context(capsys.readouterr().out).count(hook._PICTURE_CAPTURE) == 1
+
+
+def test_the_default_mode_asks_for_each_pasted_picture_and_reminds_once(monkeypatch, capsys, tmp_path) -> None:
+    monkeypatch.delenv("EVERMATTER_RETRIEVE_INJECT", raising=False)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
+
+    contexts = [
+        _context(_run(monkeypatch, capsys, _event(prompt), tmp_path / "home"))
+        for prompt in ("[Image #1] what is this?", "[Image #2] and this one?")
+    ]
+
+    assert contexts == [f"{hook.REMINDER}\n{hook._PICTURE_CAPTURE}", hook._PICTURE_CAPTURE]
 
 
 @pytest.mark.parametrize("client", ["claude", "codex"])
@@ -2723,6 +2760,13 @@ def test_status_only_block_renders_one_line() -> None:
     ]
     both = {**_packet(), "upkeep": {"status": "failed", "since": "x", "items": [_upkeep_item()]}}
     assert len(_upkeep_lines(hook._format_working_set_block(both, 4000))) == 2
+
+
+def test_late_upkeep_renders_the_standstill() -> None:
+    packet = {**_packet(), "upkeep": {"status": "late", "since": "2026-09-20T08:00:00Z"}}
+    assert _upkeep_lines(hook._format_working_set_block(packet, 4000)) == [
+        "- upkeep: the background pass has made no progress since 2026-09-20T08:00:00Z."
+    ]
 
 
 def test_a_unit_carried_beside_the_anchor_says_so_for_three_bytes() -> None:

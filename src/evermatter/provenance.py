@@ -548,13 +548,20 @@ def _origin_object(pairs: list[tuple[str, object]]) -> dict:
     return value
 
 
+def may_have_origin(content: str) -> bool:
+    """Whether `content` can hold an origin comment. Only then is its Markdown parsed to look for one."""
+    # A search, because `content.lower()` would hold a second copy of a long page beside the first. ASCII, because the
+    # search would else take a dotless i for an i, which `lower()` and the read engine do not.
+    return "<!--" in content and re.search(ORIGIN_MARK, content, re.IGNORECASE | re.ASCII) is not None
+
+
 def parse_origin(
     content: str, *, managed: bool, authoring: bool = False, strict: bool = False
 ) -> OriginDocument:
     """Read designated comments only; raw captures opt out with ``managed=False``."""
     if not managed:
         return OriginDocument("absent")
-    if "<!--" not in content or ORIGIN_MARK not in content.lower():
+    if not may_have_origin(content):
         return OriginDocument("absent")
     from .markdown_regions import code_spans, outside
 
@@ -596,7 +603,7 @@ def parse_origin(
 
 def parse_owned_origin(content: str, *, owner_path: str) -> OriginDocument:
     """Identify managed attribution using its real owner, not a claimed page type."""
-    if "<!--" not in content or ORIGIN_MARK not in content.lower():
+    if not may_have_origin(content):
         return OriginDocument("absent")
     from . import source_closure
 
@@ -624,7 +631,7 @@ def reserved_spans(content: str) -> tuple[tuple[int, int], ...]:
     multi-line carrier under an indented first line, or inline code closed by a
     backtick inside the payload), the span still runs to that `-->`.
     """
-    if "<!--" not in content or ORIGIN_MARK not in content.lower():
+    if not may_have_origin(content):
         return ()
     code = _code_regions(content)
     starts = [start for start, _end in code]
@@ -659,7 +666,7 @@ def _code_regions(content: str) -> tuple[tuple[int, int], ...]:
 
 def withheld_spans(content: str, *, owner_path: str) -> tuple[tuple[int, int], ...]:
     """The spans a restricted reader never sees; raw captures keep every byte."""
-    if "<!--" not in content or ORIGIN_MARK not in content.lower():
+    if not may_have_origin(content):
         return ()
     from . import source_closure
 

@@ -39,6 +39,38 @@ pub enum Stored {
     Native(Layout),
 }
 
+/// The terms of each key of a projection's index, as the store wrote them: SQLite finds a value by the index only where
+/// a statement spells the terms alike. None for a definition that is not a projection's.
+pub fn index_terms(made: &str, keys: usize) -> Option<Vec<Vec<&str>>> {
+    let list = made.split_once(" ON ")?.1.split_once('(')?.1.strip_suffix(')')?;
+    let mut parts = Vec::new();
+    let (mut depth, mut text, mut from) = (0, false, 0);
+    for (at, byte) in list.bytes().enumerate() {
+        match byte {
+            b'\'' => text = !text,
+            _ if text => {}
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            b',' if depth == 0 => {
+                parts.push(list[from..at].trim());
+                from = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(list[from..].trim());
+    // Each key has as many terms, and the row's own key ends the list.
+    let (own, terms) = parts.split_last()?;
+    let each = terms.len().checked_div(keys)?;
+    if *own != "item_key ASC" || each * keys != terms.len() || !(3..=4).contains(&each) {
+        return None;
+    }
+    fn plain(term: &str) -> Option<&str> {
+        term.strip_suffix(" ASC").or_else(|| term.strip_suffix(" DESC"))
+    }
+    terms.chunks(each).map(|key| key.iter().copied().map(plain).collect()).collect()
+}
+
 /// The fields that a scan reads of one row.
 pub struct Cells<'a> {
     layout: Option<&'a Layout>,
@@ -126,6 +158,15 @@ impl Stored {
         match self {
             Stored::Document => None,
             Stored::Native(layout) => Some(format!("{} q", layout.table)),
+        }
+    }
+
+    /// The table that holds the current rows, and the name of its index at this place in the projection
+    /// (`ProjectionPlan.index_names`). None where rows are documents.
+    pub fn index(&self, at: i64) -> Option<(&str, String)> {
+        match self {
+            Stored::Document => None,
+            Stored::Native(layout) => Some((&layout.table, format!("{}_i{at}", layout.table))),
         }
     }
 

@@ -31,8 +31,17 @@ _BLOCK_TYPE_ALIASES: dict[str, str] = semantic_kinds.heading_aliases()
 RELATION_TYPES: frozenset[str] = relation_registry.core_registry().keys
 
 _FENCE_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
-_METADATA_RE = re.compile(r"^\s*[-*+]\s+([A-Za-z0-9 _-]+):\s*(.*)$")
+# A key starts at its first character that is no space, or is the one space before the colon: one way to read a line.
+_METADATA_RE = re.compile(r"^\s*[-*+]\s+((?! )[A-Za-z0-9 _-]++| (?=:)):\s*(.*)$")
+#: A block metadata row: its key and its value. The category-limit pre-scan reads rows with it.
+METADATA_ROW_RE = _METADATA_RE
 _NORMALIZE_RE = re.compile(r"[\s-]+")
+#: The characters that `str.splitlines` ends a line at.
+_LINE_ENDS = r"\n\r\v\f\x1c-\x1e\x85\u2028\u2029"
+#: Finds every row that `_METADATA_RE` and `normalize_label` read as `id`, in the text as a whole. No part of it
+#: crosses a line, so it takes one pass.
+_ID_ROW_RE = re.compile(
+    rf"(?:\A|[{_LINE_ENDS}])[^\S{_LINE_ENDS}]*[-*+][^\S{_LINE_ENDS}](?:[^\S{_LINE_ENDS}]|[_-])*id[ _-]*:", re.IGNORECASE)
 # Leading rows the language itself owns. A block whose only rows are these is
 # not "a block with content" — it has no body. `verdict` and `check_by` belong
 # here for the same reason `category` does: they are governed metadata, so a
@@ -274,6 +283,11 @@ def parse_semantic_blocks(
         scan_semantic_blocks(markdown), validate=validate, registry=registry,
         kind_resolver=kind_resolver,
     )
+
+
+def may_read_block_names(markdown: str) -> bool:
+    """Whether `scan_semantic_blocks` can parse a section of `markdown` for the block names of its paragraphs."""
+    return "^" in markdown and _ID_ROW_RE.search(markdown) is not None
 
 
 def scan_semantic_blocks(markdown: str) -> tuple[SemanticBlockCandidate, ...]:

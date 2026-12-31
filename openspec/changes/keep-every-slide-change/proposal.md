@@ -14,7 +14,7 @@ Many kept videos are presentations: a talk, a course, a call with shared slides.
 **Ships first, because it needs no measurement:**
 
 - **A video hit opens at its moment.** The next action's `read_media` call holds a window around the time that the match names: the speech, else the picture, else the frame.
-- **A windowed video read returns what was said.** It adds the transcript lines spoken in the window when the reader's release of the video's page is full. It names the transcript's state when no line can be returned. It writes nothing to the vault.
+- **A windowed video read returns what was said.** It adds the transcript lines spoken in the window when the reader's release of the video's page is full. A fixed sentence in every answer says that no line does not mean silence. It writes nothing to the vault.
 - **Detection thresholds are configuration.** The change threshold, the histogram threshold and the minimum scene length are read from the environment, then the install's configuration file, then defaults.
 - **A keyframe shows the time it names.** A seek could land one keyframe early or late, so a stored scene frame could show a neighbouring scene. The uniform sampler named the time it asked for, not the time of the frame it got. This part also changes a default install, where scene frames are off.
 - **A baseline.** Private proving sets measure the current path before detection changes.
@@ -64,7 +64,7 @@ Out of scope:
 
 - **Code:**
   - `read_next_action.py`: the window and the `say` text;
-  - the `read_media` video read in `commands.py`: the spoken lines and their states;
+  - the `read_media` video read in `commands.py`: the spoken lines;
   - `mode.py`: a float setting reader;
   - `embeddings.py`: settings reads, the budget and bounded decode batches;
   - `scene_frames.py` and the media worker: bounded commit batches, the time comparison and the trash step;

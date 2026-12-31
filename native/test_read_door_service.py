@@ -57,6 +57,8 @@ from evermatter.vault_store import mode, rederive
 pytestmark = pytest.mark.timeout(1500, method="signal")
 
 ON = {"EVERMATTER_READ_DOOR_READ_MEMORY": "on", "EVERMATTER_READ_DOOR_RECORD_MEMORY": "on"}
+#: The same, with the records queries over REST.
+OVER_REST = {**ON, "EVERMATTER_READ_DOOR_RECORD_MEMORY_REST": "on"}
 SHADOW = dict.fromkeys(ON, "shadow")
 #: What a process says that had no time to finish: a save notice without a count, or with a count and then no name, and
 #: a search before its index is ready.
@@ -74,8 +76,8 @@ SECRET = "sk-proj-" + "9dQm2XvKpLzR4wTnBcYeF8aHgJ1sVuNiO0rEyMdA"  # a made-up va
 
 @contextmanager
 def store_mode_service(root, engine, layout: str = "nested") -> Iterator[Service]:
-    """A service over a new store-mode vault, not started. The engine reads the pages of a nested layout only, so
-    far. A new vault of a user has the root layout, and the suite's conftest makes every unnamed one nested."""
+    """A service over a new store-mode vault, not started. A new vault of a user has the root layout, and the suite's
+    conftest makes every unnamed one nested."""
     with loopback_coordinator(root, LEASE_CREDENTIAL) as url, pytest.MonkeyPatch.context() as patch:
         settings = {**_lease_environment(root, url), "EVERMATTER_WRITER_LEASE_TOKEN": LEASE_CREDENTIAL,
                     "EVERMATTER_STATE_ROOT": str(root / "state"), OPERATOR: OPERATOR_SECRET}
@@ -225,7 +227,7 @@ def test_a_page_read_through_the_door_is_the_workers_reply(service):
         "path": ("served", ask(page=page["path"])),
         "id": ("served", ask(page=page["id"], part="text")),
         "title": ("served", ask(page="Retry policy")),
-        "a name that nothing holds": ("name_unresolved", ask(page="None")),
+        "a name that nothing holds": ("refused", ask(page="None")),
         "an id that nothing holds": ("refused", ask(page="evermatter://memory/12345678-90ab-4def-9234-567890abcdef")),
         "a body over the ingress's limit": ("", ask(page="x" * BODY_BYTES)),
         "REST": ("", lambda: service.post_rest("read_memory", {"path": page["path"]})),
@@ -244,6 +246,17 @@ def test_a_page_read_through_the_door_is_the_workers_reply(service):
     assert in_time(service, read)[1] == "served"
     assert answered(read) == by_the_worker
     assert "record was not kept" not in (service.root / "logs/exomem.log").read_text(encoding="utf-8")
+
+
+def test_the_history_of_a_page_passes_through_the_real_door(service):
+    def ask():
+        return service.post_mcp("read_page", {"page": service.page["path"], "part": "history"}, service.owner)
+
+    service.running(**ON)
+    through, way = in_time(service, lambda: answered(ask))
+    assert way == "served", way
+    service.running()
+    assert answered(ask) == through
 
 
 def test_a_whole_file_that_holds_a_secret_is_refused_as_the_worker_refuses_it(service):
@@ -446,6 +459,9 @@ def test_a_records_query_gets_the_workers_reply(service, query):
     first = result_of(query(sort_by="slug", limit=2)())["structuredContent"]
     listed = lambda: service.post_mcp("query_records", {}, service.owner)  # noqa: E731
     titled = lambda title: lambda: service.post_mcp("query_records", {"title": title}, service.owner)  # noqa: E731
+    # A worker that has just started builds the index of row names, and says "try again shortly" until it holds each name.
+    named = lambda: result_of(titled("quarterly-note")())["structuredContent"]["coverage"] == "complete"  # noqa: E731
+    service.until(named, 120)
     receipts = receipt_count(service)
     replies = same_from_both(service, {
         "columns": ("served", query(columns=["slug"])),
@@ -457,12 +473,20 @@ def test_a_records_query_gets_the_workers_reply(service, query):
         "title": ("served", titled("quarterly-note")),
         "title miss": ("served", titled("gannet")),
         "list": ("full_list", listed),
-        "an unknown column": ("args_unported", query(columns=["gannet"])),
-        "REST": ("", lambda: service.post_rest("record_memory", {"action": "query", **ledger})),
+        "an unknown column": ("refused", query(columns=["gannet"])),
+        "REST": ("served", lambda: service.post_rest("record_memory", {"action": "query", **ledger})),
+        "REST page": ("served", lambda: service.post_rest(
+            "record_memory", {"action": "query", **ledger, "limit": 2, "sort_by": "slug"})),
+        "REST sum": ("served", lambda: service.post_rest(
+            "record_memory", {"action": "query", **ledger, "aggregate": "sum:word_count"})),
+        "REST title": ("served", lambda: service.post_rest(
+            "record_memory", {"action": "find_title", "title": "quarterly-note"})),
         "a page beside a collection": ("served", lambda: service.post_mcp(
             "read_page", {"page": service.page["path"]}, service.owner)),
-    })
+    }, OVER_REST, ready=named)
     assert "quarterly-note" in replies["columns"][2] and "quarterly-note" in replies["REST"][2]
+    assert "evermatter://record/" in replies["title"][2] and "evermatter://record/" not in replies["title miss"][2]
+    assert "evermatter://record/" in replies["REST title"][2]
     assert "Publications ledger" in replies["list"][2]
     assert receipt_count(service) == receipts, "the worker releases these rows without a receipt, so the door does too"
 
@@ -591,13 +615,13 @@ def test_a_shadowed_read_gets_the_workers_reply_and_is_compared(service, query):
         assert found["differs"]["count"] == 0, found
         # So few reads say nothing of the share that a busy machine left without a comparison.
         assert [why for why in found["blocks_a_switch"] if not why.startswith("too_many_not_compared: ")] == [
-            f"not known yet: {found['compared']} of the 1000 comparisons that a switch needs",
-            f"not known yet: {found['distinct_inputs']} of the 100 different requests that a switch needs"], found
+            f"not known yet: {found['compared']} of the 1000 comparisons that firm evidence has",
+            f"not known yet: {found['distinct_inputs']} of the 100 different requests that firm evidence has"], found
         assert "marks_unknown" not in found["not_compared"] and {"engine", "filter", "receipt", "worker", "door"} <= found["ms"].keys()
         assert found["reads"] == found["answered"]["count"] + sum(part["count"] for part in found["handed_back"].values())
     assert pages["handed_back"]["surface"]["count"] >= 1 and pages["not_an_owners_read"]["not_owner"] >= 1
     # A copy that comes while another one still holds the copies' place is counted as ``slots``, so the read is asked again.
-    handed_back(service, "args_unported", calls["an unknown column"], "record_memory")
+    handed_back(service, "refused", calls["an unknown column"], "record_memory")
 
     service.fault({"body": "Text of the engine's own", "truncated": True})
     try:
@@ -657,7 +681,7 @@ def test_a_sample_of_what_the_door_served_is_compared_with_the_workers_reply(ser
     assert counts()["reads"] == reads and receipt_count(service) == receipts
     status = service.door()
     assert "$.reply.body:value" in status["door"]["on_unproven"]["read_memory"], status
-    assert "read_memory is on, and its comparisons in this release forbid that" in status["summary"]
+    assert "read_memory is on, and its comparisons in this release name against that" in status["summary"]
 
     assert "$.reply.body:value" in status["door"]["withdrawn"]["read_memory"]["classes"]
     assert "the worker answers read_memory since" in status["summary"]
@@ -746,10 +770,12 @@ def test_a_page_of_a_collection_gets_the_workers_reply(service, beside_a_collect
     assert len(said) == 1 and '"ref"' in str(said), f"the receipts of the two processes differ: {said}"
 
 
-def test_the_header_of_a_collections_page_leaves_the_workers_receipt(service, beside_a_collection):
+@pytest.mark.parametrize("option", ["frontmatter_only", "links"])
+def test_an_option_of_a_collections_page_leaves_the_workers_receipt(service, beside_a_collection, option):
     """Catches a door that serves the header alone of a page of the record store and leaves no receipt, for the header names
-    its page by title and id only: the read of the whole page left one, and the worker leaves one for both."""
-    ask = {"page": beside_a_collection["asked for"], "options": {"frontmatter_only": True}}
+    its page by title and id only: the read of the whole page left one, and the worker leaves one for both. And a door that
+    leaves one more for each page that links the page."""
+    ask = {"page": beside_a_collection["asked for"], "options": {option: True}}
     header = lambda: service.post_mcp("read_page", ask, service.owner)  # noqa: E731
 
     service.running(**ON)
@@ -761,6 +787,7 @@ def test_the_header_of_a_collections_page_leaves_the_workers_receipt(service, be
     alone = answered(header)
     by_the_worker = released(service)[receipts:]
     assert way == "served" and through_the_door == alone
+    assert (beside_a_collection["linked"] in alone[2]) == (option == "links"), "control"
     assert by_the_door and by_the_door[-1] == by_the_worker[-1] and '"ref"' in json.dumps(by_the_door)
     service.running(**SHADOW)
     # The counts hold the reads of earlier tests too.
@@ -839,6 +866,23 @@ def test_a_page_of_a_collection_that_is_withheld_does_not_leave(service, beside_
         assert meanwhile(call, others)[1] == "governance_moved", f"control, {read}: a rule for others withholds nothing"
         reply, way = in_time(service, call)
         assert (way, LEDGER in str(reply)) == ("served", True), read
+
+    # The engine names the pages that link the page. The door decides each of them too.
+    ask, linking = {"page": beside_a_collection["asked for"], "options": {"links": True}}, beside_a_collection["linked"]
+    links = lambda: service.mcp("read_page", ask, service.owner)["links"]["inbound"]  # noqa: E731
+
+    def links_released() -> bool:
+        # The rules are back, but the generated history page can stay unpublished until the store's next look at
+        # its pending views (`runtime.IMPORT_RETRY_SECONDS`). Until then the door hands the read to the worker.
+        found, way = in_time(service, links)
+        if way in ("withheld", "derivation_behind"):
+            return False
+        assert way == "served" and linking in [link["path"] for link in found], (way, found)
+        return True
+
+    service.until(links_released, 120)
+    compared(service, "read_memory", links, "same", "python_cold_titles")
+    assert meanwhile(links, rule("linking", linking.removeprefix("Knowledge Base/"), "owner"))[1] == "withheld"
 
 
 #: When the plays of the next test were played, and how the source of a connected collection can stand: what its last
@@ -969,7 +1013,7 @@ ONLY_A_DOORS = {
 
 def test_with_the_defaults_a_service_runs_and_writes_nothing_for_a_door(tmp_path, built_engine):  # noqa: F811
     """Catches a switch that is off and still costs something: a process, a copy of a request, or a file that only a
-    door reads. The vault is a new one as shipped too, and the shadow then says that the engine reads none of its pages."""
+    door reads. The vault is a new one as shipped too, and the engine reads its pages."""
     def files(service: Service) -> set[str]:
         return {file.name for folder in (service.root, service.runtime_dir) for file in folder.rglob("*")}
 
@@ -994,6 +1038,79 @@ def test_with_the_defaults_a_service_runs_and_writes_nothing_for_a_door(tmp_path
         service.until(lambda: page_of(service, page) and files(service) >= ONLY_A_DOORS, 120)
         # The manager starts an engine again that a busy machine kept from its answers.
         service.until(lambda: all(name in programs(service) for name in (read_door_supervisor.MODULE, "evermatter-read")), 60)
-        pages = handed_back(service, "vault_layout", lambda: page_of(service, page))
-        assert service.door()["door"]["listing"] not in (None, "warmed"), "the door hands records with such text back"
-        assert pages["answered"]["count"] == 0, pages
+        pages = compared(service, "read_memory", lambda: page_of(service, page), "same")
+        assert service.door()["door"]["listing"] == "warmed", "the door hands records with such text back"
+        assert pages["answered"]["count"] > 0 and "vault_layout" not in pages["handed_back"], pages
+
+
+@pytest.mark.parametrize("blocked", ["withheld original", "deleted successor"])
+def test_a_correction_checks_the_release_of_both_sources(service, blocked):
+    service.running(**ON)
+    label = "Fenwickerel marker" if blocked == "withheld original" else "Merethrel marker"
+    def save_source(args):
+        saved = service.mcp("save_source", args, service.owner)
+        assert len(saved.get("cite_as", [])) == 1, saved
+        path, = saved["cite_as"]
+        reads = []
+
+        def settled():
+            page = page_of(service, path)
+            if "content_hash" in page and "ref" in page:
+                reads.append(page)
+                return True
+            return False
+
+        service.until(settled, 60)
+        return reads[0]
+
+    old = save_source({
+        "title": f"{label} initial", "source_kind": "session", "content": "The marker stood on the bank.",
+    })
+    current = save_source({
+        "title": f"{label} corrected", "source_kind": "session", "content": "The marker stood on the quay.",
+        "options": {"correction": {
+            "supersedes": old["ref"], "expected_hash": old["content_hash"], "reason": "The survey was corrected.",
+        }},
+    })
+
+    def call():
+        return service.mcp("read_page", {"page": old["path"], "options": {"frontmatter_only": True}}, service.owner)
+    # A file that a background pass still writes goes back to Python; the engine answers once it stands still.
+    answers = []
+    service.until(lambda: answers.append(in_time(service, call)) or answers[-1][1] == "served", 60)
+    reply, way = answers[-1]
+    assert reply["source_resolution"]["selected_path"] == current["path"], (way, reply)
+
+    root = service.root / "vault"
+    governance = kbdir.managed_root(root) / "_Governance"
+    aside = service.root / label
+    path = old["path"] if blocked == "withheld original" else current["path"]
+    audience = "owner" if blocked == "withheld original" else "external"
+    scope = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+    for folder, text in (
+        ("scopes", f'id: {scope}\nname: Closed\npaths: ["{path}"]\n'),
+        ("rules", f'id: 01ARZ3NDEKTSV4RRFFQ69G5FB1\nscope_ids: ["{scope}"]\naudience: {audience}\nceiling: 0\n'),
+    ):
+        (aside / folder).mkdir(parents=True)
+        (aside / folder / "closed.yaml").write_text("governance_version: 1\n" + text, encoding="utf-8")
+    moves = {governance / folder: aside / folder for folder in ("scopes", "rules")}
+    if blocked == "deleted successor":
+        moves[governance / "deletion-tombstones"] = aside / "deletion-tombstones"
+        assert service.run(
+            "import json, os; from pathlib import Path; from evermatter.governance import lifecycle\n"
+            f"*rules, marker = moves = {[(str(place), str(away)) for place, away in moves.items()]!r}\n"
+            "for place, away in rules: os.rename(away, place)\n"
+            "begun = lifecycle.begin_deletion(Path(os.environ['EVERMATTER_VAULT_PATH']),"
+            f" source_rel={path!r}, trash_rel='Knowledge Base/_trash/marker.md')\n"
+            "for place, away in moves: os.rename(place, away)\n"
+            "print(json.dumps(begun.governed))") is True
+    for _ in range(20):
+        with service.meanwhile(moves):
+            reply, way = service.through(call)
+        if way == "resting":
+            wake(service)
+        elif way not in (*BUSY, "governance"):
+            break
+        time.sleep(0.2)
+    assert way == "withheld", (way, reply)
+    assert "source_resolution" not in reply and current["path"] not in json.dumps(reply)

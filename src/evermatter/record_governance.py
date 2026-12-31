@@ -58,6 +58,7 @@ from .collection_store.types import reference_fields
 from .governance import egress, scrubber
 from .governance.principal import OWNER_AUDIENCE, effective_principal, invocation_served
 from .kbdir import managed_join, managed_split
+from .query_compat import DEFAULT_DATE_COLUMN
 
 _PUBLIC_LINK_INDEX_RAW_CANDIDATES = 512
 _INTERNAL_LINK_INDEX_RAW_CANDIDATES = 4_096
@@ -121,6 +122,8 @@ _INSPECTION_KEYS = frozenset(
         "coverage",
         "references",
         "inbound",
+        "natural_key",
+        "fields",
     }
 )
 _INSPECTION_VIEW_QUERY_KEYS = frozenset(
@@ -238,6 +241,24 @@ def _inspection_json(value: Any, *, depth: int = 0, nodes: list[int] | None = No
 
 def _inspection_field_name(value: Any) -> str | None:
     return _inspection_string(value, maximum=128)
+
+
+def _inspection_fields(value: Any) -> dict[str, dict[str, Any]] | None:
+    """Rebuild the fields that `inspection_schema` reports: each one's type, unit and required flag."""
+    if not isinstance(value, Mapping) or len(value) > collections._MAX_SCHEMA_FIELDS:
+        return None
+    normalized: dict[str, dict[str, Any]] = {}
+    for name, spec in value.items():
+        if (
+            _inspection_field_name(name) is None
+            or not isinstance(spec, Mapping)
+            or not {"type"} <= set(spec) <= {"type", "unit", "required"}
+            or any(_inspection_string(spec[part], maximum=512) is None for part in set(spec) - {"required"})
+            or spec.get("required", True) is not True
+        ):
+            return None
+        normalized[name] = dict(spec)
+    return normalized
 
 
 def _inspection_observed_values(value: Any) -> dict[str, dict[str, Any]] | None:
@@ -750,6 +771,15 @@ def _validate_record_inspection(payload: Mapping[str, Any]) -> dict[str, Any] | 
     snapshot = payload.get("snapshot")
     if snapshot is not None and _inspection_hash(snapshot) is None:
         return None
+    natural_key, fields = payload.get("natural_key"), payload.get("fields")
+    normalized_fields = None if fields is None else _inspection_fields(fields)
+    if fields is not None and normalized_fields is None:
+        return None
+    if natural_key is not None and (
+        type(natural_key) is not list
+        or any(type(name) is not str or name not in (normalized_fields or {}) for name in natural_key)
+    ):
+        return None
     observed_values = payload.get("observed_values")
     normalized_observed = (
         None if observed_values is None else _inspection_observed_values(observed_values)
@@ -904,6 +934,8 @@ def _validate_record_inspection(payload: Mapping[str, Any]) -> dict[str, Any] | 
         "kind": kind,
         "report_only": True,
         "contract": normalized_contract,
+        **({"natural_key": list(natural_key)} if natural_key is not None else {}),
+        **({"fields": normalized_fields} if normalized_fields is not None else {}),
         "legacy": normalized_legacy,
         "snapshot": snapshot,
         "source_versions": normalized_versions,
@@ -1065,6 +1097,8 @@ egress.register_projector(
         "coverage",
         "references",
         "inbound",
+        "natural_key",
+        "fields",
     ),
     validator=_validate_record_inspection,
 )
@@ -2550,7 +2584,10 @@ def _with_readable_columns(
     """
     if query.get("expand_children") or query.get("expand_child") is not None or "link" in error.details:
         return collections.CollectionError(error.code, error.reason)
-    names = collections.listed_within(record_formats.query_columns(readable))
+    return _listing_columns(error, collections.listed_within(record_formats.query_columns(readable)))
+
+
+def _listing_columns(error: collections.CollectionError, names: str) -> collections.CollectionError:
     return collections.CollectionError(error.code, f"{error.reason}; readable columns: {names}")
 
 
@@ -2795,6 +2832,7 @@ def inspect_collection(
                         is not None
                     ],
                 },
+                **inspection_schema(manifest),
                 "legacy": None,
                 "snapshot": inspection.snapshot,
                 "source_versions": [
@@ -3277,6 +3315,8 @@ def visible_collection_titles(
         manifests, unreadable = collections.discover_collections_with_errors(
             root, authorize_path=lambda path: _authorize(root, path), ownership_proof=proof,
             reject_duplicates=False, semantic_profile=semantic_profile, title=title,
+            # The create of a collection from its first row looks its title up here on the store thread.
+            listing=collections.handed_declarations(root),
         )
     titles = tuple((manifest.title, manifest.path) for manifest in (*unfinished, *manifests)
                    if manifest.semantic_profile == semantic_profile)
@@ -3659,6 +3699,23 @@ def _inspection_contract(manifest: collections.CollectionManifest) -> dict[str, 
     }
 
 
+def inspection_schema(manifest: collections.CollectionManifest, *, key_withheld: bool = False) -> dict[str, Any]:
+    """The natural key and the fields of a Records collection, for its inspection.
+
+    ``manifest`` is the one that the caller reads, so a withheld field is absent. A key that is partly withheld is left
+    out whole, because the rest of it would read as the full key.
+    """
+    if manifest.semantic_profile != "records":
+        return {}
+    schema = manifest.schema
+    return {
+        **({"natural_key": list(schema.natural_key)} if schema.natural_key and not key_withheld else {}),
+        "fields": {name: {"type": spec.type, **({"unit": spec.unit} if spec.unit is not None else {}),
+                          **({"required": True} if spec.required else {})}
+                   for name, spec in schema.fields.items()},
+    }
+
+
 def _inspection_diagnostics(
     diagnostics: Iterable[collections.CollectionDiagnostic],
 ) -> list[dict[str, str]]:
@@ -4009,9 +4066,11 @@ def _valid_aggregate(
         )
     function, column = (piece.strip() for piece in specification.split(":", 1))
     if function in {"min", "max", "sum", "avg"}:
-        allowed = {function, "n"} if aggregate.get("n") else {function, "n", "note"}
+        names = {function, "n", "note"}
+        # No number needs its note. A sum or an average may carry one that counts the values it did not read whole.
+        noted = "note" in aggregate and function in ("sum", "avg")
         return (
-            set(aggregate) == allowed
+            set(aggregate) == (names if noted or not aggregate.get("n") else names - {"note"})
             and type(aggregate.get("n")) is int
             and 0 <= aggregate["n"] <= total_matched
             and (aggregate[function] is None or type(aggregate[function]) in {int, float})
@@ -4041,11 +4100,12 @@ def _valid_aggregate(
             and type(aggregate["truncated"]) is bool
         )
     if function == "latest":
-        expected_column = query["date_column"] or column
+        # A query that names no date column orders by the default one where the rows hold it.
+        expected_columns = {query["date_column"]} if query["date_column"] else {column, DEFAULT_DATE_COLUMN}
         latest = aggregate.get("row")
         return (
             set(aggregate) == {"latest_by", "row"}
-            and aggregate["latest_by"] == expected_column
+            and aggregate["latest_by"] in expected_columns
             and (
                 latest is None
                 or _valid_row(latest, manifest, query, require_item_version=require_item_version)

@@ -23,11 +23,25 @@ _SPELLED = frozenset({"filters", "columns", "sort_by", "descending", "limit", "c
                       "date_from", "date_to", "date_column"})
 
 
-def _leaf(predicate: Mapping[str, Any]) -> dict[str, Any]:
-    """One legacy filter as a typed predicate.
+def _holds_text(column: object, fields: Mapping[str, Any]) -> bool:
+    """Whether the typed engine compares the field that ``column`` names as text."""
+    # A filter names a top-level field: a derived collection serves no filter inside an object.
+    spec = fields.get(column) if isinstance(column, str) else None
+    if spec is None:
+        return False
+    if spec.type == "enum":
+        return all(isinstance(value, str) for value in spec.enum)
+    return spec.type in ("string", "link")  # nosemgrep: ep-word-membership -- the schema's text field types
+
+
+def _leaves(predicate: Mapping[str, Any], fields: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """One legacy filter as typed predicates that must all hold.
 
     The legacy dialect counts a missing cell as unequal to every value, and the typed engine lets
     a missing cell satisfy no comparison, so a negation also takes the rows that lack the field.
+    The legacy dialect gives empty text no order, and the typed engine sorts it before every text,
+    so an ordered filter on a text field starts after empty text. It stays one condition: a second one
+    would count against the condition limit and hide the index interval from the planner.
     """
     from ..query_engine.ir import PRESENCE_OPS
 
@@ -36,8 +50,16 @@ def _leaf(predicate: Mapping[str, Any]) -> dict[str, Any]:
     value = {} if op in PRESENCE_OPS or "value" not in predicate else {"value": predicate["value"]}
     leaf = {"field": predicate["column"], "op": op, **value}
     if op in ("ne", "nin"):
-        return {"any": [leaf, {"field": predicate["column"], "op": "missing"}]}
-    return leaf
+        return [{"any": [leaf, {"field": predicate["column"], "op": "missing"}]}]
+    # A value of another type goes on as it was sent, so the typed validation refuses it by its own place.
+    # nosemgrep: ep-word-membership -- the query grammar's ordered operators
+    if op in ("gt", "gte", "lt", "lte") and isinstance(predicate.get("value"), str) and _holds_text(predicate["column"], fields):
+        if op in ("lt", "lte"):  # nosemgrep: ep-word-membership -- the query grammar's two upper bounds
+            return [{"field": predicate["column"], "op": "between", "value": {
+                "lower": "", "include_lower": False,
+                "upper": predicate["value"], "include_upper": op == "lte"}}]
+        return [{**leaf, "op": "gt"}] if predicate["value"] == "" else [leaf]
+    return [leaf]
 
 
 def typed_query(manifest, item_key: object, arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -68,7 +90,10 @@ def typed_query(manifest, item_key: object, arguments: Mapping[str, Any]) -> dic
     query: dict[str, Any] = {"version": 1, "page": {"limit": shaped.limit}}
     if arguments.get("continuation") is not None:
         query["page"]["after"] = arguments["continuation"]
-    leaves = [_leaf(predicate) for predicate in json.loads(shaped.filters_json)]
+    leaves = [leaf for predicate in json.loads(shaped.filters_json)
+              for leaf in _leaves(predicate, manifest.schema.fields)]
+    # SQLite seeks on the first lower bound of a column, so a bound the caller sent goes before the empty text's.
+    leaves.sort(key=lambda leaf: leaf.get("op") == "between")
     if leaves:
         query["where"] = {"all": leaves}
     if shaped.columns:

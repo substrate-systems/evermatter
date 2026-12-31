@@ -16,7 +16,8 @@ encodes both on one thread, so the bytes repeat on one PyAV build.
 
 A ``{"kind": "remote", "url": ..., "sha256": ...}`` spec is a file that the work directory does not hold: a chat
 client's attachment, which the user's prompt names by URL for the server to fetch. Its key is the digest the case
-states, taken from the bytes at that URL and never from a system's output.
+states, taken from the bytes at that URL and never from a system's output. ``picture`` (optional) names the committed
+copy in ``PICTURES`` that an ``attached`` case shows the model.
 """
 
 from __future__ import annotations
@@ -165,6 +166,15 @@ def _text(spec: dict) -> bytes:
 
 
 _BUILDERS = {"pdf": _pdf, "png": _png, "text": _text, "mp4": _mp4, "m4a": _m4a}
+#: The committed copies of the pictures that a case's remote files name as their ``picture``, all drawn from invented text.
+PICTURES = Path(__file__).resolve().parent / "pictures"
+
+
+def pictures() -> dict[str, str]:
+    """The SHA-256 of each committed picture, by file name."""
+    return {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in PICTURES.glob("*.png")}
+
+
 #: The ``kind`` values a spec may have: the builders above, which a case file cannot extend.
 KINDS = frozenset({*_BUILDERS, "remote"})
 

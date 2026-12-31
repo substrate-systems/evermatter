@@ -380,16 +380,78 @@ def compared_settings(dotenv_path: str | os.PathLike[str]) -> dict[str, str | No
     return values
 
 
-def settings_in(text: str) -> dict[str, str | None]:
-    """The settings of this product, of fastmcp and of its GitHub sign-in that `.env` text holds, under upper-case
-    names: Windows knows a name in any case. python-dotenv reads the text, as it does for the server that loads it."""
+def settings_in(text: str, *also: str) -> dict[str, str | None]:
+    """The settings of this product, of fastmcp and of its GitHub sign-in that `.env` text holds, and those that `also`
+    names, under upper-case names: Windows knows a name in any case. python-dotenv reads the text, as it does for the
+    server that loads it, and a `${NAME}` stays as written."""
     from io import StringIO
 
     from dotenv.main import DotEnv
 
     ours = (*SETTING_PREFIXES, "FASTMCP_", "GITHUB_CLIENT_")
     bindings = DotEnv(None, stream=StringIO(text), interpolate=False).parse()
-    return {name.upper(): value for name, value in bindings if name.upper().startswith(ours)}
+    return {name.upper(): value for name, value in bindings if name.upper().startswith(ours) or name.upper() in also}
+
+
+def expanded_in(text: str) -> dict[str, str | None]:
+    """Every name that `.env` text sets, with the value that python-dotenv expands from the lines above it, to compare
+    and never to apply. A `${NAME}` that no line above sets stays as a mark: the environment here is not the server's."""
+    from io import StringIO
+
+    from dotenv.main import DotEnv
+    from dotenv.variables import Variable, parse_variables
+
+    values: dict[str, str | None] = {}
+    for name, value in DotEnv(None, stream=StringIO(text), interpolate=False).parse():
+        values[name] = None if value is None else "".join(
+            repr(part) if isinstance(part, Variable) and part.name not in values else part.resolve(values)
+            for part in parse_variables(value))
+    return values
+
+
+def read_lines(text: str) -> list[tuple[str, int]]:
+    """Each name that python-dotenv reads from `.env` text, with its line. A line that it drops, as it drops one with a
+    broken quote and often the next, is not there."""
+    import re
+    from io import StringIO
+
+    from dotenv.parser import parse_stream
+
+    lines: list[tuple[str, int]] = []
+    for binding in parse_stream(StringIO(text)):
+        if binding.key is not None:
+            blank = re.match(r"\s*", binding.original.string).group()
+            lines.append((binding.key, binding.original.line + len(re.findall(r"\r\n|\n|\r", blank))))
+    return lines
+
+
+def setting_lines(text: str) -> dict[str, int]:
+    """The line of `.env` text on which each name is last set, for a message that must not print the name: where the
+    quotes are broken, a name can be a piece of a secret."""
+    return dict(read_lines(text))
+
+
+def service_file_settings(text: str) -> dict[str, str]:
+    """The `KEY=value` assignments of a service's environment file, as the managed service gives them to its worker.
+
+    Unlike python-dotenv it expands no `${NAME}`, takes no `export` line and keeps a note after a value.
+    """
+    values: dict[str, str] = {}
+    for line in text.splitlines():
+        entry = line.strip()
+        if not entry or entry.startswith("#") or "=" not in entry:
+            continue
+        name, _, value = entry.partition("=")
+        name = name.strip()
+        if not name or not (name[0].isalpha() or name[0] == "_"):
+            continue
+        if not all(character.isalnum() or character == "_" for character in name):
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+        values[name] = value
+    return values
 
 
 def dotenv_settings(

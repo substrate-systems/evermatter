@@ -53,6 +53,7 @@ from .. import (
     lexstore,
     media_capacity,
     memory_refs,
+    privacy_log,
     private_state,
     recall_policy,
     state_paths,
@@ -83,6 +84,8 @@ MEDIA_STORE_UNREADABLE = "the media store could not say whether this original wa
 #: What ``ImportReport.unjudged`` says of a path whose commit met a busy vault boundary: ordinary
 #: contention, which the next event or sweep settles.
 BOUNDARY_BUSY = "the vault boundary was busy; the next event or sweep settles it"
+#: What ``ImportReport.unjudged`` says of a page that the commit cannot turn into rows.
+UNSTORABLE = "the page holds a value that cannot be stored"
 RENAME_PENDING = "the exact outside rename is waiting for revalidation"
 
 #: How often a periodic sweep hashes every owned file, whatever its version shows: an edit that keeps
@@ -1227,6 +1230,11 @@ class Importer:
             self._hold(writer, rel, HELD_EDIT, facts, disk.sha256, disk.body, report)
         except OpError as refusal:
             self._not_owned(rel, refusal, report)
+        except ValueError as error:
+            # The commit rolled back and the file stays as it is, so the pages after it still settle.
+            report.unjudged[rel] = UNSTORABLE
+            page = "a page" if privacy_log.content_private_logging_enabled() else rel
+            log.warning("the vault importer left %s: its commit raised %s", page, type(error).__name__)
         else:
             report.imported.append(rel)
 

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
+import sqlite3
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -41,6 +43,10 @@ class SourceCorrectionUnavailable(ValueError):
         super().__init__(message)
 
 
+class SourceIdentityShared(SourceCorrectionUnavailable):
+    """Another page that the caller may read holds the Source's id, so the two cannot be told apart."""
+
+
 # The same words whether the page is missing, withheld or no Source, so the refusal reveals none of them.
 _NAMES_NO_SOURCE = (
     "SOURCE_UNAVAILABLE: supersedes names no Source this connection can correct; "
@@ -60,6 +66,10 @@ def validate_correction(value: object) -> SourceCorrection:
             "read_page, not the file's SHA-256) and a nonempty reason"
         ) from None
     return correction
+
+
+class SourceCorrectionUnchecked(SourceCorrectionUnavailable):
+    """The search for the page that answers did not end at one page, so none is known and none is ruled out."""
 
 
 def receipt_root(root: Path) -> Path:
@@ -238,37 +248,184 @@ def _read_page(root: Path, path: str, authorize: Callable[[str], bool]):
     return text, guard, metadata, marker
 
 
-def _require_canonical_page(root: Path, path: str, source: str, *, scan: bool = False) -> None:
-    from .governance import raw_protection
-    from .preserve import _sidecar_paths
+class SourceCardRefusal(ValueError):
+    """A page the caller may read cannot be corrected for a reason that the caller can act on."""
 
-    if not scan:
-        for companion in _sidecar_paths(Path(path), protected=raw_protection.marked(path), source=True):
-            try:
-                (root / companion).lstat()
-            except FileNotFoundError:
-                continue
-            break
-        else:
-            return
-    classified = source_capture.canonical_pages(root)
-    if path not in classified.canonical or classified.snapshots.get(path) != source.encode("utf-8"):
+
+#: Not finding out is never a finding: another try can answer.
+_LOOKUP_INCOMPLETE = (
+    "SOURCE_LOOKUP_INCOMPLETE: nothing was saved, because Evermatter could not finish checking this Source just now; "
+    "send the same correction again in a moment"
+)
+
+
+def card_outdated(
+    card: str, recorded: str | None, place: str | None = None, *, belongs: str | None = None
+) -> SourceCardRefusal:
+    """The refusal for a card that does not match its original. `recorded` is the path that the card gives, if any.
+
+    The caller may read `card`. `place` is where the original was found, beside its card with the bytes that the
+    card records, for a caller who may read it. Without it no new path is proved, so the text advises none: the
+    path in the card can be the only right one left. `belongs` is the name that the card must have when the
+    original is intact at the recorded path and only the card's own name or folder is wrong.
+    """
+    if recorded is None:
+        problem = "cannot be read as a card"
+        remedy = "repairs the fields at the top of that card, or puts the page itself there if it is a link"
+    elif belongs is not None:
+        problem = f"is not at the name where the card of its original {recorded!r} belongs"
+        # A copy of the card is told the name of the real one, which a replace by hand would lose.
+        remedy = f"moves that card to {belongs!r} if no other file has that name, or else removes this copy"
+    elif place is None:
+        problem = f"does not describe its original {recorded!r} as it is now"
+        remedy = "puts the original back as it was, or repairs the fields at the top of that card"
+    elif place == recorded:
+        problem = f"has the bytes of its original {recorded!r} right, but its governance_companion is not valid"
+        remedy = "repairs governance_companion in that card"
+    else:
+        problem = "does not name the place where its original is now"
+        remedy = f"sets evidence_file and governance_companion.artifact_path in that card, where present, to {place!r}"
+    return SourceCardRefusal(
+        f"SOURCE_CARD_OUTDATED: nothing was saved, because the card {card!r} {problem}; "
+        f"the vault owner {remedy}, then send the correction again"
+    )
+
+
+def may_read(root: Path, path: str, authorize: Callable[[str], bool] | None = None) -> bool:
+    """Whether the caller may hear about `path`, which a page's own fields or its name give.
+
+    The release rules place only a page that is there: for a missing one a scope can neither tell that it applies
+    nor that it does not. So an unrestricted caller hears of every name, stored or not, and a restricted one only
+    of a name where something is stored and released; for them a missing and a withheld page read alike.
+    """
+    from . import originals
+    from .governance import egress
+
+    try:
+        path = PurePosixPath(path).as_posix()
+        if access.refuse_if_excluded(root, path):
+            return False
+        if not egress.caller_restricted(root):
+            return True
+        # Both are always asked, so the work does not tell a missing page from a withheld one either.
+        released = (authorize or _authorizer(root))(path)
+        return originals.original_state(root, path).present and released
+    except (OSError, ValueError, reserved_paths.ReservedPathLeafError):
+        return False
+
+
+def _raw_page(root: Path, path: str) -> source_capture.RawPageStanding | None:
+    """The page's standing, None for a page outside the raw lanes or one that is gone."""
+    return source_capture.raw_page_standing(root, path) if vault.in_append_only_tree(path) is not None else None
+
+
+def _refuse_unsettled(root: Path, standing: source_capture.RawPageStanding) -> None:
+    """Refuse a page whose own card does not match its original, with words that tell of no withheld page."""
+    if not standing.unsettled:
+        return
+    card = standing.unsettled[0]
+    item = standing.inputs[card]
+    authorize = _authorizer(root)
+    if not may_read(root, card, authorize):
         raise SourceCorrectionUnavailable
-    if scan:
-        identity = memory_refs.read_identity(classified.parsed.get(path, {})).id
-        if identity is not None and sum(
-            memory_refs.read_identity(classified.parsed.get(owner, {})).id == identity
-            for owner in classified.canonical
-        ) != 1:
-            raise SourceCorrectionUnavailable
+    if item.invalid:
+        raise card_outdated(card, None)
+    # A path that misses its place explains more than a changed original does.
+    recorded, digest, size, _valid = min(item.bindings, key=lambda binding: binding[3])
+    # Asked before anything says whether the original is there, so a missing and a withheld one read alike.
+    if not may_read(root, recorded, authorize):
+        raise SourceCorrectionUnavailable
+
+    def intact(place: str) -> bool:
+        found = standing.inputs.get(place)
+        if found is None:
+            there = _raw_page(root, place)
+            found = None if there is None else there.page
+        return found is not None and (found.sha256, found.size) == (digest, size)
+
+    names = source_capture.binding_card_names(recorded)
+    for place in (
+        *(page for page in standing.inputs if card in source_capture.card_names(page)),
+        PurePosixPath(card).with_name(PurePosixPath(recorded).name).as_posix(),
+    ):
+        if card not in source_capture.card_names(place) or not may_read(root, place, authorize):
+            continue
+        if (place != recorded or card in names) and intact(place):
+            raise card_outdated(card, recorded, place)
+    if card not in names and intact(recorded):
+        same = PurePosixPath(recorded).with_name(PurePosixPath(card).name).as_posix()
+        raise card_outdated(card, recorded, belongs=same if same in names else names[0])
+    raise card_outdated(card, recorded)
+
+
+def _require_canonical_page(root: Path, path: str, source: str) -> None:
+    """Refuse a page that a card binds as its original, reading only the cards that can."""
+    if any(source_capture.entry_at(root / card) is not None for card in source_capture.card_names(path)):
+        _canonical_standing(root, path, source)
+
+
+def _canonical_standing(root: Path, path: str, source: str) -> source_capture.RawPageStanding:
+    standing = _raw_page(root, path)
+    if standing is None or standing.page.sha256 != hashlib.sha256(source.encode("utf-8")).hexdigest():
+        raise SourceCorrectionUnavailable
+    _refuse_unsettled(root, standing)
+    if not standing.canonical:
+        raise SourceCorrectionUnavailable
+    return standing
+
+
+def _identity_owners(root: Path, identity: str, *, besides: str | None = None) -> list[str]:
+    """The canonical raw pages that hold `identity` now, from the index of identities and each page it names.
+
+    The index has no row for a page in a folder that the scan rule excludes, such as `_archive`, where a person may
+    have moved a Source. An unrestricted caller looks through those folders only when the index names no owner.
+    A restricted one who asks for a successor always does, and the find is dropped when the index named an owner:
+    otherwise the work would tell whether a page that they may not read is in the index. With `besides`, the caller
+    reads the page that holds the identity, so there is nothing to hide.
+    """
+    from .collection_store import connection
+    from .governance import egress
+
+    try:
+        named = memory_refs.paths_for_ids_read_only(root, [identity]).get(identity, ())
+    except (sqlite3.Error, connection.CollectionStoreError) as error:
+        raise source_capture.SourceCaptureError(source_capture.LOOKUP_INCOMPLETE) from error
+    # Before any page is judged, so that no answer about one can end the call without the look.
+    looked = (source_capture.excluded_raw_pages_holding(root, {identity})
+              if besides is None and egress.caller_restricted(root) else None)
+    owners = [path for path in named if path != besides and _owns(root, path, identity)]
+    if owners or besides in named:
+        return owners
+    if looked is None:
+        looked = source_capture.excluded_raw_pages_holding(root, {identity})
+    return [path for path in looked.get(identity, ()) if path != besides and _owns(root, path, identity)]
+
+
+def _owns(root: Path, path: str, identity: str) -> bool:
+    """Whether the raw page at `path` is a canonical page that holds `identity`.
+
+    A page that a card records as its original is bytes, not an owner, also while the card names the place
+    where that original was before a move: the bytes that the card records prove which file it describes.
+    """
+    try:
+        standing = _raw_page(root, path)
+    except source_capture.SourceCaptureError:
+        if not may_read(root, path):
+            raise SourceCorrectionUnavailable from None
+        raise
+    return (standing is not None and memory_refs.read_identity(standing.page.fields).id == identity
+            and standing.canonical and not standing.recorded_by_card)
 
 
 def _canonical_reference_path(root: Path, reference: str) -> str:
-    classified = source_capture.canonical_pages(root)
     identity = memory_refs.parse_memory_ref(reference)
-    paths = [path for path in classified.canonical
-             if memory_refs.read_identity(classified.parsed.get(path, {})).id == identity]
-    if identity is None or len(paths) != 1:
+    try:
+        paths = [] if identity is None else _identity_owners(root, identity)
+    except cli_ops.OpError:
+        raise SourceCorrectionUnchecked from None  # The index cannot name the page now, so no page is shown.
+    if len(paths) > 1:
+        raise SourceCorrectionUnchecked
+    if not paths:
         raise SourceCorrectionUnavailable
     return paths[0]
 
@@ -590,7 +747,8 @@ def unanswered_receipts(root: Path) -> list[tuple[str, str, bool]]:
 
     The receipt still silences its Source, so without this list nobody would learn that the Source leads nowhere.
     A receipt whose Source is gone too is left out, for nothing is missing then. So is a page that no index can
-    place just now: that is no proof that it is gone.
+    place just now: that is no proof that it is gone. The index has no row for an archived successor, so one look
+    through the archives answers for all receipts.
     """
     root = Path(root)
     found: list[tuple[str, str, str | None]] = []
@@ -609,10 +767,19 @@ def unanswered_receipts(root: Path) -> list[tuple[str, str, bool]]:
     def gone(identity: str) -> bool:
         return not owners.get(identity) and identity not in unplaced
 
+    missing = [row for row in found if not gone(row[0]) and (row[2] is None or gone(row[2]))]
+    if lost := {successor for _identity, _reference, successor in missing if successor}:
+        try:
+            archived = source_capture.excluded_raw_pages_holding(root, lost)
+            missing = [
+                row for row in missing
+                if row[2] is None or not any(_owns(root, page, row[2]) for page in archived.get(row[2], ()))
+            ]
+        except (source_capture.SourceCaptureError, SourceCorrectionUnavailable):
+            missing = [row for row in missing if row[2] is None]  # A look that did not finish proves nothing gone.
     return sorted(
         (_receipt_path(root, reference).relative_to(root).as_posix(), reference, successor is not None)
-        for identity, reference, successor in found
-        if not gone(identity) and (successor is None or gone(successor))
+        for _identity, reference, successor in missing
     )
 
 
@@ -658,6 +825,9 @@ def resolve_current(
         requested_ref = None
         expected_ref = None
         predecessor_ref = None
+        # Whether `selected` came from its id. That answer is asked for once in a hop: a second lookup only after
+        # a page was found would tell a caller who may not read it that it exists.
+        by_id = False
         seen: set[str] = set()
         guards: list[vault.PathGuard] = []
         basis = note_types.Basis(root)
@@ -665,14 +835,16 @@ def resolve_current(
             try:
                 text, guard, metadata, marker = _read_page(root, selected, authorize)
             except (OSError, ValueError):
-                if expected_ref is None:
+                if expected_ref is None or by_id:
                     raise
-                selected = _canonical_reference_path(root, expected_ref)
+                selected, by_id = _canonical_reference_path(root, expected_ref), True
                 text, guard, metadata, marker = _read_page(root, selected, authorize)
             # Stored refs are compared by id: the two schemes spell one page two ways.
             reference = memory_refs.ref_from_markdown(text)
             expected_id = memory_refs.parse_memory_ref(expected_ref)
             if expected_ref is not None and memory_refs.parse_memory_ref(reference) != expected_id:
+                if by_id:
+                    raise SourceCorrectionUnavailable
                 selected = _canonical_reference_path(root, expected_ref)
                 text, guard, metadata, marker = _read_page(root, selected, authorize)
                 reference = memory_refs.ref_from_markdown(text)
@@ -706,10 +878,12 @@ def resolve_current(
             expected_ref = entry["new_ref"]
             # The guarded hint keeps ordinary hops to point reads; stable refs still survive a rename.
             try:
-                selected = _path(root, entry["new_path"])
+                selected, by_id = _path(root, entry["new_path"]), False
             except reserved_paths.ReservedPathLeafError:
-                selected = _canonical_reference_path(root, expected_ref)
+                selected, by_id = _canonical_reference_path(root, expected_ref), True
         raise SourceCorrectionUnavailable
+    except (source_capture.SourceCaptureError, SourceCardRefusal, SourceCorrectionUnchecked):
+        raise SourceCorrectionUnchecked from None
     except (OSError, ValueError, TypeError, KeyError, memory_refs.ReferenceError, reserved_paths.ReservedPathLeafError):
         raise SourceCorrectionUnavailable from None
 
@@ -757,9 +931,20 @@ def prepare_correction(root: Path, value: SourceCorrection) -> CorrectionPlan:
         text, guard, metadata, marker = _read_page(root, path, _authorizer(root))
         if marker is None or not note_types.Basis(root).selects(metadata.get("type"), note_types.captured_source):
             raise SourceCorrectionUnavailable
-        _require_canonical_page(root, path, text, scan=True)
+        _canonical_standing(root, path, text)
+        identity = memory_refs.read_identity(metadata).id
+        others = [] if identity is None else _identity_owners(root, identity, besides=path)
+        if others:
+            authorize = _authorizer(root)
+            readable = next(filter(authorize, others), None)
+            if readable is None:
+                raise SourceCorrectionUnavailable
+            raise SourceIdentityShared(
+                f"SOURCE_ID_SHARED: nothing was saved, because {readable!r} holds the same id as this Source; "
+                "the vault owner removes one of the two or gives it an id of its own, then send the correction again"
+            )
         reference = memory_refs.ref_from_markdown(text)
-        if reference is None or memory_refs.read_identity(metadata).id != memory_refs.parse_memory_ref(reference):
+        if reference is None or identity != memory_refs.parse_memory_ref(reference):
             preview, apply = cli_ops.backfill_ids_route()
             raise ValueError(f"SOURCE_CORRECTION_ID_REQUIRED: preview {preview}, start it with {apply}, dry_run=false, the preview's plan_id and a why (the local CLI needs no plan_id), then read the Source again and retry")
         if vault.content_hash(text) != correction["expected_hash"]:
@@ -773,6 +958,11 @@ def prepare_correction(root: Path, value: SourceCorrection) -> CorrectionPlan:
         plan = CorrectionPlan(correction, path, reference, text, (guard, receipt_guard))
         plan.require_authority(root)
         return plan
+    except SourceIdentityShared:
+        raise
+    except source_capture.SourceCaptureError:
+        # Reached only for a page that the caller may read (`_read_page`), so this says nothing of a withheld one.
+        raise SourceCardRefusal(_LOOKUP_INCOMPLETE) from None
     except (SourceCorrectionUnavailable, OSError, memory_refs.ReferenceError, vault.PathGuardError,
-            reserved_paths.ReservedPathLeafError, source_capture.SourceCaptureError):
+            reserved_paths.ReservedPathLeafError):
         raise SourceCorrectionUnavailable(_NAMES_NO_SOURCE) from None

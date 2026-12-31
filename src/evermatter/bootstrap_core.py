@@ -369,13 +369,13 @@ def project_core(reference: dict) -> dict:
         engagement["envelope"] = _envelope_digest(engagement["envelope"])
     core["engagement"] = engagement
     server = reference.get("server", {})
+    # The digest's scope stays in section `diagnostics_reading`: the core keeps room for the names of tools and operations.
     core["server"] = {
         key: server[key]
         for key in (
             "name",
             "version",
             "published_mcp_tool_surface_sha256",
-            "published_mcp_tool_surface_scope",
         )
         if key in server
     }

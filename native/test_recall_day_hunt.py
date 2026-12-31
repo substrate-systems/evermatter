@@ -187,6 +187,8 @@ class Hunt:
             if harness.behind(served) or served.reason == "due_state_behind":
                 await asyncio.sleep(0.3)
                 await asyncio.to_thread(self._follow)
+            elif served.reason == "due_rows_late":  # the door's answer about the days came after its time limit
+                await asyncio.sleep(0.2)
             elif served.status == "served" and harness.unread(packet) - harness.unread(served.reply):
                 await asyncio.sleep(0.3)
             else:

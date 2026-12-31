@@ -32,7 +32,7 @@ from . import connector_boundary, membership, page_admission, policy, raw_protec
 log = logging.getLogger(__name__)
 
 #: Bump when the row shape or the rule that derives a row changes without a release: it moves every epoch.
-VERSION = 1
+VERSION = 2
 
 #: The two states of a row, a closed set that the table's CHECK constraint fixes.
 RESOLVED = "resolved"

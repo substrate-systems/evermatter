@@ -2230,10 +2230,22 @@ def test_govern_memory_v4_undo_restores_exact_generation_without_reactivating_gr
             rule_ids=[RULE_ID],
             now=now + 1,
         )
+        with pytest.raises(GovernanceError, match="UNDO_NOT_LATEST"):
+            op_govern_memory(
+                vault, operation="undo", principal=owner_principal(), proposal_id="0" * 32, now=now + 2,
+            )
+        connection = store.open_authorization_session_connection(vault)
+        try:
+            ((suspended,),) = connection.execute(
+                "SELECT proposal_id FROM governance_proposals WHERE status='spent'"
+            ).fetchall()
+        finally:
+            connection.close()
         undone = op_govern_memory(
             vault,
             operation="undo",
             principal=owner_principal(),
+            proposal_id=suspended,
             now=now + 2,
         )
 
@@ -2730,6 +2742,114 @@ def test_govern_memory_v4_suspend_recovers_exact_tuple_after_registry_gap(
         ).fetchone() == ("spent",)
     finally:
         connection.close()
+
+
+def _spent_proposals(vault: Path) -> list[str]:
+    connection = store.open_authorization_session_connection(vault)
+    try:
+        return [
+            str(proposal_id)
+            for (proposal_id,) in connection.execute(
+                "SELECT proposal_id FROM governance_proposals WHERE status='spent' ORDER BY created_at"
+            )
+        ]
+    finally:
+        connection.close()
+
+
+def test_govern_memory_v4_named_undo_never_finishes_another_change(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from evermatter.governance.tool import GovernanceCrash, GovernanceError, op_govern_memory
+
+    now = int(time.time())
+    vault = tmp_path / "vault"
+    documents = _documents_with_suspension(suspended=False)
+    _write_workspace(vault, documents)
+    migration = _migrate_with_empty_projection_catalog(vault, now=now)
+    _configure_custody(
+        monkeypatch,
+        tmp_path / "custody",
+        activation_epoch=1,
+        activation_state_digest=migration.activation_state_digest,
+        now=now,
+    )
+
+    def act(operation: str, step: int, **kwargs: object) -> dict[str, object]:
+        if operation != "undo":
+            kwargs["rule_ids"] = [RULE_ID]
+        with reserved_paths._owner_authority_scope("govern_memory"):
+            return op_govern_memory(
+                vault, operation=operation, principal=owner_principal(), now=now + step, **kwargs
+            )
+
+    def suspended() -> bool:
+        return policy.load(vault).rules[0].options.get("suspended") is True
+
+    act("suspend", 1)
+    (first,) = _spent_proposals(vault)
+    with pytest.raises(GovernanceCrash):
+        act("resume", 2, crash_at="v4_after_policy_receipt_intent")
+    for named in (first, "0" * 32):
+        with pytest.raises(GovernanceError, match="an earlier resume did not finish"):
+            act("undo", 3, proposal_id=named)
+        assert suspended()
+        assert _spent_proposals(vault) == [first]
+
+    assert act("resume", 4)["operation"] == "resume"
+    assert not suspended()
+
+    # The rules of this suspend are in force and only its files are behind, so its own undo takes it back.
+    with pytest.raises(GovernanceCrash):
+        act("suspend", 5, crash_at="v4_after_mirror_intent")
+    assert len(_spent_proposals(vault)) == 3
+    latest = _spent_proposals(vault)[-1]
+    with pytest.raises(GovernanceCrash):
+        act("undo", 6, proposal_id=latest, crash_at="v4_after_policy_receipt_intent")
+    assert suspended()
+    with pytest.raises(GovernanceError, match="an earlier undo did not finish"):
+        act("undo", 7, proposal_id=first)
+    assert suspended()
+    assert act("undo", 8, proposal_id=latest)["operation"] == "undo"
+    assert not suspended()
+    with pytest.raises(GovernanceError, match="UNDO_NOT_LATEST"):
+        act("undo", 9, proposal_id=latest)
+
+
+def test_govern_memory_v4_undo_passes_over_an_automatic_projector_refresh(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from evermatter.governance import projections, projector_refresh
+    from evermatter.governance.tool import op_govern_memory
+
+    now = int(time.time())
+    vault = tmp_path / "vault"
+    documents = _documents_with_suspension(suspended=False)
+    _write_workspace(vault, documents)
+    migration = _migrate_with_empty_projection_catalog(vault, now=now)
+    _configure_custody(
+        monkeypatch,
+        tmp_path / "custody",
+        activation_epoch=1,
+        activation_state_digest=migration.activation_state_digest,
+        now=now,
+    )
+    with reserved_paths._owner_authority_scope("govern_memory"):
+        op_govern_memory(
+            vault, operation="suspend", principal=owner_principal(), rule_ids=[RULE_ID], now=now + 1
+        )
+    (suspend,) = _spent_proposals(vault)
+    monkeypatch.setattr(
+        projections, "PROJECTOR_SCHEMA_VERSION", projections.PROJECTOR_SCHEMA_VERSION + 1
+    )
+    assert projector_refresh.converge(vault, now=now + 2) == "refreshed"
+    with reserved_paths._owner_authority_scope("govern_memory"):
+        op_govern_memory(
+            vault, operation="undo", principal=owner_principal(), proposal_id=suspend, now=now + 3
+        )
+    assert "suspended" not in policy.load(vault).rules[0].options
 
 
 def test_govern_memory_v4_suspend_recovers_exact_receipt_intent(

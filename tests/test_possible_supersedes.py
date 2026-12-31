@@ -167,10 +167,10 @@ def test_a_non_empty_list_comes_with_the_step_to_take_and_an_empty_one_does_not(
     unrelated = _call(vault, "create_note", _decision_note("Bean bed", "Plant the beans in the east bed.", domain="garden"))
 
     # The step leads the reply's own next action, which a save already carries, and stands alone where it has none.
-    assert "supersede_observation" in saved["next_action"] and saved["next_action"] != supersession_candidates.NEXT_STEP
+    assert "replaces" in saved["next_action"] and saved["next_action"] != supersession_candidates.NEXT_STEP
     assert observed["next_action"] == supersession_candidates.NEXT_STEP
     assert "possible_supersedes" not in unrelated
-    assert "supersede_observation" not in str(unrelated.get("next_action"))
+    assert "replaces" not in str(unrelated.get("next_action"))
 
 
 def test_the_list_leads_with_the_rule_that_shares_the_save_s_words(vault: Path) -> None:
