@@ -3921,7 +3921,8 @@ def test_linking_a_plain_line_to_a_source_cites_it_on_the_page(served, writer): 
     assert "Cited" in str(linked), linked
 
 
-def test_a_rich_unit_made_a_plain_line_with_its_citation_does_not_say_that_it_lost_it(served, writer):  # noqa: F811
+@pytest.mark.parametrize("sent", ["[[Knowledge Base/Sources/gauge-export]]", "[[Gauge export]]"])
+def test_a_rich_unit_made_a_plain_line_with_its_citation_does_not_say_that_it_lost_it(served, writer, sent):  # noqa: F811
     source = "[[Knowledge Base/Sources/gauge-export]]"
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "Record the source.", puts=(write.PagePut("Knowledge Base/Sources/gauge-export.md", (
@@ -3934,7 +3935,7 @@ def test_a_rich_unit_made_a_plain_line_with_its_citation_does_not_say_that_it_lo
         saved = commands.op_observe_memory(
             served, path=_GAUGE, operation="update", unit=_unit_id(served, "gauge", _GAUGE), category="rule",
             content="Read the gauge.", kind="observation", reason="Shorten it.",
-            relations=[{"kind": "derived_from", "target": source}],
+            relations=[{"kind": "derived_from", "target": sent}],
             relation_disposition="reviewed_none", relation_review_reason="No note fits yet.",
         )
     assert saved["mutated"] and "Cited" in str(saved) and "loses" not in str(saved), saved
