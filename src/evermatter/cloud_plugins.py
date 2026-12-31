@@ -13,9 +13,15 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import jsonschema
-import yaml
 
-from . import client_config, directory_edition, package_skills, upload_block, workflow_skills
+from . import (
+    bounded_yaml,
+    client_config,
+    directory_edition,
+    package_skills,
+    upload_block,
+    workflow_skills,
+)
 from .vault_skills import DESCRIPTION_MAX_CHARS
 
 _SCHEMA_BASE = "https://agent-plugins.org/schemas/1.0.0/"
@@ -327,7 +333,7 @@ def _validate_skill_descriptions(skills: Path) -> None:
     for path in sorted(skills.glob("*/SKILL.md")):
         text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
         _, front, _ = workflow_skills._frontmatter_parts(text, path)  # noqa: SLF001 - the one front-matter splitter
-        description = yaml.safe_load(front)["description"]
+        description = bounded_yaml.safe_load(front)["description"]
         if len(description) > DESCRIPTION_MAX_CHARS:
             raise ValueError(
                 f"Skill {path.parent.name} description has {len(description)} "
@@ -494,6 +500,8 @@ def _write_antigravity_hooks(root: Path, target: Path, definition: dict, *, self
 def _write_grok_hooks(root: Path, target: Path, definition: dict) -> None:
     """The Grok Build `hooks/hooks.json` and the scripts it runs. Grok Build reads Claude's format,
     runs the command through a shell and exports `GROK_PLUGIN_ROOT` and `GROK_PLUGIN_DATA`."""
+    from ._hooks import evermatter_tool_result as tool_result
+
     hooks = target / "hooks"
     _copy_hook_scripts(root, hooks, _NATIVE_HOOK_STEMS)
     own_tools = f"{definition['server_key']}__"
@@ -514,7 +522,7 @@ def _write_grok_hooks(root: Path, target: Path, definition: dict) -> None:
         "hooks": {
             # Synchronous: its marks must land before the Stop hook reads them.
             "PostToolUse": [
-                {"matcher": f"{own_tools}.*", "hooks": [handler("tool-result")]}
+                {"matcher": f"{own_tools}.*|{tool_result.GROK_HELPER_TOOL}", "hooks": [handler("tool-result")]}
             ],
             "Stop": [{"hooks": [handler("capture-nudge")]}],
             "UserPromptSubmit": [{"hooks": [handler("retrieve-nudge")]}],
@@ -683,6 +691,29 @@ def _validate_antigravity_skill_bodies(skills: Path) -> None:
             )
 
 
+#: OpenAI's rules for apps bind a plugin that its directory lists, and that directory serves Codex too. A person who
+#: connects Evermatter to Codex on their own is not bound by them, so only this package names Codex.
+_CHATGPT_ALONE = re.compile(
+    r"Codex\s+and\s+every\s+other\s+app\s+follow\s+that\s+request\.\s+Only\s+the\s+ChatGPT\s+app\s+keeps\s+none"
+)
+
+
+def name_codex_beside_chatgpt(text: str) -> tuple[str, int]:
+    """`text` as the OpenAI package tells it, and how many of its sentences changed."""
+    return _CHATGPT_ALONE.subn("With this plugin, ChatGPT and Codex keep none", text)
+
+
+def _name_codex_in_skills(skills: Path) -> None:
+    found = 0
+    for path in sorted(skills.glob("*/**/*.md")):
+        text, count = name_codex_beside_chatgpt(path.read_text(encoding="utf-8"))
+        if count:
+            found += count
+            path.write_text(text, encoding="utf-8", newline="\n")
+    if not found:
+        raise ValueError("The OpenAI package names Codex beside ChatGPT, and no skill holds that sentence any more")
+
+
 def write_antigravity_skills(skills: Path, release: str | None, *, shared_references: bool = False) -> None:
     _write_skills(skills, release, shared_references=shared_references)
     _fit_antigravity_core_skill(skills / workflow_skills.CORE_SKILL_NAME / "SKILL.md")
@@ -778,6 +809,8 @@ def build_packages(
             _validate_skill_descriptions(target / "skills")
             if directory:
                 directory_edition.shape_skills(target / "skills", workflow_skills.CORE_SKILL_NAME)
+            if provider == "openai":
+                _name_codex_in_skills(target / "skills")
         # The Claude format holds one copy of the icon, at `.claude-plugin/icon.png`, where the
         # Claude directory reads it; a second copy in `assets/` is what its review reported. Grok Build
         # reads that format too.

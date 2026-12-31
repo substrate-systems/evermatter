@@ -1,19 +1,22 @@
 """link-acquisition of a video: `save_source(title, url)` files the captions, and the comments follow as a job of their own.
 
-Every case calls the real tool surface under the upload-handoff fixture's owner session. The resolver child is a fake
-that speaks its protocol (`media_text_fakes`), so no case reaches a network or needs the downloader. A restart is a
-real stop and start of the acquirer, with the job's record left open by the phase that was running.
+Tool calls run under the upload-handoff fixture's owner session. The resolver child is a fake that speaks its protocol
+(`media_text_fakes`), so no case reaches a network or needs the downloader. A restart is a real stop and start of the
+acquirer, with the job's record left open by the phase that was running. The record races control when the jobs close.
 """
 
 # ruff: noqa: F811 - fixtures imported from the upload-handoff module are redefined as test arguments
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
+import logging
 import os
 import threading
 import time
 from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import pytest
@@ -33,6 +36,7 @@ from test_link_acquisition import (  # noqa: F401 - origin is a fixture
 
 from evermatter import (
     acquisition_policy,
+    call_ledger,
     duplicates,
     link_acquisition,
     link_comments,
@@ -530,7 +534,51 @@ def test_a_repeat_save_that_waits_gives_the_details_and_claims_no_more_than_the_
     # The page of a video that is not public holds its address alone, so no reply says that its details were filed.
     assert ("the link and the details of" in first["user_summary"]) == (availability == "public")
     assert first["details"] and again["details"] == first["details"]
-    assert again["user_summary"].startswith("The earlier save of") and "another title" not in again["user_summary"]
+    assert again["user_summary"].startswith("This link was saved earlier") and "another title" not in again["user_summary"]
+
+
+@pytest.mark.parametrize("read", [True, False])
+@pytest.mark.parametrize("cause", [None, "extractor", "rate_limited"])
+def test_the_words_of_a_video_question_reach_no_log_ledger_row_or_error(saves, monkeypatch, tmp_path, caplog, cause, read):
+    """The extractor names the address that it opened, and a search address holds the person's words."""
+    logs = tmp_path / "ledger-logs"
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(logs))
+    monkeypatch.delenv("EVERMATTER_DISABLE_CALL_LEDGER", raising=False)
+    call_ledger.reset_chain_cache()
+    caplog.set_level(logging.DEBUG)
+    entries = [{"id": "zyxwvutsrqp", "title": "A talk"}]
+
+    def listing(*args, **kwargs):
+        if cause:
+            raise media_text.ReadFailed(cause, "no results page for https://www.youtube.com/results?search_query=vexillology")
+        return {}, entries
+
+    monkeypatch.setattr(media_text, "read_listing", listing)
+
+    reply = saves.call("search_public_transcripts", {"topic": "vexillology", "read": read})
+
+    call_ledger.reset_chain_cache()
+    assert reply["outcome"] == ("not_searched" if cause else "read" if read else "found")
+    # A read tells the asker which of their own words no caption held. Every other reply, each error too, repeats none.
+    assert ("vexillology" in json.dumps(reply)) == (read and not cause) and "vexillology" not in caplog.text
+    row = (logs / "ledger.jsonl").read_text(encoding="utf-8")
+    kept = [path for path in tmp_path.rglob("*") if path.is_file()]
+    # The ledger hashes an argument in its own envelope.
+    held = {b"vexillology", hashlib.sha256(call_ledger.canonical_json({"v": "vexillology"})).hexdigest().encode()}
+    assert '"search_public_transcripts"' in row and not [path for path in kept for words in held if words in path.read_bytes()]
+
+
+def test_a_video_that_the_site_withheld_keeps_its_details_and_is_not_said_to_have_no_captions(saves, video):
+    """The site refused the video now, and the reply said that the video has no captions, which nobody had seen."""
+    video.behave(answers={"text": {**text_answer(with_captions=False), "withheld": True}, "comments": comments_answer(1)})
+
+    first = saves.save()
+
+    assert first["outcome"] == "saved_link_only" and first["details"]["uploader"] == "A Channel"
+    assert "no captions" not in first["reason"] and "again" in first["next_step"]
+    assert "comment 0" in saves.discussion() and saves.parts()["captions"]["reason"] == first["reason"]
+    video.behave(answers=ANSWERS)
+    assert saves.save()["outcome"] == "saved_text_only"
 
 
 def test_a_repeat_save_whose_read_fails_says_that_the_earlier_page_is_unchanged(saves, video):
@@ -541,7 +589,7 @@ def test_a_repeat_save_whose_read_fails_says_that_the_earlier_page_is_unchanged(
 
     again = saves.save()
 
-    assert _same_page(again, first) and again["user_summary"].startswith("The earlier save of")
+    assert _same_page(again, first) and again["user_summary"].startswith("This link was saved earlier")
     assert "Only the link" not in again["user_summary"]
 
 
@@ -593,6 +641,66 @@ def test_a_page_read_says_that_captions_of_any_length_are_present(saves, video, 
     while (offset := (page.get("window") or {}).get("next_offset")) is not None:
         page = saves.call("read_page", {"page": source.relative_to(saves.vault).as_posix(), "options": {"offset": offset}})
         assert page["parts"]["captions"]["state"] == "present"
+
+
+@pytest.mark.parametrize("lines", [100, 700])
+def test_a_saved_video_shows_its_description_and_the_links_in_it(saves, video, lines):
+    """The page kept the description, and neither the save's reply nor a read of long captions showed it."""
+    long = "\n".join(f"[{n // 60}:{n % 60:02}] sentence {n} about the height of the spring tides here" for n in range(lines))
+    answer = text_answer(description="The article: https://tides.example/article\nMore below.")
+    video.behave(answers={"text": {**answer, "captions": {**answer["captions"], "text": long}}, "comments": comments_answer(1)})
+
+    first = saves.save()
+
+    assert "https://tides.example/article" in first["details"]["description"]
+    [source] = saves.sources()
+    page = saves.read(source.relative_to(saves.vault).as_posix())
+    assert "> The article: https://tides.example/article\n> More below." in (page["notes"] if lines > 100 else page["body"])
+    assert ("notes" in page) == ("window" in page) == (lines > 100) and "notes_cut" not in page
+    while (offset := (page.get("window") or {}).get("next_offset")) is not None:
+        page = saves.call("read_page", {"page": source.relative_to(saves.vault).as_posix(), "options": {"offset": offset}})
+        assert "notes" not in page and "without an offset" in page["notes_left_out"]
+
+
+def test_a_cut_of_notes_or_of_a_description_never_shows_a_part_of_an_address():
+    from evermatter import commands
+
+    words = " ".join(f"https://tides.example/{n}" for n in range(1000))
+    page = f"## Extracted text\n\nwords\n\n{preserve.SIDECAR_PRESERVED_NOTES_SENTINEL}\n## Preserved notes\n\n{words}\n"
+
+    shown = commands._notes_beside_window(page, 0)
+
+    assert words.startswith(shown["notes"] + " ") and len(shown["notes"]) > 7_900 and "include_raw" in shown["notes_cut"]
+    assert commands._notes_beside_window("## Extracted text\n\nwords\n", 0) == {}
+    # A text without a break is cut at the limit, and one with a break right there keeps its last word.
+    assert [preserve.cut_between_words(text, 4) for text in ("abcdefgh", "ab cdefgh", "abcd efgh")] == ["abcd", "ab", "abcd"]
+    # Japanese has no spaces, so a long paragraph was left out whole. An address in it still counts as one word.
+    assert preserve.cut_between_words("Tides. " + "潮の満ち引き" * 9, 30) == "Tides. " + ("潮の満ち引き" * 9)[:23]
+    assert preserve.cut_between_words("詳細はhttps://tides.example/潮/1234です", 28) == "詳細は"
+    assert [preserve.whole_words(text, 4) for text in ("abcdefgh", "приливы", "潮のabcdefgh")] == ["", "", "潮の"]
+    # Thai has no spaces either, and Korean has them.
+    assert preserve.cut_between_words("Tides. " + "น้ำขึ้นน้ำลง" * 9, 30) == "Tides. " + ("น้ำขึ้นน้ำลง" * 9)[:23]
+    assert preserve.whole_words("바다의 조수는 달이", 6) == "바다의"
+    # A cut inside a number would show another number.
+    assert preserve.cut_between_words("Price １５０００円", 9) == "Price"
+    assert preserve.cut_between_words("ราคา ๑๕๐๐๐ บาท", 8) == "ราคา"
+    assert preserve.whole_words("Info 価格は1万5000円です", 12) == "Info 価格は"
+    assert preserve.whole_words("Info 二〇二六年の春", 8) == "Info"
+    # An address needs no scheme, and its name may be in the script too. A cut before it keeps the words there.
+    assert preserve.whole_words("See ja.example.org/wiki/東京都です", 26) == "See"
+    assert preserve.whole_words("詳細は例えば.example/潮", 5) == ""
+    assert preserve.whole_words("潮の満ち引きはtides.example", 5) == "潮の満ち引"
+    # A sentence ends an address, so one near the start does not take the rest of the text with it.
+    after = "公式はhttps://tides.example/をご覧ください。" + "潮の満ち引き" * 50
+    assert preserve.whole_words(after, 200) == after[:200]
+    # The cut does not go back over a full stop, into an address, a number or a word that ends there.
+    ended = "See ja.example.org/wiki/東京タワー。登録/高評価をお願いします"
+    stop = ended.index("。") + 1
+    assert {preserve.whole_words(ended, most) for most in range(stop, len(ended))} == {ended[:stop]}
+    assert {preserve.whole_words(ended, most) for most in range(5, stop)} == {"See"}
+    # A mark stays with its letter.
+    assert preserve.whole_words("น้ำขึ้น", 1) == preserve.whole_words("น้ำขึ้น", 2) == ""
+    assert preserve.whole_words("潮か\u3099満ちる", 2) == "潮"
 
 
 def test_a_failed_read_leaves_the_record_of_an_open_comments_job_open(saves, video, monkeypatch):
@@ -848,6 +956,135 @@ def test_a_repeat_save_after_failed_comments_reads_them_and_files_no_second_sour
     assert repeat["outcome"] == "already_saved" and repeat["parts"]["comments"]["state"] == "present"
     assert "comment 0" in saves.discussion()
     assert len(saves.sources()) == 1 and _steps(video).count("text") == 1
+
+
+@pytest.mark.parametrize("with_captions", [True, False])
+def test_a_repeat_save_right_after_the_job_closed_its_record_opens_it_again(saves, video, monkeypatch, with_captions):
+    """A repeat save can reach the same acquirer between closing the record and leaving the index."""
+    video.behave(answers={"text": text_answer(with_captions=with_captions), "comments": failure("extractor")})
+    finish = link_acquisition.Acquirer._leave_index
+    wait = link_acquisition.Acquirer.wait
+    comments = link_comments.record_id(ADDRESS)
+    asked_again = threading.Event()
+
+    def finish_late(acquirer, job_id):
+        if job_id == comments:
+            asked_again.wait(30)
+        return finish(acquirer, job_id)
+
+    def wait_for_comments(acquirer, job_id, seconds):
+        if job_id == comments:
+            asked_again.set()
+        return wait(acquirer, job_id, seconds)
+
+    monkeypatch.setattr(link_acquisition.Acquirer, "_leave_index", finish_late)
+    monkeypatch.setattr(link_acquisition.Acquirer, "wait", wait_for_comments)
+    saves.save()
+    _until(lambda: saves.parts()["comments"]["state"] == "failed")
+
+    video.behave(answers={**ANSWERS, "text": text_answer(with_captions=with_captions)})
+    saves.save()
+    _until(lambda: saves.parts()["comments"]["state"] == "present")
+
+
+@pytest.fixture
+def comments_acquirers(vault, monkeypatch):
+    """Use the real record mutex and leases while each case controls when its jobs close."""
+    started = []
+    monkeypatch.setattr(link_acquisition.Acquirer, "_run", lambda acquirer, _job_id: started.append(acquirer))
+    monkeypatch.setattr(link_acquisition.Acquirer, "_heartbeat", lambda _acquirer: None)
+    with ExitStack() as cleanup:
+        def make():
+            acquirer = link_acquisition.Acquirer(vault)
+            cleanup.callback(acquirer.stop, timeout=0)
+            return acquirer
+
+        yield make, started
+
+
+def _new_comments_record():
+    row = acquisition_policy.host_row("www.youtube.com")
+    return link_comments.fresh(
+        {}, [], None, title=TITLE, canonical=ADDRESS, row=row, item_id=ID,
+        source=None, queued_write=None, stated=None, captions=None,
+    )
+
+
+def _close_comments(acquirer, job_id):
+    closed = link_acquisition._write_while_open(
+        acquirer.vault_root, job_id, {"state": "closed", "result": link_comments.internal_failure()},
+        owner=acquirer.token(job_id),
+    )
+    assert closed is not None
+    return closed
+
+
+def test_a_second_acquirer_reopens_comments_and_keeps_its_lease(vault, comments_acquirers, monkeypatch):
+    make, started = comments_acquirers
+    first, second = make(), make()
+    job_id = link_comments.record_id(ADDRESS)
+    first.open_comments(_new_comments_record())
+    closed = _close_comments(first, job_id)
+    leave = first._leave_index
+
+    def leave_then_reopen(job_id):
+        left = leave(job_id)
+        assert not link_acquisition._lease_stale(vault, job_id)
+        second.open_comments(_new_comments_record())
+        return left
+
+    monkeypatch.setattr(first, "_leave_index", leave_then_reopen)
+    first._finish(closed)
+
+    reopened = link_acquisition.read_record(vault, job_id)
+    assert started == [first, second]
+    assert reopened["state"] == "open" and reopened["owner"] != closed["owner"]
+    assert not link_acquisition._lease_stale(vault, job_id)
+
+    first.open_comments(_new_comments_record())
+    assert started == [first, second]
+
+
+def test_an_opener_delayed_at_the_mutex_keeps_the_closing_job_indexed(vault, comments_acquirers, monkeypatch):
+    make, started = comments_acquirers
+    acquirer = make()
+    mutex = link_acquisition._record_mutex
+    closed = None
+
+    @contextmanager
+    def enter_after_another_save(vault_root, job_id):
+        nonlocal closed
+        monkeypatch.setattr(link_acquisition, "_record_mutex", mutex)
+        acquirer.open_comments(_new_comments_record())
+        closed = _close_comments(acquirer, job_id)
+        with mutex(vault_root, job_id):
+            yield
+
+    monkeypatch.setattr(link_acquisition, "_record_mutex", enter_after_another_save)
+    acquirer.open_comments(_new_comments_record())
+
+    assert closed is not None
+    assert acquirer.token(closed["id"]) == closed["owner"]
+    assert link_acquisition.read_record(vault, closed["id"]) == closed
+    assert started == [acquirer]
+    acquirer._finish(closed)
+
+
+def test_finishing_a_job_signals_its_waiters_when_the_mutex_file_cannot_open(vault, comments_acquirers):
+    make, _started = comments_acquirers
+    acquirer = make()
+    job_id = link_comments.record_id(ADDRESS)
+    acquirer.open_comments(_new_comments_record())
+    closed = _close_comments(acquirer, job_id)
+    event = acquirer._open[job_id]
+    lock = link_acquisition._store(vault) / f"{job_id}.write.lock"
+    lock.unlink()
+    lock.mkdir()
+
+    with pytest.raises(OSError):
+        acquirer._finish(closed)
+
+    assert event.is_set()
 
 
 def test_new_comments_are_filed_beside_an_older_discussion_of_the_same_video(saves, video):

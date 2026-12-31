@@ -24,6 +24,9 @@ from collections.abc import Mapping
 from typing import Any
 
 from test_agent_upload_handoff import upload_env  # noqa: F401 - `upload_env` is the fixture
+from test_cloud_download_ticket import clock  # noqa: F401 - `clock` is the fixture
+from test_cloud_original_download import _cloud_tool_result, _headers_with_key, _preserved_original
+from test_cloud_upload_bridge import cell  # noqa: F401 - `cell` is the fixture
 
 from evermatter import commands as commands_module
 from evermatter import planning, public_surface, public_tools, read_next_action
@@ -240,6 +243,8 @@ def test_every_agent_text_identifier_resolves(upload_env):  # noqa: F811
         allowed = _tool_allowed(name, wire, ctx)
         if name in ("save_source", "save_evidence", "upload_files"):
             allowed |= upload_reply
+        if name == "download_files":
+            continue  # Its reply comes from a Cloud cell: the next test serves one.
         bad += _check(_wire_texts(wire), allowed, name)
     for command, public in public_surface.PASSTHROUGH_COMMANDS.items():
         cmd = registry[command]
@@ -276,6 +281,19 @@ def test_every_agent_text_identifier_resolves(upload_env):  # noqa: F811
     served = commands_module.op_bootstrap(upload_env[0])
     levels = {"engagement", *served["engagement"]["levels"]}
     bad += _check(_hook_texts(), everywhere | levels, "hook")
+    assert not bad, "unresolved identifier tokens:\n" + "\n".join(bad)
+
+
+def test_download_text_names_only_what_a_cloud_reply_holds(cell, clock):  # noqa: F811
+    key, app, vault = cell
+    _, path = _preserved_original(vault)
+    reply = _cloud_tool_result(app, _headers_with_key(key), path)
+    ctx = {"surface": public_surface.public_surface(), "registry": {c.name: c for c in commands_module.PRODUCT_COMMANDS}}
+    wire = public_tools.TOOLS["download_files"]
+    allowed = _tool_allowed("download_files", wire, ctx)
+
+    (handed,) = reply["artifacts"]
+    bad = _check(_wire_texts(wire), allowed | _key_paths(handed), "download_files")
     assert not bad, "unresolved identifier tokens:\n" + "\n".join(bad)
 
 

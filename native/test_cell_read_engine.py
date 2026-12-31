@@ -250,7 +250,7 @@ def test_cell_preserves_login_reads_and_recovers(tmp_path, built_engine):  # noq
             assert cell.implementation() != "core"
             assert cell.why() is None or cell.why()["name"].startswith("cell.pass."), cell.why()
             cell.until(lambda: cell.engine_state() != "healthy", 10)
-            cell.until(lambda: cell.child() and cell.child() != pid and cell.engine_state() == "healthy")
+            cell.until(lambda pid=pid: cell.child() and cell.child() != pid and cell.engine_state() == "healthy")
             cell.until(lambda: cell.read() == expected and cell.implementation() == "core")
         cell.save("After recovery")
         cell.saved("After recovery")

@@ -862,6 +862,8 @@ def test_cloud_surface_exclusions_keep_live_transfer_and_video_sampling_unavaila
         "transfer_artifact",
         "read_media",
         "approve_procedure",
+        "search_public_transcripts",
+        "read_public_page",
     }
     for exclusion in commands_module.CLOUD_SURFACE_EXCLUSIONS.values():
         assert exclusion.reason

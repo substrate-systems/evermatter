@@ -291,7 +291,7 @@ def test_the_door_s_lease_ends_with_the_worker_s_grant_and_shows_its_window_as_a
     assert connection.oldest_pin(worker.path) is None and gate_of_store.leased_slots() == 0
 
     with manager._lock:
-        manager._note_renewal_failed()
+        manager._note_renewal_failed(TimeoutError())
     assert manager.door_lease(2) is None, "no lease from a grant that may not outlast the next renewal"
 
 

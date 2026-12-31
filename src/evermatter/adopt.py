@@ -60,6 +60,7 @@ from .vault import (
     resolve_under_vault,
     unique_path,
     written_link_target,
+    yaml_flow_list,
     yaml_scalar,
 )
 
@@ -328,7 +329,7 @@ def _add_manifest_index_writes(
     rel_no_ext = rel_path[:-3] if rel_path.endswith(".md") else rel_path
     top_index = kb / "index.md"
     if store_read.holds_file(root, relative_posix(top_index, root)):
-        top_current, top_guard = indexes.read_guarded_universal_text(root, top_index)
+        top_current, top_guard = read_guarded_text(root, top_index)
         top_text, _trim = indexes._prepend_recent_activity(
             top_current,
             date_iso=today.isoformat(),
@@ -500,10 +501,10 @@ def render_text_source(
         *_provenance_lines(planned, collection, provenance),
     ]
     if planned.get("aliases"):
-        lines.append("aliases: [" + ", ".join(yaml_scalar(a) for a in planned["aliases"]) + "]")
+        lines.append("aliases: " + yaml_flow_list(planned["aliases"]))
     tags = ["imported", *planned.get("tags", [])]
     lines += [
-        "tags: [" + ", ".join(yaml_scalar(t) for t in tags) + "]",
+        "tags: " + yaml_flow_list(tags),
         "ingested_into: []",
         "---",
         "",
@@ -1054,7 +1055,7 @@ def _import_bookkeeping(
             f"{where} (imported sources) - copied "
             f"{len(rows)} selected file(s) with original path/hash provenance"
         )
-        top_current, top_guard = indexes.read_guarded_universal_text(root, top_index)
+        top_current, top_guard = read_guarded_text(root, top_index)
         top_text, trim_note = indexes._update_top_index(
             top_current,
             counts=dict(counts),

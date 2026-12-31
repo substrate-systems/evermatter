@@ -1284,13 +1284,18 @@ class SessionAuthority:
     ) -> RefreshGrant | None:
         parsed = self.refresh_codec.parse(bearer)
         if parsed is None:
+            logger.info("event=refresh_rejected reason=unreadable_token")
             return None
         family = await self._load_family(parsed.family_id)
-        if (
-            family is None
-            or family.client_id != client_id
-            or not await self._family_is_active(family)
-        ):
+        refused = None
+        if family is None:
+            refused = "family_absent"
+        elif family.client_id != client_id:
+            refused = "client_mismatch"
+        elif not await self._family_is_active(family):
+            refused = f"family_{family.status}" if family.status != "active" else "family_not_valid_here"
+        if refused is not None:
+            logger.info("event=refresh_rejected reason=%s", refused)
             return None
         return RefreshGrant(
             family_id=family.family_id,

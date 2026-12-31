@@ -36,7 +36,14 @@ WORKDIR /app
 # let uv silently download its own Python (python:3.12-slim already has one),
 # and copy (not hardlink) into the venv so it survives the COPY --from into a
 # later stage cleanly.
+#
+# UV_COMPILE_BYTECODE: every install in this stage and in the builders on top of it
+# also writes the .pyc files. The cell and executor images never write them later,
+# so without this each start compiles all the source again. uv records each source's
+# size and modification time, which a COPY between stages keeps, so a source that is
+# edited in a derived image still wins over its old .pyc.
 ENV UV_PROJECT_ENVIRONMENT=/app/.venv \
+    UV_COMPILE_BYTECODE=1 \
     UV_PYTHON_DOWNLOADS=never \
     UV_LINK_MODE=copy
 
@@ -169,6 +176,10 @@ NOTICE
 # either the extra or this Dockerfile.
 ########################################################################
 FROM builder-lean AS builder-ml
+# The release emulates this image's arm64 build, and compiling torch and its companions
+# there would hold every release up. Packages this stage leaves alone keep their bytecode;
+# the ones it installs, evermatter included, are compiled on first use, as before.
+ENV UV_COMPILE_BYTECODE=0
 RUN uv pip install --python /app/.venv/bin/python "torch>=2.12" --index-url https://download.pytorch.org/whl/cpu \
  && uv pip install --python /app/.venv/bin/python ".[embeddings]"
 # The extra installs the PyPI wheel, which carries x265. The `heif-lgpl` stage's build replaces it.
@@ -488,6 +499,8 @@ CMD ["--transport", "http", "--port", "8765"]
 FROM python:3.12-slim AS cell-runtime
 COPY --from=builder-hosted /app/.venv /app/.venv
 COPY LICENSE /LICENSE
+# The base image ships its standard library without bytecode, and uv compiles only what it installs.
+RUN python -m compileall -q -x site-packages /usr/local/lib/python3.12
 
 ARG EVERMATTER_RELEASE_BUILD_TIME
 RUN test -n "$EVERMATTER_RELEASE_BUILD_TIME" \
@@ -628,6 +641,9 @@ RUN usermod --home /data/host exomem \
 # HEIC reader is the second exception: the `heif-lgpl` stage's build of pillow-heif,
 # libheif and libde265 stands in for the pillow-heif wheel, in the same way.
 #
+# uv compiles only the packages that a command installs, so UV_COMPILE_BYTECODE
+# covers both installs here (see `builder-lean`).
+#
 # EVERMATTER_OCR_INVENTORY: reading each OCR model's script reads every traineddata
 # file (about 350 MB), and every media child is fresh. The gate's first OCR run
 # writes that inventory here, read-only at run time, so a child reads one small file.
@@ -650,7 +666,8 @@ RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
     --mount=type=bind,from=builder-lean,source=/app,target=/src,rw \
     --mount=type=bind,from=av-lgpl,source=/wheels,target=/wheels \
     --mount=type=bind,from=heif-lgpl,source=/wheels,target=/heif-wheels \
-    uv export --project /src --frozen --no-dev --no-emit-project --extra media-cpu --no-emit-package=av --no-emit-package=pillow-heif \
+    export UV_COMPILE_BYTECODE=1 \
+ && uv export --project /src --frozen --no-dev --no-emit-project --extra media-cpu --no-emit-package=av --no-emit-package=pillow-heif \
       $(/app/.venv/bin/python -c 'import importlib.metadata as m; print(*{"--no-emit-package=" + d.metadata["Name"] for d in m.distributions()})') \
       --output-file /tmp/media-cpu.txt \
  && uv pip install --python /app/.venv/bin/python --no-cache --require-hashes --no-deps -r /tmp/media-cpu.txt \

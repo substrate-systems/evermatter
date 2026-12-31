@@ -45,6 +45,7 @@ from .query_compat import (
     DEFAULT_DATE_COLUMN,
     DEFAULT_OP,
     QueryDataError,
+    Totalled,
     distinct_key,
     group_key,
     latest_aggregate,
@@ -64,7 +65,13 @@ from .query_compat import (
 from .query_compat import (
     match as _match,
 )
-from .vault import VaultPathError, VaultPathResolution, missing_path_reason, resolve_under_vault
+from .vault import (
+    VaultPathError,
+    VaultPathResolution,
+    missing_path_reason,
+    resolve_under_vault,
+    yaml_text,
+)
 
 log = logging.getLogger(__name__)
 
@@ -196,9 +203,11 @@ def prime_rows(
 def project_rows(
     project_values: Callable[[Mapping[str, Any]], dict[str, Any]], rows: list[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
-    """`project_values` over `rows`, after `prime_rows`."""
+    """`project_values` over `rows`, after `prime_rows`. A projector with an `every` projects them all in that one
+    call, to the answers that it gives row by row."""
     prime_rows(project_values, rows)
-    return [project_values(row) for row in rows]
+    every = getattr(project_values, "every", None)
+    return [project_values(row) for row in rows] if every is None else every(rows)
 
 
 def _infer_columns(
@@ -373,6 +382,7 @@ class ColumnProfile:
     earliest: str | None = None
     latest: str | None = None
     top_values: list[Any] | None = None
+    note: str | None = None  # what `sum` and `avg` could not read whole
     distinct_truncated: bool = False
 
     def as_dict(self) -> dict:
@@ -382,7 +392,7 @@ class ColumnProfile:
             "non_null": self.non_null,
             "distinct": self.distinct,
         }
-        for k in ("min", "max", "sum", "avg", "earliest", "latest", "top_values"):
+        for k in ("min", "max", "sum", "avg", "earliest", "latest", "top_values", "note"):
             v = getattr(self, k)
             if v is not None:
                 d[k] = v
@@ -425,15 +435,18 @@ def _profile_column(
             distinct_truncated=distinct_truncated,
         )
     if kind == "numeric":
+        totalled = Totalled()
+        amounts = list(totalled.numbers(non_null))
         return ColumnProfile(
             name,
             "numeric",
             n,
             distinct,
-            min=min(nums),
-            max=max(nums),
-            sum=sum(nums),
-            avg=sum(nums) / len(nums),
+            min=min(amounts, default=None),
+            max=max(amounts, default=None),
+            sum=sum(amounts) if amounts else None,
+            avg=sum(amounts) / len(amounts) if amounts else None,
+            note=totalled.note(name),
             distinct_truncated=distinct_truncated,
         )
     return ColumnProfile(
@@ -489,6 +502,7 @@ def _render_column_line(c: dict) -> str:
         return (
             f"- **{name}** (numeric): min {c.get('min')}, max {c.get('max')}, "
             f"sum {c.get('sum')}, avg {round(c['avg'], 2) if c.get('avg') is not None else None}"
+            + (f" ({c['note']})" if c.get("note") else "")
         )
     if kind == "date":
         return f"- **{name}** (date): {c.get('earliest')} → {c.get('latest')}"
@@ -512,8 +526,8 @@ def build_dataset_card(profile: dict, *, title: str | None = None) -> str:
     lines = [
         "---",
         "type: dataset",
-        f"title: {title}",
-        f"data_file: {data_file}",
+        f"title: {yaml_text(title)}",
+        f"data_file: {yaml_text(data_file)}",
         f"format: {profile['format']}",
         f"rows: {profile['total_rows']}",
         "---",

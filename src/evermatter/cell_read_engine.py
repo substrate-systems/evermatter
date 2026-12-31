@@ -14,7 +14,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from . import __version__, cloud_cell, log_events, read_door, read_engine_client, read_engine_supervisor
+from . import (
+    __version__,
+    cloud_cell,
+    log_events,
+    read_door,
+    read_engine_client,
+    read_engine_supervisor,
+)
 
 log = logging.getLogger(__name__)
 # Page and row reads need the request reserve, but no encoder or vector cache.
@@ -153,7 +160,15 @@ def offer(command: Any, vault_root: Path, arguments: dict[str, Any]) -> dict[str
     if command.name == "record_memory" and arguments.get("action") != "query":
         return None
 
-    from . import call_ledger, call_spans, cloud_origin, read_door_control, read_door_serve, request_budget, reserved_paths
+    from . import (
+        call_ledger,
+        call_spans,
+        cloud_origin,
+        read_door_control,
+        read_door_serve,
+        request_budget,
+        reserved_paths,
+    )
     from .governance import principal
 
     origin = cloud_origin.current()

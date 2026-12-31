@@ -14,7 +14,7 @@ from typing import Any
 
 import yaml
 
-from .. import measurement_units, vault
+from .. import bounded_yaml, measurement_units, vault
 from .. import structured_collections as collections
 
 
@@ -28,7 +28,7 @@ def with_unit_keys(root: Path, manifest_text: str) -> str:
     """
     try:
         _front, _body, front_text = vault.parse_frontmatter(manifest_text, strict=True)
-        document = yaml.compose(front_text or "")
+        document = bounded_yaml.compose(front_text or "")
     except (yaml.YAMLError, ValueError, TypeError):
         return manifest_text
     known = measurement_units.held(root)

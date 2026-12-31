@@ -64,6 +64,7 @@ from . import (
     access,
     find_corpus,
     foreground_priority,
+    header_links,
     indexes,
     note_types,
     semantic_units,
@@ -73,6 +74,7 @@ from . import audit as audit_module
 from . import find as find_module
 from .kbdir import managed_join
 from .vault import (
+    FrontmatterError,
     PathGuardError,
     PlannedWrite,
     WikilinkResolver,
@@ -87,7 +89,11 @@ from .vault import (
     read_guarded_text,
     render_frontmatter_document,
     render_wikilink_target,
+    replace_matches,
     vault_name_key,
+    yaml_flow_list,
+    yaml_json,
+    yaml_scalar,
 )
 
 log = logging.getLogger(__name__)
@@ -154,13 +160,15 @@ _YAML_WIKILINK = re.compile(r"\[\[([^\]\|\n]+?)(\|[^\]\n]*)?\]\]")
 def _normalize_frontmatter_wikilinks(
     fm_text: str, vault_root: Path, resolver: WikilinkResolver
 ) -> tuple[str, list[str]]:
-    """Rewrite every wikilink inside a YAML frontmatter block to canonical form."""
+    """Rewrite every wikilink inside a YAML frontmatter block to canonical form, by its value's quoting."""
     warnings: list[str] = []
-    new_text = fm_text
-    matches = list(iter_wikilinks(_YAML_WIKILINK, fm_text))
-    for m in reversed(matches):
-        target = m.group(1).strip()
-        alias = (m.group(2) or "").strip()
+    quoting = header_links.LinkQuoting(fm_text, span=(0, len(fm_text)))
+    edits: list[tuple[int, int, str]] = []
+    for m in reversed(list(iter_wikilinks(_YAML_WIKILINK, fm_text))):
+        start, end = m.start() + 2, m.end() - 2
+        written = quoting.read(m.start(), fm_text[start:end])
+        target, bar, label = written.partition("|")
+        target, alias = target.strip(), (bar + label).strip()
         canonical, warning = normalize_wikilink(
             target, vault_root, resolver=resolver, strict=False
         )
@@ -170,10 +178,9 @@ def _normalize_frontmatter_wikilinks(
         rendered = render_wikilink_target(canonical, vault_root, resolver=resolver)
         if rendered == target and not alias:
             continue
-        replacement = f"[[{rendered}{alias}]]" if alias else f"[[{rendered}]]"
-        if replacement != m.group(0):
-            new_text = new_text[: m.start()] + replacement + new_text[m.end():]
-    return new_text, warnings
+        if rendered + alias != written:
+            edits.append((start, end, rendered + alias))
+    return (quoting.splice(edits[::-1]) if edits else fm_text), warnings
 
 
 def _walk_compiled_pages(vault_root: Path, kb: Path):
@@ -313,50 +320,57 @@ def _backfill_value(
     return None, None
 
 
+def _written(value: object) -> str:
+    """A backfilled value for one header line. A date stays plain, so it reads back as a date."""
+    text = str(value)
+    if re.fullmatch(r"[0-9TZ:.+-]+", text) and temporal.parse(text) is not None:
+        return text
+    return yaml_json(text) if " " in text else yaml_scalar(text)
+
+
 def _apply_frontmatter_fix(
     fm_text: str, field: str, value: object, today_iso: str
 ) -> tuple[str, bool]:
     """Insert or update a single frontmatter field, returning (new_text, changed)."""
     pattern = re.compile(rf"^{re.escape(field)}:.*$", re.MULTILINE)
-    formatted = (
-        f'{field}: "{value}"' if isinstance(value, str) and " " in value
-        else f"{field}: {value}"
-    )
+    formatted = f"{field}: {_written(value)}"
     if pattern.search(fm_text):
-        new_text = pattern.sub(formatted, fm_text, count=1)
+        new_text = pattern.sub(lambda _match: formatted, fm_text, count=1)
         return new_text, new_text != fm_text
     # Append before the closing block — caller wraps with `---` fences again.
     new_text = fm_text.rstrip() + "\n" + formatted
     return new_text, True
 
 
-def _convert_singular_project_to_plural(fm_text: str) -> tuple[str, str | None]:
-    """Rewrite `project: <value>` → `projects: [<value>]` for pattern pages.
+def _convert_singular_project_to_plural(fm_text: str, project: str) -> str:
+    """Rewrite `project: <value>` → `projects: [<value>]` for a pattern page whose `projects` is absent or empty."""
+    without = re.sub(r"^projects?[ \t]*:.*\n?", "", fm_text, flags=re.MULTILINE)
+    return f"{without.rstrip()}\nprojects: {yaml_flow_list([project])}".lstrip()
 
-    Returns (new_text, old_value_or_none). old_value is None if no change.
+
+def _changes_only(before: str, after: str, fields: set[str]) -> bool:
+    """Whether the header `after` reads as `before` does, but for these fields and the targets of its links.
+
+    A value that runs over several lines can leave a part of itself behind, and a name can hold what ends a value.
     """
-    m = re.search(r"^project:\s*(\S.*)$", fm_text, re.MULTILINE)
-    if not m:
-        return fm_text, None
-    value = m.group(1).strip().strip('"').strip("'")
-    # Remove the singular line + insert plural form.
-    new_text = re.sub(
-        r"^project:.*\n?", "", fm_text, count=1, flags=re.MULTILINE
-    )
-    # Check if `projects:` already exists; if so, merge.
-    plural_m = re.search(r"^projects:\s*\[([^\]]*)\]\s*$", new_text, re.MULTILINE)
-    if plural_m:
-        existing = [s.strip() for s in plural_m.group(1).split(",") if s.strip()]
-        if value not in existing:
-            existing.append(value)
-        new_line = f"projects: [{', '.join(existing)}]"
-        new_text = re.sub(
-            r"^projects:\s*\[[^\]]*\]\s*$", new_line, new_text,
-            count=1, flags=re.MULTILINE,
-        )
-    else:
-        new_text = new_text.rstrip() + f"\nprojects: [{value}]"
-    return new_text, value
+    try:
+        old, new = (parse_frontmatter(f"---\n{text}\n---\n", strict=True)[0] for text in (before, after))
+    except FrontmatterError:
+        return False
+
+    def shown(value: object) -> object:
+        if isinstance(value, str):
+            return replace_matches(value, iter_wikilinks(_YAML_WIKILINK, value), lambda _link: "[[]]")
+        if isinstance(value, dict):
+            return [(shown(name), shown(item)) for name, item in value.items()]
+        if not isinstance(value, list):
+            return type(value), value
+        if len(value) == 1 and isinstance(value[0], list) and not any(isinstance(item, list) for item in value[0]):
+            return "[[]]"  # YAML reads a link without quotes as a list in a list; its repair can put it in quotes.
+        return [shown(item) for item in value]
+
+    return old.keys() - fields == new.keys() - fields and all(
+        shown(old[name]) == shown(new[name]) for name in old.keys() - fields)
 
 
 @dataclass(frozen=True)
@@ -584,11 +598,14 @@ def _plan_content(vault_root: Path, report: AuditFixReport, today_iso: str) -> l
             new_fm_text, fm_warnings = _normalize_frontmatter_wikilinks(
                 fm_text, vault_root, resolver
             )
+            if new_fm_text != fm_text and not _changes_only(fm_text, new_fm_text, set()):
+                new_fm_text = fm_text
         new_body, _body_warnings = normalize_body_wikilinks(
             body, vault_root, resolver=resolver
         )
 
         # ---- Pass 2: frontmatter backfill (only on this file's parsed fm) ----
+        linked_fm_text, fixed, touched = new_fm_text, [], set()
         page_type = fm.get("type") if isinstance(fm, dict) else None
         if page_type and new_fm_text is not None:
             definition = type_basis.resolve(page_type).note_type
@@ -603,8 +620,9 @@ def _plan_content(vault_root: Path, report: AuditFixReport, today_iso: str) -> l
                     new_fm_text, req_field, inferred, today_iso
                 )
                 if changed:
+                    touched.add(req_field)
                     rel = _page_rel(vault_root, md)
-                    report.fixed.append(FixedFinding(
+                    fixed.append(FixedFinding(
                         category="frontmatter_compliance",
                         path=rel,
                         detail=f"{page_type!r} missing required field {req_field!r}",
@@ -615,19 +633,21 @@ def _plan_content(vault_root: Path, report: AuditFixReport, today_iso: str) -> l
             if (
                 definition is not None
                 and definition.projects_only
-                and fm.get("project")
+                and isinstance(project := fm.get("project"), str)
+                and project
                 and not fm.get("projects")
             ):
-                new_fm_text2, old_value = _convert_singular_project_to_plural(new_fm_text)
-                if old_value is not None and new_fm_text2 != new_fm_text:
-                    new_fm_text = new_fm_text2
-                    rel = _page_rel(vault_root, md)
-                    report.fixed.append(FixedFinding(
-                        category="frontmatter_compliance",
-                        path=rel,
-                        detail=f"{page_type} uses singular `project:` instead of plural `projects:`",
-                        action=f"converted to `projects: [{old_value}]`",
-                    ))
+                new_fm_text = _convert_singular_project_to_plural(new_fm_text, project)
+                touched |= {"project", "projects"}
+                fixed.append(FixedFinding(
+                    category="frontmatter_compliance",
+                    path=_page_rel(vault_root, md),
+                    detail=f"{page_type} uses singular `project:` instead of plural `projects:`",
+                    action=f"converted to `projects: {yaml_flow_list([project])}`",
+                ))
+            if touched and not _changes_only(linked_fm_text, new_fm_text, touched):
+                new_fm_text, fixed = linked_fm_text, []
+            report.fixed.extend(fixed)
 
         new_text = _rendered(original, fm_text, new_fm_text, new_body)
         try:

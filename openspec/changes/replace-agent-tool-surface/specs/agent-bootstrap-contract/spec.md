@@ -291,7 +291,7 @@ The episode ask SHALL keep the `save_episode` record call, the episode key and i
 - **THEN** the capture check does not require another bootstrap or a vault reference read
 
 ### Requirement: Bootstrap Teaches The Semantic Unit Language
-The bootstrap contract SHALL explain the semantic unit language: observation syntax, categories versus governed kinds, filtered and explained retrieval, canonical typed relations and their review. It SHALL tell agents to mutate one unit structurally rather than by string surgery, that a compact observation needs a rich governed kind for a typed relation except a provenance link, which is recorded on the page, and that ranking scores are not confidence.
+The bootstrap contract SHALL explain the semantic unit language: observation syntax, categories versus governed kinds, filtered and explained retrieval, canonical typed relations and their review. It SHALL tell agents to mutate one unit structurally rather than by string surgery, that ranking scores are not confidence, and that a compact observation has no `relations:` line: all-provenance links go on the page; others are stored if supported, else need a rich kind or note-level relation.
 
 #### Scenario: Bootstrap covers the whole language
 - **WHEN** a generic agent reads the full bootstrap contract
@@ -308,7 +308,8 @@ The bootstrap contract SHALL explain the semantic unit language: observation syn
 
 #### Scenario: Bootstrap names the provenance exception
 - **WHEN** a generic agent reads how compact observations treat typed relations
-- **THEN** it learns that a link to the Source an observation came from is recorded on the page, and that other typed relations need a rich kind
+- **THEN** it learns that a compact observation has no `relations:` line, that links which are all provenance are recorded on the page, and that other links sent with it are stored where stored links are supported (a store-mode vault)
+- **AND** where they are refused (a file-mode vault), it learns to use a rich kind or a canonical note-level relation
 
 ### Requirement: Compact bootstrap names the route to the next due batch
 

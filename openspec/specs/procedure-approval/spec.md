@@ -178,7 +178,7 @@ The owner SHALL create, edit and retire a procedure through the ordinary writers
 
 ### Requirement: The approvals ledger is authentic and crash-safe
 
-The ledger SHALL hold one file per entry under `_Approvals/<ref>/`, named by its entry id, so that the path names the ref and the entry. Each entry SHALL carry an HMAC over its canonical bytes, which cover every field except the MAC itself, including the schema version and the client label. The key SHALL be one per vault state directory, which the state root keys by the vault's path. The product SHALL generate it, keep it outside the vault in that directory with mode 0600, and serve it on no surface, listing or diagnostic. Nothing that rebuilds, resets, wipes or migrates machine-local state SHALL touch the key. A host that syncs a vault needs the same key, and the owner copies it by hand. A vault that moves to another path on the same host gets a new key, so its entries read foreign until the owner approves each page again.
+The ledger SHALL hold one file per entry under `_Approvals/<ref>/`, named by its entry id, so that the path names the ref and the entry. Each entry SHALL carry an HMAC over its canonical bytes, which cover every field except the MAC itself, including the schema version and the client label. The key SHALL be one per vault state directory, which the state root keys by the vault's path. The product SHALL generate it, keep it outside the vault in that directory with mode 0600, and serve it on no surface, listing or diagnostic. The owner and the rights of the key's file SHALL admit only the account that runs the service; a group that holds no other account, and SYSTEM and Administrators on Windows, do not count as another account. Where that does not hold, the server SHALL change nothing, every approval SHALL read `unapproved`, and the owner's finding and refusal SHALL give the command that repairs the file. Nothing that rebuilds, resets, wipes or migrates machine-local state SHALL touch the key. A host that syncs a vault needs the same key, and the owner copies it by hand. A vault that moves to another path on the same host gets a new key, so its entries read foreign until the owner approves each page again.
 
 The server SHALL write each entry to a temporary name in the same directory. It SHALL then rename the file into place in one step, so that a crash leaves the whole entry or none. A leftover temporary file SHALL never be an entry. The rename is the entry's receipt, and the operation SHALL keep no separate receipt. A reader that runs while an entry is published, or after a crash in that window, SHALL fail closed: it sees the whole entry or none, and a file that it cannot read counts as unreadable for its own ref and reads `unapproved`, never `approved`.
 
@@ -243,6 +243,11 @@ The quarantine step of an `approve` or `revoke` SHALL move the unreadable entry 
 - **WHEN** any surface, listing or diagnostic reports ledger state
 - **THEN** none of them contains the key or a path to it
 - **AND** the key file has mode 0600 in the state root, outside the vault
+
+#### Scenario: The key file's rights are repaired
+- **WHEN** the owner or the rights of the key's file admit another account, for example after a copy by hand
+- **THEN** the pages read `unapproved`, and the owner's finding names the command that makes the file private again
+- **AND** the same approvals read `approved` after the owner runs it
 
 #### Scenario: A vault without the tree has no approvals
 - **WHEN** the vault holds no `_Approvals` tree, on a host that holds an approval key

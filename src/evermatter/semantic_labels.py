@@ -18,8 +18,7 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Any
 
-import yaml
-
+from . import bounded_yaml
 from .vocabulary import registry as vocabulary_registry
 
 
@@ -303,7 +302,7 @@ def pack(registry: LabelRegistry) -> dict[str, LabelDefinition]:
 
 
 def _from_pack(registry: LabelRegistry, text: str) -> dict[str, LabelDefinition]:
-    data = yaml.safe_load(text)
+    data = bounded_yaml.safe_load(text)
     where = f"shipped {registry.section_words} pack"
     entries: dict[str, LabelDefinition] = {}
     spellings: dict[str, str] = {}

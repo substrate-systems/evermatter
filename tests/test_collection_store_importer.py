@@ -1249,9 +1249,9 @@ def test_uncertain_commit_is_settled_once_without_duplicate_effects(store, monke
     mark = writer_lease.mark_active_mutation_committed
     calls = []
 
-    def lose_second_response():
+    def lose_second_response(**options):
         calls.append(1)
-        mark()
+        mark(**options)
         if len(calls) == 2:
             raise ConnectionResetError("response lost after commit")
 

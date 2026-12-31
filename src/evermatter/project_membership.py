@@ -18,24 +18,25 @@ def project_name(value: str) -> str:
 def _names(value: object) -> set[str]:
     """The trimmed, non-blank project names one frontmatter value holds, read item by item at any depth."""
     out: set[str] = set()
-    reading: set[int] = set()
-
-    def add(value: object) -> None:
-        if isinstance(value, str):  # the common case first: one plain project name
-            if name := project_name(value):
-                out.add(name)
-        elif isinstance(value, (list, tuple, set, frozenset)):
-            if id(value) in reading:
-                return
-            reading.add(id(value))
-            for item in value:
-                add(item)
-            reading.discard(id(value))
-        elif value and not isinstance(value, (bool, Mapping)):
-            add(str(value))
-
-    add(value)
+    _add_names(value, out, set())
     return out
+
+
+def _add_names(value: object, out: set[str], reading: set[int]) -> None:
+    """Add the names in ``value`` to ``out``. Not a function inside `_names`: one that calls itself is a reference cycle,
+    and each page read would leave one behind."""
+    if isinstance(value, str):  # the common case first: one plain project name
+        if name := project_name(value):
+            out.add(name)
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        if id(value) in reading:
+            return
+        reading.add(id(value))
+        for item in value:
+            _add_names(item, out, reading)
+        reading.discard(id(value))
+    elif value and not isinstance(value, (bool, Mapping)):
+        _add_names(str(value), out, reading)
 
 
 # A change to this rule (what `all_projects` or `single_project` reads as a page's projects)

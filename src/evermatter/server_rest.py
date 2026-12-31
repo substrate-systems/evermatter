@@ -376,9 +376,15 @@ _OPENAPI_ERROR_SCHEMA = {
             "required": ["label", "address", "vault_id"],
             "additionalProperties": False,
         },
+        # What the server kept of a refused save (`cli_ops._with_kept`).
+        "fate": {"type": "string"},
+        # The kept input's reference, or one word when nothing was kept (`write_intake_kept.mark`).
+        "kept": {"type": ["object", "string"]},
+        "kept_diagnostics": {"type": "object"},
+        "kept_lead": {"type": "string"},
     },
     "required": ["code", "message", "remediation"],
-    "additionalProperties": False,
+    # Open: a refusal adds its own details, such as the values that it accepts (`OpError.details`).
 }
 #: The owner's reporting choice that an outcome reply carries: how the agent tells the person about it.
 _OPENAPI_REPORTING_DETAIL = {"type": "string"}
@@ -445,7 +451,7 @@ def register_rest_facade(
     expose_tier2, rest_commands = _commands()
     surface_descriptor = surface()
 
-    def _rest_principal(request: Request) -> tuple[bool, str | None]:
+    async def _rest_principal(request: Request) -> tuple[bool, str | None]:
         if rest_api_key is not None:
             header = request.headers.get("authorization", "")
             if header.startswith("Bearer "):
@@ -456,9 +462,12 @@ def register_rest_facade(
                     return True, None
                 if upload_tokens.verify(presented, rest_api_key, scope="rest"):
                     return True, None
-        if transfer_config.cf_jwks is not None and not cf_access.from_another_site(request.headers):
-            claims = cf_access.verified_claims(
-                request.headers.get("cf-access-jwt-assertion"),
+        assertion = request.headers.get(cf_access.ASSERTION_HEADER)
+        if transfer_config.cf_jwks is not None and assertion and not cf_access.from_another_site(request.headers):
+            claims = await cf_access.in_thread(
+                request.headers,
+                cf_access.verified_claims,
+                assertion,
                 jwks_client=transfer_config.cf_jwks,
                 team_domain=transfer_config.cf_team,
                 audience=transfer_config.cf_aud,
@@ -481,7 +490,7 @@ def register_rest_facade(
             status_code=status,
         )
 
-    def _rest_gate(request: Request) -> tuple[JSONResponse | None, str | None]:
+    async def _rest_gate(request: Request) -> tuple[JSONResponse | None, str | None]:
         if not rest_enabled:
             return (
                 _rest_err(
@@ -491,7 +500,7 @@ def register_rest_facade(
                 ),
                 None,
             )
-        authorized, principal_scope = _rest_principal(request)
+        authorized, principal_scope = await _rest_principal(request)
         if not authorized:
             # The access log shows only a 401; this line says a credential, a bearer key or an Access assertion, was
             # presented and refused, never its text.
@@ -562,7 +571,7 @@ def register_rest_facade(
             # a local client token; nothing else is accepted there.
             local_grant = local_ingress.current_grant()
             if local_grant is None:
-                gate, principal_scope = _rest_gate(request)
+                gate, principal_scope = await _rest_gate(request)
                 if gate is not None:
                     await run_in_threadpool(_observe_rest, _cmd.name, outcome="refused")
                     return gate
@@ -1125,6 +1134,7 @@ def register_rest_facade(
                             "content": {"application/json": {"schema": success_schema}},
                         },
                         "400": _OPENAPI_ERROR_RESPONSE,
+                        "404": _OPENAPI_ERROR_RESPONSE,
                         "409": _OPENAPI_ERROR_RESPONSE,
                         "401": {"description": "missing/invalid API key"},
                         "503": {

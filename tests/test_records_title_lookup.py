@@ -30,6 +30,7 @@ from evermatter.collection_store import (
 from evermatter.collection_store.native_operands import scalar_operand
 from evermatter.collection_store.query_indexes import folded_index
 from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import runtime as query_runtime
 from evermatter.query_engine.runtime import QueryLimits
 
 TWIN = "6f1c2d01-5c0f-4f8e-9a51-4a438d0b6b4a"
@@ -83,6 +84,12 @@ def owner():
         yield
 
 
+@pytest.fixture(autouse=True)
+def declared_indexes_only(monkeypatch):
+    """These cases pin the declared lookup, including coverage with the name index switched off."""
+    monkeypatch.setenv("EVERMATTER_RECALL_ROW_NAMES", "off")
+
+
 def test_exact_namesakes_keep_provenance_and_resume_across_collections(store):
     create(store, CID, "Archive")
     create(store, TWIN, "Editions")
@@ -111,6 +118,21 @@ def dated(store, monkeypatch, extra=""):
     store.append_record(CID, item={"work_name": TITLE, "edition": "First", "reprint_on": "2099-02-10"},
                         why="Catalogue a work")
     monkeypatch.setattr(record_currency, "_now", lambda: dt.datetime.fromisoformat("2099-03-01T12:00:00+00:00"))
+
+
+def test_the_proof_before_release_has_a_cpu_budget_of_its_own(store, monkeypatch):
+    """Defect: search and proof each check every collection, and on one shared budget the found title was refused."""
+    create(store, CID, "Shelf")
+    add(store, CID, "one")
+    certify, passes = title_lookup._scope, []
+
+    def costly(*args):
+        passes.append(query_runtime.current_deadline().charge_cpu(600))
+        return certify(*args)
+
+    monkeypatch.setattr(title_lookup, "_scope", costly)
+    assert [row["title"] for row in lookup(store)["matches"]] == [TITLE]
+    assert len(passes) == 2
 
 
 def test_a_match_says_when_its_row_last_changed_and_that_its_date_passed_since(store, monkeypatch):

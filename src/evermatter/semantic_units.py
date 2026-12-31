@@ -9,15 +9,17 @@ from __future__ import annotations
 
 import bisect
 import datetime as dt
+import functools
 import hashlib
 import json
 import re
 import unicodedata
 from collections.abc import Callable, Collection, Iterable, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from decimal import Decimal
+from operator import attrgetter
 from types import MappingProxyType
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, NamedTuple, TypeVar
 from urllib.parse import quote
 
 from markdown_it import MarkdownIt
@@ -45,17 +47,22 @@ _CATEGORY_SEPARATORS_RE = re.compile(r"[\s_-]+")
 _ANCHOR_ID = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?"
 _ANCHOR_RE = re.compile(rf"(?:^|[ \t])\^(?P<anchor>{_ANCHOR_ID})$")
 _UNIT_IDENTITY_RE = re.compile(r"unit-[0-9a-f]{64}")
-_TRAILING_TAG_RE = re.compile(r"(?:^|[ \t])#(?P<tag>[^\s#]+)$")
 _RICH_METADATA_RE = re.compile(
-    r"^\s*[-*+]\s+(?P<key>[A-Za-z0-9 _-]+)\s*:", re.IGNORECASE
+    # As `semantic_blocks._METADATA_RE` reads a key, and other white space may stand before the colon.
+    r"^\s*[-*+]\s+(?P<key>(?! )[A-Za-z0-9 _-]++| (?=[^\S ]*+:))\s*+:", re.IGNORECASE
 )
 _TASK_LABELS = frozenset({"", " ", "x", "X", "-"})
 # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _IDENTITY_SCHEMA = "exomem.semantic-unit.identity.v1"
 # This version describes retained parser facts, independently of selected vocabulary.
 STRUCTURAL_FORMAT = 1
-#: The most categories one unit carries. A bound on what one line may claim, not vocabulary.
-MAX_CATEGORIES = 8
+#: The most categories one unit carries. A bound on what one line may claim, not vocabulary: it only
+#: stops a runaway list, so normal use never meets it. It is fixed, not a setting, and enters no page
+#: generation or registry identity. A store records the limit its rows were derived under and derives
+#: again the pages that hold a longer list than that (`holds_longer_category_list`).
+MAX_CATEGORIES = 32
+#: The limit before it rose to `MAX_CATEGORIES`: what a store or catalogue that records none derived under.
+EARLIER_MAX_CATEGORIES = 8
 
 #: Governed rich unit-metadata keys this module parses, validates, and projects.
 GOVERNED_UNIT_METADATA_KEYS = semantic_blocks.GOVERNED_UNIT_METADATA_KEYS
@@ -268,6 +275,11 @@ class SemanticUnit:
             # a hit omits what it has nothing to say about.
             **{key: getattr(self, key) for key in GOVERNED_UNIT_METADATA_KEYS},
         }
+
+
+_UNIT_FIELDS = tuple(item.name for item in fields(SemanticUnit))
+_unit_values = attrgetter(*_UNIT_FIELDS)
+_UNIT_SETTERS = tuple(getattr(SemanticUnit, name).__set__ for name in _UNIT_FIELDS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -496,8 +508,7 @@ class SemanticUnitDocument:
         }
 
 
-@dataclass(frozen=True, slots=True)
-class _SourceLine:
+class _SourceLine(NamedTuple):
     number: int
     text: str
     start_offset: int
@@ -545,8 +556,14 @@ class StructuralOccurrence:
 def occurrence_key(form: str, span: SourceSpan, source_hash: str) -> str:
     """Bind an internal occurrence to parser-owned coordinates and exact source."""
     # This closed protocol distinguishes candidate identity from public unit refs.
-    payload = [STRUCTURAL_FORMAT, form, span.start_offset, span.end_offset, source_hash]
-    return "occurrence:" + hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
+    # The text is the compact JSON of a list. No value in it needs an escape: `form` is a word of the parser's.
+    payload = f'[{STRUCTURAL_FORMAT},"{form}",{span.start_offset},{span.end_offset},"{source_hash}"]'
+    return "occurrence:" + hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _emits_a_unit(item: Any) -> bool:
+    """The parser never emits a level-one or non-substantive rich unit."""
+    return item.heading.level > 1 and bool(item.heading.substantive_body)
 
 
 def structural_occurrences(candidates: SemanticUnitCandidates) -> tuple[StructuralOccurrence, ...]:
@@ -556,9 +573,7 @@ def structural_occurrences(candidates: SemanticUnitCandidates) -> tuple[Structur
             occurrence_key("rich", item.span, item.source_hash), "rich", item.span,
             item.source_hash, item.heading.body, item.category_raw, item.category_key,
             item.heading.title, item.heading.metadata.get("id"), item.heading.metadata,
-        ) for item in candidates.rich
-        # The parser never emits a level-one or non-substantive rich unit.
-        if item.heading.level > 1 and item.heading.substantive_body
+        ) for item in candidates.rich if _emits_a_unit(item)
     )
     compact = (
         StructuralOccurrence(
@@ -572,7 +587,11 @@ def structural_occurrences(candidates: SemanticUnitCandidates) -> tuple[Structur
 
 def candidate_occurrence_keys(candidates: SemanticUnitCandidates) -> frozenset[str]:
     """Keep the neutral sidecar identities without retaining their text."""
-    return frozenset(occurrence.key for occurrence in structural_occurrences(candidates))
+    return frozenset((
+        *(occurrence_key("rich", item.span, item.source_hash)
+          for item in candidates.rich if _emits_a_unit(item)),
+        *(occurrence_key(item.form, item.span, item.source_hash) for item in candidates.compact),
+    ))
 
 
 @dataclass(frozen=True, slots=True)
@@ -1080,7 +1099,7 @@ def canonicalize_category(raw: str) -> str:
     if not _is_valid_category(category):
         raise ValueError(
             "category must start with a Unicode letter, contain only letters, "
-            "digits, spaces, underscores, or hyphens, and be at most 64 codepoints"
+            f"digits, spaces, underscores, or hyphens, and be at most {CATEGORY_MAX_CHARS} codepoints"
         )
     normalized = unicodedata.normalize("NFKC", category).casefold()
     return _CATEGORY_SEPARATORS_RE.sub("_", normalized).strip("_")
@@ -1129,6 +1148,30 @@ def parse_categories(raw: str) -> tuple[tuple[str, str], ...]:
             raise CategoryListError("duplicate_category", key, f"category {key!r} is listed twice")
         seen.add(key)
     return pairs
+
+
+def holds_longer_category_list(text: str, limit: int) -> bool:
+    """Whether ``text`` may hold a category list of more than ``limit`` comma-separated elements.
+
+    A text pre-scan for the pages that a raised limit derives again. It reads the two forms that
+    `parse_categories` reads: the bracketed list of a compact unit line and the `category` row of a
+    rich unit block. It never misses such a list; it may keep a page whose list the parser rejects for
+    another reason or that sits in a fence, which only costs that page one more derivation.
+    """
+    if text.count(",") < limit:
+        return False
+    for line in text.splitlines():
+        compact = _COMPACT_RE.match(line)
+        if compact is not None:
+            listed = compact.group("label")
+        else:
+            row = semantic_blocks.METADATA_ROW_RE.match(line)
+            if row is None or semantic_blocks.normalize_label(row.group(1)) != "category":
+                continue
+            listed = row.group(2)
+        if listed.count(",") >= limit:
+            return True
+    return False
 
 
 def render_categories(keys: Iterable[str]) -> str:
@@ -1302,10 +1345,12 @@ def _is_task_item(text: str) -> bool:
 
 
 def _says_more_than_links(text: str, links: Iterable[re.Match[str]]) -> bool:
-    rest = list(text)
+    done = 0
     for link in links:
-        rest[link.start() : link.end()] = " " * (link.end() - link.start())
-    return any(char.isalnum() for char in rest)
+        if any(char.isalnum() for char in text[done : link.start()]):
+            return True
+        done = link.end()
+    return any(char.isalnum() for char in text[done:])
 
 
 def apply_splices(text: str, splices: Iterable[tuple[int, int, str]]) -> str:
@@ -1319,25 +1364,22 @@ def fingerprint_semantic_unit(
     unit: SemanticUnit,
     *,
     occurrence: int | None = None,
+    signature: str | None = None,
 ) -> str:
-    """Return the versioned authored-state fingerprint for one semantic unit."""
-    signature = _semantic_unit_signature(unit)
-    payload: dict[str, Any] = {
-        "schema": _IDENTITY_SCHEMA,
-        "signature": signature,
-    }
+    """Return the versioned authored-state fingerprint for one semantic unit.
+
+    A caller that already holds the `_stable_json` of the unit's `_semantic_unit_signature` passes it on.
+    """
+    if signature is None:
+        signature = _stable_json(_semantic_unit_signature(unit))
     if unit.anchor:
-        payload.update({"binding": "anchor", "anchor": unit.anchor})
+        binding = f'"anchor":{_stable_json(unit.anchor)},"binding":"anchor"'
     else:
         if occurrence is None or occurrence < 1:
             raise ValueError("anonymous semantic-unit occurrence must be at least 1")
-        payload.update({"binding": "anonymous", "occurrence": occurrence})
-    encoded = json.dumps(
-        payload,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
+        binding = f'"binding":"anonymous","occurrence":{occurrence}'
+    # The `_stable_json` of the whole payload, whose keys are in this order, so the signature is encoded once.
+    encoded = f'{{{binding},"schema":"{_IDENTITY_SCHEMA}","signature":{signature}}}'
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
@@ -1368,8 +1410,10 @@ def parse_semantic_units(
         if parent_ref != structured_collections._profile_item_ref(profile, collection_id, key):  # noqa: SLF001
             raise ValueError("native row parent identity is invalid")
         effective_parent_ref = parent_ref
-    lines = _source_lines(source)
-    line_by_number = {line.number: line for line in lines}
+    line_by_number: dict[int, _SourceLine] = {}
+    if candidates is None or candidates.rich:  # Only a heading's block asks for a line by its number.
+        lines = _source_lines(source)
+        line_by_number = {line.number: line for line in lines}
     if candidates is None:
         candidates = _scan_semantic_units(
             source, lines, line_by_number, path=source_path,
@@ -1439,7 +1483,7 @@ def parse_semantic_units(
         candidates.note_relations,
         relation_types=(
             relation_registry.keys | frozenset(relation_registry.aliases)
-            if relation_registry is not None
+            if relation_registry is not None and candidates.note_relations.candidates
             else None
         ),
         retain_unknown=retain_unknown_relations,
@@ -1492,10 +1536,12 @@ def parse_semantic_units(
             extras = _extra_category_resolutions(
                 unit.categories, language=language_registry, project=project, page_type=page_type,
             )
-            resolved_units.append(replace(
-                unit, category=resolved_category,
-                extra_categories=_resolved_keys(extras, unit.categories),
-            ))
+            extra_categories = _resolved_keys(extras, unit.categories)
+            # Most categories resolve to themselves; the identity binding below copies every unit anyway.
+            resolved_units.append(
+                unit if (unit.category, unit.extra_categories) == (resolved_category, extra_categories)
+                else _with_plain_fields(unit, category=resolved_category, extra_categories=extra_categories)
+            )
             if not validate:
                 continue
             for each in (resolution, *extras):
@@ -1772,6 +1818,20 @@ def _bind_identities(
     return bound
 
 
+def _with_plain_fields(unit: SemanticUnit, **changes: Any) -> SemanticUnit:
+    """`replace` for values that `SemanticUnit.__post_init__` leaves as they are.
+
+    A build of the corpus binds every unit of the vault, and normalising the other fields a second time was a
+    large part of its time.
+    """
+    bound = object.__new__(SemanticUnit)
+    for assign, value in zip(_UNIT_SETTERS, _unit_values(unit), strict=True):
+        assign(bound, value)
+    for name, value in changes.items():
+        object.__setattr__(bound, name, value)
+    return bound
+
+
 def _bind_unit_identities(
     units: list[SemanticUnit],
     *,
@@ -1783,20 +1843,23 @@ def _bind_unit_identities(
     for unit in units:
         if unit.anchor:
             anchor_groups.setdefault(unit.anchor, []).append(unit)
+    signatures = [_stable_json(_semantic_unit_signature(unit)) for unit in units]
     bindings = _bind_identities(
         [
             (
                 unit.anchor,
-                _stable_json(_semantic_unit_signature(unit)),
-                lambda occurrence, unit=unit: fingerprint_semantic_unit(unit, occurrence=occurrence),
+                signature,
+                lambda occurrence, unit=unit, signature=signature: fingerprint_semantic_unit(
+                    unit, occurrence=occurrence, signature=signature,
+                ),
             )
-            for unit in units
+            for unit, signature in zip(units, signatures, strict=True)
         ],
         parent_ref=parent_ref,
     )
     bound = [
-        replace(unit, parent_ref=parent_ref, unit_ref=unit_ref, fingerprint=fingerprint,
-                occurrence=occurrence)
+        _with_plain_fields(unit, parent_ref=parent_ref, unit_ref=unit_ref, fingerprint=fingerprint,
+                           occurrence=occurrence)
         for unit, (unit_ref, fingerprint, occurrence) in zip(units, bindings, strict=True)
     ]
 
@@ -1866,13 +1929,11 @@ def _normalize_authored_text(value: str) -> str:
     return str(value).replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
+_STABLE_JSON = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
 def _stable_json(value: Any) -> str:
-    return json.dumps(
-        value,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
+    return _STABLE_JSON.encode(value)
 
 
 def fingerprint_bound_parent(reference: str) -> str | None:
@@ -2088,9 +2149,9 @@ def _take_context(value: str) -> tuple[str, str | None]:
 
     depth = 0
     for index in range(len(stripped) - 1, -1, -1):
-        if _is_escaped(stripped, index):
-            continue
         char = stripped[index]
+        if char not in "()" or _is_escaped(stripped, index):
+            continue
         if char == ")":
             depth += 1
         elif char == "(":
@@ -2105,20 +2166,27 @@ def _take_context(value: str) -> tuple[str, str | None]:
 
 
 def _take_tags(value: str) -> tuple[str, tuple[str, ...]]:
-    remaining = value.rstrip()
+    """The text before the tags that end `value`, and those tags, read from the end in one pass."""
+    end = len(value.rstrip())
     reversed_tags: list[str] = []
-    while match := _TRAILING_TAG_RE.search(remaining):
-        tag = match.group("tag")
-        if not _is_valid_tag(tag):
+    while (mark := value.rfind("#", 0, end)) >= 0:
+        tag = value[mark + 1 : end]
+        if not _is_valid_tag(tag) or mark and value[mark - 1] not in " \t":
             break
         reversed_tags.append(tag)
-        remaining = remaining[: match.start()].rstrip()
+        end = mark
+        while end and value[end - 1].isspace():
+            end -= 1
     reversed_tags.reverse()
-    return remaining, tuple(reversed_tags)
+    return value[:end], tuple(reversed_tags)
+
+
+#: The most code points of a category label.
+CATEGORY_MAX_CHARS = 64
 
 
 def _is_valid_category(value: str) -> bool:
-    if not value or len(value) > 64 or not value[0].isalpha():
+    if not value or len(value) > CATEGORY_MAX_CHARS or not value[0].isalpha():
         return False
     return all(
         char.isalpha()
@@ -2771,7 +2839,9 @@ def _compact_diagnostic(
     )
 
 
+@functools.lru_cache(maxsize=1)
 def _source_lines(source: str) -> tuple[_SourceLine, ...]:
+    """The lines of one body. The scan and the parse of a page read the same body one after the other."""
     lines: list[_SourceLine] = []
     offset = 0
     for number, raw_line in enumerate(source.splitlines(keepends=True), start=1):

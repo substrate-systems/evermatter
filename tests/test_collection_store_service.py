@@ -13,17 +13,23 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import contextvars
 import datetime as dt
 import functools
+import gc
 import hashlib
 import io
 import json
+import multiprocessing
 import os
+import re
 import shutil
 import sqlite3
 import threading
 import time
 import uuid
+import weakref
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -64,10 +70,13 @@ from evermatter import (
     published_admission,
     record_governance,
     records,
+    request_side,
     reserved_paths,
+    save_answer,
     semantic_contract,
     state_migration,
     vault,
+    write_intake,
     writer_lease,
 )
 from evermatter import structured_collections as collections
@@ -90,7 +99,7 @@ from evermatter.collection_store import (
 from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.collection_store.query_indexes import folded_index
 from evermatter.collection_store.writer import CollectionWriter
-from evermatter.governance import connector_boundary, egress
+from evermatter.governance import artifact_census, connector_boundary, egress
 from evermatter.governance.principal import (
     RequestPrincipal,
     local_owner_principal,
@@ -1479,6 +1488,16 @@ def routed(root):
     return {entry["collection_id"] for entry in json.loads(authority.read_marker(root))["collections"]}
 
 
+def _until_routed(root, collection=DAILY, seconds=10):
+    """Wait until the cutover of the pending create is over, then check that the marker names its collection.
+
+    The cutover replaces the marker before it clears the intent, both under the vault boundary. A test thread does
+    not hold it, and a read during the replacement is refused with IDENTITY_CHANGED, so it waits on the intent.
+    """
+    _until(lambda: authority.PENDING_CREATE not in store_meta(root), seconds=seconds)
+    assert collection in routed(root)
+
+
 def installed(root, sql):
     """Rows of the installed vault replica, read without writing beside it."""
     with closing(sqlite3.connect(f"{replica.replica_path(root).as_uri()}?mode=ro&immutable=1", uri=True)) as copy:
@@ -1611,7 +1630,7 @@ def test_a_routine_create_cuts_over_while_requests_never_stop(service, monkeypat
         _until(covered, seconds=15)
         # A starved tick waits out another thread's hold of the vault boundary for one mutation timeout at most;
         # the bound leaves a loaded host room past that.
-        _until(lambda: DAILY in routed(root) and authority.PENDING_CREATE not in store_meta(root), seconds=15)
+        _until_routed(root, seconds=15)
         assert append(root, DAILY, "Daily row")["outcome"] == "committed"
     finally:
         stop.set()
@@ -1663,7 +1682,7 @@ def test_a_routine_create_whose_cutover_fails_retries_at_its_fixed_interval_even
     monkeypatch.setattr(admission, "cut_over_local", borrowed)
     _until(lambda: len(busy) >= 3, seconds=20)
     monkeypatch.setattr(admission, "cut_over_local", cut_over)
-    _until(lambda: DAILY in routed(root) and authority.PENDING_CREATE not in store_meta(root), seconds=20)
+    _until_routed(root, seconds=20)
     failed = attempts[first:]
     assert all(later - earlier >= retry for earlier, later in zip(failed, failed[1:], strict=False)), failed
     assert all(later - earlier < retry for earlier, later in zip(busy, busy[1:], strict=False)), busy
@@ -1835,7 +1854,7 @@ def test_a_routine_create_stays_committed_and_cuts_over_beside_a_read(service, m
     assert operational(created)["status"] == "committed"
     assert "need not be sent again" in created["warnings"][0], created["warnings"]
     late[0] = False
-    _until(lambda: DAILY in routed(root) and authority.PENDING_CREATE not in store_meta(root), seconds=30)
+    _until_routed(root, seconds=30)
     assert "COLLECTION_STORE_BUSY" not in cutovers, cutovers
     assert append(root, DAILY, "Daily row")["outcome"] == "committed"
 
@@ -1855,7 +1874,7 @@ def test_a_late_attempt_is_skipped(service, monkeypatch):
     assert operational(created)["status"] == "committed"
     assert created["warnings"][0].startswith("collection_publication_pending")
     assert attempts == []
-    _until(lambda: DAILY in routed(root))  # the publisher and the store thread finish it
+    _until_routed(root)  # the publisher and the store thread finish it
 
 
 def test_a_second_create_waits_for_the_first(service, monkeypatch):
@@ -1876,7 +1895,7 @@ def test_a_second_create_waits_for_the_first(service, monkeypatch):
     assert store_meta(root)[authority.PENDING_CREATE] == intent
     assert store_meta(root)[schema.META_COMMIT_SEQ] == head
     copies.release()
-    _until(lambda: DAILY in routed(root))
+    _until_routed(root)
 
 
 def wait_warning(answer):
@@ -1915,7 +1934,7 @@ def test_a_pending_create_names_the_wait_that_its_collection_refuses_with(servic
         assert names_its_refusal(wait_warning(answer), refusal.value)
     monkeypatch.setattr(admission, "_require_create_file_ownership", check)
     waiting[0] = False
-    _until(lambda: DAILY in routed(root), seconds=60)
+    _until_routed(root, seconds=60)
 
 
 def test_a_cutover_failure_after_its_create_finished_does_not_reach_the_next_create(service, monkeypatch):
@@ -1945,7 +1964,7 @@ def test_a_cutover_failure_after_its_create_finished_does_not_reach_the_next_cre
     assert "COLLECTION_STORE_BUSY" in wait_warning(created)
     refused(lambda: append(root, WEEKLY, "Weekly row"), "COLLECTION_STORE_BUSY")
     late[0] = waiting[0] = False
-    _until(lambda: WEEKLY in routed(root), seconds=60)
+    _until_routed(root, WEEKLY, seconds=60)
 
 
 def test_a_large_store_publishes_past_the_request_deadline(service, monkeypatch):
@@ -1972,8 +1991,7 @@ def test_a_large_store_publishes_past_the_request_deadline(service, monkeypatch)
     late[0] = False
     skew[0] = 31.0
 
-    # The cutover names the collection in the marker, then clears the intent in its next transaction.
-    _until(lambda: DAILY in routed(root) and authority.PENDING_CREATE not in store_meta(root))
+    _until_routed(root)
 
     skew[0] = 0.0
     assert append(root, DAILY, "Daily row")["outcome"] == "committed"
@@ -2010,7 +2028,7 @@ def test_a_replica_that_does_not_cover_the_create_leaves_the_marker(service, mon
     assert authority.PENDING_CREATE in store_meta(root)
     assert schema.META_REPLICA_DIVERGENCE not in store_meta(root)
     installed[0] = covering
-    _until(lambda: DAILY in routed(root))
+    _until_routed(root)
 
 
 def test_a_restart_with_a_pending_create_readmits_and_finishes(service, monkeypatch):
@@ -2034,7 +2052,7 @@ def test_a_restart_with_a_pending_create_readmits_and_finishes(service, monkeypa
         assert DAILY not in routed(root)
         late[0] = False
         copies.release()
-        _until(lambda: DAILY in routed(root))
+        _until_routed(root)
         assert append(root, DAILY, "Daily row")["outcome"] == "committed"
     finally:
         copies.release()
@@ -2074,7 +2092,7 @@ def test_repeated_stopped_copies_leave_no_kept_workspace(service, monkeypatch):
             restarted = Service(root, writer_lease.start_server_lifecycle())
             cleanup.callback(restarted.stop)
             _until(lambda: stopped, seconds=60)
-        _until(lambda: DAILY in routed(root), seconds=30)
+        _until_routed(root, seconds=30)
         workspace = replica.replica_path(root).parent
         assert not [entry.name for entry in workspace.iterdir() if entry.name.startswith(replica.WORKSPACE_PREFIX)]
         assert schema.META_REPLICA_PUBLICATION_HELD not in store_meta(root)
@@ -2192,10 +2210,11 @@ def test_a_resent_create_does_not_hold_the_vault(service, monkeypatch):
     assert operational(create_daily(root, **request))["status"] == "committed"
     _until(lambda: copies.held() == 1)
     attempts, walks = [], []
-    publish, walk = admission._publish_current_epoch, chain.verify_store_chain
+    publish, walk = admission._publish_current_epoch, chain.verify_store_chain_range
     monkeypatch.setattr(admission, "_publish_current_epoch",
                         lambda *args, **kwargs: attempts.append(1) or publish(*args, **kwargs))
-    monkeypatch.setattr(chain, "verify_store_chain", lambda *args, **kwargs: walks.append(1) or walk(*args, **kwargs))
+    monkeypatch.setattr(chain, "verify_store_chain_range",
+                        lambda *args, **kwargs: walks.append(1) or walk(*args, **kwargs))
 
     resent = create_daily(root, "daily-create-resent", **request)
 
@@ -2294,8 +2313,7 @@ def test_an_adopter_finishes_a_routine_create(service, monkeypatch, tmp_path, lo
     adopter = adopt()
     try:
         _until(lambda: adopter.manager.status().get("collection_store", {}).get("status") == "admitted", seconds=60)
-        # The cutover names the collection in the marker before it clears the intent.
-        _until(lambda: DAILY in routed(root) and authority.PENDING_CREATE not in store_meta(root))
+        _until_routed(root, seconds=60)
         assert append(root, DAILY, "Daily row")["outcome"] == "committed"
     finally:
         adopter.stop(deadline=time.monotonic() + 60)
@@ -3597,7 +3615,8 @@ def test_a_queued_records_read_times_out_while_checkout_is_still_held(service, m
 
     @contextmanager
     def pause_checkout(*args, **kwargs):
-        if threading.current_thread() is server.thread and not entered_checkout.is_set():
+        # A tick of the store thread checks out too, and runs no request.
+        if threading.current_thread() is server.thread and server._running is not None and not entered_checkout.is_set():
             entered_checkout.set()
             assert release_checkout.wait(5)
         with checkout(*args, **kwargs) as store:
@@ -5595,6 +5614,46 @@ def test_a_row_whose_claim_stays_unread_passes_no_queued_row(service, monkeypatc
         write_intake.stop(root)
 
 
+@pytest.mark.parametrize("unread", ["completed_claim", "earlier_attempt_committed"])
+def test_a_create_is_saved_once_when_its_earlier_claim_cannot_be_read(service, monkeypatch, unread):
+    """Defect: a create reads its earlier claim before it is sent. A store that could not show the claim in time ended
+    the save in a bare error, and nothing was saved. The save goes on, and the same call again saves nothing more."""
+    root, failed = service.root, []
+    store = writer_lease.get_manager().idempotency
+    read = getattr(store, unread)
+
+    def too_late(*args, **kwargs):
+        if not failed:
+            failed.append(unread)
+            raise TimeoutError("the original mutation claim could not be checked in time")
+        return read(*args, **kwargs)
+
+    def create():
+        return call(root, "record_memory", action="create", manifest_path="Knowledge Base/Records/Health/Daily/_collection.md",
+                    manifest_text=DAILY_TEXT, why="summary", response_detail="full", idempotency_key="unread-claim")
+
+    monkeypatch.setattr(store, unread, too_late)
+    assert operational(create())["status"] == "committed"
+    assert failed == [unread]
+    listed = _collections(root)
+    create()
+    assert _collections(root) == listed and DAILY in listed
+
+
+def test_a_row_sent_again_is_answered_when_the_time_of_its_landing_cannot_be_read(service, monkeypatch):
+    """Defect: a row that had landed was answered with a bare error when a busy store could not show when it landed."""
+    root = service.root
+    monkeypatch.setattr(writer_lease, "_FOREGROUND_CLAIM_READ_SECONDS", 0.0)
+
+    def append():
+        return call(root, "record_memory", action="append", collection=CID, item={"title": "Unread claim"},
+                    why="record the row", idempotency_key="unread-claim")
+
+    assert append()["outcome"] == "committed"
+    append()
+    assert titles(root, CID) == ["Canonical", "Unread claim"]
+
+
 def test_a_save_the_intake_cannot_queue_waits_out_long_store_work_and_commits(service, monkeypatch):
     """Only the caller can retry a save that the intake never queues, here one with no idempotency identity. A busy
     answer at the intake wait, while the store thread runs other work, would lose a save that lands a moment later."""
@@ -5665,6 +5724,83 @@ def _incident_guards(root):
     view = call(root, "record_memory", action="query", collection=INCIDENT_LOG)
     (record,) = view["rows"]
     return {"expected_container_hash": view["snapshot"], "expected_item_version": record["item_version"]}
+
+
+@pytest.mark.parametrize("queued", [True, False], ids=["queued", "sent again"])
+def test_a_refused_row_whose_held_copy_is_not_published_is_never_called_saved(service, monkeypatch, queued):
+    """The commit of a refused row stores its held copy alone, so a failure after it proves no save."""
+    from evermatter import write_intake
+    from evermatter.collection_store import authority
+
+    root, eligible, refused = service.root, authority.projection_eligible, []
+
+    def refuse_once(writer, projection):
+        batch = writer._publication
+        if batch is not None and batch.committed and batch.business_started and not refused:
+            refused.append(projection["kind"])
+            raise OpError("WRITER_COORDINATOR_UNAVAILABLE", "the coordinator did not answer")
+        return eligible(writer, projection)
+
+    monkeypatch.setattr(commands, "declared_refusal_before_queueing", lambda *_args, **_kwargs: None)
+    row = {"action": "append", "collection": CID, "item": {"title": "Held", "count": "invalid"}, "why": "keep it",
+           "idempotency_key": "held-row"}
+    try:
+        if queued:
+            with _store_thread_held_with_intake_on(service, monkeypatch):
+                receipt = call(root, "record_memory", **row)
+                assert receipt["state"] == "queued"
+                monkeypatch.setattr(authority, "projection_eligible", refuse_once)
+            found = lambda: write_intake.read(root, ref=receipt["queued_write"]["ref"])["queued_write"]  # noqa: E731
+            _until(lambda: found()["state"] in ("applied", "failed"))
+            assert found()["state"] == "failed"
+            error = found()["error"]
+        else:
+            monkeypatch.setattr(authority, "projection_eligible", refuse_once)
+            with pytest.raises(OpError) as first:
+                call(root, "record_memory", **row)
+            assert first.value.as_public_dict().get("committed") is not True
+            with pytest.raises((OpError, collections.CollectionError)) as again:
+                call(root, "record_memory", **row)
+            error = again.value.as_public_dict()
+    finally:
+        write_intake.stop(root)
+    assert refused == ["held"]
+    assert error["code"] == "SCHEMA_FIELD_TYPE" and error["held"]["held_id"]
+    assert titles(root, CID) == ["Canonical"]
+
+
+@pytest.mark.parametrize("code", ["MUTATION_BUSY", "WRITER_COORDINATOR_UNAVAILABLE"])
+def test_a_queued_row_whose_files_are_refused_after_its_commit_is_saved_once(service, monkeypatch, code):
+    """The collection's natural key is not filled in, so only the save's own identity can show that the row is there."""
+    from evermatter import write_intake
+    from evermatter.collection_store import views
+
+    root, loose = service.root, "7c0e5d3a-1f0b-4c57-9f7e-2b9a7f0c4d11"
+    text = manifest_text().replace("title: Work", "title: Loose").replace("natural_key: [title]", "natural_key: [count]")
+    call(root, "record_memory", action="create", manifest_path="Knowledge Base/Records/Loose/_collection.md",
+         manifest_text=sqlite_text(text.replace(CID, loose)), why="test")
+    before, publish, refused = titles(root, loose), views.PublicationBatch.publish, []
+
+    def refuse_once(batch):
+        if batch.business_started and not refused:
+            refused.append(code)
+            raise OpError(code, "the files could not be published")
+        return publish(batch)
+
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch):
+            receipt = call(root, "record_memory", action="append", collection=loose, item={"title": "Queued row"},
+                           why="record the row", idempotency_key="queued-row")
+            assert receipt["state"] == "queued"
+            monkeypatch.setattr(views.PublicationBatch, "publish", refuse_once)
+        state = lambda: write_intake.read(root, ref=receipt["queued_write"]["ref"])["queued_write"]["state"]  # noqa: E731
+        _until(lambda: state() in ("applied", "failed"))
+        assert refused == [code]
+        assert sorted(titles(root, loose)) == sorted([*before, "Queued row"]), state()
+        assert state() == "applied"
+    finally:
+        write_intake.stop(root)
+
 
 
 @pytest.mark.parametrize("service", [pytest.param(INCIDENT_TEXT, id="incident-log")], indirect=True)
@@ -6130,8 +6266,9 @@ def test_a_committed_active_add_without_the_parent_its_kind_requires_is_refused_
         service, monkeypatch):
     """Defect (2026-12-18): a committed, active item of a kind that takes a parent, sent with no parent while another
     save was open, came back "Queued, not saved yet" and failed at its replay with INVALID_PLAN_RELATION. The kind's
-    parent rule and the add's own values decide that, so it is refused at once; the same add that names a parent
-    still queues, because a save already open may create that parent."""
+    parent rule and the add's own values decide that, so it is refused at once, and so is a parent that is
+    not spelled as a reference; the same add that refers to a parent still queues, because a save already open may
+    create that parent."""
     from evermatter import write_intake
 
     root = service.root
@@ -6142,6 +6279,8 @@ def test_a_committed_active_add_without_the_parent_its_kind_requires_is_refused_
     with pytest.raises(OpError) as direct:
         call(root, "plan_memory", **add)
     assert direct.value.code == "INVALID_PLAN_RELATION"
+    with pytest.raises(OpError, match="parent must be a Planning reference") as by_name:
+        call(root, "plan_memory", **{**add, "item": {**add["item"], "parent": "platform"}})
     try:
         with _store_thread_held_with_intake_on(service, monkeypatch):
             first = _busy_call(root, "plan_memory", "principal:session-a", action="add", collection=RELEASE_PLAN,
@@ -6153,8 +6292,11 @@ def test_a_committed_active_add_without_the_parent_its_kind_requires_is_refused_
             assert "takes an active parent of kind" in refused.value.message
             assert [item["ref"] for item in _queue_listing(root)] == [first["queued_write"]["ref"]]
 
+            with pytest.raises(OpError) as misspelled:
+                _busy_call(root, "plan_memory", "principal:session-b", **{**add, "item": {**add["item"], "parent": "platform"}})
+            assert (misspelled.value.code, misspelled.value.message) == (by_name.value.code, by_name.value.message)
             named = _busy_call(root, "plan_memory", "principal:session-b",
-                               **{**add, "item": {**add["item"], "parent": "platform"}})
+                               **{**add, "item": {**add["item"], "parent": f"evermatter://plan/{RELEASE_PLAN_ID}/{uuid.uuid4()}"}})
             assert named["state"] == "queued"
     finally:
         write_intake.stop(root)
@@ -7742,3 +7884,492 @@ def test_a_write_that_records_source_dependencies_waits_for_a_read_beside_the_st
 
     assert asked and all(asked), "the write never asked for its Source metadata"
     assert result["outcome"] == "committed"
+
+
+# --- the walk for file declarations and the chain proofs of a routine create ---------------------------------------
+
+STARTS_FROM_A_ROW = {"action": "append", "collection": "Walks", "item": {"title": "Ridge path"}, "why": "row",
+                     "new_collection": {"natural_key": ["title"]}, "response_detail": "full"}
+
+
+def _create_from_a_row(root):
+    return call(root, "record_memory", **STARTS_FROM_A_ROW)
+
+
+def _create_a_plan(root):
+    text = sqlite_text(manifest_text("planning").replace(CID, WEEKLY).replace("title: Work", "title: Release"))
+    return call(root, "plan_memory", action="create", manifest_path=manifest_path("planning").replace("Work", "Release"),
+                manifest_text=text, why="summary", response_detail="full")
+
+
+ROUTINE_CREATES = {"records": create_daily, "plans": _create_a_plan, "first row": _create_from_a_row}
+
+
+def file_walks(monkeypatch, root):
+    """Each walk of the managed folder: whether the store thread ran it, and whether it ran under the boundary."""
+    walks, walk = [], artifact_census.vault_listing
+
+    def counted(*args, **kwargs):
+        walks.append((runtime.on_store_thread(root), mutation_lock.current_thread_holds_boundary()))
+        return walk(*args, **kwargs)
+
+    monkeypatch.setattr(artifact_census, "vault_listing", counted)
+    return walks
+
+
+def chain_proofs(monkeypatch):
+    """The head that each proof under the vault boundary starts from; 0 is a walk of the whole chain."""
+    bases, prove = [], chain.verify_store_chain_range
+
+    def counted(conn, base_seq, base_head, **options):
+        if mutation_lock.current_thread_holds_boundary():
+            bases.append(base_seq)
+        return prove(conn, base_seq, base_head, **options)
+
+    monkeypatch.setattr(chain, "verify_store_chain_range", counted)
+    return bases
+
+
+@pytest.mark.parametrize("kind", ROUTINE_CREATES)
+def test_a_routine_create_walks_the_vault_once_and_before_its_turn(service, monkeypatch, kind):
+    """Defect: a create walked the managed folder five times and proved the whole chain six times on the store
+    thread, so every other save waited for as long as those walks took."""
+    walks, bases = file_walks(monkeypatch, service.root), chain_proofs(monkeypatch)
+
+    created = ROUTINE_CREATES[kind](service.root)
+
+    assert operational(created)["status"] == "committed"
+    assert authority.PENDING_CREATE not in store_meta(service.root)
+    assert walks == [(False, False)]
+    assert bases.count(0) == 1 and len(bases) > 1
+
+
+def test_a_row_save_into_an_existing_collection_does_not_walk(service, monkeypatch):
+    walks = file_walks(monkeypatch, service.root)
+    assert append(service.root, CID, "Second")["outcome"] == "committed"
+    assert walks == []
+
+
+def test_a_create_without_a_handed_listing_walks_as_before(service, monkeypatch):
+    """The store thread must not take a missing listing for an empty vault."""
+    monkeypatch.setattr(runtime, "create_look_up", lambda *args: None)
+    walks = file_walks(monkeypatch, service.root)
+    assert operational(create_daily(service.root))["status"] == "committed"
+    assert (True, True) in walks and (False, False) not in walks
+
+
+def test_another_save_commits_while_a_create_walks(service, monkeypatch):
+    """Defect: the walk held the store thread and the vault boundary, so this save waited for it."""
+    root, walk = service.root, artifact_census.vault_listing
+    walking, go_on = threading.Event(), threading.Event()
+
+    def stopped(*args, **kwargs):
+        walking.set()
+        assert go_on.wait(60)
+        return walk(*args, **kwargs)
+
+    monkeypatch.setattr(artifact_census, "vault_listing", stopped)
+    with ThreadPoolExecutor(2) as pool:
+        creating = pool.submit(create_daily, root)
+        try:
+            assert walking.wait(30)
+            saved = pool.submit(append, root, CID, "During the walk").result(20)
+            assert saved["outcome"] == "committed" and not creating.done()
+            assert DAILY not in _collections(root)
+        finally:
+            go_on.set()
+        assert operational(creating.result(60))["status"] == "committed"
+    assert DAILY in routed(root)
+
+
+def _collections(root):
+    with closing(sqlite3.connect(f"{connection.store_path(root).as_uri()}?mode=ro", uri=True)) as reader:
+        return {row[0] for row in reader.execute("SELECT collection_id FROM collections")}
+
+
+OVERLAP_PATH = manifest_path().replace("Work", "Overlap")
+DAILY_SOURCE = f"{DAILY_PATH.rpartition('/')[0]}/Items"
+#: A file collection whose items lie where the new store collection would keep its own.
+OVERLAP_TEXT = (manifest_text().replace(CID, "88888888-8888-4888-8888-888888888888")
+                .replace("title: Work", "title: Overlap").replace("source: Items", f"source: {DAILY_SOURCE}"))
+
+
+def _another_program_writes(root, path, text):
+    target = root / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text)
+
+
+def after_the_listing(monkeypatch, root, step):
+    """Run `step` once the sending thread has its listing, before the create gets its turn."""
+    follow, done = artifact_census.follow_files, []
+
+    def followed(*args, **kwargs):
+        files = follow(*args, **kwargs)
+        if not done:
+            done.append(True)
+            assert not runtime.on_store_thread(root) and not mutation_lock.current_thread_holds_boundary()
+            # A fresh context: the step is another client's, not a part of this request.
+            contextvars.Context().run(step)
+        return files
+
+    monkeypatch.setattr(artifact_census, "follow_files", followed)
+    return done
+
+
+@pytest.mark.parametrize("text", [OVERLAP_TEXT, "---\ntitle: [\n---\n"], ids=["overlapping", "unreadable"])
+def test_a_declaration_that_the_create_must_not_pass_refuses_it(service, text):
+    _another_program_writes(service.root, OVERLAP_PATH, text)
+    refused(lambda: create_daily(service.root), "COLLECTION_STORE_MARKER_CONFLICT")
+    assert DAILY not in _collections(service.root)
+
+
+def test_a_file_collection_that_a_save_adds_after_the_listing_refuses_the_create(service, monkeypatch):
+    """The listing is older than that save, and the save names its declaration to it."""
+    root = service.root
+
+    def add():
+        call(root, "manage_memory_file", operation="create", path=OVERLAP_PATH, content=OVERLAP_TEXT)
+        assert (root / OVERLAP_PATH).is_file()
+
+    done = after_the_listing(monkeypatch, root, add)
+    refused(lambda: create_daily(root), "COLLECTION_STORE_MARKER_CONFLICT")
+    assert done and DAILY not in _collections(root)
+
+
+@pytest.mark.parametrize("change", ["a listed manifest is rewritten", "its own manifest", "in its own source",
+                                    "another letter case of its folder"])
+def test_what_another_program_declares_after_the_listing_refuses_the_create(service, monkeypatch, change):
+    """A listed manifest is read again at the turn, and the create's own paths are looked at on the disk."""
+    root = service.root
+    path = {"a listed manifest is rewritten": OVERLAP_PATH, "its own manifest": DAILY_PATH,
+            "in its own source": f"{DAILY_SOURCE}/_collection.md",
+            "another letter case of its folder": DAILY_PATH.replace("Daily", "daily")}[change]
+    if path == OVERLAP_PATH:
+        _another_program_writes(root, path, OVERLAP_TEXT.replace(DAILY_SOURCE, "Items"))
+    text = OVERLAP_TEXT if path == OVERLAP_PATH else OVERLAP_TEXT.replace(DAILY_SOURCE, "Items")
+    after_the_listing(monkeypatch, root, lambda: _another_program_writes(root, path, text))
+    refused(lambda: create_daily(root), "COLLECTION_STORE_MARKER_CONFLICT")
+    assert DAILY not in _collections(root)
+
+
+def _save_in_another_process(channel, database, root):
+    """What a command-line save does: a process of its own, with its own manager, under the same vault boundary."""
+    try:
+        with coordinator(database):
+            call(root, "manage_memory_file", operation="create", path=OVERLAP_PATH, content=OVERLAP_TEXT)
+        channel.send(os.getpid())
+    except BaseException as error:  # noqa: BLE001 - reported to the parent assertion
+        channel.send(f"{type(error).__name__}: {error}")
+    finally:
+        channel.close()
+        os._exit(0)  # the service keeps the lease that both use
+
+
+def test_a_file_collection_that_another_process_adds_after_the_listing_refuses_the_create(
+        service, monkeypatch, tmp_path):
+    """Defect: only the saves of this process name their files to the listing, so the create took the place of a
+    file collection that a command-line save had just made."""
+    root, spawn = service.root, multiprocessing.get_context("spawn")
+
+    def add():
+        receiver, sender = spawn.Pipe(duplex=False)
+        process = spawn.Process(target=_save_in_another_process, args=(sender, tmp_path / "coordinator.sqlite", root))
+        process.start()
+        sender.close()
+        assert receiver.poll(90), "the other process did not finish"
+        assert receiver.recv() == process.pid != os.getpid()
+        process.join(30)
+        assert (root / OVERLAP_PATH).is_file()
+
+    done = after_the_listing(monkeypatch, root, add)
+    refused(lambda: create_daily(root), "COLLECTION_STORE_MARKER_CONFLICT")
+    assert done and DAILY not in _collections(root)
+
+
+@pytest.mark.parametrize("change", ["advanced elsewhere", "unreadable"])
+def test_a_listing_counts_only_while_this_process_moved_the_generation_alone(service, change):
+    root, manager = service.root, service.manager
+    counter = writer_lease._commit_generation_path(manager.config.state_dir, root)
+    with request_side.before_sending():
+        files = artifact_census.follow_files(root, collections.MANIFEST_FILENAME)
+        request_side.keep_sent(collections._declarations_key(root), files)
+        with manager.mutation_guard(root):
+            assert collections.handed_declarations(root) is files
+        assert collections.handed_declarations(root) is files  # this process ended that write, and counted it
+        counter.write_text(str(int(counter.read_text()) + 1) if change == "advanced elsewhere" else "torn")
+        assert collections.handed_declarations(root) is None
+        with manager.mutation_guard(root):
+            pass
+        assert collections.handed_declarations(root) is None
+
+
+@pytest.mark.parametrize("claimed", [False, True], ids=["empty", "source of a file collection"])
+def test_a_folder_that_another_program_makes_on_the_new_paths_makes_the_check_walk(service, monkeypatch, claimed):
+    """A file collection elsewhere may own that folder. The walk decides: the folder alone refuses nothing."""
+    root = service.root
+
+    def make():
+        (root / DAILY_SOURCE).mkdir(parents=True)
+        if claimed:
+            _another_program_writes(root, OVERLAP_PATH, OVERLAP_TEXT)
+
+    after_the_listing(monkeypatch, root, make)
+    walks = file_walks(monkeypatch, root)
+    if claimed:
+        refused(lambda: create_daily(root), "COLLECTION_STORE_MARKER_CONFLICT")
+        assert DAILY not in _collections(root)
+    else:
+        assert operational(create_daily(root))["status"] == "committed"
+        assert DAILY in routed(root)
+    assert walks[0] == (False, False) and (True, True) in walks
+
+
+@pytest.mark.parametrize("folder", ["linked", "in another letter case"])
+def test_an_odd_folder_on_the_new_paths_gets_the_answer_of_a_walk(service, monkeypatch, folder):
+    """Such a folder is not in the listing under the name that the create gives it. That alone refuses nothing."""
+    root, health = service.root, "Knowledge Base/Records/Health"
+    if folder == "linked":
+        (root / "Knowledge Base/Elsewhere").mkdir()
+        (root / health).symlink_to(root / "Knowledge Base/Elsewhere", target_is_directory=True)
+    else:
+        (root / health.replace("Health", "health")).mkdir()
+    answers = []
+    for look_up in (runtime.create_look_up, lambda *args: None):  # without a listing each check walks
+        monkeypatch.setattr(runtime, "create_look_up", look_up)
+        with pytest.raises((OpError, CollectionStoreError, collections.CollectionError)) as error:
+            call(root, "record_memory", action="create", manifest_path=f"{health}/Daily/_collection.md",
+                 manifest_text=DAILY_TEXT, why="summary", response_detail="full")
+        answers.append(re.sub(r"[0-9a-f-]{36}", "", str(error.value)))
+    assert answers[0] == answers[1]
+
+
+@pytest.mark.parametrize("made_by", ["the view of a collection", "a page save"])
+def test_a_folder_that_a_save_makes_on_the_new_paths_does_not_refuse_the_create(service, monkeypatch, made_by):
+    root, folder = service.root, "Knowledge Base/Records/Health"
+
+    def save():
+        if made_by == "a page save":
+            call(root, "manage_memory_file", operation="create", path=f"{folder}/plain.md", content="# Plain\n")
+        else:
+            weekly = sqlite_text(manifest_text().replace(CID, WEEKLY).replace("title: Work", "title: Weekly"))
+            call(root, "record_memory", action="create", manifest_path=f"{folder}/Weekly/_collection.md",
+                 manifest_text=weekly, why="summary")
+        _until(lambda: (root / folder).is_dir(), seconds=30)
+
+    done = after_the_listing(monkeypatch, root, save)
+    walks = file_walks(monkeypatch, root)
+    created = call(root, "record_memory", action="create", manifest_path=f"{folder}/Daily/_collection.md",
+                   manifest_text=DAILY_TEXT, why="summary", response_detail="full")
+    assert done and operational(created)["status"] == "committed" and DAILY in routed(root)
+    # The marker names the stored collection whose view made the folder, so that folder needs no walk.
+    assert ((True, True) in walks) is (made_by == "a page save")
+
+
+@pytest.fixture
+def walking_create(service, monkeypatch):
+    """A create of Daily that stays in its walk until `go_on()`, which returns its answer."""
+    root, walk = service.root, artifact_census.vault_listing
+    walking, released = threading.Event(), threading.Event()
+
+    def stopped(*args, **kwargs):
+        if not walking.is_set():  # the create's own walk; the look-up of a row's title may walk too
+            walking.set()
+            assert released.wait(60)
+        return walk(*args, **kwargs)
+
+    def go_on():
+        assert not creating.done()
+        released.set()
+        return creating.result(60)
+
+    monkeypatch.setattr(artifact_census, "vault_listing", stopped)
+    write_intake.start(root)
+    with ThreadPoolExecutor(1) as pool:
+        creating = pool.submit(create_daily, root)
+        try:
+            assert walking.wait(30)
+            yield SimpleNamespace(root=root, go_on=go_on)
+        finally:
+            released.set()
+            write_intake.stop(root)
+
+
+@pytest.mark.parametrize("selector", ["Daily", DAILY_PATH, f"./{DAILY_PATH}"], ids=["title", "path", "dotted path"])
+@pytest.mark.parametrize("answers", ["within a budget", "with an intake", "neither"])
+def test_rows_that_arrive_during_the_walk_of_their_create_answer_busy(walking_create, monkeypatch, answers, selector):
+    """Defect: nothing listed the create as in flight while it walked, so an agent that sent a create and its first
+    rows together heard for the rows that no such collection exists. A row that queued instead ran before the
+    create, which then queued behind it, and failed."""
+    root = walking_create.root
+    if answers == "within a budget":
+        monkeypatch.setenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER", "1")
+    row = {"action": "append", "collection": selector, "item": {"title": "First row"}, "why": "row",
+           **({"idempotency_key": "first-row"} if answers == "with an intake" else {})}
+
+    with pytest.raises(OpError) as busy:
+        call(root, "record_memory", **row)
+    assert busy.value.code == "COLLECTION_STORE_BUSY"
+    if answers == "with an intake":
+        kept = write_intake.read(root, ref=busy.value.kept["ref"])["queued_write"]
+        assert kept["state"] not in {"applied", "queued"}, "the input is kept, and nothing runs it"
+    assert operational(walking_create.go_on())["status"] == "committed"
+
+    assert call(root, "record_memory", **row)["outcome"] == "committed"
+    rows = call(root, "record_memory", action="query", collection="Daily", columns=["title"])["rows"]
+    assert [found["title"] for found in rows] == ["First row"]
+
+
+@pytest.mark.parametrize("collection,code", [("Nothing", "INVALID_COLLECTION_PATH"), (manifest_path(), None)],
+                         ids=["unknown", "stored"])
+def test_a_create_that_walks_changes_no_answer_about_another_collection(walking_create, collection, code):
+    row = {"action": "append", "collection": collection, "item": {"title": "Elsewhere"}, "why": "row"}
+    if code is None:
+        assert call(walking_create.root, "record_memory", **row)["outcome"] == "committed"
+    else:
+        refused(lambda: call(walking_create.root, "record_memory", **row), code)
+    walking_create.go_on()
+
+
+@pytest.mark.parametrize("selector", ["title", "path"])
+def test_a_row_for_a_stored_collection_ignores_a_save_that_would_create_its_name(service, monkeypatch, selector):
+    """A row save that may start a collection walks too, also where the collection is there already."""
+    root = service.root
+    create_daily(root)
+    _until_routed(root, seconds=30)
+    monkeypatch.setattr(save_answer, "awaits_create", lambda name, *, queued=True: True)
+    names = "Daily" if selector == "title" else DAILY_PATH
+    judge = commands._unknown_collection_title_refusal("records")
+    row = {"action": "append", "collection": names, "item": {"title": "Not held up"}, "why": "row"}
+    assert judge(root, row, SimpleNamespace(remaining=lambda: 5.0)) is None
+    assert call(root, "record_memory", **row)["outcome"] == "committed"
+
+
+def test_a_row_queues_behind_the_queued_create_of_its_collection(service, monkeypatch):
+    """Defect: while the queue applied a create, its walk made each row for that collection a busy refusal, though
+    the row can wait in the queue behind it."""
+    root, walk = service.root, artifact_census.vault_listing
+    create = admission.create_new
+    walking, released = threading.Event(), threading.Event()
+
+    def busy_for_the_caller(*args, **kwargs):
+        if write_intake._REPLAY.get() is None:
+            raise OpError("COLLECTION_STORE_BUSY", "the store is busy", "Retry shortly.",
+                          details={"committed": False, "status": "retryable"})
+        return create(*args, **kwargs)
+
+    def stopped(*args, **kwargs):
+        if write_intake._REPLAY.get() is not None and not walking.is_set():
+            walking.set()
+            assert released.wait(60)
+        return walk(*args, **kwargs)
+
+    def state(ref):
+        return write_intake.read(root, ref=ref)["queued_write"]["state"]
+
+    monkeypatch.setattr(admission, "create_new", busy_for_the_caller)
+    monkeypatch.setattr(artifact_census, "vault_listing", stopped)
+    write_intake.start(root)
+    try:
+        made = create_daily(root)["queued_write"]["ref"]
+        assert walking.wait(30)
+        row = call(root, "record_memory", action="append", collection="Daily", item={"title": "First row"}, why="row",
+                   idempotency_key="first-row")["queued_write"]["ref"]
+        released.set()
+        _until(lambda: state(row) in {"applied", "failed"}, seconds=60)
+        assert (state(made), state(row)) == ("applied", "applied")
+    finally:
+        released.set()
+        write_intake.stop(root)
+
+
+def test_the_store_thread_checks_the_files_when_it_finishes_a_create(service, monkeypatch, quick_retry):
+    """It has no request that could hand it a listing, so it walks, and finds what came after the create."""
+    root, late = service.root, [True]
+    monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 0.1)
+    monkeypatch.setattr(admission, "time", late_clock(late))
+    waiting = cutovers_wait(monkeypatch)
+    assert operational(create_daily(root))["status"] == "committed"
+    assert DAILY not in routed(root)
+    _another_program_writes(root, OVERLAP_PATH, OVERLAP_TEXT)
+    walks = file_walks(monkeypatch, root)
+    late[0] = waiting[0] = False
+
+    _until(lambda: (True, True) in walks, seconds=30)
+    _until(lambda: runtime._SERVERS[root].runtime.create_failure is not None, seconds=30)
+    assert runtime._SERVERS[root].runtime.create_failure[0] == "COLLECTION_STORE_MARKER_CONFLICT"
+    assert DAILY not in routed(root) and authority.PENDING_CREATE in store_meta(root)
+
+    (root / OVERLAP_PATH).unlink()
+    _until_routed(root, seconds=30)
+
+
+def test_a_queued_create_reads_the_files_again_when_it_is_applied(service, monkeypatch):
+    """The caller's listing ends with the caller's request. The worker that applies the save makes its own, so a
+    file collection that came in between refuses the create."""
+    root, create = service.root, admission.create_new
+
+    def by_the_worker():
+        return write_intake._REPLAY.get() is not None
+
+    def busy_for_the_caller(*args, **kwargs):
+        if not by_the_worker():
+            raise OpError("COLLECTION_STORE_BUSY", "the store is busy", "Retry shortly.",
+                          details={"committed": False, "status": "retryable"})
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(admission, "create_new", busy_for_the_caller)
+    followers, follow = [], artifact_census.follow_files
+    monkeypatch.setattr(artifact_census, "follow_files",
+                        lambda *args: followers.append(by_the_worker()) or follow(*args))
+    walks = file_walks(monkeypatch, root)
+    write_intake.start(root)
+    try:
+        ref = create_daily(root)["queued_write"]["ref"]
+        _until(lambda: write_intake.read(root, ref=ref)["queued_write"]["state"] in {"applied", "failed"}, seconds=30)
+        assert write_intake.read(root, ref=ref)["queued_write"]["state"] == "applied"
+    finally:
+        write_intake.stop(root)
+    assert followers[0] is False and followers[-1] is True
+    assert [walk for walk in walks if any(walk)] == []
+    _until_routed(root, seconds=30)
+
+
+def test_a_listing_ends_with_its_request_and_a_lost_note_withdraws_it(service, monkeypatch):
+    root = service.root
+    files = artifact_census.follow_files(root, collections.MANIFEST_FILENAME)
+    assert A_PATH in files.files_named(collections.MANIFEST_FILENAME)
+    artifact_census.note_created(root, [root / OVERLAP_PATH, root / "Knowledge Base/Notes/page.md"])
+    assert OVERLAP_PATH in files.files_named(collections.MANIFEST_FILENAME)
+    assert not any(path.endswith("page.md") for path in files.files_named(collections.MANIFEST_FILENAME))
+
+    key = collections._declarations_key(root)
+    with request_side.before_sending():
+        request_side.keep_sent(key, files)
+        assert collections.handed_declarations(root) is files
+        with monkeypatch.context() as broken:
+            broken.setattr(artifact_census, "_relatives", lambda *args: 1 / 0)
+            artifact_census.note_created(root, [root / DAILY_PATH])
+        assert collections.handed_declarations(root) is None
+    assert collections.handed_declarations(root) is None
+
+    held = weakref.ref(files)
+    del files
+    gc.collect()
+    assert held() is None
+
+
+def test_a_hold_proves_the_chain_once_and_trusts_only_its_own_head(service, monkeypatch):
+    with closing(connection._open_read_only(connection.store_path(service.root), 1000)[0]) as reader, \
+            service.manager.consistency_guard(service.root, operation="test"):
+        head, bases = chain.recorded_head(reader), chain_proofs(monkeypatch)
+        assert chain.verify_held_chain(reader) == chain.verify_held_chain(reader) == head
+        assert bases == [0, 0]  # outside a hold each proof is whole
+        with chain.proved_once():
+            assert chain.verify_held_chain(reader) == chain.verify_held_chain(reader) == head
+            with chain.proved_once():
+                chain.verify_held_chain(reader)
+            chain.verify_held_chain(reader)
+        with chain.proved_once():
+            chain.verify_held_chain(reader)
+        assert bases == [0, 0, 0, head[0], 0, head[0], 0]
