@@ -512,10 +512,17 @@ mod tests {
     /// Catches a header whose own `item_key` is shown for the row's, and rows that Python cannot read.
     #[test]
     fn a_field_that_a_query_does_not_show_as_written_leaves_no_columns_to_show() {
-        let columns = |field: &str| parse(&format!("item_schema:\n  fields:\n    name: {{type: string}}\n    {field}\n")).unwrap().columns;
-        assert!(columns("stage: {type: enum, enum: [new, shut]}").is_some());
-        assert!(columns("stage: {type: enum, enum: [new, 1]}").is_none());
-        assert!(columns("item_key: {type: string}").is_none());
+        let columns = |name: &str, spec: &str| {
+            let header = format!("item_schema:\n  fields:\n    name: {{type: string}}\n    {name}: {spec}\n");
+            let schema = format!(r#"{{"fields":{{"name":{{"type":"string"}},"{name}":{spec}}}}}"#);
+            let control = Control::until(Instant::now() + Duration::from_secs(60));
+            let read = Manifest::parse(&format!("---\ntitle: Harbour works\n{header}---\n\nText.\n"), &schema, &control);
+            read.unwrap().columns.map(|columns| columns.len())
+        };
+        assert_eq!(columns("stage", r#"{"type": "enum", "enum": ["new", "shut"]}"#), Some(2));
+        assert_eq!(columns("stage", r#"{"type": "enum", "enum": ["new", 1]}"#), None);
+        assert_eq!(columns("stage", r#"{"type": "string"}"#), Some(2));
+        assert_eq!(columns("item_key", r#"{"type": "string"}"#), None);
     }
 
     #[test]
