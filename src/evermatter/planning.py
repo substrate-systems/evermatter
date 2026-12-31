@@ -539,9 +539,10 @@ def supplied_value_refusal(
     """The refusal that a write of `values` gets from the Planning values and the manifest's per-field rules alone.
 
     It runs the commit's own rules over the values that `values` names: `_governed` for each field that the
-    Planning values govern, in `normalize_item`'s order, then `records.supplied_value_refusal`. Nothing else
-    decides it: not a rule that joins fields, such as the lifecycle rules or what an area may carry, which
-    another field or an earlier write can still change. So where the item is or was an area and the write supplies
+    Planning values govern, in `normalize_item`'s order, then the spelling of the `area` and `parent` references
+    (`_validate_references`), then `records.supplied_value_refusal`. Nothing else decides it: not whether a
+    referenced item exists, nor a rule that joins fields, such as the lifecycle rules or what an area may carry,
+    which another field or an earlier write can still change. So where the item is or was an area and the write supplies
     a field that an area may not carry, nothing is refused here: the commit's area rule decides that write. The
     Planning values that this caller cannot read leave their field unrefused.
 
@@ -571,6 +572,10 @@ def supplied_value_refusal(
         item = _with_defaults(values) if adding else {
             name: value for name, value in {**(stored or {}), **values}.items() if value is not None}
         return _item_refusal(planning_values, item, refused, stored=stored)
+    try:
+        _validate_references(supplied)
+    except CollectionError as refusal:
+        return refusal
     return records.supplied_value_refusal(manifest, supplied)
 
 
@@ -2830,11 +2835,8 @@ def relation_refusal_message(error: CollectionError) -> str:
     return f"{_RELATION_REFUSAL}; {rule}" if type(rule) is str else _RELATION_REFUSAL
 
 
-def _validate_optional(values: Mapping[str, Any], *, validate_motivation: bool = True) -> None:
-    start = _date(values.get(WINDOW_START), WINDOW_START) if WINDOW_START in values else None
-    end = _date(values.get(WINDOW_END), WINDOW_END) if WINDOW_END in values else None
-    if start is not None and end is not None and start > end:
-        _invalid("window_start must not be after window_end", WINDOW_START, WINDOW_END)
+def _validate_references(values: Mapping[str, Any]) -> None:
+    """Refuse an `area` or a `parent` that is not spelled as a Planning reference. Whether the item exists is not read."""
     for name in ("area", "parent"):
         if name in values and (
             type(values[name]) is not str or parse_plan_ref(values[name]) is None
@@ -2851,6 +2853,14 @@ def _validate_optional(values: Mapping[str, Any], *, validate_motivation: bool =
                 "query this collection for collection_id and plan_id",
                 name,
             )
+
+
+def _validate_optional(values: Mapping[str, Any], *, validate_motivation: bool = True) -> None:
+    start = _date(values.get(WINDOW_START), WINDOW_START) if WINDOW_START in values else None
+    end = _date(values.get(WINDOW_END), WINDOW_END) if WINDOW_END in values else None
+    if start is not None and end is not None and start > end:
+        _invalid("window_start must not be after window_end", WINDOW_START, WINDOW_END)
+    _validate_references(values)
     if "tags" in values:
         tags = values["tags"]
         if (
