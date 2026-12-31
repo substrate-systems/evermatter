@@ -9,9 +9,9 @@ from dataclasses import replace
 
 import pytest
 import test_vault_store_embeddings as embedded
+import test_vault_store_page_cut as page_cut
 from test_managed_collections_migration import coordinator_url, loopback_coordinator  # noqa: F401
 from test_vault_store_embeddings import ALPHA, catch_up, commit, note
-import test_vault_store_page_cut as page_cut
 from test_vault_store_page_cut import SECRET_TAG, store_vault
 from test_vault_store_page_cut import note as page_note
 from test_vault_store_readers import EXTERNAL
