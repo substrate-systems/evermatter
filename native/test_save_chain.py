@@ -83,8 +83,8 @@ CHAINS = pytest.mark.parametrize(("kind", "step"), [
 
 def stands(running: Process, kind: str) -> dict[str, int]:
     """How often the store holds what the call of ``kind`` saves. For a row that is the row with its values, and each
-    change of the records under the reason of the call. For a page it is the text in every page, and each page that names
-    the new note as the one in its place."""
+    change of the records under the reason of the call. For a page it is the text in every page, and for a replaced note
+    each page that names the new note as the one in its place."""
     tool, arguments, _key = CALLS[kind]
     assert running.ask("settle")
     if tool in READS:
@@ -93,9 +93,11 @@ def stands(running: Process, kind: str) -> dict[str, int]:
         ((changes,),) = running.ask("rows", "SELECT count(*) FROM txns WHERE why = ?", arguments["why"])
         return {"rows": sum(values <= row.items() for row in reply["rows"]), "changes": changes}
     held = running.ask("rows", "SELECT CAST(body AS TEXT) FROM store_pages WHERE instr(CAST(body AS TEXT), ?)", TEXT)
-    ((replaced,),) = running.ask("rows", "SELECT count(*) FROM store_pages WHERE instr(CAST(body AS TEXT), ?)",
-                                 "superseded_by: \"[[Insights/Kelp method")
-    return {"texts": sum(body.count(TEXT) for (body,) in held), "replaced": replaced}
+    found = {"texts": sum(body.count(TEXT) for (body,) in held)}
+    if tool == "supersede_note":
+        ((found["replaced"],),) = running.ask("rows", "SELECT count(*) FROM store_pages WHERE CAST(body AS TEXT) GLOB ?",
+                                              "*\nsuperseded_by:*[[][[]Insights/Kelp method[]][]]*\n---\n*")
+    return found
 
 
 @pytest.fixture(scope="module")
@@ -117,7 +119,7 @@ def once(template, counted, kind) -> dict[str, int]:  # noqa: F811
             finally:
                 running.child.kill()
                 running.child.wait(60)
-    assert any(counted[kind].values())
+    assert all(counted[kind].values()), counted[kind]
     return counted[kind]
 
 

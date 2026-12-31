@@ -17,7 +17,6 @@ import os
 import random
 import sqlite3
 import time
-from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from typing import Any
@@ -269,8 +268,12 @@ class Kind:
             (row,) = [row for row in _rows(self.service, *self.rows_of) if mark in row.values()]
             assert answer["id"] == row["id"], (said, row)
         else:
-            # The answer to a replacement names both notes, and only the new one has the mark in its place.
+            # The answer names a page by its id once the page's file is written, and by its path before. The one to a
+            # replacement names both notes, and only the new one has the mark in its place.
             named = {answer.get("path"), *(answer.get("paths") or ())}
+            for page in (answer, *(answer.get("pages") or ())):
+                if "id" in page:
+                    named.add(self.service.mcp("read_page", {"page": page["id"]}, self.service.owner)["path"])
             assert named & {path for path, body in _pages(self.service, mark).items() if "superseded_by:" not in body}, said
 
 
@@ -281,9 +284,9 @@ def _by_core(service: Service) -> set[str]:
                 if json.loads(value).get("by") != "python"}
 
 
-def _die_in(kind: Kind, chance: random.Random) -> tuple[bool, bool]:
+def _die_in(kind: Kind, chance: random.Random) -> bool:
     """One save in which the core and then the worker are killed, and the same call again. Whether the core had yet to
-    answer when it was dead, and whether its commit stood by then."""
+    answer when it was dead."""
     service, before, made = kind.service, len(kind.told()), _by_core(kind.service)
     mark, arguments, key = kind.new()
     point, order, worker, first = chance.choice(("sent", "confirmed")), service.root / "order", service.pid("worker"), None
@@ -304,7 +307,7 @@ def _die_in(kind: Kind, chance: random.Random) -> tuple[bool, bool]:
     answer = _answered(service, kind.command, arguments, key)
     print(f"{kind.command}: killed from {point}, inside {inside}, committed {stood}, said {str(first)[:80]}, then {str(answer)[:80]}")
     kind.is_true(mark, answer, of_the_core=stood)
-    return any(inside), any(inside) and stood
+    return any(inside)
 
 
 def _hang_up_in(kind: Kind) -> bool:
@@ -334,7 +337,7 @@ def _hang_up_in(kind: Kind) -> bool:
     return is_lost
 
 
-def _is_sound(service: Service) -> None:
+def _is_sound(service: Service, command: str) -> None:
     """The store, the files of its pages and the checks of the saves agree, and nobody is told of a save that failed
     other than one whose answer Python lost."""
     found: dict[str, Any] = {}
@@ -355,37 +358,33 @@ def _is_sound(service: Service) -> None:
     service.until(checked, 180)
     checks = found["checks"]
     assert (checks["differences"], checks["withdrawn"], checks["given_up"]) == ([], {}, []), checks
-    judged = {command for command, share in checks["judged_by_request"].items() if share["judged"]}
-    assert judged == {*save_route._OPEN}, checks
+    assert checks["judged_by_request"][command]["judged"], checks
     # Python's own save can lose its answer with the worker. The list then says that it is in the store.
     assert len(found["failed"]) <= len(service.lost), (found["failed"], service.lost)
 
 
-@pytest.mark.parametrize("keyed", [True, False], ids=["with-key", "without-key"])
+EACH = pytest.mark.parametrize("command", save_route._OPEN)
+KEYED = pytest.mark.parametrize("keyed", [True, False], ids=["with-key", "without-key"])
+
+
+@EACH
+@KEYED
 @pytest.mark.parametrize("seed", SEEDS)
-def test_a_save_in_which_the_core_and_the_worker_die_is_made_once(service: Service, seed: int, keyed: bool) -> None:
-    """Catches a save of any kind that is lost, made twice or half there after the service died in it, and an answer to the
-    repeated call that says otherwise than the store. A run in which no kill met a save of some kind proves nothing."""
-    chance, met = random.Random(f"{seed} {keyed}"), Counter[str]()
-    for command in service.calls:
-        for _ in range(TRIES):
-            is_inside, is_committed = _die_in(Kind(service, command, keyed=keyed), chance)
-            met[command] += is_inside
-            met["after the commit"] += is_committed
-            if is_inside:
-                break
-        assert met[command], (f"seed {seed}: no kill fell inside a save of {command}", met, service.tail())
-    print(f"seed {seed}: the kills that fell inside a save: {dict(met)}")
-    for command in service.calls:
-        Kind(service, command, keyed=keyed)  # the core saves on after it
-    _is_sound(service)
+def test_a_save_in_which_the_core_and_the_worker_die_is_made_once(service: Service, seed: int, keyed: bool, command: str) -> None:
+    """Catches a save that is lost, made twice or half there after the service died in it, and an answer to the repeated
+    call that says otherwise than the store. A run in which no kill met the save proves nothing."""
+    chance = random.Random(f"{seed} {keyed} {command}")
+    assert any(_die_in(Kind(service, command, keyed=keyed), chance) for _ in range(TRIES)), (
+        f"seed {seed}: no kill fell inside a save of {command}\n{service.tail()}")
+    Kind(service, command, keyed=keyed)  # the core saves on after it
+    _is_sound(service, command)
 
 
-@pytest.mark.parametrize("keyed", [True, False], ids=["with-key", "without-key"])
-def test_a_save_whose_caller_hangs_up_before_the_answer_is_made_once(service: Service, keyed: bool) -> None:
+@EACH
+@KEYED
+def test_a_save_whose_caller_hangs_up_before_the_answer_is_made_once(service: Service, keyed: bool, command: str) -> None:
     """Catches a second save for a caller that lost its connection after the commit and sends the call again, and an answer
     that then does not name the first one."""
-    for command in service.calls:
-        kind = Kind(service, command, keyed=keyed)
-        assert any(_hang_up_in(kind) for _ in range(TRIES)), f"the core made no {command} whose caller hung up"
-    _is_sound(service)
+    kind = Kind(service, command, keyed=keyed)
+    assert any(_hang_up_in(kind) for _ in range(TRIES)), f"the core made no {command} whose caller hung up"
+    _is_sound(service, command)
