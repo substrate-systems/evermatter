@@ -75,7 +75,9 @@ def test_row_matches_agree(
             continue
         found += 1
         assert new is not None
-        assert (new.groups(), new.regs) == (old.groups(), old.regs), repr(text)
+        # A group that matched nothing has no place that a reader uses.
+        spans = [[m.span(i) if m[i] else None for i in range(m.re.groups + 1)] for m in (old, new)]
+        assert (new.groups(), spans[1]) == (old.groups(), spans[0]), repr(text)
         if before is _RELATION:
             start, end = old.span("rel")
             assert markdown_relations.retype_relation(text, "zef") == text[:start] + "zef" + text[end:]
