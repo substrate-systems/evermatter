@@ -426,7 +426,7 @@ def test_an_adopted_relation_goes_to_the_first_of_two_relations_sections(vault) 
     from evermatter.vault import content_hash
 
     p = _seed(vault)
-    p.write_text(BODY + "\n\n### Relations\n\n## relations\n\n## RELATIONS\n", encoding="utf-8")
+    p.write_text(BODY + "\n\n## relations\n\n## RELATIONS\n", encoding="utf-8")
     adoption_proposals._apply_relation_edit(
         vault, edit_module, from_path=NOTE_REL, to_path="Notes/Insights/other.md",
         relation_type="supports", why="accept the relation",
