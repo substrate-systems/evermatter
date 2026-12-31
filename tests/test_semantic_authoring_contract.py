@@ -46,8 +46,8 @@ COMPILED_DESTINATIONS = {
     "research-note": "Notes/Research",
 }
 EXPECTED_NORMATIVE_IDENTITY = (
-    14,
-    "sha256:29d952d7c1de0a37f7e45d73865e96ea17dbb7f0cff66871e267a09756d02a80",
+    15,
+    "sha256:3afe0c3b2d170600de13e268c9dafb4e845359b655fae1ff433033e202a31e16",
 )
 
 
@@ -55,7 +55,7 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
     contract = semantic_authoring.build_semantic_authoring_contract().as_dict()
 
     assert contract["contract_id"] == "exomem.semantic-authoring"
-    assert contract["version"] == 14
+    assert contract["version"] == 15
     assert (contract["version"], contract["content_digest"]) == (
         EXPECTED_NORMATIVE_IDENTITY
     )
@@ -142,9 +142,10 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
             "reserved or punctuation-bearing bracket labels outside category grammar",
         ],
         "relation_rule": (
-            "Compact units do not carry typed unit relations; a provenance link, such as "
-            "the Source it came from, is recorded on the page instead, and any "
-            "other relation uses a canonical note-level relation or the rich form."
+            "Compact units have no `relations:` line. Links that are all provenance, such "
+            "as the Source a unit came from, are recorded on the page. Other links sent "
+            "with a compact unit are stored where stored links are supported; where they "
+            "are refused, use a canonical note-level relation or the rich form."
         ),
     }
     rich = dict(contract["rich"])
@@ -192,7 +193,7 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
             "N or shallower; deeper headings remain in its body."
         ),
         "relation_rule": (
-            "Typed unit relations require the rich form. A `#anchor` target addresses a unit. "
+            "A `relations:` line requires the rich form. A `#anchor` target addresses a unit. "
             "Entity pages admit the same unit writers as compiled pages, and a same-page "
             "`supersedes: [[#anchor]]` edge records a claim-level supersession."
         ),
