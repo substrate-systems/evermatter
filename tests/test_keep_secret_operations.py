@@ -118,10 +118,13 @@ def test_an_import_does_not_take_the_page_as_its_file(service, monkeypatch, mode
     pages = {content: written(service.root, content, marked=True) for content in (TABLE, FENCED)}
     monkeypatch.setattr(kept_secrets, "chatgpt_calls", lambda: chatgpt)
 
-    for content, sent in ((TABLE, {"format": "markdown-table"}), (FENCED, {}), (FENCED, {"format": "csv"})):
-        # A start names the collection that takes the rows.
-        into = {} if mode == "preview" else {"collection": CID}
-        mapping = {} if mode == "preview" else {"mapping": {"fields": {"title": "place"}}}
+    # Without a format, only a preview gets as far as the page.
+    unnamed = [(FENCED, {})] if mode == "preview" else []
+    for content, sent in [(TABLE, {"format": "markdown-table"}), (FENCED, {"format": "csv"}), *unnamed]:
+        # A start and a Markdown table name the collection that takes the rows. A preview of a file drafts one.
+        drafted = mode == "preview" and content == FENCED
+        into = {} if drafted else {"collection": CID}
+        mapping = {} if drafted else {"mapping": {"fields": {"title": "place"}}}
         with pytest.raises(OpError) as refused:
             served_call(service.root, "record_memory", action="import", **into,
                         import_request={"mode": mode, "source_ref": pages[content], **sent, **mapping})
@@ -131,12 +134,13 @@ def test_an_import_does_not_take_the_page_as_its_file(service, monkeypatch, mode
 
 def test_the_same_text_on_an_ordinary_page_is_previewed(service):
     # The control: only the mark keeps the import out.
-    ordinary = written(service.root, FENCED, marked=False)
+    ordinary = written(service.root, TABLE, marked=False)
 
-    reply = served_call(service.root, "record_memory", action="import",
-                        import_request={"mode": "preview", "source_ref": ordinary})
+    reply = served_call(service.root, "record_memory", action="import", collection=CID,
+                        import_request={"mode": "preview", "source_ref": ordinary, "format": "markdown-table",
+                                        "mapping": {"fields": {"title": "code"}}})
 
-    assert SHORT in json.dumps(reply, default=str)
+    assert reply["would_insert"] == 2
 
 
 def test_a_file_cannot_correct_the_page(vault, mcp):

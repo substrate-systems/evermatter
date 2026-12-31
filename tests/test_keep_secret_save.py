@@ -244,6 +244,7 @@ CARD_FILE = {"scope": "harbour", "category": "cards", "name": "card.txt", "text"
     ("save_evidence", {**CARD_FILE, "keep_secret": True}),
     ("save_source", {**SAVE, "options": None, "keep_secret": True}),
     ("create_note", {"title": "Harbour locker", "content": TEXT, "keep_secret": True}),
+    ("create_note", {"title": "Harbour locker", "content": TEXT, "fields": {"keep_secret": True}}),
     ("manage_memory", {"operation": "files.create", "arguments": {
         "path": "Knowledge Base/Notes/locker.md", "content": TEXT, "keep_secret": True}}),
 ])
