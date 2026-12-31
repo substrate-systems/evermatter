@@ -39,7 +39,8 @@ _SECONDS = 3.5
 _DELIVERY_SECONDS = 0.5
 # The inspection leaves this share of the budget to the drawing, so a map cut short still has its nodes.
 _DRAWING_SHARE = 0.3
-# The page list leaves this share of the inspection to the links, so a map cut short still has lines between its nodes.
+# A page list that will not finish leaves this share of the inspection to the links, so a map cut short still has
+# lines between its nodes.
 _LINKS_SHARE = 0.5
 _MAX_PAGES = 8000
 _MAX_EDGES = 32000
@@ -320,11 +321,21 @@ def _viewer_map(
         # The released views serve the map only where the caller's view decides each page; otherwise the map reads
         # the trusted sources and `view.allowed` decides each page, as in file mode.
         store_nodes = store_conn and _decides_by_page(vault_root, purpose)
-        after_the_pages = kept_back
-        if not restricted_store_read:
-            kept_back += max(0.0, budget.remaining() - kept_back) * _LINKS_SHARE
+        after_the_pages, at_the_start = kept_back, budget.remaining()
+        for_the_pages = max(0.0, at_the_start - kept_back)
+        read_pages = all_pages = 0
         with cut_at_the_deadline("inspection_pages"):
+            if not restricted_store_read:
+                all_pages = conn.execute(f"SELECT COUNT(*) FROM {node_source} WHERE kind = 'file'").fetchone()[0]
             while not expired("inspection_pages"):
+                if read_pages and all_pages > read_pages:
+                    # A list that finishes at its pace so far may use the whole inspection: its map can be complete.
+                    whole = all_pages / read_pages
+                    finishes = ((at_the_start - budget.remaining()) * whole <= for_the_pages
+                                and inspected_pages * whole <= page_limit)
+                    kept_back = after_the_pages + (0.0 if finishes else for_the_pages * _LINKS_SHARE)
+                    if expired("inspection_pages"):
+                        break
                 if store_nodes:
                     with store_read.snapshot(vault_root) as snapshot, snapshot.governed(
                         principal=effective_principal(), purpose=purpose,
@@ -347,6 +358,7 @@ def _viewer_map(
                     ).fetchall()
                 if not rows:
                     break
+                read_pages += len(rows)
                 for key, path, released in rows:
                     after = str(key)
                     if expired("inspection_pages"):

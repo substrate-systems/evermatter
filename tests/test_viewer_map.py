@@ -672,13 +672,22 @@ def test_stopped_inspection_never_claims_exact_totals(
     assert result["counts"]["drawn_edges"] == len(result["edges"])
 
 
-def test_a_page_list_that_runs_out_of_time_leaves_time_for_the_links(
-    tmp_path: Path, vault_backend, monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(("left", "most_pages", "cut"), [
+    pytest.param(26, 8000, True, id="the list will not finish"),
+    pytest.param(30, 8000, False, id="the list finishes at its pace"),
+    pytest.param(30, 3, True, id="the page limit cuts the list anyway"),
+])
+def test_only_a_page_list_that_will_not_finish_leaves_time_for_the_links(
+    tmp_path: Path, vault_backend, monkeypatch: pytest.MonkeyPatch, left: int, most_pages: int, cut: bool,
 ) -> None:
     """Defect: counting the pages of a large library used the whole inspection, so its map had nodes and no line."""
     root = tmp_path / "vault"
     _small(root)
+    _write(root, f"{NOTES}/zebra.md", "---\ntype: insight\n---\n# Zebra\n")
+    _build(root)
     monkeypatch.setattr(viewer_map, "_SECONDS", 60)
+    monkeypatch.setattr(viewer_map, "_BATCH", 1)
+    monkeypatch.setattr(viewer_map, "_MAX_PAGES", most_pages)
     made, budgets, listed = request_budget.RequestBudget, [], []
     real = extraction_parts.source_page_for
 
@@ -688,17 +697,17 @@ def test_a_page_list_that_runs_out_of_time_leaves_time_for_the_links(
 
     def slow(path):
         listed.append(path)
-        if len(listed) == 3:  # the last page of `_small`
-            # Half of the time is left: less than the page list must leave, and more than the drawing keeps.
-            budgets[-1].deadline = time.monotonic() + 30
+        if len(listed) == 3:  # of four pages
+            # Less than a list that leaves time for the links may use, and more than the drawing keeps.
+            budgets[-1].deadline = time.monotonic() + left
         return real(path)
 
     monkeypatch.setattr(viewer_map.request_budget, "RequestBudget", remember)
     monkeypatch.setattr(extraction_parts, "source_page_for", slow)
     drawn = commands.op_viewer_map(root)
-    assert {"stage": "inspection_pages", "reason": "deadline", "limit": 60} in drawn["truncation"]
-    assert not [cut for cut in drawn["truncation"] if cut["stage"] == "inspection_edges"]
-    assert drawn["counts"]["observed_edges"] and drawn["edges"]
+    assert drawn["truncation"] == ([{"stage": "inspection_pages", "reason": "deadline", "limit": 60}] if cut else [])
+    assert drawn["counts"]["observed_nodes"] == (3 if cut else 4)
+    assert drawn["counts"]["observed_edges"] == len(drawn["edges"]) == 2
 
 
 @pytest.mark.parametrize("spent", ["before the inspection", "in the inspection"])
