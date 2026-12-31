@@ -6,6 +6,7 @@ The gateway here is the stand-in of `test_cloud_upload_bridge`, so each request 
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from pathlib import Path
@@ -14,7 +15,15 @@ import pytest
 from test_cloud_upload_bridge import LOGIN_A, TOKEN, _mcp_origin, _run
 from test_cloud_upload_bridge import cell as cell
 
-from evermatter import capabilities, cloud_address, cloud_cell, commands, openai_tools
+from evermatter import (
+    capabilities,
+    cloud_address,
+    cloud_cell,
+    commands,
+    openai_added_tools,
+    openai_tools,
+    server,
+)
 from evermatter.cli_ops import OpError
 from evermatter.public_surface import DOORS, help_for, public_surface
 
@@ -178,6 +187,38 @@ def test_a_cloud_memory_offers_no_face_operation_and_names_none(cell):
     with pytest.raises(OpError):
         help_for("faces.set", cloud, vault_root=vault)
     assert help_for("faces.set", local, vault_root=vault)
+
+
+def test_no_prompt_or_resource_names_a_general_tool_to_chatgpt(cell, caplog):
+    key, app, _ = cell
+    headers = _mcp_origin(key, CHATGPT)
+
+    async def read(client):
+        prompts = (await _ask(client, "prompts/list", headers=headers))["result"]["prompts"]
+        texts = {"prompts": prompts}
+        for prompt in prompts:
+            texts[prompt["name"]] = await _ask(client, "prompts/get", {"name": prompt["name"], "arguments": {
+                each["name"]: "run-1" for each in prompt.get("arguments") or ()}}, headers)
+        for listed, field in (("resources/list", "resources"), ("resources/templates/list", "resourceTemplates")):
+            texts[field] = (await _ask(client, listed, headers=headers))["result"][field]
+        for resource in texts["resources"]:
+            texts[resource["uri"]] = await _ask(client, "resources/read", {"uri": resource["uri"]}, headers)
+        return texts
+
+    texts = _run(app, read)
+    assert texts["prompts"] and texts["resources"]
+    assert not {name: door for name, text in texts.items() for door in DOORS.values() if door in json.dumps(text)}
+    assert "names one" not in caplog.text
+
+
+def test_a_personal_server_keeps_the_general_tools_whoever_asks(vault):
+    personal = server.build_server(require_auth=False)
+    try:
+        names = {tool.name for tool in asyncio.run(personal.list_tools())}
+    finally:
+        personal._evermatter_local_runtime_activation._shutdown.set()  # noqa: SLF001
+    assert personal.openai_surface is None
+    assert set(DOORS.values()) <= names and not names & {tool.name for tool in openai_added_tools.TOOLS}
 
 
 @pytest.mark.reads_repository_docs
