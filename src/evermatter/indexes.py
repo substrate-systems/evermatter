@@ -957,7 +957,6 @@ def _count_entities(
     return out
 
 
-
 # ---------------- sub-folder index refresh ----------------
 
 
