@@ -98,6 +98,27 @@ def test_an_unknown_field_beside_a_save_in_flight_is_refused_at_once_and_kept(
     assert titles(root, CID) == ["Canonical"]
 
 
+@pytest.mark.parametrize("labelled_before", [False, True], ids=["without the field", "with the field"])
+def test_a_label_does_not_hide_an_unknown_field_beside_a_save_in_flight(service, monkeypatch, labelled_before):
+    """`add_record` names the label in `new_fields`, and such a save was not checked as the plain one that it is."""
+    root = service.root
+    labelled = {"action": "append", "collection": CID, "new_fields": ["sensitivity"], "why": "record the mood"}
+    if labelled_before:
+        call(root, "record_memory", **labelled, item={"title": "Before", "sensitivity": ["health"]})
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch), _save_in_flight(
+                "record_memory", action="append", collection=CID, item={"title": "Another row"},
+                why="record another row"):
+            with pytest.raises(OpError) as refused:
+                _busy_save(root, "record_memory", **labelled,
+                           item={"title": "Mood", "colour": "red", "sensitivity": ["health"]})
+            assert _queued(root) == []
+    finally:
+        write_intake.stop(root)
+
+    assert refused.value.code == "SCHEMA_UNKNOWN_FIELD" and refused.value.details["field"] == "colour"
+
+
 def test_a_missing_required_field_beside_a_save_in_flight_gets_the_commit_refusal_at_once(
         service, monkeypatch):
     """The busy check and the commit build the refusal from one declaration, so both say what to ask for."""

@@ -49,10 +49,12 @@ from evermatter import (
     cloud_cell,
     cloud_origin,
     commands,
+    envelope,
     episode_capture,
     mutation_journal,
     observe_memory,
     page_names,
+    prominence,
     relation_options,
     relation_registry,
     request_budget,
@@ -4576,6 +4578,108 @@ def test_a_file_backed_record_append_with_a_field_its_collection_refuses_is_refu
         expected_retry = {"new_fields": [field]} if code == "SCHEMA_UNKNOWN_FIELD" else None
         assert refused.value.details.get("retry_with") == expected_retry
         assert {k: v for k, v in direct.value.details.get("retry_with", {}).items() if k != "held"} == (expected_retry or {})
+        assert [row["ref"] for row in _queue_listing(vault)] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+@pytest.fixture
+def capture_is_silent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The owner's setting at balanced prominence, on a config of its own."""
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "config.json"))
+    monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
+    monkeypatch.delenv("EVERMATTER_SURFACE", raising=False)
+    prominence.write_prominence("balanced")
+    assert envelope.active()["proactive_capture"] == "silent"
+
+
+def _labelled_call(collection: str, item: dict, label: str = "health") -> dict:
+    """The grouped call that `add_record` makes of a row with its own `sensitivity` argument."""
+    from evermatter import public_surface, public_tools
+
+    _command_name, leaf = public_tools.TOOLS["add_record"].translate(
+        {"collection": collection, "item": item, "why": "record an entry", "sensitivity": [label]},
+        public_surface._CONTEXT)  # noqa: SLF001
+    return {name: value for name, value in leaf.items() if value is not None}
+
+
+def test_a_queued_labelled_row_lands_with_its_label_in_a_collection_without_the_field(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, capture_is_silent,
+) -> None:
+    _writer, holder = managers
+    record = _command("record_memory")
+    collection = _ledger_declaring_a_status(vault)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        receipt = _send(record, vault, _labelled_call(collection, ledger_item()), scope="principal:session-b")
+        assert receipt["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+    (row,) = _send(record, vault, {"action": "query", "collection": collection})["rows"]
+    assert row["sensitivity"] == ["health"]
+
+
+@pytest.mark.parametrize("labelled_before", [False, True], ids=["without-the-field", "with-the-field"])
+@pytest.mark.parametrize(("item", "code"), [
+    ({"mystery": "not declared"}, "SCHEMA_UNKNOWN_FIELD"), ({"status": "resolved"}, "SCHEMA_ENUM"),
+])
+def test_a_labelled_row_that_its_collection_refuses_is_refused_at_once_behind_an_ordinary_save(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, capture_is_silent, labelled_before: bool,
+    item: dict, code: str,
+) -> None:
+    """The label's own field must not hide the refusals that a plain row gets before it is queued."""
+    _writer, holder = managers
+    record = _command("record_memory")
+    collection = _ledger_declaring_a_status(vault)
+    if labelled_before:
+        _send(record, vault, _labelled_call(collection, ledger_item(slug="earlier-note")))
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises(OpError) as refused:
+            _send(record, vault, _labelled_call(collection, {**ledger_item(), **item}), scope="principal:session-b")
+        assert refused.value.code == code and refused.value.details["field"] == next(iter(item))
+        assert [row["ref"] for row in _queue_listing(vault)] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_a_label_that_the_registry_does_not_hold_is_refused_at_once_behind_an_ordinary_save(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, capture_is_silent,
+) -> None:
+    _writer, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    call = _labelled_call(collection, ledger_item(), "passport-ish")
+    with pytest.raises(OpError) as direct:
+        _send(_command("record_memory"), vault, call)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises(OpError) as refused:
+            _send(_command("record_memory"), vault, call, scope="principal:session-b")
+        assert (refused.value.code, refused.value.message) == (direct.value.code, direct.value.message)
+        assert refused.value.code == "SENSITIVITY_CLASS_UNKNOWN"
+        assert [row["ref"] for row in _queue_listing(vault)] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_a_labelled_row_that_may_not_add_its_field_is_refused_at_once_behind_an_ordinary_save(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, capture_is_silent,
+) -> None:
+    _writer, holder = managers
+    collection = _ledger_declaring_a_status(vault)
+    envelope.set_disposition("proactive_capture", "advisory")
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises(OpError) as refused:
+            _send(_command("record_memory"), vault, _labelled_call(collection, ledger_item()),
+                  scope="principal:session-b")
+        assert refused.value.code == "SCHEMA_UNKNOWN_FIELD"
+        assert list(refused.value.details["proposal"]["add_fields"]) == ["sensitivity"]
         assert [row["ref"] for row in _queue_listing(vault)] == [first]
     finally:
         paused.set()

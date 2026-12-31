@@ -1492,12 +1492,28 @@ class AddRecord(Wire):
 
 
 def _row_item(wire: dict[str, Any]) -> dict[str, Any]:
-    """The row's fields. A `sensitivity` argument joins the item's own classes in its `sensitivity` field."""
+    """The row's fields. A `sensitivity` argument joins the item's own classes in its `sensitivity` field.
+
+    A value of the item that is no list joins as it is, so the row's checks judge it and it is never lost.
+    """
     item = wire["item"]
     if wire.get("sensitivity") is None:
         return item
-    held = item.get("sensitivity")
-    return {**item, "sensitivity": [*(held if isinstance(held, list) else []), *wire["sensitivity"]]}
+    own = item.get("sensitivity")
+    kept = own if isinstance(own, list) else [] if own is None else [own]
+    return {**item, "sensitivity": [*kept, *wire["sensitivity"]]}
+
+
+def _declares_label(call: dict[str, Any]) -> dict[str, Any]:
+    """`call` with the row's `sensitivity` field among its `new_fields`, for a call that uses the tool's own argument.
+
+    The argument is the tool's, so the collection need not know it: the save adds the field to a collection that
+    lacks it, and a field that the collection declares adds nothing. A malformed `new_fields` stays for its refusal.
+    """
+    names = call.get("new_fields")
+    if names is not None and not isinstance(names, list) or "sensitivity" in (names or ()):
+        return call
+    return {**call, "new_fields": [*(names or ()), "sensitivity"]}
 
 
 def _add_record(wire: dict[str, Any], ctx: Context) -> Translated:
@@ -1507,7 +1523,9 @@ def _add_record(wire: dict[str, Any], ctx: Context) -> Translated:
         "new_collection": wire.get("new_collection"), "effective_at": wire.get("effective_at"),
         "response_detail": wire.get("detail"),
     }
-    return "record_memory", _leaf_call(wire, "options", ctx, "record_memory", "add_record", leaf)
+    labelled = wire.get("sensitivity") is not None
+    call = _leaf_call(wire, "options", ctx, "record_memory", "add_record", leaf)
+    return "record_memory", _declares_label(call) if labelled else call
 
 
 class EditRecord(Wire):

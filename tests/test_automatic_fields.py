@@ -128,15 +128,130 @@ def test_a_capture_that_is_not_silent_refuses_the_new_field_and_returns_the_prop
     assert "outside_claim" in declared(file_vault)
 
 
-def test_a_label_on_a_collection_without_the_field_is_kept_by_the_retry_that_the_refusal_carries(build, vault):
+def test_a_label_written_as_a_list_in_the_row_is_kept_by_the_retry_that_the_refusal_carries(build, vault):
     """The refusal offered no retry for a list, so the only way on was to save the row without its label."""
-    row = {"item": {"title": "second"}, "sensitivity": ["health"]}
+    row = {"item": {"title": "second", "sensitivity": ["health"]}}
     refusal, = add_record(build, row)
     retried, = add_record(build, {**row, **refusal["error"]["retry"]["arguments"]})
 
     assert refusal["error"]["code"] == "SCHEMA_UNKNOWN_FIELD"
     assert retried["operation"] == "append" and retried["sensitivity"]["classes"] == ["health"]
     assert {row["title"]: row.get("sensitivity") for row in rows(vault)} == {"first": None, "second": ["health"]}
+
+
+LABELLED = {"item": {"title": "second"}, "sensitivity": ["health"]}
+
+
+def leaf_of(**wire) -> dict:
+    """The grouped call that `add_record` makes of `wire`."""
+    from evermatter import public_surface, public_tools
+
+    command, leaf = public_tools.TOOLS["add_record"].translate({"why": WHY, **wire}, public_surface._CONTEXT)  # noqa: SLF001
+    assert command == "record_memory"
+    return {name: value for name, value in leaf.items() if value is not None}
+
+
+def test_the_tools_own_label_is_saved_at_the_first_call_on_a_collection_without_the_field(build, vault):
+    """Defect: `add_record` takes `sensitivity` itself, then refused the row because the collection had no such field."""
+    first, second, both = add_record(
+        build, LABELLED, {**LABELLED, "item": {"title": "third"}},
+        {"item": {"title": "fourth", "colour": "red"}, "sensitivity": ["health"], "options": {"new_fields": ["colour"]}})
+
+    assert first["operation"] == "append" and first["sensitivity"]["classes"] == ["health"]
+    assert list(first["added_fields"]) == ["sensitivity"]
+    # The second row finds the field, so it adds nothing; the caller's own new field joins the label's.
+    assert second["operation"] == "append" and "added_fields" not in second
+    assert both["added_fields"] == {"colour": "string"}
+    assert {row["title"]: row.get("sensitivity") for row in rows(vault)} == {
+        "first": None, "second": ["health"], "third": ["health"], "fourth": ["health"]}
+
+
+def test_the_tools_own_label_is_saved_at_the_first_call_on_a_served_store(service):
+    receipt = served_call(service.root, "record_memory", **leaf_of(collection=CID, **LABELLED))
+
+    assert receipt["operation"] == "append" and list(receipt["added_fields"]) == ["sensitivity"]
+    stored = served_call(service.root, "record_memory", action="query", collection=CID)["rows"]
+    assert {row["title"]: row.get("sensitivity") for row in stored}["second"] == ["health"]
+
+
+def test_a_label_that_the_registry_does_not_hold_saves_neither_row_nor_field(build, vault):
+    refusal, = add_record(build, {**LABELLED, "sensitivity": ["passport-ish"]})
+
+    assert refusal["error"]["code"] == "SENSITIVITY_CLASS_UNKNOWN" and "health" in refusal["error"]["message"]
+    assert "sensitivity" not in declared(vault) and [row["title"] for row in rows(vault)] == ["first"]
+
+
+@pytest.mark.parametrize("column", ["string", "number"])
+def test_a_label_never_overwrites_a_collections_own_sensitivity_column(file_vault, column):
+    text = records_manifest("Ledger").replace("    f1: {type: string}\n", f"    sensitivity: {{type: {column}}}\n")
+    commands.op_record_memory(file_vault, "create", manifest_path=manifest_path().replace("Work", "Ledger"),
+                              manifest_text=text, why=WHY)
+
+    with pytest.raises(OpError) as refused:
+        commands.op_record_memory(file_vault, **leaf_of(collection="Ledger", **LABELLED))
+
+    assert "sensitivity" in refused.value.message
+    assert declared(file_vault)["sensitivity"] == column and rows(file_vault) == []
+
+
+def test_a_text_that_the_row_holds_beside_the_tools_own_label_is_judged_and_never_dropped():
+    leaf = leaf_of(collection="Ledger", item={"title": "film", "sensitivity": "ISO 400"}, sensitivity=["health"])
+
+    assert leaf["item"]["sensitivity"] == ["ISO 400", "health"]
+
+
+@pytest.mark.parametrize("level", ["advisory", "off"])
+def test_a_label_under_a_capture_that_is_not_silent_is_refused_with_the_row_kept_and_the_field_proposed(
+        file_vault, level):
+    """The server may not add a field there, so the row waits, and nothing tells the agent to leave the label out."""
+    file_create(file_vault, "Ledger")
+    envelope.set_disposition("proactive_capture", level)
+
+    with pytest.raises(OpError) as refused:
+        commands.op_record_memory(file_vault, **leaf_of(collection="Ledger", **LABELLED))
+
+    error = refused.value.as_public_dict()
+    assert error["code"] == "SCHEMA_UNKNOWN_FIELD" and list(error["proposal"]["add_fields"]) == ["sensitivity"]
+    assert "without the new fields" not in error["message"]
+    assert rows(file_vault) == [] and "sensitivity" not in declared(file_vault)
+    # What the owner confirms is the revise that the refusal carries; the held row then lands with its label.
+    commands.op_record_memory(file_vault, **error["retry_call"])
+    append(file_vault, item={}, held=error["held"]["held_id"])
+    assert [row["sensitivity"] for row in rows(file_vault)] == [["health"]]
+
+
+def test_a_labelled_row_after_a_crash_between_the_field_and_the_row_lands_once(file_vault, monkeypatch):
+    """A file collection commits the field first, so the call sent again must find it and add only the row."""
+    from evermatter import record_memory, records
+
+    file_create(file_vault, "Ledger")
+    call = leaf_of(collection="Ledger", **LABELLED)
+    with monkeypatch.context() as crash:
+        def stopped(*_args, **_kwargs):
+            raise OSError("the process stopped")
+
+        crash.setattr(records, "append_record", stopped)
+        with pytest.raises(OSError, match="the process stopped"):
+            record_memory.record_memory(file_vault, **call)
+    assert "sensitivity" in declared(file_vault) and rows(file_vault) == []
+
+    receipt = commands.op_record_memory(file_vault, **call)
+
+    assert "added_fields" not in receipt
+    assert [(row["title"], row["sensitivity"]) for row in rows(file_vault)] == [("second", ["health"])]
+
+
+def test_two_labelled_rows_at_once_both_land_in_a_served_collection_without_the_field(service):
+    from concurrent.futures import ThreadPoolExecutor
+
+    calls = [leaf_of(collection=CID, item={"title": title}, sensitivity=["health"]) for title in ("second", "third")]
+    with ThreadPoolExecutor(2) as pool:
+        receipts = list(pool.map(lambda call: served_call(service.root, "record_memory", **call), calls))
+
+    assert [receipt["operation"] for receipt in receipts] == ["append", "append"]
+    stored = served_call(service.root, "record_memory", action="query", collection=CID)["rows"]
+    assert {row["title"]: row.get("sensitivity") for row in stored} == {
+        "Canonical": None, "second": ["health"], "third": ["health"]}
 
 
 @pytest.mark.parametrize("resumed", [False, True], ids=["with its row", "from the held row"])

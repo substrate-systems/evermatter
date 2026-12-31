@@ -228,6 +228,11 @@ def test_a_derived_import_keeps_rows_out_of_the_store_and_rebuilds_them_while_ro
             call(root, "record_memory", action="append", collection=DERIVED, item={"series": "hand", "at":
                  "2026-11-04T08:00:00Z"}, why="a hand edit")
         assert refused.value.code == derived_rows.COLLECTION_DERIVED
+        # A label asks for its own field, and gets the same refusal: such a collection changes through its import.
+        with pytest.raises(OpError) as labelled:
+            call(root, "record_memory", action="append", collection=DERIVED, new_fields=["sensitivity"],
+                 item={"series": "hand", "at": "2026-11-04T08:00:00Z", "sensitivity": ["health"]}, why="a hand edit")
+        assert (labelled.value.code, labelled.value.remediation) == (refused.value.code, refused.value.remediation)
     finally:
         restarted.stop()
 

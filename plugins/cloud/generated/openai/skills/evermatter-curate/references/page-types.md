@@ -88,8 +88,9 @@ search finds it. The server still takes a card number or a long labelled key out
 you send beside a file, and the reply says so; the file's own bytes are never changed.
 
 `sensitivity` lists the classes you judge the material to hold. The server never infers one from
-content. `save_source`, `save_evidence`, `create_note` and `save_episode` take it, and so does `add_record` when
-the collection's schema declares a `sensitivity` field.
+content. `save_source`, `save_evidence`, `create_note`, `save_episode` and `add_record` take it. Where a
+collection has no `sensitivity` field, `add_record` adds the field and saves the row with its label in the same call;
+under a capture setting that is not `silent` it keeps the row and proposes the field instead.
 An unknown key refuses with `SENSITIVITY_CLASS_UNKNOWN`, names the registered keys and writes
 nothing. A Source kind may declare a default class for a Source or Evidence capture that gives
 none; a default key that the registry does not hold is skipped, never a refusal, and the result names

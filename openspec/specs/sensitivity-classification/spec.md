@@ -167,7 +167,7 @@ A row that starts a collection with `new_collection` SHALL declare the `sensitiv
 
 #### Scenario: A later row names a class in a collection without the field
 
-- **WHEN** a row names `health` in a collection that declares no `sensitivity` field
+- **WHEN** a row names `health` inside its `item` in a collection that declares no `sensitivity` field
 - **THEN** the refusal carries a retry with `new_fields`, and that retry stores the row with `health`
 
 #### Scenario: The first row names an unknown class
@@ -188,3 +188,27 @@ A row that starts a collection with `new_collection` SHALL declare the `sensitiv
 
 - **WHEN** a collection declares `sensitivity` as a string and a row writes `ISO 400` in it
 - **THEN** the row stores the text and carries no class
+
+### Requirement: The label argument of a row adds its own field
+
+The `sensitivity` argument of `add_record` SHALL ask for the label field by itself: on a collection that lacks the field, the call adds it under the bounds of `new_fields` and saves the row with its label. Where the server may not add the field, the row SHALL be refused and held with the proposed `revise`. A `sensitivity` field of another type SHALL keep its declaration, and SHALL judge the label. A row SHALL NOT be saved without a label that its call carries.
+
+#### Scenario: A later row carries the argument in a collection without the field
+
+- **WHEN** capture is silent and `add_record` carries `sensitivity: [health]` for a collection that declares no `sensitivity` field
+- **THEN** the same call adds the field and stores the row with `health`
+
+#### Scenario: A labelled row waits in the queue
+
+- **WHEN** that call is queued behind another save and is applied later
+- **THEN** its replay adds the field and stores the row with `health`
+
+#### Scenario: Capture is not silent
+
+- **WHEN** `proactive_capture` is `advisory` and `add_record` carries `sensitivity: [health]` for a collection that declares no `sensitivity` field
+- **THEN** nothing is saved, the row is held, and the refusal carries the `revise` that adds the field
+
+#### Scenario: The collection has a sensitivity field of its own
+
+- **WHEN** `add_record` carries `sensitivity: [health]` for a collection whose `sensitivity` field is a number
+- **THEN** the row is refused and the field keeps its declaration

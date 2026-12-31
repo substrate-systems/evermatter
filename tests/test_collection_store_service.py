@@ -6011,9 +6011,11 @@ def test_a_plan_item_edit_with_a_value_its_declaration_refuses_is_refused_behind
 
 
 @pytest.mark.parametrize("service", [pytest.param(INCIDENT_TEXT, id="incident-log")], indirect=True)
-@pytest.mark.parametrize("tool", ["record_memory", "plan_memory"])
+@pytest.mark.parametrize(("tool", "more"), [
+    ("record_memory", {}), ("record_memory", {"new_fields": ["sensitivity"]}), ("plan_memory", {}),
+], ids=["record", "labelled record", "plan"])
 def test_a_store_save_to_a_collection_title_the_catalogue_does_not_hold_is_refused_behind_an_open_save(
-        service, monkeypatch, tool):
+        service, monkeypatch, tool, more):
     """Defect: any open save kept a save to a mistyped collection title queued, so INVALID_COLLECTION_PATH came only at its
     replay. The title names no collection of the store, and an open append cannot add one, so it is refused at once."""
     from evermatter import write_intake
@@ -6022,6 +6024,8 @@ def test_a_store_save_to_a_collection_title_the_catalogue_does_not_hold_is_refus
     missing = "Incident Logs"
     arguments = ({"action": "append", "item": {"title": "An incident"}, "item_key": LATER, "why": "record an incident"}
                  if tool == "record_memory" else {"action": "add", "item": {"title": "Ship it"}, "why": "plan it"})
+    if more:
+        arguments = {**arguments, **more, "item": {**arguments["item"], "sensitivity": ["health"]}}
     with pytest.raises(OpError) as direct:
         call(root, tool, collection=missing, **arguments)
     assert direct.value.code == "INVALID_COLLECTION_PATH"
