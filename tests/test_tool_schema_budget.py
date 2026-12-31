@@ -242,7 +242,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The plan tools and `save_source` name the day to act by, the true last day in the title and what an extension changes
 # (2026-12-28, warn-before-things-end): a chat app without the skill reads nothing else. The longer rule is in
 # read_instructions, which costs no wire. The wire is 46,352 bytes.
-TOTAL_BUDGET = 46_352
+# `save_source` names a pasted article beside a shown file, and `save_episode` says that a recap keeps no article or link:
+# an app without the skill answered from the pasted text and kept only a recap. The wire is 46,439 bytes.
+TOTAL_BUDGET = 46_439
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
