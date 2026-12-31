@@ -1375,6 +1375,8 @@ def _select(
     Budget before reading state: only candidate rows pay the current-state resolver's cost. The entries `unread` are
     left out and counted.
     """
+    from .cli_ops import OpError
+
     caller = prepared.caller
     # This request's copy: `owner.states` is shared and is never written.
     states = dict(owner.states)
@@ -1409,6 +1411,11 @@ def _select(
             ):
                 states.clear()
                 available = False
+            except OpError as error:
+                # The check of private paths has not cleared this entry's file. It goes without a state, which is not
+                # held, so a later request reads it.
+                if error.code != "MUTATION_WARMING":
+                    raise
         return _map_item(view, row)
 
     try:

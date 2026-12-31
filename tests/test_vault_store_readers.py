@@ -11,10 +11,12 @@ import contextlib
 import datetime as dt
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -819,24 +821,37 @@ def test_recall_does_not_wait_for_the_file_identity_check_of_a_page_it_worked_on
     assert "a check that runs after each restart" not in " ".join(packet.get("limits", ())), "the short reply was kept"
 
 
-def test_a_guest_is_not_told_that_the_path_check_left_out_a_file_it_may_not_see(
-    stored, writer, monkeypatch,  # noqa: F811
+@pytest.mark.parametrize("who, skips", [("owner", True), ("guest", False)])
+def test_only_a_caller_who_may_see_everything_skips_the_wait_for_the_path_check(
+    stored, writer, monkeypatch, who, skips,  # noqa: F811
 ):
-    """The check refuses a read that only decides whether a guest may see a file. Saying so to the guest told it that the
-    owner had just worked on a file that is withheld from it.
+    """A guest's reply that was made without the wait could not pass the gate on the way out, which needs the check
+    for every page that the reply names. A note about a left out file would also tell the guest that it is there.
     """
-    from evermatter import readiness, request_budget, working_set_heat
+    from evermatter import commands
 
-    restrict_external(stored, 'paths: ["Reference/**"]')
+    if who == "guest":
+        restrict_external(stored, 'paths: ["Reference/**"]')
     path, body = generated_page(0)
     write.commit(writer, put(path, body))
     project(writer, stored)
-    settle_to_the_end(stored, writer)
-    withheld = "Reference/only-a-file.md"
-    (stored / withheld).parent.mkdir(parents=True, exist_ok=True)
-    (stored / withheld).write_text("---\ntype: insight\nstatus: active\n---\n\n# Only a file\n\nWithheld words.\n")
-    _activate(stored, EXTERNAL, turn="the lantern at the lighthouse harbour", max_chars=8000)
-    assert working_set_heat.append(stored, [working_set_heat.HeatEvent(time.time_ns(), withheld, "work")])
+    real_body = commands._op_activate_context_body
+    seen = []
+
+    def watched(*args, **kwargs):
+        seen.append(reserved_paths._SKIP_IDENTITY_CATALOGUE_WAIT.get() is not None)
+        return real_body(*args, **kwargs)
+
+    monkeypatch.setattr(commands, "_op_activate_context_body", watched)
+    caller = EXTERNAL if who == "guest" else owner_principal(surface="mcp")
+    _activate(stored, caller, turn="the lantern at the lighthouse harbour", max_chars=8000)
+    assert seen[0] is skips
+
+
+def _held_path_check(stored, monkeypatch):
+    """Hold the check of private paths open, and make every wait for it useless. Returns (release, waits)."""
+    from evermatter import context_views, readiness, working_set_runtime
+
     started, release = threading.Event(), threading.Event()
     real_build = reserved_paths._build_baseline_identity_catalogue
 
@@ -847,16 +862,89 @@ def test_a_guest_is_not_told_that_the_path_check_left_out_a_file_it_may_not_see(
 
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
     monkeypatch.setattr(reserved_paths, "_build_baseline_identity_catalogue", held_build)
+    waits = []
+    monkeypatch.setattr(
+        reserved_paths, "await_identity_catalogue_warm", lambda root, timeout: (waits.append(timeout), False)[1],
+    )
+    # A worker that has just started: nothing proved and no map held.
+    with reserved_paths._PUBLISHED_IDENTITY_LOCK:
+        reserved_paths._drop_identity_catalogue(reserved_paths._vault_identity_key(stored))
+    working_set_runtime.reset_caches_for_tests(packets_only=True)
+    with context_views._OWNER_MAPS_LOCK:
+        context_views._OWNER_MAPS.clear()
     reserved_paths.schedule_identity_catalogue_warm(stored, defer_projections=True)
     assert started.wait(10)
+    return release, waits
+
+
+def test_a_collection_that_the_path_check_has_not_cleared_does_not_cost_the_whole_recall(
+    vault, request, monkeypatch,  # noqa: F811
+):
+    """Recall skipped the wait, one empty file collection's state could not be read, and the whole reply came back
+    unavailable where it used to wait and answer.
+    """
+    from evermatter import commands, request_budget
+
+    first, spare = vault / "Knowledge Base/Records/dataset", vault / "Knowledge Base/Records/spare"
+    spare.mkdir()
+    manifest = (first / "_collection.md").read_text().replace("Records/dataset", "Records/spare")
+    manifest = re.sub(r"(exomem_id|evermatter_id): .*", lambda m: f"{m[1]}: {uuid.uuid4()}", manifest)
+    (spare / "_collection.md").write_text(re.sub(r"(?m)^title: .*", "title: Spare readings", manifest))
+    (spare / "readings.csv").write_text((first / "readings.csv").read_text().splitlines()[0] + "\n")
+    build_indexes(vault)
+    stored = request.getfixturevalue("stored")
+    writer = request.getfixturevalue("writer")
+    path, body = generated_page(0)
+    write.commit(writer, put(path, body))
+    project(writer, stored)
+    settle_to_the_end(stored, writer)
+    turn = "the lantern at the lighthouse harbour"
+    assert not _activate(stored, turn=turn, max_chars=8000).get("abstained")
+    real_body = commands._op_activate_context_body
+    runs = []
+
+    def counted(*args, **kwargs):
+        runs.append(1)
+        return real_body(*args, **kwargs)
+
+    monkeypatch.setattr(commands, "_op_activate_context_body", counted)
+    release, waits = _held_path_check(stored, monkeypatch)
     try:
         with request_budget.bound_to(50):
-            packet = _activate(stored, EXTERNAL, turn="the lantern at the lighthouse harbour", max_chars=8000)
-        assert "path_check" not in (packet.get("generation") or {})
-        assert "a check that runs after each restart" not in " ".join(packet.get("limits") or ())
+            packet = _activate(stored, turn=turn, max_chars=8000)
+        assert not packet.get("abstained"), packet.get("abstention")
+        assert waits == [] and len(runs) == 1
     finally:
         release.set()
-        reserved_paths.await_identity_catalogue_warm(stored, 30)
+
+
+def test_recall_runs_again_and_waits_when_skipping_the_wait_lost_a_whole_section(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    from evermatter import commands, request_budget
+
+    path, body = generated_page(0)
+    write.commit(writer, put(path, body))
+    project(writer, stored)
+    assert path in task_leads(stored)
+    real_body = commands._op_activate_context_body
+    skipped_runs = []
+
+    def loses_a_section(*args, **kwargs):
+        packet = real_body(*args, **kwargs)
+        skipped = reserved_paths._SKIP_IDENTITY_CATALOGUE_WAIT.get()
+        skipped_runs.append(skipped is not None)
+        if skipped is not None:
+            skipped.refused = True
+            packet["map"] = {"state": "unavailable"}
+        return packet
+
+    monkeypatch.setattr(commands, "_op_activate_context_body", loses_a_section)
+    with request_budget.bound_to(50):
+        packet = _activate(stored, turn="the lantern at the lighthouse harbour", max_chars=8000)
+    assert skipped_runs == [True, False]
+    assert (packet.get("map") or {}).get("state") != "unavailable"
+    assert "path_check" not in packet["generation"]
 
 
 def test_a_rule_that_names_a_unit_of_another_page_as_replaced_is_served(stored, writer, monkeypatch):  # noqa: F811

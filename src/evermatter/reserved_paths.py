@@ -4584,6 +4584,16 @@ def without_identity_catalogue_wait() -> Iterator[IdentityWaitSkipped]:
         _SKIP_IDENTITY_CATALOGUE_WAIT.reset(token)
 
 
+@contextmanager
+def with_identity_catalogue_wait() -> Iterator[None]:
+    """Wait for the check again, inside a read that skipped the wait and lost more than single files by it."""
+    token = _SKIP_IDENTITY_CATALOGUE_WAIT.set(None)
+    try:
+        yield
+    finally:
+        _SKIP_IDENTITY_CATALOGUE_WAIT.reset(token)
+
+
 class _IdentityBuildDeferred(foreground_priority.BulkCancelled):
     """The scan lost its generation or started before the promotion it must prove."""
 
