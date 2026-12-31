@@ -76,8 +76,8 @@ repeat that sentence.
   make. A ticket that `upload_files` issued with no `size_bytes` keeps the default one-request limit, and the
   refusal then says to ask `upload_files` again with the file's `size_bytes` and name, which gets a ticket for parts.
   Exit 4 is only for a server that refused every route the upload has.
-- On exit 1 with "Whether it was saved is not known yet.", read `inspect_memory` with `operation` `uploads.status`
-  and the `status` name from the reply's `diagnostics`.
+- On exit 1 with "Whether it was saved is not known yet.", call
+  `check_progress(of="upload", id=...)` with the `status` name from the reply's `diagnostics`.
 - Run the same command again with the same values to resume a send that was cut. The block keeps a private record
   of the session and sends only what the server does not hold. It works after the ticket has expired. The block
   deletes the record when the server settles the upload.

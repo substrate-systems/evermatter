@@ -26,23 +26,38 @@ MCP tool arguments, including user turns sent to `recall_context`, reach the aut
 
 Most Evermatter tools only read your memory. These tools change something in your account. Each line says what the tool does and where it can reach:
 
-- `create_note` (Create note): Save a conclusion as a note, or a method assistants should follow as type skill.
-- `add_observation` (Add observation): Add one line (an observation) to an existing note.
+- `create_note` (Create note): Save a conclusion as a note, or a method to follow as type skill.
+- `add_observation` (Add observation): Add one line to an existing note.
 - `edit_note` (Edit note): Change a note with one action; can overwrite, supersede or delete content.
-- `supersede_note` (Supersede note): Replace a changed conclusion, keeping the old note linked and readable; can overwrite, supersede or delete content.
+- `supersede_note` (Supersede note): Replace a changed conclusion and keep the old note linked and readable; can overwrite, supersede or delete content.
 - `save_source` (Save source): Keep original material unchanged; while silent saving is on, also keep each file that you show, without being asked; can send data to or fetch data from outside your memory.
-- `save_evidence` (Save evidence): Keep proof as append-only evidence in the turn it arrives: text with a name, files, or upload={path}; can send data to or fetch data from outside your memory.
-- `save_episode` (Save episode): Save a recap of this session: what was worked on, decided, left open or said.
+- `save_evidence` (Save evidence): Keep proof unchanged in the turn it arrives: text with a name, files, or upload; can send data to or fetch data from outside your memory.
+- `save_episode` (Save episode): Save a recap of this conversation: what was worked on, decided, left open or said.
 - `upload_files` (Upload files): Send files, or an archive to import, into your memory; can send data to or fetch data from outside your memory.
-- `download_files` (Download files): Get the original files of pages back out of memory.
-- `cancel_uploads` (Cancel waiting uploads): Delete waiting files you sent in this session that were never saved; can overwrite, supersede or delete content.
-- `add_record` (Add record): Add a row to a Records collection: something that happened or is tracked, such as a purchase.
-- `edit_record` (Edit record): Change fields of one Records row; can overwrite, supersede or delete content.
-- `add_plan_item` (Add plan item): Add to a plan.
-- `edit_plan_item` (Edit plan item): Edit a plan item; can overwrite, supersede or delete content.
-- `decide_review_item` (Decide review item): Decide a review item.
-- `memory_settings` (Memory settings): See and change how Evermatter works for the person, and what it is doing for them now.
-- `manage_memory` (Manage memory): Change files (a skill's page and its reference files), schema, sharing, imports, repairs, connections, media, or collection and plan structure when no other tool fits; can overwrite, supersede or delete content; can send data to or fetch data from outside your memory; also starts exports.
+- `download_files` (Download files): Get the original files of pages back.
+- `cancel_uploads` (Cancel waiting uploads): Drop files that you sent in this session and that were never saved; can overwrite, supersede or delete content.
+- `add_record` (Add record): Add one row to a collection: something that happened or is tracked, such as a purchase.
+- `edit_record` (Edit record): Change columns of one row; can overwrite, supersede or delete content.
+- `add_plan_item` (Add plan item): Add a task, goal or commitment to a plan.
+- `edit_plan_item` (Edit plan item): Change a plan item or its status; can overwrite, supersede or delete content.
+- `decide_review_item` (Decide review item): Decide an item of list_review_items.
+- `memory_settings` (Memory settings): Show how Evermatter works for the person and what it does now; can overwrite, supersede or delete content.
+- `create_entity` (Create a page for a person or thing): Make the page of a person, organization, place or thing.
+- `add_records` (Add records): Add or update several rows of one collection in one call, up to 50; can overwrite, supersede or delete content.
+- `delete_page` (Delete page): Delete a page; can overwrite, supersede or delete content.
+- `restore_page` (Restore page): Bring back a deleted page.
+- `save_skill_file` (Save a file of a skill): Add or replace a text file of a skill, such as a checklist; can overwrite, supersede or delete content.
+- `name_speakers` (Name speakers): Give the speakers of a transcript their names; can overwrite, supersede or delete content.
+- `file_import` (File an import): Save the files that an import brought in, when check_progress says that it is ready.
+- `cancel_import` (Cancel an import): Stop a running import of a folder; can overwrite, supersede or delete content.
+- `finish_kept_save` (Finish a kept save): Finish a save that was kept but did not go through, as it was made; can overwrite, supersede or delete content.
+- `move_page` (Move page): Rename or move a page, or put a kept source under the right kind or subject; can overwrite, supersede or delete content.
+- `set_page_sensitivity` (Set page sensitivity): Mark how private a page is; can overwrite, supersede or delete content.
+- `remove_record` (Remove record): Take a wrong row out of its collection, or drop one that is held for an answer; can overwrite, supersede or delete content.
+- `transcribe_recording` (Transcribe recording): Transcribe a kept recording, try again after a fault, or do it again, such as in another language; can overwrite, supersede or delete content.
+- `change_sharing` (Change sharing): Undo the latest change to the sharing rules, or pause or resume rules; can overwrite, supersede or delete content.
+- `create_plan` (Create plan): Start a plan, when query_plan_items finds none that fits.
+- `change_collection` (Change collection): Change how a collection or a plan is set up: its columns, their allowed values, its title, its purpose or an overview to keep; can overwrite, supersede or delete content.
 - `transfer_memory` (Cancel or discard an import, or request an export): Cancel or discard an import, or request an export of this Evermatter Cloud memory; can overwrite, supersede or delete content.
 
 ## Recordings and voices

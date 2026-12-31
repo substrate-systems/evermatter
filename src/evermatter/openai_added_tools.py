@@ -289,7 +289,7 @@ _ONE_OPERATION: tuple[WireTool, ...] = (
          "Stop a running import of a folder. What is already in stays.",
          CancelImport, "write", "adoption_studio", ("cancel",), {"action": "cancel"}, {"run_id": "id"}, destructive=True),
     _one("finish_kept_save", "Finish a kept save",
-         "Finish a save that was kept while memory was busy, as it was made. To change it, make the save again.",
+         "Finish a save that was kept but did not go through, as it was made. To change it, make the save again.",
          FinishKeptSave, "write", "triage_memory", ("redeem-save",), {"action": "redeem-save"}, {"ref": "save_id"},
          destructive=True),
 )

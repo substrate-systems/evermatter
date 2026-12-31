@@ -3037,7 +3037,7 @@
     },
     "finish_kept_save": {
       "title": "Finish a kept save",
-      "description": "Finish a save that was kept while memory was busy, as it was made. To change it, make the save again.",
+      "description": "Finish a save that was kept but did not go through, as it was made. To change it, make the save again.",
       "inputSchema": {
         "properties": {
           "save_id": {

@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 
 import pytest
-from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item, setup_ledger_collection
-from test_cloud_upload_bridge import LOGIN_A, _mcp_origin, _run, _tool
+from record_fixtures import LEDGER_COLLECTION_PATH, LEDGER_MANIFEST_TEXT, ledger_item, setup_ledger_collection
+from test_cloud_upload_bridge import LOGIN_A, _mcp_origin, _run
 from test_cloud_upload_bridge import cell as cell  # noqa: F401 - the fixture, by name
+from test_openai_tool_list import _ask
 
 from evermatter import (
     adoption_run,
@@ -122,7 +123,10 @@ def test_either_list_finds_and_finishes_a_kept_save_and_an_unlisted_one_stays_ke
 
     async def scenario(client):
         async def call(tool, arguments, short):
-            return await _tool(client, tool, arguments, _mcp_origin(key, LOGIN_A) | (named if short else {}))
+            headers = _mcp_origin(key, LOGIN_A) | (named if short else {})
+            result = (await _ask(client, "tools/call", {"name": tool, "arguments": arguments}, headers))["result"]
+            payload = json.loads(result["content"][0]["text"])
+            return payload if "error" in payload else payload.get("result", payload)
 
         async def kept(tool, arguments, short):
             answer = await call(tool, arguments, short)
@@ -132,23 +136,25 @@ def test_either_list_finds_and_finishes_a_kept_save_and_an_unlisted_one_stays_ke
         add = {"collection": LEDGER_COLLECTION_PATH, "why": "Log an entry", "hold": False}
         from_full = await kept("add_record", {**add, "item": ledger_item(slug="first", word_count="many")}, False)
         from_short = await kept("add_record", {**add, "item": ledger_item(slug="second", word_count="many")}, True)
-        view = await kept(DOORS["write"], {"operation": "records.save_view", "arguments": {
-            "collection": LEDGER_COLLECTION_PATH, "name": "all",
-            "description": "All entries", "sql": "SELECT nothing FROM nowhere"}}, False)
-        assert from_short["redeem"] == {"tool": "finish_kept_save", "arguments": {"save_id": from_short["ref"]}}
-        found = json.dumps(await call("list_review_items", {}, True))
+        unlisted = await kept(DOORS["write"], {"operation": "records.create", "arguments": {
+            "scaffold": True, "manifest_path": LEDGER_COLLECTION_PATH.replace("Publications", "Readings"),
+            "manifest_text": LEDGER_MANIFEST_TEXT.replace("collection_version: 1", "collection_version: one"),
+            "why": "Keep a list"}}, False)
+        assert from_short["redeem"] == {"tool": "finish_kept_save", "args": {"save_id": from_short["ref"]}}
+        found = json.dumps(await call("check_progress", {"of": "save"}, True))
         assert from_full["ref"] in found and not [door for door in DOORS.values() if door in found]
 
         # The collection now takes words there, so the same save can go through.
         page = vault / LEDGER_COLLECTION_PATH
         page.write_text(page.read_text(encoding="utf-8").replace("type: integer", "type: string"), encoding="utf-8")
-        refused = await call("finish_kept_save", {"save_id": view["ref"]}, True)
+        refused = await call("finish_kept_save", {"save_id": unlisted["ref"]}, True)
         assert "The save stays kept" in json.dumps(refused)
         done = await call("finish_kept_save", {"save_id": from_full["ref"]}, True)
         assert done["redeemed"] == {"ref": from_full["ref"], "state": "applied"}
         done = await call(DOORS["write"], {"operation": "review.redeem_save",
                                            "arguments": {"ref": from_short["ref"]}}, False)
         assert done["redeemed"] == {"ref": from_short["ref"], "state": "applied"}
-        assert view["ref"] in json.dumps(await call("list_review_items", {}, False))
+        waiting = await call(DOORS["read"], {"operation": "review.queued_write", "arguments": {}}, False)
+        assert unlisted["ref"] in json.dumps(waiting) and from_full["ref"] not in json.dumps(waiting)
 
     _run(app, scenario)
