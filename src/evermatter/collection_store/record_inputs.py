@@ -37,6 +37,9 @@ class PreparedRecord:
     delete_fields: tuple = ()
     prior_values: dict | None = None
     supplied_body: str | None = None
+    # The names of the values that an add sent, before a type's defaults join them, and whether it sent a body.
+    sent: tuple = ()
+    body_sent: bool = False
     error: collections.CollectionError | None = None
     origin: object = None
     adoption: object = None
@@ -296,6 +299,7 @@ def append(writer, row, manifest, declared, arguments):
         item_key = resumed["candidate"].get("item_key")
     if body is None and resumed:
         body = resumed["candidate"].get("body")
+    body_sent = body is not None
     if body is None:
         body = ""
     records._validate_body(body)
@@ -304,6 +308,7 @@ def append(writer, row, manifest, declared, arguments):
     values, coerced = coerce(manifest, values)
     if manifest.storage.strategy == "markdown-log" and body:
         raise collections.CollectionError("UNREPRESENTABLE_RECORD_BODY", "markdown-log storage cannot represent item bodies")
+    sent = tuple(values)
     if declared.kind == "intended":
         values = planning.normalize_item(values, vault_root=writer.root,
             validate_motivation=planning.motivation_is_governed(manifest))
@@ -311,7 +316,7 @@ def append(writer, row, manifest, declared, arguments):
            else collections.derived_item_key(manifest, values) or str(uuid.uuid4()))
     candidate = PreparedRecord("append_record", manifest.collection_id, arguments, manifest,
         views.store_identity(writer.connection), writer._container(row), key, values, body,
-        writer._item(manifest.collection_id, key), resumed, held_basis, {})
+        writer._item(manifest.collection_id, key), resumed, held_basis, {}, sent=sent, body_sent=body_sent)
     candidate.timeline = timeline.Write(effective, stated, {})
     candidate.coerced = coerced
     try:

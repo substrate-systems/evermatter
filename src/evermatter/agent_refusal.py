@@ -5,11 +5,12 @@ remediation prose, and whatever operational details the refusing layer attached.
 keep that block. An MCP agent needs less: what happened to its data, and the exact call that can
 succeed. This module turns the public block into that, once, for every tool.
 
-Compact result: `{"error": {"code", "message", "user_summary"?, "retry"?, "candidates"?}}`.
+Compact result: `{"error": {"code", "message", "user_summary"?, "retry"?, "candidates"?,
+"current_values"?}}`.
 `user_summary`, when the producer states one, is the outcome in words the agent can repeat to the person.
 `message` says what was refused. When there is no `retry`, it carries the whole remediation next,
 because that text is the only fix the agent gets. A refused write ends it with what happened to the
-data.
+data. `current_values` holds what the refused edit's fields have now, from a producer that read them.
 `retry` is the call that can succeed, spelled for the serving surface. For the tool that was called,
 `retry.arguments` holds only the arguments to add or change, and `null` clears one; for another
 tool it holds the whole call. `retry` is absent when no retry can succeed. With
@@ -480,6 +481,9 @@ def reply(
         body["retry"] = retry
     if candidates := _candidates(refusal) or list(relations):
         body["candidates"] = candidates[:MAX_CANDIDATES]
+    if (current := _mapping(refusal.get("current_values"))) is not None:
+        # The agent decides from them whether its edit still fits, so they are no diagnostics and no ready retry.
+        body["current_values"] = dict(current)
     if code in serving_vault.READ_ONLY_CODES and isinstance(primary := refusal.get("primary"), Mapping):
         # Rule 1 of the read-only refusal needs the vault that takes writes; the agent resends its own call.
         body["primary"] = dict(primary)

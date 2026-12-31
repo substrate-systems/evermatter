@@ -27,6 +27,7 @@ from . import (
     automatic_collection,
     record_formats,
     record_governance,
+    record_resend,
     relation_registry,
     state_paths,
     vault,
@@ -348,7 +349,7 @@ def append_record(
     _prepare: Callable[[dict[str, Any]], None] | None = None,
     _validate_inputs: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
-    """Append one structured item, or return a content-identical replay."""
+    """Append one structured item, or return a replay when its row already holds every value sent."""
     root = Path(vault_root)
     _validate_why(why)
     hold = _validate_hold(hold)
@@ -379,6 +380,8 @@ def append_record(
         else:
             item = _held_item(root, manifest, _held_mapping(resumed.candidate, "item"), overrides)
             _refuse_excluded_authored_names(item)
+        body_sent = body is not None or (
+            resumed is not None and isinstance(resumed.candidate.get("body"), str))
         body = _resumed_body(resumed, body)
         _validate_body(body)
         if body and manifest.storage.strategy == "markdown-log":
@@ -487,47 +490,54 @@ def append_record(
         if existing:
             if len(existing) != 1 or existing[0].ambiguous:
                 raise collections.CollectionError("AMBIGUOUS_RECORD", "record key is ambiguous")
+            row = existing[0]
+            row_hash = _payload_hash(manifest, key, row.values, row.body)
+            if row_hash != payload_hash:
+                refused = record_resend.refusal(
+                    root, key, row.source.hash,
+                    sent={name: values.get(name) for name in item},
+                    body=_semantic_body(body, manifest, values) if body_sent else None,
+                    held=row.values, held_body=_semantic_body(row.body, manifest, row.values),
+                )
+                if refused is not None:
+                    raise refused
             # File-mode Planning keeps its measured PLAN_ID_CONFLICT for an
             # identical add; only the store replays it (Planning compatibility
             # ruling, move-structured-collections-to-sqlite design).
-            if manifest.semantic_profile != "planning" and _payload_hash(
-                manifest, key, existing[0].values, existing[0].body
-            ) == payload_hash:
-                correlation = _replay_audit_correlation(
-                    root, manifest, snapshot, existing[0], payload_hash
-                )
-                if correlation is None:
-                    raise collections.CollectionError(
-                        "RECORD_ID_CONFLICT", "record ID lacks a correlated append transition"
-                    )
-                record_governance.precommit_authorize_mutation(
-                    root,
-                    manifest,
-                    snapshot,
-                    planned_paths=(existing[0].source.path,),
-                )
-                if delivery_guard is not None:
-                    delivery_guard.recheck(root)
-                _release_held_file(root, resumed, warnings)
-                return with_coerced(_with_warnings(
-                    _result(
-                        operation="append",
-                        manifest=manifest,
-                        key=key,
-                        before_item_hash=existing[0].source.hash,
-                        after_item_hash=existing[0].source.hash,
-                        before_container_hash=current_hash,
-                        after_container_hash=current_hash,
-                        affected_paths=[existing[0].source.path],
-                        payload_hash=payload_hash,
-                        outcome="replayed",
-                        audit_correlation=correlation,
-                    ),
-                    warnings,
-                ), coerced)
-            raise collections.CollectionError(
-                "RECORD_ID_CONFLICT", "record ID already has different data"
+            correlation = None
+            if manifest.semantic_profile != "planning":
+                if row_hash == payload_hash:
+                    correlation = _replay_audit_correlation(root, manifest, snapshot, row, payload_hash)
+                if correlation is None and _prepare is None:
+                    # A later edit wrote the row as it stands: its own audit marker is the witness.
+                    correlation = _record_audit_correlation(manifest, snapshot, row)
+            if correlation is None:
+                raise record_resend.conflict(key, row.source.hash)
+            record_governance.precommit_authorize_mutation(
+                root,
+                manifest,
+                snapshot,
+                planned_paths=(row.source.path,),
             )
+            if delivery_guard is not None:
+                delivery_guard.recheck(root)
+            _release_held_file(root, resumed, warnings)
+            return with_coerced(_with_warnings(
+                _result(
+                    operation="append",
+                    manifest=manifest,
+                    key=key,
+                    before_item_hash=row.source.hash,
+                    after_item_hash=row.source.hash,
+                    before_container_hash=current_hash,
+                    after_container_hash=current_hash,
+                    affected_paths=[row.source.path],
+                    payload_hash=row_hash,
+                    outcome="replayed",
+                    audit_correlation=correlation,
+                ),
+                warnings,
+            ), coerced)
         if manifest.storage.strategy == "markdown-items":
             _require_item_room(snapshot, 1)
         audit_correlation = _transition_id()
@@ -3725,6 +3735,13 @@ def _lifecycle_result(
     }
 
 
+#: The next step when a new row's file name is taken, by a file or by a page that moved away.
+_PATH_TAKEN = (
+    "Query the collection for the row that has this file name. If it is the same thing, edit it; otherwise change the "
+    "value that the file name is made from."
+)
+
+
 def _require_unclaimed(
     root: Path,
     paths: tuple[str, ...],
@@ -3744,7 +3761,8 @@ def _require_unclaimed(
             prior_claims.require_unreserved(root, rel, newest=newest)
         except prior_claims.ReservedPathError as error:
             code = taken if error.code == "FILE_EXISTS" else error.code
-            raise collections.CollectionError(code, error.reason) from None
+            details = {"remediation": _PATH_TAKEN} if code == "RECORD_ID_CONFLICT" else {}
+            raise collections.CollectionError(code, error.reason, details) from None
 
 
 def _require_creatable_target(root: Path, path: Path) -> None:
@@ -6395,7 +6413,8 @@ def _new_item_path(
     if any(
         Path(entry.relative_path).name.casefold() == target_name for entry in source_guard.entries
     ) or any(Path(path).name.casefold() == target_name for path in reserved):
-        raise collections.CollectionError("RECORD_ID_CONFLICT", "item path already exists")
+        raise collections.CollectionError(
+            "RECORD_ID_CONFLICT", "Another file already has the file name of this row.", {"remediation": _PATH_TAKEN})
     # An item that moved out of the collection still claims its old path and its links.
     _require_unclaimed(root, (target.relative_to(root).as_posix(),), taken="RECORD_ID_CONFLICT")
     return target, (source_guard,)

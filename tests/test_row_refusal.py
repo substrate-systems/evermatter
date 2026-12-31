@@ -1,0 +1,249 @@
+"""A row edit that is refused for the id it was given says enough for the next try to land without a query.
+
+Defect: the refusal of a stale id named the row's current id but not what the row has now, and the refusal of a row's
+permanent key named neither, so each second try needed a query first.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+
+import pytest
+import record_fixtures
+import test_collection_field_admission as fields_admission
+from fastmcp import Client
+from lifecycle_fixtures import PLANNING_PATH, planning_manifest
+from test_agent_tool_surface import _call, _session
+from test_agent_tool_surface import build as build  # noqa: F401
+from test_collection_store_s1_gate import ROW
+from test_collection_store_service import _store_thread_held_with_intake_on
+from test_collection_store_service import service as service  # noqa: F401
+from test_collection_store_writer import CID, KEY, OTHER, create
+from test_collection_store_writer import store as store  # noqa: F401
+from test_governance_egress import write_scope
+from test_records_receipt_names_the_row import _tool
+from test_records_receipt_names_the_row import served as served  # noqa: F401
+
+from evermatter import page_ids, write_intake, write_intake_guard
+from evermatter import server as server_module
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import tokens
+from evermatter.governance import policy
+from evermatter.governance.principal import (
+    ClientBinding,
+    OriginSessionBinding,
+    RequestPrincipal,
+)
+
+NOBODY = "44444444-4444-4444-8444-444444444444"
+EDIT = {"collection": CID, "why": "Correct it"}
+
+
+async def _row(client, title: str) -> dict:
+    rows = (await _tool(client, "query_records", {"collection": CID}))["rows"]
+    return next(row for row in rows if row["title"] == title)
+
+
+def _refused(reply: dict, code: str, values: dict, item_id: str) -> dict:
+    """The refusal names the row's id now and `values`, and asks for no query."""
+    error = reply["error"]
+    assert error["code"] == code, error
+    assert error["current_values"] == values, error
+    assert item_id in error["message"] and "Query it again" not in error["message"], error
+    assert "retry" not in error, "the agent decides whether its change still fits"
+    assert error["kept"]["ref"], "the save is kept, so that one id finishes it"
+    return error
+
+
+def _serve(run, monkeypatch, service):  # noqa: F811
+    async def main():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+            return await run(client)
+
+    try:
+        return asyncio.run(main())
+    finally:
+        write_intake.stop(service.root)
+
+
+def test_the_id_from_either_refusal_makes_the_same_edit_land(served, service, monkeypatch) -> None:  # noqa: F811
+    async def run(client):
+        added = await _tool(client, "add_record", {**EDIT, "item": {"title": "Panel shipment", "count": 1}})
+        moved = await _tool(client, "edit_record", {**EDIT, "record": added["id"], "changes": {"count": 2}})
+        stale = await _tool(client, "edit_record", {**EDIT, "record": added["id"], "changes": {"count": 3}})
+        _refused(stale, "STALE_ITEM", {"count": 2}, moved["id"])
+        assert (await _row(client, "Panel shipment"))["count"] == 2
+        second = await _tool(client, "edit_record", {**EDIT, "record": moved["id"], "changes": {"count": 3}})
+        assert second["outcome"] == "committed", second
+
+        key = (await _row(client, "Panel shipment"))["record_id"]
+        by_key = await _tool(client, "edit_record", {
+            **EDIT, "record": key, "changes": {"title": "Panel delivery"}, "options": {"delete_fields": ["count"]}})
+        _refused(by_key, "ITEM_ID_IS_KEY", {"title": "Panel shipment", "count": 3}, second["id"])
+        assert (await _row(client, "Panel shipment"))["id"] == second["id"]
+        third = await _tool(client, "edit_record", {
+            **EDIT, "record": second["id"], "changes": {"title": "Panel delivery"},
+            "options": {"delete_fields": ["count"]}})
+        assert third["outcome"] == "committed", third
+
+    _serve(run, monkeypatch, service)
+
+
+def test_the_kept_copy_of_an_edit_by_key_lands_with_the_id_from_the_refusal(served, service, monkeypatch) -> None:  # noqa: F811
+    async def run(client):
+        old = (await _row(client, "Canonical"))["id"]
+        moved = await _tool(client, "edit_record", {**EDIT, "record": old, "changes": {"count": 2}})
+        reply = await _tool(client, "edit_record", {**EDIT, "record": ROW, "changes": {"count": 3}})
+        ref = _refused(reply, "ITEM_ID_IS_KEY", {"count": 2}, moved["id"])["kept"]["ref"]
+        redeemed = await _tool(client, "manage_memory", {
+            "operation": "review.redeem_save", "arguments": {"ref": ref, "overrides": {"record": moved["id"]}}})
+        assert "error" not in redeemed, redeemed
+        assert (await _row(client, "Canonical"))["count"] == 3, redeemed
+
+    _serve(run, monkeypatch, service)
+
+
+def test_a_file_row_and_a_plan_item_get_the_same_refusals(build) -> None:  # noqa: F811
+    async def scenario(client):
+        await _call(client, "manage_memory", {"operation": "records.create", "arguments": {
+            "manifest_path": record_fixtures.LEDGER_COLLECTION_PATH,
+            "manifest_text": record_fixtures.LEDGER_MANIFEST_TEXT, "why": "Track published entries", "scaffold": True}})
+        row = await _call(client, "add_record", {
+            "collection": "Publications ledger", "item": record_fixtures.ledger_item(), "why": "Log the first entry"})
+        edit = {"collection": "Publications ledger", "why": "Corrected count"}
+        moved = await _call(client, "edit_record", {**edit, "record": row["id"], "changes": {"word_count": 50}})
+        stale = await _call(client, "edit_record", {**edit, "record": row["id"], "changes": {"word_count": 60}})
+        _refused(stale, "STALE_ITEM", {"word_count": 50}, moved["id"])
+        again = await _call(client, "edit_record", {**edit, "record": moved["id"], "changes": {"word_count": 60}})
+        assert again["outcome"] == "committed", again
+
+        await _call(client, "manage_memory", {"operation": "plans.create", "arguments": {
+            "manifest_path": PLANNING_PATH, "manifest_text": planning_manifest(), "why": "Plan the delivery",
+            "scaffold": True}})
+        item = await _call(client, "add_plan_item", {
+            "collection": "Delivery plan", "item": {"title": "Ship the cutover"}, "why": "Capture the work"})
+        change = {"collection": "Delivery plan", "why": "It is settled"}
+        first = await _call(client, "edit_plan_item", {**change, "plan_item": item["id"], "status": "cancelled"})
+        assert first["outcome"] == "committed", first
+        late = await _call(client, "edit_plan_item", {**change, "plan_item": item["id"], "status": "completed"})
+        _refused(late, "STALE_ITEM", {"status": "cancelled"}, first["id"])
+        rows = (await _call(client, "query_plan_items", {"collection": "Delivery plan"}))["rows"]
+        by_key = await _call(client, "edit_plan_item", {
+            **change, "plan_item": rows[0]["plan_id"], "status": "completed"})
+        _refused(by_key, "ITEM_ID_IS_KEY", {"status": "cancelled"}, first["id"])
+        last = await _call(client, "edit_plan_item", {**change, "plan_item": first["id"], "status": "completed"})
+        assert last["outcome"] == "committed", last
+
+    _session(build(), scenario)
+
+
+def test_a_key_that_no_row_of_the_collection_has_names_no_id_and_no_value(served, service, monkeypatch) -> None:  # noqa: F811
+    async def run(client):
+        return [(await _tool(client, "edit_record", {**EDIT, "record": key, "changes": {"count": 3}}))["error"]
+                for key in (NOBODY, CID)]
+
+    for error in _serve(run, monkeypatch, service):
+        assert error["code"] == "ITEM_ID_IS_KEY" and "current_values" not in error, error
+        assert "Nothing was saved" in error["message"] or error["message"].startswith("Not saved:"), error
+
+
+def test_a_refused_edit_does_not_wait_behind_an_open_save(served, service, monkeypatch) -> None:  # noqa: F811
+    """While the store works, a save waits in the queue. These two are refused at once, the key also behind another save."""
+    async def run(client):
+        old = (await _row(client, "Canonical"))["id"]
+        moved = await _tool(client, "edit_record", {**EDIT, "record": old, "changes": {"count": 3}})
+        with _store_thread_held_with_intake_on(service, monkeypatch):
+            started = time.monotonic()
+            stale = await _tool(client, "edit_record", {**EDIT, "record": old, "changes": {"count": 4}})
+            queued = await _tool(client, "add_record", {**EDIT, "item": {"title": "Panel shipment"}})
+            assert queued.get("state") == "queued", queued
+            by_key = await _tool(client, "edit_record", {**EDIT, "record": ROW, "changes": {"count": 4}})
+            assert time.monotonic() - started < 9, "the refusals waited for the store"
+        for reply, code in ((by_key, "ITEM_ID_IS_KEY"), (stale, "STALE_ITEM")):
+            assert "queued_write" not in reply, reply
+            _refused(reply, code, {"count": 3}, moved["id"])
+        assert (await _row(client, "Canonical"))["id"] == moved["id"]
+        landed = await _tool(client, "edit_record", {**EDIT, "record": moved["id"], "changes": {"count": 4}})
+        assert "error" not in landed, landed
+        # It may take its turn after the add that still waits.
+        deadline = time.monotonic() + 30
+        while (await _row(client, "Canonical"))["count"] != 4 and time.monotonic() < deadline:
+            await asyncio.sleep(0.1)
+        assert (await _row(client, "Canonical"))["count"] == 4, landed
+
+    _serve(run, monkeypatch, service)
+
+
+def _refusal(store, who, item_id, changes) -> OpError:  # noqa: F811
+    with pytest.raises(OpError) as refused:
+        fields_admission.tool(store, "record_memory", who=who, action="update", collection=CID, item_id=item_id,
+                              changes=changes, why="try")
+    return refused.value
+
+
+def test_a_hidden_row_reads_as_no_row(store, tmp_path, monkeypatch) -> None:  # noqa: F811
+    create(store)
+    store.append_record(CID, item={"title": "Allowed"}, item_key=KEY, why="capture")
+    store.append_record(CID, item={"title": "Protected"}, item_key=OTHER, why="capture")
+    write_scope(store.root, paths=f"Records/**/{OTHER}.md")
+    scope_id = next(iter(policy.load(store.root).scopes))
+    config = tmp_path / "host-boundary.json"
+    config.write_text(json.dumps({"version": 1, "default_denied_scope_ids": [scope_id], "clients": [{
+        "issuer": "urn:fixture:issuer", "client_id": "configured-client", "denied_scope_ids": [scope_id]}]}))
+    monkeypatch.setenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG", str(config))
+    limited = RequestPrincipal(
+        "owner", surface="mcp", issuer_family="mcp-oauth:fixture", remote_owner=True,
+        client_binding=ClientBinding("urn:fixture:issuer", "configured-client"),
+        origin_session=OriginSessionBinding("fixture-session", "fixture-generation", "fixture-audience"))
+
+    assert _refusal(store, limited, KEY, {"title": "x"}).details["current_values"] == {"title": "Allowed"}
+    for hidden, absent in ((OTHER, NOBODY), (page_ids.part_id(OTHER, "x"), page_ids.part_id(NOBODY, "x"))):
+        seen, unseen = (_refusal(store, limited, item_id, {"title": "x"}) for item_id in (hidden, absent))
+        assert "current_values" not in seen.details and "Protected" not in str(seen)
+        assert (seen.code, seen.message.replace(hidden, "<id>"), seen.remediation) == (
+            unseen.code, unseen.message.replace(absent, "<id>"), unseen.remediation)
+
+
+def test_a_hidden_field_reads_like_a_field_that_no_row_has(store) -> None:  # noqa: F811
+    """A field the caller may not see reads like a field that no row has."""
+    fields_admission.create(store)
+    owner = _refusal(store, fields_admission.OWNER, KEY, {"count": 5, "label": "elsewhere"})
+    assert owner.details["current_values"] == {"count": 1, "label": "invented-place"}
+
+    (first, *_) = store.connection.execute("SELECT row_version,payload_hash FROM items WHERE item_key=?", (KEY,)).fetchall()
+    old = page_ids.part_id(KEY, tokens.item_version(CID, KEY, *first))
+    fields_admission.tool(store, "record_memory", action="update", collection=CID, item_id=old,
+                          changes={"count": 2, "label": "moved-place"}, why="move it")
+    stale = _refusal(store, fields_admission.OWNER, old, {"label": "elsewhere"})
+    assert stale.code == "STALE_ITEM" and stale.details["current_values"] == {"label": "moved-place"}
+
+    for item_id in (KEY, old):
+        hidden, absent = (_refusal(store, fields_admission.GUEST, item_id, {"count": 5, name: "elsewhere"})
+                          for name in ("label", "undeclared"))
+        assert "-place" not in str(hidden) and "label" not in str(hidden), hidden
+        assert (hidden.code, hidden.message, hidden.remediation) == (absent.code, absent.message, absent.remediation)
+        assert hidden.details.get("current_values") == absent.details.get("current_values")
+
+
+def test_a_long_value_is_cut_with_a_mark_that_says_so(store) -> None:  # noqa: F811
+    create(store)
+    store.append_record(CID, item={"title": "long " * 200, "count": 1}, item_key=KEY, why="capture")
+    values = _refusal(store, fields_admission.OWNER, KEY, {"title": "Short", "count": 2}).details["current_values"]
+    assert values["count"] == 1
+    assert values["title"].startswith("long long") and "[cut: 300 of 1000 characters]" in values["title"]
+    assert len(values["title"]) < 350
+
+
+def test_a_row_that_cannot_be_read_leaves_the_refusal_as_it_was(store, monkeypatch) -> None:  # noqa: F811
+    create(store)
+    store.append_record(CID, item={"title": "Allowed"}, item_key=KEY, why="capture")
+
+    def unreadable(*_args, **_kwargs):
+        raise OSError("the row cannot be read")
+
+    monkeypatch.setattr(write_intake_guard, "current_row", unreadable)
+    refused = _refusal(store, fields_admission.OWNER, KEY, {"title": "x"})
+    assert refused.code == "ITEM_ID_IS_KEY" and "current_values" not in refused.details
+    assert "row_id" in refused.message

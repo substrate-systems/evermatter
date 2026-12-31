@@ -360,9 +360,10 @@ def unbindable_row_refusal(item_id: object, *, profile: str) -> OpError | None:
         return error
     if is_record_key(named):
         # The binder refuses a bare key whatever the rows hold (`bound_row`), so a busy save must not queue one.
+        # Whether a row has the key is not read here; `row_refusal.add_row_now` names the row's id where it can.
         label = collection_profiles.profile_for(profile).item_id_property
         return OpError(
-            "ITEM_ID_IS_KEY",
+            KEY_NAMED,
             f"{item_id} is shaped like a {label}, not a row id. A {label} names no version of its row, so it cannot guard an edit. "
             f"Edit by the row's {ID_SLOT_RULE}. A query returns it beside {label}, and it changes with each edit.",
         )
@@ -371,17 +372,24 @@ def unbindable_row_refusal(item_id: object, *, profile: str) -> OpError | None:
     return no_such_row(named)
 
 
-def stale_row(item_id: str, current: str, moved: Sequence[str] = ()) -> tuple[str, dict[str, Any]]:
+def stale_row(
+    item_id: str, current: str, moved: Sequence[str] = (), *, reread: bool = True
+) -> tuple[str, dict[str, Any]]:
     """The reason and the details of the `STALE_ITEM` refusal of `item_id`, whose row now has the id `current`.
 
-    `moved` names what an edit by that id writes and a later change also wrote, where the store can tell.
+    `moved` names what an edit by that id writes and a later change also wrote, where the store can tell. Without
+    `reread`, the caller gives the row's values itself (`row_refusal`), so the reason asks for no query.
     """
+    retry = " Query it again and retry with the current id." if reread else ""
     if not moved:
-        return (f"id {item_id} is stale: the row has changed and now has id {current}. "
-                "Query it again and retry with the current id."), {"current_id": current}
+        return f"id {item_id} is stale: the row has changed and now has id {current}.{retry}", {"current_id": current}
     return (f"id {item_id} is stale: a later change also wrote {', '.join(moved)}, which this edit writes, and the "
-            f"row now has id {current}. Query it again and retry with the current id."
-            ), {"current_id": current, "moved_fields": list(moved)}
+            f"row now has id {current}.{retry}"), {"current_id": current, "moved_fields": list(moved)}
+
+
+def key_reason(item_id: str, label: str) -> str:
+    """Why the key of a row that the caller may read cannot edit it."""
+    return f"{item_id} is the row's {label}. It names the row but no version of it, so it cannot guard an edit."
 
 
 def bound_row(
@@ -400,10 +408,9 @@ def bound_row(
         if any(key == key_named for key, _ in matches):
             label = collection_profiles.profile_for(profile).item_id_property
             raise OpError(
-                "ITEM_ID_IS_KEY",
-                f"{item_id} is the row's {label}. It names the row but no version of it, so it cannot guard an "
-                f"edit. Edit by the row's {ID_SLOT_RULE}. A query returns it beside {label}, and it changes "
-                "with each edit.",
+                KEY_NAMED,
+                f"{key_reason(item_id, label)} Edit by the row's {ID_SLOT_RULE}. A query returns it beside {label}, "
+                "and it changes with each edit.",
             )
         matches = []
     if not matches:
@@ -462,6 +469,8 @@ def bind_item(
 #: left to the save itself.
 ROW_NOT_FOUND = "ITEM_NOT_FOUND"
 ROW_STALE = "STALE_ITEM"
+#: The refusal of a row's permanent key where an edit needs a row id.
+KEY_NAMED = "ITEM_ID_IS_KEY"
 
 
 def snapshot_row_refusal(

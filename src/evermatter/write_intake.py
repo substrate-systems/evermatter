@@ -6519,7 +6519,8 @@ def read(
             summary = (f"Partly saved: {progress[0]} of {progress[1]} files are stored. "
                        "Send the failed files again; dismiss this receipt to free the copies it keeps.")
         outcome = view.get("outcome")
-        if view["state"] == APPLIED and (lead := _records_row_lead(outcome)) is not None:
+        lead = _records_row_lead(outcome) if view["state"] == APPLIED else None
+        if lead is not None:
             summary = lead
         unresolved = outcome.get("links_without_page") if view["state"] == APPLIED and isinstance(outcome, dict) else None
         if isinstance(unresolved, list) and unresolved and isinstance(unresolved[0], str):
@@ -6528,7 +6529,8 @@ def read(
             if len(unresolved) > 1:
                 summary += " Its outcome lists the other link values like it."
         if view["state"] == APPLIED and isinstance(outcome, dict) and outcome.get("mutated") is False:
-            summary = "The queued save completed without making a new change. Check its result below."
+            # A Records row that was already saved says so in its own outcome, which `lead` holds.
+            summary = lead or "The queued save completed without making a new change. Check its result below."
             if outcome.get("capture_outcome") == "reused":
                 summary = "This source was already saved. The queued save made no new change."
         if view["state"] == FAILED and view.get("error", {}).get("cause") == write_intake_access.UNKNOWN_EFFECT and (
