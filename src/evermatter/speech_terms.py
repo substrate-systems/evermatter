@@ -5,8 +5,8 @@ which a person or an agent extends through `schema_memory(subject='speech-terms'
 is spelled. Code holds no term.
 
 The speech engine never receives the terms: a decode-time hint shares the decoder's context, so it can make the
-decoder drop speech. A read or a search that returns a recording's transcript text carries them instead
-(`reader_field`), so the agent reading a misheard name can resolve it to the listed term, and the stored transcript
+decoder drop speech. A page read, a search or a video window that returns a recording's words carries them instead
+(`beside`), so the agent reading a misheard name can resolve it to the listed term, and the stored transcript
 stays what the engine heard.
 """
 
@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from . import media_types
 from .vault import kb_root
@@ -25,6 +26,8 @@ log = logging.getLogger(__name__)
 PACK = "speech-terms.yaml"
 #: The key of the labelled terms in a read or a search result.
 FIELD = "speech_terms"
+#: The front matter key that says of which kind a page's file is.
+KIND_KEY = "media_type"
 #: The most characters of terms one result carries, counted over the terms themselves. About a hundred tokens: the
 #: field rides on every transcript read, so a long list must not crowd out the transcript it serves.
 MAX_CHARS = 400
@@ -127,9 +130,29 @@ def reader_field(vault_root: Path) -> dict | None:
 
 def is_recording(fields: object) -> bool:
     """Whether a page's front matter, or a search hit, is a recording's, whose text is its transcript."""
-    return isinstance(fields, Mapping) and fields.get("media_type") in media_types.SPEECH_KINDS
+    return isinstance(fields, Mapping) and fields.get(KIND_KEY) in media_types.SPEECH_KINDS
 
 
-def shows_transcript(hit: object) -> bool:
-    """Whether a search hit returns transcript text: a recording's hit with an excerpt or a passage."""
-    return isinstance(hit, Mapping) and is_recording(hit) and bool(hit.get("excerpt") or hit.get("passage"))
+def holds_transcript(reply: Mapping[str, Any]) -> bool:
+    """Whether a page read, a search or a windowed video read returns words of a recording's transcript."""
+    from . import preserve
+
+    if any(is_recording(hit) and (hit.get("excerpt") or hit.get("passage")) for hit in reply.get("hits") or ()):
+        return True
+    if any(line.get("text") for line in reply.get("spoken") or ()):
+        return True
+    body = reply.get("body")
+    # A window's body is a stretch of the transcript; a whole body holds it under its heading, once extracted.
+    return is_recording(reply.get("frontmatter")) and isinstance(body, str) and (
+        "window" in reply or bool(preserve.extracted_text(body)))
+
+
+def beside(vault_root: Path, reply: Mapping[str, Any]) -> dict[str, Any]:
+    """`FIELD` for a reply that holds a recording's words, once per reply; empty for any other.
+
+    Python adds it to its own replies and the read door to the engine's, so the engine needs no copy of the registry.
+    """
+    if not holds_transcript(reply):
+        return {}
+    field = reader_field(vault_root)
+    return {} if field is None else {FIELD: field}

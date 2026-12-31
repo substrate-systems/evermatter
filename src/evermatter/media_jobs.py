@@ -4584,6 +4584,9 @@ def _status_job(row: Any) -> dict[str, Any]:
         )
     elif state == FAILED and (error or "").startswith("DiarizationUnavailable:"):
         actions[FAILED] = LABELS_KEPT_ACTION
+    elif reprocess_failed and actions[FAILED] == EXCEEDS_GPU_ACTION:
+        # The same request would fail the same way until the setting changes.
+        actions[FAILED] = EXCEEDS_GPU_ACTION.removesuffix(", then retry it") + ", then reprocess the file again"
     elif reprocess_failed:
         actions[FAILED] = "the transcript was not replaced; reprocess the file again to replace it"
     elif state == FAILED and is_stale_result_error(error):

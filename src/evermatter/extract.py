@@ -1014,7 +1014,8 @@ class FasterWhisperBackend:
         the first audio stream's lines are split.
 
         The engine reads a part window by window and starts the next window where its last line ended. What it says
-        of a rest shorter than `min_split_seconds` is left out, for the reason that no shorter part is asked for.
+        of a rest shorter than `min_split_seconds` is left out, for the reason that no shorter part is asked for. A word
+        of the line that goes with it keeps the line whole (`speaker_assignment.split_lines`).
         """
         from . import media_models, speaker_policy
 

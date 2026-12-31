@@ -8350,11 +8350,6 @@ def op_ask_memory(
                     result, internals=bool(include_timings or explain), vault_root=vault_root)
                 _add_near_categories(result, counting)
                 _cite_search_hits(vault_root, result["hits"])
-            if any(speech_terms_module.shows_transcript(hit) for hit in result["hits"]):
-                # Once per reply, not per hit: the terms are the vault's, the same beside every transcript.
-                field = speech_terms_module.reader_field(vault_root)
-                if field is not None:
-                    result[speech_terms_module.FIELD] = field
             # A listing without a query asks for the project's pages, not for matches a filter could hide.
             if projects and query.strip() and continuation is None and not deep:
                 unfiled = _unfiled_matches_notice(vault_root, {
@@ -8368,6 +8363,7 @@ def op_ask_memory(
                 if unfiled:
                     result["notice"] = " ".join(sentence for sentence in (result.get("notice"), unfiled) if sentence)
             read_next_action.attach(result, search=True)
+            result.update(speech_terms_module.beside(vault_root, result))  # Last, as the read door adds it.
     return recall_timing_module.completed(result, trace)
 
 
@@ -10972,18 +10968,11 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
         available = ocr_facts_module.ocr_text_available(frontmatter.get("extracted_by"))
         if available is not None:
             result["ocr_text_available"] = available
-    body = result.get("body")
-    if speech_terms_module.is_recording(frontmatter) and isinstance(body, str) and (
-        # A window's body is a stretch of the transcript; a whole body holds it under its heading, once extracted.
-        "window" in result or _preserve_module().extracted_text(body)
-    ):
-        # The reader gets the vault's terms beside the transcript, to resolve a misheard name.
-        field = speech_terms_module.reader_field(vault_root)
-        if field is not None:
-            result[speech_terms_module.FIELD] = field
+    # The reader gets the vault's terms beside a transcript, to resolve a misheard name.
+    terms = speech_terms_module.beside(vault_root, result)
     if capabilities_module.shows_links_by_title():
         result = _show_links_by_title(vault_root, result)
-    return result
+    return {**result, **terms}
 
 
 op_read_memory.__name__ = op_read_memory.__qualname__ = "op_read_memory"

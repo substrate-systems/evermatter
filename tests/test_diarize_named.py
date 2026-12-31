@@ -335,6 +335,20 @@ _LONG_LINE = [_FakeSeg("so the plan is yes exactly and then we ship it", 0.0, 10
             ("0", "1"),
             id="a part without text leaves the line whole",
         ),
+        pytest.param(
+            (4.0, 6.0),
+            {0.0: "so the plan is", 4.0: "yes exactly", 6.0: "then we ship it"},
+            "[Speaker A]: so the plan is yes exactly and then we ship it",
+            ("0", "1"),
+            id="a word lost at the edge of a part leaves the line whole",
+        ),
+        pytest.param(
+            (4.0, 6.0),
+            {0.0: "So, the plan is...", 4.0: "Yes, exactly!", 6.0: "And than we ship it."},
+            "[Speaker A]: So, the plan is...\n[Speaker B]: Yes, exactly!\n[Speaker A]: And than we ship it.",
+            ("1", "0"),
+            id="a word heard as another one is no loss",
+        ),
     ],
 )
 def test_a_line_that_spans_an_interjection_is_split_at_the_turn(monkeypatch, tmp_path, interjection, parts, expected, counts):
@@ -373,7 +387,7 @@ def test_no_part_is_shorter_than_the_shortest_that_is_decoded_alone(turns, decod
 
     def decode(parts):
         asked.extend((start, end) for start, end, _track, _language in parts)
-        return ["words"] * len(parts)
+        return [_LONG_LINE[0].text] * len(parts)
 
     held = speaker_assignment.split_lines(
         list(_LONG_LINE), [speaker_assignment.Turn(*turn) for turn in turns],
@@ -392,6 +406,17 @@ def test_what_the_engine_says_of_a_short_rest_of_a_part_is_left_out(monkeypatch)
     monkeypatch.setattr(extract, "_decode_audio_float32", _timed_audio)
 
     assert extract.FasterWhisperBackend().decode_parts(Path("x.wav"), [(0.0, 6.0, None, "en")]) == ["we start here and we end here"]
+
+
+@pytest.mark.parametrize(("parts", "split"), [(["今日は潮の話です。", "はい、わかりました"], 1), (["今日は潮の話", "はい、わかりました"], 0)])
+def test_a_script_without_spaces_loses_no_character_to_a_split(parts: list[str], split: int) -> None:
+    """Catches a line without spaces that counts as one word, so most of it can go unseen."""
+    held = speaker_assignment.split_lines(
+        [_FakeSeg("今日は潮の話です、はいわかりました", 0.0, 10.0)],
+        [speaker_assignment.Turn(0.0, 5.0, "A"), speaker_assignment.Turn(5.0, 10.0, "B")],
+        speaker_of=lambda turn: turn.label, min_split_seconds=1.0, decode_parts=lambda _parts: parts,
+    )
+    assert (held.split, held.left_whole) == (split, 1 - split)
 
 
 def test_the_mark_for_unread_speech_is_never_split() -> None:

@@ -2,7 +2,7 @@
 
 ### Requirement: Transcript Reads Carry The Vault's Speech Terms
 
-A vault SHALL hold its speech terms in the `speech-terms` registry, never in code, and speech decoding SHALL NOT receive them. A `read_page` result or `search_memory` reply that returns a recording's transcript text SHALL carry once, for an unrestricted caller, a labelled `speech_terms` field: the leading whole terms within a character cap, or `unchecked` with no terms if the overlay cannot be read or is invalid. No result without a recording's transcript text SHALL carry the field.
+A vault SHALL hold its speech terms in the `speech-terms` registry, never in code, and speech decoding SHALL NOT receive them. A page read, a search or a video window read that returns a recording's transcript text SHALL carry once, for an unrestricted caller, a labelled `speech_terms` field: the leading whole terms within a character cap, or `unchecked` with no terms if the overlay cannot be read or is invalid. No result without a recording's transcript text SHALL carry the field.
 
 #### Scenario: A transcript is read in a vault with terms
 
@@ -26,6 +26,18 @@ A vault SHALL hold its speech terms in the `speech-terms` registry, never in cod
 - **WHEN** the speech-terms overlay is malformed YAML, too large to read, or holds an entry that fails validation
 - **AND** an unrestricted caller reads or finds a recording's transcript
 - **THEN** the result carries `speech_terms` with `unchecked` and no terms, never the shipped pack's empty list
+
+#### Scenario: The read engine is on
+
+- **WHEN** the read engine answers for the owner, and the vault lists speech terms or its list cannot be read
+- **THEN** the engine still answers a read of a recording's page and a search that finds it
+- **AND** both replies are the same as Python's, with `speech_terms`
+
+#### Scenario: A recall quotes a recording
+
+- **WHEN** a recall quotes lines of a recording's transcript on a lead
+- **THEN** the reply carries no `speech_terms`
+- **AND** a page read of the passage's `read_ref` carries them
 
 #### Scenario: Too many terms
 

@@ -6,14 +6,14 @@ Diarisation is off unless the operator sets `EVERMATTER_DIARIZE`, and the upgrad
 
 The restorative fix named in the proposal makes the embedder load, reports `unavailable` when it cannot, and folds normalised samples. With it, close-microphone speech matches a close-microphone profile. Two hard cases remain: far-field speech and a line that spans a speaker change.
 
-An agent reads a transcript through `read_page`, which returns the recording's page with the transcript as its body, and `search_memory`, whose hit on a recording carries its media type and an excerpt or passage of the transcript. A passage-level search returns spans without text, so its reader opens the page.
+An agent reads a transcript through `read_page`, which returns the recording's page with the transcript as its body, and `search_memory`, whose hit on a recording carries its media type and an excerpt or passage of the transcript. A video window read gives the words beside the pictures, and `recall_context` can quote a few lines on a lead. A passage-level search returns spans without text, so its reader opens the page.
 
 `MEDIA_RESTORING` carries an estimate from this restore's rate or the rate of recent restores in this process (`video-frames`). Hydration is a cross-process budget of bytes and slots in SQLite. Waiters poll it with back-off, so there is no queue and no position.
 
 ## Goals / Non-Goals
 
 **Goals:**
-- A known voice is named in far-field recordings and inside lines that span a speaker change, with no more wrong names than today.
+- A known voice is named inside lines that span a speaker change, with no more wrong names than today. Naming more far-field speech is prepared (D2) and stays off (D4).
 - A new naming rule never runs on a guessed value.
 - The owner names a recurring unknown voice once, and only after opting in to voice prints.
 - A person's lines can be found across recordings.
@@ -32,15 +32,17 @@ An agent reads a transcript through `read_page`, which returns the recording's p
 
 ### D1. A line that spans a speaker change is split
 
-A line is split when it overlaps the turns of another speaker for at least the policy's `min_split_seconds`. Where the engine returns word timings, each word goes to the turn that holds its midpoint, and the line splits where the speaker changes. No configured engine returns them today, and this change does not turn them on (Deferred). Otherwise the stage cuts the line's audio at each turn boundary and decodes each part again as a clip, in the line's language. This uses the clip decoding that the declared-language path already runs. Each part lasts at least `min_split_seconds`. A shorter piece joins its longer neighbour, because the engine answers a fraction of a second with a stock phrase that nobody said. The engine can also stop short of a part's end and read on from there, so its text for a rest shorter than `min_split_seconds` is left out.
+A line is split when it overlaps the turns of another speaker for at least the policy's `min_split_seconds`. Where the engine returns word timings, each word goes to the turn that holds its midpoint, and the line splits where the speaker changes. No configured engine returns them today, and this change does not turn them on (Deferred). Otherwise the stage cuts the line's audio at each turn boundary and decodes each part again as a clip, in the line's language. This uses the clip decoding that the declared-language path already runs. Each part lasts at least `min_split_seconds`. A shorter piece joins its longer neighbour, because the engine answers a fraction of a second with a stock phrase that nobody said. The engine can also stop short of a part's end and read on from there. Its text for a rest shorter than `min_split_seconds` is left out for the same reason.
 
-A part that gives no text, or an engine that cannot decode a clip, leaves the line whole under the speaker with the larger overlap. The sidecar counts the lines split and the lines left whole.
+A part that gives no text, or an engine that cannot decode a clip, leaves the line whole under the speaker with the larger overlap. The sidecar counts the lines split and the lines left whole. A line left whole keeps every word that it had, and loses only the second speaker's name.
+
+**No word goes with a split.** A second decode can miss a word that the line has: at a part's edge, inside a part, or in a rest that is left out. So the stage compares the parts with the line that they replace, without case and punctuation, and character by character in a script without spaces. When the parts together say less than the line at some place, the line stays whole. A word that they give as another word is no loss, because either reading can be the right one. Some good splits are given up for this, because a kept word counts for more than a second speaker's name. Two other rules were rejected. To leave a line whole for any text in a short last rest gives up a good split for each made-up phrase. To compare nothing lets a split drop a word that the line had.
 
 Why not split the text in proportion to time: that guesses which words a speaker said and can put words in the wrong mouth, which the never-mis-name rule forbids. Cost: one short decode per crossing line, bounded by the number of crossings.
 
 ### D2. Turns of an anonymous cluster are matched one by one
 
-The cluster mean is matched first, as today. A cluster that stays anonymous has each of its turns of at least `min_turn_seconds` embedded and matched. A turn takes a profile's name when it clears `turn_threshold` and beats every other profile by `margin`. A far-field voice that diarisation split across clusters is then named turn by turn, without merging the clusters. Per-turn matching stays off while the speaker policy lacks `turn_threshold` or `min_turn_seconds` (D4); today's cluster rule alone then names speakers.
+The cluster mean is matched first, as today. A cluster that stays anonymous has each of its turns of at least `min_turn_seconds` embedded and matched. A turn takes a profile's name when it clears `turn_threshold` and beats every other profile by `margin`. A far-field voice that diarisation split across clusters is then named turn by turn, without merging the clusters. It goes on only when a run has shown what it adds (D4). Per-turn matching stays off while the speaker policy lacks `turn_threshold` or `min_turn_seconds` (D4); today's cluster rule alone then names speakers.
 
 When the named turns of a cluster hold at least the policy's `named_share` of its speech, the cluster stores no voice print (D7). The owner's far-field voice then does not become a stranger to name. A cluster below that share stores a print computed from its unnamed turns only.
 
@@ -60,11 +62,22 @@ A print joins a voice's centroid, not another print, with a margin over the runn
 
 Calibration runs on the AMI Meeting Corpus, whose meeting series repeat the same speakers on headset and distant channels. Values are picked on its train and dev meetings and confirmed once on its held-out test meetings. The run covers one enrolled profile and several. It includes profiles that hold a headset centroid and a distant centroid, and it counts wrong names among the other distant speakers.
 
-The record starts with today's values for the floor, margin, confident delta, relative gap and merge threshold. It holds no `turn_threshold`, `min_turn_seconds`, `print_join` or `print_margin`, because no value for them has been measured. Per-turn matching (D2), the centroid join (D3) and the print join (D7) stay off while their values are absent, so a new naming rule never runs on a guessed value. `min_split_seconds`, `min_print_seconds`, `named_share`, `recurring_after`, `single_recording_days` and `ignored_prints_max` are product choices that the record states with their reasons. They name nobody, and calibration does not set them.
+The record starts with today's values for the floor, margin, confident delta, relative gap and merge threshold. It holds no `turn_threshold`, `min_turn_seconds`, `print_join` or `print_margin`, because this change ships no measured value. Per-turn matching (D2), the centroid join (D3) and the print join (D7) stay off while their values are absent, so a new naming rule never runs on a guessed value. `min_split_seconds`, `min_print_seconds`, `named_share`, `recurring_after`, `single_recording_days` and `ignored_prints_max` are product choices that the record states with their reasons. They name nobody, and calibration does not set them.
 
 The calibration picks `turn_threshold`, `print_join` and `print_margin` as the lowest values that name no more wrong speakers on the train and dev meetings than today's cluster rule, with false joins counted as wrong names. `min_turn_seconds` is the shortest turn that keeps that rate. The same rule may lower the floor, margin, confident delta and relative gap. Task 2.6 writes these values only when the held-out test meetings confirm that rate. If they name more wrong speakers than today's rule, the new values stay absent, today's values stay, and the PR records the result either way.
 
-On that failure branch, today's cluster rule alone names speakers, and each profile keeps one centroid. No voice print is stored, because a print that can never join a voice has no use (D7), so the recurring-voice item (D8) never fires. Line splits, speaker lines, person links and the other parts of this change work on either branch.
+**State of the calibration.** It has run once, so its held-out test meetings are used up: another choice of values needs new ones, and nobody repeats this run. Its results are measurements and stay outside this repository. This change rests on none of them and holds no value.
+
+The rule above has a mistake: it asks for no more wrong names, and it does not ask for a gain. A rule that names nobody passes it. So each naming rule goes on only when a run has shown what it adds. A later change adds the join values when all of this holds:
+
+- `remove-saved-source` has shipped, so a removal deletes prints at once (D7).
+- The change has its own full review, and the owner agrees to switch it on.
+- It is settled how much of the measured result this public repository may show.
+- Several centroids for each profile (D3) have been compared with one folded average, because the join values switch on D3 and the voice prints together.
+
+`turn_threshold` and `min_turn_seconds` need more: a run on new far-field recordings in which per-turn matching (D2) names speakers that the cluster rule misses. Without that proof the later change removes D2's rule and its code. Task 2.6 stays open until then.
+
+While the values are absent, for either reason, today's cluster rule alone names speakers, and each profile keeps one centroid. No voice print is stored, because a print that can never join a voice has no use (D7), so the recurring-voice item (D8) never fires. Line splits, speaker lines, person links and the other parts of this change work on either branch.
 
 ### D5. One model load per recording
 
@@ -82,7 +95,7 @@ The owner turns prints on with `evermatter voice-prints on`, at a terminal. The 
 
 While prints are on, each cluster that no profile claims is stored as a print unless D2's share rule stops it. Its unnamed turns, from which the print is computed, must hold at least `min_print_seconds` of speech; the cluster's total does not count. A print holds its centroid, the Source ref, the cluster's turn spans and up to three sample line spans. It joins a voice by D4 and never joins a voice that already holds a print of the same recording. While the speaker policy lacks `print_join` or `print_margin`, no print is stored, even with prints on: a print that can never join a voice can never raise an item or be named, so storing a stranger's template would serve no purpose. `evermatter voice-prints on` then says that recurring voices wait for calibrated values, and stores nothing until they exist.
 
-The store is a SQLite database in the account's private state directory with `PRAGMA secure_delete=ON`. Its registry family declares `rebuildable=True`, so backups leave it out. The process that reads a recording hands its prints over in a table of this store, and the job ledger gets a token only, because backups copy the ledger and it does not overwrite what it deletes. Publishing the recording takes the prints from there. Those of a result that was never published wait for the first sweep after one day. Its entry in the state-file registry of `remove-saved-source` is `clear`, keyed by Source ref, and removing a recording's Source deletes that recording's prints at once.
+The store is a SQLite database in the account's private state directory with `PRAGMA secure_delete=ON`. Its registry family declares `rebuildable=True`, so backups leave it out. The process that reads a recording hands its prints over in a table of this store, and the job ledger gets a token only, because backups copy the ledger and it does not overwrite what it deletes. Publishing the recording takes the prints from there. Those of a result that was never published wait for the first sweep after one day. Today the sweep below deletes the prints of a removed recording, so they can outlive it until the next print or worker start, and the disclosure says so. Once `remove-saved-source` has shipped, the store's entry in its state-file registry is `clear`, keyed by Source ref, and removing a recording's Source deletes that recording's prints at once (task 3.3). The change that adds the join values waits for that removal (D4), because no print is stored before.
 
 A sweep runs at each print write and at each worker start. It deletes each voice whose prints have all come from one recording for longer than `single_recording_days` (default 90, which covers a monthly series). It also deletes every print whose recording was removed. Only proof counts as removed: a folder or a page that cannot be read, a closed folder and a header that cannot be parsed keep the print, and the link of a profile too. So a print outlives its recording by one sweep at most, whatever removed the recording, unless the vault cannot be read whole. Then nothing goes until a later sweep can read it, and the log says so.
 
@@ -116,7 +129,15 @@ The speech engine never receives the terms. A `read_page` result for a recording
 
 A caller from whom anything could be withheld (`egress.caller_restricted`) gets no field. The list is the whole vault's, not part of the page that the caller may read.
 
-Why not decode with the terms: a decode hint shares the decoder's context with the speech that it decodes, so it can make the decoder drop speech, and a stored transcript cannot get that speech back. Re-decoding stretches after the decode keeps the speech but costs a decode pass for each stretch. A read-time field changes no decode, works with every engine, and reaches transcripts filed before a term was saved. No stored text depends on the list, so the sidecar records no term state and no fingerprint. The terms in a person's vault are private, so fixtures and tests use invented terms.
+Why not decode with the terms: a decode hint shares the decoder's context with the speech that it decodes, so it can make the decoder drop speech, and a stored transcript cannot get that speech back. Re-decoding stretches after the decode keeps the speech but costs a decode pass for each stretch. A read-time field changes no decode, works with every speech engine, and reaches transcripts filed before a term was saved. No stored text depends on the list, so the sidecar records no term state and no fingerprint. The terms in a person's vault are private, so fixtures and tests use invented terms.
+
+**Which replies carry it.** One function, `speech_terms.beside`, decides for every reply: a page read, a search, and a video window read, whose `spoken` lines are the transcript's words. The Rust read engine can answer page reads and searches in place of Python, and it holds no vocabulary registry. The read door, which is Python and releases every reply of the engine, calls the same function on it. So both routes give the same field, the engine keeps its recordings, and a read without a transcript costs one look at the reply's keys. A test against a live service compares both routes byte for byte, for a listed name and for a broken list.
+
+**Recall is the exception.** `recall_context` can quote a few timed lines of a recording on a lead (`recording_passage`), without the field. A recall reply has a fixed size, and the label with a full list would take the room of other leads. The lead is the note that cites the recording, so opening the lead does not bring the terms either. Only a read of the passage's own `read_ref`, the recording's page, does, and nothing in the recall reply says so. A misheard name in such a quote thus stands without a sign, as it does today. A short sign beside the passage is later work (task 4.5).
+
+The other parts of this change that touch a reply need no rule. A search with `speakers`, which filters passages (D10) and resolves linked names (D9), is refused by the engine as an option. The review item for a recurring voice (D8) comes from `review` replies, which the engine does not serve, and recall takes its due rows from Python. The names in a transcript (D1 to D4) are stored text, which both read alike.
+
+Rejected: write the field in Rust, which needs the registry with its overlay, its validation and its wording for each surface. Rejected: let the engine refuse each page with a media type while the vault lists terms. A search would then run nearly twice, and pictures and recalls would leave the engine too.
 
 ### D12. The restore estimate survives a restart and covers the wait
 
@@ -133,7 +154,7 @@ While a restore waits for its slot, the estimate comes from the bytes that every
 
 - **Default-on diarisation.** Default-on diarisation for hosts without the operator switch: deferred to its own change, which needs one settings resolver shared by install, upgrade, readiness and launch.
 - **A word stored twice.** The batched options carry no word timestamps, so the stage cannot see a word repeated at a boundary, and no detection rule is defined. Turning on word timestamps changes the batched path and its window resumption, which needs its own measurement.
-- **Gaps inside a closed window.** The model gives no sign of speech that it skipped inside a window that it closed. Finding such a gap needs a comparison with voice-activity spans and a measurement of false marks.
+- **Gaps inside a closed window.** The model gives no sign of speech that it skipped inside a window that it closed. Finding such a gap needs a comparison with voice-activity spans and a measurement of false marks. A split adds such a gap only where a made-up phrase hides it (Risks).
 
 ## Scale
 
@@ -143,16 +164,16 @@ While a restore waits for its slot, the estimate comes from the bytes that every
 - A print join is one product with the voice centroid matrix. Retention, the sweep, removal and `ignored_prints_max` bound the store.
 - Speaker lines filter a passage that `find` already computed. No new index or read is added.
 - The waiting estimate reads the budget's holders, a handful of rows.
-- The speech terms field reads the registry's cached snapshot once per read or search that returns transcript text, and the cap bounds its size.
+- The speech terms field reads the registry's cached snapshot once per page read, search or video window that returns a recording's words, and the cap bounds its size. Other replies cost no registry read.
 
 ## Risks / Trade-offs
 
-- **Per-turn wrong names.** A short turn gives a noisy embedding. Mitigation: `min_turn_seconds`, the margin, and a calibration that admits no more wrong names than today's rule, confirmed on held-out meetings. A failed confirmation leaves the turn and join rules off.
-- **Clip decoding changes a line's words.** A part decoded alone loses its context. Mitigation: only crossing lines are split, a part without text leaves the line whole, and the sidecar counts both outcomes.
+- **Per-turn wrong names.** A short turn gives a noisy embedding. Mitigation: `min_turn_seconds`, the margin, and a calibration that admits no more wrong names than today's rule, confirmed on held-out meetings, and a shown gain before the rule goes on (D4).
+- **Clip decoding changes a line's words.** A part decoded alone loses its context. Mitigation: only crossing lines are split, a line stays whole when a part has no text or when the parts lack a word of it, and the sidecar counts both outcomes. A word can still change into another one, and a made-up phrase can take the place of real words without the comparison seeing it.
 - **False recurrence.** Two similar voices can join one voice. Mitigation: the centroid join with a margin, no join within one recording, the item's sample lines from each recording, and "forget this voice".
-- **Voice prints of other people.** Mitigation: the owner's opt-in after a disclosure, no backups, retention, the sweep, deletion with the recording, and `off` deletes everything.
+- **Voice prints of other people.** Mitigation: the owner's opt-in after a disclosure, no backups, retention, the sweep after a recording is removed, and `off` deletes everything.
 - **A real word read as a listed term.** An agent can map a word that only sounds like a term to that term. Mitigation: the label allows it only when the context supports it, the stored transcript keeps the engine's text, and task 4.3 checks it on a real model.
-- **The calibration fails.** The turn and join rules then stay off, and no recurring-voice item is raised. Mitigation: the PR records the result, and line splits, speaker lines and person links still ship.
+- **A rule without a shown gain goes on with the join values.** They switch on several centroids for each profile (D3) and the voice prints together. Mitigation: the later change first compares D3 with one folded average (D4).
 
 ## Migration
 

@@ -16,7 +16,11 @@ from _public_call import public_call
 from _speech_terms import save_terms
 from fastmcp import Client
 
-from evermatter import call_ledger, speech_terms, writer_lease
+from evermatter import (
+    call_ledger,
+    speech_terms,
+    writer_lease,
+)
 from evermatter import server as server_module
 from evermatter.governance.principal import RequestPrincipal, library_scope, request_scope
 from evermatter.vocabulary import registry
@@ -134,6 +138,25 @@ def test_a_broken_overlay_reads_unchecked_and_never_as_no_terms(server, vault: P
         assert "schema.inspect" in field["label"] and "schema_memory" not in field["label"], field
     for reply in ("picture read", "note read", "note found"):
         assert speech_terms.FIELD not in replies[reply], reply
+
+
+def test_every_reply_with_a_recordings_words_holds_a_transcript(vault: Path) -> None:
+    """Catches a kind of reply that shows words of a transcript and is not known as one, and one without any words."""
+    save_terms(vault, ["Quellbrook"])
+    talk, picture = {"media_type": "audio"}, {"media_type": "image"}
+    shown = [
+        {"hits": [picture, {**talk, "excerpt": "the Kwellbrook delivery"}]},
+        {"frontmatter": talk, "body": "[0:05] the Kwellbrook delivery", "window": {"offset": 0}},
+        {"spoken": [{"timestamp_sec": 5.0, "text": "the Kwellbrook delivery"}]},
+    ]
+    silent = [
+        {"hits": [talk, {**picture, "excerpt": "Crate 14"}]}, {"frontmatter": talk, "body": "Not read yet."},
+        {"frontmatter": picture, "body": "## Extracted text\n\nCrate 14\n"},
+        {"spoken": [{"timestamp_sec": 5.0, "read_with": "read_page(...)"}]}, {},
+    ]
+    with library_scope():
+        assert [speech_terms.beside(vault, reply)[speech_terms.FIELD]["terms"] for reply in shown] == [["Quellbrook"]] * 3
+        assert [speech_terms.beside(vault, reply) for reply in silent] == [{}] * len(silent)
 
 
 def test_a_long_list_ends_at_a_whole_term_and_a_guest_gets_none(vault: Path) -> None:

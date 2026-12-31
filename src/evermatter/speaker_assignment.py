@@ -13,8 +13,12 @@ from __future__ import annotations
 
 import bisect
 import logging
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
+
+from . import text_scripts
 
 log = logging.getLogger(__name__)
 
@@ -120,6 +124,20 @@ def _parts(pieces: list[list], shortest: float) -> list[list]:
     return parts
 
 
+def _units(text: str) -> list[str]:
+    """The words of a text without case and punctuation; each character of a script without spaces counts as one."""
+    plain = unicodedata.normalize("NFKC", text).casefold()
+    spaced = "".join(
+        f" {c} " if text_scripts.is_scriptio_continua(c) else c if c.isalnum() else "" if c in "'\u2019" else " " for c in plain)
+    return spaced.split()
+
+
+def _loses_a_word(line: str, parts: Sequence[str]) -> bool:
+    """Whether the parts say less than the line at some place. A word that they give as another word is no loss."""
+    changes = SequenceMatcher(None, _units(line), [unit for part in parts for unit in _units(part)], autojunk=False)
+    return any(ended - began > stop - start for _change, began, ended, start, stop in changes.get_opcodes())
+
+
 def split_lines(
     segments: Sequence[object],
     turns: Sequence[Turn],
@@ -134,8 +152,9 @@ def split_lines(
 
     Each part takes the words whose midpoint it holds where the engine returned word timings, else the
     text of the part decoded again alone (`decode_parts`) in the line's language. A line whose part
-    gives no text, or whose engine cannot decode parts, stays whole: guessing which words a speaker said
-    would put words in the wrong mouth. A shorter overlap leaves the line whole without counting it. So does a
+    gives no text, or whose parts together lack a word of it, or whose engine cannot decode parts, stays whole:
+    a second decode can miss a word at a part's edge, and guessing which words a speaker said would put words in
+    the wrong mouth. A shorter overlap leaves the line whole without counting it. So does a
     line whose text is `unread`, the mark for speech that the engine did not read.
     """
     # Turns sorted by start per track: a line looks only at the turns that can reach it, not at every turn.
@@ -178,7 +197,7 @@ def split_lines(
             texts = ["".join(chunk).strip() for chunk in bins]
         else:
             texts = [next(decoded, "").strip() for _ in parts]
-        if not all(texts):
+        if not all(texts) or _loses_a_word(str(getattr(seg, "text", "")), texts):
             out.append(seg)
             whole += 1
             continue
