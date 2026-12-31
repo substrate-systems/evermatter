@@ -100,7 +100,8 @@ An operation that only proposes SHALL say that nothing is in force or written ye
 #### Scenario: A person proposes a rule through an app
 
 - **WHEN** the owner calls `governance.propose` with a changed rule
-- **THEN** the first sentence says that the rules are not in force yet, and whether they may open more than now
+- **THEN** the first sentence says that the rules are not in force yet, and whether they may open more than now on the pages that exist
+- **AND** it says that pages added later follow the rules too
 - **AND** only the result of `governance.commit` says that the change is saved
 
 ### Requirement: Published policy names the way to change a grant

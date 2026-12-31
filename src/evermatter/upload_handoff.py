@@ -1628,7 +1628,8 @@ def _batch_reply(issued: list[dict], lane: str) -> dict:
     # so they are indexed by their own step token.
     by_step = [{step["step"]: step for step in reply["next"]} for reply in issued]
     # One step for a client that cannot send: the pages of the tickets that have one, or what else keeps a file.
-    way_on = (file_routes.batch_page_step() if any("page" in reply for reply in issued) else by_step[0]["no_send"])
+    paged = any("page" in reply for reply in issued)  # nosemgrep: ep-lexical-intent -- a reply dict key test, not text.
+    way_on = file_routes.batch_page_step() if paged else by_step[0]["no_send"]
     in_parts = any("resumable" in reply for reply in issued)  # nosemgrep: ep-lexical-intent -- a reply dict key test, not text.
     tickets = []
     for reply in issued:

@@ -13,7 +13,7 @@ ON_HOME = 'signed-in Home page, where they choose "Add files", or "Add", and pic
 WHEN_FILED = "kept only when the filing reads `done`"
 
 _WHO = "No shell, no network or no Evermatter skill here?"
-_CANNOT = f"{_WHO} Then this app cannot send the file, so do not look for a sender."
+_CANNOT = f"{_WHO} Then do not look for a sender. A refused send is not this case."
 #: The save that takes a text file's words in the call itself, for each lane that keeps one file.
 _AS_TEXT = {"source": "`content` of save_source, with a title",
             "evidence": "`text` of save_evidence, with the file name in `name`"}
@@ -54,7 +54,7 @@ def no_send_step(lane: str, *, home: str | None, page_call: bool = True, picture
     as_proof = ", kept as proof, not as a Source" if lane == "source" else ""
     from_a_device = f"; or {_PAGE_CALL}, whose `page` link lets the person send the file{as_proof}" if page_call else ""
     return {"step": "no_send", "text": (
-        f"{_CANNOT} Say that the file is not kept. What works: a file handle that this app holds, in `files`; for a "
+        f"{_CANNOT} Say that this app cannot send the file, so it is not kept. What works: a file handle that this app holds, in `files`; for a "
         f"text file that you have read, {as_text}{from_a_device}.{meaning}")}
 
 
@@ -96,7 +96,8 @@ def guide(*, home: str | None) -> dict:
         "guide": (
             "The upload block sends a file from a disk. It is part of the packaged Evermatter skill, and no server "
             "reply carries it. With a shell and that skill, load the skill and read its upload-block reference. With "
-            "the connector alone, do not look for it and write no sender. Take the first of these that fits. "
+            "the connector alone, do not look for it and write no sender. Take the first of these that fits, "
+            "but not for a send that the client or the person refused: that file stays unsent. "
             "1. This app holds a file handle: pass it in `files` of save_source, or of save_evidence for proof. "
             f"2. A text file that you have read: pass the whole text unchanged in {_AS_TEXT['source']}, or in "
             f"{_AS_TEXT['evidence']}. "

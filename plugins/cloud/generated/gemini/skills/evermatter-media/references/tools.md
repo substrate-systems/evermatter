@@ -106,8 +106,9 @@ import keep the `upload_files` sequence below.
 
 A reply with no `send.ticket` comes from a server that needs an update: tell the person so and send
 nothing. When the client blocks the shell, say that you could not save the file because the client
-blocked the upload, and name no step of the upload. Send the file in no other way yourself; add only that the
-person can add it on their own, through `home_url` where the reply has it.
+blocked the upload, and name no step of the upload. Send neither the file nor its text in another way
+yourself; add only that the person can add it on their own: through `home_url` where the reply has it, or by a
+page link if they ask for one.
 
 For one file, use the sequence below only when an older server refuses the `upload` argument.
 A held upload works on a personal server and on Evermatter Cloud.
