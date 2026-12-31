@@ -17,7 +17,7 @@ use crate::sha256;
 use crate::yaml::{self, Mode, Y};
 
 use super::super::agenda;
-use super::super::manifest::{Column, Manifest};
+use super::super::manifest::{self, Column, Manifest};
 use super::reach::{self, Reach};
 
 /// The limits of one read, as Python's constants and the vault's conventions set them.
@@ -256,9 +256,7 @@ fn fresh(reader: &Reader, limits: &Limits, source: &Source, manifest: &Manifest)
     };
     // The owner holds each top-level subtree. The display checks the first segment of a dotted path,
     // but the typed query binds the literal field. A log can also grant a synthetic heading note field.
-    let admits = |column: &Column| column.name.split_once('.').is_none_or(|(prefix, _)| {
-        columns.iter().any(|root| root.name == prefix)
-    });
+    let admits = |column: &Column| manifest::admits(columns, &column.name);
     if source.log && columns.iter().any(|column| !admits(column)) {
         return Err(Reason::CollectionShape);
     }

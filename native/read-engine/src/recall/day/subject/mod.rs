@@ -18,7 +18,7 @@ use super::super::handed::Ledgers;
 use super::super::parts::{rules, Draft, Part};
 use super::super::Recall;
 use super::agenda::{self, day::Zone};
-use super::manifest::{Column, Manifest, Subject};
+use super::manifest::{admits, Column, Manifest, Subject};
 use super::records::reach::{identity, leads, text};
 use super::records::Visits;
 
@@ -329,6 +329,11 @@ impl Rules {
             None => Cow::Owned(columns::read(reader, &ledger.id, &ledger.hash, subject)?),
         };
         if self.sql && manifest.sql_views != Some(false) {
+            return Err(Reason::CollectionShape);
+        }
+        // Python shows no sum over a role that the reader may not read, and leaves such a field out of the newest rows.
+        let mut roles = [&subject.measure].into_iter().chain(&subject.state).chain(&subject.order).chain(&subject.show);
+        if !roles.all(|name| admits(&columns, name)) {
             return Err(Reason::CollectionShape);
         }
         Ok(Read { ledger, subject, columns, method: None })
