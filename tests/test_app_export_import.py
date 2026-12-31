@@ -625,6 +625,7 @@ def test_the_left_out_files_are_counted_apart_from_items_and_unread_rests(vault:
     from evermatter import client_artifacts
 
     shards = [[chatgpt_conversation(number) for number in numbers] for numbers in (range(4), range(4, 7))]
+    shards[1].append(shards[0][1])  # the one that is too large to file is in both files
     message = shards[0][1]["mapping"][f"{uuid.UUID(int=2)}-a"]["message"]
     message["content"]["parts"] = ["a long invented answer " * 4000]
     cut = [json.dumps(items, indent=1)[:-2].encode() for items in shards]
@@ -648,8 +649,100 @@ def test_the_left_out_files_are_counted_apart_from_items_and_unread_rests(vault:
 
     paths = {item["path"] for item in view["left_out"]["items"]}
     files = paths & set(staged)
-    (conversation,) = paths - files - unread  # too large to file: it has a transcript in the stage and is still an item
-    assert conversation.endswith(".md") and "long.md" in files and unread <= paths
+    items = paths - files - unread  # too large to file: each copy has a transcript in the stage and is still an item
+    assert len(items) == 2 and all(path.endswith(".md") for path in items) and "long.md" in files and unread <= paths
     assert view["left_out"]["files"] == len(files)
-    assert view["progress"]["left_out"] == len(files) + len(unread) + 1
-    assert ("exports" in view) is not retired
+    assert view["progress"]["left_out"] == len(files) + len(unread) + 2
+    assert view.get("exports") == (None if retired else [chatgpt_row(items=7, in_vault=6, partial=True)])
+
+
+FIRST_COPY, SECOND_COPY = "first/conversations.json", "second/conversations.json"
+
+
+def stage_two_exports(vault: Path, first: list[dict], second: list[dict]) -> str:
+    return stage_export(
+        vault, first, name=FIRST_COPY, beside={SECOND_COPY: json.dumps(second, indent=1).encode()}, listed=[FIRST_COPY, SECOND_COPY])
+
+
+def session_count(vault: Path) -> int:
+    return sum(page[0]["source_type"] == "session" for page in source_pages(vault).values())
+
+
+def test_an_export_that_is_dropped_twice_counts_each_conversation_once(vault: Path) -> None:
+    """Catches 6 conversations in the vault for 3 Sources: the second copy settles on the first one's Source."""
+    export = [chatgpt_conversation(number) for number in range(3)]
+
+    view = file_to_done(vault, stage_two_exports(vault, export, export))
+
+    assert session_count(vault) == 3
+    assert view["exports"] == [chatgpt_row(items=3, in_vault=3)]
+
+
+def test_two_exports_that_share_conversations_count_a_changed_one_as_two_texts(vault: Path) -> None:
+    """Catches a count by conversation id, which hides the second Source of a conversation that went on between two exports."""
+    later = [chatgpt_conversation(number) for number in (1, 2, 3)]
+    later[1]["mapping"][f"{uuid.UUID(int=3)}-a"]["message"]["content"]["parts"] = ["A longer invented answer."]
+
+    view = file_to_done(vault, stage_two_exports(vault, [chatgpt_conversation(number) for number in range(3)], later))
+
+    assert session_count(vault) == 5
+    assert view["exports"] == [chatgpt_row(items=5, in_vault=5)]
+
+
+def test_a_conversation_is_in_the_vault_when_one_of_its_two_copies_filed(vault: Path) -> None:
+    """Catches a failed copy that takes a filed conversation out of the count, and one with no Source at all that counts."""
+    export = [chatgpt_conversation(number) for number in range(3)]
+    import_id = stage_two_exports(vault, export, export)
+    export_expansion.expand(vault, import_id, keep_going=lambda: True)
+    for copy, number in (("second", 1), ("first", 2), ("second", 2)):
+        (vault / "_Imports" / import_id / copy / "conversations items" / f"{uuid.UUID(int=number + 1)}.md").unlink()
+
+    view = file_to_done(vault, import_id)
+
+    assert session_count(vault) == 2
+    assert view["exports"] == [chatgpt_row(items=3, in_vault=2)]
+
+
+def test_a_finished_import_that_is_filed_again_states_no_filed_number_until_it_ends_again(vault: Path) -> None:
+    """Catches a stage in work that still says how many conversations its last end found in the vault."""
+    import_id = stage_export(vault, [chatgpt_conversation(number) for number in range(3)])
+    done = file_to_done(vault, import_id)
+    record = import_filing.read_record(vault, import_id)
+
+    assert import_filing.Filer(vault).register(import_id, principal=record["principal"], surface=None)
+
+    again = import_filing.read_view(vault, import_id)
+    assert done["exports"] == [chatgpt_row(items=3, in_vault=3)]
+    assert again["state"] == "working" and "exports" not in again
+    assert file_to_done(vault, import_id)["exports"] == done["exports"]
+
+
+def test_the_view_counts_the_conversations_after_an_agents_own_file_call(vault: Path) -> None:
+    """Catches an import that an agent files, whose view counts files alone until the cell takes it over."""
+    from evermatter import write_intake
+    from evermatter.governance import principal as principal_module
+
+    import_id = stage_export(vault, [chatgpt_conversation(number) for number in range(3)])
+    filer = import_filing.Filer(vault)
+    owner = write_intake.principal_record(principal_module.owner_principal(surface="library"))
+    filer.register(import_id, principal=owner, surface=None)
+    export_expansion.expand(vault, import_id, keep_going=lambda: True)  # what the agent's call does first
+
+    filer.agent_began(import_id)
+    filer.agent_ended(import_id, working=True, counts={"filed": 1, "skipped_duplicates": 0, "failed": 0})
+
+    assert import_filing.read_view(vault, import_id)["exports"] == [chatgpt_row(items=3)]
+
+
+def test_a_record_of_an_earlier_version_is_read_without_the_counts_it_does_not_have(vault: Path) -> None:
+    """Catches a status read that fails on, or makes up zeros for, an import that ended before the counts existed."""
+    import_id = stage_export(vault, [chatgpt_conversation(0)])
+    file_to_done(vault, import_id)
+    record = import_filing.read_record(vault, import_id)
+    del record["exports"], record["left_out"]["files"]
+    import_filing._write_record(vault, record)
+
+    view = import_filing.read_view(vault, import_id)
+
+    assert view["state"] == "done" and "exports" not in view
+    assert view["left_out"] == {"by_reason": {}, "items": [], "truncated": False}

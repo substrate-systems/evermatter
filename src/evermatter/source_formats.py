@@ -30,7 +30,7 @@ _CHANGEABLE = ("roles", "untitled", "attachment", "words", "skip_labels")
 _COMMON = frozenset({"file_glob", "parser"})
 #: What an entry whose parser derives items may carry: the words for its items, so that a count of them reads as a sentence.
 _ITEM_NAMES = "item_names"
-# nosemgrep: ep-word-set -- The closed key set of the `item_names` attribute: the grammatical number, not vocabulary.
+#: The closed key set of `item_names`: the grammatical number.
 _NUMBERS = frozenset({"one", "other"})
 _MAX_LABEL_CHARS = 80
 _MAX_SKIP_LABELS = 64

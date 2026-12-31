@@ -230,8 +230,10 @@ def read_view(vault_root: Path, import_id: str) -> dict:
     The record counts and names every file of the stage, and a poll judges no path. A restricted caller therefore reads
     the state alone, with a note of the call that counts the files which it may see.
 
-    `exports` is there once a call has read an app export: one row for each format, with the items found so far and,
-    once `done`, how many are in the vault, stored now or before (see `_export_counts`). `left_out.files` is how many of
+    `exports` is there once a call has read an app export: one row for each format. Before `done`, its `items` is what the
+    files list, so an item that two files hold counts twice. At `done`, `items` counts each text once, and `in_vault` says
+    how many of them are in the vault, stored now or before (see `_export_counts`). `reading` true at `done` says that a
+    file was not read to its end, as `partial` does: it can hold items that nobody counted. `left_out.files` is how many of
     the left-out members are files, not items or an unread rest; a record of an earlier version does not have it.
     """
     from .governance import egress
@@ -256,8 +258,7 @@ def read_view(vault_root: Path, import_id: str) -> dict:
     if record["state"] == DONE and record.get("sidecars") is not None:
         view["sidecars"] = record["sidecars"]
     if exports := record.get("exports"):
-        # A stage that is filed again keeps the counts of its last `done` until it ends again, so only `done` states them.
-        view["exports"] = exports if record["state"] == DONE else [{**row, "in_vault": None} for row in exports]
+        view["exports"] = exports
     if (rate := _rate(record.get("calls") or [])) is not None:
         view["rate"] = rate
     # The filer holds this in memory, and it ends by itself with the quiet window: a record would claim it for good.
@@ -299,11 +300,15 @@ def _set_aside(vault_root: Path, import_id: str) -> int:
     return export_expansion.read(vault_root, import_id, whole=True).skipped
 
 
-def _export_counts(vault_root: Path, import_id: str, in_vault: Mapping[str, int] | None = None) -> list[dict]:
+def _export_counts(
+    vault_root: Path, import_id: str, texts: tuple[Mapping[str | None, int], Mapping[str | None, int]] | None = None,
+) -> list[dict]:
     """One row for each app-export format of the stage: its registry words, the items that it holds and how many are in the vault.
 
-    `in_vault` counts the items by format that a finished stage has in the vault. Without it `in_vault` is None, which
-    says that nobody counted yet: the counts of `progress` mix the items with their attachments and the other files.
+    `texts` are a finished stage's distinct transcripts by format: all of them, and those that are in the vault. An item
+    that could not be read has no transcript, so each one counts. Without `texts`, `items` is the sum over the files, which
+    costs no pass over the rows, and `in_vault` is None, which says that nobody counted yet: the counts of `progress` mix
+    the items with their attachments and the other files.
     """
     from . import export_expansion, source_formats
 
@@ -311,8 +316,9 @@ def _export_counts(vault_root: Path, import_id: str, in_vault: Mapping[str, int]
     named = source_formats.names(vault_root) if found else {}
     return [
         {
-            "format": row.format, "label": named[row.format][0], "item_names": named[row.format][1], "items": row.items,
-            "in_vault": None if in_vault is None else in_vault.get(row.format, 0), "failed": row.failed, "skipped": row.skipped,
+            "format": row.format, "label": named[row.format][0], "item_names": named[row.format][1],
+            "items": row.items if texts is None else texts[0].get(row.format, 0) + row.failed,
+            "in_vault": None if texts is None else texts[1].get(row.format, 0), "failed": row.failed, "skipped": row.skipped,
             "reading": row.reading, "partial": row.partial,
         }
         for row in found if row.format in named]
@@ -332,7 +338,7 @@ def _finished_report(vault_root: Path, import_id: str) -> tuple[dict, dict | Non
     by_reason: dict[str, int] = {}
     for member in members:
         by_reason[member["code"]] = by_reason.get(member["code"], 0) + 1
-    transcripts = export_expansion.transcript_formats(vault_root, import_id)
+    transcripts = export_expansion.transcript_texts(vault_root, import_id)
     # Members that are no file of the person's: what expansion lists with no staged file, and an item's transcript.
     no_file = len(export_expansion.unfiled(vault_root, import_id)) + sum(member["path"] in transcripts for member in members)
     left_out = {
@@ -340,15 +346,16 @@ def _finished_report(vault_root: Path, import_id: str) -> tuple[dict, dict | Non
         "items": [{"path": member["path"], "code": member["code"]} for member in members[:LEFT_OUT_ITEMS]],
         "truncated": len(members) > LEFT_OUT_ITEMS,
     }
-    # An item is in the vault when a run's outcome says that a Source holds it, stored now or before, and the report above
-    # does not list it as unfiled or unverified. An item with no outcome is not counted, whatever the stage still holds.
+    # A text is in the vault when a run's outcome says that a Source holds one of its copies, stored now or before, and the
+    # report above does not list that copy as unfiled or unverified. A copy with no outcome does not count.
     prefix = f"{import_stage.STAGE_DIR}/{import_id}/"
     filed = {
         path.removeprefix(prefix) for run in runs for path, outcome in (run.get("outcomes") or {}).items()
         if outcome.get("status") in adoption_consume.FILED_STATUSES
     } - {member["path"] for member in members}
-    in_vault = Counter(key for path, key in transcripts.items() if path in filed)
-    return left_out, sidecars, _export_counts(vault_root, import_id, in_vault)
+    found = Counter(key for key, _sha256 in set(transcripts.values()))
+    in_vault = Counter(key for key, _sha256 in {text for path, text in transcripts.items() if path in filed})
+    return left_out, sidecars, _export_counts(vault_root, import_id, (found, in_vault))
 
 
 def _held(stop: dict | None) -> bool:
@@ -437,7 +444,7 @@ class Filer:
             else:
                 record.update(
                     principal=principal, surface=surface, state=WORKING, stop=None, needs=[], person=[], busy=[],
-                    left_out=None)
+                    left_out=None, exports=None)
                 record["collection"] = collection or record.get("collection")
                 if record.get("total") is None:
                     record["total"] = _stage_total(self.vault_root, import_id)

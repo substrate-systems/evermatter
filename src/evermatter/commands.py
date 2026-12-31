@@ -16156,8 +16156,9 @@ def op_adoption_studio(
             with none is refused.
         view: For run `status`, summary by default; inventory, selection, plan,
             outcomes or stale pages. Full is the explicit browser compatibility view.
-            `filing` takes the staged `path` and no run_id: state, progress, left_out (when done), stop,
-            needs, person and rate of the cell's own filing; `unknown` is not zero.
+            `filing` takes the staged `path` and no run_id: state, progress, left_out (when done; `files` of
+            them are files, the others export items), exports (per app export the items found and, when done,
+            `in_vault`), stop, needs, person and rate of the cell's own filing; `unknown` is not zero.
         offset: For status pages, a zero-based row offset.
         limit: For status pages, from 1 to 100 rows, also bounded by response bytes.
         revision: For status pages, the preceding summary's revision; restart paging if it changed.

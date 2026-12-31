@@ -401,6 +401,18 @@ def test_a_gmail_mailbox_files_one_correspondence_source_per_message_and_leaves_
     assert export_expansion.read(vault, import_id).failed == 0
 
 
+def test_a_message_in_two_mailboxes_counts_once(vault: Path) -> None:
+    """Catches a count of 4 messages for 3 Sources: Gmail exports a message once for each label that the person picked."""
+    boxes = {"Inbox.mbox": mbox([mail(0), mail(1)]), "Travel.mbox": mbox([mail(1, labels="Travel"), mail(2)])}
+
+    view = file_to_done(vault, stage_export(
+        vault, boxes["Inbox.mbox"], name="Inbox.mbox", beside={"Travel.mbox": boxes["Travel.mbox"]}, listed=list(boxes)))
+
+    assert len(correspondence(vault)) == 3
+    (row,) = view["exports"]
+    assert (row["items"], row["in_vault"], row["failed"], row["skipped"]) == (3, 3, 0, 0)
+
+
 def test_a_mailbox_with_crlf_line_ends_splits_and_reads_the_same_messages(vault: Path) -> None:
     """Catches a splitter that sees no blank line in a CRLF mailbox and reads the whole file as one message."""
     messages = [mail(number) for number in range(6)] + [mail(6, labels="Spam")]

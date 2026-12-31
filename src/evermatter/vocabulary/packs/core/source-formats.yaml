@@ -14,6 +14,7 @@ registry: source-formats
 # name and `.json`, the characters that Takeout keeps of a sidecar's name (`sidecar_name_limit`, before `.json`) and of a
 # photo's name (`media_name_limit`, before its extension), and the `replaced` characters in a title.
 # `item_names` is optional: the words for one item and for several, for a sentence that counts them.
+# A vault cannot change them on a shipped entry.
 # A vault may retire an entry or change its words (`roles`, `untitled`, `attachment`, `words`) and
 # `skip_labels`; what recognises a vendor's export stays shipped data.
 entries:

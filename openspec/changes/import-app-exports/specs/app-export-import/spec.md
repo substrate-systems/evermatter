@@ -112,9 +112,32 @@ The filing view SHALL carry `exports` once a filing call has read an app export:
 - **WHEN** a client reads the view between two calls that read an export
 - **THEN** the row counts the items found so far with `reading` true and `in_vault` null
 
+### Requirement: A format that is no longer in the registry has no row
+
+The filing view SHALL carry no row for a format that is no longer in the registry, because nothing names its items.
+
+#### Scenario: A vault's own format is removed during an import
+
+- **WHEN** a vault removes its own export format before the import that uses it is `done`
+- **THEN** `exports` has no row for it, and `left_out.files` still counts files alone
+
+### Requirement: A finished import counts each text of an export once
+
+Before the stage is `done`, `items` SHALL be the sum of what the export files list, so that a status read stays cheap. At `done`, `items` SHALL count the distinct transcripts of the format and each item that could not be read, and `in_vault` SHALL count the distinct transcripts of which a Source holds at least one copy. `reading` true at `done` SHALL mean that a file was not read to its end, so it can hold items that nobody counted.
+
+#### Scenario: One export is dropped twice
+
+- **WHEN** two copies of an export of 30 conversations are filed in one import
+- **THEN** the finished row says `items` 30 and `in_vault` 30
+
+#### Scenario: Two exports share a conversation that changed
+
+- **WHEN** a conversation is in two exports with different text
+- **THEN** each text has its own Source, and both count
+
 ### Requirement: Only a finished import says how many items are in the vault
 
-A row's `in_vault` SHALL be null until the stage is `done`. It SHALL then count the items whose filing outcome says that a Source holds them, stored now or before. It SHALL NOT count an item that failed, that has no outcome or that the view lists as left out.
+A row's `in_vault` SHALL be null until the stage is `done`, and a stage that is filed again SHALL drop its rows until a call counts them. At `done`, it SHALL count the items whose filing outcome says that a Source holds them, stored now or before. It SHALL NOT count an item that failed, or one of which every copy has no outcome or is listed as left out.
 
 #### Scenario: A found item has no Source
 

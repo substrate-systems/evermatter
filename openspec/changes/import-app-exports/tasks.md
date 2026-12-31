@@ -12,6 +12,7 @@
 - [x] 2.5 Add a `user-notes/` entry (see `user-notes/README.md`).
 - [x] 2.6 Count the items of each app export in the filing view (`exports`), with the registry's words for them in the new optional attribute `item_names`. Verify: a split export with an unreadable item, a repeated import, a read between two calls and an item that no Source holds each show their counts.
 - [x] 2.7 Say in the filing view how many of the left-out entries are files (`left_out.files`). Verify: a repeated import, two cut-off files of one export, a skipped message and a format that is gone before the import ends each show the right number.
+- [x] 2.8 Count each text of an export once when the import is done. Verify: one export dropped twice, two exports that share a changed conversation, one message in two mailboxes and a conversation of which one copy has no Source.
 
 ## 3. Corrections carried from the previous import change
 

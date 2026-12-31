@@ -279,6 +279,8 @@ def _entry_of(reading: export_sidecars.Reading) -> dict | None:
 def counts_by_format(root: Path, import_id: str) -> list[FormatCount]:
     """What the stage's exports hold, by format in the order of their files, for every caller: from the state, not the rows.
 
+    It is the sum over the files, so an item that two files hold counts twice.
+
     An export whose format is lost (see `_checkpoint`) is left out, because nothing says what its items are.
     """
     found: dict[str, FormatCount] = {}
@@ -294,11 +296,14 @@ def counts_by_format(root: Path, import_id: str) -> list[FormatCount]:
     return list(found.values())
 
 
-def transcript_formats(root: Path, import_id: str) -> dict[str, str | None]:
-    """The format key of each item's transcript, by path in the stage, None where the format is lost; one pass over the rows."""
+def transcript_texts(root: Path, import_id: str) -> dict[str, tuple[str | None, str]]:
+    """The format key and the sha256 of each item's transcript, by path in the stage; one pass over the rows.
+
+    The key is None where the format is lost. Filing stores equal bytes once, so items with one sha256 share one Source.
+    """
     exports = _load(root, import_id).exports
     return {
-        files[0]["path"]: exports.get(export, {}).get("format")  # `_write` lists the transcript first, then its attachments
+        files[0]["path"]: (exports.get(export, {}).get("format"), files[0]["sha256"])  # `_write` lists the transcript first, then its attachments
         for export, row in _rows_once(root, import_id)
         if row.get("status") == "derived" and (files := row.get("files"))}
 
