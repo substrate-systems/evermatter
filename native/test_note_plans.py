@@ -33,6 +33,8 @@ from write_conformance import planned  # noqa: E402
 
 from evermatter.sensitivity_classes import UNKNOWN  # noqa: E402
 
+pytestmark = pytest.mark.timeout(900)  # without a named test binary, cargo makes one first
+
 ADD, CREATE, EDIT = "add_observation", "create_note", "edit_note"
 DRIVER = "note::proof::plan_the_captures"
 LAYOUTS = ("root", "nested")
