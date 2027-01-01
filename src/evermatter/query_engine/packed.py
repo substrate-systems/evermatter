@@ -77,6 +77,19 @@ def too_big(error: sqlite3.Error) -> bool:
     return getattr(error, "sqlite_errorcode", 0) & 255 == sqlite3.SQLITE_TOOBIG
 
 
+def ordered(
+    conn: sqlite3.Connection, sql: str, parameters: Sequence, width: int, *, key: Callable[[tuple], object],
+) -> list[tuple]:
+    """All rows ``sql`` returns, in the order of ``key``; read one by one when they are too big for one result."""
+    try:
+        found = rows(conn, sql, parameters, width)
+    except sqlite3.Error as error:
+        if not too_big(error):
+            raise
+        found = conn.execute(sql, tuple(parameters)).fetchall()
+    return sorted(found, key=key)
+
+
 def in_chunks(read: Callable[[Sequence], list], keys: Sequence, size: int) -> list:
     """``read`` over consecutive slices of ``keys``, halving a slice whose result is too big."""
     found, start = [], 0

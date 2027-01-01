@@ -24,8 +24,9 @@ OMITTED = "omitted"
 #: How far a step cuts its block: to its form without the text on how to use a rule, to the turn's own skills, to its
 #: first lead with the owner's approaches, to that lead alone, or away. `_ABOUT` does so where no rule is in force. `_USE`
 #: does so for every other rules block, and leaves one sentence of the text beside a rule. `_NO_RULE` takes away a block
-#: without a rule, and leaves one with a rule.
+#: without a rule, and leaves one with a rule. `_ROW` leaves the rows of the title that the message writes.
 _ABOUT, _USE, _OWN, _METHODS, _LEAD, _NO_RULE, _GONE = "about", "use", "own", "methods", "lead", "no_rule", "gone"
+_ROW = "row"
 _POLICY, _RULES = "capture_policy", "standing_rules"
 #: The optional blocks in the order they yield, first to go first. A block that this names nowhere goes before all of
 #: them. What rides on every call goes before what the turn reached: the owner reads the first again on any call.
@@ -206,11 +207,16 @@ class _Cutting:
         self.steps = [(name, _GONE) for name in named if name not in ordered] + [
             step for step in _STEPS if step[0] in self.full]
         if "records" in self.forms:
-            self.steps[self.steps.index(("records", _GONE))] = ("records", _LEAD)
+            # A row that the message names by its title is worth every lead but the first, and its call goes last of all.
+            self.steps[self.steps.index(("records", _GONE))] = ("records", _ROW)
+            first = ("task_context", _GONE)
+            self.steps.insert(self.steps.index(first) if first in self.steps else len(self.steps), ("records", _LEAD))
         self.reached = [name for name in named if name in _REACHED and _items(packet[name], name)]
         self.rules = len(_items(packet[_RULES], _RULES)) if _RULES in named else 0
         self.marks = _marks(packet.get("agenda"))
         self.leads = "task_context" in self.reached and _items(packet["task_context"], "task_context")[0] != _APPROACHES
+        #: Whether the first form of the records above their call shows a row of the title.
+        self.row = "records" in self.forms and bool(self.forms["records"][1]["entries"][0].get("rows"))
         #: The steps of the shortest status, where the first lead yields last: no shorter form is left to make it room.
         gone = ("task_context", _GONE)
         self.last = [("task_context", _LEAD) if step == gone else step for step in self.steps] + [gone] if self.leads else self.steps
@@ -246,16 +252,17 @@ class _Cutting:
     def _held(self, levels: Mapping[str, int], form: int) -> tuple[int, bool, bool]:
         """How much a reply holds of what it should, the most wanted first, to compare the forms of the status by.
 
-        That is how many of three it holds: something that the turn reached, the first lead, a rule in force. Then the
-        lead before the rule, and an own skill last: it is worth the agenda's rows, never a marked one or the words of the
-        status, and it never stands in for a find.
+        That is how many of four it holds: something that the turn reached, the first lead, a rule in force, the row whose
+        title the message writes. Then the lead before the others, and an own skill last: it is worth the agenda's rows,
+        never a marked one or the words of the status, and it never stands in for a find.
         """
         reached = [name for name in self.reached if levels[name]]
         own = bool(self.own and levels["skills"]) and form < (_COUNTS if self.marks else _SHORT) and (
             bool(reached) or not self.reached)
         # The first lead is the block's first item, so any level holds it.
         lead = self.leads and "task_context" in reached
-        return bool(reached) + lead + (_RULES in reached), lead, own
+        row = self.row and levels["records"] > 1
+        return bool(reached) + lead + (_RULES in reached) + row, lead, own
 
     def _floor(self, name: str, how: str) -> int:
         if how == _NO_RULE:
@@ -270,6 +277,8 @@ class _Cutting:
             return 2 if self.leads and _APPROACHES in _items(self.packet[name], name) else 1
         if how == _LEAD:
             return 1
+        if how == _ROW:
+            return 2
         return max(len(self.own), 1) if how == _OWN else 0
 
     def fitted(self, form: int) -> tuple[Fitted, tuple[int, bool, bool]] | None:
@@ -391,7 +400,8 @@ class _Cutting:
                        for sentence in trimmed.get("limits") or () if not sentence.startswith(said)]
         trimmed["user_summary"] = f"{summary} {suffix}"
         trimmed["limits"] = limits
-        if "records" in self.forms and "records" in cut:
+        shown = any(entry.get("rows") for entry in (trimmed.get("records") or {}).get("entries", ()))
+        if "records" in self.forms and "records" in cut and not shown:
             entry = self.forms["records"][0]["entries"][0]
             args = {"action": "find_title", "title": entry["matched"]["title"], "collection": entry["collection"]["ref"]}
             from .records_digest import Cut
@@ -472,7 +482,8 @@ def _forms(name: str, block: Any, rest: str) -> list[dict[str, Any]]:
                 args = {"action": "find_title", "collection": entry["collection"]["ref"], "title": title}
                 call = capabilities.active_call_text("record_memory", args)
                 header.update(state="header", summary=f"Read the matches with {call}.")
-                return [{"entries": [header], "state": "partial", "omitted": block.get("omitted", 0) + len(entries) - 1}, block]
+                alone = {"state": "partial", "omitted": block.get("omitted", 0) + len(entries) - 1}
+                return [{"entries": [header], **alone}, *([{"entries": [entry], **alone}] if len(entries) > 1 else []), block]
     if name == _POLICY:
         lead = prominence.capture_lead(block["disposition"])
         if setting := block.get("link_acceptance"):

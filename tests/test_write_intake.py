@@ -3679,6 +3679,7 @@ _FLAG_PAGE = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollou
 _ADD_TO_THE_FLAG_PAGE = {
     "path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint", "content": "Keep each step small",
 }
+_BARE_PAGE = "Knowledge Base/Notes/Insights/bare-page.md"
 _NOTE = {"content": "# Rollout\n\nRoll out in steps.\n", "title": "Rollout", "suggestions": False}
 _SKILL = {"content": "Water the fern when the top of the soil is dry.\n", "title": "fern-watering", "note_type": "skill",
           "suggestions": False}
@@ -3759,6 +3760,8 @@ def test_a_save_that_names_the_generic_relation_is_refused_at_once_with_no_corpu
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "relations": [{"kind": "supports"}]}, "INVALID_SEMANTIC_RELATION"),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "as_of": "2026-07-02", "until": "2026-07-01"},
      "INVALID_SEMANTIC_DATE_ORDER"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "kind": "no_such_kind"}, "UNSUPPORTED_SEMANTIC_KIND"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "path": _BARE_PAGE}, "FRONTMATTER_REQUIRED"),
     ("plan_memory", {"action": "add", "collection": "../outside/_collection.md", "item": {"title": "Ship it"},
                      "why": "plan it"}, "INVALID_COLLECTION_PATH"),
     ("record_memory", {"action": "append", "collection": "../outside/_collection.md",
@@ -3777,6 +3780,7 @@ def test_a_save_that_names_the_generic_relation_is_refused_at_once_with_no_corpu
     "observation-split-into-a-second-unit",
     "observation-with-an-invalid-tag", "observation-with-an-invalid-category",
     "observation-with-an-invalid-relation", "observation-with-reversed-dates",
+    "observation-of-an-unknown-kind", "observation-of-a-page-without-front-matter",
     "plan-collection-outside-the-vault",
     "record-collection-outside-the-vault", "record-facade-before-collection-path",
     "record-collection-outside-the-vault-with-full-detail",
@@ -3788,6 +3792,7 @@ def test_a_save_whose_own_arguments_its_commit_refuses_is_refused_behind_the_que
     Each case is refused in the reply, with the code and message that the commit gives the same call."""
     _writer, holder = managers
     setup_ledger_collection(vault)
+    (vault / _BARE_PAGE).write_text("# Bare page\n\nPlain text.\n", encoding="utf-8")
     injected = (schema_module.load_source_schema(vault),) if command == "episode_memory" else ()
     # The commit of the call, on a free boundary, is the refusal that the busy reply must repeat.
     with pytest.raises((ValueError, OpError)) as committed:
@@ -10556,6 +10561,85 @@ def test_an_observation_of_an_unknown_kind_queues_behind_a_save_that_may_change_
     assert failed["error"]["code"] == "UNSUPPORTED_SEMANTIC_KIND"
 
 
+def _queue_an_edit_and_an_observation(vault: Path, holder, monkeypatch, edit: dict, observation: dict) -> list[dict]:
+    """Queue `edit` and behind it `observation`, assert that both queued, let them replay and return the final rows."""
+    paused = threading.Event()
+    real_claim = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda root: 0.05 if not paused.is_set() else real_claim(root))
+    with _Hold(holder, vault):
+        sent = [_send(_command("edit_memory"), vault, edit),
+                _send(_command("observe_memory"), vault, observation, scope="principal:session-b")]
+    try:
+        assert [receipt["state"] for receipt in sent] == ["queued", "queued"]
+    finally:
+        paused.set()
+    return [_wait_for_state(vault, receipt["queued_write"]["ref"], "applied") for receipt in sent]
+
+
+def test_an_observation_of_a_page_without_front_matter_queues_behind_the_edit_that_adds_it_and_applies(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A queued edit may give the page its front matter before the observation replays, so refusing it would be wrong."""
+    _writer, holder = managers
+    bare = "# Bare page\n\nPlain text.\n"
+    (vault / _BARE_PAGE).write_text(bare, encoding="utf-8")
+    filled = (vault / _FLAG_PAGE).read_text(encoding="utf-8")
+    observation = {**_ADD_TO_THE_FLAG_PAGE, "path": _BARE_PAGE}
+    _queue_an_edit_and_an_observation(vault, holder, monkeypatch, {
+        "path": _BARE_PAGE, "why": "give the page its front matter", "operation": {
+            "kind": "replace_body", "new_body": filled,
+            "expected_hash": hashlib.sha256(bare.encode()).hexdigest()}}, observation)
+    landed = (vault / _BARE_PAGE).read_text(encoding="utf-8")
+    assert landed.startswith("---\n") and observation["content"] in landed
+
+
+def test_an_observation_of_a_kind_that_a_queued_retype_admits_queues_and_applies(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The registry admits the kind for one page type only, and a queued edit gives the page that type."""
+    _writer, holder = managers
+    (vault / "Knowledge Base/_Schema/semantic-language-registry.yaml").write_text(
+        "schema_version: 1\ncategories: {}\nkinds:\n  protocol:\n    description: A fixed procedure\n"
+        "    scope:\n      page_types: [insight]\n", encoding="utf-8")
+    page = vault / _FLAG_PAGE
+    page.write_text(page.read_text(encoding="utf-8").replace("type: insight", "type: pattern", 1), encoding="utf-8")
+    observation = {**_ADD_TO_THE_FLAG_PAGE, "kind": "protocol"}
+    with pytest.raises((ValueError, OpError), match="UNSUPPORTED_SEMANTIC_KIND"):
+        _send(_command("observe_memory"), vault, observation)
+    _queue_an_edit_and_an_observation(vault, holder, monkeypatch, {
+        "path": _FLAG_PAGE, "why": "retype the page", "operation": {
+            "kind": "patch_frontmatter", "field": "type", "value": "insight"}}, observation)
+    assert observation["content"] in page.read_text(encoding="utf-8")
+
+
+def test_a_typed_edit_of_a_page_without_front_matter_is_refused_before_it_queues(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: an edit that leaves a page of a type folder without a type queued and failed at its replay."""
+    from evermatter import command_surface
+
+    _writer, holder = managers
+    (vault / _BARE_PAGE).write_text("# Bare page\n\nPlain text.\n", encoding="utf-8")
+    call = {"path": _BARE_PAGE, "why": "tidy the text", "operation": {
+        "kind": "replace_string", "old_string": "Plain", "new_string": "Simple"}}
+    public = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product", tier2_enabled=True, product_commands=(), tool_shape="public",
+    )
+    _warm_the_corpus(vault)
+    with capabilities.active_surface(public), command_surface.rendering_scope("edit_note"):
+        with pytest.raises((ValueError, OpError)) as committed:
+            _send(_command("edit_memory"), vault, call)
+        first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+        try:
+            refused = _refused_before_queueing(vault, "edit_memory", call, first=first)
+        finally:
+            paused.set()
+    assert _code_and_message(refused) == _code_and_message(committed.value)
+    assert "SEMANTIC_CONTRACT_BLOCKED" in str(refused) and "COMPILED_TYPE_MISMATCH" in str(refused)
+    assert getattr(refused, "kept", None) is not None
+    _wait_for_state(vault, first, "applied")
+
+
 @pytest.mark.parametrize("name", ["games", "Knowledge Base/Notes/Profiles/games"], ids=["title", "path-without-extension"])
 def test_an_observation_naming_a_profile_page_by_its_title_is_refused_before_it_queues(
     vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch, name: str,
@@ -10943,6 +11027,7 @@ def test_a_save_to_a_manifest_path_that_a_queued_save_creates_queues_and_applies
     ({"horizon": "later"}, "INVALID_PLAN"),
     ({"status": "invented"}, "INVALID_PLAN"),
     ({"kind": "initiative"}, "INVALID_PLAN_RELATION"),
+    ({"parent": "a1b2c3d.wxyz"}, "INVALID_PLAN"),
 ])
 def test_busy_file_plan_add_refuses_stable_planning_values(
     vault, managers, drainer, monkeypatch, changes, code,
@@ -10964,6 +11049,7 @@ def test_busy_file_plan_add_refuses_stable_planning_values(
             _send(plan, vault, call, scope="principal:session-b")
         assert (busy.value.code, busy.value.message, busy.value.remediation) == (
             direct.value.code, direct.value.message, direct.value.remediation)
+        assert getattr(busy.value, "kept", None) is not None
         assert [item["ref"] for item in _queue_listing(vault)] == [first]
     finally:
         paused.set()
