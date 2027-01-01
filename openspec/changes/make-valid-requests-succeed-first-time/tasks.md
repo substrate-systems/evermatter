@@ -2,6 +2,8 @@
 
 - [x] 1.1 Add the section "A valid request succeeds the first time" to `AGENTS.md`, beside "Make correct agent behaviour the default".
 
+- [x] 1.2 Answer a hook's recall over REST and the CLI with the public tools, and any other caller of these doors with the grouped spelling (`tests/test_hook_names_agent_calls.py`).
+
 ## 2. Counting
 
 - [ ] 2.1 Read the outcome of a call from its result in one function, before the reply is shortened, and use it on each surface that counts calls.

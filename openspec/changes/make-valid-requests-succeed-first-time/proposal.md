@@ -27,5 +27,6 @@ Three gaps let this return after each repair:
 ## Impact
 
 - New capability: `request-success`.
+- Changed capability: `command-surface`, one added requirement: a recall that a hook sends names the tools of the agent that reads it.
 - Code: one function that reads the outcome of a call, used in `src/evermatter/command_surface.py`, `server.py`, `server_rest.py` and `read_door_control.py`.
 - The existing counter stays as it is, because saved totals would otherwise mix two meanings.
