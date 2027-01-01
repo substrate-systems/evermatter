@@ -269,6 +269,8 @@ def _citing_rows(conn: Connection, identities: Mapping[str, str | None]) -> dict
         "WHERE r.match IN (SELECT value FROM json_each(?3))",
         (wanted, structured_collections.LINK_TARGET, json.dumps(sorted(links))),
     ).fetchall()
+    # A collection that is new, restored or changed has rows that the index of links does not hold yet.
+    cited += reference_index.links_not_built(conn, links)
     names.update(links)
     of = dict(conn.execute("SELECT row_id, collection_id FROM item_rows WHERE row_id IN (SELECT value FROM json_each(?))",
                            (json.dumps(sorted({row for row, _ in cited})),)))

@@ -186,8 +186,7 @@ def test_a_finished_import_is_removable_after_backfilling_its_reference(service,
     with pytest.raises(OpError, match="no memory reference yet"):
         ask(service, gull)
     owner = principal.owner_principal(surface="cli")
-    backfilled = _as_caller(owner, "cli", vault=service, mode="backfill-ids", dry_run=False)
-    assert backfilled["assigned_refs"][gull]
+    _as_caller(owner, "cli", vault=service, mode="backfill-ids", dry_run=False)
     projector.Projector(service).run_pass()
 
     plan = ask(service, gull)

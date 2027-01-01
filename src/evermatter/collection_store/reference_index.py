@@ -454,6 +454,35 @@ def unbuilt_rows(conn, row_ids: Iterable[int]) -> set[int]:
         (collections.LINK_TARGET, json.dumps(sorted(set(row_ids)))))}
 
 
+def links_not_built(conn, keys: Iterable[str]) -> set[tuple[int, str]]:
+    """``(row_id, match)`` for each row that links to one of `keys` and that the backfill has not reached yet.
+
+    It reads the rows themselves, so it is only for a caller that must miss no link, such as a removal.
+    """
+    wanted = set(keys)
+    found: set[tuple[int, str]] = set()
+    if not wanted or not _present(conn):
+        return found
+    declared = link_fields(conn)
+    for collection_id, fields in link_pending(conn, declared).items():
+        for declaration in declared[collection_id]:
+            if declaration.dotted not in fields:
+                continue
+            state = _state(conn, collection_id, declaration.dotted)
+            after = 0 if state is None or state[0] != collections.LINK_TARGET else state[1]
+            while rows := conn.execute(
+                "SELECT row_id,item_key,values_json,encoding FROM items WHERE collection_id=? AND row_id>? "
+                "ORDER BY row_id LIMIT 512", (collection_id, after),
+            ).fetchall():
+                after = rows[-1][0]
+                for row in typed_storage.hydrate(conn, [
+                    {"row_id": row_id, "item_key": key, "values_json": raw, "encoding": encoding, "collection_id": collection_id}
+                    for row_id, key, raw, encoding in rows]):
+                    links = _entries(declaration, collections.LINK_TARGET, None, json.loads(row["values_json"]))
+                    found.update((row["row_id"], link) for link in links if link in wanted)
+    return found
+
+
 def due(conn) -> tuple[str, ...]:
     """Collections whose reference index is warming, for the serving backfill loop."""
     return tuple(cid for (cid,) in conn.execute(

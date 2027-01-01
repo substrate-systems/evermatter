@@ -322,14 +322,17 @@ def journals(task: Task) -> None:
     # A JSON text holds a name with its quotation marks and backslashes escaped.
     forms = sorted({form for name in names for form in (name, json.dumps(name, ensure_ascii=False)[1:-1])})
     folder = save_audit.journals_of(task.root)
-    holders: dict[str, list[Path]] = {}
+    files: dict[str, list[Path]] = {}
+    holders: set[str] = set()
     for path in (*folder.glob("*.*"), *folder.glob(f"{save_findings.HELD_DIRNAME}/*.*")):
         if task.stopped():
             raise Unfinished("the service stopped")
         with suppress(FileNotFoundError):  # the core removes old journals while it saves
             held = path.read_bytes()
+            token = path.name.partition(".")[0]
+            files.setdefault(token, []).append(path)
             if any(form.encode() in held for form in forms):
-                holders.setdefault(path.name.partition(".")[0], []).append(path)
+                holders.add(token)
 
     def forget(writer: CollectionWriter) -> int:
         outcome, result = save_settle.OUTCOME, save_settle.RESULT
@@ -341,13 +344,13 @@ def journals(task: Task) -> None:
                 "(SELECT 1 FROM json_each(?) AS form WHERE instr(store_meta.value, form.value))",
                 (len(result) + 1, f"{result}*", json.dumps(forms)),
             )}
-            settled = {token for token in holders.keys() | named if token < running or tx.execute(
+            settled = {token for token in holders | named if token < running or tx.execute(
                 "SELECT 1 FROM store_meta WHERE key = ?", (outcome + token,)).fetchone()}
             for token in settled:  # the journal goes first, so that a stop in between leaves the outcome for the next run
-                for path in holders.get(token, ()):
+                for path in files.get(token, ()):
                     path.unlink(missing_ok=True)
             tx.executemany("DELETE FROM store_meta WHERE key = ?", [(kind + token,) for token in settled for kind in (outcome, result)])
-        return len((holders.keys() | named) - settled)
+        return len((holders | named) - settled)
 
     if task.store(forget):
         raise Unfinished("a save that names it has not finished")
