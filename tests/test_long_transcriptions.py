@@ -18,7 +18,7 @@ from test_attachment_custody import (  # noqa: F401 - lease is a fixture
     lease,
 )
 
-from evermatter import client_artifacts, commands, extraction_parts, link_resolver, preserve
+from evermatter import client_artifacts, commands, extraction_parts, preserve
 from evermatter import find as find_module
 from evermatter.cli_ops import OpError
 from evermatter.governance import raw_protection
@@ -99,15 +99,24 @@ def test_a_long_transcription_of_an_evidence_file_is_saved_whole_and_found(vault
     _assert_found(vault, page)
 
 
-def test_the_captions_of_a_long_video_are_saved_whole_and_found(vault: Path, lease) -> None:  # noqa: F811
-    """The two halves of a link save without its download: the caption track as text, and the save of that text."""
-    text, left_out = link_resolver.transcript_from_bytes(
-        _captions(2_200), max_chars=client_artifacts.MAX_TRANSCRIPTION_CHARS)
-    assert left_out is None and len(text) > FORMER_LIMIT
+def test_a_long_transcription_of_a_saved_link_is_kept_whole_and_found(vault: Path, lease) -> None:  # noqa: F811
+    """The save that `evermatter save LINK` makes: a file Source with its link, and the captions as its transcription."""
+    text = _spoken()
+    page = _save_source(lease, vault, "long-link", text, link=LINK)
 
-    page = _save_source(lease, vault, "long-captions", text, link=LINK)
     _assert_whole(vault, page, text)
     _assert_found(vault, page)
+
+
+def test_the_captions_of_a_long_video_all_become_its_transcription() -> None:
+    """The other half of that save: the command reads the whole caption track under the same limit as the save."""
+    pytest.importorskip("yt_dlp")
+    from evermatter import link_resolver
+
+    text, left_out = link_resolver.transcript_from_bytes(
+        _captions(2_200), max_chars=client_artifacts.MAX_TRANSCRIPTION_CHARS)
+
+    assert left_out is None and len(text) > FORMER_LIMIT and text.endswith(f"We close with the {LAST}.")
 
 
 def test_the_parts_of_an_owner_only_source_carry_the_owner_only_mark(vault: Path, lease) -> None:  # noqa: F811
@@ -150,6 +159,9 @@ def test_a_runaway_transcription_is_refused_with_the_figure_and_the_way_on(vault
 
 
 def test_captions_over_the_limit_name_the_figure_and_who_writes_the_text() -> None:
+    pytest.importorskip("yt_dlp")
+    from evermatter import link_resolver
+
     text, left_out = link_resolver.transcript_from_bytes(_captions(3), max_chars=50)
 
     assert text is None and "at most 50 can be saved" in left_out
