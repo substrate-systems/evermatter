@@ -352,7 +352,7 @@ def test_an_evidence_upload_with_a_place_has_a_status_here_that_settles_an_uncle
         first, again = send(), send()
     assert first.status_code == 201 and first.json()["stored_path"], first.text
     # The refusal cannot say that the file was saved, so the description sends the agent to the status.
-    assert again.status_code == 401 and again.json()["outcome"].startswith("Not sent"), again.text
+    assert again.status_code == 401 and again.json()["outcome"] == upload_handoff.SENT_SPENT, again.text
     unclear = upload_handoff.send_request_help()["answer"]["unclear"]
     assert "already used" in unclear and "uploads.status" in unclear and "`status`" in unclear
     status = _run(app, lambda client: _tool(client, read["tool"], read["arguments"], _mcp_origin(key, LOGIN_A)))

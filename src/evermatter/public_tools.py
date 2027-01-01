@@ -1084,8 +1084,7 @@ def _supersede_note(wire: dict[str, Any], ctx: Context) -> Translated:
 
 class UploadFile(Wire):
     """One file to keep: on the caller's disk, or with the person alone."""
-    path: str | None = Field(default=None, min_length=1, description=(
-        "Absolute path, starting with /. Omit it for a file that only the person has."))
+    path: str | None = Field(default=None, min_length=1, description="Absolute path, starting with /.")
     filename: str | None = Field(default=None, min_length=1, description="Name to keep; default the path's last segment.")
 
 

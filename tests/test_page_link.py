@@ -156,14 +156,17 @@ def test_an_empty_upload_gives_the_link_and_takes_the_persons_file(upload_env, s
     assert [step["step"] for step in status["next"]] == ["meaning"]
 
 
-def test_a_new_file_and_an_earlier_copy_get_one_answer(upload_env):  # noqa: F811
-    first, second = _open(upload_env)[1], _open(upload_env)[1]
+def test_a_new_file_and_an_earlier_copy_get_one_answer(upload_env, source_schema):  # noqa: F811
+    first, second = (_save_source(upload_env, source_schema, upload={}) for _ in range(2))
 
-    answers = [_page_send(upload_env, token, name=name) for token, name in ((first, "one.jpg"), (second, "two.jpg"))]
+    answers = [_page_send(upload_env, _token(reply), name=name)
+               for reply, name in ((first, "one.jpg"), (second, "two.jpg"))]
 
     assert answers == [_row("saved"), _row("saved")]
-    assert _read(upload_env, first) == _read(upload_env, second)
+    assert _read(upload_env, _token(first)) == _read(upload_env, _token(second)) == _row("saved", on="read")
+    # Only the agent's own read tells the two apart.
     assert len(_stored(upload_env[0], PHOTO)) == 1
+    assert _released_status(upload_env, _status_name(second))["receipt"]["state"] == "already_stored"
 
 
 def test_either_secret_spends_the_one_upload(upload_env):  # noqa: F811
@@ -176,7 +179,7 @@ def test_either_secret_spends_the_one_upload(upload_env):  # noqa: F811
 
     assert _page_send(upload_env, by_link[1], b"sent by the person") == _row("saved")
     refused = _send(upload_env, _ticket(by_link[0]), b"sent by the agent again", "photo.jpg")
-    assert refused.status_code == 401 and refused.json()["reason"] == upload_handoff.SENT_SPENT
+    assert refused.status_code == 401 and refused.json()["outcome"] == upload_handoff.SENT_SPENT
     assert not _stored(upload_env[0], b"sent by the agent again")
 
 

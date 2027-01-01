@@ -6059,8 +6059,9 @@ def test_a_reused_source_capture_whose_reply_is_withheld_answers_already_saved_w
     }, answer
     assert status["state"] == "saved", status
     assert status["receipt"]["page"] == kept["page"], status
-    # A spent hold has nothing to redeem: the status names neither the held file nor a save step.
-    assert "file" not in status and "next" not in status, status
+    # A spent hold has nothing to redeem: the status names neither the held file nor a save step. Its one step is
+    # that of a kept picture, as in the send's own answer.
+    assert "file" not in status and status["next"] == [step], status
 
 
 def test_a_reused_evidence_save_whose_reply_is_withheld_names_the_file_it_kept(stored, upload_env, monkeypatch):  # noqa: F811
