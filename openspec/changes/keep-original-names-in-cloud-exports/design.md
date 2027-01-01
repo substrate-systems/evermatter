@@ -36,7 +36,7 @@ The marker stays, so the restored archive uses shared storage for new files. It 
 
 - The search reads the staged files once more. It reads in blocks and holds about one megabyte.
 - A page that spells the checksum with escape signs in its header would not be found. No writer of Evermatter does that.
-- An original whose name ends in `.tmp`, `.partial` or `.lock` keeps its checksum name.
+- An original whose name the export leaves out, such as `thumbs.db`, keeps its checksum name.
 
 ## Undo
 

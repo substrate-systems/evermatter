@@ -97,7 +97,7 @@ def test_a_copy_in_trash_keeps_the_stored_object_beside_the_name(vault, tmp_path
     assert originals.available(target, deleted.relative_to(vault).as_posix())
 
 
-@pytest.mark.parametrize("damage", ["moved page", "unreadable page", "access file", "temporary name", "folder in the way"])
+@pytest.mark.parametrize("damage", ["moved page", "unreadable page", "access file", "refused name", "folder in the way"])
 def test_an_original_that_cannot_be_named_keeps_its_stored_object(vault, tmp_path_factory, monkeypatch, damage) -> None:
     """An original that the export cannot place must stay in the archive, as before."""
     path = _filed(vault, "harbour", RECORDING)
@@ -115,7 +115,7 @@ def test_an_original_that_cannot_be_named_keeps_its_stored_object(vault, tmp_pat
         (path / "inside.md").parent.mkdir()
         (path / "inside.md").write_text("# Inside\n", encoding="utf-8")
     else:
-        name = "_access.yaml" if damage == "access file" else f"{path.name}.tmp"
+        name = "_access.yaml" if damage == "access file" else "thumbs.db"
         folder = Path("Knowledge Base") if damage == "access file" else Path(logical).parent
         page.unlink()
         (vault / folder / f"{name}.md").write_text(
