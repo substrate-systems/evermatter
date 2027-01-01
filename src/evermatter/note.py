@@ -439,7 +439,8 @@ def _build_write_feedback(
             )
     if relation_debt:
         next_actions.append(
-            "review relation debt with `connect_memory(operation='suggest-relations')`"
+            "review relation debt with `"
+            + capabilities.active_call_text("connect_memory", {"operation": "suggest-relations"}) + "`"
         )
     if not next_actions:
         next_actions.append("no immediate structural follow-up")
