@@ -108,19 +108,21 @@ The service SHALL count each tool call once as `done`, `partial`, `preview`, `ac
 
 The count SHALL hold the day, the client, the tool, its operation, the outcome and the refusal code, and no content.
 
-The client SHALL be one of a closed set of names. What a verified sign-in registered SHALL decide it before the name that the client gives itself. A client that cannot be told apart SHALL count as `other`.
-
 The day totals SHALL survive a restart of the service, and parallel processes SHALL NOT lower them. Counting MUST NOT fail a call. Only the owner of the memory SHALL read its totals.
-
-#### Scenario: A client only calls itself a known app
-
-- **WHEN** a client's sign-in returns to a host that belongs to no known app, and the client gives itself the name of a chat app
-- **THEN** its calls are counted under `other`
 
 #### Scenario: The service restarts during a day
 
 - **WHEN** the service restarts after it wrote the totals of a day, and more calls follow on that day
 - **THEN** the totals hold the calls from before and after the restart
+
+### Requirement: A call counts under a client that can be told apart
+
+The client SHALL be one of a closed set of names. What a verified sign-in registered SHALL decide it before the name that the client gives itself. A client that cannot be told apart SHALL count as `other`.
+
+#### Scenario: A client only calls itself a known app
+
+- **WHEN** a client's sign-in returns to a host that belongs to no known app, and the client gives itself the name of a chat app
+- **THEN** its calls are counted under `other`
 
 ### Requirement: A kind of failure closes on proof
 
