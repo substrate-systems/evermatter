@@ -225,8 +225,12 @@ class Withdrawals:
         with self._lock:
             earlier = held_over(self.withdrawn)
         for command in earlier:
-            if not self.shadow.against_return(command):
+            if not self._against_return(command):
                 self.serve_again(command, because="its_own_comparisons")
+
+    def _against_return(self, command: str) -> list[str]:
+        """What forbids that a command which an earlier release gave back is served again."""
+        return self.shadow.against_return(command)
 
     def _keep_withdrawn(self) -> None:
         """Write what the store does not have yet, for the next process."""

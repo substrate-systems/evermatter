@@ -773,15 +773,18 @@ def test_a_comparison_that_ended_leaves_its_counts_and_no_row(shadow):
     assert shadow.forget_rows(), "nothing is left to do a second time"
 
 
-def test_the_words_of_a_request_go_and_its_digest_stays(shadow):
-    """Catches a text that stands in the free parts of the file, or in the log beside it, after the setting is gone."""
-    shadow.keep([Read("read_memory", compared=Compared("differs", ("truth",)), request=f"the motet of row {number}",
-                      input=f"digest-{number}") for number in range(40)], [])
-    files = lambda: b"".join(file.read_bytes() for file in shadow.path.parent.glob(f"{shadow.path.name}*"))  # noqa: E731
-    assert b"the motet" in files(), "control"
-    assert shadow.forget_words()
-    assert b"the motet" not in files()
-    assert shadow._connection.execute("SELECT count(*), count(input), count(request) FROM reads").fetchone() == (40, 40, 0)
+def test_only_the_rows_from_before_a_time_go(shadow, monkeypatch):
+    """Catches an age limit that takes the newer rows too, one that loses a count, and a digest that stays in the file."""
+    for now, digest in ((1000.0, "kiln-digest"), (2000.0, "choir-digest"), (3000.0, "hive-digest")):
+        monkeypatch.setattr(read_door_shadow.time, "time", lambda now=now: now)
+        shadow.keep([Read("read_memory", compared=Compared("same"), input=digest),
+                     Read("read_memory", compared=Compared("differs", ("truth",)), input=digest)], [])
+    assert shadow.forget_rows(before=2000.0)
+    assert {digest for (digest,) in shadow._connection.execute("SELECT input FROM reads")} == {"choir-digest", "hive-digest"}
+    found = shadow.this_release("read_memory")
+    assert (found["same"]["count"], found["differs"]["count"], found["distinct_inputs"]) == (3, 3, 2)
+    files = b"".join(file.read_bytes() for file in shadow.path.parent.glob(f"{shadow.path.name}*"))
+    assert b"kiln-digest" not in files and b"choir-digest" in files
 
 
 def test_the_status_counts_every_owners_read_and_says_why_each_was_handed_back(shadow, vault):

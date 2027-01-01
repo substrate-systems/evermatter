@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 import os
 import signal
+import sys
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -67,12 +69,31 @@ def test_a_cell_says_what_its_read_engine_settings_do(monkeypatch, tmp_path) -> 
     assert cell_read_engine.status()["reason"] == "no_store"
 
 
-def test_a_cell_without_room_for_the_engine_s_directory_still_serves(monkeypatch, tmp_path) -> None:
-    """Catches a worker that does not start because an optional part of it has no place for its socket."""
-    from evermatter import cell_read_engine
+@pytest.mark.parametrize("part", [
+    "engine_binary", "_why_not", "TemporaryDirectory", "Comparer", "ReadEngineClient", "publish_cell_gate", "comparer.start",
+    "engine.start", "engine.stop"])
+def test_no_fault_of_the_optional_engine_stops_the_start_of_the_worker(part, monkeypatch, tmp_path) -> None:
+    """Catches a cell that serves nobody because a part failed that it can do without, such as a full memory volume. Python
+    answers every read then, the status gives a reason, and nothing of the engine stays behind."""
+    from evermatter import cell_read_compare, cell_read_engine, read_engine_client, writer_lease
 
-    def full(**_options):
+    def fails(*_args, **_options):
         raise OSError(28, "No space left on device")
+
+    class Lease:
+        publish_cell_gate = staticmethod(lambda: None)
+
+    places = {
+        "engine_binary": (read_engine_client, "engine_binary"), "_why_not": (cell_read_engine, "_why_not"),
+        "TemporaryDirectory": (cell_read_engine.tempfile, "TemporaryDirectory"),
+        "Comparer": (cell_read_compare, "Comparer"), "ReadEngineClient": (read_engine_client, "ReadEngineClient"),
+        "publish_cell_gate": (Lease, "publish_cell_gate"), "comparer.start": (cell_read_compare.Comparer, "start"),
+        "engine.start": (cell_read_engine.CellEngine, "start"), "engine.stop": (cell_read_engine.CellEngine, "stop")}
+    monkeypatch.setattr(cell_read_engine, "_why_not", lambda *_: None)
+    monkeypatch.setattr(writer_lease, "get_manager", lambda: Lease)
+    monkeypatch.setattr(*places[part], fails)
+    if part == "engine.stop":  # A clean-up that fails too.
+        monkeypatch.setattr(cell_read_engine.CellEngine, "start", fails)
 
     @asynccontextmanager
     async def inner(_server):
@@ -80,12 +101,116 @@ def test_a_cell_without_room_for_the_engine_s_directory_still_serves(monkeypatch
 
     async def run() -> str:
         async with cell_read_engine.lifespan(inner, tmp_path)(None) as state:
-            assert cell_read_engine.status()["reason"] == "no_directory"
+            said = cell_read_engine.status()
+            assert (said["attached"], said["reason"]) == (False, "start_failed") and "engine" not in said
+            assert cell_read_engine.offer(None, tmp_path, {}) is None and read_engine_client.cell_client is None
             return state
 
-    monkeypatch.setattr(cell_read_engine, "_why_not", lambda *_: None)
-    monkeypatch.setattr(cell_read_engine.tempfile, "TemporaryDirectory", full)
+    before = set(Path("/tmp").glob("reads-*"))
     assert asyncio.run(run()) == "served"
+    assert not any(thread.name == "cell-read-compare" for thread in threading.enumerate())
+    assert set(Path("/tmp").glob("reads-*")) <= before
+
+
+def test_a_worker_that_cannot_forget_an_earlier_comparison_still_serves(monkeypatch, tmp_path) -> None:
+    from evermatter import cell_read_compare, cell_read_engine
+
+    class Full(threading.Thread):
+        def start(self) -> None:
+            raise RuntimeError("can't start new thread")
+
+    @asynccontextmanager
+    async def inner(_server):
+        yield "served"
+
+    async def run() -> str:
+        async with cell_read_engine.lifespan(inner, tmp_path)(None) as state:
+            return state
+
+    monkeypatch.setattr(cell_read_compare, "kept_here", lambda _root: True)
+    monkeypatch.setattr(cell_read_engine.threading, "Thread", Full)
+    assert asyncio.run(run()) == "served"
+
+
+#: A child that takes memory until the kernel refuses more, and then ends, as an allocator does that finds no room.
+_TAKES_ALL = """#!{python}
+import resource, sys, time
+from pathlib import Path
+said = Path({said!r})
+while resource.getrlimit(resource.RLIMIT_DATA)[0] == resource.RLIM_INFINITY:
+    time.sleep(0.01)
+said.write_text(" ".join(str(resource.getrlimit(name)[0]) for name in (resource.RLIMIT_DATA, resource.RLIMIT_CORE)))
+held = []
+for _ in range({most}):
+    held.append(bytearray(16 << 20))
+said.write_text("no limit held")
+time.sleep(60)
+"""
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="no engine there")
+def test_a_child_that_takes_too_much_memory_ends_alone(monkeypatch, tmp_path) -> None:
+    """Catches a child that takes the pod's memory, for which the kernel would end every process of the cell. Its own limit
+    ends it before, and the worker serves on and starts the next one."""
+    from evermatter import cell_read_engine, read_engine_client, writer_lease
+
+    child, said = tmp_path / "child", tmp_path / "said"
+    limit = 192 << 20
+    child.write_text(_TAKES_ALL.format(python=sys.executable, said=str(said), most=1 + 2 * (limit >> 24)))
+    child.chmod(0o755)
+
+    class Lease:
+        publish_cell_gate = staticmethod(lambda: None)
+
+    monkeypatch.setattr(cell_read_engine, "_why_not", lambda *_: None)
+    monkeypatch.setattr(cell_read_engine, "DATA_BYTES", limit)
+    monkeypatch.setattr(read_engine_client, "engine_binary", lambda *_: child)
+    monkeypatch.setattr(writer_lease, "get_manager", lambda: Lease)
+
+    @asynccontextmanager
+    async def inner(_server):
+        yield "served"
+
+    async def run() -> tuple[str, dict]:
+        async with cell_read_engine.lifespan(inner, tmp_path)(None) as state:
+            deadline = time.monotonic() + 60
+            while (found := cell_read_engine.status()["engine"])["restarts"] == 0 and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
+            return state, found
+
+    served, found = asyncio.run(run())
+    assert said.read_text().split() == [str(limit), "0"], "the limit holds before the child has work, and it leaves no dump"
+    assert served == "served" and found["data_limit_bytes"] == limit
+    assert found["restarts_by_reason"] == {"exited": 1} and found["last_exit"] == {"reason": "exited", "returncode": 1}
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="no engine there")
+def test_a_child_that_cannot_be_limited_ends(monkeypatch, tmp_path) -> None:
+    from evermatter import cell_read_engine, media_brakes
+
+    child, pids = tmp_path / "child", []
+    child.write_text("#!/bin/sh\nexec cat\n")
+    child.chmod(0o755)
+
+    def refused(_limit, pid):
+        pids.append(pid)
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(media_brakes, "cap_data_segment", refused)
+
+    async def run() -> dict:
+        engine = cell_read_engine.CellEngine(tmp_path / "engine", binary=lambda: child, memory_bytes=1 << 30)
+        engine.start()
+        deadline = time.monotonic() + 30
+        while engine.restarts == 0 and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        found = {**engine.status()}
+        await engine.stop()
+        return found
+
+    found = asyncio.run(run())
+    assert pids and not any(Path(f"/proc/{pid}").exists() for pid in pids)
+    assert found["last_exit"] == {"reason": "supervision_failed", "error": "PermissionError", "returncode": None}
 
 
 def test_the_engine_of_another_release_is_named_as_the_reason(monkeypatch, tmp_path) -> None:
@@ -105,7 +230,7 @@ def test_the_engine_of_another_release_is_named_as_the_reason(monkeypatch, tmp_p
     assert cell_read_engine.status()["reason"] != "engine_version", "an engine that answers is no longer of another release"
 
 
-@pytest.mark.skipif(os.name == "nt", reason="no engine there")
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="no engine there")
 def test_the_log_gets_the_place_of_a_panic_and_nothing_else_of_what_the_child_says(
     monkeypatch, tmp_path, caplog, capfd,
 ) -> None:
@@ -139,7 +264,7 @@ thread 'main' panicked at PRIVATE/three.rs:1:1:
     assert "PRIVATE" not in said + capfd.readouterr().err
 
 
-@pytest.mark.skipif(os.name == "nt", reason="no engine there")
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="no engine there")
 def test_a_child_that_outlasts_its_kill_does_not_hold_the_stop_of_the_worker(monkeypatch, tmp_path) -> None:
     """Catches a worker that waits for a stuck child until the platform kills it in the middle of its own stop."""
     from evermatter import cell_read_engine, read_engine_supervisor
@@ -593,6 +718,8 @@ def test_cloud_health_port_answers_readiness_and_nothing_else(
     with socket.create_server(("127.0.0.1", 0)) as probe:
         port = probe.getsockname()[1]
     monkeypatch.setenv(cell_readiness.CELL_HEALTH_PORT_ENV, str(port))
+    # What the optional read engine does is on the health-only port alone: its counts say why reads were handed back.
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_READ_MEMORY", "shadow")
     _spy_dotenv(monkeypatch)
     _cloud_env(monkeypatch)
     mcp = server.build_server(require_auth=True, http_host="127.0.0.1")
@@ -625,7 +752,9 @@ def test_cloud_health_port_answers_readiness_and_nothing_else(
                     return on_main, on_health, refused
 
         on_main, on_health, refused = asyncio.run(scenario())
-        per_probe = {"proof_age_seconds", "traffic"}
+        assert on_health.json()["read_engine"]["commands"] == {"read_memory": "shadow", "record_memory": "off"}
+        assert "read_engine" not in on_main.json()
+        per_probe = {"proof_age_seconds", "traffic", "read_engine"}
         assert on_health.status_code == on_main.status_code == 200, on_health.text
         assert {k: v for k, v in on_health.json().items() if k not in per_probe} == {
             k: v for k, v in on_main.json().items() if k not in per_probe

@@ -27,6 +27,9 @@ from .session_oauth import OAUTH_AUTHORIZATION_SCOPES, OAUTH_RESOURCE_SCOPES
 
 log = logging.getLogger(__name__)
 
+#: The mark in the scope of a readiness request that came by the cell's health-only port (``cloud_health``).
+HEALTH_ONLY = "evermatter_health_only"
+
 _STUDIO_SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'none'; base-uri 'none'; connect-src 'self'; "
@@ -439,7 +442,8 @@ def register_health_routes(
             cell_traffic_module.schedule_flush(cell_traffic)
             from . import cell_read_engine
 
-            if cell_read_engine.asked_for():
+            # Like the traffic history, the counts of the comparison leave by the health-only port alone.
+            if request.scope.get(HEALTH_ONLY) and cell_read_engine.asked_for():
                 # The worker can serve every command while the optional child restarts, so this decides nothing.
                 payload["read_engine"] = cell_read_engine.status()
         payload["proof_age_seconds"] = round(age, 3)

@@ -1,16 +1,17 @@
 """Both programs answer some of a Cloud cell's reads, and no caller waits for that (design D19).
 
 While a command is in ``shadow``, Python answers its caller. Once that reply has left, the engine answers the same request
-on one thread of its own, with the login that the worker verified. While a command is ``on``, the engine answers, and about
+on one thread of its own, with the login that the worker verified. A command whose setting says ``on`` runs in the shadow
+too, until this cell's own comparisons in the running release allow it (``forbids_on``). Then the engine answers, and about
 some of the replies that it served Python is asked afterwards. What a pair means is not decided here: ``read_door_verdict``
 and ``read_door_shadow`` judge it, as they do for the door of a personal service. A second read that confirms a wrong reply
 leaves the command to Python for the rest of this release, and the next worker reads that before its engine answers anybody.
 
 One pair is compared at a time, and only while no other request runs. A read that comes meanwhile is counted, no more.
 
-What is kept stays in the cell's own state folder: a digest of the request, never its words unless the cell's setting
-``WORDS_ENV`` says so, and where two replies differ, never what they say. Once nothing is compared any more, the rows go.
-The counts and the withdrawn commands stay.
+What is kept stays in the cell's own state folder and in no backup of it: a digest of the request, never its words, and
+where two replies differ, never what they say. A row goes after ``KEPT_DAYS``, and every row goes once nothing is compared
+any more. The counts and the withdrawn commands stay.
 """
 
 from __future__ import annotations
@@ -19,7 +20,6 @@ import contextvars
 import copy
 import json
 import logging
-import os
 import queue
 import threading
 import time
@@ -37,20 +37,26 @@ from . import log_events, read_door, read_door_verdict
 log = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
-#: The cell's own setting that keeps the text of a request whose replies differed. Anything but ``on`` keeps its digest alone.
-WORDS_ENV = "EVERMATTER_CLOUD_READ_COMPARISON_WORDS"
+#: How many days a row stays. A digest can outlive a page that its owner deleted, so it does not stay for longer.
+KEPT_DAYS = 14
+#: How often a worker that goes on looks for rows that are older.
+FORGET_SECONDS = 3600.0
 #: How long a comparison waits for a moment in which no request runs, before it is given up.
 QUIET_SECONDS = 1.0
 #: The least time between two reckonings of the status, which reads all rows.
 STATUS_SECONDS = 5.0
-#: How long until the store is tried again that could not be opened.
+#: How many full comparisons of a command the running release needs here before the engine may answer it. Without any, nothing
+#: forbids a command and nothing speaks for it either. So few find only a coarse fault, such as a wrong build or a store that
+#: the engine reads badly. The comparisons before this cell's setting and the samples after it find the rare ones.
+PROOF_READS = 20
+#: How long until the store is tried again that could not be opened, or not be read.
 RETRY_SECONDS = 60.0
-#: How long the end of the worker waits for a read that nobody asked for. Its receipt must not be cut in the middle.
+#: How long the end of the worker waits for a read that nobody asked for.
 STOP_SECONDS = 5.0
 
 
-def keeps_words() -> bool:
-    return os.environ.get(WORDS_ENV, "").strip().lower() == "on"
+#: Why no command is served while nobody knows what the comparisons say.
+UNREAD = "the comparisons are not read"
 
 
 @dataclass(frozen=True)
@@ -197,6 +203,16 @@ class _Stopped(Exception):
     """The worker ends."""
 
 
+def forbids_on(found: dict[str, Any]) -> list[str]:
+    """What keeps a command from the engine, by this cell's own comparisons in the running release. That the evidence is
+    smaller than firm evidence would be is a warning, and keeps nothing back."""
+    from .read_door_shadow import undecided
+
+    few = f"too few comparisons here yet: {found['compared']} of {PROOF_READS}"
+    return [*(why for why in found["blocks_a_switch"] if why not in found["warnings"]), *undecided(found),
+            *([few] if found["compared"] < PROOF_READS else [])]
+
+
 class Comparer(read_door_verdict.Withdrawals):
     """What one serving worker compares, one pair at a time, and which commands its engine may answer."""
 
@@ -207,12 +223,20 @@ class Comparer(read_door_verdict.Withdrawals):
         self.root, self.commands = Path(root), commands
         self._stopping = threading.Event()
         self._busy = False
+        #: The rest of each command whose engine was late again and again. It counts for the callers and the comparisons.
         self._rests = {command: Rest() for command in commands}
+        #: The rest of all comparisons while memory is short. The callers' own reads go on.
+        self._short = Rest()
         self._next_sample = dict.fromkeys(commands, 0.0)
         #: What the next row takes along, so that no caller waits for the disk.
         self._uncompared: Counter[tuple[str, str]] = Counter()
         self._told: dict[str, dict[str, Any]] = {}
+        #: What keeps each command from the engine. Nothing is known before the first reckoning.
+        self._against = dict.fromkeys(commands, [UNREAD])
         self._reckoned, self._reckoning = float("-inf"), False
+        #: When the thread reckons again with nobody asking.
+        self._due = float("inf")
+        self._forgot = float("-inf")
         self._budget: Any = None
         #: A pair to compare, or None for the status alone.
         self._jobs: queue.SimpleQueue[Pair | None] = queue.SimpleQueue()
@@ -221,16 +245,35 @@ class Comparer(read_door_verdict.Withdrawals):
     # -- what a request meets, on its own thread ---------------------------------------------------------------------
 
     def mode(self, command: str) -> str:
-        """What the engine may do for this command now. A command that an earlier release gave back runs in shadow until
-        this release's own comparisons let it return. Nobody knows which those are before the store is open, so until then
-        Python answers all of them."""
+        """What the engine may do for this command now. ``on`` needs the consent of this cell's own comparisons, and until
+        then the command runs in shadow. So does one that an earlier release gave back. Nobody knows which those are before
+        the store is open, so until then Python answers all of them."""
         asked = read_door.switch(command)
         if self.shadow is None:
             return "off"
         if asked != "on":
             return asked
         gone = self.withdrawn.get(command)
-        return "on" if gone is None else "shadow" if "release" in gone else "off"
+        if gone is not None and "release" not in gone:
+            return "off"
+        return "shadow" if gone is not None or self._against[command] else "on"
+
+    def _against_return(self, command: str) -> list[str]:
+        return self._against[command]
+
+    def lets_in(self, command: str) -> bool:
+        """Whether a caller waits for the engine now. While it rests, because it was late again and again, Python answers
+        at once. ``ended`` takes the end of every read that this lets in."""
+        with self._lock:
+            return self._rests[command].lets_in()
+
+    def ended(self, command: str, reason: str | None) -> None:
+        with self._lock:
+            self._rests[command].ended(reason)
+
+    def _resting(self, command: str) -> dict[str, str] | None:
+        """Why the comparisons of this command rest now, and until when."""
+        return next((rest.as_json() for rest in (self._rests[command], self._short) if rest.lasts()), None)
 
     def python_answers(self, command: Any, root: Path, arguments: dict[str, Any], origin: Any, who: Any) -> None:
         """Python begins to answer this read of a command in shadow. Ask the engine too once its reply has left."""
@@ -263,7 +306,7 @@ class Comparer(read_door_verdict.Withdrawals):
         if request is None or not raw_protection.is_owner(who):
             return None
         with self._lock:
-            reason = ("stopped" if self._stopping.is_set() else RESTING if self._rests[command.name].lasts()
+            reason = ("stopped" if self._stopping.is_set() else RESTING if self._resting(command.name) is not None
                       else "slots" if self._busy else None)
             if reason is None:
                 self._busy = True
@@ -317,11 +360,13 @@ class Comparer(read_door_verdict.Withdrawals):
         with self._lock:
             due = not self._reckoning and time.monotonic() - self._reckoned >= STATUS_SECONDS
             self._reckoning |= due
-            withdrawn, told = dict(self.withdrawn), dict(self._told)
+            withdrawn, told, against = dict(self.withdrawn), dict(self._told), dict(self._against)
+            rests = {command: self._resting(command) for command in self.commands}
         if due:
             self._jobs.put(None)
-        return {command: {"mode": self.mode(command), **told.get(command, {}), "withdrawn": withdrawn.get(command)}
-                for command in self.commands}
+        return {command: {
+            "mode": self.mode(command), "forbids_on": against[command], "withdrawn": withdrawn.get(command),
+            "rests": rests[command], **told.get(command, {})} for command in self.commands}
 
     # -- the comparer's own thread ------------------------------------------------------------------------------------
 
@@ -348,9 +393,12 @@ class Comparer(read_door_verdict.Withdrawals):
             while not self._stopping.is_set() or not self._jobs.empty():  # A pair that still waits is counted.
                 if self.shadow is None:
                     self._guarded("store", self._open)
+                if self.shadow is not None and time.monotonic() - self._forgot >= FORGET_SECONDS:
+                    self._guarded("forget", self._forget)
                 self._guarded("status", self._reckon)
                 try:
-                    pair = self._jobs.get(timeout=RETRY_SECONDS if self.shadow is None else None)
+                    pair = self._jobs.get(timeout=RETRY_SECONDS if self.shadow is None else max(
+                        0.0, min(self._due - time.monotonic(), FORGET_SECONDS)))
                 except queue.Empty:
                     continue
                 if pair is not None:
@@ -381,36 +429,48 @@ class Comparer(read_door_verdict.Withdrawals):
             raise
         with self._lock:
             self.withdrawn, self.shadow = withdrawn, shadow
-        self._forget()
 
     def _forget(self) -> None:
-        """Take out what may not be kept any more: the words once the setting is gone, and every row once no command is
-        compared."""
-        if not keeps_words():
-            self.shadow.forget_words()
+        """Delete what may not be kept any more: the rows that are too old, and every row once no command is compared."""
+        self._forgot = time.monotonic()
         if all(self.mode(command) == "off" for command in self.commands):
             self._keep([])
             self.shadow.forget_rows()
+        else:
+            self.shadow.forget_rows(before=time.time() - KEPT_DAYS * 24 * 3600)
 
     def _reckon(self) -> None:
         if self.shadow is None or time.monotonic() - self._reckoned < STATUS_SECONDS:
             return
         with self._lock:  # First, so that a failure is tried again the next time somebody asks.
             self._reckoned, self._reckoning = time.monotonic(), False
+        self._due = self._reckoned + RETRY_SECONDS
         if self._unkept:
             self._guarded("withdrawal", self._keep_withdrawn)
-        self._keep([])
+        try:
+            self._keep([])
+            says = {command: self.shadow.this_release(command) for command in self.commands}
+        except BaseException:  # What cannot be kept or read allows nothing.
+            self._against = dict.fromkeys(self.commands, [UNREAD])
+            raise
+        against = {command: forbids_on(found) for command, found in says.items()}
+        told = {command: self._in_numbers(found) for command, found in says.items()}
+        with self._lock:
+            self._against, self._told = against, told
         self._prove()
-        told = {}
-        for command in self.commands:
-            found = self.shadow.this_release(command)
-            apart = Counter(found["not_compared"])
-            apart.update({reason: part["count"] for reason, part in found["handed_back"].items()})
-            told[command] = {
-                "compared": found["compared"], "equal": found["same"]["count"],
-                "different": found["differs"]["count"] + found["only_the_door_kept_back"],
-                "not_compared": dict(apart.most_common()), "blocks_a_switch": found["blocks_a_switch"]}
-        self._told = told
+        self._due = float("inf")
+
+    @staticmethod
+    def _in_numbers(found: dict[str, Any]) -> dict[str, Any]:
+        apart = Counter(found["not_compared"])
+        apart.update({reason: part["count"] for reason, part in found["handed_back"].items()})
+        return {
+            "compared": found["compared"], "equal": found["same"]["count"],
+            "different": found["differs"]["count"] + found["only_the_door_kept_back"],
+            "undecided": found["undecided"], "not_compared": dict(apart.most_common()), "warnings": found["warnings"],
+            # How long a caller would wait at most with the command on, and how many of these reads would be late then.
+            "if_on_ms": {name: part for name, part in found["if_on_ms"].items() if name != "means"},
+            "late_if_on": found["late_if_on"]}
 
     def _keep(self, reads: list[Any], **more: Any) -> None:
         """Write the rows, with what was counted since the last ones."""
@@ -440,6 +500,7 @@ class Comparer(read_door_verdict.Withdrawals):
                 from .read_door_ingress import SAMPLE_PAUSE
 
                 self._next_sample[pair.name] = now + SAMPLE_PAUSE * (now - began)
+            self._due = min(self._due, self._reckoned + STATUS_SECONDS)
             self._free()
         if self.mode(pair.name) == "off" and self.shadow is not None:
             self._guarded("forget", self._forget)
@@ -450,8 +511,8 @@ class Comparer(read_door_verdict.Withdrawals):
 
         self._end_if_asked()
         if media_brakes.short_of_memory():
-            for rest in self._rests.values():
-                rest.ended("memory")
+            with self._lock:
+                self._short.ended("memory")
             return "memory"
         until = time.monotonic() + QUIET_SECONDS
         while foreground_priority.in_flight():
@@ -514,12 +575,11 @@ class Comparer(read_door_verdict.Withdrawals):
             decision, _doubted = read_door_verdict.second_word(
                 compared, marks, wrong, served=attempt.served, sampled=pair.sampled, moved=moved, kept=kept,
                 first=lambda: self.shadow.compared(pair.id), withdraw=lambda classes: self.withdraw(pair.name, classes))
-        words, digest = read_door_shadow.spelled(pair.name, pair.arguments)
-        words = words if keeps_words() and compared is not None and read_door_shadow.worth_repeating(compared) else None
+        _words, digest = read_door_shadow.spelled(pair.name, pair.arguments)
         self._keep([read_door_shadow.Read(
             pair.name, copy=pair.id if first else uuid.uuid4().hex,
             reason=(read_door_shadow.SAMPLED if pair.sampled else None) if attempt.served else attempt.reason,
-            compared=compared, moved=moved, request=words, input=digest, worker_ms=python.ms, door_ms=engine.took,
+            compared=compared, moved=moved, input=digest, worker_ms=python.ms, door_ms=engine.took,
             timings=attempt.timings or None)], retry_of=None if first else pair.id, decision=decision)
         if not first or not read_door_verdict.asked_twice(compared, wrong, moved=moved):
             return None
@@ -544,7 +604,7 @@ class Comparer(read_door_verdict.Withdrawals):
         attempt = read_door.Attempt(command=pair.name, shadow=True, confirms=confirms)
         reply = pair.as_asked(lambda: cell_read_engine.ask(
             attempt, pair.command, pair.root, copy.deepcopy(pair.arguments), pair.origin))
-        self._rests[pair.name].ended(None if attempt.served else attempt.reason)
+        self.ended(pair.name, None if attempt.served else attempt.reason)
         return Engine(attempt, reply, before, attempt.elapsed_ms())
 
     def _ask_python(self, pair: Pair) -> tuple[Any, list[str]] | None:
@@ -560,7 +620,7 @@ class Comparer(read_door_verdict.Withdrawals):
             if (not principal.cloud_owner_binding_matches(pair.origin.origin.cell_id)
                     or not cloud_origin.matches(principal.effective_principal())):
                 return None
-            read_door.mark_into(marks, again=b"again")
+            read_door.mark_into(marks, again=b"again", unseen=True)
             with request_budget.bound_to(read_door.SETTLE_SECONDS) as budget, request_budget.checking_budget(budget):
                 self._budget = budget
                 self._end_if_asked()  # A stop before this line found no budget to end.

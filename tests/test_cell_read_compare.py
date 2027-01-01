@@ -28,13 +28,14 @@ from evermatter import (
     read_door_serve,
     read_door_shadow,
     read_door_verdict,
+    reply_judge,
     request_budget,
     server,
     state_paths,
     writer_lease,
 )
 from evermatter.collection_store.governance import _StaleQueryHistoryProjection
-from evermatter.governance import principal, raw_protection
+from evermatter.governance import egress, principal, raw_protection, receipts
 from evermatter.log_events import KeyValueFormatter
 
 pytestmark = pytest.mark.timeout(120)
@@ -70,6 +71,9 @@ class Engine:
     def ready(self) -> bool:
         return self.up
 
+    def status(self) -> dict:
+        return {**dict.fromkeys(cell_read_engine._OF_THE_CHILD), "state": self.state, "pid": 7, "socket": "/tmp/reads"}
+
     def answer(self, attempt, command, root, arguments, origin):
         self.asked.append(attempt)
         self.left.append(self.replies)
@@ -78,7 +82,7 @@ class Engine:
         marks: list[str] = []
 
         def read():
-            read_door.mark_into(marks, again=b"again")
+            read_door.mark_into(marks, again=b"again", unseen=attempt.shadow)  # As the engine, which only notes its receipt.
             return command_surface.as_shown(
                 command, root, writer_lease.invoke_command(command, root, **arguments), arguments)
 
@@ -126,19 +130,22 @@ def cell(vault, monkeypatch):
     monkeypatch.setattr(cell_read_engine, "_why_not",
                         lambda *_: None if cloud_cell.read_engine_enabled() else "switched_off")
     monkeypatch.setattr(cell_read_compare, "STATUS_SECONDS", 0.0)
+    # A worker that has just started still writes to its store, and a pair then counts as moved. Two tests say when it moves.
+    monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("store", 0, 0),))
     monkeypatch.setenv(cloud_cell.READ_ENGINE_ENV, "on")
     for name in ("RECORD_MEMORY", "READ_MEMORY"):
         monkeypatch.setenv(f"EVERMATTER_READ_DOOR_{name}", "off")
-    monkeypatch.delenv(cell_read_compare.WORDS_ENV, raising=False)
     engine = Engine(monkeypatch)
 
-    def serve(scenario, pages="shadow", *, opens=True):
+    def serve(scenario, pages="shadow", *, opens=True, proof=0):
         monkeypatch.setenv("EVERMATTER_READ_DOOR_READ_MEMORY", pages)
+        monkeypatch.setattr(cell_read_compare, "PROOF_READS", proof)
         mcp = server.build_server(require_auth=True, http_host="127.0.0.1")
         app = mcp.http_app(stateless_http=True, json_response=True, middleware=server.http_middleware(mcp))
         try:
             async def attached(client):
-                await _until(lambda: not cloud_cell.read_engine_enabled() or cell_read_engine._comparer.shadow is not None)
+                await _until(lambda: not cloud_cell.read_engine_enabled()
+                             or _said()["forbids_on"] != [cell_read_compare.UNREAD])
                 return await scenario(client)
 
             return _run(SlowClient(app, engine), attached if opens else scenario)
@@ -155,7 +162,7 @@ async def _read(cell, client, title="Kiln schedule", *, login=LOGIN_A):
 async def _until(condition, seconds=20):
     end = time.monotonic() + seconds
     while not (found := condition()):
-        assert time.monotonic() < end, cell_read_engine.status()
+        assert time.monotonic() < end, repr(cell_read_engine.status())
         await asyncio.sleep(0.01)
     return found
 
@@ -207,7 +214,7 @@ def test_a_difference_in_the_shadow_is_counted_and_changes_nothing_for_the_calle
         assert (await _read(cell, client))["title"] == "Kiln schedule"
         said = await _once(compared=1)
         assert (said["equal"], said["different"], said["withdrawn"]) == (0, 1, None)
-        assert "truth differences" in said["blocks_a_switch"] or "$.reply.title:value" in str(said["blocks_a_switch"]), said
+        assert "$.reply.title:value" in said["forbids_on"] and said["warnings"], said
         assert (await _read(cell, client))["title"] == "Kiln schedule"
         assert (await _once(compared=2))["mode"] == "shadow"
 
@@ -336,11 +343,11 @@ def test_a_wrong_reply_that_a_second_read_confirms_gives_the_command_back(cell, 
     assert len(cell.engine.asked) == 2
 
 
-def test_a_wrong_reply_that_the_second_read_does_not_confirm_is_only_counted(cell):
+def test_a_wrong_reply_that_the_second_read_does_not_confirm_leaves_the_command_in_the_shadow(cell):
     async def scenario(client):
         assert (await _read(cell, client))["title"] == "Another page"
         said = await _once(different=1)
-        assert (said["mode"], said["withdrawn"]) == ("on", None)
+        assert (said["mode"], said["withdrawn"]) == ("shadow", None) and "$.reply.title:value" in said["forbids_on"]
 
     cell.engine.fault = lambda reply, _attempt: wrong(reply, None) if len(cell.engine.asked) == 1 else reply
     cell.serve(scenario, "on")
@@ -383,10 +390,75 @@ def test_a_command_that_an_earlier_release_gave_back_runs_in_the_shadow_first(ce
         assert (await _read(cell, client))["title"] == "Kiln schedule"
         said = await _once(compared=1)
         assert (said["mode"], said["withdrawn"]["release"]) == ("shadow", "0.0.1")
-        cell.monkeypatch.setattr(read_door_shadow.Shadow, "against_return", lambda _self, _command: [])
-        await _until(lambda: _said()["mode"] == "on")
+        await _read(cell, client)
+        await _until(lambda: _said()["mode"] == "on" and _said()["withdrawn"] is None)
         cell.engine.fault = wrong
         assert (await _read(cell, client))["title"] == "Another page"
+
+    cell.serve(scenario, "on", proof=2)
+
+
+def test_on_is_the_shadow_until_this_cell_s_own_comparisons_allow_it(cell):
+    """Catches a setting that gives callers an engine which nobody has compared in this cell. That the evidence is small
+    is said, and keeps nothing back. A worker that starts again without the store, as after a restore, begins again."""
+    async def scenario(client):
+        for number in (1, 2):
+            assert (_said()["mode"], _said()["forbids_on"]) == (
+                "shadow", [f"too few comparisons here yet: {number - 1} of 2"])
+            assert (await _read(cell, client))["title"] == "Kiln schedule"
+            await _once(compared=number)
+        said = await _until(lambda: _said()["mode"] == "on" and _said())
+        assert said["forbids_on"] == [] and "not known yet" in str(said["warnings"])
+        assert said["undecided"] == 0 and said["if_on_ms"]["worker"] and "means" not in said["if_on_ms"]
+        assert said["late_if_on"]["count"] == 0
+        await _read(cell, client)
+
+    cell.serve(scenario, "on", proof=2)
+    assert [attempt.shadow for attempt in cell.engine.asked] == [True, True, False]
+    for file in state_paths.vault_state_dir(cell.vault).glob(f"{read_door_shadow.SIDECAR_NAME}*"):
+        file.unlink()
+
+    async def restored(client):
+        assert _said()["mode"] == "shadow"
+        assert (await _read(cell, client))["title"] == "Kiln schedule"
+
+    cell.serve(restored, "on", proof=2)
+
+
+def test_a_difference_in_this_cell_keeps_the_engine_from_its_callers(cell):
+    async def scenario(client):
+        for number in (1, 2):
+            assert (await _read(cell, client))["title"] == "Kiln schedule"
+            said = await _once(compared=number)
+            assert said["mode"] == "shadow" and "$.reply.title:value" in said["forbids_on"]
+
+    cell.engine.fault = wrong
+    cell.serve(scenario, "on", proof=1)
+
+
+@pytest.mark.parametrize(("classes", "says"), [
+    ((), []), ((reply_judge.GOVERNANCE,), ["governance differences that no second read confirmed: 1"])])
+def test_a_page_too_many_that_no_second_read_decided_keeps_the_engine_from_the_callers(vault, classes, says):
+    with closing(read_door_shadow.Shadow(vault)) as store:
+        store.keep([read_door_shadow.Read("read_memory", compared=read_door_shadow.Compared("same"), input=str(number))
+                    for number in range(cell_read_compare.PROOF_READS)], [])
+        store.keep([read_door_shadow.Read(
+            "read_memory", compared=read_door_shadow.Compared(read_door_shadow.WORKER_BEHIND, classes), input="moved")], [])
+        assert cell_read_compare.forbids_on(store.this_release("read_memory")) == says
+
+
+def test_nobody_is_answered_while_the_comparisons_cannot_be_read(cell):
+    """Catches a proof that goes on although nobody can look whether it still holds."""
+    def broken(*_given):
+        raise sqlite3.DatabaseError("malformed")
+
+    async def scenario(client):
+        assert _said()["mode"] == "on"
+        with cell.monkeypatch.context() as store:
+            store.setattr(read_door_shadow.Shadow, "this_release", broken)
+            await _until(lambda: _said()["mode"] == "shadow")
+            assert _said()["forbids_on"] == [cell_read_compare.UNREAD]
+        await _until(lambda: _said()["mode"] == "on")
 
     cell.serve(scenario, "on")
 
@@ -409,25 +481,84 @@ def test_no_word_of_a_request_stands_in_the_store_or_the_log(cell, caplog):
     assert not [word for word in PRIVATE if word in own]
 
 
-def test_the_owner_s_own_setting_keeps_the_words_of_a_difference_until_it_is_gone(cell):
-    async def scenario(client):
-        await _read(cell, client, "Choir rota")
-        await _once(compared=1)
-        cell.engine.fault = wrong
+@pytest.mark.parametrize("goes", ["at a start", "in a worker that goes on"])
+def test_a_row_goes_after_fourteen_days_and_its_count_stays(cell, goes):
+    """Catches the digest of a request that outlives by far the page which its owner deleted."""
+    async def read(client):
         await _read(cell, client)
-        await _once(different=1)
+        await _once(compared=1)
 
-    async def nothing(_client):
-        await asyncio.sleep(0)
+    async def gone(_client):
+        if goes != "at a start":
+            await _until(lambda: cell_read_engine._comparer._forgot > 0)
+            assert len(_rows(cell.vault)) == 2
+            old_by(15)
+        await _until(lambda: len(_rows(cell.vault)) == 1)
+        assert _rows(cell.vault, "input") == [new]
+        assert (await _once(compared=2))["equal"] == 2
 
-    cell.monkeypatch.setenv(cell_read_compare.WORDS_ENV, "on")
-    cell.serve(scenario)
-    equal, different = _rows(cell.vault, "request")
-    assert equal == (None,) and "Kiln schedule" in different[0]
-    cell.monkeypatch.setenv(cell_read_compare.WORDS_ENV, "yes")  # only "on" says so
-    cell.serve(nothing)
-    assert _rows(cell.vault, "request IS NULL, length(input)") == [(1, 16)] * 2
-    assert b"Kiln" not in _files(cell.vault)
+    def old_by(days):
+        with closing(sqlite3.connect(state_paths.vault_state_dir(cell.vault) / read_door_shadow.SIDECAR_NAME)) as file, file:
+            file.execute("UPDATE reads SET at = ? WHERE id = 1", (time.time() - days * 24 * 3600,))
+
+    cell.serve(read)
+    with closing(read_door_shadow.Shadow(cell.vault)) as store:
+        store.keep([read_door_shadow.Read("read_memory", compared=read_door_shadow.Compared("same"), input="new")], [])
+    old, new = _rows(cell.vault, "input")
+    cell.monkeypatch.setattr(cell_read_compare, "FORGET_SECONDS", 0.05)
+    old_by(15 if goes == "at a start" else 13)
+    cell.serve(gone)
+    assert old[0].encode() not in _files(cell.vault)
+
+
+@pytest.mark.parametrize("pages", ["shadow", "on"])
+def test_only_the_reply_that_the_caller_gets_writes_a_receipt(cell, pages):
+    """Catches evidence of a disclosure that nobody got, and a difference that the missing receipt makes."""
+    title, append, written = "Kiln schedule", receipts.append_event, []
+    page = cell.vault / "Knowledge Base" / "Notes" / "Insights" / f"{title}.md"
+    page.write_text(page.read_text() + "\nAuthorization: Bearer " + "abcdef0123456789" * 3 + "\n")  # its redaction makes one due
+
+    def noted(*given, **event):
+        written.append((threading.current_thread().name, event["event_type"]))
+        return append(*given, **event)
+
+    cell.monkeypatch.setattr(receipts, "append_event", noted)
+
+    async def scenario(client):
+        assert "abcdef0123456789" not in str(await _read(cell, client))
+        if pages == "on":
+            assert (await _once(compared=1))["equal"] == 1
+        else:
+            await _until(lambda: [verdict for (verdict,) in _rows(cell.vault, "verdict")][1:] == ["same"])
+
+    # The second read is Python's in both cases. In the shadow it takes a change between the first two to ask for it.
+    stamps = iter(("before", "after"))
+    if pages == "shadow":
+        cell.monkeypatch.setattr(read_door_shadow, "moment", lambda _root: ((next(stamps, "after"), 0, 0),))
+        cell.engine.fault = lambda reply, _attempt: wrong(reply, None) if len(cell.engine.asked) == 1 else reply
+    cell.serve(scenario, pages)
+    by_python = [event for thread, event in written if thread != "cell-read-compare"]
+    assert by_python and len(written) == len(by_python), written
+
+
+def test_a_read_that_nobody_sees_checks_its_release_without_a_receipt(vault, monkeypatch):
+    """Catches a second read of Python's that skips the check of its release because its receipt is not written."""
+    written, marks = [], []
+    monkeypatch.setattr(receipts, "append_event", lambda *_given, **event: written.append(event["event_type"]))
+
+    def release(**options):
+        with egress.disclosure_boundary(vault, "read_memory") as collector:
+            collector.outcomes.append(egress.DisclosureOutcome({"outcome": "allow"}))
+            return egress.emit_boundary_receipt(collector, **options)
+
+    def as_second_read():
+        read_door.mark_into(marks, again=b"again", unseen=True)
+        return release()
+
+    assert release() and written == ["disclosure"]
+    assert not contextvars.copy_context().run(as_second_read), "the caller takes this for a receipt that checked the release"
+    assert written == ["disclosure"] and len(marks) == 1
+    assert contextvars.copy_context().run(lambda: (read_door.mark_into(marks, again=b"again"), release())[1]), "as the door's"
 
 
 @pytest.mark.parametrize("ends", ["every command is off", "the engine is switched off", "the last command is given back"])
@@ -510,6 +641,35 @@ def test_an_engine_that_is_late_three_times_rests(cell):
     assert len(cell.engine.asked) == 3
 
 
+def test_no_caller_waits_for_an_engine_that_was_late_three_times(cell):
+    """Catches a command that is on and whose callers wait out a stuck engine, each for the whole time."""
+    def late(_reply, _attempt):
+        raise read_door_serve.Pass("engine_timeout")
+
+    async def scenario(client):
+        works, cell.engine.fault = cell.engine.fault, late
+        for _ in range(4):
+            assert (await _read(cell, client))["title"] == "Kiln schedule"
+        said = _said()
+        assert (len(cell.engine.asked), said["mode"], said["rests"]["reason"]) == (3, "on", "deadlines")
+        cell.engine.fault, cell_read_engine._comparer._rests["read_memory"].until = works, 0.0
+        assert (await _read(cell, client))["title"] == "Kiln schedule"
+        assert (len(cell.engine.asked), _said()["rests"]) == (4, None), "one read tries the engine again"
+
+    cell.serve(scenario, "on")
+
+
+def test_short_memory_rests_no_caller(cell):
+    async def scenario(client):
+        cell.monkeypatch.setattr(media_brakes, "short_of_memory", lambda: True)
+        await _read(cell, client)
+        assert (await _until(lambda: _said()["rests"]))["reason"] == "memory"
+        await _read(cell, client)
+
+    cell.serve(scenario, "on")
+    assert [(attempt.shadow, attempt.sampled) for attempt in cell.engine.asked] == [(False, True), (False, False)]
+
+
 def test_a_busy_worker_compares_nothing(cell):
     """Catches a comparison beside the requests of callers, which would wait for it."""
     cell.monkeypatch.setattr(cell_read_compare, "QUIET_SECONDS", 0.1)
@@ -561,7 +721,7 @@ def test_an_engine_answers_nobody_while_the_withdrawn_commands_cannot_be_read(ce
         assert (said["attached"], said["reason"], said["comparison"]["read_memory"]["mode"]) == (
             False, "comparison_store", "off")
         store.unlink()
-        await _until(lambda: cell_read_engine.status()["attached"])
+        await _until(lambda: cell_read_engine.status()["attached"] and _said()["mode"] == "on")
         assert (await _read(cell, client))["title"] == "Another page"
 
     cell.engine.fault = wrong
