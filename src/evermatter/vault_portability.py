@@ -116,8 +116,8 @@ def _is_graph_commit_receipt(path: str, _parts: tuple[str, ...]) -> bool:
                for folder in _in_either_layout(".graph-commit-receipts/"))
 
 
-# The program's own folders at the root of a vault. They are fixed file locations, not words that a person wrote.
 _LOG_FOLDERS = frozenset({"logs", "runtime-logs"})
+# nosemgrep: ep-word-set -- the program's own folders at the root of a vault: fixed file locations, not words that a person wrote.
 _PROGRAM_FOLDERS = _LOG_FOLDERS | {"models", "secrets", "credentials"}
 
 
