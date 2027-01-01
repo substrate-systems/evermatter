@@ -6454,6 +6454,17 @@ def _evidence_text(
     return _EvidenceText(content, description, redaction_warnings, raw_protection, checked_sensitivity, digest)
 
 
+def _evidence_boundary(vault_root: Path) -> AbstractContextManager[object]:
+    """One hold of the mutation boundary for the checks, the lookup and the write of an Evidence text, which a caller that
+    already holds the boundary re-enters. A vault that is busy says so before anything of the call is read.
+    Only a call through the dispatcher takes it here, as `_registry_save_boundary` says."""
+    from .writer_lease import active_manager, active_mutation_request_id
+
+    if (request_id := active_mutation_request_id()) is None:
+        return nullcontext()
+    return active_manager().mutation_guard(vault_root, request_id=request_id, operation="preserve_evidence")
+
+
 def op_preserve(
     vault_root: Path,
     scope: str,
@@ -6502,13 +6513,8 @@ def op_preserve(
     """
     preserve_module = _preserve_module()
     from . import evidence_reuse
-    from .writer_lease import active_manager, active_mutation_request_id
 
-    # One hold of the mutation boundary for the checks, the lookup and the write, which a caller that already holds the
-    # boundary re-enters. A vault that is busy says so before anything of the call is read.
-    with active_manager().mutation_guard(
-        vault_root, request_id=active_mutation_request_id(), operation="preserve_evidence", holder_kind="command",
-    ):
+    with _evidence_boundary(vault_root):
         text = _evidence_text(
             vault_root, scope=scope, category=category, filename=filename, content=content, description=description,
             raw_protection=raw_protection, sensitivity=sensitivity,

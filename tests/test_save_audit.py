@@ -13,6 +13,8 @@ import hashlib
 import json
 import shutil
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -695,6 +697,22 @@ def test_receipts_that_do_not_follow_from_the_last_proved_ones_are_named(stored,
     """Catches a store that an older copy replaced: its own chain is whole, and the receipts since that copy are gone."""
     order = save_audit.Order("", "", "", 0, 0, base_seq=9, base_head="f" * 64, pages=0, own_pages=0, seconds=0.0)
     assert save_audit_child._chain(writer.connection, order)["chain"] == "rewritten"
+
+
+def test_an_audit_process_that_fails_tells_the_place_and_no_text():
+    """Catches a log of the service that quotes a page, because the error that ended the process did."""
+    order = save_audit.Order("", "", "", 0, 0, base_seq=0, base_head=None, pages=0, own_pages=0, seconds=0.0)
+    program = """if True:
+        import sys
+        from evermatter import save_audit_child as child
+        def broken(order):
+            raise ValueError("Sigma tide table")
+        child.audit, child.connection.store_path, child.layout.bind = broken, lambda root: child.Path(""), lambda root: None
+        sys.exit(child.main())
+    """
+    ended = subprocess.run([sys.executable, "-c", program], input=json.dumps(vars(order)) + "\n", text=True, capture_output=True)
+    assert ended.returncode == 1 and "tide" not in ended.stderr
+    assert ended.stderr.strip().splitlines()[-1].startswith("ValueError at ")
 
 
 def test_an_audit_that_must_end_says_why_and_counts_what_it_did_not_reach(stored, monkeypatch):  # noqa: F811
