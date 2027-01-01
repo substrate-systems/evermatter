@@ -45,7 +45,7 @@ Where a send step names a way to send for an app without the skill, the step rig
 
 ### Requirement: Several files have the same way without the skill
 
-The send step of a reply for several files SHALL name the topic for a client without the skill, and the topic SHALL say that each file goes to the address and with the ticket of its own. A reply with a file that goes in parts SHALL NOT name it.
+The send step of a reply for several files SHALL name the topic for a client without the skill, and the topic SHALL say that each file goes to the address and with the ticket of its own. Where one of the files goes in parts, that step SHALL NOT name it. The own steps of a ticket whose file fits one request then name it for that file alone.
 
 #### Scenario: Two files from an app with a shell and no skill
 

@@ -2742,8 +2742,11 @@ def test_each_ticket_of_several_files_takes_the_described_request(upload_env, mo
     large = _batch_call(_files(2))
     large["uploads"][1]["size_bytes"] = upload_sessions.ticket_request_max_bytes() + 1
     in_parts = _upload_files(upload_env, monkeypatch, tmp_path, large)
-    assert any("resumable" in ticket for ticket in in_parts["tickets"]), in_parts["text"]
-    assert upload_handoff.SEND_TOPIC not in in_parts["text"]
+    small, in_part = in_parts["tickets"]
+    assert "resumable" in in_part and "resumable" not in small, in_parts["text"]
+    # The step for all files leads to the skill's block; only the ticket of the file that fits one request names the topic.
+    assert upload_handoff.SEND_TOPIC not in json.dumps([in_parts["next"], in_part])
+    assert upload_handoff.SEND_TOPIC in json.dumps(small)
 
 
 def test_a_terminal_status_write_waits_for_a_busy_lock(upload_env, monkeypatch):
