@@ -1497,21 +1497,44 @@ The confirmation page of a finding SHALL show its facts as labels and values, wi
 - **THEN** labelled values have the page, the reason, when the kept text goes, and that no page changes
 - **AND** the request and the earlier text open below them as plain text
 
-### Requirement: The closing says truly when the kept text goes
+### Requirement: The closing says truly what becomes of the kept text
 
-A closing SHALL end what was kept for the finding alone. The save's own journal, which holds the same request and earlier text, SHALL end by its age, as the journal of every save. Before and after the confirmation the page SHALL say so, and it SHALL call the text removed only where no journal of that save stands any more. While a later finding stays open, it SHALL NOT say that the text goes. A check that runs during the closing SHALL NOT keep the journal again for a finding that is closed.
+A closing SHALL remove the copy of the journal that was kept for the finding. The save's own journal has the same request and earlier text, and it SHALL stay until the removal of old journals takes it. Where that journal stands or cannot be looked up, the page SHALL say before and after the confirmation that the text stays until then. It SHALL name no exact date and SHALL NOT call the text removed. Where the copy is the last one, the page SHALL say before the confirmation that the text is then removed for good.
 
-#### Scenario: A save of this week is closed
+#### Scenario: The own journal of the save still stands
 
-- **GIVEN** a wrong save whose own journal still stands
+- **GIVEN** a wrong save whose own journal stands
 - **WHEN** the owner opens the page and confirms
-- **THEN** both pages say that the text goes once the save has the age at which every journal ends, and not that it is removed now
+- **THEN** both pages say that the text stays until Evermatter clears its log of that save
+
+#### Scenario: The closing takes the last copy
+
+- **GIVEN** a wrong save whose own journal is gone
+- **WHEN** the owner opens the page
+- **THEN** it says that confirming removes the text for good
+- **AND** after the confirmation no copy of the journal stands
+
+### Requirement: Every place says the same of the kept text
+
+The reply in the chat, the status and the command line SHALL say of the kept text what the page says. While a later finding stays open, no page SHALL say that the text goes. When the copy could not be removed, the page after the confirmation and the command line SHALL say so and how to try again. A check that runs during the closing SHALL NOT keep the journal again for a finding that is closed. The page after the confirmation SHALL speak of a kind of save only as far as its closing reached.
 
 #### Scenario: A check keeps its journals during the closing
 
 - **GIVEN** a check that read the finding before the owner closed it
 - **WHEN** that check writes its record after the closing
 - **THEN** no journal is kept for the closed finding
+
+#### Scenario: The copy cannot be removed
+
+- **GIVEN** a folder of kept journals that nothing can be removed from
+- **WHEN** the owner confirms the closing
+- **THEN** the page says that the finding is closed and that its text could not be removed
+
+#### Scenario: The checks never end after the link was made
+
+- **GIVEN** a link for a wrong text, and a later hold of the checks on the same save
+- **WHEN** the owner confirms at that link
+- **THEN** the page says that the later finding stays open, and not that saves go the usual way again
 
 ### Requirement: The closing says that the kind of save stays in the older way
 
@@ -1952,7 +1975,7 @@ A save by the core SHALL keep the earlier text of the note in the note's own his
 
 ### Requirement: The core's private copies of earlier text end
 
-An outcome and a journal of a save SHALL stay for at least seven days, and the service SHALL remove each one that is older than 30 days, whether or not the core still saves. What an open finding keeps SHALL end with that finding.
+An outcome and a journal of a save SHALL stay for at least seven days, and the service SHALL remove each one that is older than 30 days, whether or not the core still saves. A journal without an outcome SHALL stay until the core removes it at a later save, because it can hold the only copy of a text. What an open finding keeps SHALL end with that finding.
 
 #### Scenario: The owner withdrew the saves
 

@@ -56,6 +56,11 @@ SEEN_STEM, TOLD_STEM = "checks-seen", "checks-told"
 HELD_DIRNAME = "held"
 #: How the name of a journal ends, and that of one which is still being copied.
 KEPT, PART = ".jsonl", ".part"
+#: What becomes of the kept text after a closing. It names no date: the core removes old journals early in a busy store
+#: (`journal::prune`), and the daily audit removes them after 30 days.
+TEXT_STAYS = "until Evermatter clears its log of this save, usually within about a month"
+AFTER_CLOSING = (f"After a closing the request and the earlier text that were kept stay {TEXT_STAYS}. Where that log is gone already, "
+                 "the closing removes them for good.")
 #: How often replies tell of one finding in one form, and how long after one the next one does. Of a save that no check could
 #: judge they tell once.
 TELLINGS, TOLD_AGAIN_SECONDS = 3, 600.0
@@ -214,16 +219,29 @@ def held(vault: Path) -> list[str]:
 
 
 def has_journal(vault: Path, token: str) -> bool:
-    """Whether something still says what the save was asked for. A folder that cannot be read does not say that it is gone."""
-    for folder in (_held(vault), save_audit.journals_of(vault)):
-        try:
-            os.stat(folder / f"{token}{KEPT}")  # `Path.is_file` says False for such a folder since Python 3.14
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        except OSError:
-            pass
-        return True
-    return False
+    """Whether something still says what the save was asked for."""
+    return _stands(_held(vault) / f"{token}{KEPT}") or has_own_journal(vault, token)
+
+
+def has_own_journal(vault: Path, token: str) -> bool:
+    """Whether the journal that the save itself wrote stands. A closing leaves it to the removal of old journals."""
+    return _stands(save_audit.journals_of(vault) / f"{token}{KEPT}")
+
+
+def is_held(vault: Path, token: str) -> bool:
+    """Whether the copy stands that was kept for a finding, or a part of one."""
+    return any(_stands(_held(vault) / f"{token}{end}") for end in (KEPT, PART))
+
+
+def _stands(path: Path) -> bool:
+    """Whether a file is there. A folder that cannot be read does not say that it is gone."""
+    try:
+        os.stat(path)  # `Path.is_file` says False for such a folder since Python 3.14
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        pass
+    return True
 
 
 def _journal(vault: Path, token: str) -> tuple[dict[str, Any], dict[str, str]]:

@@ -27,7 +27,6 @@ from . import (
     context_refs,
     private_state,
     save_audit,
-    save_audit_expiry,
     save_findings,
     save_findings_place,
 )
@@ -140,7 +139,7 @@ def read(vault_root: Path, ref: str) -> dict[str, Any]:
 
 
 _LOOSE = "Nothing stands against this save, but what it was asked to store and its earlier text are still kept."
-_LOOK = "Compare the page with what was asked before the kept text goes."
+_LOOK = "Compare the page with what was asked before this is closed."
 
 
 def _found(write_intake: Any) -> None:
@@ -203,8 +202,7 @@ def preview(vault_root: Path, link: str, *, details: bool) -> dict[str, Any]:
         return {}
     names = _asked_names(asked)
     # What came after the link was made stays open, so the page speaks of the rest alone.
-    seen = [{**each, "classes": classes} for each in findings
-            if (classes := [cls for cls in each["classes"] if (token, each["page"], cls) in names])]
+    seen = _among(findings, names)
     request, earlier = save_findings._journal(vault, token)  # noqa: SLF001
     now = save_findings_place.look(vault, token, findings, earlier)
     is_more = bool(_names(findings) - names)
@@ -214,14 +212,14 @@ def preview(vault_root: Path, link: str, *, details: bool) -> dict[str, Any]:
     if not request:
         facts.append(("Request", "Cannot be read any more"))
     return {"finding": {
-        "action": _action(seen, has_journal=_has_journal(vault, token)), "facts": [*facts, ("Reason", asked["why"])],
+        "action": _action(seen, is_last=not save_findings.has_own_journal(vault, token)), "facts": [*facts, ("Reason", asked["why"])],
         "request": json.dumps(request, ensure_ascii=False, indent=2) if request else None,
         "earlier_text": now.texts(earlier)}}
 
 
 LATER = ("Found later", "Stays open. Ask your assistant about it")
-TEXT = "Request and earlier text"
-TEXT_STAYS = (TEXT, "Could not be removed. Ask your assistant to dismiss this save again later")
+TEXT = "Text kept for this save"
+NOT_REMOVED = (TEXT, "Could not be removed. Ask your assistant to dismiss this save again later")
 
 
 def confirm(vault_root: Path, link: str) -> dict[str, Any]:
@@ -245,10 +243,10 @@ def confirm(vault_root: Path, link: str) -> dict[str, Any]:
             log.warning("a used link could not be removed", exc_info=True)
         # The closing is written, so nothing from here on may say that it is not.
         is_more = bool(save_findings._open(vault).get(token))  # noqa: SLF001
-        is_kept = token in save_findings.held(vault)
+        is_kept = save_findings.is_held(vault, token)
     return {
         "user_summary": "Closed",
-        "facts": _done(vault, token, findings, LATER if is_more else TEXT_STAYS if is_kept else None),
+        "facts": _done(vault, token, _among(findings, names), LATER if is_more else NOT_REMOVED if is_kept else None),
         "dismissed": save_findings.ref_for(token),
     }
 
@@ -303,6 +301,12 @@ def _asked_names(asked: dict[str, Any]) -> set[Name]:
     return {(token, page, cls) for token, page, cls in asked["names"]}
 
 
+def _among(findings: list[dict[str, Any]], names: set[Name]) -> list[dict[str, Any]]:
+    """What of these findings has one of the names."""
+    return [{**each, "classes": classes} for each in findings
+            if (classes := [cls for cls in each["classes"] if (each["token"], each["page"], cls) in names])]
+
+
 def _keep(vault: Path, asked: dict[str, dict[str, Any]]) -> None:
     store = private_state.store(vault, save_audit.STORE_DIRNAME)
     private_state.write_record(store, ASKED_STEM, asked, temp_suffix=".tmp", durable=True)
@@ -344,16 +348,6 @@ def _stays(vault: Path, findings: list[dict[str, Any]]) -> str | None:
     return f"This kind of save stays {kind}." if (kind := _kind(vault, findings)) else None
 
 
-def _has_journal(vault: Path, token: str) -> bool:
-    """Whether the save's own journal still stands. A closing drops the copy that was made for the finding; the journal has the
-    same text, and every journal ends by its age (`save_audit_expiry`)."""
-    return (save_audit.journals_of(vault) / f"{token}{save_findings.KEPT}").is_file()
-
-
-#: When the text goes of a save whose own journal still stands.
-BY_AGE = f"once the save is {save_audit_expiry.ENDS_AFTER_SECONDS / 86_400:.0f} days old"
-
-
 def _closing(vault: Path, token: str, findings: list[dict[str, Any]]) -> str:
     """What the confirmation does, in words for a chat."""
     holds = _is_hold(findings)
@@ -362,11 +356,14 @@ def _closing(vault: Path, token: str, findings: list[dict[str, Any]]) -> str:
         any(holds) and "Closing this lets one save go without a check, and Evermatter then saves in its usual way again.",
         findings and not all(holds) and "Closing this means that you looked and nothing more needs to be put right.",
         _stays(vault, findings),
-        f"Evermatter removes the request and the earlier text that it kept for this save{_when(vault, token)}. No page is changed.")))
+        "The request and the earlier text that Evermatter kept for this save "
+        + (f"stay {save_findings.TEXT_STAYS}." if save_findings.has_own_journal(vault, token) else "are then removed for good."),
+        "No page is changed.")))
 
 
-def _when(vault: Path, token: str) -> str:
-    return f" {BY_AGE}" if _has_journal(vault, token) else ""
+def _text(vault: Path, token: str, removed: str) -> str:
+    """What becomes of the kept text. ``removed`` says it where the closing takes the last copy."""
+    return f"Stays {save_findings.TEXT_STAYS}" if save_findings.has_own_journal(vault, token) else removed
 
 
 def _facts(vault: Path, token: str, findings: list[dict[str, Any]], *, is_more: bool) -> list[tuple[str, str]]:
@@ -384,23 +381,23 @@ def _facts(vault: Path, token: str, findings: list[dict[str, Any]], *, is_more: 
         ("You confirm", findings and not all(holds) and "You looked, and nothing more needs to be put right"),
         ("You confirm", any(holds) and "This save goes without a check"),
         ("Saves after this", any(holds) and "In the usual way again"),
-        (TEXT, not is_more and f"Removed{_when(vault, token) or ' at once'}"),
+        (TEXT, not is_more and _text(vault, token, "Removed for good when you confirm")),
         ("Changes to pages", "None"),
         ("This kind of save", kind and f"Stays {kind}"),
     ) if value]
 
 
-def _action(findings: list[dict[str, Any]], *, has_journal: bool) -> str:
-    if not findings and not has_journal:
+def _action(findings: list[dict[str, Any]], *, is_last: bool) -> str:
+    if not findings and is_last:
         return "Remove the kept text"
     return "Let this save go without a check" if findings and all(_is_hold(findings)) else "Close this"
 
 
 def _done(vault: Path, token: str, findings: list[dict[str, Any]], instead: tuple[str, str] | None) -> list[tuple[str, str]]:
-    """What the closing did, as labels and values. ``instead`` is what it says of the text where that is not simply on its way."""
+    """What the closing did to ``findings``, as labels and values. ``instead`` stands for the text where a finding or the disk keeps it."""
     kind = _kind(vault, findings)
     return [(label, value) for label, value in (
         ("Saves after this", any(_is_hold(findings)) and "In the usual way again"),
-        instead or (TEXT, f"Removed{_when(vault, token)}"),
+        instead or (TEXT, _text(vault, token, "Removed for good")),
         ("This kind of save", kind and f"Stays {kind}"),
     ) if value]

@@ -316,18 +316,20 @@ def switch(chosen: Iterable[str], value: str) -> Path:
 
 def main(argv: list[str]) -> int:
     """`evermatter save-core on|off [COMMAND ...]` and `evermatter save-core request|seen SAVE ...`: 0 when it is as asked, 1 when
-    nothing was changed.
+    nothing was changed or the text that was kept for a closed finding stays.
 
     A command that is on may leave some of its saves with the service. That is how it is meant, so the switch names them and
     ends with 0."""
     if argv and argv[0] in ("request", "seen"):
         return _finding(*argv)
+    from . import save_findings
+
     parser = argparse.ArgumentParser(
         prog="evermatter save-core",
         description="Send the saves of a command to the save core, or keep them in the service. A running service "
         "follows from its next save on, without a restart. `evermatter status` shows who made the saves, and names each save that "
         "its check found wrong: `evermatter save-core request SAVE` prints what that save was asked for and the earlier text of its "
-        "pages, and `evermatter save-core seen SAVE` closes what stands against it now, and its kept text goes once the save is 30 days old. "
+        "pages, and `evermatter save-core seen SAVE` closes what stands against it now. " + save_findings.AFTER_CLOSING + " "
         "It also lets a save go whose checks never end and so keep the save core from saving. In a vault without an access rule, "
         "and without a page that was deleted under one and is not restored, an assistant shows the same with the reference of the "
         "save. It also prepares the closing where the service has a public address (EVERMATTER_BASE_URL), and the owner then "
@@ -382,7 +384,12 @@ def _finding(action: str, *tokens: str) -> int:
             raise RuntimeError("name the vault in EVERMATTER_VAULT_PATH")
         if action == "seen":
             save_findings.close(root, tokens)
+            left = [token for token in tokens if save_findings.is_held(root, token)]
             print(f"{', '.join(tokens)}: closed")
+            if left:
+                print(f"{', '.join(left)}: the kept text stays. Look at `evermatter status`: where no finding names the save, run this "
+                      "again.", file=sys.stderr)
+                return 1
         else:
             print(json.dumps([save_findings.request(root, token) for token in tokens], ensure_ascii=False, indent=1))
     except (RuntimeError, OpError, OSError) as error:

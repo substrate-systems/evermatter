@@ -332,6 +332,10 @@ def test_a_save_that_changes_after_the_shared_preview_is_named_on_the_result_pag
     assert list(_intake_rows(vault)) == [first]
 
 
+#: What both pages say of the text of a save whose own journal stands.
+KEPT_TEXT = ("Text kept for this save", "Stays until Evermatter clears its log of this save, usually within about a month")
+
+
 def _facts(page: str) -> list[tuple[str, str]]:
     """The labels and values of a page, and nothing else of it may be text outside its heading and its button."""
     main = page[page.index("<main"):page.index("</main>")]
@@ -352,7 +356,7 @@ def test_the_owner_closes_a_wrong_save_at_the_page_after_seeing_what_was_asked(v
         ("Saved", save_findings.made_at(token)),
         ("Found", 'Evermatter stored the page "Knowledge Base/Notes/Dams & <b>dykes</b>.md" other than asked'),
         ("You confirm", "You looked, and nothing more needs to be put right"),
-        ("Request and earlier text", "Removed once the save is 30 days old"),
+        KEPT_TEXT,
         ("Changes to pages", "None"),
         ("Reason", "The page is <i>right</i> now."),
     ]
@@ -361,7 +365,7 @@ def test_the_owner_closes_a_wrong_save_at_the_page_after_seeing_what_was_asked(v
     completed = browser.post(CONFIRM_PATH, data=form.fields)
     assert completed.status_code == 200 and "<h1>Closed</h1>" in completed.text and _open_classes(vault) == []
     # Its own journal still has the text, so neither page says that the text is gone.
-    assert _facts(completed.text) == [("Request and earlier text", "Removed once the save is 30 days old")]
+    assert _facts(completed.text) == [KEPT_TEXT]
     assert save_findings.request(vault, token)["request"] and save_findings.held(vault) == []
     assert browser.post(CONFIRM_PATH, data=form.fields).status_code >= 400
 
@@ -408,7 +412,7 @@ def test_the_page_shows_what_is_different_about_a_save(vault, browser, left):
     assert {*expected[left]} <= {*facts}, facts
     assert not {fact for other in expected if other != left for fact in expected[other]} & {*facts}
     assert {("Changes to pages", "None"), ("Reason", "It is done.")} <= {*facts}
-    assert (("Request and earlier text", "Removed once the save is 30 days old") in facts) is (left != "a later finding")
+    assert (KEPT_TEXT in facts) is (left != "a later finding")
 
 
 def test_the_page_says_that_the_text_goes_at_once_where_no_other_copy_stands(vault, browser):
@@ -416,9 +420,29 @@ def test_the_page_says_that_the_text_goes_at_once_where_no_other_copy_stands(vau
     token, ref = _wrong_save(vault)
     (save_audit.journals_of(vault) / f"{token}.jsonl").unlink()
     preview = _preview(browser, _begin(browser, _prepare(vault, ref, "dismiss", why="It is done.")))
-    assert ("Request and earlier text", "Removed at once") in _facts(preview.text)
+    assert ("Text kept for this save", "Removed for good when you confirm") in _facts(preview.text)
     form = _Form()
     form.feed(preview.text)
     completed = browser.post(CONFIRM_PATH, data=form.fields)
-    assert _facts(completed.text) == [("Request and earlier text", "Removed")]
+    assert _facts(completed.text) == [("Text kept for this save", "Removed for good")]
     assert save_findings.request(vault, token)["request"] is None
+
+
+@pytest.mark.parametrize("afterwards", ["a hold of the checks", "a copy that stays"])
+def test_the_page_after_the_closing_says_what_is_still_open(vault, browser, monkeypatch, afterwards):
+    """Catches a page that calls the text removed while its copy stands, or the saves as before while the checks still hold them."""
+    token, ref = _wrong_save(vault)
+    form = _Form()
+    form.feed(_preview(browser, _begin(browser, _prepare(vault, ref, "dismiss", why="It is done."))).text)
+    if afterwards == "a copy that stays":
+        monkeypatch.setattr(save_findings.private_state, "remove", lambda *_paths: None)
+    else:
+        now_ms = save_check._now_ms()
+        save_check._write(vault, save_check._read(vault) | {
+            "found": [_finding(token, "text:lost"), _finding(token, save_check.CHECKS_HOLD, check=None, page=None)],
+            "ran_out": ["1" * 32, "2" * 32, token],
+            "stuck": {token: {"times": 5, "failed": 0, "since_ms": now_ms, "last_ms": now_ms}}})
+    completed = browser.post(CONFIRM_PATH, data=form.fields)
+    facts = _facts(completed.text)
+    assert completed.status_code == 200 and "<h1>Closed</h1>" in completed.text
+    assert facts == [save_findings_review.NOT_REMOVED if afterwards == "a copy that stays" else save_findings_review.LATER]

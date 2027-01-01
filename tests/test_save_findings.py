@@ -396,7 +396,7 @@ def test_a_kept_text_whose_finding_was_lost_is_not_called_settled(stored, writer
     told = save_check.status(stored)
     assert (told["differences"], told["record_items_dropped"], told["journals_without_a_finding"]) == ([], 1, [token])
     steps = ("1 damaged entries of the record", "was closed or was lost with a damaged record", "Look at the text first",
-             "`evermatter save-core request`", "Then drop that text", "`evermatter save-core seen`")
+             "`evermatter save-core request`", "Then close it", "`evermatter save-core seen`")
     places = [told["summary"].index(step) for step in steps]
     assert places == sorted(places) and "nothing stands against it any more" not in told["summary"]
 
