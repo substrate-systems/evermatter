@@ -714,7 +714,7 @@ def test_a_ledger_whose_newest_rows_do_not_fit_keeps_its_sums(store, monkeypatch
     long_rows = tuple((label, MARA_REF, 10, "settled", f"2026-10-{number:02}", "x" * 400)
                       for number, label in enumerate((f"r{n}" for n in range(1, 11)), start=1))
     build(store, monkeypatch, rows=long_rows, subject=SUBJECT.replace("}", ", recent: 10}"))
-    packet = _activate(store.root, turn=TURN)
+    packet = _activate(store.root, turn=TURN, max_chars=6000)
     [entry] = blocks(packet)
     assert entry["total"] == {"sum": 100, "rows": 10} and "newest" not in entry
     assert packet["budget"]["used_chars"] <= packet["budget"]["limit_chars"]
