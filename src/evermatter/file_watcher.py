@@ -98,6 +98,12 @@ def _reconcile_background_media(vault_root: Path, binary: Path) -> object:
 
 
 DEBOUNCE_SECONDS = 0.5
+# How long the watcher waits before it asks again about the outside changes that met a busy vault
+# boundary: the first pause, and the longest, which each busy answer doubles it up to. The quiet
+# window above is part of the pause. Saves that overlap leave only short gaps, so a much longer
+# pause would miss them.
+BUSY_IMPORT_FIRST_SECONDS = 0.5
+BUSY_IMPORT_LONGEST_SECONDS = 2.0
 # How often the watcher re-walks and reconciles the freshness registry against
 # disk truth, bounding how long a dropped watchdog event can leave it stale.
 RECONCILE_INTERVAL_SECONDS = 300.0
@@ -1395,6 +1401,12 @@ class FileWatcher:
         #: Store-mode paths that an event named, and the renames that move events paired.
         self._pending_import: set[str] = set()
         self._pending_moves: dict[str, str] = {}
+        #: Those whose import met a busy boundary. They wait as one batch, so that a rename among
+        #: them stays one rename: when it is asked about again, and after which pause.
+        self._busy_import: set[str] = set()
+        self._busy_moves: dict[str, str] = {}
+        self._busy_import_due = 0.0
+        self._busy_import_pause = 0.0
         self._last_change = 0.0
         self._wake = threading.Event()
         # An upload that its admission answered busy asks the reconcile thread for a follow-only pass (D5).
@@ -1582,6 +1594,17 @@ class FileWatcher:
         if not deadlines:
             return None
         return max(0.0, min(deadlines) - time.monotonic())
+
+    def _dispatch_timeout(self) -> float | None:
+        """How long the dispatch loop may wait for an event; None when nothing else is due."""
+        held = self._held_publication_intent_timeout()
+        with self._lock:
+            if not self._busy_import:
+                return held
+            due = self._busy_import_due
+        # The loop waits the quiet window after this, so the two together are the pause.
+        again = max(0.0, due - self._debounce_seconds() - time.monotonic())
+        return again if held is None else min(held, again)
 
     def _notify_view_change(self, path: Path, *, destination=None, directory=False) -> None:
         from .collection_store import runtime
@@ -1824,6 +1847,7 @@ class FileWatcher:
         importer = self._importer
         assert importer is not None
         with self._lock:
+            paused = self._take_busy_locked()
             rels, self._pending_import = self._pending_import, set()
             moves, self._pending_moves = self._pending_moves, {}
         if not rels:
@@ -1836,15 +1860,50 @@ class FileWatcher:
         except Exception:  # noqa: BLE001 - the next sweep settles these paths from their hashes
             log.exception("file watcher: importing %d outside change(s) failed", len(rels))
             return
-        self._after_import(report)
+        self._after_import(report, moves=moves, paused=paused)
 
-    def _after_import(self, report: ImportReport) -> None:
-        """Tell the caches that read a changed path that the store now holds new bytes there."""
+    def _take_busy_locked(self) -> float:
+        """Add the paths that met a busy boundary to the pending ones if they are due, and return the
+        pause that they waited; 0 when they wait on.
+
+        An event that names one of them takes them all at once, since it can name one half of a
+        rename. A stop takes them too: that is their last ask before the next start's sweep."""
+        if not self._busy_import or not (
+            time.monotonic() >= self._busy_import_due
+            or self._stop.is_set()
+            or not self._busy_import.isdisjoint(self._pending_import)
+        ):
+            return 0.0
+        self._pending_import |= self._busy_import
+        self._pending_moves = {**self._busy_moves, **self._pending_moves}
+        self._busy_import, self._busy_moves = set(), {}
+        return self._busy_import_pause
+
+    def _ask_again(self, rels: set[str], moves: Mapping[str, str], paused: float) -> None:
+        """Ask about ``rels`` again after a pause: a longer one than ``paused``, or with the batch that waits now."""
+        with self._lock:
+            if not self._busy_import:
+                longer = max(BUSY_IMPORT_FIRST_SECONDS, 2 * paused)
+                self._busy_import_pause = min(longer, BUSY_IMPORT_LONGEST_SECONDS)
+                self._busy_import_due = time.monotonic() + self._busy_import_pause
+            self._busy_import.update(rels)
+            self._busy_moves.update((new, old) for new, old in moves.items() if new in rels and old in rels)
+        self._wake.set()  # a sweep's paths come from another thread than the one that waits
+
+    def _after_import(
+        self, report: ImportReport, *, moves: Mapping[str, str] | None = None, paused: float = 0.0
+    ) -> None:
+        """Tell the caches that read a changed path that the store now holds new bytes there, and
+        ask again about the paths that the importer could not settle now.
+
+        ``moves`` are the renames that the import was told of, and ``paused`` is how long its paths
+        waited after an earlier busy answer, if they did."""
         from .vocabulary import invalidate as invalidate_vocabulary
 
         for rel in (*report.imported, *report.moved, *report.moved.values()):
             invalidate_vocabulary(self._vault_root, path=rel)
-        if report.settled or report.unjudged:
+        busy = report.busy
+        if report.settled or len(report.unjudged) > (len(busy) if paused else 0):  # a repeated busy answer is no news
             log.info(
                 "file watcher: imported %d, renamed %d, held %d, removed %d, cleared %d, "
                 "refreshed %d, left %d outside change(s)",
@@ -1859,6 +1918,8 @@ class FileWatcher:
             )
         for rel in report.deferred:
             self._pend_import(rel)
+        if busy:
+            self._ask_again(set(busy), moves or {}, paused)
 
     def _reconcile_access_policy(self, pending_epoch: int) -> None:
         """Reproject one observed `_access.yaml` edit before clearing its barrier."""
@@ -1900,7 +1961,7 @@ class FileWatcher:
                 finally:
                     self._seed_complete.set()
         while not self._stop.is_set():
-            self._wake.wait(timeout=self._held_publication_intent_timeout())
+            self._wake.wait(timeout=self._dispatch_timeout())
             if self._stop.is_set():
                 break
             # Wait for a quiet window so a burst of saves (or a git pull) coalesces
