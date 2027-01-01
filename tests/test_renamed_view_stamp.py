@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import subprocess
+import sys
 
 import pytest
 from test_collection_store_edit_back import HELD, SETTLED, appended, holds, passes, txns
@@ -245,3 +247,15 @@ def test_a_manifest_that_was_sent_back_with_its_stamp_renders_one_stamp(name):
     view = views.manifest_view(sent, stamp, name)
 
     assert view.count("_view:") == 1 and f"\n{name}:" in view
+
+
+@pytest.mark.parametrize(
+    "module",
+    ["evermatter.collection_store.summary", "evermatter.collection_store.aliases",
+     "evermatter.collection_store.views", "evermatter.record_formats"],
+)
+def test_the_module_imports_when_it_is_the_first_one(module):
+    # These modules reach each other through audit, so a name read at import time breaks one start order.
+    result = subprocess.run([sys.executable, "-c", f"import {module}"], capture_output=True, text=True)
+
+    assert result.returncode == 0, result.stderr[-2000:]

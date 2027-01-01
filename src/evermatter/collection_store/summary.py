@@ -18,7 +18,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Mapping
 
-from .. import record_formats, vault
+from .. import vault
 from .. import structured_collections as collections
 
 SUMMARY = "summary"
@@ -121,8 +121,12 @@ def mode_change_refusal(conn: sqlite3.Connection, current: collections.Collectio
 
 def render_page(conn: sqlite3.Connection, manifest: collections.CollectionManifest,
                 view_stamp: Mapping[str, str | int], path: str | None = None, *,
-                stamp_field: str = record_formats.VIEW_STAMP_FIELD) -> str:
+                stamp_field: str | None = None) -> str:
     """Render the overview page, or the saved view page at ``path``, from the basis in its stamp."""
+    # imported here: record_formats reaches audit, which imports this module.
+    from .. import record_formats
+
+    stamp_field = stamp_field or record_formats.VIEW_STAMP_FIELD
     generation = view_stamp["v"]
     view = view_pages(manifest).get(path)
     if view is not None:

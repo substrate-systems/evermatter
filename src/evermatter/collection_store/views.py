@@ -266,13 +266,14 @@ class PublicationBatch:
         self.pending = True
         return False
 
-    def _render_context(self, projection, manifest=None, *, pair=None, stamp_field=record_formats.VIEW_STAMP_FIELD):
+    def _render_context(self, projection, manifest=None, *, pair=None, stamp_field=None):
         """The governance a view's render was released under, with its version and digest.
 
         ``pair`` names a recorded ``(version, digest)`` of a log view: a log view is governed by
         its collection's current manifest, as a summary page is, whatever rows it rendered, so
         the pair needs no render to be proved.
         """
+        stamp_field = stamp_field or record_formats.VIEW_STAMP_FIELD
         conn = self.writer.connection
         dependency = None
         if projection["kind"] == "item":
@@ -1105,8 +1106,9 @@ _MANIFEST_VIEWS = _RenderedViews(8 * 1024 * 1024)
 
 
 def manifest_view(text: str, view_stamp: Mapping[str, str | int],
-                  stamp_field: str = record_formats.VIEW_STAMP_FIELD) -> str:
+                  stamp_field: str | None = None) -> str:
     """Normalize the manifest's properties, preserving its authored body."""
+    stamp_field = stamp_field or record_formats.VIEW_STAMP_FIELD
     key = (hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest(), tuple(view_stamp.items()), stamp_field)
     if (kept := _MANIFEST_VIEWS.get(key)) is not None:
         return kept
@@ -1352,13 +1354,14 @@ def _checked(rows, check):
 
 
 def render_view(conn, identity, projection, manifest, *, root=None, cache=None,
-                operation=None, observe_read=None, check=None, stamp_field=record_formats.VIEW_STAMP_FIELD):
+                operation=None, observe_read=None, check=None, stamp_field=None):
     """Render an indexed canonical reference; the caller owns its read snapshot and context.
 
     ``stamp_field`` names the view stamp in the frontmatter: a caller that compares the render with page
     bytes passes the name that they carry (``record_formats.carried_stamp_field``).
     ``check`` raises to stop a render that grows with its collection: a whole log's.
     """
+    stamp_field = stamp_field or record_formats.VIEW_STAMP_FIELD
     if projection["kind"] == "history":
         from .history import render_page
 
@@ -1408,8 +1411,9 @@ def render_view(conn, identity, projection, manifest, *, root=None, cache=None,
     return 1, held_view(held, identity, stamp_field)
 
 
-def held_view(held, identity, stamp_field=record_formats.VIEW_STAMP_FIELD):
+def held_view(held, identity, stamp_field=None):
     """Keep exact correction bytes canonical while rendering their held envelope."""
+    stamp_field = stamp_field or record_formats.VIEW_STAMP_FIELD
     if held["kind"] == "write-refusal":
         return held["held_bytes"].decode()
     frontmatter = {
