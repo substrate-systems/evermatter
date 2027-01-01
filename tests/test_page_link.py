@@ -17,12 +17,10 @@ import httpx
 import pytest
 from test_agent_upload_handoff import upload_env  # noqa: F401 - the fixture
 from test_one_step_upload import (
-    _over_mcp,
     _released_status,
     _save_evidence,
     _save_source,
     _send,
-    _serve_at,
     _status,
     _stored,
     _ticket,
@@ -33,6 +31,7 @@ from evermatter import (
     auth_sessions,
     capabilities,
     held_uploads,
+    lexstore,
     private_state,
     serving_vault,
     upload_handoff,
@@ -159,22 +158,20 @@ def test_an_empty_upload_gives_the_link_and_takes_the_persons_file(upload_env, s
     assert [step["step"] for step in status["next"]] == ["meaning"]
 
 
-def test_a_new_file_and_an_earlier_copy_get_one_answer(upload_env, monkeypatch, tmp_path):  # noqa: F811
-    _serve_at(monkeypatch, "https://capture.example")
-    save = {"title": "Held photo", "source_kind": "session", "upload": {}}
-
-    def keep(name):
-        # Over the whole server, whose start reads the earlier save into the index of copies.
-        reply = _over_mcp(upload_env, monkeypatch, tmp_path, "save_source", save)
-        return reply, _page_send(upload_env, _token(reply), name=name)
-
-    (first, one), (second, two) = keep("one.jpg"), keep("two.jpg")
+def test_a_new_file_and_an_earlier_copy_get_one_answer(upload_env):  # noqa: F811
+    first, first_token = _open(upload_env)
+    one = _page_send(upload_env, first_token, name="one.jpg")
+    # The index of copies as the background repair leaves it: a save never builds one.
+    assert lexstore.get_store(upload_env[0]).rebuild_atomic()
+    second, second_token = _open(upload_env)
+    two = _page_send(upload_env, second_token, name="two.jpg")
 
     assert one == two == _row("saved")
-    assert _read(upload_env, _token(first)) == _read(upload_env, _token(second)) == _row("saved", on="read")
+    assert _read(upload_env, first_token) == _read(upload_env, second_token) == _row("saved", on="read")
     # Only the agent's own read tells the two apart.
     assert len(_stored(upload_env[0], PHOTO)) == 1
-    assert _released_status(upload_env, _status_name(second))["receipt"]["state"] == "already_stored"
+    states = [_released_status(upload_env, _status_name(reply))["receipt"]["state"] for reply in (first, second)]
+    assert states == ["stored", "already_stored"]
 
 
 def test_either_secret_spends_the_one_upload(upload_env):  # noqa: F811

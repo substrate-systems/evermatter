@@ -7,6 +7,7 @@ the bearer check, the origin binding and the output filter run on the link and o
 from __future__ import annotations
 
 import hashlib
+import json
 
 import pytest
 from test_cloud_upload_bridge import (  # noqa: F401 - `cell` is the fixture
@@ -19,6 +20,7 @@ from test_cloud_upload_bridge import (  # noqa: F401 - `cell` is the fixture
     _tool,
     cell,
 )
+from test_openai_tool_list import CHATGPT, _ask
 
 from evermatter import file_routes, upload_handoff, upload_page
 from evermatter.governance import scrubber
@@ -106,15 +108,19 @@ def test_a_link_takes_one_file_through_the_gateway(cell):  # noqa: F811
 
 def test_chatgpt_gets_the_link_with_a_status_read_that_its_list_holds(cell):  # noqa: F811
     key, app, _ = cell
-    chatgpt = {**LOGIN_A, "client_id": "https://chatgpt.com/oauth/synthetic/client.json"}
+
+    async def call(client, name, arguments, headers):
+        result = (await _ask(client, "tools/call", {"name": name, "arguments": arguments}, headers))["result"]
+        found = result.get("structuredContent") or json.loads(result["content"][0]["text"])
+        return found.get("result", found)
 
     async def scenario(client):
-        reply = await _tool(client, "save_evidence", {
-            "scope": "Test", "category": "Photos", "upload": {}}, _with_pass(key, chatgpt))
+        reply = await call(client, "save_evidence", {
+            "scope": "Test", "category": "Photos", "upload": {}}, _with_pass(key, CHATGPT))
         token = _to_cell(reply)
-        assert await _send(client, _relay(key, token, purpose="upload", login=chatgpt)) == _row("saved")
+        assert await _send(client, _relay(key, token, purpose="upload", login=CHATGPT)) == _row("saved")
         step = reply["next"][-1]
-        return reply, step, await _tool(client, step["tool"], step["arguments"], _mcp_origin(key, chatgpt))
+        return reply, step, await call(client, step["tool"], step["arguments"], _mcp_origin(key, CHATGPT))
 
     reply, step, progress = _run(app, scenario)
     assert step["step"] == "status" and step["tool"] == "check_progress"
