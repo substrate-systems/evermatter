@@ -155,43 +155,89 @@ def test_a_foreign_replica_that_keeps_failing_backs_off_and_logs_once(monkeypatc
         publishers.append(threading.get_ident())
         raise connection.CollectionStoreError("COLLECTION_STORE_FLUSH_PENDING", "the gate is held")
 
-    class Stop:
-        """The manager's stop event, which records each pause and ends the loop after eight."""
+    pauses = []
 
-        def __init__(self):
-            self.pauses, self.done = [], threading.Event()
-
-        def is_set(self):
-            return self.done.is_set()
-
-        def wait(self, seconds):
-            self.pauses.append(seconds)
-            if len(self.pauses) == 8:
-                self.done.set()
-            return self.done.is_set()
+    def rest(self, seconds):
+        """Record each pause and end the loop after eight."""
+        pauses.append(seconds)
+        if len(pauses) == 8:
+            Manager._stop.set()
+        return Manager._stop.is_set()
 
     class Manager:
-        _stop = Stop()
+        _stop = threading.Event()
         _store_closed = store_copies_ended = False
 
     class Runtime:
         manager = Manager()
 
     monkeypatch.setattr(store_runtime._Publisher, "tick", refused)
+    monkeypatch.setattr(store_runtime._Publisher, "rest", rest)
     with caplog.at_level("DEBUG", logger=store_runtime.logger.name):
         publisher = store_runtime._Publisher(Runtime())
         with publisher.condition:
             publisher.foreign = True
             publisher.condition.notify()
-        assert Manager._stop.done.wait(30), "the publisher did not retry eight times"
+        assert Manager._stop.wait(30), "the publisher did not retry eight times"
 
     # Without the backoff the foreign replica retried and logged a traceback every 50 ms.
     first = store_runtime.WATCH_SECONDS
-    assert Manager._stop.pauses == [
+    assert pauses == [
         min(store_runtime.PUBLISH_INTERVAL_SECONDS, first * 2 ** attempt) for attempt in range(8)
     ]
     ours = [record.levelname for record in caplog.records if record.thread == publishers[0]]
     assert ours == ["WARNING"] + ["DEBUG"] * 7
+
+
+@pytest.mark.parametrize("ends", ["finished", "undone"])
+def test_a_beginning_stop_ends_the_pause_and_finishes_the_swap(monkeypatch, caplog, ends):
+    """Prevents: a stop that waits out the pause after a failure, a lease check that fails once and leaves the vault
+    without its replica, and a swap that stays undone without a word."""
+    monkeypatch.setattr(store_runtime, "WATCH_SECONDS", 0.02)
+    failed, looked, steps = threading.Event(), threading.Event(), []
+
+    class Manager:
+        _stop = threading.Event()
+        _store_closed = store_copies_ended = False
+        _fencing_token = 7
+
+        def _publish_collection_store(self, token, *, deadline, stage_new):
+            steps.append((token, stage_new))
+            Runtime.pending = ends != "finished"
+            looked.set()
+
+    class Runtime:
+        manager = Manager()
+        pending, checks = True, 0
+
+        def reporting_ready(self, token):
+            Runtime.checks += 1
+            return Runtime.checks > 1
+
+        def swap_pending(self):
+            return Runtime.pending
+
+    def refused(self):
+        failed.set()
+        raise connection.CollectionStoreError("COLLECTION_STORE_FLUSH_PENDING", "the gate is held")
+
+    runs = store_runtime._Publisher.run
+    done = threading.Event()
+    monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: (runs(self), done.set()))
+    monkeypatch.setattr(store_runtime._Publisher, "tick", refused)
+    with caplog.at_level("INFO", logger=store_runtime.logger.name):
+        publisher = store_runtime._Publisher(Runtime())
+        publisher.pause = store_runtime.PUBLISH_INTERVAL_SECONDS
+        assert failed.wait(10)
+        Manager.store_copies_ended = Runtime.manager.store_copies_ended = True
+        assert looked.wait(10), "the stop waited for the end of the pause"
+        if ends == "undone":
+            Manager._stop.set()
+        assert done.wait(10)
+
+    assert steps and set(steps) == {(7, False)}
+    left = [record for record in caplog.records if "back at its name" in record.getMessage()]
+    assert len(left) == (ends == "undone")
 
 
 @pytest.mark.parametrize("topology", ["hard-link", "symlink"])

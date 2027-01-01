@@ -266,8 +266,7 @@ class _Publisher:
                     logger.debug("collection store replica publication remains pending", exc_info=True)
                 else:
                     logger.warning("collection store replica publication remains pending", exc_info=True)
-                # Commit notifications must not bypass the delay after a failed observation.
-                if manager._stop.wait(pause):
+                if self.rest(pause):
                     return
                 continue
             with self.condition:
@@ -276,25 +275,44 @@ class _Publisher:
                         logger.info("collection store replica publication is no longer pending")
                     self.pause = self.failure = self.held = None
 
+    def rest(self, pause):
+        """Wait out the delay after a failed observation, which no commit shortens; True when the manager stopped.
+
+        The beginning of the service's stop ends it: the swap that the failure may have left half done has to be
+        finished before the store closes.
+        """
+        manager, ends = self.runtime.manager, time.monotonic() + pause
+        while not manager.store_copies_ended and (left := ends - time.monotonic()) > 0:
+            if manager._stop.wait(min(left, WATCH_SECONDS)):
+                return True
+        return False
+
     def finish_swap(self):
         """Once the service has begun to stop: start no copy, but finish a swap that an attempt left half done.
 
         Between its two renames the vault has no replica at its name. A busy gate or a lease check can end an attempt
-        there, and no later tick comes to take the swap up again.
+        there, and no later tick comes to take the swap up again. Only a released lease or a finished swap ends this
+        early: a lease check that fails once does not.
         """
         runtime, manager = self.runtime, self.runtime.manager
+        undone = False
         while not manager._store_closed:
             token = manager._fencing_token
             try:
-                if token is None or not runtime.reporting_ready(token) or not runtime.swap_pending():
+                if token is None or not runtime.swap_pending():
                     logger.info("the background copy of the collection store ended with the service")
                     return
-                manager._publish_collection_store(
-                    token, deadline=time.monotonic() + PUBLISH_CEILING_SECONDS, stage_new=False)
+                undone = True
+                if runtime.reporting_ready(token):
+                    manager._publish_collection_store(
+                        token, deadline=time.monotonic() + PUBLISH_CEILING_SECONDS, stage_new=False)
             except Exception:  # noqa: BLE001 - the next look tries again, until the store closes
                 logger.debug("the collection store's replica still waits for its swap", exc_info=True)
             if manager._stop.wait(WATCH_SECONDS):
-                return
+                break
+        if undone:
+            logger.warning("the service ended before the vault's copy of the collection store was back at its name; "
+                           "the next start finishes it")
 
     def tick(self):
         runtime, manager = self.runtime, self.runtime.manager
