@@ -399,13 +399,20 @@ def _labels(seen: Seen, client: str, refusal: str | None, replied: bool) -> dict
 
 
 @contextmanager
-def command_line(root: Path, command: Any) -> Iterator[None]:
-    """Count the one command that the command line runs inside."""
-    with watching(root, command.name) as seen:
+def command_line(root: Path, command: Any, sent: Mapping[str, Any]) -> Iterator[None]:
+    """Count the one command that the command line runs inside, or none for a call that is watched already."""
+    if _SEEN.get() is not None:
+        yield
+        return
+    with watching(root, command.name, sent) as seen:
+        refusal = None
         try:
             yield
+        except BaseException as error:
+            refusal = str(getattr(error, "code", ""))
+            raise
         finally:
-            add(root, labels(seen, client=CLI))
+            add(root, labels(seen, client=CLI, refusal=refusal))
 
 
 _LOCK = threading.Lock()

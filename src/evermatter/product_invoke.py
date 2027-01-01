@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from . import cli_ops
-from .kbdir import managed_join
+from .kbdir import managed_join, managed_root
 
 
 def _expose_tier2(override: bool | None) -> bool:
@@ -106,6 +106,18 @@ def resolve_vault_for(op: str, kwargs: dict, vault_root: Path | str | None) -> P
         return path
 
 
+def counted(cmd, args: dict[str, Any], root: Path):
+    """The scope that counts one command of the command line, from the reading of its arguments to its end.
+
+    A folder that is no vault yet is not counted in: the count would lay down the state of a vault that is not there.
+    """
+    from . import call_outcomes
+
+    if allows_uninitialized_vault(cmd.name, args) and not managed_root(root).is_dir():
+        return nullcontext()
+    return call_outcomes.command_line(root, cmd, args)
+
+
 def invoke_prepared(
     cmd,
     kwargs: dict[str, Any],
@@ -158,9 +170,8 @@ def invoke_prepared(
         raise AuthorizationContextUnavailable
     from . import call_outcomes
 
-    # A command that needs no vault yet is not counted: its count would lay down the state of a vault that is not there.
-    counting = nullcontext() if allows_uninitialized_vault(cmd.name, kwargs) else call_outcomes.command_line(root, cmd)
-    with capabilities.active_surface(descriptor), principal_module.request_scope(principal), counting:
+    with (capabilities.active_surface(descriptor), principal_module.request_scope(principal),
+          counted(cmd, kwargs, root)):
         # An in-process caller loses no reply, so with no key it still waits out ordinary
         # contention; no key is minted, and so nothing is stored for a later call to replay.
         return call_outcomes.run(
@@ -254,18 +265,19 @@ def invoke_product(
         surface="library",
         vault_root=vault_root,
     )
-    kwargs = cli_ops.coerce(
-        cmd.params,
-        request,
-        guarded_fields=cmd.guarded_fields,
-        tool=cmd.name,
-        cli=False,
-    )
-    return invoke_prepared(
-        cmd,
-        kwargs,
-        vault_root=root,
-        principal=principal,
-        expose_tier2=expose_tier2,
-        idempotency_key=idempotency_key,
-    )
+    with counted(cmd, request, root):
+        kwargs = cli_ops.coerce(
+            cmd.params,
+            request,
+            guarded_fields=cmd.guarded_fields,
+            tool=cmd.name,
+            cli=False,
+        )
+        return invoke_prepared(
+            cmd,
+            kwargs,
+            vault_root=root,
+            principal=principal,
+            expose_tier2=expose_tier2,
+            idempotency_key=idempotency_key,
+        )

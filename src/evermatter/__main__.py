@@ -6608,22 +6608,23 @@ def _core_op_main(argv: list[str], *, local_transfer_transport=None) -> int:
                 raw,
                 preverified_admission,
             )
-        if cmd.name == "edit_memory":
-            kwargs = _normalize_cli_edit(cmd, raw, cli_ops)
-        else:
-            kwargs = cli_ops.coerce(
-                cmd.params, raw, guarded_fields=cmd.guarded_fields, tool=cmd.name, cli=True
+        with product_invoke.counted(cmd, raw, root):
+            if cmd.name == "edit_memory":
+                kwargs = _normalize_cli_edit(cmd, raw, cli_ops)
+            else:
+                kwargs = cli_ops.coerce(
+                    cmd.params, raw, guarded_fields=cmd.guarded_fields, tool=cmd.name, cli=True
+                )
+            # The invocation itself — coercion aside — is the shared CLI-family
+            # seam (`product_invoke`), the same code path the terminal UI drives.
+            result = product_invoke.invoke_prepared(
+                cmd,
+                kwargs,
+                vault_root=root,
+                principal=principal,
+                expose_tier2=expose_tier2,
+                idempotency_key=os.environ.get("EVERMATTER_IDEMPOTENCY_KEY") or None,
             )
-        # The invocation itself — coercion aside — is the shared CLI-family
-        # seam (`product_invoke`), the same code path the terminal UI drives.
-        result = product_invoke.invoke_prepared(
-            cmd,
-            kwargs,
-            vault_root=root,
-            principal=principal,
-            expose_tier2=expose_tier2,
-            idempotency_key=os.environ.get("EVERMATTER_IDEMPOTENCY_KEY") or None,
-        )
     except (cli_ops.OpError, ValueError, TypeError, RuntimeError) as e:
         err = cli_ops.error_dict(e)
         if as_json:
