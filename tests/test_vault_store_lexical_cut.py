@@ -442,7 +442,7 @@ def test_a_dispatched_restricted_activation_decides_no_withheld_stored_page_on_i
     def activated():
         clear_reader_caches(vault)
         with request_scope(EXTERNAL):
-            packet = writer_lease.invoke_command(command, vault, turn=CARRY_TURN, max_chars=4000)
+            packet = writer_lease.invoke_command(command, vault, turn=CARRY_TURN, max_chars=5000)
         return packet["abstained"], packet["map"]["items"], packet["turn_slice"]["items"]
 
     decided = decisions_of(monkeypatch)
