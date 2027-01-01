@@ -17,12 +17,19 @@ covered in test_record_governance.py.
 from __future__ import annotations
 
 import datetime
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from record_fixtures import copy_vehicle_maintenance_fixture
 
-from evermatter import context_refs, record_governance, vault, working_set_resolve, working_set_state
+from evermatter import (
+    context_refs,
+    record_governance,
+    vault,
+    working_set_resolve,
+    working_set_state,
+)
 from evermatter import structured_collections as collections
 
 
@@ -336,3 +343,234 @@ def test_a_list_takes_its_day_from_its_own_schema(tmp_path: Path, day_type: str,
 
     assert entry is not None
     assert entry["statement"].startswith(statement)
+
+
+
+@pytest.mark.parametrize("last_subject", ["Kiln shelf", "Kiln shelf cover", "Tent"])
+def test_a_claimed_list_gives_a_thing_only_a_row_that_names_it(tmp_path: Path, last_subject: str) -> None:
+    """The newest row of a shared list was given to every thing the list claims, with its place and date."""
+    coll = _write_collection(
+        tmp_path, "Places", "12345678-1234-4234-8234-123456789012",
+        "  natural_key: [item, seen_on]\n"
+        "  fields:\n"
+        "    item: {type: string, required: true}\n"
+        "    seen_on: {type: date, required: true}\n"
+        "    location: {type: string}\n"
+        "claims:\n  terms: [kiln, shelf]\n",
+    )
+    for number, (item, day, location) in enumerate(
+        (("Kiln shelf", "2026-03-01", "garage"), (last_subject, "2026-05-01", "attic"))
+    ):
+        _write_item(
+            coll / "Items" / f"{day}.md", type="record", collection_id="12345678-1234-4234-8234-123456789012",
+            record_id=f"aaaaaaaa-aaaa-4aaa-8aaa-{number:012d}", schema_version=1, item=item, seen_on=day,
+            location=location,
+        )
+    manifest = collections.load_manifest(tmp_path, coll / "_collection.md")
+    anchor = replace(_anchor(manifest), path="Knowledge Base/Products/kiln-shelf.md", title="Kiln shelf")
+
+    entry = working_set_state._from_records(
+        tmp_path, anchor, [manifest], purpose=None, date_fields=("seen_on",), state_fields=("location",),
+    )
+
+    about_it = last_subject == "Kiln shelf"
+    assert entry is not None
+    assert (entry["as_of"], entry["statement"]) == (
+        ("2026-05-01", "location: attic") if about_it else ("2026-03-01", "location: garage")
+    )
+
+
+def test_a_collections_own_state_says_whose_row_it_is(tmp_path: Path) -> None:
+    coll = _write_collection(
+        tmp_path, "Places", "12345678-1234-4234-8234-123456789012",
+        "  natural_key: [item, seen_on]\n"
+        "  fields:\n"
+        "    item: {type: string, required: true}\n"
+        "    seen_on: {type: date, required: true}\n"
+        "    location: {type: string}\n",
+    )
+    _write_item(
+        coll / "Items" / "2026-05-01.md", type="record", collection_id="12345678-1234-4234-8234-123456789012",
+        record_id="aaaaaaaa-aaaa-4aaa-8aaa-000000000001", schema_version=1, item="Tent", seen_on="2026-05-01",
+        location="attic",
+    )
+    manifest = collections.load_manifest(tmp_path, coll / "_collection.md")
+
+    entry = working_set_state._from_records(
+        tmp_path, _anchor(manifest), [manifest], purpose=None, date_fields=("seen_on",), state_fields=("location",),
+    )
+
+    assert entry is not None and entry["statement"] == "item: Tent · location: attic"
+
+
+def test_a_field_the_collection_declares_for_nothing_gives_no_state(tmp_path: Path) -> None:
+    """A value that only mentions the thing, as a note of where something else stands, is not its row."""
+    coll = _write_collection(
+        tmp_path, "Places", "12345678-1234-4234-8234-123456789012",
+        "  natural_key: [code]\n"
+        "  fields:\n"
+        "    code: {type: string, required: true}\n"
+        "    seen_on: {type: date, required: true}\n"
+        "    near: {type: string}\n"
+        "    location: {type: string}\n"
+        "claims:\n  terms: [kiln, shelf]\n",
+    )
+    _write_item(
+        coll / "Items" / "2026-05-01.md", type="record", collection_id="12345678-1234-4234-8234-123456789012",
+        record_id="aaaaaaaa-aaaa-4aaa-8aaa-000000000001", schema_version=1, code="q", seen_on="2026-05-01",
+        near="Kiln shelf", location="attic",
+    )
+    manifest = collections.load_manifest(tmp_path, coll / "_collection.md")
+    anchor = replace(_anchor(manifest), path="Knowledge Base/Products/kiln-shelf.md", title="Kiln shelf")
+
+    entry = working_set_state._from_records(
+        tmp_path, anchor, [manifest], purpose=None, date_fields=("seen_on",), state_fields=("location",),
+    )
+
+    assert entry is working_set_state._UNSCOPED
+
+
+def test_an_untied_row_lets_no_older_page_state_pass_for_current(tmp_path: Path) -> None:
+    """The list speaks of the shelf in a field it declares for nothing, and the page still says where it was."""
+    coll = _write_collection(
+        tmp_path, "Places", "12345678-1234-4234-8234-123456789012",
+        "  natural_key: [code]\n"
+        "  fields:\n"
+        "    code: {type: string, required: true}\n"
+        "    seen_on: {type: date, required: true}\n"
+        "    thing: {type: string}\n"
+        "    location: {type: string}\n"
+        "claims:\n  terms: [kiln, shelf]\n",
+    )
+    _write_item(
+        coll / "Items" / "2026-05-01.md", type="record", collection_id="12345678-1234-4234-8234-123456789012",
+        record_id="aaaaaaaa-aaaa-4aaa-8aaa-000000000001", schema_version=1, code="q", seen_on="2026-05-01",
+        thing="Kiln shelf", location="attic",
+    )
+    page = tmp_path / "Knowledge Base" / "Products" / "kiln-shelf.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("---\ntype: resource\nlocation: cellar\nupdated: 2026-01-01\n---\n\n# Kiln shelf\n", encoding="utf-8")
+    manifest = collections.load_manifest(tmp_path, coll / "_collection.md")
+    anchor = replace(_anchor(manifest), path="Knowledge Base/Products/kiln-shelf.md", title="Kiln shelf")
+
+    entries = working_set_state.current_state_for(
+        tmp_path, anchors=[anchor], date_fields=("seen_on",), state_fields=("location",),
+    )
+
+    assert entries == ()
+
+
+def test_a_list_longer_than_the_rows_read_lets_no_older_page_state_pass(tmp_path: Path, monkeypatch) -> None:
+    """The thing's latest row may be further back than was read, so the page's location is not known to hold."""
+    coll = _write_collection(
+        tmp_path, "Places", "12345678-1234-4234-8234-123456789012",
+        "  natural_key: [item, seen_on]\n"
+        "  fields:\n"
+        "    item: {type: string, required: true}\n"
+        "    seen_on: {type: date, required: true}\n"
+        "    location: {type: string}\n"
+        "claims:\n  terms: [kiln, shelf]\n",
+    )
+    for number, (item, seen_on) in enumerate((("Kiln shelf", "2026-04-01"), ("Tent", "2026-05-01")), start=1):
+        _write_item(
+            coll / "Items" / f"{seen_on}.md", type="record", collection_id="12345678-1234-4234-8234-123456789012",
+            record_id=f"aaaaaaaa-aaaa-4aaa-8aaa-00000000000{number}", schema_version=1, item=item, seen_on=seen_on,
+            location="attic",
+        )
+    page = tmp_path / "Knowledge Base" / "Products" / "kiln-shelf.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("---\ntype: resource\nlocation: cellar\nupdated: 2026-01-01\n---\n\n# Kiln shelf\n", encoding="utf-8")
+    manifest = collections.load_manifest(tmp_path, coll / "_collection.md")
+    anchor = replace(_anchor(manifest), path="Knowledge Base/Products/kiln-shelf.md", title="Kiln shelf")
+    monkeypatch.setattr(working_set_state, "_SUBJECT_ROWS", 1)
+
+    entries = working_set_state.current_state_for(
+        tmp_path, anchors=[anchor], date_fields=("seen_on",), state_fields=("location",),
+    )
+
+    assert entries == ()
+
+
+@pytest.mark.parametrize("natural_key", ["[side_a, side_b, seen_on]", "[side_b, side_a, seen_on]"])
+def test_a_key_of_two_things_ties_a_row_to_neither(tmp_path: Path, natural_key: str) -> None:
+    """The location is one side's, and the other was only the pattern: the key does not say which."""
+    coll = _write_collection(
+        tmp_path, "Places", "12345678-1234-4234-8234-123456789012",
+        f"  natural_key: {natural_key}\n"
+        "  fields:\n"
+        "    side_a: {type: string, required: true}\n"
+        "    side_b: {type: string, required: true}\n"
+        "    seen_on: {type: date, required: true}\n"
+        "    location: {type: string}\n"
+        "claims:\n  terms: [kiln, shelf, tent, cover]\n",
+    )
+    _write_item(
+        coll / "Items" / "2026-05-01.md", type="record", collection_id="12345678-1234-4234-8234-123456789012",
+        record_id="aaaaaaaa-aaaa-4aaa-8aaa-000000000001", schema_version=1, side_a="Kiln shelf", side_b="Tent cover",
+        seen_on="2026-05-01", location="attic",
+    )
+    manifest = collections.load_manifest(tmp_path, coll / "_collection.md")
+    for title in ("Kiln shelf", "Tent cover"):
+        anchor = replace(_anchor(manifest), path=f"Knowledge Base/Products/{title}.md", title=title)
+
+        entry = working_set_state._from_records(
+            tmp_path, anchor, [manifest], purpose=None, date_fields=("seen_on",), state_fields=("location",),
+        )
+
+        assert entry is working_set_state._UNSCOPED
+
+
+def test_a_newer_row_with_no_readable_subject_lets_no_older_row_pass(tmp_path: Path) -> None:
+    coll = _write_collection(
+        tmp_path, "Places", "12345678-1234-4234-8234-123456789012",
+        "  natural_key: [code]\n"
+        "  fields:\n"
+        "    code: {type: string, required: true}\n"
+        "    item: {type: string}\n"
+        "    seen_on: {type: date, required: true}\n"
+        "    location: {type: string}\n"
+        "claims:\n  terms: [kiln, shelf]\n"
+        "item_presentation:\n  version: 1\n  title: {field: item}\n",
+    )
+    _write_item(
+        coll / "Items" / "2026-04-01.md", type="record", collection_id="12345678-1234-4234-8234-123456789012",
+        record_id="aaaaaaaa-aaaa-4aaa-8aaa-000000000001", schema_version=1, code="q", item="Kiln shelf",
+        seen_on="2026-04-01", location="attic",
+    )
+    _write_item(
+        coll / "Items" / "2026-05-01.md", type="record", collection_id="12345678-1234-4234-8234-123456789012",
+        record_id="aaaaaaaa-aaaa-4aaa-8aaa-000000000002", schema_version=1, code="r", seen_on="2026-05-01",
+        location="cellar",
+    )
+    manifest = collections.load_manifest(tmp_path, coll / "_collection.md")
+    anchor = replace(_anchor(manifest), path="Knowledge Base/Products/kiln-shelf.md", title="Kiln shelf")
+
+    entry = working_set_state._from_records(
+        tmp_path, anchor, [manifest], purpose=None, date_fields=("seen_on",), state_fields=("location",),
+    )
+
+    assert manifest.item_presentation is not None and entry is working_set_state._UNSCOPED
+
+
+def test_a_collections_own_state_is_led_by_its_declared_key(tmp_path: Path) -> None:
+    coll = _write_collection(
+        tmp_path, "Places", "12345678-1234-4234-8234-123456789012",
+        "  natural_key: [code]\n"
+        "  fields:\n"
+        "    code: {type: string, required: true}\n"
+        "    thing: {type: string}\n"
+        "    seen_on: {type: date, required: true}\n"
+        "    location: {type: string}\n",
+    )
+    _write_item(
+        coll / "Items" / "2026-05-01.md", type="record", collection_id="12345678-1234-4234-8234-123456789012",
+        record_id="aaaaaaaa-aaaa-4aaa-8aaa-000000000001", schema_version=1, code="q", thing="Tent",
+        seen_on="2026-05-01", location="attic",
+    )
+    manifest = collections.load_manifest(tmp_path, coll / "_collection.md")
+
+    entry = working_set_state._from_records(
+        tmp_path, _anchor(manifest), [manifest], purpose=None, date_fields=("seen_on",), state_fields=("location",),
+    )
+
+    assert entry is not None and entry["statement"] == "code: q · location: attic"

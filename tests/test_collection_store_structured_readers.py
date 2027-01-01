@@ -115,7 +115,7 @@ def test_current_state_uses_canonical_contract_when_manifest_view_is_stale(store
     with preview_store(store.root, store.handle):
         result = working_set_state.current_state_for(store.root, anchors=[_anchor(routed)])
     assert len(result) == 1
-    assert result[0]["statement"] == "status: ready"
+    assert result[0]["statement"] == "title: One · status: ready"
 
 
 def test_planning_command_inventory_reads_canonical_store_collections(store):
