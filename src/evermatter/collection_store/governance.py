@@ -3942,7 +3942,8 @@ class OperationAuthorization:
 
         An adoption or a takeover starts a new store instance and rewrites no view, so the current
         render may name an earlier instance of the store's lineage: the one whose stamp ``content``
-        carries. Every other byte, the version and the hash included, must still match exactly.
+        carries. It carries its stamp under the name that ``content`` does. Every other byte, the
+        version and the hash included, must still match exactly.
 
         This proof is a function of the store and the bytes, never of the caller, so a repeat at the
         same store stamp keeps it. A history page also renders from its release's file-held inputs
@@ -3952,7 +3953,7 @@ class OperationAuthorization:
         ``history_page`` is the decision's own ``(PageContext, stamp)`` for a history page: the render
         reuses that context, and the stamp read before it.
         """
-        from .. import request_budget
+        from .. import record_formats, request_budget
         from . import edit_back, legacy_originals, views
 
         cache, key = self.cache, (projection["path"], digest)
@@ -3985,13 +3986,16 @@ class OperationAuthorization:
                 self.conn, views.store_identity(self.conn), projection, manifest,
                 root=self.root, cache=cache, operation=self, check=request_budget.checkpoint,
             )
-            # Only a kind that renders the store identity can name an earlier instance; a history page renders none.
+            # Only a kind that renders the store identity can name an earlier instance or the stamp's other
+            # name; a history page renders none.
             if content != rendered.encode("utf-8"):
                 earlier = edit_back.earlier_identity(self.conn, projection, manifest, content)
-                if earlier is not None:
+                stamp_field = record_formats.carried_stamp_field(content)
+                if earlier is not None or stamp_field != record_formats.VIEW_STAMP_FIELD:
                     _version, rendered = views.render_view(
-                        self.conn, earlier, projection, manifest, root=self.root, cache=cache, operation=self,
-                        check=request_budget.checkpoint,
+                        self.conn, earlier or views.store_identity(self.conn), projection, manifest,
+                        root=self.root, cache=cache, operation=self, check=request_budget.checkpoint,
+                        stamp_field=stamp_field,
                     )
         if content == rendered.encode("utf-8"):
             if keepable:

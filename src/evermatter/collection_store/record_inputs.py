@@ -421,10 +421,12 @@ def update(writer, row, manifest, declared, arguments):
                 (before["view_path"],)).fetchone()
             with views.presentation_resolver(writer.connection, writer.root, manifest, operation=writer._operation,
                     observe_read=candidate.guards.append) as resolver:
-                rendered = record_formats.render_markdown_item(manifest, candidate.values, key, final_body,
-                    resolve_relationship=resolver, view_stamp=views.stamp(candidate.store_identity,
-                        before["row_version"], before["payload_hash"]))
-            if projection and projection[0] == hashlib.sha256(rendered.encode()).hexdigest():
+                # The page may carry its stamp under either name, and only its digest is at hand.
+                current = {hashlib.sha256(record_formats.render_markdown_item(
+                    manifest, candidate.values, key, final_body, resolve_relationship=resolver,
+                    view_stamp=views.stamp(candidate.store_identity, before["row_version"], before["payload_hash"]),
+                    stamp_field=name).encode()).hexdigest() for name in record_formats.VIEW_STAMP_FIELDS}
+            if projection and projection[0] in current:
                 raise collections.CollectionError("NOOP_RECORD_PRESENTATION", "managed presentation is already current")
         _canonical_links(links, candidate, written=changes)
         candidate.timeline = timeline.place_update(writer.connection, before["row_id"], current=old_values,

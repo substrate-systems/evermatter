@@ -72,7 +72,7 @@ UPSERT = "upsert"
 # carries them, because the target vault assigns them.
 SYSTEM_KEYS = frozenset({*memory_refs.IDENTITY_KEYS, *page_lineage.FIELDS, vault.CREATED_FIELD, vault.UPDATED_FIELD,
                          *(profile.manifest_audit_property for profile in collection_profiles.PROFILES.values()),
-                         record_formats.VIEW_STAMP_FIELD})
+                         *record_formats.VIEW_STAMP_FIELDS})
 #: The key a collection manifest uses for storage: the target vault decides it, so a pack never declares it.
 STORAGE_KEY = "storage"
 #: Keys only a stored row carries, so a part file that holds one is a row and no manifest. The record format fixes them.

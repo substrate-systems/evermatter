@@ -173,7 +173,10 @@ def _refused(error: collections.CollectionError) -> tuple:
 
 
 def _stamp(frontmatter) -> dict | None:
-    stamp = frontmatter.get("exomem_view") if isinstance(frontmatter, Mapping) else None
+    """The view stamp under either of its names; two names that disagree are no stamp."""
+    carried = ([frontmatter[name] for name in record_formats.VIEW_STAMP_FIELDS if name in frontmatter]
+               if isinstance(frontmatter, Mapping) else [])
+    stamp = carried[0] if carried and all(other == carried[0] for other in carried) else None
     if (not isinstance(stamp, dict) or set(stamp) != {"s", "i", "v", "h"}
             or any(memory_refs.normalize_id(stamp.get(name)) is None for name in ("s", "i"))
             or type(stamp.get("v")) is not int or stamp["v"] < 1
@@ -297,7 +300,7 @@ def _view_values(writer, manifest, row_id: int, frontmatter, body: str) -> tuple
     if any(frontmatter.get(name) != value for name, value in system.items()):
         raise collections.CollectionError("RESERVED_RECORD_FIELD", "a system field of the view changed")
     values = {name: record_formats._json_value(value) for name, value in frontmatter.items()
-              if name not in system and name != "exomem_view"}
+              if name not in system and name not in record_formats.VIEW_STAMP_FIELDS}
     return key, values, _body(manifest, values, body)
 
 
@@ -338,7 +341,7 @@ def _manifest_change(writer, projection, frontmatter, body, found, edit_back):
     stored = writer.connection.execute(
         "SELECT manifest_text FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
         (row["collection_id"], row["manifest_version"])).fetchone()[0]
-    edited = {name: value for name, value in frontmatter.items() if name != "exomem_view"}
+    edited = {name: value for name, value in frontmatter.items() if name not in record_formats.VIEW_STAMP_FIELDS}
     text = "---\n" + vault.serialize_frontmatter(edited) + "\n---\n" + ("\n" + body if body else "")
     # Parsed, not as text: reordering the manifest's properties is formatting, not a revise.
     if _parsed_view(text, found.stamp) == _parsed_view(stored, found.stamp):

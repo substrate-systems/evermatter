@@ -18,8 +18,8 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Mapping
 
+from .. import record_formats, vault
 from .. import structured_collections as collections
-from .. import vault
 
 SUMMARY = "summary"
 MAX_PAGES = 16
@@ -120,14 +120,15 @@ def mode_change_refusal(conn: sqlite3.Connection, current: collections.Collectio
 
 
 def render_page(conn: sqlite3.Connection, manifest: collections.CollectionManifest,
-                view_stamp: Mapping[str, str | int], path: str | None = None) -> str:
+                view_stamp: Mapping[str, str | int], path: str | None = None, *,
+                stamp_field: str = record_formats.VIEW_STAMP_FIELD) -> str:
     """Render the overview page, or the saved view page at ``path``, from the basis in its stamp."""
     generation = view_stamp["v"]
     view = view_pages(manifest).get(path)
     if view is not None:
         return _bounded(_page(*_view_page(
             manifest, view, {"basis": {"manifest_version": manifest.manifest_version.hash},
-                             "exomem_view": dict(view_stamp)}, definition=True)))
+                             stamp_field: dict(view_stamp)}, definition=True)))
     if manifest.derived:
         from .derived_rows import logged
 
@@ -147,7 +148,7 @@ def render_page(conn: sqlite3.Connection, manifest: collections.CollectionManife
         "source": source,
         "basis": {"generation": generation, "release": "owner"},
         "completeness": "complete at basis",
-        "exomem_view": dict(view_stamp),
+        stamp_field: dict(view_stamp),
     }
     text = (
         "---\n" + vault.serialize_frontmatter(frontmatter) + "\n---\n\n"

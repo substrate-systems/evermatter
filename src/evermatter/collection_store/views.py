@@ -266,7 +266,7 @@ class PublicationBatch:
         self.pending = True
         return False
 
-    def _render_context(self, projection, manifest=None, *, pair=None):
+    def _render_context(self, projection, manifest=None, *, pair=None, stamp_field=record_formats.VIEW_STAMP_FIELD):
         """The governance a view's render was released under, with its version and digest.
 
         ``pair`` names a recorded ``(version, digest)`` of a log view: a log view is governed by
@@ -341,7 +341,7 @@ class PublicationBatch:
                 manifest = self.source_manifests[key]
             version, text = render_view(conn, self.identity, projection, manifest, root=self.writer.root,
                                         cache=self.writer.handle.release_cache, operation=self.writer._operation,
-                                       observe_read=self.writer._recheck_guard)
+                                       observe_read=self.writer._recheck_guard, stamp_field=stamp_field)
             digest = _digest(text.encode())
         context = {"path": projection["path"], "collection_id": cid, "kind": projection["kind"],
                 "row_id": projection.get("row_id"), "row_version": version,
@@ -398,8 +398,7 @@ class PublicationBatch:
             self.pending = True
         previous["source_pairs"] = sorted(pairs)
         known = [*descriptor.get("source_contexts", []), descriptor.get("render_context")]
-        canonical = None
-        backfilled = False
+        canonicals = {}
         contexts = []
         for version, digest in pairs:
             matches = {}
@@ -423,14 +422,19 @@ class PublicationBatch:
                 if context:
                     matches[context["governance_json"]] = context
             elif not matches and not invalid:
-                if not backfilled:
-                    try:
-                        canonical = self._render_context(previous)
-                    except (TypeError, ValueError):
-                        canonical = None
-                    backfilled = True
-                if canonical and (canonical["row_version"], canonical["sha256"]) == (version, digest):
-                    matches[canonical["governance_json"]] = canonical
+                # A recorded page may carry its stamp under either name; a history page carries none.
+                for name in record_formats.VIEW_STAMP_FIELDS:
+                    if name not in canonicals:
+                        try:
+                            canonicals[name] = self._render_context(previous, stamp_field=name)
+                        except (TypeError, ValueError):
+                            canonicals[name] = None
+                    canonical = canonicals[name]
+                    if canonical and (canonical["row_version"], canonical["sha256"]) == (version, digest):
+                        matches[canonical["governance_json"]] = canonical
+                        break
+                    if canonical is None or canonical["row_version"] != version or previous["kind"] == "history":
+                        break  # the other name changes neither the version nor an unstamped page
             if not invalid and len(matches) == 1:
                 contexts.append(next(iter(matches.values())))
         previous["source_contexts"] = contexts
@@ -1093,28 +1097,30 @@ class _RenderedViews:
                 self._characters -= len(dropped)
 
 
-#: Manifest views by the digest of the manifest text and the view stamp, in its order. A view reads nothing
+#: Manifest views by the digest of the manifest text, the view stamp, in its order, and the stamp's name. A view reads nothing
 #: else, so an edited manifest or a new stamp reads another key. Each recall decides every store-owned manifest
 #: against its current render, so without this each one parses and dumps its YAML again on every request. The
 #: budget holds thousands of typical manifest views; past it the least recently used are rendered again.
 _MANIFEST_VIEWS = _RenderedViews(8 * 1024 * 1024)
 
 
-def manifest_view(text: str, view_stamp: Mapping[str, str | int]) -> str:
+def manifest_view(text: str, view_stamp: Mapping[str, str | int],
+                  stamp_field: str = record_formats.VIEW_STAMP_FIELD) -> str:
     """Normalize the manifest's properties, preserving its authored body."""
-    key = (hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest(), tuple(view_stamp.items()))
+    key = (hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest(), tuple(view_stamp.items()), stamp_field)
     if (kept := _MANIFEST_VIEWS.get(key)) is not None:
         return kept
-    view = _manifest_view(text, view_stamp)
+    view = _manifest_view(text, view_stamp, stamp_field)
     _MANIFEST_VIEWS.put(key, view)
     return view
 
 
-def _manifest_view(text: str, view_stamp: Mapping[str, str | int]) -> str:
+def _manifest_view(text: str, view_stamp: Mapping[str, str | int], stamp_field: str) -> str:
     frontmatter, body, _ = vault.parse_frontmatter(text, strict=True)
-    for name in ("record_audit", "plan_audit"):
+    # A manifest sent back from a page holds that page's stamp; the view carries one stamp, under one name.
+    for name in ("record_audit", "plan_audit", *(name for name in record_formats.VIEW_STAMP_FIELDS if name != stamp_field)):
         frontmatter.pop(name, None)
-    frontmatter[record_formats.VIEW_STAMP_FIELD] = dict(view_stamp)
+    frontmatter[stamp_field] = dict(view_stamp)
     return (
         "---\n"
         + vault.serialize_frontmatter(frontmatter)
@@ -1346,9 +1352,11 @@ def _checked(rows, check):
 
 
 def render_view(conn, identity, projection, manifest, *, root=None, cache=None,
-                operation=None, observe_read=None, check=None):
+                operation=None, observe_read=None, check=None, stamp_field=record_formats.VIEW_STAMP_FIELD):
     """Render an indexed canonical reference; the caller owns its read snapshot and context.
 
+    ``stamp_field`` names the view stamp in the frontmatter: a caller that compares the render with page
+    bytes passes the name that they carry (``record_formats.carried_stamp_field``).
     ``check`` raises to stop a render that grows with its collection: a whole log's.
     """
     if projection["kind"] == "history":
@@ -1369,6 +1377,7 @@ def render_view(conn, identity, projection, manifest, *, root=None, cache=None,
                 body,
                 view_stamp=stamp(identity, version, payload),
                 resolve_relationship=resolver,
+                stamp_field=stamp_field,
             )
     if projection["kind"] == "manifest":
         version, text, payload = conn.execute(
@@ -1376,12 +1385,12 @@ def render_view(conn, identity, projection, manifest, *, root=None, cache=None,
             "ON c.collection_id=m.collection_id AND c.manifest_version=m.manifest_version WHERE c.collection_id=?",
             (projection["collection_id"],),
         ).fetchone()
-        return version, manifest_view(text, stamp(identity, version, payload))
+        return version, manifest_view(text, stamp(identity, version, payload), stamp_field)
     if projection["kind"] == "summary":
         generation, head = conn.execute("SELECT generation,audit_head FROM collections WHERE collection_id=?",
                                         (projection["collection_id"],)).fetchone()
         return generation, summary.render_page(conn, manifest, stamp(identity, generation, head),
-                                               projection["path"])
+                                               projection["path"], stamp_field=stamp_field)
     if projection["kind"] == "log":
         generation, frame = conn.execute("SELECT generation,log_frame_json FROM collections WHERE collection_id=?",
                                          (projection["collection_id"],)).fetchone()
@@ -1396,10 +1405,10 @@ def render_view(conn, identity, projection, manifest, *, root=None, cache=None,
         (projection.get("held_id", Path(projection["path"]).stem), projection["path"]),
     )
     held = dict(zip((column[0] for column in cursor.description), cursor.fetchone(), strict=True))
-    return 1, held_view(held, identity)
+    return 1, held_view(held, identity, stamp_field)
 
 
-def held_view(held, identity):
+def held_view(held, identity, stamp_field=record_formats.VIEW_STAMP_FIELD):
     """Keep exact correction bytes canonical while rendering their held envelope."""
     if held["kind"] == "write-refusal":
         return held["held_bytes"].decode()
@@ -1410,7 +1419,7 @@ def held_view(held, identity):
         "attempted_action": "view-edit",
         "held_at": held["updated_at"],
         "diagnostics": held["diagnostics_json"],
-        record_formats.VIEW_STAMP_FIELD: stamp(identity, 1, _digest(held["held_bytes"])),
+        stamp_field: stamp(identity, 1, _digest(held["held_bytes"])),
         **json.loads(held["governance_json"]),
     }
     return (

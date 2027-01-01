@@ -203,7 +203,7 @@ def _affected(manifest, path) -> list[str]:
 
 
 def _refuse_view_stamp(manifest, values):
-    if "exomem_view" in values or "exomem_view" in manifest.schema.fields:
+    if any(name in values or name in manifest.schema.fields for name in record_formats.VIEW_STAMP_FIELDS):
         raise collections.CollectionError(
             "RESERVED_RECORD_FIELD", "item uses a reserved system field"
         )
@@ -1458,11 +1458,17 @@ class CollectionWriter:
             "install_json": descriptor,
         })
 
-    def _render_view(self, projection, manifest):
-        """Render indexed canonical rows using a context prepared before the filesystem phase."""
+    def _render_view(self, projection, manifest, *, beside: bytes | None = None):
+        """Render indexed canonical rows using a context prepared before the filesystem phase.
+
+        ``beside`` names page bytes that the caller compares with the render: it then carries its
+        view stamp under the name that they do.
+        """
+        stamp_field = (record_formats.VIEW_STAMP_FIELD if beside is None
+                       else record_formats.carried_stamp_field(beside))
         return views.render_view(self.connection, self._publication.identity, projection, manifest, root=self.root,
                                  cache=self.handle.release_cache, operation=self._operation,
-                                 observe_read=self._recheck_guard)
+                                 observe_read=self._recheck_guard, stamp_field=stamp_field)
 
     def _register_view_input(self, projection, raw, token, slot, *, source=None, native_version=None):
         """Classify bytes found at a view path (``slot`` "offline") or displaced by an install.
@@ -1483,7 +1489,7 @@ class CollectionWriter:
             return True
         if views.unresolved_target(projection, source):
             _, manifest, _ = self._collection(projection["collection_id"])
-            _, text = self._render_view(projection, manifest)
+            _, text = self._render_view(projection, manifest, beside=raw)
             if raw != text.encode():
                 item = self._item(projection["collection_id"], self.connection.execute(
                     "SELECT item_key FROM items WHERE row_id=?", (projection["row_id"],)).fetchone()[0])
@@ -1716,7 +1722,8 @@ class CollectionWriter:
             if isinstance(frontmatter, Mapping):
                 profile = record_formats.profile_for(manifest.semantic_profile)
                 # These are the Markdown item protocol's system properties, not customer vocabulary.
-                system = {"type", "collection_id", "schema_version", "exomem_view", profile.item_id_property}
+                system = {"type", "collection_id", "schema_version", *record_formats.VIEW_STAMP_FIELDS,
+                          profile.item_id_property}
                 values = {name: record_formats._json_value(value) for name, value in frontmatter.items()
                           if name not in system}
                 key = memory_refs.normalize_id(frontmatter.get(profile.item_id_property))
@@ -1826,7 +1833,7 @@ class CollectionWriter:
                 code = edit_back.CONFLICT_COPY
             canonical = None
             if projection is not None:
-                _version, text = self._render_view(projection, manifest)
+                _version, text = self._render_view(projection, manifest, beside=raw)
                 canonical = text.encode()
             # Persisted inode numbers can be reused; only complete canonical bytes prove detached release authority.
             exact = canonical == raw
@@ -1886,7 +1893,8 @@ class CollectionWriter:
                 self._publication.recovered_inputs[path] = []
                 if exact:
                     # This context describes a canonical render, never the observed detached bytes.
-                    context = self._publication._render_context(moved)
+                    context = self._publication._render_context(
+                        moved, stamp_field=record_formats.carried_stamp_field(raw))
                     moved["source_pairs"] = [[context["row_version"], context["sha256"]]]
                     moved["source_contexts"] = [context]
                     descriptor = {"token": uuid.uuid4().hex, "source_pairs": moved["source_pairs"],
