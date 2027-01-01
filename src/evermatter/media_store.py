@@ -1469,6 +1469,7 @@ def _offload_candidates(vault: Path, *, limit: int | None = None) -> Iterator[Or
     archive = originals.ArchiveReads(root)  # one read of the store binding for the pass's resolutions
     examined = 0
     for binary_rel, companion_rel in rows:
+        foreground_priority.check_stopped()  # a run of rows that offer no candidate never reaches the caller's yield
         examined += 1
         after = binary_rel
         binary = root / binary_rel
@@ -1493,6 +1494,7 @@ def _offload_candidates(vault: Path, *, limit: int | None = None) -> Iterator[Or
     # once at the end of each rotation so a full page of bindings cannot starve them.
     rotation_ended = limit is None or examined < limit
     for companion_rel in media_bindings.flagged_companions(root) if rotation_ended else ():
+        foreground_priority.check_stopped()
         sidecar = root / companion_rel
         if not sidecar.is_relative_to(managed) or any(
                 part in VAULT_SCAN_SKIP_DIRS for part in sidecar.parent.relative_to(managed).parts):
@@ -5760,6 +5762,7 @@ def _physical_drain_census(vault: Path, conn: sqlite3.Connection, *,
             stored = view.held_pages(key for key, serves in owned.items() if serves) if view else ()
             updates = []
             for row in batch:
+                foreground_priority.check_stopped()  # checking one stored file can read it whole
                 key = row["object_key"]
                 if row["verify_local"]:
                     present = _verified_pool_bytes(vault, row["sha256"], row["size"])
@@ -5782,6 +5785,7 @@ def _physical_drain_census(vault: Path, conn: sqlite3.Connection, *,
     for (relative,) in conn.execute("SELECT binary_rel FROM media_cache c WHERE NOT EXISTS "
                                     "(SELECT 1 FROM drain_census d WHERE d.object_key = c.binary_rel) "
                                     "ORDER BY binary_rel"):
+        foreground_priority.check_stopped()
         if original_pool.is_canonical_member(relative) or _on_volume(vault, relative):
             continue
         try:
@@ -6061,6 +6065,7 @@ def _drain_pass(vault: Path, claimable: Callable[[], object | None] | None) -> t
     # SQLite scans the whole size tie for a tuple comparison. Seek inside the tie, then the next size.
     visited = 0
     while not frozen or visited < _EVICTION_BATCH:
+        foreground_priority.check_stopped()  # each round can fetch one whole original
         visited += 1
         with closing(ledger._connect(readonly=True)) as conn:
             usage = shutil.disk_usage(vault)
