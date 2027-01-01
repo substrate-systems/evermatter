@@ -397,6 +397,14 @@ def test_the_next_prompt_warns_of_the_access_file_when_the_start_was_missed(monk
     assert "the access file could not be read" in _prompt(monkeypatch, capsys)
 
 
+def test_the_next_prompt_repeats_no_warning_that_the_start_gave(monkeypatch, capsys) -> None:
+    _service(monkeypatch, packet=_packet(),
+             profile={"state": "unavailable", "access_warning": "the access file could not be read"})
+
+    assert "the access file could not be read" in _profile_start(monkeypatch, capsys)
+    assert "the access file could not be read" not in _prompt(monkeypatch, capsys)
+
+
 def test_a_profile_that_is_missed_twice_costs_no_later_prompt_a_request(monkeypatch, capsys) -> None:
     asked = _service(monkeypatch, profile={"state": "unavailable"}, packet=_packet())
     _profile_start(monkeypatch, capsys)

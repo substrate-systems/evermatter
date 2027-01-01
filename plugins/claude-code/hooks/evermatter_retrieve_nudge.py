@@ -2745,12 +2745,13 @@ def _printed_profiles_path(session_id: str) -> Path:
     return activation_token_path(_hook_home(), _hook_client(), session_id).with_suffix(".printed-profiles")
 
 
-def _record_printed_profiles(session_id: str, domains: list[str], *, owed: bool = False) -> None:
-    """Keep what the start printed. `owed` says that it printed no profile because the service did not serve one in time."""
+def _record_printed_profiles(session_id: str, domains: list[str], *, owed: bool = False, warned: bool = False) -> None:
+    """Keep what the start printed. `owed` says that it printed no profile because the service did not serve one in time,
+    and `warned` that it did print the warning about the access file."""
     if session_id and (domains or owed):
         _write_activation_value(
             _printed_profiles_path(session_id),
-            json.dumps({"at": time.time(), "domains": domains, **({"owed": True} if owed else {})}),
+            json.dumps({"at": time.time(), "domains": domains, **({"owed": True, "warned": warned} if owed else {})}),
         )
 
 
@@ -2777,7 +2778,7 @@ def _owed_session_profile(data: object, max_chars: int) -> str:
             return ""
         _log_session_profile(asked.outcome, asked.counts, asked.ready_ms, when="owed profile")
         # A start that ended without an answer showed no warning about the access file either.
-        return asked.text if asked.domains or asked.warned else ""
+        return asked.text if asked.domains or (asked.warned and record.get("warned") is not True) else ""
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
         return ""
 
@@ -6663,11 +6664,11 @@ def _print_session_profile(data: dict, started: float, deliver: Callable[[str], 
         asked = _ask_session_profile(data, started, SESSION_START_BUDGET_SECONDS, HOOK_CONTEXT_MAX_CHARS)
         if asked is None:
             return
-        text, outcome, counts, domains, ready_ms, _warned = asked
+        text, outcome, counts, domains, ready_ms, warned = asked
         if text and not (deliver(text) if deliver else _print_context("SessionStart", text)):
             text, outcome, counts = "", "failed", {**counts, "shown": 0}
         _record_printed_profiles(str(data.get("session_id") or data.get("sessionId") or ""), domains if text else [],
-                                 owed=outcome in _OWED_PROFILE_OUTCOMES)
+                                 owed=outcome in _OWED_PROFILE_OUTCOMES, warned=warned and bool(text))
         _log_session_profile(outcome, counts, ready_ms)
     except Exception:  # noqa: BLE001 - hook must never break a session start
         pass

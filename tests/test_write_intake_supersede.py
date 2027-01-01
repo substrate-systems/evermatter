@@ -146,6 +146,9 @@ def _open_kept(vault: Path) -> int:
 def _page(mcp) -> dict:
     created = _mcp_call(mcp, "create_note", {"title": "Ladder", "content": _PAGE, "unlinked_reason": "a page of its own"})
     assert "error" not in created, created
+    # A keep waits a few seconds at most for the table of titles, so the page is found by its title first.
+    read = _answer(mcp, "read_page", {"page": "Ladder"})
+    assert "error" not in read, read
     return created
 
 
@@ -291,7 +294,7 @@ def test_a_refused_redeem_of_a_page_edit_says_when_only_a_dismissal_closes_it(
 ) -> None:
     """Defect: the reply named a new edit as the way to close the row, and an edit with a corrected old text leaves it
     listed. The page changed since, so the redeem cannot land it either."""
-    # The keep reads the page before it answers, however slow the machine is.
+    # A loaded machine must not cut the keep's own reads short.
     monkeypatch.setattr(kept, "WRITE_BOUND_SECONDS", 60.0)
     mcp = _mcp(monkeypatch)
     _page(mcp)

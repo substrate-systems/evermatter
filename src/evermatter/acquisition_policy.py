@@ -540,7 +540,7 @@ def classify(error: artifacts.SafeFetchError, *, cap: int | None = None) -> Fail
             seconds = retry_after_seconds(headers)
             return Failure("failed", "the site had an error; try again later", f"call save_source again after the wait; {_KEEP_ADDRESS}",
                            (seconds or 60) * 1000, diagnostics={"status": status})
-        return Failure("unclassified", "the site answered with an unexpected status", "check the address, or try again later",
+        return Failure("unclassified", "the site answered with an unexpected status", _CHECK_OR_KEEP,
                        diagnostics={"status": status})
     if cause == "too_large":
         named = f"the {cap // (1024 * 1024)} MiB limit for this kind of link" if cap else "the size limit for this kind of link"
@@ -564,10 +564,10 @@ def classify(error: artifacts.SafeFetchError, *, cap: int | None = None) -> Fail
     if cause == "robots_unavailable":
         return Failure("failed", "the site's fetch rules could not be read; try again later", _TRY_LATER, 60_000)
     if cause == "not_expected":
-        return Failure("failed", "the address did not serve the expected content", "check that the address names the file itself")
+        return Failure("failed", "the address did not serve the expected content", f"check that the address names the file itself; {_KEEP_ADDRESS}")
     if cause == "busy":
         return Failure("failed", "the service is busy; call again", "call save_source again shortly", 30_000)
     if cause == "restarted":
         return Failure("failed", "the service restarted; call again", "call save_source again", 5_000)
-    return Failure("unclassified", "the fetch failed for a reason the service cannot name", "try again later",
+    return Failure("unclassified", "the fetch failed for a reason the service cannot name", _TRY_LATER,
                    diagnostics={"code": error.code, "cause": cause})
