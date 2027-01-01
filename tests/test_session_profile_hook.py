@@ -379,6 +379,16 @@ def test_lines_that_the_service_cut_or_could_not_read_are_counted_with_their_pag
     assert "24 of 24 lines are shown, 2 could not be read in full" in broken[0]
     assert "0 of 0 lines are shown, 1 could not be read in full" in only_broken[0]
     assert (cut[1], broken[1], only_broken[1]) == ("cut", "cut", "cut")
+
+
+def test_lines_that_were_cut_short_are_counted_beside_the_page_that_holds_them_whole() -> None:
+    entry = _product(GOALS[:3], shortened=1)
+    entry["lines"][1] = _line("Keep the lid on …", 1, shortened=True)
+
+    text = _format(_reply(entry))[0]
+
+    (line,) = (line for line in text.splitlines() if PAGE in line)
+    assert "3 of 3 lines are shown, 1 of them cut short at the mark …" in line and "read_page" in line
     assert broken[2] == {"shown": 24, "live": 24, "unreadable": 2}
 
 

@@ -6655,9 +6655,12 @@ def _format_session_profile(reply: dict, max_chars: int) -> tuple[str, str, dict
         if entry["live"] is None or (entry["live"] and not shown):
             return _session_profile_pages(entry, "no line is shown; read it with read_page")
         broken = entry.get("unreadable") or 0
-        if shown == entry["live"] and not broken:
+        shortened = sum(1 for line in entry["lines"][:shown] if line.get("shortened"))
+        if shown == entry["live"] and not broken and not shortened:
             return _session_profile_pages(entry, "its page is")
         parts = [f"{shown} of {entry['live']} lines are shown"]
+        if shortened:
+            parts.append(f"{shortened} of them cut short at the mark …")
         if broken:
             parts.append(f"{broken} could not be read in full")
         return _session_profile_pages(entry, ", ".join(parts) + "; read the page with read_page")
