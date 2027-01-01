@@ -957,7 +957,7 @@ def test_a_truncated_preview_does_not_attest_missing_skill_names(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], client: str,
 ) -> None:
     monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
-    monkeypatch.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", 7600)
+    monkeypatch.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", 7700)
     skills = _crowded_skills()
     long_names = [f"instrument-maintenance-at-the-warehouse-station-{at:03d}" for at in range(80)]
     skills["names"] = {"skill": long_names}

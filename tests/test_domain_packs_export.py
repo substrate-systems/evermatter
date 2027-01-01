@@ -493,6 +493,7 @@ def test_an_unverified_short_link_never_scans_reference_owners(vault, monkeypatc
         pytest.fail("export walked the vault to resolve a short link")
 
     monkeypatch.setattr(memory_refs, "scan_reference_owners", unexpected_scan)
+    monkeypatch.setattr(memory_refs, "scan_page_ids", unexpected_scan)
     exported = export(vault, collections=[])
 
     assert not exported["written"] and any(item["kind"] == "link_outside" for item in exported["refused"])

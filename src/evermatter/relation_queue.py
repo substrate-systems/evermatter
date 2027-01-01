@@ -577,7 +577,7 @@ def _authored_targets(
     for relation in document.canonical_note_relations:
         try:
             canonical, warning = vault_module.normalize_wikilink(
-                epistemic_graph_module._page_target(relation.target),
+                epistemic_graph_module.link_target_page(relation.target),
                 vault_root,
                 resolver=resolver,
                 strict=False,

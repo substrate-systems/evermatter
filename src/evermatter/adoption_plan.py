@@ -473,14 +473,25 @@ class ImportIndex:
         return [self.entries[position] for position in sorted(positions)]
 
 
+def caller_reads(root: Path) -> Callable[[str], bool]:
+    """Whether the caller reads the page at a path. An import that a withheld page records never happened for them.
+
+    A plan and an `apply` call make this once, before their first lookup, so their time tells of no import that
+    the caller may not see.
+    """
+    keep = egress.restricted_release_filter(root) if egress.caller_restricted(root) else None
+    return keep or (lambda path: True)
+
+
 def latest_earlier_import(
+    reads: Callable[[str], bool],
     index: Iterable[EarlierImport],
     *,
     collection: str | None,
     collection_path: str | None,
     original_path: str,
 ) -> EarlierImport | None:
-    """The newest earlier Source for this original, or None.
+    """The newest earlier Source for this original that the caller reads (`caller_reads`), or None.
 
     A Source carrying ``import_collection`` and ``collection_path`` matches on that
     pair. One that lacks both matches on ``imported_from``, so imports made before
@@ -502,6 +513,7 @@ def latest_earlier_import(
             same = entry.imported_from == nfc(original_path)
         if same:
             matches.append(entry)
+    matches = [entry for entry in matches if reads(entry.path)]
     if not matches:
         return None
     # A twin original, whose name differs only in Unicode normalisation, matches the
@@ -517,6 +529,7 @@ def latest_earlier_import(
 
 
 def earlier_with_same_bytes(
+    reads: Callable[[str], bool],
     index: Iterable[EarlierImport],
     *,
     collection: str | None,
@@ -532,7 +545,7 @@ def earlier_with_same_bytes(
     """
     entries = index if isinstance(index, ImportIndex) else list(index)
     latest = latest_earlier_import(
-        entries, collection=collection, collection_path=collection_path,
+        reads, entries, collection=collection, collection_path=collection_path,
         original_path=original_path,
     )
     if latest is not None:
@@ -540,13 +553,13 @@ def earlier_with_same_bytes(
     of_path = entries.of_original(original_path) if isinstance(entries, ImportIndex) else entries
     twins = [
         entry for entry in of_path
-        if entry.imported_from == nfc(original_path) and entry.original_sha256 == sha256
+        if entry.imported_from == nfc(original_path) and entry.original_sha256 == sha256 and reads(entry.path)
     ]
     return max(twins, key=lambda entry: (entry.captured, entry.path)) if twins else None
 
 
 def root_warnings(
-    index: Iterable[EarlierImport], *, collection: str | None, collection_root: str
+    reads: Callable[[str], bool], index: Iterable[EarlierImport], *, collection: str | None, collection_root: str
 ) -> list[dict[str, Any]]:
     """A warning naming each other root that earlier imports of this collection came from.
 
@@ -568,7 +581,7 @@ def root_warnings(
         ):
             continue
         earlier = head.rstrip("/")
-        if earlier != own:
+        if earlier != own and earlier not in roots and reads(entry.path):
             roots.add(earlier)
     if not roots:
         return []
@@ -578,7 +591,7 @@ def root_warnings(
             "code": "EARLIER_IMPORT_FROM_OTHER_ROOT",
             "reason": (
                 f"earlier imports of collection {nfc(collection)!r} came from "
-                + ", ".join(repr(root) for root in named)
+                + ", ".join(repr(name) for name in named)
                 + f", not {own!r}; files match by collection path"
             ),
             "roots": named,
@@ -974,9 +987,10 @@ class NoteIndex:
     edit that keeps the size and restores the exact mtime is served as it was.
     """
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, reads: Callable[[str], bool] | None = None) -> None:
         self._root = root
-        self._paths: dict[tuple[str, str], str] | None = None
+        self._reads = reads or caller_reads(root)
+        self._paths: dict[tuple[str, str], list[str]] | None = None
 
     def _refresh(self) -> dict[str, _NotePage]:
         """Every non-Source page and what it says, reading only pages whose signature moved."""
@@ -1022,19 +1036,20 @@ class NoteIndex:
         _remember_note_pages(self._root, pages)
         return pages
 
-    def _read(self) -> dict[tuple[str, str], str]:
-        found: dict[tuple[str, str], str] = {}
+    def _read(self) -> dict[tuple[str, str], list[str]]:
+        found: dict[tuple[str, str], list[str]] = {}
         basis = note_types.Basis(self._root)
         for rel, page in self._refresh().items():
             # The type is judged on every call, because the vault's registry can change.
             if page.identity is not None and basis.selects(page.identity[2], note_types.compiled):
-                found.setdefault(page.identity[:2], rel)
+                found.setdefault(page.identity[:2], []).append(rel)
         return found
 
     def find(self, *, collection: str, collection_path: str) -> str | None:
         if self._paths is None:
             self._paths = self._read()
-        return self._paths.get((nfc(collection), collection_path))
+        paths = self._paths.get((nfc(collection), collection_path))
+        return next(filter(self._reads, paths), None) if paths else None
 
 
 def find_note(
@@ -1100,7 +1115,7 @@ def plan_note(
         # The identity the note will carry, minted now so a restricted caller's name can take its suffix.
         identity = memory_refs.new_id()
         title_check = title_occupancy.TitleCheck(
-            root, None, title=title, identity=identity, resolver=destinations.page_index
+            root, None, title=title, identity=identity, resolver=destinations.page_index, planned=True
         )
     except InvalidSlugError as error:
         return {"code": "WRITE_REFUSED", "reason": f"the note target is unavailable: {error}"}
@@ -1178,6 +1193,7 @@ def plan_item(
     destinations: Destinations,
     index: Iterable[EarlierImport],
     notes: NoteIndex,
+    reads: Callable[[str], bool],
     ceiling: int,
     vouched: tuple[import_stage.Identity, str] | None = None,
     seen: dict[tuple[str, bool, str], Mapping[str, Any]] | None = None,
@@ -1190,7 +1206,7 @@ def plan_item(
     `seen` holds the writes the plan has made so far, by digest, protection class and form (`seen_in_plan`);
     an original that repeats one gives `duplicate-of` and the same mapping. A text file and a file kept as an
     original are two forms, so neither is the other's duplicate, in the plan or in the vault. A write this call plans
-    joins `seen`.
+    joins `seen`. `reads` is the plan's `caller_reads`.
     """
     with call_spans.span("adoption.plan_read"):
         read = read_facts(root, original_path, ceiling=ceiling, text_hint=text_hint, vouched=vouched)
@@ -1240,7 +1256,7 @@ def plan_item(
 
     with call_spans.span("adoption.plan_earlier"):
         earlier = earlier_with_same_bytes(
-            index, collection=collection, collection_path=item["collection_path"],
+            reads, index, collection=collection, collection_path=item["collection_path"],
             original_path=original_path, sha256=item["original_sha256"],
         )
     if earlier is not None:
@@ -1252,7 +1268,7 @@ def plan_item(
         return holds_source(item)
     with call_spans.span("adoption.plan_earlier"):
         changed = latest_earlier_import(
-            index, collection=collection, collection_path=item["collection_path"],
+            reads, index, collection=collection, collection_path=item["collection_path"],
             original_path=original_path,
         )
     if changed is not None:
@@ -1331,7 +1347,9 @@ def allocate_source(
 
         # A `.md` original is an artifact when its bytes are not UTF-8 text or exceed the inline bound.
         suffix = stored_artifact_suffix(Path(_sanitize_filename(Path(item["original_path"]).name) or "").suffix)
-    page, artifact = destinations.allocate(folder, f"{date_iso}-{slug}", artifact_suffix=suffix)
+    # A number would tell a restricted caller that a page it cannot see holds the name.
+    tail = title_occupancy.restricted_name_suffix(destinations.root, memory_refs.new_id())
+    page, artifact = destinations.allocate(folder, f"{date_iso}-{slug}{tail}", artifact_suffix=suffix)
     return page, artifact, slug_warning
 
 
@@ -1426,6 +1444,7 @@ class LinkResolver:
 
 
 def resolve_links(
+    reads: Callable[[str], bool],
     items: list[dict[str, Any]],
     index: Iterable[EarlierImport],
     *,
@@ -1441,7 +1460,7 @@ def resolve_links(
     entries: dict[str, dict[str, Any]] = {}
     if collection is not None:
         for entry in sorted(index, key=lambda e: (e.captured, e.path)):
-            if entry.import_collection == nfc(collection) and entry.collection_path:
+            if entry.import_collection == nfc(collection) and entry.collection_path and reads(entry.path):
                 entries[entry.collection_path] = {
                     "collection_path": entry.collection_path,
                     "target_path": entry.path,

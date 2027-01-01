@@ -1,5 +1,7 @@
 # Proposal
 
+Release A shipped in v0.262.0, except the rule that a finished item takes any commitment and horizon, which came after it. Release B is withdrawn: its design did not hold in review, and a simpler shape gets a change of its own. The text below keeps release B as the record of what was tried.
+
 ## Why
 
 A person says in passing "I still owe Iona a call about the keys". Saving is silent and the vault has no plan collection. The assistant should save the call without a question, and the person should see it later in the agenda. Two things prevent that.

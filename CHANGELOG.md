@@ -5,6 +5,203 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.263.0](https://github.com/substrate-systems/evermatter/compare/v0.262.0...v0.263.0) (2026-12-27)
+
+
+### What's new
+
+- **Sources stay linked when a vault moves**
+
+  Rearranging the folders of a vault now also keeps a source or a piece of evidence that a page names by its plain file path\.
+
+- **Links to missing pages stay visible**
+
+  If you have set who may see which pages\, the properties of your own pages also show a link that leads to a page or file that does not exist\.
+
+- **Plan and record edits work beside privacy rules**
+
+  In a vault with privacy rules\, changing a plan item or a record that your assistant has just looked up no longer fails as out of date\.
+
+- **A restored backup always opens**
+
+  A backup that was taken while Evermatter was still copying your collections now opens after you restore it\, instead of refusing to start\.
+
+- **Search results open right away**
+
+  When your assistant finds one of the pages Evermatter keeps for you\, it can now open it straight away\, even just after a restart\.
+
+- **New lists link to the right batch**
+
+  When your assistant starts a new list\, such as readings for each batch\, it can now link every entry to the right batch even when two details together identify that batch\.
+
+- **Pasted pictures keep their meaning**
+
+  When you paste a picture in Claude Code or Codex with the Evermatter Cloud plugin\, your assistant is now asked to keep it and to save what it means\, such as who is in it and why you showed it\.
+
+- **Fewer repeated goals in your profile**
+
+  Before your assistant adds a goal or preference to your profile\, it now sees the ones already there and can change one instead of adding it twice\.
+
+- **Save reminders no longer repeat the answer**
+
+  When Evermatter reminds your assistant to save after it has answered you\, the assistant now closes with one short line instead of a second answer\.
+
+- **Saved files stay settled**
+
+  Your assistant no longer asks again about a file that it already saved\, also when it saw only the start of the answer to that save\.
+
+- **A full list still opens**
+
+  A list kept as files in a folder now says when the folder is full and saves nothing\, instead of taking one more row and then not opening at all\.
+
+- **Earlier text with links comes back**
+
+  You can now see and restore an earlier version of a note that links to other notes\. Before\, some of your notes showed no earlier version at all\.
+
+- **New conversations start sooner**
+
+  A new conversation gets its list of due items sooner\, most of all when you keep many pages and have rules about who may see them\.
+
+- **Saves right after a restart are kept**
+
+  If a save comes while Evermatter is still starting\, your text is now set aside more reliably\, and a waiting edit can be finished later without writing it again\.
+
+- **Find row links that lead nowhere**
+
+  Ask for a vault health check to see which row links lead nowhere and where the check could not verify a link\.
+
+- **Recall puts the page you ask about first**
+
+  When your message held a name with an ending\, such as \"Anna\'s\"\, recall could put unrelated pages with that name in their title first\. It no longer does\.
+
+- **Imports keep to what an agent may open**
+
+  When a limited agent imports a folder\, the files it cannot open stay out of its import\, and they stay ready for your own import of the same folder\.
+
+- **Closed folders stay out of every list**
+
+  A folder that you close no longer shows up in suggestions\, checks or overviews\, also when you close it after your assistant has read it\.
+
+- **Moved pages show their earlier versions**
+
+  Your assistant can read the earlier versions of a page again after the page has moved\. They were kept all along\, but the answer left them out\.
+
+- **Folders with many small files import**
+
+  Importing a folder with hundreds of small files now finishes on computers that limit how many files can be open at once\, instead of failing whole\.
+
+- **An app with read access only reads**
+
+  When you newly connect an app with permission to read only\, it can look things up but cannot save or change anything\; apps that you connected before stay as they are\.
+
+- **On your computer\, only you open a hidden folder**
+
+  When you run Evermatter yourself\, your assistant can hide a folder or protect it from changes\, and only you open it again\, by hand or on the command line\.
+
+- **Sharing rules treat file and page as one**
+
+  When you limit who can see a saved item\, the file and the page that describes it now follow the same rule\.
+
+- **A deleted page leaves no date behind**
+
+  Right after you delete a page or take a project off your list\, your assistant\'s next look at your memory no longer shows that page\'s date or that project\.
+
+- **Recall says when it may be behind**
+
+  Right after a save\, a recall can miss it or show a page as it was before\. The reply now always says so\, also when it is short or has other limits to tell\.
+
+- **More complete checks before switching**
+
+  You can see how many reads the service could not fully check before a switch to the new reader\.
+
+- **Fuller recalls during background work**
+
+  Recalls run out of time less often while Evermatter refreshes pages in the background\.
+
+- **Updates finish sooner on a busy disk**
+
+  An update of an installed Evermatter no longer waits for the disk once for every file of its launcher\, so it finishes sooner on a busy computer\.
+
+- **Keep saving after adding a connection**
+
+  When Evermatter can tell that no page uses a new kind of link\, you can keep saving notes without waiting for it to reread every page\.
+
+- **Uploads say when a kind is missing**
+
+  When you upload a file without saying what it is\, the reply now tells you\, so your assistant can sort it for you\.
+
+- **See the first page of a saved PDF**
+
+  Your assistant can now show you the first page of a PDF you saved\, and\, on your own server\, a page it builds for you can play your saved sound and video\.
+
+- **Setup and saving work on Windows**
+
+  On a Windows computer\, setting up Evermatter now finishes\, and saving a note no longer waits until you ask for something else\.
+
+- **Longer instructions for saving**
+
+  When your instructions for what to save are too long to show in full\, your assistant now gets directions to read them\.
+
+- **A replaced note keeps its topics**
+
+  When a newer note replaces an older one\, it now keeps the older note\'s topics\, and your assistant can give it new ones\.
+
+- **Prices and health labels save first time**
+
+  A price in euros\, dollars or most other currencies\, a health label on a new list\, and a to\-do you finish now save on the first try\.
+
+- **Lists by category leave out index pages**
+
+  When you list what you saved under one category\, lines from index and log pages no longer appear in the list or its total\.
+
+- **An unusual archive names its format**
+
+  When an archive is packed in an unusual compression format\, Evermatter now names that format\, so you can pack the files again as an ordinary zip\.
+
+- **Your own service answers your own computer**
+
+  When Evermatter runs on your computer without sign\-in\, it answers only requests sent to that computer\'s own address\, and an app connects with the key that you set\.
+
+
+### Features
+
+* **cloud:** move one named cell into the vault store ([#4515](https://github.com/substrate-systems/evermatter/issues/4515)) ([1890e48](https://github.com/substrate-systems/evermatter/commit/1890e4854a0986aee4a288be5d2250865dd69de8))
+* **cloud:** release the store move of a Cloud cell that the operator names ([#4505](https://github.com/substrate-systems/evermatter/issues/4505)) ([30c1f3e](https://github.com/substrate-systems/evermatter/commit/30c1f3e3b9c38624f208d2b1da0619163d47636d))
+* **media:** preview a stored PDF, play recordings in a page, and filter by a Source's kind ([#4487](https://github.com/substrate-systems/evermatter/issues/4487)) ([47fa474](https://github.com/substrate-systems/evermatter/commit/47fa474a60eee6112c79389dc2a6ecff017e85e7))
+* **read:** answer more recalls and record reads in the engine, and say when a recall may be behind ([#4506](https://github.com/substrate-systems/evermatter/issues/4506)) ([c25059d](https://github.com/substrate-systems/evermatter/commit/c25059d80aeb57c260ae56ddee23173d183278e7))
+* **records:** report links between rows that lead nowhere ([#4503](https://github.com/substrate-systems/evermatter/issues/4503)) ([35f4ca1](https://github.com/substrate-systems/evermatter/commit/35f4ca13ebc5d1bf26e2231f575cbbccb32c4b7a))
+* show the goals that stand there, ask to keep pasted pictures, and end held turns in one line ([#4518](https://github.com/substrate-systems/evermatter/issues/4518)) ([f2371a9](https://github.com/substrate-systems/evermatter/commit/f2371a918c32beadcba07084defe854a8e0a59f6))
+
+
+### Bug Fixes
+
+* **access:** a decision on a set of pages asks each page's name too ([#4517](https://github.com/substrate-systems/evermatter/issues/4517)) ([8da77d1](https://github.com/substrate-systems/evermatter/commit/8da77d133b462ba809a43caf28c5554a89960b06))
+* **access:** give a stored file and its page one decision ([#4501](https://github.com/substrate-systems/evermatter/issues/4501)) ([c777295](https://github.com/substrate-systems/evermatter/commit/c777295b02a8f289f3ec1bcba20603d173f047a8))
+* **access:** leave a closed folder out of every reply ([#4485](https://github.com/substrate-systems/evermatter/issues/4485)) ([41efb87](https://github.com/substrate-systems/evermatter/commit/41efb871c88fc2cc915f06d2c3b35e265db7140f))
+* **access:** one answer for a withheld page, and the owner's own reads and moves stay whole ([#4526](https://github.com/substrate-systems/evermatter/issues/4526)) ([d1d483b](https://github.com/substrate-systems/evermatter/commit/d1d483b556d063af95c82c1c5c5f914ee250a6cd))
+* **access:** the owner alone opens a folder, and a read-only sign-in only reads ([#4494](https://github.com/substrate-systems/evermatter/issues/4494)) ([b27cf87](https://github.com/substrate-systems/evermatter/commit/b27cf8766464669ad28321083aff239d857ffb31))
+* **adoption:** import large folders within the open-file limit ([#4502](https://github.com/substrate-systems/evermatter/issues/4502)) ([06646de](https://github.com/substrate-systems/evermatter/commit/06646de32663f8370360e538ac91581aa005b184))
+* **cloud:** check the store in every cell backup, and make a failed store attempt safe to repeat ([#4507](https://github.com/substrate-systems/evermatter/issues/4507)) ([d1ab5e8](https://github.com/substrate-systems/evermatter/commit/d1ab5e81a8133188429908c4285c19e8401386df))
+* **cloud:** refuse the default-route interface for the K3s API firewall rule ([#4513](https://github.com/substrate-systems/evermatter/issues/4513)) ([fcd01b6](https://github.com/substrate-systems/evermatter/commit/fcd01b6a45c2f46469a6ca17fbdf2b2e7b700f18))
+* **hooks:** keep longer saving instructions available to assistants ([#4486](https://github.com/substrate-systems/evermatter/issues/4486)) ([decbcb9](https://github.com/substrate-systems/evermatter/commit/decbcb95b42aa6ce87154252e8380934ac4e4153))
+* keep saves and due lists quick and safe while the service starts ([#4511](https://github.com/substrate-systems/evermatter/issues/4511)) ([07bfcfa](https://github.com/substrate-systems/evermatter/commit/07bfcfaf633bb1ac176056912bfa0730629f7d9b))
+* **read:** open a page by its short id without the title index ([#4490](https://github.com/substrate-systems/evermatter/issues/4490)) ([b172298](https://github.com/substrate-systems/evermatter/commit/b172298ba1cefe9ae4e31109fc91b410ae8be5fa))
+* **recall:** count a word and its ending as one word of a title ([#4516](https://github.com/substrate-systems/evermatter/issues/4516)) ([57adcd4](https://github.com/substrate-systems/evermatter/commit/57adcd467548cded895f5f48d814fe0a532fca1d))
+* **recall:** keep release decisions while a background page pass runs ([#4500](https://github.com/substrate-systems/evermatter/issues/4500)) ([620e140](https://github.com/substrate-systems/evermatter/commit/620e140f7f7d30df128f535ba4bc09caefe437d8))
+* **recall:** stop repeating three filesystem checks in a warm request ([#4497](https://github.com/substrate-systems/evermatter/issues/4497)) ([0735ea5](https://github.com/substrate-systems/evermatter/commit/0735ea5c3a85b886c11b533601169bb8690c1f17))
+* **records:** link a new collection to a parent with several key fields ([#4535](https://github.com/substrate-systems/evermatter/issues/4535)) ([021fce9](https://github.com/substrate-systems/evermatter/commit/021fce9494b5572b186c3099732de4c28e953c3a))
+* **saves:** keep saves moving while the page index is behind ([#4489](https://github.com/substrate-systems/evermatter/issues/4489)) ([782115d](https://github.com/substrate-systems/evermatter/commit/782115def9be0aa8718acbc874964f2078e0c324))
+* **saves:** let a new user's ordinary first saves land in one call ([#4480](https://github.com/substrate-systems/evermatter/issues/4480)) ([76e0644](https://github.com/substrate-systems/evermatter/commit/76e064411d4b1d3e6b98e2dceed745e94b38d8b9))
+* **search:** a list by category never counts a navigation page ([#4488](https://github.com/substrate-systems/evermatter/issues/4488)) ([fa50d87](https://github.com/substrate-systems/evermatter/commit/fa50d87be56fc07e7d97c12c21b7a7a671e7220a))
+* **server:** answer only this machine when sign-in is off ([#4484](https://github.com/substrate-systems/evermatter/issues/4484)) ([1ae00bf](https://github.com/substrate-systems/evermatter/commit/1ae00bffabf9b6e8c29c56114eea4396b9abbe20))
+* **sources:** read saved links, archives and media files in one defined way ([#4482](https://github.com/substrate-systems/evermatter/issues/4482)) ([7481ef3](https://github.com/substrate-systems/evermatter/commit/7481ef3520c5821ce74e1692af515c2298556174))
+* **store:** start a vault restored from a copy taken during a publication ([#4540](https://github.com/substrate-systems/evermatter/issues/4540)) ([f70bcfa](https://github.com/substrate-systems/evermatter/commit/f70bcfa7e800c9a02b78e65b0c16a0ca4080a199))
+* **upgrade:** flush the launcher copy to disk once, not once per file ([#4499](https://github.com/substrate-systems/evermatter/issues/4499)) ([383f639](https://github.com/substrate-systems/evermatter/commit/383f6392da31a0133da548001db7b139032b47fa))
+* **windows:** setup and saving work, and an installed journey proves it ([#4481](https://github.com/substrate-systems/evermatter/issues/4481)) ([d70816a](https://github.com/substrate-systems/evermatter/commit/d70816a4838419432c83c05c0c0b2af7de8a1ba8))
+
+Acceptance unavailable: it is turned off.
+
+
 ## [0.262.0](https://github.com/substrate-systems/evermatter/compare/v0.261.1...v0.262.0) (2026-12-26)
 
 

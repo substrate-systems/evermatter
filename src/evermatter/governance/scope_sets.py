@@ -420,16 +420,17 @@ def named_exception_paths(conn: sqlite3.Connection) -> frozenset[str]:
 
 
 def owner_only_paths(conn: sqlite3.Connection) -> frozenset[str]:
-    """The stored pages that only the owner may know of, whatever their rows say, at `conn`'s snapshot: the import reports.
+    """The stored pages that only the owner may know of, whatever their rows say, at `conn`'s snapshot: the import reports and
+    the files of a pack operation.
 
     The name alone decides them (`raw_protection.owner_only`), so a restricted caller's view asks nothing more of them.
+    The range takes `_Adoption` and `_Packs` in every letter case, because that rule reads a name without its case.
     """
-    folder = managed_join("_Adoption/")
-    reports = conn.execute(
+    named = conn.execute(
         f"SELECT path FROM {trusted_views.source(conn, 'store_pages')} WHERE path >= ? AND path < ?",  # noqa: S608
-        (folder, folder[:-1] + chr(ord("/") + 1)),
+        (managed_join("_A"), managed_join("_q")),
     )
-    return frozenset(path for (path,) in reports if raw_protection.owner_only(path))
+    return frozenset(path for (path,) in named if raw_protection.owner_only(path))
 
 
 def unresolved_paths(conn: sqlite3.Connection) -> frozenset[str]:

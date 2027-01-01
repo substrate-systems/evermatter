@@ -9,7 +9,7 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import request_budget, serving_vault, state_paths
+from . import access, request_budget, serving_vault, state_paths
 from .audit import ALL_CATEGORIES, AuditReport
 
 STEM = "audit-counts"
@@ -88,7 +88,10 @@ def unavailable() -> dict:
 
 
 def vault_binding(vault_root: Path) -> str | None:
-    """Identify the vault at this path without walking it or waiting for the store."""
+    """Identify the vault at this path and its access rules without walking it or waiting for the store.
+
+    The counts leave out the pages of a closed folder. So counts from before the rules changed are not of this vault.
+    """
     from .collection_store import connection
 
     request_budget.checkpoint()
@@ -97,7 +100,7 @@ def vault_binding(vault_root: Path) -> str | None:
         if not stat.S_ISDIR(root.st_mode) or not root.st_ino:
             return None
         # The device number is left out: a filesystem can get another one at each boot, and the counts outlive a boot.
-        key = state_paths.vault_state_key(vault_root)
+        key = f"{state_paths.vault_state_key(vault_root)}:{access.policy_fingerprint(vault_root)}"
         path = connection.store_path(vault_root)
         try:
             store = path.lstat()

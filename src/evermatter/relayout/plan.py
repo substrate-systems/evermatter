@@ -480,7 +480,10 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
         )
         scan = LinkScan()
         foreign = LinkScan()
-        pointers = plan_pointers(facts.values(), moved, rewriter)
+        pointers = plan_pointers(
+            facts.values(), moved, rewriter, source=source.layout, target=wanted,
+            recorded={page: repoint.recorded_values(audit, prior) for page, prior in recorded.items()} if audit else {},
+        )
         by_page: dict[str, list[PointerEdit]] = defaultdict(list)
         for edit in pointers.edits:
             by_page[edit.page].append(edit)

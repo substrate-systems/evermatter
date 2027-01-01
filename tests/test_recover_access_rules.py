@@ -9,9 +9,10 @@ from _vault_backend import backend_writer, prepare_vault
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
 from granted_writer import grant_writer
-from test_confined_writers import ACCESS_FILE, _call, _refused
+from test_confined_writers import ACCESS_FILE, REFUSED, _call, _refused
 
 from evermatter import access, recover_from_trash
+from evermatter import vault as vault_module
 from evermatter.governance import principal
 
 KB = "Knowledge Base"
@@ -135,12 +136,15 @@ def test_a_restricted_writer_saves_evidence_beside_the_rules_but_never_over_them
     case = {"scope": "case", "category": "letters"}
 
     saved = ask("writer", "preserve_evidence", **case, filename="letter.txt", content="Dear reader.\n")
+    assert access.access_tier(vault, HIDDEN) == access.TIER_EXCLUDED
+    # The place is free now, so only the rule about it can refuse the save, and not a file in the way.
+    (vault / folder / "rules.yaml").unlink()
     over = ask("writer", "preserve_evidence", **case, filename="rules.yaml", content=OPENED)
 
     assert "__error__" not in saved, saved
     assert (vault / folder / "letter.txt").read_text(encoding="utf-8") == "Dear reader.\n"
     assert "__error__" in over and "_access.yaml" not in str(over), over
-    assert access.access_tier(vault, HIDDEN) == access.TIER_EXCLUDED
+    assert not (vault / folder / "rules.yaml").exists()
 
 
 def test_a_revert_onto_the_place_of_the_rules_tells_a_restricted_writer_nothing_of_them(linked, vault):
@@ -151,3 +155,13 @@ def test_a_revert_onto_the_place_of_the_rules_tells_a_restricted_writer_nothing_
 
     assert _refused(answer), answer
     assert access.access_tier(vault, HIDDEN) == access.TIER_EXCLUDED
+
+
+def test_a_folder_that_a_plan_creates_gets_the_refusal_of_a_page_there(linked, vault):
+    _ask, _drop, writer = linked
+    rules = vault / KB / "Notes/Rules/deep/rules.yaml"
+    beside = vault_module.PlannedWrite(vault / KB / "Notes/new.md", "# New\n", ensure_directories=(rules,))
+    for plan in (beside, vault_module.PlannedWrite(rules, OPENED)):
+        with principal.request_scope(writer), pytest.raises(ValueError) as refused:
+            vault_module._validate_batch_write_access(vault, [plan])
+        assert str(refused.value) == REFUSED

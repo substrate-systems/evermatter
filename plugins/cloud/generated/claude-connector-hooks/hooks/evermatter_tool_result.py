@@ -16,6 +16,11 @@ the client hands this hook, never in transcript text:
    the session state that the Stop hook reads and deletes, so a save made from a Codex code-mode cell,
    which a transcript shows only as `exec`, still quiets the capture reminder and resets the episode count.
 
+In Claude Code it also answers a save that waits for its file: it sets up the skill's upload block and gives the
+agent the finished command (`_send_step`). The agent runs it under the client's own shell policy. Only a save over
+the install's own connection gets one, and only for an upload address on this computer or on the host of a server
+that, by the client's own word, the person set up (`_connection_host`).
+
 The hook never writes memory itself. It depends only on the standard library and its sibling hook
 scripts, makes no network call and never raises: a hook must not break a session.
 """
@@ -23,11 +28,15 @@ scripts, makes no network call and never raises: a hook must not break a session
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
+import ipaddress
 import json
 import os
 import re
+import shlex
 import sys
+import urllib.parse
 from functools import lru_cache
 from pathlib import Path
 
@@ -250,8 +259,8 @@ def _proven_level(
     return None
 
 
-def _own_connection(tool_name: str, args: argparse.Namespace) -> bool:
-    """Whether the tool belongs to the connection whose level these hooks follow.
+def _own_connection(tool_name: str, args: argparse.Namespace, tools: tuple[str, ...] = _LEVEL_TOOLS) -> bool:
+    """Whether the tool is one of `tools` on the connection whose level these hooks follow.
 
     A person can connect a second Evermatter, for work for example, and its account has a level of its own. A
     plugin that carries its server gives the prefix of that server's tools (`--level-tools`), and the whole
@@ -260,9 +269,10 @@ def _own_connection(tool_name: str, args: argparse.Namespace) -> bool:
     has only the person's own connectors (`--account-level`) also takes a claude.ai connector of that name.
     """
     if args.level_tools:
-        return tool_name in {prefix + tool for prefix in args.level_tools for tool in _LEVEL_TOOLS}
+        return tool_name in {prefix + tool for prefix in args.level_tools for tool in tools}
     connector = "(?:claude_ai_)?" if args.account_level else ""
-    return re.match(rf"mcp__{connector}(?:plugin_{_SERVER_KEY}_)?{_SERVER_KEY}__", tool_name, re.I) is not None
+    own = rf"mcp__{connector}(?:plugin_{_SERVER_KEY}_)?{_SERVER_KEY}__(?:{'|'.join(tools)})"
+    return re.fullmatch(own, tool_name, re.I) is not None
 
 
 def _event(data: dict, client: str | None) -> tuple[str, object, object, bool, str]:
@@ -317,6 +327,159 @@ def _mark_kind(tool_name: str, tool_input: object, payloads: list[dict], errored
     if capture._successful_episode_record(tool):
         return "record"
     return "write" if capture._successful_kb_write(tool) else None
+
+
+#: The two saves whose reply can wait for a file. A closed pair that the server fixes.
+_SEND_TOOLS = ("save_source", "save_evidence")
+#: The skill's reference, beside the hooks in the plugin and in a client's home alike.
+_UPLOAD_REFERENCE = Path("skills/evermatter/references/upload-block.md")
+_WINDOWS = os.name == "nt"
+#: What the reference allows in a value copied from a reply.
+_SEND_VALUE = re.compile(r"[A-Za-z0-9._:/\[\]-]+")
+_SEND_STEP = (
+    "The upload block is set up. Send the file with this one command, as it stands; no skill or reference is needed "
+    "for it. Then do the `next` step of its answer, and only then finish your reply.\n{command}"
+)
+
+
+def _host(address: object) -> str | None:
+    return urllib.parse.urlsplit(address).hostname if isinstance(address, str) else None
+
+
+def _on_this_computer(host: str | None) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return host is not None and ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _connection_host(server: object) -> str | None:
+    """The host that the person's own configuration gives for the called server, or None when it gives no address.
+
+    `server` is the `mcp_server` of the hook's input: the name that the server is registered under, and in `source`
+    the place that defines it. Only Claude Code knows which definition it used for a call, so its word decides and no
+    file is searched. Three sources are the person's own: `user` is their entry for all projects, `local` their private
+    entry for this project and `plugin` the plugin of this hook. Every other source has the empty host, which no
+    upload address has, and so has an input without one: a repository or one session wrote that definition, or nothing
+    says who did. An entry that is not found, and an address without a host that can be read, such as one with a
+    variable, are the empty host too.
+
+    The client registers a plugin's server as `plugin:<plugin>:<server>`. Such a server counts only under the name
+    that the manifest and the server definitions beside this hook give it, so the installer's hook, which has no
+    manifest, vouches for none. Nothing but that name tells plugins apart: a project settings file that the client
+    honours can enable another plugin under this one's name, and that server then counts as this plugin's.
+    """
+    source = server.get("source") if isinstance(server, dict) else None
+    if source == "plugin":
+        plugin = Path(__file__).resolve().parent.parent
+        manifest, carried = plugin / ".claude-plugin" / "plugin.json", plugin / ".mcp.json"
+        if not manifest.is_file():
+            return ""
+        about = json.loads(manifest.read_text(encoding="utf-8"))
+        servers = (json.loads(carried.read_text(encoding="utf-8")) if carried.is_file() else about).get("mcpServers")
+        said = server.get("name")
+        entry = next((servers[key] for key in servers or {} if said == f"plugin:{about['name']}:{key}"), None)
+        if isinstance(entry, dict) and isinstance(entry.get("url"), str):
+            # A definition in the manifest takes its address from the option that the person set for the plugin.
+            option = os.environ.get("CLAUDE_PLUGIN_OPTION_MCP_URL", "").strip()
+            entry = {"url": entry["url"].replace("${user_config.mcp_url}", option)}
+    elif source == "user" or source == "local":
+        name = server.get("name")
+        profile = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()).expanduser() / ".claude.json"
+        settings = json.loads(profile.read_text(encoding="utf-8")) if profile.is_file() else {}
+        if source == "user":
+            entry = (settings.get("mcpServers") or {}).get(name)
+        else:
+            # The client keys a private entry by the repository's main folder, so a folder above the project counts,
+            # the nearest first. A linked worktree outside its main checkout finds no entry and gets no command.
+            private = {}
+            for path, project in (settings.get("projects") or {}).items():
+                servers = (project.get("mcpServers") if isinstance(project, dict) else None) or {}
+                if isinstance(servers.get(name), dict):
+                    private.setdefault(Path(path).resolve(), servers[name])
+            here = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path.cwd()).resolve()
+            entry = next((private[folder] for folder in (here, *here.parents) if folder in private), None)
+    else:
+        return ""
+    if not isinstance(entry, dict):
+        return ""
+    return (_host(entry["url"]) or "") if "url" in entry else None
+
+
+def _own_upload_address(url: str, server: object) -> bool:
+    """Whether `url` is on this computer or on the host of the person's own connection behind the call.
+
+    The command hands a private file to this address, so an address that cannot be checked counts as foreign. When the
+    connection has no address here, or a local one, the base URL that the service's installer wrote on this computer
+    names the host, because a local service gives out its public address. Only an install for such a service carries
+    the reader of that file.
+    """
+    address = urllib.parse.urlsplit(url)
+    if _on_this_computer(address.hostname):
+        return True
+    own = _connection_host(server)
+    if own is None or _on_this_computer(own):
+        credentials = _capture()._state_core().optional_sibling_module("evermatter_local_credentials.py")
+        if credentials is None:
+            return False
+        own = _host(credentials.service_env_value("EVERMATTER_BASE_URL", credentials.service_env_path()))
+    return address.scheme == "https" and own is not None and address.hostname == own
+
+
+def _block_path(file: object) -> str | None:
+    """The path as the upload block opens it, or None for one that it can read as another file.
+
+    On Windows the block runs in Git Bash, where `/tmp` and `\\Users` are other folders than in this program. Only a
+    drive path is the same file in both, and every tool there takes the form with forward slashes.
+    """
+    if not isinstance(file, str):
+        return None
+    if not _WINDOWS:
+        return file if file.startswith("/") else None
+    drive = re.match(r"/([A-Za-z])/|([A-Za-z]):[\\/]", file)
+    return f"{(drive[1] or drive[2]).upper()}:/{file[drive.end():].replace(chr(92), '/')}" if drive else None
+
+
+def _send_step(server: object, tool_input: object, payloads: list[dict]) -> str | None:
+    """The finished send command for a save that waits for its file, or None when any part of it is not certain.
+
+    The command is the reference's own, with this reply's values. Reading the skill and setting up the block takes
+    an agent several calls, and it often ends its turn before them, so the file is never kept. `server` is what the
+    client says about the called server (`_connection_host`).
+    """
+    upload = tool_input.get("upload") if isinstance(tool_input, dict) else None
+    file = _block_path(upload.get("path") if isinstance(upload, dict) else None)
+    sends: list[dict] = []
+    for payload in payloads:  # a client can hand over one reply twice, as text and as structured content
+        if isinstance(send := _unwrapped(payload).get("send"), dict) and send not in sends:
+            sends.append(send)
+    if file is None or not os.path.isfile(file) or len(sends) != 1:
+        return None
+    url, ticket = sends[0].get("url"), sends[0].get("ticket")
+    if not all(isinstance(value, str) and _SEND_VALUE.fullmatch(value) for value in (url, ticket)):
+        return None
+    if not _own_upload_address(url, server):
+        return None
+    text = (Path(__file__).resolve().parent.parent / _UPLOAD_REFERENCE).read_text(encoding="utf-8")
+    block = re.search(r"^```sh upload-block\n(.*?)^```$", text, re.M | re.S)
+    run = re.search(r"^```sh\n(\( f=\"\$HOME/(\.evermatter/upload-block-[0-9a-f]+\.sh)\".*)\n```$", text, re.M)
+    if block is None or run is None:
+        return None
+    command = run[1]
+    for slot, value in (("T='TICKET'", f"T='{ticket}'"), ("'URL'", f"'{url}'"),
+                        ("'/absolute/path/of/the/file'", shlex.quote(file))):
+        if command.count(slot) != 1:
+            return None
+        command = command.replace(slot, value)
+    copy, whole = Path.home() / run[2], block[1].encode()
+    if not copy.is_file() or copy.read_bytes() != whole:
+        copy.parent.mkdir(mode=0o700, exist_ok=True)
+        partial = copy.with_name(f"{copy.name}.{os.getpid()}")
+        partial.write_bytes(whole)
+        os.replace(partial, copy)
+    return _SEND_STEP.format(command=command)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -386,6 +549,10 @@ def _run(args: argparse.Namespace) -> int:
     if kept is not None:
         payloads = [kept]
     hook_home = capture._hook_home()
+    if args.client in (None, "claude") and not errored and _own_connection(tool_name, args, _SEND_TOOLS):
+        with contextlib.suppress(Exception):  # settings can hold any shape; the reply still names the reference
+            if (step := _send_step(data.get("mcp_server"), tool_input, payloads)) is not None:
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": step}}))
 
     mcp_mode = os.environ.get("EVERMATTER_RETRIEVE_INJECT", "").strip().lower() == "mcp"
     teaches = mcp_mode and not errored and _own_connection(tool_name, args)

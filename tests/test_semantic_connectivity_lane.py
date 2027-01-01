@@ -370,6 +370,212 @@ def test_withheld_generic_target_and_absent_target_have_the_same_quality_feedbac
     assert "RELATION_AUTHORED_ALL_GENERIC" not in {finding["code"] for finding in results[0]}
 
 
+@pytest.mark.parametrize("link", ["guess", "Earlier guess", "Guess"], ids=["stem", "prior-stem", "title"])
+def test_a_link_to_a_new_page_counts_the_same_whether_a_withheld_namesake_makes_it_ambiguous(
+    tmp_path: Path, link: str
+) -> None:
+    """A visible page already links the new page, so only a withheld page of its name could leave it unconnected."""
+    from dataclasses import replace
+
+    from evermatter import prior_claims
+
+    guess = "Knowledge Base/Notes/Insights/guess.md"
+    claims = prior_claims.PriorClaims(tmp_path, False, [("Knowledge Base/Notes/Earlier guess.md", guess, "Earlier guess")])
+    page = _state(tmp_path, guess, _source(title="Guess"))
+    author = _state(
+        tmp_path, "Knowledge Base/Notes/Insights/a.md",
+        _source(title="A", body=_OBS + f"## Relations\n- supports [[{link}]]\n"),
+    )
+    title, stem = ("Guess", "guess") if link != "Earlier guess" else ("Earlier guess", "Earlier guess")
+    withheld = _state(
+        tmp_path, f"Knowledge Base/Notes/Patterns/{stem}.md", _source(title=title, page_type="pattern")
+    )
+
+    def judged(*states: semantic_contract.SemanticPageState, visible) -> list[str]:
+        corpus = replace(
+            semantic_contract.SemanticCorpusContext.from_states(
+                tmp_path, states, registry=relation_registry.core_registry(),
+                identity_census=semantic_contract.StableIdentityCensus(
+                    tuple(semantic_contract.StableIdentityEntry(state.path, None) for state in states)
+                ),
+                prior_claims=claims,
+            ),
+            writer_visibility=visible,
+        )
+        result = semantic_contract.evaluate(
+            before=None, after=page, operation="create", mode="precommit",
+            before_contracts=_contracts(), after_contracts=_contracts(),
+            before_corpus=corpus, after_corpus=corpus,
+        )
+        return [finding.code for finding in result.findings]
+
+    hides = lambda path: path != withheld.path  # noqa: E731
+    absent = judged(page, author, visible=hides)
+    assert judged(page, author, withheld, visible=hides) == absent
+    assert "RELATION_DISPOSITION_MISSING" not in absent
+    # The owner's own vault does hold the ambiguity, so the owner's answer keeps it.
+    assert "RELATION_DISPOSITION_MISSING" in judged(page, author, withheld, visible=None)
+
+
+def _linked_corpus(tmp_path: Path, pages: int, rows: list) -> semantic_contract.SemanticCorpusContext:
+    """Pages that support each other by path, by name and by an earlier name, beside a withheld namesake of the first."""
+    from dataclasses import replace
+
+    from evermatter import prior_claims
+
+    folder = "Knowledge Base/Notes/Insights"
+    states = [
+        _state(tmp_path, f"{folder}/page-{at:02d}.md", _source(title=f"Page {at:02d}", body=_OBS + "## Relations\n" + "".join(
+            f"- supports [[{link}]]\n" for link in (
+                f"{folder}/page-{(at + 1) % pages:02d}", f"page-{(at + 2) % pages:02d}", f"Old {(at + 3) % pages:02d}", "page-00", "Knowledge Base/Private/page-00.md"))))
+        for at in range(pages)
+    ]
+    withheld = _state(tmp_path, "Knowledge Base/Private/page-00.md", _source(body=_OBS + f"## Relations\n- supports [[{folder}/page-01]]\n"))
+    rows.extend((f"Knowledge Base/Notes/Old {at:02d}.md", state.path, f"Old {at:02d}") for at, state in enumerate(states))
+    corpus = semantic_contract.SemanticCorpusContext.from_states(
+        tmp_path, [*states, withheld], registry=relation_registry.core_registry(),
+        identity_census=semantic_contract.StableIdentityCensus(
+            tuple(semantic_contract.StableIdentityEntry(state.path, None) for state in (*states, withheld))),
+        prior_claims=prior_claims.PriorClaims(tmp_path, False, rows),
+    )
+    return replace(corpus, writer_visibility=lambda path: path != withheld.path)
+
+
+def test_a_move_beside_hidden_pages_reads_the_vault_once_however_many_pages_it_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Counts the pages that are derived again and the prior paths that are read, for each side of the move."""
+    from evermatter import semantic_writes, vault
+
+    counted = {"pages": 0, "prior paths": 0}
+
+    class Rows(list):
+        def __iter__(self):  # noqa: ANN204
+            counted["prior paths"] += len(self)
+            return super().__iter__()
+
+    derive = semantic_contract._derive_relation_facts
+
+    def deriving(root, states, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        counted["pages"] += len(states)
+        return derive(root, states, *args, **kwargs)
+
+    monkeypatch.setattr(semantic_contract, "_derive_relation_facts", deriving)
+
+    def work(pages: int) -> dict[str, int]:
+        before, after = (_linked_corpus(tmp_path, pages, Rows()) for _ in range(2))
+        monkeypatch.setattr(vault, "writer_link_visibility", lambda _root: after.writer_visibility)
+        counted.update(dict.fromkeys(counted, 0))
+        assert semantic_writes._move_evaluation_pairs(
+            old_path=None, new_path=None, changed={}, before_corpus=before, after_corpus=after) == ()
+        return dict(counted)
+
+    few, many = work(6), work(24)
+    assert few["pages"] == 2 * 6 and many["pages"] == 2 * 24
+    assert many["prior paths"] <= 4 * few["prior paths"]
+
+
+def test_the_facts_of_a_whole_view_are_those_of_each_page_judged_alone(tmp_path: Path) -> None:
+    corpus = _linked_corpus(tmp_path, 6, [])
+    view = semantic_contract.relations_in_view(corpus, corpus.writer_visibility)
+    for page in corpus.pages.values():
+        alone = semantic_contract.writer_view_relations(page, corpus)
+        assert semantic_contract.writer_view_relations(page, corpus, view=view) == alone
+    outbound, inbound, _visible = semantic_contract.writer_view_relations(
+        corpus.pages["Knowledge Base/Notes/Insights/page-00.md"], corpus, view=view)
+    assert len(outbound) == 5 and len(inbound) == 3 + 6
+
+
+def test_a_page_judged_alone_has_every_relation_that_can_reach_it(tmp_path: Path) -> None:
+    """The links are the ones whose target a hidden page can change: a prior path, a title that a hidden page shares, a
+    field that names the source of its relation, a heading, a semantic unit, and the same link written twice."""
+    from dataclasses import replace
+
+    from evermatter import prior_claims
+
+    folder = "Knowledge Base/Notes/Insights"
+    unit = "## Observations\n\n- [constraint] Keep the boundary explicit. ^rule\n\n"
+    other = "- supports [[Elsewhere]]\n- supports [[Nowhere]]\n"
+    shown = [
+        _state(tmp_path, f"{folder}/harbour.md", _source(title="Harbour tides", body=unit + "## Relations\n- supports [[Lamp]]\n")),
+        _state(tmp_path, f"{folder}/lamp.md", _source(title="Lamp", body=unit)),
+        _state(tmp_path, f"{folder}/elsewhere.md", _source(title="Elsewhere", body=unit)),
+        *(_state(tmp_path, f"{folder}/linker-{at}.md", _source(title=f"Linker {at}", extra=extra, body=_OBS + (
+            f"## Relations\n{links}{other}")))
+          for at, (extra, links) in enumerate((
+              ("", "- supports [[Harbour tides]]\n- supports [[Harbour tides]]\n- refines [[Harbour tides]]\n"),
+              ("", "- supports [[Old harbour]]\n- supports [[harbour#Observations]]\n"),
+              ("", f"- supports [[{folder}/harbour#^rule]]\n- supports [[HARBOUR|the tides]]\n"),
+              ("superseded_by: '[[harbour]]'\nsupersedes:\n  - '[[Lamp]]'", ""),
+          ))),
+    ]
+    hidden = [
+        _state(tmp_path, "Knowledge Base/Private/tides.md", _source(title="Harbour tides", body=unit)),
+        _state(tmp_path, "Knowledge Base/Private/harbour.md", _source(
+            title="Hidden", extra="supersedes: '[[Lamp]]'", body=_OBS + "## Relations\n- supports [[Harbour tides]]\n")),
+    ]
+    corpus = semantic_contract.SemanticCorpusContext.from_states(
+        tmp_path, [*shown, *hidden], registry=relation_registry.core_registry(),
+        identity_census=semantic_contract.StableIdentityCensus(
+            tuple(semantic_contract.StableIdentityEntry(state.path, None) for state in (*shown, *hidden))),
+        prior_claims=prior_claims.PriorClaims(
+            tmp_path, False, [("Knowledge Base/Notes/Old harbour.md", f"{folder}/harbour.md", "Old harbour")]),
+    )
+    corpus = replace(corpus, writer_visibility=lambda path: not path.startswith("Knowledge Base/Private/"))
+    view = semantic_contract.relations_in_view(corpus, corpus.writer_visibility)
+    for page in shown:
+        assert semantic_contract.writer_view_relations(page, corpus) == (
+            semantic_contract.writer_view_relations(page, corpus, view=view))
+    outbound, inbound, _visible = semantic_contract.writer_view_relations(shown[0], corpus)
+    linked = sorted((fact.authored_path[-4], fact.raw_target) for fact in (*outbound, *inbound) if fact.authored_path != shown[0].path)
+    assert linked == [
+        ("0", "Harbour tides"), ("0", "Harbour tides"), ("0", "Harbour tides"), ("1", "Old harbour"),
+        ("1", "harbour#Observations"), ("2", "HARBOUR|the tides"), ("2", f"{folder}/harbour#^rule"), ("3", "harbour"),
+    ]
+
+
+def test_an_edit_beside_hidden_pages_resolves_only_the_links_that_can_reach_the_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each page that linked to the edited page had all its other relations resolved again, for both sides of the edit."""
+    from dataclasses import replace
+
+    from evermatter import vault
+
+    resolved: list[str] = []
+    resolve = semantic_contract._resolve_target
+
+    def counting(root, raw_target, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        resolved.append(raw_target)
+        return resolve(root, raw_target, *args, **kwargs)
+
+    monkeypatch.setattr(semantic_contract, "_resolve_target", counting)
+    folder, hidden = "Knowledge Base/Notes/Insights", "Knowledge Base/Private/page.md"
+    monkeypatch.setattr(vault, "writer_link_visibility", lambda _root: lambda path: path != hidden)
+
+    def work(pages: int, others: int) -> int:
+        linkers = [
+            _state(tmp_path, f"{folder}/page-{at:02d}.md", _source(title=f"Page {at:02d}", body=_OBS + "## Relations\n"
+                   "- supports [[Target]]\n" + "".join(f"- supports [[Other {at} {n}]]\n" for n in range(others))))
+            for at in range(pages)
+        ]
+        rest = [*linkers, _state(tmp_path, hidden, _source(title="Target"))]
+        before = _target(tmp_path)
+        after = _state(tmp_path, before.path, _source(title="Target", page_type="pattern", body=_OBS + "One more line.\n"))
+        sides = [replace(_corpus(tmp_path, page, *rest), writer_visibility=lambda path: path != hidden) for page in (before, after)]
+        resolved.clear()
+        result = semantic_contract.evaluate(
+            before=before, after=after, operation="edit", mode="precommit", before_contracts=_contracts(),
+            after_contracts=_contracts(), before_corpus=sides[0], after_corpus=sides[1],
+        )
+        assert result.relation_disposition.satisfied
+        return len(resolved)
+
+    few, more, bare = work(4, 10), work(8, 10), work(4, 0)
+    assert few == bare, (few, bare)
+    assert more == 2 * few, (few, more)
+
+
 def test_a_restricted_writers_links_resolve_over_one_resolver_however_many_pages_it_judges(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

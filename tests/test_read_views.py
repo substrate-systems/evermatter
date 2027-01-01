@@ -824,3 +824,130 @@ def test_a_view_create_commits_a_vault_type_under_activated_vocabulary_authority
         assert "draft_token" in preview, preview
         created = guarded_notes.op_create_guarded_note(activated_vault, **_commit_of(arguments, preview))
     assert created["path"].startswith("Knowledge Base/Notes/Harbour Positions/"), created
+
+
+
+def test_a_search_under_the_view_returns_the_statements_of_inside_pages_only(vault, warm_managed_cell):
+    """A statement's own address was judged as a file path, which no scope holds, so every statement hit was lost and
+    the first line of the answer still counted it."""
+    pages = {"Knowledge Base/Notes/Insights/harbour-tides.md": "1" * 32,
+             "Knowledge Base/Notes/Patterns/harbour-tides-outside.md": "2" * 32}
+    for path, identity in pages.items():
+        page = vault / path
+        page.write_text(
+            f"---\ntype: {'insight' if 'Insights' in path else 'pattern'}\ntitle: {page.stem}\nstatus: active\n"
+            f"exomem_id: {identity[:8]}-{identity[:4]}-4{identity[:3]}-8{identity[:3]}-{identity[:12]}\n---\n\n# {page.stem}\n\n{TEXT}"
+            + ("" if "Insights" in path else "\n- [finding] The zebra crossing floods at noon.\n"), encoding="utf-8")
+    _declare(vault)
+    warm_managed_cell(vault)
+
+    async def scenario(call):
+        return [(await call("search_memory", {
+            "query": query, "detail": "full", "options": {"categories": ["finding"]}}, view=view))[0]
+            for query, view in (("harbour tide table shifts", None), ("harbour tide table shifts", VIEW),
+                                ("zebra crossing floods", None), ("zebra crossing floods", VIEW))]
+
+    full, viewed, elsewhere, nothing = _serve(scenario)
+    inside, outside = pages
+    assert [hit["parent_path"] for hit in full["hits"]] == [inside, outside]
+    # The same hit, ranked as if the outside page were absent, and a first line that counts what it returns.
+    assert [{**hit, "signals": None} for hit in viewed["hits"]] == [{**full["hits"][0], "signals": None}]
+    assert viewed["user_summary"] == "Found 1 match."
+    assert "outside" not in json.dumps(viewed) and "22222222" not in json.dumps(viewed)
+    assert outside in {hit["parent_path"] for hit in elsewhere["hits"]}
+    assert (nothing["hits"], nothing["user_summary"]) == ([], "Found no matches.")
+
+
+@pytest.mark.parametrize(("identity", "name"), [
+    ("no-id", "harbour-tides"), ("shared-id", "harbour-tides"), ("no-id", "harbour#1-tides"), ("no-id", "harbour#1#2-tides")])
+def test_a_statement_hit_stays_whether_or_not_a_withheld_page_shares_its_address(vault, warm_managed_cell, identity, name):
+    """The address of a statement on a page with no id is a path, and one id can stand in two pages. The release check
+    dropped both hits after the search had counted them, and the second only while the outside page was there. The name of
+    a page can hold the sign that starts the statement's part of the address, and the outside page the name before it."""
+    _declare(vault)
+    scope = vault / SCOPES / "memory.yaml"
+    scope.write_text(scope.read_text(encoding="utf-8").replace(
+        'paths: ["Notes/Insights/**"]', "tags: [harbour]"), encoding="utf-8")
+    held = "" if identity == "no-id" else "exomem_id: 33333333-3333-4333-8333-333333333333\n"
+    inside = f"Knowledge Base/Notes/Insights/{name}.md"
+    outside = (f"Knowledge Base/Notes/Insights/{name.partition('#')[0]}.md" if "#" in name
+               else "Knowledge Base/Notes/Patterns/harbour-tides-outside.md")
+    for path, kind, tag in ((inside, "insight", "harbour"), (outside, "pattern", "quarry")):
+        (vault / path).write_text(
+            f"---\ntype: {kind}\ntitle: {Path(path).stem}\nstatus: active\ntags: [{tag}]\n{held}---\n\n"
+            f"# {Path(path).stem}\n\n{TEXT}", encoding="utf-8")
+    find = {"query": "harbour tide table shifts", "detail": "full", "options": {"categories": ["finding"]}}
+
+    def viewed() -> dict:
+        warm_managed_cell(vault)
+
+        async def scenario(call):
+            return (await call("search_memory", find))[0]
+
+        return _serve(scenario)
+
+    beside = viewed()
+    (vault / outside).unlink()
+    alone = viewed()
+    assert [hit["parent_path"] for hit in beside["hits"]] == [inside]
+    assert beside["user_summary"] == "Found 1 match."
+    # A score can still differ, because the index counts every page; the answer names nothing of the outside page.
+    for reply in (beside, alone):
+        for hit in reply["hits"]:
+            hit.pop("signals", None)
+    assert beside == alone
+
+
+def test_the_first_line_of_a_search_counts_the_hits_that_the_release_check_leaves(vault):
+    """The count was taken first, so a hit that the check then dropped told the caller that something is withheld."""
+    _declare(vault)
+    found = {"hits": [{"path": INSIDE}, {"path": OUTSIDE}]}
+    owner = principal.owner_principal(surface="mcp")
+    for who, count in ((owner, "2 matches"), (owner.with_read_view(VIEW), "1 match")):
+        with principal.request_scope(who):
+            reply = egress.postfilter(
+                "ask_memory", commands._agent_search_reply(found, internals=False, vault_root=vault), vault)
+        assert (len(reply["hits"]), reply["user_summary"]) == (int(count[0]), f"Found {count}.")
+
+
+def test_a_page_with_a_number_sign_in_its_name_is_no_statement_of_another_page(vault):
+    """The part before the sign can name an open page. The whole name is a page of its own, so its own text decides."""
+    _declare(vault)
+    scope = vault / SCOPES / "memory.yaml"
+    scope.write_text(scope.read_text(encoding="utf-8").replace(
+        'paths: ["Notes/Insights/**"]', "tags: [harbour]"), encoding="utf-8")
+    inside = "Knowledge Base/Notes/Insights/harbour-tides.md"
+    outside = f"{inside}#draft.md"
+    for path, tag in ((inside, "harbour"), (outside, "quarry")):
+        (vault / path).write_text(
+            f"---\ntype: insight\ntitle: Tides\nstatus: active\ntags: [{tag}]\n---\n\n# Tides\n\n{TEXT}", encoding="utf-8")
+    statement = f"{inside}#crew"
+    with principal.request_scope(principal.owner_principal(surface="mcp").with_read_view(VIEW)):
+        reply = egress.postfilter(
+            "ask_memory", {"hits": [{"path": path} for path in (inside, outside, statement)]}, vault)
+    assert [hit["path"] for hit in reply["hits"]] == [inside, statement]
+
+
+def test_the_addresses_of_one_reply_are_looked_up_together(vault, monkeypatch):
+    """Each lookup of an id can read every page of the vault, so a lookup for each hit grows with the hits."""
+    from evermatter import memory_refs
+
+    _declare(vault)
+    ids = [f"{number:08d}-1111-4111-8111-111111111111" for number in range(12)]
+    for number, identity in enumerate(ids):
+        (vault / f"Knowledge Base/Notes/Insights/tide-{number}.md").write_text(
+            f"---\ntype: insight\nstatus: active\nexomem_id: {identity}\n---\n\n# Tide {number}\n\n{TEXT}", encoding="utf-8")
+    lookups = []
+    find = memory_refs.paths_for_ids_read_only
+    monkeypatch.setattr(memory_refs, "paths_for_ids_read_only",
+                        lambda root, asked, **options: lookups.append(set(asked)) or find(root, asked, **options))
+    counts = {}
+    for size in (2, 12):
+        hits = [{"path": f"Knowledge Base/Notes/Insights/tide-{number}.md",
+                 "unit_ref": f"{memory_refs.memory_ref(ids[number])}#crew"} for number in range(size)]
+        with principal.request_scope(principal.owner_principal(surface="mcp").with_read_view(VIEW)):
+            reply = egress.postfilter("ask_memory", {"hits": hits}, vault)
+        assert len(reply["hits"]) == size
+        counts[size] = len(lookups)
+        lookups.clear()
+    assert counts[2] == counts[12] == 1, counts

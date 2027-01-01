@@ -896,7 +896,12 @@ class _Publisher:
                     )
                 self.record(leaf, installed.identity, parent=parent)
 
-    def open_workspace(self, pending, *, create=False):
+    def open_workspace(self, pending, *, create=False, recovery=False):
+        """Hold the intent's workspace, or leave none held when the directory is missing.
+
+        ``recovery``: a restored vault holds the same files under new inodes, so another directory at the
+        recorded name is taken over. `resolve` proves each file in it by content before it uses or removes one.
+        """
         self.check()
         self.workspace_relative = self.relative / pending["workspace_leaf"]
         if create:
@@ -909,12 +914,13 @@ class _Publisher:
         self.workspace = result.require()
         identity = self.workspace.identity
         recorded = pending["workspace_identity"]
-        if identity.device != self.parent.identity.device or (
-            recorded is not None
-            and not held_fs._same_file_identity(identity, held_fs.StableIdentity(**recorded))
-        ):
+        same = recorded is None or held_fs._same_file_identity(identity, held_fs.StableIdentity(**recorded))
+        if identity.device != self.parent.identity.device or not same and not recovery:
             raise _Retry("publication workspace identity changed")
-        if recorded is None:
+        if not same:
+            pending["workspace_identity"] = asdict(identity)
+            self.bookkeeping({_PENDING: _json(pending)})
+        elif recorded is None:
             if set(self.filesystem.iter_names(self.workspace)):
                 raise _Retry("unrecorded publication workspace is not empty")
             self.flush()
@@ -1095,7 +1101,7 @@ class _Publisher:
                 )
             return None
         if self.workspace is None:
-            self.open_workspace(pending)
+            self.open_workspace(pending, recovery=True)
         predecessor, _ = self.published()
         aside_leaf = f".exomem-collection-replica-aside-{pending['token']}"
         target_leaf = connection.STORE_FILENAME
@@ -1437,7 +1443,9 @@ class _Publisher:
         return child
 
     def displaced_predecessor_matches(self, pending, expected):
-        """During a ready swap the predecessor may occupy the operation's aside."""
+        """During a ready swap the predecessor may occupy the operation's aside.
+
+        Its bytes prove it, not the directory's inode, which a restore replaces."""
         if pending is None or pending["phase"] != "ready":
             return False
         relative = self.relative / pending["workspace_leaf"]
@@ -1445,10 +1453,6 @@ class _Publisher:
         if workspace is None:
             return False
         with workspace:
-            if not held_fs._same_file_identity(
-                workspace.identity, held_fs.StableIdentity(**pending["workspace_identity"])
-            ):
-                return False
             self.workspace = workspace
             try:
                 aside = self.file(f".exomem-collection-replica-aside-{pending['token']}",

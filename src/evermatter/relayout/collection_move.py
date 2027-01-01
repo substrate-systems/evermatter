@@ -189,7 +189,9 @@ def plan_pointers(
     edits, _ = _scalars(root, before, data, target, _destination(before.storage.source, destination), destination, moved, restore)
     # The plan refuses here what the apply would: a rewritten declaration must read back as planned.
     repoint.prepare(path, data, links=(), pointers=(), scalars=edits, restore=restore)
-    return [PointerEdit(path, ".".join(map(str, edit.locator)), edit.old, edit.new) for edit in edits]
+    return [
+        PointerEdit(path, ".".join(map(str, edit.locator)), edit.old, edit.new, locator=edit.locator) for edit in edits
+    ]
 
 
 def rendered_histories(root: Path, managed: kbdir.Managed, paths: Iterable[str]) -> frozenset[str]:

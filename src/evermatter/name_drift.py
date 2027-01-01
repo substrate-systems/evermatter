@@ -122,7 +122,8 @@ def judge(
     current = PurePosixPath(rel_path).name
     shown = title or ""
     try:
-        if relocate.title_stem(vault_root, rel_path, note_type, title) is None:
+        # `planned_path` refuses a title that the caller does not read in full, whether or not it can name a file.
+        if not names.hides_part_of(title) and relocate.title_stem(vault_root, rel_path, note_type, title) is None:
             return Page(rel_path, NO_USABLE_TITLE, shown, current)
         target = relocate.planned_path(
             vault_root, rel_path, note_type, title, names, identity=identity

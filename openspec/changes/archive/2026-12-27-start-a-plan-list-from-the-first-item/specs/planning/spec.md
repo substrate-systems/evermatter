@@ -1,46 +1,5 @@
 ## ADDED Requirements
 
-### Requirement: A stated commitment is saved where the agenda reads it
-
-The served capture rule SHALL tell the agent to save what the person commits to with the commitment `committed`, and to invent no date, horizon or parent. An idea that the person does not commit to SHALL NOT get that value. The hint of an empty plan inventory SHALL tell the agent to declare `follow_up.vault_owner_default: true`, and the date fields `window_start` and `window_end`, in the plan collection that it starts. No release SHALL change the commitment of a stored item.
-
-#### Scenario: A promise in passing reaches the agenda
-- **WHEN** a store vault has no plan collection, capture is silent, and the person says "I still owe Iona a call about the keys"
-- **THEN** the agent saves the item as a committed candidate in the inbox, with no parent and no date
-- **AND** the agenda of a later conversation counts it under `agreed_undated`, and does not count the new plan as one without dates
-
-#### Scenario: An old inbox stays out of the agenda
-- **WHEN** a plan holds uncommitted, undated items in the inbox from before this rule
-- **THEN** the agenda counts none of them under `agreed_undated`
-
-#### Scenario: An idea stays out of the agenda
-- **WHEN** the person asks to keep an idea that they do not commit to
-- **THEN** the item keeps the commitment `uncommitted`, and the agenda does not count it under `agreed_undated`
-
-#### Scenario: An existing plan does not say whose items it holds
-- **WHEN** the agent saves a stated commitment in an existing plan whose `follow_up` names no owner
-- **THEN** the agent leaves the plan's declaration as it is, and the agenda asks the person once whose items the plan holds
-
-#### Scenario: The first plan collection is an explicit create
-- **WHEN** an agent creates the vault's first plan collection under silent `proactive_capture`
-- **THEN** that call is the explicit `create` that Planning's opt-in requires, and no existing note, task file or Record changes
-
-### Requirement: An empty plan inventory says only what the caller may know
-
-An empty plan inventory SHALL give the hint for the first plan collection, with the state `no_planning_collection`, only to a caller who may read the agenda. It SHALL do so only when every manifest was read. Every other caller SHALL get one fixed text: this connection cannot tell whether a plan collection exists, create none unasked, ask the person. That reply SHALL be the same when a plan is withheld and when none exists.
-
-#### Scenario: The owner's vault has no plan
-- **WHEN** the owner with unrestricted access reads the plan inventory of a vault without a plan, and every manifest was read
-- **THEN** the reply carries `no_planning_collection` and the hint
-
-#### Scenario: A withheld plan is not disclosed
-- **WHEN** a caller with restricted access reads the inventory of a vault whose only plan is withheld from them
-- **THEN** the reply carries the fixed text and no hint, and its bytes equal the reply for a vault without a plan
-
-#### Scenario: A manifest could not be read
-- **WHEN** the owner reads an inventory that lists no plan and names an unreadable manifest
-- **THEN** the reply carries neither `no_planning_collection` nor the hint
-
 ### Requirement: A committed inbox item is readable before any text asks for it
 
 No served text SHALL ask for a committed inbox item before a release after the floor. The rollback floor is the first release that accepts both such an item and a completed item with any commitment and horizon. It SHALL query, complete and cancel every item that the later release saves. `docs/release.md` SHALL name the floor and both kinds of item. No release SHALL rewrite stored items for a rollback.

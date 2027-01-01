@@ -94,10 +94,12 @@ def _resolve_pointers(
 ) -> list[ScalarEdit]:
     resolved: dict[Locator, ScalarEdit] = {}
     for edit in edits:
-        locators = (
-            [key for key, (value, _, _) in spans.items() if key and key[0] == INGESTED_INTO and value == edit.old]
-            if edit.field == INGESTED_INTO else [tuple(edit.field.split("."))]
-        )
+        if edit.locator is not None:
+            locators = [edit.locator] if edit.locator in spans else []
+        elif edit.field == INGESTED_INTO:
+            locators = [key for key, (value, _, _) in spans.items() if key and key[0] == INGESTED_INTO and value == edit.old]
+        else:
+            locators = [key for key in spans if ".".join(map(str, key)) == edit.field]
         if not locators:
             raise _changed(path)
         for locator in locators:
@@ -238,6 +240,19 @@ def recorded_scalars(audit: dict, previous: str | None) -> dict[Locator, TextEdi
         return {}
     positions = audit.get("scalar_positions", {}).get(previous, ())
     return scalar_edits(positions, audit["inverse_edits"][previous]) if positions else {}
+
+
+def recorded_values(audit: dict, previous: str | None) -> dict[Locator, tuple[str, str]]:
+    """Each value that the recorded move changed, by its place: as it left it, and as it was before."""
+    values = {}
+    for locator, edit in recorded_scalars(audit, previous).items():
+        try:
+            after, before = (vault.yaml.safe_load(text) for text in (edit.old, edit.new))
+        except vault.yaml.YAMLError:
+            continue
+        if isinstance(after, str) and isinstance(before, str):
+            values[locator] = after, before
+    return values
 
 
 def restored_values(data: bytes, restore: Mapping[Locator, TextEdit]) -> dict[Locator, str]:

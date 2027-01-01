@@ -364,7 +364,9 @@ def _grok_prompt(
     return event
 
 
-def _grok_stop(*, reason: str = "end_turn", active: bool = False, message: str | None = SUBSTANTIVE) -> dict:
+def _grok_stop(
+    *, reason: str = "end_turn", active: bool = False, message: str | None = SUBSTANTIVE, subagent: str | None = None,
+) -> dict:
     """`HookPayload::Stop` in its envelope."""
     event = {
         "hookEventName": "stop",
@@ -375,6 +377,8 @@ def _grok_stop(*, reason: str = "end_turn", active: bool = False, message: str |
     }
     if message is not None:
         event["lastAssistantMessage"] = message
+    if subagent is not None:
+        event["subagentType"] = subagent
     return event
 
 
@@ -408,6 +412,12 @@ def grok(maximal: dict[str, float], monkeypatch: pytest.MonkeyPatch, capsys: pyt
 
 def _is_capture_reminder(reply: dict | None) -> bool:
     return bool(reply) and reply["reason"].startswith("[Evermatter capture check]")
+
+
+def test_the_end_of_a_grok_helper_is_not_asked_for_a_save(grok: Grok) -> None:
+    """A helper reports to the turn that started it. Asked itself, it would save beside that turn, or repeat its report."""
+    assert grok.stop(subagent="general-purpose") is None
+    assert _is_capture_reminder(grok.stop())
 
 
 def test_a_grok_save_is_counted_by_the_stop_hook(

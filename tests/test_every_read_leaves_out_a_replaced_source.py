@@ -81,7 +81,7 @@ CANNOT_ANSWER_HERE = {
         "manage_memory_file:validate-classify", "manage_memory_file:validate-create", "manage_memory_file:validate-move",
         "maintain_memory:curation-preview", "maintain_memory:curation-work-item", "observe_memory:observation",
         "observe_memory:validate-assess", "observe_memory:validate-embed", "observe_memory:validate-move",
-        "observe_memory:validate-supersede",
+        "observe_memory:validate-remove", "observe_memory:validate-supersede",
     },
 }
 #: Reads that named the page before it was replaced. Without them the silence afterwards would prove little.
