@@ -885,7 +885,13 @@ coordinator of its own. Each Evermatter process that opens the vault serves the 
 the lease to each other when a request needs it. A product backup carries that database with the store. A copy of
 the vault folder does not. Set the variables below only for a service that you want to run under a coordinator
 you manage. If the vault already has its own database, start your coordinator over that file and keep its vault
-identifier. Evermatter refuses with `VAULT_STORE_OTHER_COORDINATOR` if it cannot verify both.
+identifier: `evermatter lease status` prints both. Evermatter refuses with `VAULT_STORE_OTHER_COORDINATOR` if it
+cannot verify both. Then set the variables for every process that opens the vault, each chat app's server too. A
+process without them asks for the lease in a way that a service under your coordinator does not answer.
+
+With the vault's own coordinator, a save that meets another open chat waits for that chat's requests, usually for
+about one second. After a chat or a command was killed, the next save waits until its lease lapses. No request waits
+longer than 15 seconds: it then says that another process has the vault, and it can be sent again.
 
 One managed service can use the included coordinator locally for collection
 store admission. Set the explicit single-host topology in that service's
@@ -1395,6 +1401,19 @@ that you do not want, or avoid the second file before you roll back: give the fi
 service until it has taken the rename in, then stop it.
 
 Check for `mode=file` before starting the service again.
+
+To go back to release 0.267.0 with a vault that has its own lease coordinator, keep the vault in the store. That
+release knows no such coordinator and refuses the vault with `COLLECTION_STORE_COORDINATION_REQUIRED` until you run
+one for it:
+
+1. Before the downgrade, run `evermatter lease status` with `EVERMATTER_VAULT_PATH` set. Note the database and the
+   vault identifier.
+2. Close every chat and command that uses the vault, then install the older release.
+3. Run its coordinator with `EVERMATTER_LEASE_COORDINATOR_DB` set to that database, and set the variables of
+   "Single-host writer lease" above, with that vault identifier, for every process that opens the vault.
+
+Pages, Records and Planning then work there, and a later release accepts the same settings. A rollback to files is no
+way back to 0.267.0 for such a vault: its Records and Planning collections stay in the store.
 
 Migration refuses with `VAULT_STORE_SOURCE_ERASURE_IN_USE` while
 `EVERMATTER_SOURCE_ERASURE_POLICY` in its environment enables source erasure, or an

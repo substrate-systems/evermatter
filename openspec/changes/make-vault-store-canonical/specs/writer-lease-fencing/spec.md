@@ -174,7 +174,7 @@ A vault in store mode keeps its pages in the collection store, whose capability 
 
 ### Requirement: A new local vault has its own coordinator
 
-On Linux, the commands that create a vault for a person SHALL create it in store mode without a lease setting. Only they SHALL make the vault's coordinator database, in its state directory, with a random vault identifier that the store fence records. Each local process that opens the vault, also a one-off command or the terminal UI, SHALL serve that database on loopback and serve the store. A process whose environment names a coordinator SHALL start none.
+On Linux, the commands that create a vault for a person SHALL create it in store mode without a lease setting. Only they, and the owner's release of a store claim, SHALL make the vault's coordinator database, in its state directory, with a random vault identifier that the store fence records. Each local process that opens the vault SHALL serve that database on loopback and serve the store. A process whose environment names a coordinator SHALL start none.
 
 #### Scenario: A new vault without lease settings
 
@@ -197,9 +197,51 @@ On Linux, the commands that create a vault for a person SHALL create it in store
 - **THEN** the service refuses to start with `VAULT_STORE_OTHER_COORDINATOR`, which names the database and the vault identifier to use
 - **AND** no vault byte changes
 
+#### Scenario: A creating command ends before the vault is in the store
+
+- **WHEN** `evermatter init` is killed after it made the coordinator database, and the person runs it again
+- **THEN** it refuses and names one command, and that command puts the vault in the store under the same vault identifier
+
+#### Scenario: One lease database serves several vaults
+
+- **WHEN** a lease database holds the store fences of several vaults
+- **THEN** a process answers for the vault that the database was made for, or else for the configured vault identifier
+- **AND** where neither decides, it refuses and names the identifiers
+
+### Requirement: A vault with its own coordinator follows its folder
+
+The coordinator database SHALL record the folder that the vault was last opened in. A process that finds a folder whose store claim belongs to another state directory of the same computer SHALL take that state over only when it is the only one with the claim, its recorded folder no longer holds this vault, no process holds its lease, and its store is whole. Otherwise it SHALL refuse and name the owner's command that releases the claim.
+
+#### Scenario: The vault's folder is renamed
+
+- **WHEN** a person renames or moves the vault's folder on one computer and opens it in its new place
+- **THEN** it opens as before, with its pages, Records and Planning collections
+- **AND** the next process finishes a takeover that a kill interrupted
+
+#### Scenario: The vault's folder is copied
+
+- **WHEN** a person opens a copy while the first folder still holds the vault, or opens it on a computer without its state
+- **THEN** the copy is refused, and the named command makes it a vault of its own without a coordinator setting
+- **AND** the refusal says that the pages are in the Markdown files
+- **AND** the first vault keeps its store, and the copy's Records and Planning collections can be used
+
+### Requirement: The vault's folder and its store agree without a server
+
+Each process that saves to such a vault SHALL write the committed pages into the vault's folder before it ends, and the terminal UI soon after each save. Before a process reads or saves, it SHALL take in what a person edited by hand while no process ran. Pages that a killed process did not write SHALL be written by the next process of any kind.
+
+#### Scenario: A command saves and ends
+
+- **WHEN** a one-off command saves a page and no server runs
+- **THEN** the page's file is in the folder when the command ends
+
+#### Scenario: A file is edited while nothing runs
+
+- **WHEN** a person edits a page's file and then asks for that page
+- **THEN** the answer has the edit
+
 ### Requirement: Processes that share a vault's own coordinator pass the lease on request
 
-Processes that open a vault through its own coordinator SHALL ask each other for the writer lease when a request needs it. The holder SHALL release it between requests, never while a request of its own runs, and SHALL keep it while no process asks. A request that does not get the lease in its wait SHALL refuse as retryable and keep the person's input. A configured install and a Cloud cell SHALL keep their exclusive holder.
+Processes that open a vault through its own coordinator SHALL ask each other for the writer lease when a request needs it. The holder SHALL release it between requests, never while a request of its own runs, and SHALL keep it while no process asks. A request that only reads pages SHALL answer without taking the lease. A request that does not get the lease in its wait SHALL refuse as retryable and keep the person's input. A configured install and a Cloud cell SHALL keep their exclusive holder.
 
 #### Scenario: Two open chats save
 

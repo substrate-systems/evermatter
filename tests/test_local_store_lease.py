@@ -402,14 +402,16 @@ def test_a_vault_without_a_fence_of_its_own_embeds_nothing(clean):
 def test_the_owners_commands_find_the_coordinator_of_the_vault_that_they_name(clean, tmp_path, monkeypatch, capsys):
     """Defect: on such a vault the export preview always refused, `lease status` said that nothing is configured, and
     a move under another vault's path asked for a lease id that the person never had."""
-    _new_vault(clean)
+    own = _new_vault(clean)
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(clean))
 
     assert cli._collections_main(["export", "--dry-run", "--vault", str(clean)]) == 0
     assert '"verdict": "exportable"' in capsys.readouterr().out
     embedded_lease.reset_local_for_tests()
     assert cli._lease_main(["status"]) == 0
-    assert "coordinator_healthy: True" in capsys.readouterr().out
+    status = capsys.readouterr().out
+    assert "coordinator_healthy: True" in status
+    assert f"vault_id: {own}" in status and str(embedded_lease.database_path(clean)) in status
     embedded_lease.reset_local_for_tests()
     assert cli._lease_main(["release", "--yes"]) == 1
     assert "of its own" in capsys.readouterr().err

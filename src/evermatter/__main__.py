@@ -3639,6 +3639,8 @@ def _lease_main(argv: list[str]) -> int:
             return 1
         embedded_lease.embed_local(Path(vault))
         config = writer_lease.LeaseConfig.from_env()
+        if not args.json:  # what an owner needs who runs a coordinator over this database
+            print(f"database: {embedded_lease.database_path(Path(vault))}\nvault_id: {config.vault_id}")
     if not config.enabled:
         _lease_print_error(
             "writer-lease coordination is not configured (EVERMATTER_WRITER_LEASE_URL unset).",
