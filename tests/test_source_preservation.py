@@ -187,6 +187,24 @@ def test_headerless_csv_cannot_publish_first_record_as_field_names(vault):
     assert "Observed columns: 2" in page
 
 
+@pytest.mark.parametrize("filename, data, whole", [
+    ("small.csv", b"name,note\nheron,grey\n", True),
+    ("small.json", b'[{"name": "heron"}, {"name": "tern"}]', True),
+    ("long-value.csv", b"name,note\nheron," + b"grey " * 200 + b"\n", False),
+    ("many-rows.csv", b"name,note\n" + b"heron,grey\n" * 9000, False),
+    ("many-rows.json", json.dumps([{"name": "heron", "note": "grey"}] * 3000).encode(), False),
+    ("huge.csv", b"name\n" + b"heron\n" * 200_000, False),
+], ids=["a small table", "a small list", "a long value", "many rows", "a long list", "a file over the bound"])
+def test_a_card_says_when_a_search_does_not_see_all_of_the_file(filename, data, whole):
+    """Defect: a person's table is saved, a search for one of its later rows finds nothing, and nobody is told that the
+    search never looked there."""
+    from evermatter.source_inspection import inspect_source
+
+    card = inspect_source(io.BytesIO(data), filename=filename, size=len(data))
+
+    assert ("does not look into all of this file" in card.body) is not whole
+
+
 def test_literal_preview_cannot_create_graph_relationships(vault):
     from evermatter.vault import find_body_wikilinks
 
