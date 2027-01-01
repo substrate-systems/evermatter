@@ -290,7 +290,7 @@ def page_answer(vault_root: Path, token: object, *, on: str) -> upload_page.Answ
     try:
         page = None if secret is None else read_page(vault_root, secret)
     except (OSError, ValueError):
-        return upload_page.answer("unknown", on=on)
+        return upload_page.no_answer() if on == "read" else upload_page.answer("unknown", on=on)
     if page is None:
         return upload_page.answer("ended", on=on)
     who = page["principal"]
@@ -299,6 +299,8 @@ def page_answer(vault_root: Path, token: object, *, on: str) -> upload_page.Answ
     with principal.request_scope(who):
         status = _current_status(vault_root, page["status"])
     if status["state"] == "not_found" and _status_is_there(vault_root, page["status"]):
+        if on == "read":
+            return upload_page.no_answer()
         status = {"state": "unknown"}
     elif status["state"] == "unknown" and status.get("arrived"):
         # The save runs, or its answer was lost and the file's status settles by itself: every byte is here.
@@ -310,7 +312,7 @@ def page_answer(vault_root: Path, token: object, *, on: str) -> upload_page.Answ
     try:
         _require_page_login(vault_root, who, auth_sessions.origin_login_state_sync(who))
     except SourceOriginBusy:
-        return upload_page.answer("unknown" if on == "read" else "busy", on=on)
+        return upload_page.no_answer() if on == "read" else upload_page.answer("busy", on=on)
     except ValueError:
         return upload_page.answer("ended", on=on)
     return found
@@ -1649,6 +1651,17 @@ def prepare_upload(
             request_origin = cloud_origin.current()
             route = request_origin.route if request_origin is not None else None
             page_pass = request_origin.page_pass if request_origin is not None else None
+        home = file_routes.home_url() if cloud else None
+        linked = bound and not resumable and (not cloud or cloud_origin.gives_link())
+        if bound_save is not None and not path and not linked:
+            # Nothing could ever send this file, so no upload opens and the person's own page is the way, also on a cell
+            # whose gateway has no upload route at all.
+            return {
+                "outcome": outcome_sentence("The file is not kept. The person can add it on their Home page."),
+                "next": [file_routes.no_send_step(lane, home=home)],
+                "diagnostics": {"lane": lane, "committed": False, "handoff_status": "no_upload"},
+            }
+        if cloud:
             if route is None:
                 raise _unavailable()
             endpoint = upload_endpoint(route.upload_url)
@@ -1660,15 +1673,6 @@ def prepare_upload(
         binding = held_uploads.principal_binding(who)
         if binding is None:
             raise _unavailable()
-        home = file_routes.home_url() if cloud else None
-        linked = bound and not resumable and (not cloud or page_pass is not None)
-        if bound_save is not None and not path and not linked:
-            # Nothing could ever send this file, so no upload opens and the person's own page is the way.
-            return {
-                "outcome": outcome_sentence("The file is not kept. The person can add it on their Home page."),
-                "next": [file_routes.no_send_step(lane, home=home)],
-                "diagnostics": {"lane": lane, "committed": False, "handoff_status": "no_upload"},
-            }
         if size_bytes is not None:
             from . import media_allowance, media_store
 

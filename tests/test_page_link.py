@@ -11,6 +11,8 @@ import asyncio
 import hashlib
 import json
 import logging
+import time
+from collections.abc import Iterable
 from contextlib import contextmanager
 
 import httpx
@@ -50,6 +52,10 @@ def _row(state: str, **kwargs) -> tuple[int, dict]:
     """The contract's own answer: the status and the whole body."""
     found = upload_page.answer(state, **{"on": "send", "max_bytes": LIMIT, **kwargs})
     return found.http, found.body()
+
+
+#: A read that found nothing out. The status tells the page so, since `unknown` with 200 speaks of a file that was sent.
+NO_ANSWER = (503, _row("unknown", on="read")[1])
 
 
 def _heard(response: httpx.Response) -> tuple[int, dict]:
@@ -115,7 +121,7 @@ def _later(monkeypatch, minutes: float):
         yield
 
 
-def _raw_send(env, token: str, messages: list[dict], *, length: int | None = None) -> tuple[int, dict]:
+def _raw_send(env, token: str, messages: Iterable[dict], *, length: int | None = None) -> tuple[int, dict]:
     """One request whose body messages the test writes itself, for a connection that breaks or falls silent."""
     headers = [(b"host", b"capture.example"), (b"authorization", b"Bearer " + token.encode()),
                (b"content-type", b"multipart/form-data; boundary=cut")]
@@ -312,9 +318,28 @@ def test_a_send_that_breaks_off_leaves_the_link_usable(upload_env, open_link, mo
 
     broken = _raw_send(upload_env, token, messages)
 
-    assert broken[1] == _row("not_saved", again=True, code=upload_page.UPLOAD_BROKEN_OFF, http=408)[1]
+    # Never 408: a browser sends the same request again by itself after it.
+    assert broken == _row("not_saved", again=True, code=upload_page.UPLOAD_BROKEN_OFF, http=400)
     assert _read(upload_env, token) == _row("not_saved", on="read", again=True, code=upload_page.UPLOAD_BROKEN_OFF)
     assert _page_send(upload_env, token) == _row("saved")
+
+
+def test_a_file_that_trickles_in_ends_with_the_longest_send(upload_env, open_link, monkeypatch):  # noqa: F811
+    # Failure caught: each byte began the silent minute again, so a sender could hold an upload without an end.
+    monkeypatch.setattr(upload_page, "LONGEST_SEND_SECONDS", 0.3)
+    _, token = open_link()
+
+    def trickle():
+        yield {"type": "http.request", "body": CUT, "more_body": True}
+        for _ in range(200):
+            time.sleep(0.01)
+            yield {"type": "http.request", "body": b"o", "more_body": True}
+        yield {"type": "http.request", "body": b"\r\n--cut--\r\n", "more_body": False}
+
+    assert _raw_send(upload_env, token, trickle()) == _row(
+        "not_saved", again=True, code=upload_page.UPLOAD_BROKEN_OFF, http=400)
+    assert _read(upload_env, token) == _row("not_saved", on="read", again=True, code=upload_page.UPLOAD_BROKEN_OFF)
+    assert not [path for path in upload_env[0].rglob("*") if path.is_file() and b"half of the pho" in path.read_bytes()]
 
 
 def test_a_ticket_send_that_breaks_off_says_so_and_stays_usable(upload_env):  # noqa: F811
@@ -324,7 +349,7 @@ def test_a_ticket_send_that_breaks_off_says_so_and_stays_usable(upload_env):  # 
     status, body = _raw_send(upload_env, _ticket(reply), [
         {"type": "http.request", "body": CUT, "more_body": True}, {"type": "http.disconnect"}])
 
-    assert (status, body["code"]) == (408, upload_page.UPLOAD_BROKEN_OFF)
+    assert (status, body["code"]) == (400, upload_page.UPLOAD_BROKEN_OFF)
     assert body["reason"].endswith(upload_handoff.RETRY_REMEDY)
     assert _status(upload_env, _status_name(reply))["last_refusal"] == upload_page.UPLOAD_BROKEN_OFF
     assert _send(upload_env, _ticket(reply), PHOTO, "photo.jpg").status_code == 201
@@ -416,7 +441,7 @@ def test_a_page_record_that_cannot_be_read_denies_nothing(upload_env):  # noqa: 
     (stored,) = store.glob("page-*.json")
     stored.write_text("{", encoding="utf-8")
 
-    assert _read(upload_env, token) == _row("unknown", on="read")
+    assert _read(upload_env, token) == NO_ANSWER
     assert _page_send(upload_env, token) == _row("unknown")
 
 
@@ -454,7 +479,7 @@ def test_a_login_that_cannot_be_checked_denies_nothing(upload_env, open_link, mo
         patch.setattr(auth_sessions, "origin_login_state", unreadable)
         patch.setattr(auth_sessions, "origin_login_state_sync", lambda *_a, **_k: auth_sessions.OriginLogin.UNREADABLE)
         assert _page_send(upload_env, token) == _row("busy")
-        assert _read(upload_env, token) == _row("unknown", on="read")
+        assert _read(upload_env, token) == NO_ANSWER
     assert _page_send(upload_env, token) == _row("saved")
 
 

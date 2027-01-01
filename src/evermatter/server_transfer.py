@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import mimetypes
 import os
 import secrets
@@ -1688,12 +1689,15 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
     by_page = ticket["by_page"]
     bound = upload_handoff.bound_to_save(ticket)
     name = upload_handoff.status_name_of(ticket["key"])
+    # A send by a link has the contract's whole time from its claim: the page and the gateway wait no longer, and a
+    # sender that lets a byte trickle in would hold the upload. The send of a ticket has no end of its own.
+    ends = asyncio.get_running_loop().time() + (upload_page.LONGEST_SEND_SECONDS if by_page else math.inf)
     try:
         if bound and name is not None:
             await run_in_threadpool(functools.partial(
                 upload_handoff.update_status, vault_root, name, state="arriving",
                 **({"by_link": True} if by_page else {})))
-        status, body, kept_nothing, headers = await _hold_ticket_upload(vault_root, request, ticket)
+        status, body, kept_nothing, headers = await _hold_ticket_upload(vault_root, request, ticket, ends=ends)
     except BaseException as error:
         # The claim spent the ticket, and the break may come after the save committed: the state is unknown.
         # A terminal status write waits for its lock until it lands, so it runs off the event loop.
@@ -1940,9 +1944,9 @@ def _saved_send_outcome(name: str, status: Mapping | None) -> dict | None:
 
 
 async def _hold_ticket_upload(
-    vault_root: Path, request: Request, ticket: dict,
+    vault_root: Path, request: Request, ticket: dict, *, ends: float,
 ) -> tuple[int, dict, bool, dict[str, str]]:
-    """The status, body, kept-nothing flag and headers of one claimed ticket's send.
+    """The status, body, kept-nothing flag and headers of one claimed ticket's send, whose last byte comes by `ends`.
 
     `kept_nothing` is set at every refusal the send can answer before its bytes were held, so the caller
     restores the ticket only for those, never for a failure after bytes arrived.
@@ -1966,8 +1970,12 @@ async def _hold_ticket_upload(
 
     async def bounded_receive():
         nonlocal received, cut
+        left = ends - asyncio.get_running_loop().time()
         try:
-            async with asyncio.timeout(upload_page.SILENT_SECONDS):
+            # The time that is over ends the send at once, also when the next bytes are here already.
+            if left <= 0:
+                raise TimeoutError
+            async with asyncio.timeout(min(upload_page.SILENT_SECONDS, left)):
                 message = await receive()
         except TimeoutError:
             raise ClientDisconnect from None
@@ -1998,7 +2006,7 @@ async def _hold_ticket_upload(
             if by_page:
                 if not hasattr(upload, "file"):
                     # The page always sends the file, so a form without one was cut on its way.
-                    return 400, broken_off, True, {}
+                    return upload_page.BROKEN_OFF_HTTP, broken_off, True, {}
                 if set(form) - {"file", "filename"} or any(len(form.getlist(field)) != 1 for field in form):
                     return 400, {"code": "INVALID_UPLOAD", "reason": "a link takes the file and its name alone"}, True, {}
                 if not upload.size:
@@ -2081,16 +2089,16 @@ async def _hold_ticket_upload(
                     return 201, saved, False, {}
         return 201, held, False, {}
     except ClientDisconnect:
-        return 408, broken_off, True, {}
+        return upload_page.BROKEN_OFF_HTTP, broken_off, True, {}
     except (MultiPartException, HTTPException):
         if cut:
             return 413, too_large, True, {}
-        return 413, broken_off if by_page else malformed, True, {}
+        return (upload_page.BROKEN_OFF_HTTP, broken_off, True, {}) if by_page else (413, malformed, True, {})
     except ValueError:
         if bytes_held:
             # The hold took the file when this broke: the outcome is unknown, never a size refusal.
             raise
-        return 413, broken_off if by_page else malformed, True, {}
+        return (upload_page.BROKEN_OFF_HTTP, broken_off, True, {}) if by_page else (413, malformed, True, {})
     except OpError as exc:
         if exc.code != media_capacity.UPLOAD_SPACE_BUSY:
             raise
@@ -2456,6 +2464,11 @@ def _read_only_answer(vault_root: Path, *, verified: bool) -> JSONResponse | Non
     return None
 
 
+def _log_unproved_page(what: str) -> None:
+    """Say that a page token came without the gateway's proof, which the person's page shows as a busy server only."""
+    log.warning("a page link's %s was refused: the gateway's proof for it is missing or not valid", what)
+
+
 def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
     """Register a Cloud cell's one byte route, which receives held-upload tickets from the gateway.
 
@@ -2476,6 +2489,7 @@ def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
         if by_page:
             if request_origin is None:
                 # Nothing was taken and nothing was looked up, so the answer is the same for every link.
+                _log_unproved_page("send")
                 return _page_response(upload_page.answer("busy", on="send"))
             with cloud_origin.bound(request_origin):
                 return await _page_send(vault_root, request, ticket)
@@ -2501,7 +2515,8 @@ def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
         request_origin = cloud_origin.verify_request(
             request.headers, ticket=token, ticket_purpose=upload_page.STATUS_PURPOSE)
         if request_origin is None:
-            return _page_response(upload_page.answer("unknown", on="read"))
+            _log_unproved_page("read")
+            return _page_response(upload_page.no_answer())
         with cloud_origin.bound(request_origin):
             return await _page_status(vault_root, token)
 
@@ -3618,7 +3633,7 @@ def register_transfer_routes(
             vault_root, request, session_max_bytes=session_max_bytes, source_lifecycle=source_lifecycle,
         )
 
-    @mcp_app.custom_route("/upload/send", methods=["GET"])
+    @mcp_app.custom_route(upload_page.PAGE_PATH, methods=["GET"])
     async def _upload_send_page(request: Request) -> HTMLResponse:
         # The page is the same bytes for every link: the token stays in the URL fragment, which no request carries.
         page = upload_send_page.render(upload_handoff.ticket_limit())

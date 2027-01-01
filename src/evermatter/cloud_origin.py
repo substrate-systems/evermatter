@@ -433,6 +433,12 @@ def current() -> RequestOrigin | None:
     return _current.get()
 
 
+def gives_link() -> bool:
+    """Whether the gateway sent with this request what a page link needs: a route for the file, and the page's pass."""
+    request_origin = current()
+    return request_origin is not None and request_origin.route is not None and request_origin.page_pass is not None
+
+
 #: The host of the client metadata address with which OpenAI's apps sign in.
 _OPENAI_CLIENT_HOST = "chatgpt.com"
 #: The names that the gateway gives to OpenAI's apps, for a login whose signed client is no such address.

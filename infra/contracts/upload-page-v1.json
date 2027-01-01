@@ -23,11 +23,16 @@
       20,
       40
     ],
-    "read_again_while_arriving": 60
+    "read_again_while_arriving": 60,
+    "read_again_without_an_answer": 60
   },
   "sends_that_keep_nothing": 5,
   "open_links_per_login": 16,
   "routes": {
+    "page": {
+      "method": "GET",
+      "path": "/upload/send"
+    },
     "send": {
       "method": "POST",
       "path": "/upload",
@@ -51,9 +56,25 @@
     "again",
     "max_bytes"
   ],
+  "limit_text": {
+    "rule": "A limit is a whole number of MB from 1,000,000 bytes, of KB from 1,000 bytes, and of bytes below that, rounded down, with a comma between thousands. 1 MB is 1,000,000 bytes and 1 KB is 1,000.",
+    "examples": {
+      "104857600": "104 MB",
+      "2500000000": "2,500 MB",
+      "999999": "999 KB",
+      "512": "512 bytes"
+    }
+  },
   "read_http": {
     "ended": 410,
+    "unknown_without_an_answer": 503,
     "every_other_state": 200
+  },
+  "send_http": {
+    "send_broken_off": 400,
+    "never": [
+      408
+    ]
   },
   "states": {
     "ready": [
@@ -63,6 +84,9 @@
         "text": "Pick the file. This link takes one file, up to {limit}.",
         "on": [
           "read"
+        ],
+        "fields": [
+          "max_bytes"
         ]
       }
     ],
@@ -107,6 +131,9 @@
         "on": [
           "send",
           "read"
+        ],
+        "fields": [
+          "max_bytes"
         ]
       },
       {
@@ -208,12 +235,26 @@
   "page_sentences": {
     "sensitive": "Cover any card number, security code or password before you send.",
     "give_up": "Whether it was saved is not known yet. Ask the assistant to check.",
-    "unknown_before_send": "This page cannot reach Evermatter right now. It tries again by itself.",
+    "unknown_before_send": "Evermatter can't be reached right now. This page tries again by itself.",
     "no_token": "Open the link from the chat again.",
     "no_picker": "If no file can be picked here, copy the link and open it in your phone's browser.",
     "copy": "Copy link",
     "send": "Send",
     "pick": "Pick a file",
     "sending": "Sending"
+  },
+  "page_rules": {
+    "another_link": "When the address gets another link, the page forgets the chosen file and what it shows of the earlier link, and starts again with a read of the new one.",
+    "stored_token": "The page keeps the token in the tab's session storage only while the link takes a file or its answer may still change. It removes the token at every answer whose again is false and whose state is not arriving, saving or unknown.",
+    "no_answer": "A read has no answer when no server is reached, when the time limit ends, when the body is not an answer of this file, and when unknown comes with an HTTP status of 500 or above. An unknown with status 200 speaks of a file that was sent, maybe by another tab.",
+    "before_a_send": "While this tab has sent no file, a read without an answer shows unknown_before_send. The page reads again at the times of read_again and after them each read_again_without_an_answer seconds, without an end. The form comes when a read answers ready.",
+    "after_a_send": "After a send, a read without an answer counts as unknown: the page shows that text, and give_up when the times of read_again are over.",
+    "large_file": "A read of an open link gives max_bytes. The page sends no larger file, and shows the text of too_large for it."
+  },
+  "page_headers": {
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff"
   }
 }

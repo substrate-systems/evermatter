@@ -21,7 +21,7 @@ from . import upload_page
 _SCRIPT = r"""
 const KEY = "evermatter-upload-page";
 const WAITING = ["arriving", "saving", "unknown"];
-const OVER = ["saved", "used", "ended"];
+const NOTHING = {...PAGE.unknown, away: true};
 const get = (id) => document.getElementById(id);
 const form = get("form"), file = get("file"), picked = get("picked"), send = get("send"), copy = get("copy");
 const link = get("link"), out = get("out");
@@ -36,36 +36,44 @@ const forget = () => { token = ""; try { sessionStorage.removeItem(KEY); } catch
 const show = (text, again = false) => { out.textContent = text; form.hidden = !again; };
 const wait = (seconds) => new Promise((done) => setTimeout(done, seconds * 1000));
 
-// One request with the token. No answer, or one that is not the page's own, says nothing about the file.
+// One request with the token. No answer, or one that is not the page's own, says nothing about the file, and neither does
+// an `unknown` that comes with a server's fault: `away` tells these apart from an `unknown` about a file that was sent.
 const ask = async (path, seconds, request = {}) => {
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), seconds * 1000);
   try {
     const headers = {Authorization: "Bearer " + token.replace(/[^!-~]/g, "?")};
-    const answer = await (await fetch(path, {...request, headers, signal: stop.signal})).json();
-    return typeof answer.state === "string" && typeof answer.text === "string" ? answer : PAGE.unknown;
+    const reply = await fetch(path, {...request, headers, signal: stop.signal});
+    const answer = await reply.json();
+    if (typeof answer.state !== "string" || typeof answer.text !== "string") return NOTHING;
+    return {...answer, away: answer.state === "unknown" && reply.status >= 500};
   } catch {
-    return PAGE.unknown;
+    return NOTHING;
   } finally {
     clearTimeout(timer);
   }
 };
 const read = () => ask("send/status", PAGE.silent);
 
-// Shows an answer, and reads again while it may still change: soon at first, then rarely while the file arrives.
+// Shows an answer, and reads again while it may still change: soon at first, then rarely while the file arrives. Before
+// any send it waits for a server without an end, since there is no file to speak of.
 const follow = async (answer, mine) => {
-  let total = 0, since = 0, before = "";
+  let total = 0, since = 0, before = "", idle = false;
   while (mine === turn) {
     if (!WAITING.includes(answer.state)) {
-      if (OVER.includes(answer.state)) forget();
+      if (answer.again !== true) forget();
       return show(answer.text, answer.again === true);
     }
+    const left = idle;
+    idle = answer.away === true && !sent;
+    if (left && !idle) total = since = 0;
     // The last byte starts the save, which gets the short waits for itself.
     if (before === "arriving" && answer.state !== "arriving") since = 0;
     before = answer.state;
-    const next = PAGE.again.find((at) => at > since) ?? (before === "arriving" ? since + PAGE.arriving : Infinity);
-    if (total + next - since > PAGE.longest) return show(PAGE.words.give_up);
-    show(before === "unknown" && !sent ? PAGE.words.unknown_before_send : answer.text);
+    const rarely = idle ? PAGE.idle : before === "arriving" ? PAGE.arriving : Infinity;
+    const next = PAGE.again.find((at) => at > since) ?? since + rarely;
+    if (!idle && total + next - since > PAGE.longest) return show(PAGE.words.give_up);
+    show(idle ? PAGE.words.unknown_before_send : answer.text);
     await wait(next - since);
     total += next - since;
     since = next;
@@ -78,7 +86,14 @@ const begin = async () => {
   try { given = decodeURIComponent(given); } catch {}
   if (given) {
     history.replaceState(null, "", location.pathname);
-    if (given !== token) { token = given; sent = false; }
+    if (given !== token) {
+      // Another link begins again: the file that was chosen for the earlier one must not go with this one.
+      token = given;
+      sent = false;
+      file.value = "";
+      file.onchange();
+      copy.textContent = PAGE.words.copy;
+    }
     keep();
   }
   const mine = ++turn;
@@ -165,6 +180,7 @@ def _script(max_bytes: int) -> str:
         "max_bytes": max_bytes,
         "again": times["read_again"],
         "arriving": times["read_again_while_arriving"],
+        "idle": times["read_again_without_an_answer"],
         "longest": upload_page.LONGEST_SEND_SECONDS,
         "silent": upload_page.SILENT_SECONDS,
     }
@@ -197,14 +213,13 @@ def render(max_bytes: int) -> SendPage:
 </form>
 <script>{script}</script>
 </html>""",
-        # The page runs only its own script and talks only to this server; nothing caches it or passes its address on.
+        # The page runs only its own script and talks only to this server; nothing caches it, passes its address on, or
+        # keeps a hold on its window from the page that opened it.
         headers={
             "Content-Security-Policy": (
                 f"default-src 'none'; script-src {_source(script)}; style-src {_source(_STYLE)}; connect-src 'self'; "
                 "form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
             ),
-            "Referrer-Policy": "no-referrer",
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
+            **upload_page.CONTRACT["page_headers"],
         },
     )

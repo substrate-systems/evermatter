@@ -151,11 +151,36 @@ def test_without_a_pass_there_is_no_link_and_an_empty_upload_opens_nothing(cell)
         assert reply["outcome"].startswith("The file is not kept.")
 
 
-def test_each_proof_takes_its_own_request_alone(cell):  # noqa: F811
+@pytest.mark.parametrize("sent", [{}, {upload_page.PASS_HEADER: PASS}], ids=["neither", "a-pass-alone"])
+def test_a_cell_without_an_upload_route_names_home_for_an_empty_upload(cell, sent):  # noqa: F811
+    # Failure caught: the save was refused as an unavailable handoff, which names no way to keep the file.
+    key, app, _ = cell
+    proof = {**{name: value for name, value in _mcp_origin(key, LOGIN_A).items() if not name.endswith("-route")}, **sent}
+
+    async def scenario(client):
+        source = await _tool(client, "capture_source", {
+            "title": "An invented recording", "source_kind": "session", "upload": {}}, proof)
+        guide = await _tool(client, "read_instructions", {"topic": "upload-block"}, proof)
+        return await _open(client, proof), source, guide
+
+    evidence, source, guide = _run(app, scenario)
+
+    for reply in (evidence, source):
+        assert reply["outcome"].startswith("The file is not kept."), reply
+        (step,) = reply["next"]
+        assert step["home_url"] == file_routes.home_url() and "page" not in reply
+        assert reply["diagnostics"]["handoff_status"] == "no_upload"
+    # The guide promises a link only where such a save would give one.
+    assert guide["home_url"] == file_routes.home_url() and "the reply's `page` link" not in guide["guide"]
+
+
+def test_each_proof_takes_its_own_request_alone(cell, caplog):  # noqa: F811
     key, app, vault = cell
+    tokens = []
 
     async def scenario(client):
         token = _to_cell(await _open(client, _with_pass(key)))
+        tokens.append(token)
         read_proof = _relay(key, token, purpose=upload_page.STATUS_PURPOSE)
         send_proof = _relay(key, token, purpose="upload")
         other = _relay(key, token, purpose="upload", digest_of="another token")
@@ -164,7 +189,10 @@ def test_each_proof_takes_its_own_request_alone(cell):  # noqa: F811
         for headers in (read_proof, other, bare):
             assert await _send(client, headers) == _row("busy")
         for headers in (send_proof, bare):
-            assert await _read(client, headers) == _row("unknown", on="read")
+            assert await _read(client, headers) == (503, _row("unknown", on="read")[1])
+        # A gateway that proves nothing shows in the log alone, one line for each request and no token in it.
+        lines = [record.getMessage() for record in caplog.records if "a page link's" in record.getMessage()]
+        assert [line.split(" was ")[0] for line in lines] == ["a page link's send"] * 3 + ["a page link's read"] * 2
         # The token of a page beyond ASCII is one more that nobody gave.
         odd = {**bare, "x-exomem-cloud-upload-ticket": (upload_page.TOKEN_PREFIX + "\xe9").encode("latin-1")}
         assert (await _send(client, odd))[0] == 503
@@ -173,6 +201,7 @@ def test_each_proof_takes_its_own_request_alone(cell):  # noqa: F811
 
     _run(app, scenario)
     assert [path for path in vault.rglob("*") if path.is_file() and path.read_bytes() == PHOTO]
+    assert upload_page.parse_token(tokens[0]) not in caplog.text
 
 
 def test_the_link_of_one_login_is_ended_for_another(cell):  # noqa: F811

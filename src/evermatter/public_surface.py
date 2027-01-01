@@ -1020,11 +1020,9 @@ def help_for(topic: str | None, commands: Sequence[Any], *, vault_root: Path | N
         # An upload reply names the block, so an app without the skill asks here for it.
         from . import cloud_cell, cloud_origin
 
-        # A Cloud cell gives a link only to a request for which the gateway sent a pass; else Home is the way.
-        request_origin = cloud_origin.current()
-        linked = request_origin is not None and request_origin.page_pass is not None
-        return (file_routes.guide(home=file_routes.home_url(), linked=linked) if cloud_cell.cloud_mode_enabled() else
-                file_routes.guide(home=None))
+        # The guide promises a link only where a save would give one; else Home is the way.
+        return (file_routes.guide(home=file_routes.home_url(), linked=cloud_origin.gives_link())
+                if cloud_cell.cloud_mode_enabled() else file_routes.guide(home=None))
     from . import upload_handoff
 
     if topic == upload_handoff.SEND_TOPIC and "upload_files" in listed:

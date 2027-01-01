@@ -12,7 +12,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +22,7 @@ CONTRACT: Mapping[str, Any] = json.loads(CONTRACT_FILE.read_text(encoding="utf-8
 
 TOKEN_PREFIX: str = CONTRACT["token"]["prefix"]
 PASS_HEADER: str = CONTRACT["pass_header"]
+PAGE_PATH: str = CONTRACT["routes"]["page"]["path"]
 SEND_PATH: str = CONTRACT["routes"]["send"]["path"]
 STATUS_PATH: str = CONTRACT["routes"]["status"]["path"]
 STATUS_PURPOSE: str = CONTRACT["routes"]["status"]["proof_purpose"]
@@ -34,6 +35,8 @@ LONGEST_SEND_SECONDS: int = CONTRACT["times_seconds"]["longest_send"]
 #: A send that brings no byte for this long is ended, so a lost connection does not hold the upload.
 SILENT_SECONDS: int = CONTRACT["times_seconds"]["send_without_a_byte"]
 OPEN_LINKS_MAX: int = CONTRACT["open_links_per_login"]
+#: The status of a send that broke off. Never 408: a browser sends the same request again by itself after it.
+BROKEN_OFF_HTTP: int = CONTRACT["send_http"]["send_broken_off"]
 
 #: The code of a send whose connection ended before its last byte. Its upload takes another send.
 UPLOAD_BROKEN_OFF = "UPLOAD_BROKEN_OFF"
@@ -127,7 +130,8 @@ def answer(
     """The contract's row for one state, filled in.
 
     `on` is `send` or `read`. `again` chooses between the two rows of `not_saved`, `code` is the refusal whose reason
-    that state names, and `http` is the refusal's own status. `max_bytes` fills the text that names the limit.
+    that state names, and `http` is the refusal's own status. `max_bytes` is the link's limit: it fills the text that
+    names the limit, and it goes out with each state whose row has that field.
     """
     (row,) = (row for row in CONTRACT["states"][state] if again is None or row["again"] is again)
     if on not in row["on"]:
@@ -149,6 +153,15 @@ def answer(
         retry_after=(retry_after or 60) if row.get("header") == "Retry-After" else None)
 
 
+def no_answer() -> Answer:
+    """The answer to a read that found nothing out: `unknown`, with a status that tells the page so.
+
+    An `unknown` with status 200 speaks of a file that was sent. This one does not, so a page that has sent nothing
+    says that Evermatter cannot be reached.
+    """
+    return replace(answer("unknown", on="read"), http=CONTRACT["read_http"]["unknown_without_an_answer"])
+
+
 def is_busy(code: object, http: int) -> bool:
     """Whether a refusal says only that the server cannot save now: nothing about the file, and a later send may pass."""
     return http == 503 and reason_key(code) == "other"
@@ -162,7 +175,7 @@ def refusal_answer(
         return answer("busy", on="send", retry_after=retry_after)
     if again and code == "TOO_LARGE":
         return answer("too_large", on="send", max_bytes=max_bytes)
-    return answer("not_saved", on="send", again=again, code=code, http=http)
+    return answer("not_saved", on="send", again=again, code=code, http=http, max_bytes=max_bytes)
 
 
 def stored_answer(status: Mapping[str, Any], *, on: str, now: float, max_bytes: int) -> Answer:
@@ -178,7 +191,7 @@ def stored_answer(status: Mapping[str, Any], *, on: str, now: float, max_bytes: 
         return answer("used", on=on)
     if state == "not_received":
         if status.get("last_refusal") is not None:
-            return answer("not_saved", on=on, again=True, code=status["last_refusal"], http=409)
+            return answer("not_saved", on=on, again=True, code=status["last_refusal"], http=409, max_bytes=max_bytes)
         # A send that could not claim an upload which has nothing raced another one that gave it back.
         return answer("busy", on=on) if on == "send" else answer("ready", on=on, max_bytes=max_bytes)
     if state == "arriving" and not status.get("arrived"):

@@ -103,11 +103,30 @@ def test_a_second_send_hears_the_state_of_the_first(status, state, http) -> None
 
 
 @pytest.mark.parametrize(("size", "text"), [
-    (104_857_600, "104 MB"), (1_000_000, "1 MB"), (999_999, "999 KB"), (512, "512 bytes"),
-    (2_500_000_000, "2,500 MB"),
+    (1_000_000, "1 MB"), (1_000, "1 KB"), (999, "999 bytes"),
+    *((int(size), text) for size, text in CONTRACT["limit_text"]["examples"].items()),
 ])
 def test_the_limit_is_rounded_down_so_a_file_of_that_size_is_taken(size, text) -> None:
+    # The gateway's page writes a limit by the contract's rule, so its examples are this function's own answers.
     assert upload_page.limit_text(size) == text
+
+
+@pytest.mark.parametrize("status", [{"state": "not_received"},
+                                    {"state": "not_received", "last_refusal": upload_page.UPLOAD_EMPTY}])
+def test_a_read_of_an_open_link_gives_its_limit(status) -> None:
+    # The page refuses a larger file before it sends a byte.
+    assert upload_page.stored_answer(status, on="read", now=NOW, max_bytes=2_500_000).body()["max_bytes"] == 2_500_000
+
+
+def test_a_read_that_found_nothing_out_is_told_apart_from_an_unknown_file() -> None:
+    nothing = upload_page.no_answer()
+    assert nothing.body() == upload_page.answer("unknown", on="read").body() and nothing.http == 503
+
+
+def test_no_answer_to_a_send_makes_a_browser_send_again_by_itself() -> None:
+    sends = [row["http"] for rows in CONTRACT["states"].values() for row in rows if "send" in row["on"]]
+    assert CONTRACT["send_http"]["never"] == [408]
+    assert 408 not in [*sends, upload_page.BROKEN_OFF_HTTP]
 
 
 def test_only_the_token_that_the_gateway_sends_on_names_a_secret() -> None:

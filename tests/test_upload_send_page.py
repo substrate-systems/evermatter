@@ -25,8 +25,9 @@ KEY = "evermatter-upload-page"
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page script")
 
 #: Steps: {"open": fragment}, {"pick": {name, size}}, {"send": true}, {"copy": true}. Each runs until nothing waits.
-#: Answers, in order: an object is a JSON reply, "lost" a broken connection, "silent" a reply that never comes,
-#: "other" a reply that is not the page's, {"then": answer, "open": fragment} a new link that comes meanwhile.
+#: Answers, in order: an object is a JSON reply, {"away": answer} one with a server's fault, "lost" a broken connection,
+#: "silent" a reply that never comes, "other" a reply that is not the page's, {"then": answer, "open": fragment} a new
+#: link that comes meanwhile.
 _RUN = r"""
 const fs = require("node:fs");
 const vm = require("node:vm");
@@ -38,7 +39,10 @@ const store = new Map(Object.entries(run.stored || {}));
 const refuse = () => { throw new Error("no storage here"); };
 const element = (extra = {}) => ({hidden: false, disabled: false, value: "", selected: false, textContent: "",
                                   select() { this.selected = true; }, ...extra});
-const page = {form: element({hidden: true}), file: element({files: []}), picked: element(), send: element(),
+// A browser lets a script only empty a file input.
+const chooser = element({files: []});
+Object.defineProperty(chooser, "value", {set(text) { if (text === "") this.files = []; }});
+const page = {form: element({hidden: true}), file: chooser, picked: element(), send: element(),
               copy: element(), link: element({hidden: true}), out: {}};
 Object.defineProperty(page.out, "textContent", {set(text) { this.now = text; if (text) seen.shown.push(text); }});
 const listeners = {};
@@ -49,7 +53,8 @@ const answerWith = (next, signal) => {
   if (next === "silent") return new Promise((_, fail) => { signal.onabort = () => fail(new Error("aborted")); });
   if (next === "other") return Promise.resolve({json: async () => { throw new SyntaxError("not JSON"); }});
   if (next.then) { open(next.open); return answerWith(next.then, signal); }
-  return Promise.resolve({json: async () => next});
+  if (next.away) return Promise.resolve({status: 503, json: async () => next.away});
+  return Promise.resolve({status: 200, json: async () => next});
 };
 const context = {
   location, AbortController, Error, JSON,
@@ -138,6 +143,7 @@ def test_the_page_is_the_same_for_every_link_and_admits_only_its_own_script():
            for name in ("script", "style")},
     }
     assert page.headers["Referrer-Policy"] == "no-referrer" and page.headers["Cache-Control"] == "no-store"
+    assert page.headers["Cross-Origin-Opener-Policy"] == "same-origin"
     # No element loads from an address, and no handler or style stands outside the two blocks that the policy admits.
     assert not re.search(r"\b(?:src|href|action|style|on\w+)=", page.html.split("<script>")[0].split("</style>")[1])
 
@@ -210,6 +216,22 @@ def test_a_new_link_in_the_same_tab_replaces_the_old_one():
 
 
 @needs_node
+def test_a_new_link_does_not_take_the_file_that_was_chosen_for_the_old_one():
+    # Failure caught: the form kept the file, so one press sent it under the new link's title.
+    page = _run([READY, READY], steps=[{"pick": PHOTO}, {"copy": True}, {"open": "#" + OTHER}, {"send": True}])
+
+    assert [asked["method"] for asked in page["asked"]] == ["GET", "GET"]
+    assert page["form"] and not page["ready"] and page["picked"] == "" and page["copy"] == WORDS["copy"]
+
+
+@needs_node
+def test_the_same_link_again_keeps_the_chosen_file():
+    page = _run([READY, READY], steps=[{"pick": PHOTO}, {"open": "#" + TOKEN}])
+
+    assert page["ready"] and page["picked"] == PHOTO["name"]
+
+
+@needs_node
 def test_a_lost_answer_is_read_again_until_the_file_is_settled():
     page = _run([READY, "lost", ARRIVING, SAVING, SAVED], steps=[{"pick": PHOTO}, {"send": True}])
 
@@ -239,10 +261,27 @@ def test_a_long_arrival_is_followed_for_as_long_as_one_send_may_take():
 
 
 @needs_node
-def test_before_any_send_an_unreachable_server_is_no_question_about_a_file():
-    page = _run(["lost", UNKNOWN, READY])
+@pytest.mark.parametrize("lost", ["lost", "other", {"away": UNKNOWN}], ids=["no-answer", "a-foreign-answer", "a-fault"])
+def test_before_any_send_the_page_waits_for_a_server_without_an_end(lost):
+    page = _run([*[lost] * 30, READY])
 
-    assert page["shown"] == [WORDS["unknown_before_send"]] * 2 + [READY["text"]] and page["form"]
+    # Nothing was sent, so no sentence asks about a file, and the form comes by itself when a read says so.
+    assert page["shown"] == [WORDS["unknown_before_send"]] * 30 + [READY["text"]] and page["form"]
+    assert _times(page) == [0, 2, 5, 10, 20, 40, *range(100, 1541, 60)]
+
+
+@needs_node
+def test_an_unknown_file_of_another_tab_is_no_unreachable_server():
+    page = _run([*["lost"] * 8, *[UNKNOWN] * 6])
+
+    assert page["shown"] == [*[WORDS["unknown_before_send"]] * 8, *[UNKNOWN["text"]] * 5, WORDS["give_up"]]
+
+
+@needs_node
+def test_a_long_wait_for_a_server_does_not_shorten_the_wait_for_a_file():
+    page = _run([*["lost"] * 30, ARRIVING, SAVING, SAVED])
+
+    assert page["shown"][-3:] == [ARRIVING["text"], SAVING["text"], SAVED["text"]]
 
 
 @needs_node
@@ -270,17 +309,20 @@ def test_a_send_that_kept_nothing_can_be_sent_again(refused):
     page = _run([READY, refused, _reply("saved", on="send")], steps=[{"pick": PHOTO}, {"send": True}, {"send": True}])
 
     assert page["shown"][2] == refused["text"] and page["out"] == SAVED["text"]
+    # Until then the tab keeps the token, for a phone that loads the page again.
+    once = _run([READY, refused], steps=[{"pick": PHOTO}, {"send": True}])
+    assert json.loads(once["store"][KEY])["token"] == TOKEN
 
 
 @needs_node
-@pytest.mark.parametrize(("end", "kept"), [
-    (_reply("not_saved", on="send", again=False, code="INVALID_UPLOAD", http=400), True), (_reply("held"), True),
-    (_reply("used", on="send"), False), (ENDED, False),
-], ids=["not_saved", "held", "used", "ended"])
-def test_an_end_takes_no_other_send(end, kept):
+@pytest.mark.parametrize("end", [
+    _reply("not_saved", on="send", again=False, code="INVALID_UPLOAD", http=400), _reply("held"),
+    _reply("used", on="send"), ENDED, SAVED,
+], ids=["not_saved", "held", "used", "ended", "saved"])
+def test_an_end_takes_no_other_send_and_keeps_no_token(end):
     page = _run([READY, end], steps=[{"pick": PHOTO}, {"send": True}])
 
-    assert page["out"] == end["text"] and not page["form"] and bool(page["store"]) is kept
+    assert page["out"] == end["text"] and not page["form"] and page["store"] == {}
 
 
 @needs_node
