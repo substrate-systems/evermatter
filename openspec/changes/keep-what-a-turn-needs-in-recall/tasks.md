@@ -7,3 +7,5 @@
 - [x] A recall is not refused for lack of room.
 - [x] A stored setting of a thing, also in a record row, comes up when a recommendation depends on it; unrelated things stay out.
 - [ ] Compare old and new replies on unseen cases: right answers, unrelated material, time and size.
+- [ ] Left over from `keep-owed-lines-longer-than-later-leads`: `limits` can still name agreed follow-ups that left as a count alone.
+- [ ] Left over from the same change: at small sizes a form of the agenda that still has rows can lose a row marked to raise that it held before that change.
