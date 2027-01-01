@@ -1,0 +1,106 @@
+## MODIFIED Requirements
+
+### Requirement: A person can send one file from a page
+
+The reply to an upload ticket for one file SHALL include a `page` link, for a Source upload, for an Evidence upload that saves on arrival, and for each such ticket of a batch. The link SHALL open `/upload/send` with a page token in the URL fragment. A ticket whose file goes in parts SHALL have no link, and its reply SHALL say that the file is too large for one. The page SHALL tell the person to cover any card number, security code or password before sending.
+
+#### Scenario: A client with no shell keeps the file
+
+- **WHEN** an agent with no shell receives a ticket for a Source upload and gives the person the page link
+- **THEN** the person picks the file on the page, and the page shows "Saved. You can close this page."
+- **AND** the Source has the title, the kind and the reason of the agent's call
+
+#### Scenario: A file that goes in parts has no page
+
+- **WHEN** an app asks for a ticket for a file that the server takes in parts
+- **THEN** the reply holds no `page`, and a step says that the file is too large for a link and names what takes it
+
+## ADDED Requirements
+
+### Requirement: A Cloud cell gives the link that its gateway serves
+
+A Cloud cell SHALL give the `page` link only when its gateway names the page with the request, and on the origin that the gateway names.
+
+#### Scenario: The gateway does not serve the page yet
+
+- **WHEN** an app opens an upload on a Cloud cell whose gateway does not name the page
+- **THEN** the reply holds no `page`, and its step gives the person's Home link
+
+### Requirement: An answer to a page token shows nothing of the memory
+
+A page token SHALL open the same upload as the ticket in the reply, and a claim with either SHALL spend the one upload. An answer to a page token SHALL hold only `state`, `text`, `again` and, for a file that is too large, `max_bytes`. It SHALL name no title, path, digest, reference or access rule, and SHALL NOT tell a new file from an earlier copy. The server SHALL store only a digest of the token.
+
+#### Scenario: The file was in the memory before
+
+- **WHEN** a person sends a file whose bytes the memory already stores
+- **THEN** the page's answer equals the answer for a new file
+- **AND** the agent's status read says that the file was already kept
+
+#### Scenario: The link and the ticket are used together
+
+- **WHEN** one send uses the page token and another uses the ticket of the same reply
+- **THEN** one file is kept at most
+
+### Requirement: The server writes the words of the page
+
+The server SHALL give the text for each state of an upload, and the personal page and the Cloud page SHALL show that text unchanged. The states SHALL be `ready`, `saving`, `saved`, `not_saved`, `held`, `unknown`, `used`, `ended`, `too_large` and `busy`. A text SHALL say "saved" only when the save committed. One contract file SHALL hold the table, and both the server and the gateway SHALL be tested against it.
+
+#### Scenario: The save is refused
+
+- **WHEN** the server refuses the file and kept nothing
+- **THEN** the text says that the file is not saved and why, and `again` is true while the link takes another send
+
+#### Scenario: The save did not finish
+
+- **WHEN** the file arrived and its save waits, is held or was kept for a later try
+- **THEN** the text says that the file arrived, is not saved yet, and that the person tells the assistant
+
+### Requirement: The page reads what became of its file
+
+`GET /upload/send/status` with the page token SHALL answer with the same table, without changing the upload, until an hour after the link's end. An unknown, a malformed and an ended token SHALL get one answer. After an answer that was lost, the page SHALL read the status again for a bounded time, and SHALL then say that it is not known yet.
+
+#### Scenario: The answer of the send is lost
+
+- **WHEN** the connection breaks after the server received the file, and the save commits
+- **THEN** the page shows "Saved. You can close this page." after a status read
+
+### Requirement: A page link takes the file that the person picks
+
+A send with a page token SHALL keep the picked file's own name and real type, whatever name and size the agent declared. Title, kind, reason, lane and destination SHALL come from the ticket. When the ticket holds a digest and the file differs, the server SHALL keep nothing and the link SHALL stay usable. A link SHALL keep at most one file, SHALL take up to five sends that keep nothing, and SHALL end after 60 minutes or with the login, whichever is first.
+
+#### Scenario: The phone sends another format
+
+- **WHEN** the agent declared `receipt.pdf` and the person picks `IMG_1.heic`
+- **THEN** the original is stored as `IMG_1.heic` under the agent's title
+
+#### Scenario: A second file with the same link
+
+- **WHEN** a person sends another file after the first one was kept
+- **THEN** nothing is stored and the page says that the link has been used
+
+### Requirement: The page survives a reload
+
+The page SHALL remove the token from the address and SHALL keep it in the tab's session storage until the upload is saved, used or ended.
+
+#### Scenario: The phone unloads the page while the camera is open
+
+- **WHEN** the browser loads the page again in the same tab before the send
+- **THEN** the link still takes the file
+
+### Requirement: Each ticket names its status read
+
+Every upload reply that holds a status name SHALL have a `status` step that names the read, also on Cloud and for a file in parts.
+
+#### Scenario: A large Evidence file on Cloud
+
+- **WHEN** an app asks a Cloud cell for an Evidence ticket with a destination, for a file that goes in parts
+- **THEN** the reply has a `status` step, and that read answers for this upload
+
+### Requirement: A refused send stays refused
+
+Each text that names a way on SHALL say that a send which the client or the person refused is not such a case: the agent SHALL NOT send the same file another way by itself, and says at most how the person can add it. The step SHALL name a file that the app holds, such as an attachment of this chat, before the link.
+
+#### Scenario: The person declines the upload
+
+- **WHEN** the client asks the person before the send and the person declines
+- **THEN** the reply's texts tell the agent to start no other send of that file by itself
