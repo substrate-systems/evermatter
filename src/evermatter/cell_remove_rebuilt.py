@@ -58,7 +58,7 @@ def face_groups(folders: Folders, gone: Collection[Place]) -> tuple[set[Place], 
     groups = {values["group_id"] for place, values in rows if place in faces} - {None}
     for place, values in rows:
         if values["group_id"] in groups and place not in faces:
-            vector = face_store.unpack_vector(_blob(values["vector"]))
+            vector = face_store.unpack_vector(blob(values["vector"]))
             total, count = sums.get(values["group_id"], (0, 0))
             sums[values["group_id"]] = total + vector, count + 1
     going: set[Place] = set()
@@ -73,7 +73,7 @@ def face_groups(folders: Folders, gone: Collection[Place]) -> tuple[set[Place], 
                 total, count = sums[values["id"]]
                 new[place] = {"centroid_sum": face_store.pack_vector(total), "face_count": count}
             elif database == _PEOPLE:
-                new[place] = {"centroid_sum": bytes(len(_blob(values["centroid_sum"]))), "face_count": 0}
+                new[place] = {"centroid_sum": bytes(len(blob(values["centroid_sum"]))), "face_count": 0}
             else:
                 going.add(place)
         going |= {place for place, values in _rows(folders, database, "exclusions")
@@ -162,7 +162,7 @@ def _rows(folders: Folders, database: Place, table: str) -> Iterator[tuple[Place
             yield place, values
 
 
-def _blob(value: object) -> bytes:
+def blob(value: object) -> bytes:
     if not isinstance(value, bytes):
         raise TypeError("a face vector is no blob")
     return value

@@ -133,6 +133,19 @@ class Phrases:
     def __len__(self) -> int:
         return len(self._numbers)
 
+    def runs(self) -> list[tuple[str, ...]]:
+        """Every phrase as its words, in the order of its number."""
+        return list(self._numbers)
+
+    @classmethod
+    def of_runs(cls, runs: Iterable[Sequence[str]]) -> Phrases:
+        """The same phrases again, with the same numbers."""
+        made = cls(())
+        for run in map(tuple, runs):
+            made._numbers[run] = len(made._numbers)
+            made._heads.setdefault(run[:_HEAD], []).append(run)
+        return made
+
     def find(self, text: str) -> Found | None:
         """What `text` holds of the item, or None when it holds no phrase."""
         found = self.read(text)

@@ -6,8 +6,8 @@ writes the new state. The old state must be at rest: no program may write to it,
 
 The caller says what goes. A place that names the item and that the caller did not list as going or staying is a
 refusal, so nothing of the item is carried unseen, and nothing else is dropped unseen. Two kinds of text are not
-searched: the body of a page or file of the owner, and a sealed bundle, which nobody can look into. The plan searches
-the first (task 3), and the caller lists both kinds by path.
+searched unless the caller says `owners_files`: the body of a page or file of the owner, and a sealed bundle, which nobody
+can look into. The plan reads the first itself (task 3), then asks for that search too, so that no page is missed.
 
 Databases of the service are copied row by row, because a free page of the old file can still hold a deleted row. Each
 value is written once, in its final form, so no byte of the item ever reaches the new disk. Every other file is copied
@@ -54,7 +54,7 @@ _CHUNK = 8 * 1024 * 1024
 _PHRASE_BYTES = 8 * 1024
 #: The page's own text in the store, which the plan searches together with the file.
 # nosemgrep: ep-word-set -- column names that the store schema fixes.
-_PAGE_TEXT = frozenset({("store_pages", "body"), ("store_pages", "frontmatter_json")})
+PAGE_TEXT = frozenset({("store_pages", "body"), ("store_pages", "frontmatter_json")})
 #: Append-only rows that an emptied import collection may lose. Every other append-only row is part of a history.
 # nosemgrep: ep-word-set -- a table name that the store schema fixes.
 _LOSABLE_LOGS = frozenset({"import_members"})
@@ -178,6 +178,8 @@ class Examined:
     redacted: int = 0
     #: How many names of the item the store keeps, so that what still refers to it keeps its sensitivity classes.
     kept_names: int = 0
+    #: What the search looked for.
+    names: Names | None = None
     blockers: dict[Code, list[Place]] = field(default_factory=dict)
 
     def block(self, code: Code, *places: Place) -> None:
@@ -192,9 +194,11 @@ class Names:
 
     def __init__(self, paths: Iterable[str], texts: Iterable[str], phrases: Phrases | None = None) -> None:
         texts = [text for text in texts if text.strip()]
+        #: What the search was made from, so that a second run can make it again.
+        self.paths, self.texts, self.phrases = tuple(paths), tuple(texts), phrases
         self._phrases = [each for each in (phrases, Phrases(texts)) if each is not None and len(each)]
         forms: set[str] = set(map(_folded, texts))
-        for path in paths:
+        for path in self.paths:
             below = _below_managed_root(path)
             forms.add(_folded(below))
             bare, dot, _ = below.rpartition(".")
@@ -226,15 +230,31 @@ class Names:
             return ()
         return tuple(dict.fromkeys(match[0] for each in readings(text) for match in self._pattern.finditer(_folded(each))))
 
+    def forms(self, value: object) -> frozenset[str]:
+        """Every name and phrase of the item that `value` holds, each by one word that stays the same between two runs."""
+        if not self.found_in(value):
+            return frozenset()
+        text = value.decode("utf-8", "ignore") if isinstance(value, bytes) else str(value)
+        found = set(self.matches(text))
+        for at, phrases in enumerate(self._phrases):
+            for each in readings(text):
+                if hit := phrases.find(each):
+                    found.update(f"{at}:{number}" for number in hit.phrases)
+        return frozenset(found)
+
     def found_in_file(self, path: Path) -> bool:
-        """Read in pieces that overlap by more than the longest name or phrase, so none is cut in both pieces."""
+        return any(self.found_in(piece) for piece in self._pieces(path))
+
+    def forms_in_file(self, path: Path) -> frozenset[str]:
+        return frozenset().union(*map(self.forms, self._pieces(path)))
+
+    def _pieces(self, path: Path) -> Iterator[bytes]:
+        """The file in pieces that overlap by more than the longest name or phrase, so none is cut in both pieces."""
         with path.open("rb") as stream:
             before = b""
             while piece := stream.read(_CHUNK):
-                if self.found_in(before + piece):
-                    return True
+                yield before + piece
                 before = (before + piece)[-self.reach:] if self.reach else b""
-        return False
 
 
 def _folded(text: str) -> str:
@@ -382,7 +402,7 @@ class _Source:
 
     def naming(self, table: str, names: Names, redacted: Mapping[int, tuple[str, str | None]]) -> Iterator[Place]:
         """The rows that stay and that name the item. A row of the log counts as it will be written."""
-        columns = [name for name, _type, _pk in self.columns(table) if not self.store or (table, name) not in _PAGE_TEXT]
+        columns = [name for name, _type, _pk in self.columns(table) if not self.store or (table, name) not in PAGE_TEXT]
         listed = ", ".join(map(_quoted, columns))
         for row, *values in self._conn.execute(
             f"SELECT {self.row_key(table)}, {listed} FROM live.{_quoted(table)} WHERE NOT {self.dropped(table)}"
@@ -430,6 +450,33 @@ def rows_that_stay(root: Path, place: Place, removal: Removal) -> Iterator[tuple
                 if table == "store_audit" and row in redacted:
                     continue
                 yield source.place(table, row), dict(zip(columns, values, strict=True))
+
+
+def rows_to_write(
+    root: Path, place: Place, removal: Removal, key: bytes,
+) -> Iterator[tuple[Place, dict[str, object]]]:
+    """Every row of that database as a carry with this `key` must write it, worked out without the SQL of the copy, so
+    that a proof can compare the two. The time of a page with new bytes is not known here, and its value is None."""
+    from .vault_store.write import frontmatter_json
+
+    bodies = {each.path: body for each, body in removal.changed.items() if each.tree is Tree.VAULT}
+    store = place == Place(Tree.STATE, STORE_FILENAME)
+    for row, values in rows_that_stay(root, place, removal):
+        values = {**values, **removal.rows.get(row, {})}
+        body = bodies.get(str(values.get("path"))) if store and row.table in ("store_pages", "store_manifest") else None
+        if body is not None:
+            digest = hashlib.sha256(body).hexdigest()
+            new = {"body": body, "sha256": digest, "canonical_sha256": None, "size": len(body),
+                   "frontmatter_json": frontmatter_json(body), "mtime_ns": None}
+            values |= {name: value for name, value in new.items() if name in values}
+        yield row, values
+    if store:
+        with closing(sqlite3.connect(at_rest(root / place.path), uri=True)) as live:
+            for seq, (path, earlier) in _redactions(live, removal, key).items():
+                found = live.execute("SELECT * FROM store_audit WHERE seq = ?", (seq,))
+                values = dict(zip([column[0] for column in found.description], found.fetchone(), strict=True))
+                yield Place(place.tree, place.path, "store_audit", json.dumps([seq])), {
+                    **values, "path": path, "from_path": earlier, "sha256": None, "reason": redacted_log.REASON}
 
 
 # ------------------------------------------------------------------------------------------------------------- examine
@@ -642,7 +689,9 @@ def _examine_database(
     return naming
 
 
-def _check_changes(source: Folders, survey: _Survey, removal: Removal, names: Names) -> list[Place]:
+def _check_changes(
+    source: Folders, survey: _Survey, removal: Removal, names: Names, owners_files: bool,
+) -> list[Place]:
     """Check the files that get new bytes, and return those whose new bytes still name the item."""
     from .vault_store import relationship_files
 
@@ -663,7 +712,7 @@ def _check_changes(source: Folders, survey: _Survey, removal: Removal, names: Na
             related = True
         if related or is_database(file.path):
             examined.block(Code.CANNOT_CHANGE, place)
-        if searched(place) and names.found_in(body):
+        if (owners_files or searched(place)) and names.found_in(body):
             naming.append(place)
     return naming
 
@@ -675,7 +724,7 @@ def _require_folders(source: Folders) -> None:
     check_store(source.state)
 
 
-def _survey(source: Folders, removal: Removal, key: bytes) -> _Survey:
+def _survey(source: Folders, removal: Removal, key: bytes, owners_files: bool = False) -> _Survey:
     survey = _Survey(Examined())
     examined = survey.examined
     for tree, root in source.trees():
@@ -683,13 +732,14 @@ def _survey(source: Folders, removal: Removal, key: bytes) -> _Survey:
             _survey_tree(survey, tree, root, removal, source.state.resolve() if tree is Tree.HOST else None)
         except OSError as error:
             raise CarryRefused({Code.UNREADABLE: [Place(tree, _inside(root, error.filename))]}) from error
-    names = _names_of(source, survey, removal)
-    naming = _check_changes(source, survey, removal, names)
+    names = examined.names = _names_of(source, survey, removal)
+    naming = _check_changes(source, survey, removal, names, owners_files)
     for file in survey.files:
         try:
             if file.database:
                 naming.extend(_examine_database(survey, file, source.vault, removal, names, key))
-            elif file.place not in removal.changed and searched(file.place) and _file_names(examined, file, names):
+            elif (file.place not in removal.changed and (owners_files or searched(file.place))
+                  and _file_names(examined, file, names)):
                 naming.append(file.place)
         except (OSError, sqlite3.Error):
             examined.block(Code.UNREADABLE, file.place)
@@ -763,13 +813,14 @@ def layout_of(vault: Path) -> Iterator[None]:
         kbdir.bind(before)
 
 
-def examine(source: Folders, removal: Removal) -> Examined:
+def examine(source: Folders, removal: Removal, *, owners_files: bool = False) -> Examined:
     """What a carry would do, and every reason not to run it. It reads the old state and writes nothing. Raises
-    `CarryRefused` when a folder or the store itself cannot be read."""
+    `CarryRefused` when a folder or the store itself cannot be read. `owners_files` searches the text of the owner's
+    own pages and files too."""
     _require_folders(source)
     with layout_of(source.vault):
         # The tokens are not shown, so this key never meets a carry.
-        return _survey(source, removal, b"examine").examined
+        return _survey(source, removal, b"examine", owners_files).examined
 
 
 # ----------------------------------------------------------------------------------------------------------- the copy

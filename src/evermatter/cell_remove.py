@@ -17,7 +17,7 @@ import subprocess
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
 from contextlib import closing, suppress
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
@@ -372,12 +372,12 @@ def _closed(folders: Folders, findings: Findings, settled: Settled) -> frozenset
     return frozenset(place.path for place in places if place.tree is Tree.VAULT and not visible(place.path))
 
 
-def resting_copy(folders: Folders, scratch: Path) -> Folders:
+def resting_copy(folders: Folders, scratch: Path, *, whole: bool = False) -> Folders:
     """The state of a cell that still serves, copied to `scratch` so that each database is whole and at rest.
 
     The vault is read where it is. What changes in it meanwhile is no harm, because the run that carries the plan out
-    makes it again on the stopped cell. Only state that a carry would take is copied. `scratch` must be a volume that
-    the run destroys.
+    makes it again on the stopped cell. Only state that a carry would take is copied, and with `whole` also every
+    index that the cell built. `scratch` must be a volume that the run destroys.
     """
     new = Folders(
         vault=folders.vault, state=scratch / "state", host=scratch / "host" if folders.host is not None else None,
@@ -395,16 +395,16 @@ def resting_copy(folders: Folders, scratch: Path) -> Folders:
                 copy.mkdir()
             elif entry.is_symlink():
                 copy.symlink_to(Path(entry.path).readlink())
-            elif fate is Fate.LEFT or not entry.is_file(follow_symlinks=False):
+            elif (fate is Fate.LEFT and not whole) or not entry.is_file(follow_symlinks=False):
                 # An index is built again, and a running service can have a socket. The run looks at the stopped cell.
                 continue
             elif (owner := state_families.database_name(name)) != name and state_families.is_database(tree, owner):
                 continue  # The log of a database is inside the copy of the database.
             elif state_families.is_database(tree, name) and cell_remove_carry.is_database(Path(entry.path)):
                 with (closing(sqlite3.connect(f"{Path(entry.path).as_uri()}?mode=ro", uri=True)) as live,
-                      closing(sqlite3.connect(copy)) as whole):
-                    live.backup(whole)
-                    whole.execute("PRAGMA journal_mode = DELETE")
+                      closing(sqlite3.connect(copy)) as resting):
+                    live.backup(resting)
+                    resting.execute("PRAGMA journal_mode = DELETE")
             else:
                 with suppress(FileNotFoundError):  # the service put it in place or took it away meanwhile
                     shutil.copyfile(entry.path, copy)
@@ -513,24 +513,49 @@ def run_plan(folders: Folders, request: Request, scratch: Path, out: Path) -> di
     return operators
 
 
+def _run(args: argparse.Namespace, folders: Folders) -> dict[str, Any]:
+    from . import cell_remove_local
+
+    if args.phase == "verify":
+        return asdict(cell_remove_local.verify(folders, args.scratch))
+    target = Folders(args.new_vault, args.new_state, args.new_host, args.new_init)
+    return asdict(cell_remove_local.apply(folders, target, args.scratch, read_request(args.request_dir)))
+
+
 def main(argv: list[str]) -> int:
+    from . import cell_remove_local
+
     parser = argparse.ArgumentParser(prog="evermatter cell-remove", allow_abbrev=False)
-    parser.add_argument("phase", choices=("plan",))
+    parser.add_argument("phase", choices=("plan", "apply", "verify"), help=(
+        "plan: list what goes. apply: write the clean copy of a stopped cell and prove it. verify: prove what the cell "
+        "built on that copy"))
     parser.add_argument("--request-dir", type=Path, default=REQUEST_DIR)
     parser.add_argument("--vault", type=Path, required=True)
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--host", type=Path)
     parser.add_argument("--init", type=Path)
     parser.add_argument("--scratch", type=Path, required=True, help="an empty folder on a volume that the run destroys")
-    parser.add_argument("--out", type=Path, required=True, help="an empty folder in memory")
+    parser.add_argument("--out", type=Path, help="plan: an empty folder in memory")
+    for tree in ("vault", "state", "host", "init"):
+        parser.add_argument(f"--new-{tree}", type=Path, help="apply: the same folder on the new volume")
     args = parser.parse_args(argv)
+    folders = Folders(args.vault, args.state, args.host, args.init)
+    if args.phase == "plan" and args.out is None:
+        parser.error("plan needs --out")
+    if args.phase == "apply" and (args.new_vault is None or args.new_state is None):
+        parser.error("apply needs --new-vault and --new-state")
     try:
-        request = read_request(args.request_dir)
-        made = run_plan(Folders(args.vault, args.state, args.host, args.init), request, args.scratch, args.out)
+        if args.phase != "plan":
+            return _say(_run(args, folders), 0)
+        made = run_plan(folders, read_request(args.request_dir), args.scratch, args.out)
     except Stopped as stopped:
         return _say({"code": stopped.code.value}, 1)
+    except NotApproved as changed:
+        return _say({"code": "NOT_APPROVED", "blocks": sorted(set(changed.codes))}, 1)
     except CarryRefused as refused:
         return _say({"code": "STATE_REFUSED", "blocks": sorted(refused.blockers)}, 1)
+    except cell_remove_local.NotProven as fault:
+        return _say({"code": "NOT_PROVEN", "blocks": cell_remove_local.places_of(fault.faults)}, 1)
     except Exception as error:  # noqa: BLE001 -- every reader can see a pod log, and a message could hold a path or a word
         return _say({"code": "FAILED", "kind": type(error).__name__}, 1)
     return _say({"digest": made["digest"], "blocks": sorted(made["blocks"]), "open": made.get("open", 0)}, 0)

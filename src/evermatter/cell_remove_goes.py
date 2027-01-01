@@ -87,7 +87,7 @@ def settle(folders: Folders, findings: Findings, code: bytes, goes: Collection[s
     would drop something that is not on the list.
     """
     first = removal(folders, findings, goes)
-    examined = cell_remove_carry.examine(folders, first)
+    examined = cell_remove_carry.examine(folders, first, owners_files=True)
     also_named = tuple(sorted(examined.blockers.pop(Code.NAMES_ITEM, ())))
     found = tuple(sorted(_list(folders, findings, LineIds(code, findings.item.digest), set(goes)), key=lambda each: each.id))
     _check_listed(findings, first, examined, found)

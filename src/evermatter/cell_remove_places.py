@@ -313,7 +313,7 @@ def find_in(
     findings = _Search(index, item_set, LineIds(code, item_set.digest), note).read()
     groups, rows = cell_remove_rebuilt.face_groups(folders, findings.item_state)
     findings = replace(findings, item_state=findings.item_state | groups, rows=MappingProxyType(rows))
-    examined = cell_remove_carry.examine(folders, cell_remove_goes.removal(folders, findings))
+    examined = cell_remove_carry.examine(folders, cell_remove_goes.removal(folders, findings), owners_files=True)
     # The carry names each place that it will not take unanswered. What the search read there says which words stay.
     named = {mention.place: mention for mention in findings.mentions}
     for place in examined.blockers.pop(Code.NAMES_ITEM, ()):
