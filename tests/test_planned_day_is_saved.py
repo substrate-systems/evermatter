@@ -22,7 +22,7 @@ from test_planning_mutation import _manifest as planning_manifest
 from test_vocabulary_registries import _served
 
 from evermatter import plan_memory as plans
-from evermatter import planning, request_budget, structured_collections
+from evermatter import planning, planning_values, request_budget, structured_collections
 from evermatter.cli_ops import OpError
 from evermatter.collection_store.preview import preview_store
 from evermatter.plan_memory import plan_memory
@@ -176,6 +176,21 @@ def test_a_curation_step_stays_refused(file_vault):
     with pytest.raises(structured_collections.CollectionError, match="status planned needs commitment"):
         planning.prepare(file_vault, "add", {"collection": PLAN, "item": {"title": TITLE, "status": "planned", **DAY},
                                              "why": WHY, "expected_container_hash": None})
+
+
+def test_an_unreadable_values_file_still_refuses_a_value_that_it_may_define(file_vault):
+    """The vault's own horizon may be a good one that this moment cannot read, so it is not left out."""
+    create_plan(file_vault)
+    overlay = planning_values.registry_path(file_vault)
+    overlay.parent.mkdir(parents=True, exist_ok=True)
+    overlay.write_text("schema_version: [1\n", encoding="utf-8")
+
+    with pytest.raises(OpError) as refused:
+        add(file_vault, horizon="fortnight", **DAY)
+    assert refused.value.code == "PLANNING_VALUES_UNAVAILABLE" and rows(file_vault) == []
+
+    # The shipped values need no file, so an add with them is saved as in any vault.
+    assert "'planned' was left out" in add(file_vault, status="planned", horizon="inbox", **DAY)["planning_left_out"]
 
 
 def test_a_plan_without_window_fields_gains_them_with_the_item(file_vault):
