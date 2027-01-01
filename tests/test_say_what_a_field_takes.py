@@ -163,6 +163,7 @@ def test_a_group_by_two_columns_gives_the_query_that_answers_it_with_the_callers
     message = _message(refused)
     send = _call_in(message)
     [answer] = store(("query_records", send))
+    assert "groups" in answer, answer
     found = {(row["kind"], row.get("status")): (row["sum_paid"], row["count"]) for row in answer["groups"]}
     # `ne` keeps the row with no status, as the same filter does without an aggregate.
     assert found == {("tool", "out"): (12, 2), ("book", "out"): (2, 1), ("tool", None): (4, 1)}
