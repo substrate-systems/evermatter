@@ -496,7 +496,7 @@ def compile_block(
     `unchanged`: it spends none of the total. A profile that does not fit or that a domain cap cut is listed in
     `omitted` by domain, label, page ref and basis, so the agent can read it on demand; the vault holds no limit on how
     many profiles or levels exist. Once per conversation `others` names every profile that the caller was not sent, with
-    the call that opens one. `known_generations` then holds `working_set_runtime.NAMES_HELD`.
+    the call that opens one (`_named`). `known_generations` then holds `working_set_runtime.NAMES_HELD`.
 
     Each served or omitted entry carries `basis`, the route that put its domain there. It stays out of the entry's
     generation, so a changed score alone never resends a profile the caller holds.
@@ -599,7 +599,9 @@ def compile_block(
             # One unit decides the release of a name: no line of this profile is sent.
             pinned.extend(units[:1])
     if others:
-        block["others"] = OTHERS + ", ".join(sorted(others))
+        block["others"] = _named(sorted(others))
+    unlisted = len(block["omitted"]) - OMITTED_MAX
+    del block["omitted"][OMITTED_MAX:]
     _define(block, total - used, meanings)
     # A turn that touched a profile the budget could not hold is not an empty one: `omitted` names it.
     block["state"] = "ready" if block["profiles"] or block["omitted"] else "empty"
@@ -613,7 +615,8 @@ def compile_block(
         block["about"] = _about(root, caller)
         if admission.replacements == session_units.REPLACEMENTS_UNPROVEN:
             block["unchecked"] = session_units.UNCHECKED_LINES
-    if notes := [*([] if whole else [NOTE_CUT]), *([NOTE_OMITTED] if block["omitted"] else [])]:
+    if notes := [*([] if whole else [NOTE_CUT]), *([NOTE_OMITTED] if block["omitted"] else []),
+                 *([NOTE_UNLISTED.format(count=unlisted)] if unlisted > 0 else [])]:
         block["note"] = " ".join(notes)
     # A cut subject domain served as an ancestor, or with no profile here, is not this block's subject entry.
     _attribute(block, subjects, frozenset((*reading.subjects, *(domain for domain in reading.cut_subjects if domain in cut))))
@@ -626,6 +629,24 @@ NOTE_CUT = "These profiles were too long to send whole: a line that holds \u201c
 NOTE_OMITTED = "`omitted` names more profiles: read the page of each that fits this turn."
 #: What stands before the names of the profiles that were not sent.
 OTHERS = "More profiles. To open one, call recall_context with its name alone as `turn`: "
+#: Guards against a runaway reply only: the characters of those names, and the entries of `omitted`. What lies past one
+#: is counted, with the call that lists it.
+OTHERS_MAX_CHARS = 8000
+OMITTED_MAX = 100
+OTHERS_MORE = " \u2026 and {count} more: call search_memory with `types` [\"profile\"] and no query."
+NOTE_UNLISTED = "{count} more profiles fit and are not listed: call search_memory with `types` [\"profile\"] and no query."
+
+
+def _named(names: Sequence[str]) -> str:
+    """The line that names these profiles, and counts those past `OTHERS_MAX_CHARS`."""
+    shown, room = 0, OTHERS_MAX_CHARS
+    for name in names:
+        room -= len(name) + 2
+        if room < 0:
+            break
+        shown += 1
+    more = OTHERS_MORE.format(count=len(names) - shown) if shown < len(names) else ""
+    return OTHERS + ", ".join(names[:shown]) + more
 
 
 def _within(profiles: Sequence[Mapping[str, Any]], each: int, total: int) -> list[list[dict[str, Any]]]:

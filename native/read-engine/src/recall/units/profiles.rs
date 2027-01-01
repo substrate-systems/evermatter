@@ -50,6 +50,11 @@ struct Profiles {
     /// What stands before the names of the profiles that were not sent, and the entry of the token that says they were.
     others: String,
     names_held: String,
+    /// The characters that those names take at most, and what counts the rest; the same for the entries of `omitted`.
+    others_most: usize,
+    others_more: String,
+    omitted_most: usize,
+    note_unlisted: String,
     semantic_floor: Number,
     /// How far the best page must lie above the middle one, where at least `least_pages` have a score.
     semantic_margin: Option<Number>,
@@ -299,10 +304,14 @@ impl Part for Profiles {
             }
         }
         others.sort_unstable();
-        let notes: Vec<&str> = [(!whole, &self.note_cut), (!omitted.is_empty(), &self.note_omitted)]
-            .into_iter()
-            .filter_map(|(said, note)| said.then_some(note.as_str()))
-            .collect();
+        let unlisted = omitted.len().saturating_sub(self.omitted_most);
+        omitted.truncate(self.omitted_most);
+        let counted = counted(&self.note_unlisted, unlisted);
+        let notes: Vec<&str> =
+            [(!whole, &self.note_cut), (!omitted.is_empty(), &self.note_omitted), (unlisted > 0, &counted)]
+                .into_iter()
+                .filter_map(|(said, note)| said.then_some(note.as_str()))
+                .collect();
         let state = if profiles.is_empty() && omitted.is_empty() { "empty" } else { "ready" };
         let mut block = vec![
             ("state", J::str(state)),
@@ -311,7 +320,7 @@ impl Part for Profiles {
             ("selection", J::str(evidence)),
         ];
         if !others.is_empty() {
-            block.push(("others", J::Str(format!("{}{}", self.others, others.join(", ")))));
+            block.push(("others", J::Str(self.named(&others))));
             held.insert(0, (self.names_held.clone(), "named".to_owned()));
         } else if let Some(named) = Token::of(known, &self.names_held) {
             // It comes once, so no number of served profiles may push it out.
@@ -337,7 +346,27 @@ impl Part for Profiles {
     }
 }
 
+/// A sentence of Python with its count.
+fn counted(sentence: &str, count: usize) -> String {
+    sentence.replace("{count}", &count.to_string())
+}
+
 impl Profiles {
+    /// `domain_profiles._named`.
+    fn named(&self, names: &[&str]) -> String {
+        let mut room = self.others_most;
+        let fits = |name: &&&str| match room.checked_sub(name.chars().count() + 2) {
+            Some(left) => {
+                room = left;
+                true
+            }
+            None => false,
+        };
+        let shown = names.iter().take_while(fits).count();
+        let more = if shown < names.len() { counted(&self.others_more, names.len() - shown) } else { String::new() };
+        format!("{}{}{more}", self.others, names[..shown].join(", "))
+    }
+
     /// `profile_pages`: the pages that the catalogue marks as profiles and that name one domain, by path.
     fn pages(&self, recall: &Recall) -> Result<Vec<Page>, Reason> {
         let lost = |_: rusqlite::Error| Reason::StoreError;

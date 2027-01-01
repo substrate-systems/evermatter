@@ -43,7 +43,12 @@ from test_recall_parity import (  # noqa: E402
 from test_recall_work_parity import install_knowing  # noqa: E402
 from test_search_parity import underived  # noqa: E402
 
-from evermatter import episode_nudge, prominence_preferences, working_set_currency  # noqa: E402
+from evermatter import (  # noqa: E402
+    domain_profiles,
+    episode_nudge,
+    prominence_preferences,
+    working_set_currency,
+)
 from evermatter.governance.principal import request_scope  # noqa: E402
 from evermatter.repository_identity import repository_key  # noqa: E402
 
@@ -253,6 +258,19 @@ def test_the_profiles_and_the_registers_are_python_s(
     assert any("subjects" in entry for entry in entries), blocks
     registers = [entry for packet in served for entry in packet["domain_registers"]["registers"]]
     assert any(entry["keys"] for entry in registers) and any(not entry["keys"] for entry in registers), registers
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_what_lies_past_the_guards_of_the_profiles_is_counted_as_python_counts_it(
+    vault_root, engine, tmp_path, monkeypatch, packets,  # noqa: F811
+):
+    """Catches names that end without a word about the rest."""
+    monkeypatch.setattr(domain_profiles, "OTHERS_MAX_CHARS", 20)
+    monkeypatch.setattr(domain_profiles, "OMITTED_MAX", 0)
+    served = same_parts(vault_root, engine, tmp_path, packets, VOCABULARY | DOMAINS, TOPICS)
+    blocks = [packet["domain_profiles"] for packet in served]
+    assert any("more: call search_memory" in block["others"] for block in blocks), blocks
+    assert any("more profiles fit and are not listed" in block.get("note", "") for block in blocks), blocks
 
 
 #: A page that the turn finds, and the views that it and the pages it links hold. The block has room for some of them.

@@ -49,6 +49,7 @@ from evermatter import (
     embeddings,
     episode_nudge,
     epistemic_graph,
+    find,
     lexstore,
     note_types,
     ranking_config,
@@ -429,7 +430,11 @@ def test_a_vault_keeps_the_most_domains_its_limit_names_and_their_ancestors(prof
     assert named <= three and "media" in three
 
 
-SOUNDTRACK_TURN = "I love the soundtrack of Lantern Hollow, what else should I listen to?"
+SOUNDTRACK_TURN = "I love the soundtrack of Lantern Hollow, the adventure game. What else should I listen to?"
+#: The scores of `games` and `music` are what the shipped encoder gives this turn against two invented profiles; the
+#: other two lie below. Without the words "the adventure game" the music profile gets `SOUNDTRACK_ALONE`.
+SOUNDTRACK_SCORES = {"games": 0.492, "music": 0.470, "cooking": 0.35, "media": 0.1}
+SOUNDTRACK_ALONE = 0.464
 
 
 def _over_mcp(monkeypatch, **arguments) -> dict:
@@ -452,7 +457,8 @@ def test_a_question_between_two_subjects_brings_both_profiles_whole_on_the_defau
         f"- [{'goal' if number % 2 else 'preference'}] {aim} ^aim{number}\n" for number, aim in enumerate(aims)
     ))
     _refresh(semantic_vault)
-    _plant_profile_chunks(semantic_vault, {"games": 0.8, "music": FLOOR + 0.02, "cooking": 0.4, "media": 0.1})
+    _plant_profile_chunks(semantic_vault, SOUNDTRACK_SCORES)
+    assert SOUNDTRACK_ALONE >= embedding_backend.may_concern("BAAI/bge-m3")[0]
 
     first = _over_mcp(monkeypatch, turn=SOUNDTRACK_TURN)
 
@@ -514,6 +520,18 @@ def test_the_profiles_that_did_not_come_are_named_once_and_a_name_opens_its_prof
     # The hook of a coding agent prints the same line, also when no profile came.
     shown = hook._format_domain_profiles_block(_activate(profiles_vault, GENERAL_TURN)["domain_profiles"])
     assert shown == f"- profiles: {OTHERS}"
+
+
+def test_names_past_the_guard_are_counted_with_the_call_that_lists_them(profiles_vault, monkeypatch) -> None:
+    """Catches a guard against a runaway reply that drops names without a word, or that points at a call which lacks them."""
+    monkeypatch.setattr(domain_profiles, "OTHERS_MAX_CHARS", len("Cooking, Games, "))
+    _set_budgets(profiles_vault, profile_lexical_floor=100)
+
+    others = _activate(profiles_vault, GENERAL_TURN)["domain_profiles"]["others"]
+    found = find.find(profiles_vault, query="", types=["profile"], limit=100)
+
+    assert others == f"{domain_profiles.OTHERS}Cooking, Games{domain_profiles.OTHERS_MORE.format(count=2)}"
+    assert {"media", "music"} <= {hit.title for hit in found}
 
 
 @pytest.mark.parametrize("known_by", ["its own project", "the project registry", "a topic carrier"])
