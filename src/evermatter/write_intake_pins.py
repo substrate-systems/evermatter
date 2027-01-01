@@ -31,7 +31,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import islice
 from pathlib import Path
 from typing import Any, Literal
@@ -79,8 +79,8 @@ class Waiting:
     #: The upload status record of the ticket the file was held from, if any.
     status: str | None = None
     #: The ownership fields of the hold the file was claimed from, if any: the kept save names itself to a redeem of
-    #: that hold.
-    hold: Mapping[str, str] | None = None
+    #: that hold. Outside the hash, because a mapping has none and the exit takes its files as a set.
+    hold: Mapping[str, str] | None = field(default=None, hash=False)
     #: An unstaged hold needs its claim lock at placement and a hash of the linked bytes.
     unstaged: bool = False
 
