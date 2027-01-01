@@ -12442,9 +12442,8 @@ def op_episode_memory(
     `compile` block gives the ref and uncited Decided count. Compile or explicitly
     dismiss every Decided item before citing the recap from updated compiled notes.
 
-    For interrupted changes, read candidates first. Resume only reviewed,
-    routed changes with the current input revision and journal digest.
-    Check coverage before using resume with postcommit to attest the result.
+    Changes: prepare, disposition, resume routed leaves; episode_workflow_disabled
+    refuses unless enabled. Then coverage and resume+postcommit attestation.
     Help: references/tools.md.
 
     Args:
@@ -12463,7 +12462,7 @@ def op_episode_memory(
         proposal: For `prepare`; alternatives are up to 8 inspected pages
             {target, scope, version: the `content_hash` you read}. A changed
             leaf needs the next `effect_revision`; a committed one cannot change.
-        input_revision: For `resume`: the input revision you reviewed.
+        input_revision: For `resume`: the revision your coverage covered.
         journal_digest: For `resume`: from your last candidates/prepare/
             disposition result; stale refuses with EPISODE_REVISION_CONFLICT.
         materials: For `input`: version 1 with up to 8 uniquely keyed original/

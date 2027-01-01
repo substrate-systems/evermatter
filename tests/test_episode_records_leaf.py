@@ -28,7 +28,7 @@ from typing import get_args
 import pytest
 from granted_writer import grant_writer
 
-from evermatter import commands, curation, provenance, record_formats, records
+from evermatter import commands, curation, episode_workflow, provenance, record_formats, records
 from evermatter import episode_model as model
 from evermatter import schema as schema_module
 from evermatter import structured_collections as collections
@@ -77,6 +77,11 @@ READING = {"read_on": "2026-09-20", "vat": "north", "temperature_c": 41}
 def owner():
     with request_scope(owner_principal(surface="mcp")):
         yield
+
+
+@pytest.fixture
+def enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
 
 
 def _collection(
@@ -192,7 +197,7 @@ def _correction(
 
 
 def test_two_corrections_preserve_history_and_old_replay_keeps_latest_value(
-    vault: Path, owner
+    vault: Path, owner, enabled
 ) -> None:
     _collection(vault)
     _record(vault)
@@ -403,7 +408,7 @@ def test_every_other_kind_stays_out_of_the_records_tree(vault: Path, owner) -> N
 # --------------------------------------------------------------------------- #
 
 
-def test_a_records_event_runs_through_the_records_writer(vault: Path, owner) -> None:
+def test_a_records_event_runs_through_the_records_writer(vault: Path, owner, enabled) -> None:
     _collection(vault)
     _record(vault)
     reviewed = _prepared(vault)
@@ -432,7 +437,7 @@ def test_a_records_event_runs_through_the_records_writer(vault: Path, owner) -> 
     assert attested["complete"] is True
 
 
-def test_the_records_receipt_is_the_witness(vault: Path, owner) -> None:
+def test_the_records_receipt_is_the_witness(vault: Path, owner, enabled) -> None:
     _collection(vault)
     _record(vault)
     executed = _resume(vault, _prepared(vault))
@@ -574,7 +579,7 @@ def test_record_origin_unit_fingerprint_matches_the_final_rendered_body(vault: P
 
 
 def test_sealed_record_origin_recovers_after_the_writer_committed(
-    vault: Path, owner, monkeypatch: pytest.MonkeyPatch
+    vault: Path, owner, enabled, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A lost episode reconciliation must reuse the normalized Records receipt once."""
     from evermatter.episode_store import EpisodeStore
@@ -743,7 +748,7 @@ def test_an_update_refuses_the_origin_an_append_refuses(vault: Path, owner, faul
 
 @pytest.mark.parametrize("commit_door", ["episode", "curation"])
 def test_original_record_origin_proposal_preserves_committed_leaf_when_adding_another(
-    vault: Path, commit_door: str
+    vault: Path, enabled, commit_door: str
 ) -> None:
     """Raw authored args must recover both episode and externally committed bindings."""
     from test_episode_recovery import _write_source_rule
@@ -893,7 +898,7 @@ def test_record_origin_refuses_current_source_narrowing_without_an_append(
 
 @pytest.mark.parametrize("kind", ["append-record", "update-record"])
 def test_a_changed_collection_is_stale_before_any_attempt(
-    vault: Path, owner, kind: str
+    vault: Path, owner, enabled, kind: str
 ) -> None:
     _collection(vault)
     _record(vault)
@@ -986,7 +991,7 @@ def test_correction_refuses_a_log_collection(vault: Path, owner) -> None:
 
 @pytest.mark.parametrize("proof", ["valid", "missing", "wrong-before-item"])
 def test_interrupted_correction_requires_its_exact_audit_receipt_and_never_reexecutes(
-    vault: Path, owner, monkeypatch: pytest.MonkeyPatch, proof: str
+    vault: Path, owner, enabled, monkeypatch: pytest.MonkeyPatch, proof: str
 ) -> None:
     from evermatter import records
 
@@ -1159,7 +1164,7 @@ def test_a_refused_value_is_not_parked_as_a_held_candidate(vault: Path, owner) -
     assert inspected["coverage"]["held"] == 0
 
 
-def test_a_records_append_has_no_compensation(vault: Path, owner) -> None:
+def test_a_records_append_has_no_compensation(vault: Path, owner, enabled) -> None:
     _collection(vault)
     _record(vault)
     executed = _resume(vault, _prepared(vault))
@@ -1171,7 +1176,7 @@ def test_a_records_append_has_no_compensation(vault: Path, owner) -> None:
 
 
 def test_a_leaf_its_writer_refuses_after_approval_answers_with_its_own_code_uncommitted(
-    vault: Path, owner
+    vault: Path, owner, enabled
 ) -> None:
     """Defect: the approval written before the leaf ran marked the command committed, so
     a leaf its writer refused after approval answered `committed: true` although nothing
@@ -1217,7 +1222,7 @@ def test_a_leaf_its_writer_refuses_after_approval_answers_with_its_own_code_unco
 
 
 def test_the_synthetic_slice_records_event_lands_in_its_collection(
-    vault: Path, owner
+    vault: Path, owner, enabled
 ) -> None:
     """3.5: the slice's Records event, once deferred, runs through its writer."""
     _collection(vault)
@@ -1252,7 +1257,7 @@ def _shape(value: object) -> object:
 
 @pytest.mark.parametrize("kind", ["append-record", "update-record"])
 def test_a_collection_withheld_after_preparation_resumes_exactly_like_a_deleted_one(
-    vault: Path, kind: str
+    vault: Path, enabled, kind: str
 ) -> None:
     import shutil
 
@@ -1353,7 +1358,7 @@ def test_path_folding_keeps_the_records_tree_closed(vault: Path) -> None:
 
 
 def test_a_collection_withheld_after_commit_attests_exactly_like_a_deleted_one(
-    vault: Path
+    vault: Path, enabled
 ) -> None:
     import shutil
 

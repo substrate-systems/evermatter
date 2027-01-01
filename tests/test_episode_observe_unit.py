@@ -8,12 +8,13 @@ import pytest
 from test_episode_workflow import _candidate, _note_leaf, _proposal, _record, _reviewed, _workflow
 from test_observe_memory import PAGE, _page_hash, _page_source, _write_page
 
-from evermatter import commands, compiled_history, curation, semantic_index
+from evermatter import commands, compiled_history, curation, episode_workflow, semantic_index
 from evermatter.governance.principal import owner_principal, request_scope
 
 
-def test_episode_corrects_one_claim_without_replacing_its_parent(vault: Path) -> None:
+def test_episode_corrects_one_claim_without_replacing_its_parent(vault: Path, monkeypatch) -> None:
     tmp_path = vault
+    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     _write_page(
         tmp_path, source=_page_source("## Claim\n- category: rule\n- id: stable\n\nFirst wording.")
     )

@@ -1475,8 +1475,11 @@ def test_a_fenced_source_capture_under_the_sources_inbox_can_be_cited(citing, va
     assert answer["path"].removesuffix(".md").rsplit("/", 1)[1] in (vault / path).read_text(encoding="utf-8")
 
 
-def test_a_fenced_episode_records_prepares_and_resumes_without_touching_policy(confined, vault):
+def test_a_fenced_episode_records_prepares_and_resumes_without_touching_policy(confined, vault, monkeypatch):
     """The journal under the governance tree is workflow state; no policy document or manifest changes."""
+    from evermatter import episode_workflow
+
+    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     _, authenticate = confined
     governance = vault / "Knowledge Base/_Governance"
     curation = governance / "curation"

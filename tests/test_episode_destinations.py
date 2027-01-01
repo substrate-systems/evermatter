@@ -23,7 +23,7 @@ from typing import get_args
 import pytest
 from granted_writer import grant_writer
 
-from evermatter import commands, curation, memory_refs
+from evermatter import commands, curation, episode_workflow, memory_refs
 from evermatter import episode_model as model
 from evermatter import schema as schema_module
 from evermatter.episode_store import EpisodeStore
@@ -44,6 +44,11 @@ INSIGHTS = "Knowledge Base/Notes/Insights"
 def owner():
     with request_scope(owner_principal(surface="mcp")):
         yield
+
+
+@pytest.fixture
+def enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
 
 
 def _episode(vault: Path, *, key: str = KEY, **kwargs: object) -> dict:
@@ -443,7 +448,7 @@ def test_a_withheld_home_is_refused_exactly_like_an_unknown_one(
     assert "EPISODE_DESTINATION_UNAVAILABLE" in errors[0]
 
 
-def test_destination_judgments_stay_with_the_agent(vault: Path, owner) -> None:
+def test_destination_judgments_stay_with_the_agent(vault: Path, owner, enabled) -> None:
     """No server score, extra confirmation or second executor; no open-note privilege."""
     pages = _antecedents(vault)
     open_note = pages[0]
@@ -508,7 +513,7 @@ def test_destination_judgments_stay_with_the_agent(vault: Path, owner) -> None:
 
 
 def test_decision_evidence_that_changes_before_commit_needs_fresh_consideration(
-    vault: Path, owner
+    vault: Path, owner, enabled
 ) -> None:
     _record(vault)
     pages = _antecedents(vault)
@@ -603,7 +608,7 @@ def _fresh_session_index(vault: Path) -> None:
 
 
 @pytest.mark.usefixtures("anchors_packet")  # tests the rollback packet; maps is the default
-def test_a_named_synthesis_gets_its_own_home_on_the_first_pass(vault: Path) -> None:
+def test_a_named_synthesis_gets_its_own_home_on_the_first_pass(vault: Path, enabled) -> None:
     with request_scope(owner_principal(surface="mcp")):
         pages = _antecedents(vault)
         _record(vault)
@@ -730,7 +735,7 @@ def test_a_named_synthesis_gets_its_own_home_on_the_first_pass(vault: Path) -> N
     assert THESIS in json.dumps(recalled, default=str)
 
 
-def test_a_minor_refinement_stays_on_its_existing_page(vault: Path, owner) -> None:
+def test_a_minor_refinement_stays_on_its_existing_page(vault: Path, owner, enabled) -> None:
     pages = _antecedents(vault)
     mordant = pages[1]
     key = "ep-" + "8e" * 16

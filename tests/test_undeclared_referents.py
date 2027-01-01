@@ -24,6 +24,7 @@ from evermatter import (
     capture_sweep,
     due_state,
     envelope,
+    episode_workflow,
     epistemic_graph,
     graph_sync,
     init,
@@ -301,6 +302,7 @@ def test_a_name_that_two_pages_of_one_batch_link_is_listed_once(
     review. A proposal refuses a review the page does not yet need, and a page needs one only once
     another page that shares its link exists.
     """
+    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
     vault, call = _served(tmp_path, monkeypatch)
     _as(monkeypatch, "session-seed")
     _note(call, "Earlier harbour note", "Kestrel")
