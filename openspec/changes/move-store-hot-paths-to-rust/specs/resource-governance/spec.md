@@ -34,14 +34,19 @@ Each serving-process thread that runs a whole-vault pass, warm-up, maintenance o
 - **WHEN** a native thread pool serves background work
 - **THEN** its thread count is bounded, so it leaves cores to requests
 
-### Requirement: A new collection reaches recall within seconds
+### Requirement: A new collection reaches recall without the coalescing gap
 
-Once a collection's declaration lands in the vault, in file mode, beside a collection store or in store mode, the serving process SHALL ask for the index build that lists it, without waiting for a recall. That build, the catalogue fold and the owner-map build after it SHALL each start no sooner than a short gap after its own last build, instead of the coalescing gap, and SHALL make no running build give way. A save of rows alone SHALL NOT ask for the short gap.
+When a commit, a file event, a derivation drain or a save-core commit lands a collection's declaration, the serving process SHALL ask for the index build that lists it. That build, the catalogue fold and the owner map SHALL each wait at most 2.5 seconds after its own last build, or the coalescing gap when shorter, and SHALL make no running build give way. A save of rows alone SHALL NOT ask for this short gap.
 
 #### Scenario: The next recall lists a collection that was just made
 
 - **WHEN** an agent creates a collection inside the coalescing gap of an earlier build, and its declaration has landed
-- **THEN** the builds that list it start within the short gap, and a recall after them lists it from a current map
+- **THEN** the builds that list it wait at most the short gap, and a recall after them lists it from a current map
+
+#### Scenario: A declaration that only the periodic reconcile finds
+
+- **WHEN** the watcher misses the file event of a new declaration and the periodic reconcile finds it
+- **THEN** no build is asked for with the short gap, and the declaration reaches recall as other pages do
 
 #### Scenario: Many new collections in a row stay bounded
 
