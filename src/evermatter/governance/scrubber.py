@@ -575,6 +575,91 @@ def _scrub_canonical_authorization_bearers(text: str, notice: str = NOTICE) -> t
     return "".join(parts), replacements
 
 
+class _Union:
+    """The next match of a union of patterns that each read a start in bounded time."""
+
+    def __init__(self, indices: tuple[int, ...]) -> None:
+        self._pattern = _union_for(indices)
+
+    def next_from(self, text: str, at: int) -> tuple[int, int] | None:
+        found = self._pattern.search(text, at)
+        return found.span() if found else None
+
+
+class _KeyBlock:
+    """The next key block: a header and the first end after it.
+
+    As one pattern, each header without an end reads to the end of the text. An end that was found stands for every
+    header before it, and where none follows one header, none follows a later one.
+    """
+
+    def __init__(self, pattern: str) -> None:
+        header, end = pattern.split(".*?")
+        self._header, self._end = re.compile(header), re.compile(end)
+        self._ends: re.Match[str] | None = None
+        self._is_over = False
+
+    def next_from(self, text: str, at: int) -> tuple[int, int] | None:
+        header = None if self._is_over else self._header.search(text, at)
+        if header is None:
+            self._is_over = True
+            return None
+        if self._ends is None or self._ends.start() < header.end():
+            self._ends = self._end.search(text, header.end())
+        if self._ends is None:
+            self._is_over = True
+            return None
+        return header.start(), self._ends.end()
+
+
+class _CompactJwt:
+    """The next compact token. What follows its first part decides for every start inside that part."""
+
+    _FIRST = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}")
+    _REST = re.compile(r"\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
+
+    def next_from(self, text: str, at: int) -> tuple[int, int] | None:
+        while (first := self._FIRST.search(text, at)) is not None:
+            if (rest := self._REST.match(text, first.end())) is not None:
+                return first.start(), rest.end()
+            at = first.end()
+        return None
+
+
+#: The patterns whose search takes more than linear time as one expression, each with the finder that takes its place.
+#: A finder gives the spans that its pattern matches.
+_FINDERS = {
+    "pem_private_key": _KeyBlock,
+    "pgp_private_key": _KeyBlock,
+    "compact_jwt": lambda _pattern: _CompactJwt(),
+}
+
+
+def _replace_ordinary(text: str, indices: tuple[int, ...], notice: str) -> tuple[str, int]:
+    """Replace every match of these alternatives, the leftmost first, in time that grows with the text alone.
+
+    A stranger can write the text, such as the captions of a video, and a search holds every other thread.
+    """
+    plain = tuple(index for index in indices if CREDENTIAL_PATTERNS[index].name not in _FINDERS)
+    if plain == indices:
+        # A callable replacement keeps the notice literal: `subn` reads backslashes in a string as escapes.
+        return _union_for(indices).subn(lambda _match: notice, text)
+    finders: list[Any] = [_Union(plain)] if plain else []
+    finders += [_FINDERS[spec.name](spec.pattern) for spec in (CREDENTIAL_PATTERNS[index] for index in indices)
+                if spec.name in _FINDERS]
+    waiting = [(span, finder) for finder in finders if (span := finder.next_from(text, 0)) is not None]
+    parts: list[str] = []
+    done = replacements = 0
+    while waiting:
+        # No two alternatives match from the same start: each begins with letters of its own.
+        start, end = min(span for span, _finder in waiting)
+        parts += (text[done:start], notice)
+        done, replacements = end, replacements + 1
+        waiting = [(span, finder) for known, finder in waiting
+                   if (span := known if known[0] >= done else finder.next_from(text, done)) is not None]
+    return "".join((*parts, text[done:])), replacements
+
+
 def _scrub_explicit(text: str, notice: str = NOTICE) -> tuple[str, int]:
     """Run only the alternatives this text can possibly match."""
     indices = _active_alternatives(text.lower())
@@ -597,8 +682,7 @@ def _scrub_explicit(text: str, notice: str = NOTICE) -> tuple[str, int]:
         if CREDENTIAL_PATTERNS[index].name != "authorization_bearer"
     )
     if ordinary_indices:
-        # A callable replacement keeps the notice literal: `subn` reads backslashes in a string as escapes.
-        text, ordinary_replacements = _union_for(ordinary_indices).subn(lambda _match: notice, text)
+        text, ordinary_replacements = _replace_ordinary(text, ordinary_indices, notice)
         replacements += ordinary_replacements
     return text, replacements
 

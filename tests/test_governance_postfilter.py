@@ -16,12 +16,14 @@ from __future__ import annotations
 import base64
 import json
 import pickle
+import random
 import re
+import time
 from pathlib import Path
 
 import pytest
 
-from evermatter import capabilities
+from evermatter import capabilities, client_artifacts
 from evermatter.governance import authorization_sessions, egress, scrubber
 
 
@@ -158,6 +160,40 @@ def test_the_prescan_sweep_is_derived_from_the_pattern_collection() -> None:
     rather than remembered."""
     declared = {anchor for spec in scrubber.CREDENTIAL_PATTERNS for anchor in spec.anchors}
     assert set(scrubber._ANCHORS) == declared
+
+
+def _ordinary_alternatives() -> tuple[int, ...]:
+    return tuple(index for index, spec in enumerate(scrubber.CREDENTIAL_PATTERNS)
+                 if spec.name != "authorization_bearer")
+
+
+def test_the_replacement_removes_what_the_patterns_match() -> None:
+    """Three shapes have a search of their own; what goes must stay exactly what their patterns match."""
+    dashes = "-" * 5
+    pieces = [f"{dashes}{edge} {kind}{dashes}" for edge in ("BEGIN", "END")
+              for kind in ("PRIVATE KEY", "RSA PRIVATE KEY", "PGP PRIVATE KEY BLOCK")]
+    pieces += ["eyJ" + "a" * 9, "eyJ" + "b" * 4, "." + "c" * 9, ".", "-", "_", "\n", " ", "é", "word", dashes, "PRIVATE KEY",
+               "token: " + "q" * 18, "token=", "Bearer " + "z" * 17, "sk-" + "A" * 22, "ghp_" + "B" * 36, "AKIA" + "C" * 16]
+    indices, draw, replaced = _ordinary_alternatives(), random.Random(7), 0
+    for _ in range(20_000):
+        text = "".join(draw.choice(pieces) for _ in range(draw.randint(1, 16)))
+        expected = scrubber._union_for(indices).subn(lambda _match: "#", text)
+        assert scrubber._replace_ordinary(text, indices, "#") == expected, text
+        replaced += expected[1]
+    assert replaced > 10_000
+
+
+@pytest.mark.parametrize("unit", [
+    "-----BEGIN " + "PRIVATE KEY-----\n", "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----", "token=x -----BEGIN " + "PRIVATE KEY-----",
+    "-eyJaaaaaaaa", "eyJaaaaaaaa.bbbbbbbb ", "bearer  ", "aws_secret_access_key ", "-sk-",
+], ids=["key headers", "pgp headers", "a label and headers", "token starts", "half tokens", "bearers", "names", "prefixes"])
+def test_a_long_text_by_a_stranger_cannot_hold_the_server(unit: str) -> None:
+    """Defect: each key header without an end read to the end of the text, so the captions of a video at the longest
+    allowed length held every thread for minutes. The bound is wide: the old search took far longer than it."""
+    text = (unit * (client_artifacts.MAX_TRANSCRIPTION_CHARS // len(unit) + 1))[:client_artifacts.MAX_TRANSCRIPTION_CHARS]
+    started = time.perf_counter()
+    scrubber.scrub_labelled(text)
+    assert time.perf_counter() - started < 10
 
 
 def test_every_alternative_is_reachable_through_its_own_anchor() -> None:
@@ -1137,7 +1173,6 @@ def _seed_adoption_run(vault: Path, *, run_ref: str) -> None:
     verbatim.
     """
     from evermatter.adoption_run import AdoptionRunStore
-
     from evermatter.governance.principal import library_scope
 
     with library_scope():

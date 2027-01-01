@@ -228,6 +228,17 @@ def test_the_link_outlives_the_ticket_and_its_read_outlives_the_link(upload_env,
         assert _read(upload_env, used[1]) == _row("ended", on="read")
 
 
+def test_a_send_that_fails_at_the_very_end_still_reads_as_not_saved(upload_env, open_link, monkeypatch):  # noqa: F811
+    # Failure caught: the upload's status ended with the longest send, so the page said "ended" for a file that failed.
+    _, token = open_link(upload={"path": "/data/photo.jpg"})
+    empty = {"again": True, "code": upload_page.UPLOAD_EMPTY}
+
+    with _later(monkeypatch, 59):
+        assert _page_send(upload_env, token, b"") == _row("not_saved", http=400, **empty)
+    with _later(monkeypatch, 60 + upload_page.LONGEST_SEND_SECONDS / 60 + 14):
+        assert _read(upload_env, token) == _row("not_saved", on="read", **empty)
+
+
 def test_the_contract_gives_a_slow_phone_the_whole_life_of_the_link():
     # Failure caught: a send ended after 15 minutes, so a full-size file from a slow phone never got there.
     times = upload_page.CONTRACT["times_seconds"]

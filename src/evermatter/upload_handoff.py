@@ -1876,7 +1876,8 @@ def prepare_upload(
             # A bound ticket records a status wherever it was issued.
             if name is not None:
                 _write_status(vault_root, name, {
-                    **owner, "expires": expires + held_uploads.HOLD_TTL_SECONDS,
+                    **owner, "expires": expires + (
+                        held_uploads.HOLD_TTL_SECONDS if page_secret is None else upload_page.READ_AFTER_SECONDS),
                     "ticket_expires": expires, "state": "not_received", "save_bound": bound_save is not None,
                     "titled": bound_save is not None and bool(bound_save["arguments"].get("title")),
                 }, required=page_secret is not None)
