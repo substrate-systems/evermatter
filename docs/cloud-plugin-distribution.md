@@ -254,6 +254,13 @@ reject both. This is separate from the `codex-hooks` edition, local Codex hook s
 `install-hook` profile provisioning. Workflow Skills already provide the
 user-invocable workflows; additional command/agent copies are not required.
 
+The two OpenAI editions, `openai` and `codex-hooks`, are written for the tool list that OpenAI's apps get on
+Evermatter Cloud ([the list and what it leaves out](openai-tool-list.md)). `src/evermatter/openai_edition.py` rewrites
+the shared skills and the capture and recall hooks for it, and leaves out the `evermatter-curate` skill, because the
+list has no curation operation. The build then refuses a skill or a hook that names a general tool, an operation, an
+unlisted tool, or a field or value that the tool does not take. The shared skill files stay the one source: change
+them first, and correct the passage in `openai_edition.py` when the build names it.
+
 The package version comes from the checked-out `pyproject.toml`, not an installed
 Python distribution. Regenerate when the release version, canonical skill,
 definition or `plugins/cloud/evals/cases.json` changes. Release Please regenerates
@@ -442,6 +449,19 @@ After operator approval, use the existing Claude listing:
 4. If the listing still shows an older icon, change the listing icon in the portal where it allows that; the package icon cannot change it.
 5. Update the connector tagline where supported; the connector keeps its existing MCP resource and OAuth configuration.
 6. Select the approved review or publication action; the portal records the actual outcome without an automatic withdrawal.
+
+### Notes for OpenAI's reviewer
+
+Put these facts in the submission's notes to the reviewer. They say why the reviewed tools can differ from what another
+app shows at the same address:
+
+- On Evermatter Cloud, OpenAI's apps get a tool list of their own. The submitted plugin's skills are written for it.
+- Every other app gets a list that has two general tools in addition, `inspect_memory` and `manage_memory`. They carry
+  operations that the list for OpenAI's apps leaves out. A call of them from one of OpenAI's apps runs nothing.
+- The server tells the apps apart by the client id of the sign-in, or by the client name that the sign-in service gives
+  it. It does not read what an app says about itself in the request.
+- The older public listing connects to another address. It keeps the full list, with the two general tools, until that
+  listing is withdrawn.
 
 ### Moving a listing to a new name or address
 

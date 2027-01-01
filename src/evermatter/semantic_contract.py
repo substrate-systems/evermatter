@@ -8990,9 +8990,9 @@ def spells_unlinked_reason() -> bool:
     """Whether the tool serving this call takes a reviewed-none decision as `unlinked_reason`."""
     if capabilities.current_tool_shape() != "public":
         return False
-    from . import command_surface, public_tools
+    from . import command_surface, public_surface
 
-    tool = public_tools.TOOLS.get(command_surface.current_rendering())
+    tool = public_surface.typed_tool(command_surface.current_rendering())
     # Door operations keep grouped parameters; only typed tools declare this alias.
     return tool is not None and "unlinked_reason" in tool.model.model_fields
 

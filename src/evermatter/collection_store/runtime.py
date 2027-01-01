@@ -907,7 +907,7 @@ class CollectionStoreRuntime:
 
             # The served import's own finish readmits writes; a takeover recorded meanwhile is not the cause.
             # Busy keeps a caller's retry; the text names the finish, which a tick or the operation ends.
-            error = connection.CollectionStoreError("COLLECTION_STORE_BUSY", served_import.FINISHING)
+            error = connection.CollectionStoreError("COLLECTION_STORE_BUSY", served_import.finishing_wait())
             error.lead = served_import.FINISHING_LEAD  # an agent reads it first, not the generic busy sentence
             return error
         if self._takeover is not None:

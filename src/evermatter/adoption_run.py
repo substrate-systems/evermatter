@@ -1900,17 +1900,26 @@ def _residual_actions(residual: dict | None, where: str = "finish.residual") -> 
     return actions
 
 
+def continue_text(run_id: str) -> str:
+    """What a person gives an agent to carry a run on. An app whose list lacks the tools for it is told no call."""
+    call = {"action": "work-item", "run_id": run_id}
+    if not capabilities.has_tool_for("adoption_studio", call):
+        return (
+            f"Continue my Evermatter adoption run {run_id} in an app that can do it: load its read-only work item, then "
+            "submit structured proposals."
+        )
+    return (
+        f"Continue my Evermatter adoption run {run_id}. "
+        f"Call {capabilities.active_call_text('adoption_studio', call)} to load the bounded, "
+        "read-only context, then submit structured proposals via "
+        f"{capabilities.active_call_text('adoption_studio', {**call, 'action': 'propose'})}."
+    )
+
+
 def _handoff(run: dict) -> dict:
     run_id = run["run_id"]
     run_ref = run["run_ref"]
-    work_item = capabilities.active_call_text("adoption_studio", {"action": "work-item", "run_id": run_id})
-    propose = capabilities.active_call_text("adoption_studio", {"action": "propose", "run_id": run_id})
-    prompt_text = (
-        f"Continue my Evermatter adoption run {run_id}. "
-        f"Call {work_item} to load the bounded, "
-        "read-only context, then submit structured proposals via "
-        f"{propose}. Run ref: {run_ref}."
-    )
+    prompt_text = f"{continue_text(run_id)} Run ref: {run_ref}."
     return {
         "prompt_text": prompt_text,
         "links": {
