@@ -2,7 +2,7 @@
 
 ### Requirement: A held upload belongs to the login that asked for it
 
-On a personal server, an upload ticket, its status, the file it holds and a copy that waits to be saved SHALL belong to the login that asked for the ticket. Refreshing an access token SHALL preserve that ownership while the login remains active. A login SHALL be one refresh family of one client, issuer, audience and session generation. Only the access token that verified the current request SHALL prove a login; work that runs without one SHALL carry the login that its ticket recorded.
+On a personal server, an upload ticket, its link, its status, the file it holds and a copy that waits to be saved SHALL belong to the login that asked for the ticket. Renewing an access token SHALL preserve that ownership while the login remains active. Only the access token that verified the current request SHALL prove a login. Work that runs without one SHALL carry the login that its ticket recorded.
 
 #### Scenario: The access token is renewed while a file is held
 
@@ -14,6 +14,11 @@ On a personal server, an upload ticket, its status, the file it holds and a copy
 
 - **WHEN** the login renews its access token between the ticket and the send, in one request or in parts
 - **THEN** the renewed login owns the held file and its status
+
+#### Scenario: The login ends a link after a renewal
+
+- **WHEN** the login renews its access token after the link was given and then cancels the upload by its status name
+- **THEN** the link ends, and a cancel call of another login leaves it open
 
 #### Scenario: Somebody else presents the handle or the status name
 
@@ -30,9 +35,23 @@ On a personal server, an upload ticket, its status, the file it holds and a copy
 - **WHEN** a stored upload record names no login
 - **THEN** only the access session that it names owns it
 
+### Requirement: An upload record names its login by one value
+
+The value SHALL cover the refresh family, client, issuer, audience, session generation and authorization session of the verified access token. A record SHALL name the access session beside it. A durable session without a refresh family is never renewed, so it has no such value: its records SHALL name the access session alone, which owns them.
+
+#### Scenario: A session has no refresh family
+
+- **WHEN** a durable session without a refresh family asks for a ticket
+- **THEN** the records of the upload name no login, and that session reads the status and saves the file until they expire
+
+#### Scenario: One part of the login differs
+
+- **WHEN** a request shows the same client and person under another issuer, audience, session generation or authorization session
+- **THEN** it does not own the upload
+
 ### Requirement: An upload ticket outlives the access token that asked for it
 
-When the file of a ticket arrives, the service SHALL recheck the login that asked for the ticket. The active login SHALL stand in for the end of its access token until the ticket expires. Delegated downloads SHALL keep the end of the access token as their own.
+When the file of a ticket or a link arrives, the service SHALL recheck the login that asked for it. The active login SHALL stand in for the end of its access token until the ticket or the link expires. A record that names no login SHALL end with its access session. A renewal that gives up writing SHALL NOT end a ticket or a link issued before; they live at most 15 minutes and one hour. Delegated downloads SHALL keep the end of the access token as their own.
 
 #### Scenario: The access token ends before the file arrives
 
@@ -42,4 +61,50 @@ When the file of a ticket arrives, the service SHALL recheck the login that aske
 #### Scenario: The login ended before the file arrives
 
 - **WHEN** the login is closed, its access session is revoked, or the server's session generation changed
+- **THEN** the service refuses the file and holds nothing, also when that happens while the file is arriving
+
+#### Scenario: A ticket names no login
+
+- **WHEN** the access session of a ticket that names no login ends before the file arrives
 - **THEN** the service refuses the file and holds nothing
+
+#### Scenario: The session store cannot be read
+
+- **WHEN** the service cannot read whether the login is still open
+- **THEN** it answers 503, keeps nothing and says to try again
+- **AND** the ticket still takes the file, and no answer calls it used
+
+### Requirement: A new upload in parts replaces the login's older one of the same file
+
+On a personal server, opening an upload in parts SHALL end an older upload in parts of the same login that carries the same bytes to the same place and still waits for parts. Its slot and its room SHALL be free before the new one is counted. An older upload whose part is being written, or whose bytes have all arrived, SHALL stay.
+
+#### Scenario: The login sends the file again after a lost send
+
+- **WHEN** a login with every slot taken opens an upload of a file whose older upload in parts was given up
+- **THEN** the new upload opens, and the older one ends with `UPLOAD_SESSION_SUPERSEDED`
+
+#### Scenario: The login sends another file
+
+- **WHEN** a login with every slot taken opens an upload of a file that none of them carries
+- **THEN** it is refused with `UPLOAD_SESSION_QUOTA`, and every open upload stays
+
+## MODIFIED Requirements
+
+### Requirement: The upload handoff has an import lane
+
+`upload_files` SHALL accept the lane `import` on a personal server, which SHALL imply a held upload and require `expected_sha256`. An Exomem Cloud principal SHALL be refused with `UPLOAD_LANE_UNAVAILABLE`, which names `exomem cloud import`. The reply SHALL keep the handoff descriptor and add `next`: the multipart POST that sends the archive, as a ready shell line, and the call that redeems it, `manage_memory` `imports.file` with the descriptor's token as `upload`. The lane's bytes SHALL be redeemable only by `imports.file`, for the login that holds them. They SHALL NOT charge the media allowance, and the bearer upload routes and `exomem attach` SHALL NOT accept the lane. A held import upload SHALL keep the held-upload cap, count and one-hour life.
+
+#### Scenario: An import upload is admitted over a full media allowance
+
+- **WHEN** the media allowance is exhausted and an agent sends an archive with the lane `import`
+- **THEN** the upload is held, and an upload with the lane `source` of the same size is refused with `MEDIA_ALLOWANCE_EXCEEDED`
+
+#### Scenario: Exomem Cloud refuses the lane
+
+- **WHEN** a Cloud principal calls `upload_files` with the lane `import`
+- **THEN** the call is refused with `UPLOAD_LANE_UNAVAILABLE`, which names `exomem cloud import`, and no ticket is issued
+
+#### Scenario: The reply names both steps
+
+- **WHEN** an agent calls `upload_files` with the lane `import`
+- **THEN** the reply carries a `next` that names the send and the `imports.file` call with the descriptor's token

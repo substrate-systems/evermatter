@@ -20,7 +20,7 @@ Exomem SHALL expose one bounded cancellation operation across MCP, REST, and CLI
 
 ### Requirement: Cancellation preserves upload ownership and nondisclosure
 
-Cancellation SHALL verify the original session binding and require a hold handle or a waiting arrival’s status name. Foreign, missing, expired and spent handles SHALL all read unavailable, disclosing no other upload or filing. An authenticated retry MAY finish cancellation committed before expiry. The operation SHALL accept no filesystem path and fetch no external URL.
+Cancellation SHALL verify the original session binding and require a hold handle or a waiting arrival’s status name. Foreign, missing, expired and spent handles SHALL all read unavailable, disclosing no other upload or filing. An authenticated retry MAY finish cancellation committed before expiry. Where the client has a login that renews its access token, "session" here means that login. The operation SHALL accept no filesystem path and fetch no external URL.
 
 #### Scenario: Another session presents a known handle
 

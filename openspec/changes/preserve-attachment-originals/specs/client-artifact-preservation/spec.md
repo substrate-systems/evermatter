@@ -40,7 +40,8 @@ holding session SHALL fail with `HELD_UPLOAD_LANE` and leave the hold redeemable
 bytes that no longer match their recorded SHA-256 SHALL NOT be committed. A hold is spent
 only when its file is stored or found already stored; when a claimed hold's file fails
 without being stored, the bytes SHALL be put back as the same hold, redeemable by the
-holding session until the original expiry.
+holding session until the original expiry. A local session has no renewal; where a client
+has a login that renews its access token, "session" here means that login.
 
 One local session SHALL keep at most 16 live holds, and held bytes no more than the
 largest single hold the listener accepts, so one hold of that size always fits; a hold
