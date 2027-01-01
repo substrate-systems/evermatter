@@ -373,7 +373,7 @@ def test_no_other_field_leaves_its_keys_open():
     assert {path for name, tool in tools.items() for path in _open_fields(tool["inputSchema"], name)} == OPEN_FIELDS
 
 
-@pytest.mark.parametrize("seen", ["/home/user/orchard.png", "orchard.png", "file:///home/user/orchard.png"])
+@pytest.mark.parametrize("seen", ["/work/orchard.png", "orchard.png", "file:///work/orchard.png"])
 def test_an_attached_file_whose_address_did_not_come_names_the_upload(cell, seen):
     """Codex with a direct connection hands over the path it sees; only the hosted app puts an address there."""
     key, app, _ = cell
@@ -383,7 +383,7 @@ def test_an_attached_file_whose_address_did_not_come_names_the_upload(cell, seen
                 for tool, arguments in (
                     ("save_source", {"title": "Orchard map", "source_kind": "map", "files": [
                         {"file_id": seen, "download_url": seen}]}),
-                    ("save_source", {"title": "Orchard map", "source_kind": "map", "upload": {"path": "/home/user/orchard.png"}}))]
+                    ("save_source", {"title": "Orchard map", "source_kind": "map", "upload": {"path": "/work/orchard.png"}}))]
 
     refused, offered = (answer["result"]["content"][0]["text"] for answer in _run(app, go))
     assert "the app sent no web address for this file" in refused and "upload={path}" in refused
