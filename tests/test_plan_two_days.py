@@ -26,7 +26,14 @@ from test_plan_put_off import before_the_field, of_the_example, put_off, row_of,
 from test_plan_window_fields import PLAN, create_plan
 from test_planning_mutation import _manifest as planning_manifest
 
-from evermatter import agenda, planning, records, structured_collections, time_zone_setting, write_intake
+from evermatter import (
+    agenda,
+    planning,
+    records,
+    structured_collections,
+    time_zone_setting,
+    write_intake,
+)
 from evermatter.cli_ops import OpError
 from evermatter.plan_memory import plan_memory
 
@@ -99,7 +106,7 @@ def test_the_agenda_reads_both_days_at_once_in_a_plan_from_before_and_in_a_new_o
 
     [found] = reading(service.root, NOW).rows
 
-    assert (found.ending, found.ends, found.due) == (True, BOOK, LAST)
+    assert (found.ending, found.due, found.ends) == (True, BOOK, LAST)
     assert [item["title"] for item in agenda.prepare(service.root, 40000)["next_days"] if item["due"] == BOOK]
 
 
@@ -186,7 +193,7 @@ def test_days_in_the_wrong_order_are_saved_and_named(file_vault):  # noqa: F811
     summary, row = edit(file_vault, window_end="2027-01-17")
 
     assert row["window_end"] == "2027-01-17" and f"act by, 2027-01-17, is after the last day, {LAST}" in summary
-    assert "day to act by" not in edit(file_vault, status="active")[0]
+    assert "day to act by" not in edit(file_vault, priority="high")[0]
 
 
 def test_a_date_in_a_field_with_a_time_is_the_owners_day(file_vault):  # noqa: F811

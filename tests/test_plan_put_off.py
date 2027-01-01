@@ -28,7 +28,14 @@ from test_collection_store_writer import CID, manifest_path, manifest_text
 from test_plan_window_fields import PLAN, add, create_plan
 from test_planning_mutation import _manifest as planning_manifest
 
-from evermatter import agenda, automatic_collection, planning, records, structured_collections, write_intake
+from evermatter import (
+    agenda,
+    automatic_collection,
+    planning,
+    records,
+    structured_collections,
+    write_intake,
+)
 from evermatter.cli_ops import OpError
 from evermatter.plan_memory import plan_memory
 

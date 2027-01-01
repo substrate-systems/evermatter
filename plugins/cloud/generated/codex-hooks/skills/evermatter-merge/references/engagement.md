@@ -103,8 +103,8 @@ later decision. Write each page through the [agent write loop](writing.md#agent-
   that text. A picture that shows nothing lasting gets no such note.
 - **A picture or file that shows a code.** A gift voucher, a ticket or a booking is kept whole, its code
   included. In the same turn save what it says: what it is, who gave it, its value, its last day and how to book
-  or use it. Before the picture, add a plan item dated on the day to act by, with the thing, its true last day
-  and who gave it in the title ([Planning and Records](planning-records.md), "A thing that ends"). Repeat the
+  or use it. Before the picture, add a plan item with the day to act by and the last day. Its title holds the thing, its
+  true last day and who gave it ([Planning and Records](planning-records.md), "A thing that ends"). Repeat the
   code in a reply only when the person asks for it. Never keep a payment card, password, key, login code or government identity number, or a picture that shows one, also when the person asks: say that OpenAI does not allow it here and that another connected app can keep it.
   Keep a health record only when the person asks. When a file shows what is never kept, save the facts without the file. Do that
   before the save: no tool takes a kept file back. When you hold no file to send, save the facts and say that

@@ -353,19 +353,20 @@ _STRUCTURED_WORK_CAPTURE = (
 #: Where a stated commitment goes, per-turn only like the cue above. An MCP-only client never loads
 #: the capture skill, and a real-model capture on such a client (2026-12-11) saved a course and an awaited
 #: approval as a note, which the agenda cannot read. It names kinds the agent judges, never words the server
-#: matches. A thing that ends is dated on the day to act by, because the agenda warns only from the week before the
-#: item's date, and its title keeps the true last day, because a recall finds an item by its title.
+#: matches. A thing that ends holds the day to act by and the last day, because the agenda warns in the week before
+#: each, and its title keeps the true last day, because a recall finds an item by its title.
 _FIRST_PLAN = "With no plan and saving allowed, pass records.describe's planning example to plans.create."
 _PLANNING_CAPTURE = (
     "A stated commitment goes in Planning, even without a date. A booked event goes to a fitting dated Records "
     f"collection. {_FIRST_PLAN} "
     "A day or period goes in window_start/window_end, a deadline in a declared due field, "
     "else window_end alone. "
-    "A thing that ends (a voucher): item before picture, true last day and giver in title, "
-    "deadline = day to act by (to be booked, how early unstated: at least two weeks before the end; say so). "
+    "A thing that ends (a voucher): item before picture, last day and giver in title; window_end = day to act by "
+    "(to be booked, how early unstated: at least two weeks before the end; say so); "
+    "last_day, or the plan's own due field, = last day. "
     "Invent no other date or parent. Put items awaited from others in waiting. "
     "Used, done, dropped or moved: update at once; "
-    "extended: new last day in title, date as long before it as the text says."
+    "extended: new last day in title and due field, window_end as long before it as the text says."
 )
 
 #: What a generated file is worth as a save, positive rule first. Handing a file to the user is the

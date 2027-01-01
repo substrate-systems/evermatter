@@ -36,9 +36,9 @@ def test_a_voucher_is_marked_on_each_day_before_its_day_to_act_by_and_before_its
     """The draw of today gave it one chance in as many as there are coming tasks, until two days before its day."""
     root, writer = vault
     busy(writer, 2)
-    plan(writer, 1, VOUCHER, window_end="2026-12-12", deadline="2026-12-28")
+    plan(writer, 1, VOUCHER, window_end="2026-12-12", deadline="2026-12-27")
     marked = {day for day in range(4, 31) if VOUCHER in marked_on(root, day)}
-    assert {*range(5, 29)} <= marked and not marked & {4, 30}
+    assert {*range(5, 28)} <= marked and not marked & {4, 30}
 
 
 def test_five_slipped_items_do_not_take_the_mark_of_a_voucher_in_its_last_week(vault):  # noqa: F811

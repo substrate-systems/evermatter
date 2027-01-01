@@ -34,7 +34,7 @@ When a write gives an item its second day, or changes one of two, the reply SHAL
 - **THEN** the reply says that 16 November is now the day to act by and the last day
 
 ### Requirement: The day to act by goes where the plan reads it
-On a plan whose `dated` names its own end, a write that sets `window_end` and not that end SHALL put the day into that end and say so. Where `dated` names a start and no end, or names one field for both days, a write that sends `window_end` and the last day, under either name, SHALL be refused, and the message SHALL name what to add to the plan. There, a write of `window_end` alone SHALL be saved, and the reply SHALL say that the day gives no warning.
+On a plan whose `dated` names its own end, a write that sets `window_end` and not that end SHALL put the day into that end and say so. Where `dated` names a start and no end, or names one field for both days, a write that sends `window_end` and the last day, under either name, SHALL be refused, and the message SHALL name what to add to the plan. There, a write of `window_end` alone SHALL be saved, and where the plan does not read that day, the reply SHALL say that it gives no warning.
 
 #### Scenario: A plan with a start, an end and a due day of its own
 - **GIVEN** a plan whose `dated` names `begins`, `finishes` and `deadline`

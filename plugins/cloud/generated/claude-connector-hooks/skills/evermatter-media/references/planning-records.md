@@ -120,8 +120,8 @@ completion or a horizon change from elapsed time: a stated outcome is evidence, 
 someone, what is overdue, what comes in the next seven days, and up to three agreed follow-ups with no date. A vault that keeps its plans and records in files
 has no agenda: read them with `query_plan_items` and `query_records`. The agenda reads these:
 
-- A plan's `window_start` and `window_end` (a single day sets both) and its deadline. A deadline goes in the plan's
-  `due` field when the plan declares one, otherwise in `window_end` alone.
+- A plan's `window_start` and `window_end` (a single day sets both) and its deadline. A deadline goes in the
+  due field that the plan's `dated` names, otherwise in `window_end` alone. A thing that ends holds two days (below).
 - The day until which the person put an item off, in `deferred_until`, or in the field that the plan's `follow_up`
   names for it. No conversation raises the item before that day.
 - A Records collection that declares `dated` in its manifest (`starts`, `ends`, `due`, `state`, `closed_states`). A
@@ -130,9 +130,11 @@ has no agenda: read them with `query_plan_items` and `query_records`. The agenda
 - A plan item whose `status` the registry marks `awaits` (shipped: `waiting`). Anything awaited from someone else is
   a plan item in `waiting`, and it shows whatever its date.
 
-A write that sets `window_start`, `window_end` or `deferred_until` on a plan without it adds it to the plan and says so
-in its reply (`added_fields`). It needs no confirmed `revise`, at any `proactive_capture` setting. Either window field
-brings both. `deferred_until` brings `deferral_note`, an empty `owner` field and the `follow_up` that names them, unless
+A write that sets `window_start`, `window_end`, `last_day` or `deferred_until` on a plan without it adds it to the plan
+and says so in its reply (`added_fields`). It needs no confirmed `revise`, at any `proactive_capture` setting. Either
+window field brings both. `last_day` becomes the plan's due field. In a plan that names another due field, the last day
+goes there, and a write with `last_day` and `window_end` puts it there and says so. `deferred_until` brings
+`deferral_note`, an empty `owner` field and the `follow_up` that names them, unless
 the plan names its own field for the day. A manifest whose `fields` are written in flow style cannot be edited in
 place, so the write is refused, naming the fields: add them with `plans.revise`.
 
@@ -140,12 +142,14 @@ place, so the write is refused, naming the fields: add them with `plans.revise`.
 before it. Save a plan item for it, so that every app warns in time.
 
 - **The item comes first**, before any picture or note of the thing: the item is the part that warns.
-- **Its date is the day to act by**, written as a deadline: in the plan's `due` field when the plan declares one,
-  otherwise in `window_end` alone, never with a start. When nothing has to be booked or asked first, that is the last
-  day. Otherwise it is earlier: a voucher that ends on 30 November and must be booked two weeks ahead is dated
-  16 November. A ticket for one day is dated on that day, with no earlier day made up.
-- **A day that you chose.** When it has to be booked and nothing says how early, date the item at least two weeks before
-  the end, or today when that day has passed. Say in your answer and in the item's text that you chose the day.
+- **It holds two days**, never with a start: the day to act by in `window_end`, and the last day in `last_day`, or in
+  the due field that the plan names instead. When nothing has to be booked or asked first, both are the last day.
+  Otherwise `window_end` is earlier: a voucher that ends on 30 November and must be booked two weeks ahead has
+  16 November as `window_end` and 30 November as `last_day`. A ticket for one day has that day in both, with no earlier
+  day made up. In an agenda row, `due` is the day to act by and `ends` is the last day; in a plan, the due field is the
+  last day.
+- **A day that you chose.** When it has to be booked and nothing says how early, set `window_end` at least two weeks
+  before the end, or today when that day has passed. Say in your answer and in the item's text that you chose the day.
 - **Its title** names the thing in the person's words, its true last day, and, for a gift, that it is a gift and who
   gave it. A later question finds the item by its title, not by its text.
 - **Its text** says how long before the end the person has to act, and where that comes from: the thing itself, the
@@ -162,19 +166,22 @@ because an update replaces the whole text: send the old text with the new line.
 
 - Used: a status of the `done` class. Not wanted: a status of the `dropped` class (shipped: `completed` or `cancelled`).
 - An extension was asked for: a status that the registry marks `awaits` (shipped: `waiting`).
-- An extension was given: one update puts the new last day in the title, moves the date, and opens the status again when
-  it was `waiting`. The new date is as many days before the new last day as the text names; when it names none, as many
-  as the old date was before the old last day. A booking due on 16 November for a voucher that ended on 30 November moves
-  to 17 January when the voucher now ends on 31 January. The text keeps the old text and the old last day.
-- Put off to a day: write that day to `deferred_until`, and leave the item's own date as it is. Never write a start date
+- An extension was given: one update puts the new last day in the title and in the due field, also where the item had none
+  there, moves `window_end`, and opens the status again when it was `waiting`. The new day to act by is as many days
+  before the new last day as the text names; when it names none, as many as the old one was before the old last day. A booking
+  due on 16 November for a voucher that ended on 30 November moves to 17 January when the voucher now ends on 31 January.
+  The text keeps the old text and the old last day.
+- Put off to a day: write that day to `deferred_until`, and leave the item's own days as they are. Never write a start date
   for it. "Not now" with no day writes nothing.
-- The day to act by has passed and the person keeps the item: move its date to the last day.
+- The day to act by has passed and the person keeps the item: leave both days, and the agenda warns again before the last day.
+  An item that has its last day only in the title gets it in the due field now.
 
 Never settle such an item from its date. When its last day has passed and the person said nothing, it keeps its status
 and stays in the agenda.
 
 **Items to raise.** The agenda marks up to three dated plan items with `raise`: the two whose days are nearest, and one
-that changes each day. Its `raise_rule` says how to raise them. Name the marked items once in a conversation with the
+that changes each day, drawn first from the things that end soon. When a marked item has no room for its row, the line in
+`raise` names it. Its `raise_rule` says how to raise them. Name the marked items once in a conversation with the
 person, together in one line, whatever the first topic is. Never do so in a crisis turn, or in an autonomous or
 agent-only session. When the agenda also lists agreed follow-ups, name three items at most, the marked ones first.
 

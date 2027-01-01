@@ -242,6 +242,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The plan tools and `save_source` name the day to act by, the true last day in the title and what an extension changes
 # (2026-12-28, warn-before-things-end): a chat app without the skill reads nothing else. The longer rule is in
 # read_instructions, which costs no wire. The wire is 46,352 bytes.
+# The plan tools name `window_end` for the day to act by and `last_day` for the last day (raise-what-ends-first): the
+# `edit_plan_item` ceiling follows its size, and the total stays.
 TOTAL_BUDGET = 46_352
 
 #: Per-tool ceilings for the tools that discovery lists.
@@ -258,7 +260,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # Claim-level supersede/assess/link actions joined edit_note on 2026-11-24
     # (add-unit-level-supersession).
     "edit_note": 3760,
-    "edit_plan_item": 860,
+    "edit_plan_item": 880,
     "edit_record": 1300,
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
