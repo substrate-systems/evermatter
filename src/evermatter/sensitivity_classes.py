@@ -97,7 +97,7 @@ def policy_keys(vault_root: Path) -> tuple[str, ...]:
 
 
 def validated(
-    vault_root: Path | None, supplied: object, carried: Iterable[object] = ()
+    vault_root: Path | None, supplied: object, carried: Iterable[object] = (), *, as_keys: bool = False
 ) -> tuple[str, ...]:
     """The canonical classes of a supplied list, or a refusal that names the registered keys.
 
@@ -105,6 +105,9 @@ def validated(
     once and the list keeps the caller's order. An empty list is no class. `carried` is what the
     page or row being written already holds: a deprecated class in it stays, because a revert never
     strips a label, but a write cannot add one.
+
+    A caller stores the keys that this returns and never the words that were sent, because a policy reads the keys.
+    One that keeps the sent text, such as a manifest, passes `as_keys`: then a plural is no key.
     """
     if supplied is None:
         return ()
@@ -117,7 +120,7 @@ def validated(
     classes: list[str] = []
     for raw in supplied:
         key = registry.token(raw) if isinstance(raw, str) else ""
-        if key not in permitted and isinstance(raw, str):
+        if key not in permitted and isinstance(raw, str) and not as_keys:
             key = _meant(raw, permitted) or key
         if key not in permitted:
             raise SensitivityError(

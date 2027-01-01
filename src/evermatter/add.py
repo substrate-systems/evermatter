@@ -1454,12 +1454,17 @@ def capture_classification(
 
     A new capture takes the caller's list, else its kind's default. A correction keeps the classes of the Source
     it replaces: that page is append-only, so only the classify operation changes them, and a different
-    declaration refuses instead of rewriting them. The kept classes are reported as `declared`, which they were
+    declaration refuses instead of rewriting them. A Source without a label whose kind nobody had named is the
+    exception: it has made no such choice yet. The kept classes are reported as `declared`, which they were
     when the predecessor was captured or classified.
     """
     if correction is None:
         return sensitivity_classes.classify_capture(vault_root, declared, kind_default=kind.sensitivity)
-    kept = sensitivity_classes.classes_of(parse_frontmatter(correction.old_source)[0])
+    replaced = parse_frontmatter(correction.old_source)[0]
+    kept = sensitivity_classes.classes_of(replaced)
+    if not kept and str(replaced.get("source_type") or "") in source_taxonomy.unchosen_kinds():
+        # Saved before anyone named its kind, so it takes now what a capture of that kind takes, as `reclassify` does.
+        return sensitivity_classes.classify_capture(vault_root, declared, kind_default=kind.sensitivity)
     if declared is not None and set(sensitivity_classes.validated(vault_root, declared, kept)) != set(kept):
         from .set_frontmatter_field import owned_field_route
 

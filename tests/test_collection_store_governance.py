@@ -1614,6 +1614,16 @@ def test_an_unregistered_class_refuses_a_collection_floor_and_a_row_and_writes_n
     assert store.connection.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 0
 
 
+def test_a_plural_class_is_stored_as_the_registry_s_key_and_a_floor_takes_only_keys(store):
+    """A row that keeps the word it was sent, which no policy for the class would read."""
+    store.create_collection(manifest_path(), _floored_manifest("[identity]"), why="create")
+    store.append_record(CID, item={"title": "One", "sensitivity": ["financials"]}, item_key=KEY, why="capture")
+
+    assert _sensitivity_of(store, KEY) == ["financial", "identity"]
+    with pytest.raises(collections.CollectionError, match="SENSITIVITY_CLASS_UNKNOWN"):
+        store.create_collection("Knowledge Base/Records/Other/_collection.md", _floored_manifest("[financials]"), why="create")
+
+
 def test_a_bulk_upsert_rejects_a_row_with_an_unregistered_class_and_canonicalises_a_registered_one(store):
     """A bulk write (a table import goes through it) that stores a free-text class the row-by-row path refuses."""
     from test_records_bulk_upsert import EVIDENCE, _evidence
