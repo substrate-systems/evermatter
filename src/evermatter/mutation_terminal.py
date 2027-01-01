@@ -795,8 +795,7 @@ def recap_links_not_saved(result: Any) -> int:
 def planning_left_out(result: Any) -> str | None:
     """The sentence of an add that kept its day without a planning value (`planning.without_unfit_state`), or None.
 
-    The reply tells the person, so a save that answered its caller is whole. A replay, or a commit after the caller left,
-    has no such reply.
+    The reply tells the person, so the save is whole only for a caller who reads that reply (`whole_landing`, `heard`).
     """
     leaf = result["leaf_result"] if is_canonical_terminal(result) else result
     said = leaf.get("planning_left_out") if isinstance(leaf, Mapping) else None
@@ -827,9 +826,14 @@ def left_input_out(result: Any) -> bool:
 
 
 def whole_landing(custody: operation_entries.Custody | None, result: Any = None, *,
-                  committed: bool, files: int = 0, full_reply: bool = False, receipt: bool = False) -> bool:
-    """Whether a commit or an already satisfied write accounts for all the input it received."""
-    if left_input_out(result):
+                  committed: bool, files: int = 0, full_reply: bool = False, receipt: bool = False,
+                  heard: bool = False) -> bool:
+    """Whether a commit or an already satisfied write accounts for all the input it received.
+
+    `heard`: the caller of this save reads `result` now. Only then does a planning value that the save left out, and
+    that the reply names, count as accounted for.
+    """
+    if left_input_out(result) or (not heard and planning_left_out(result)):
         return False
     leaf = result["leaf_result"] if is_canonical_terminal(result) else result
     if not committed:

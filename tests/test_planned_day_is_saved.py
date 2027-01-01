@@ -7,6 +7,9 @@ and some agents stopped there: the day was lost over a value that the person nev
 from __future__ import annotations
 
 import itertools
+import sqlite3
+from contextlib import closing
+from types import SimpleNamespace
 
 import pytest
 from lifecycle_fixtures import PLANNING_PATH, initiative_ref, seed_vault
@@ -25,16 +28,23 @@ from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
 from test_write_no_loss import _command
 
-from evermatter import plan_memory as plans
 from evermatter import (
+    mutation_terminal,
     planning,
     planning_values,
     request_budget,
     structured_collections,
     write_intake,
+    write_intake_access,
+    write_intake_redeem,
+    write_intake_sweep,
+    write_intake_unknown,
 )
+from evermatter import plan_memory as plans
+from evermatter import write_intake_kept as kept
 from evermatter.cli_ops import OpError
 from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import local_owner_principal
 from evermatter.plan_memory import plan_memory
 
 TITLE = "Ring the plasterer"
@@ -261,6 +271,56 @@ def test_an_add_that_lands_after_its_caller_left_is_not_closed_as_whole(vault, m
     receipt.settle({"committed": True, **result}, None, answered=answered)
 
     assert ends == ["whole" if whole else "open"]
+
+
+def _unknown_add(vault, item):
+    """A kept add that ended "outcome unknown", and the reply that its claim holds: the item landed."""
+    create_plan(vault)
+    reply = {"committed": True, **add(vault, **item)}
+    sent = {"action": "add", "collection": PLAN, "item": {"title": TITLE, **item}, "why": WHY}
+    principal = write_intake.principal_record(local_owner_principal(surface="mcp"))
+    attempt = kept.Attempt(
+        command="plan_memory", arguments=sent, form="leaf", principal=principal, surface=None,
+        scope=write_intake_access.recorded_scope(principal), error_code=kept.OUTCOME_UNKNOWN,
+        error={"code": kept.OUTCOME_UNKNOWN, "message": "the save may have landed"}, state=write_intake.FAILED,
+        outcome={"outcome_unknown": True}, ending=True)
+    return kept.keep(vault, attempt).intake_id, sent, reply
+
+
+@pytest.mark.parametrize("answer", ["stored", "lost"])
+@pytest.mark.parametrize("route", ["claim", "redeem", "dead-claim"])
+def test_an_add_that_is_settled_later_keeps_what_it_left_out(vault, monkeypatch, route, answer):
+    """Nobody reads a reply that a claim stored, so the save ends incomplete and the input stays."""
+    intake_id, sent, reply = _unknown_add(vault, {"status": "planned", **DAY})
+    found = reply if answer == "stored" else None
+    if route == "claim":
+        with closing(sqlite3.connect(write_intake.store_path(vault))) as conn:
+            (generation,) = conn.execute("SELECT generation FROM intake WHERE id = ?", (intake_id,)).fetchone()
+        assert write_intake_unknown.settle(vault, intake_id, generation, "applied", found)
+        row = write_intake.read(vault, ref=write_intake.ref_for(intake_id))["queued_write"]
+        state, error, kept_input = row["state"], row["error"], row["arguments"]
+    elif route == "redeem":
+        state, _code, error, _outcome = write_intake_redeem._settled(vault, intake_id, "applied", found)
+        kept_input = sent
+    else:
+        ends = []
+        monkeypatch.setattr(kept, "keep", lambda _root, attempt: ends.append(attempt) or SimpleNamespace(intake_id="1"))
+        capture = kept.Capture("plan_memory", sent, "leaf", None, {}, None, "", TITLE, "test")
+        assert write_intake_sweep._keep_claim(vault, "key", capture.encode(), True, result=found, within_window=lambda: True)
+        (end,) = ends
+        state, error, kept_input = end.state, end.error, end.arguments if end.keeps_input else None
+
+    assert state != "applied" and error["code"] == "SAVE_INCOMPLETE"
+    assert kept_input["item"]["status"] == "planned"
+    if answer == "stored":
+        assert error["message"] == reply["planning_left_out"]
+
+
+@pytest.mark.parametrize(("item", "whole"), [(DAY, True), ({"status": "candidate", **DAY}, False)])
+def test_an_add_that_lost_its_answer_is_whole_only_when_it_could_leave_nothing_out(item, whole):
+    sent = {"action": "add", "collection": PLAN, "item": {"title": TITLE, **item}, "why": WHY}
+    custody, files = kept.save_requirements(_command("plan_memory"), sent)
+    assert mutation_terminal.whole_landing(custody, committed=True, files=files) is whole
 
 
 def test_a_resend_in_a_store_plan_adds_nothing(store_vault):  # noqa: F811

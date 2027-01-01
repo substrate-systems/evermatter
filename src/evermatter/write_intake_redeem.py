@@ -1420,7 +1420,7 @@ def _settled(vault_root: Path, intake_id: str, stands: str, found: Any) -> _Endi
 def _unproved_input(vault_root: Path, intake_id: str, found: Any) -> dict[str, Any] | None:
     """The failure of a landed redeem whose stored reply does not show that the vault holds the whole kept save."""
     from . import write_intake, write_intake_kept
-    from .mutation_terminal import whole_landing
+    from .mutation_terminal import planning_left_out, whole_landing
 
     with write_intake._store(vault_root, mode="read") as conn:  # noqa: SLF001
         row = conn.execute("SELECT file_states, redeem_key, generation, principal FROM intake "
@@ -1429,6 +1429,8 @@ def _unproved_input(vault_root: Path, intake_id: str, found: Any) -> dict[str, A
             return None
         sent, custody = write_intake_kept.landing_requirements(conn, intake_id)
     can_leave_out = bool(sent and custody is not None and custody.finds_copies)
+    if planning_left_out(found):
+        return incomplete_save({}, found)
     if not whole_landing(custody, found, committed=True, full_reply=True, files=sent):
         return lost_reply(files=can_leave_out)
     if not isinstance(found, Mapping):
