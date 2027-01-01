@@ -320,8 +320,9 @@ def test_the_text_of_a_rules_block_without_a_rule_takes_no_room_of_an_owed_line(
 ORDER = (
     "unnamed", "empty rules' text", "owner_page", "related", "domain_registers", "skills list", "map", "learning",
     "vocabulary_delta", "episode_due", "long policy", "held profile", "relevant_due_refs", "own skills", "rules' text",
-    "positions", "later leads", "follow-ups' count alone", "other agenda rows", "definitions",
-    "the day's dates", "rest of the stance", "third lead", "subject_records", "records", "owed profiles", "durable", "first half of the stance", "second lead",
+    "fitting lines after the third", "first fitting lines", "positions", "later leads", "follow-ups' count alone", "other agenda rows", "definitions",
+    "the day's dates", "rest of the stance", "third lead", "a list's row on the map",
+    "subject_records", "records", "owed profiles", "durable", "first half of the stance", "second lead",
     "empty rules",
     "approaches", "first lead", "rules", "anchors", "ambiguity", "turn_slice",
 )
@@ -341,13 +342,17 @@ def _whole_packet(*, rules: int) -> dict[str, Any]:
         skills={"state": "ready", "advice": "Open one that covers the turn.", "items": [
             {"kind": "skill", "name": "Guest menu", "summary": "Plans what to cook for guests.", "ref": "evermatter://memory/menu"},
             {"kind": "skill", "name": "Knife care", "summary": "Hones a blade.", "ref": "evermatter://memory/knife"}]},
-        map={"state": "ready", "description": "Topics.", "items": [{"title": "Kitchen", "ref": "evermatter://memory/kitchen"}]},
+        map={"state": "ready", "description": "Topics.", "items": [
+            {"title": "Kitchen", "ref": "evermatter://memory/kitchen"}, _list_line(1, "code: q · entry: No fish.")]},
         learning={"about": "A lesson."}, vocabulary_delta={"entries": [{"key": "serves"}]}, episode_due={"say": "Save one."},
         capture_policy=prominence.capture_policy("silent", "advisory"),
         relevant_due_refs=[{"id": "due-1", "title": "Fish", "ref": "evermatter://memory/due"}],
         records={"about": "Rows.", "entries": [row], "omitted": 0},
         subject_records={"about": "Rows.", "entries": [row], "omitted": 0},
         positions={"state": "ready", "items": [{"title": "Plates", "text": "Warm them.", "ref": "evermatter://memory/plates#u"}]},
+        fitting_lines={"state": "ready", "supersession": "checked", "items": [
+            {"category": "tip", "text": f"Seat {n} is by the window.", "title": "Seats", "ref": f"evermatter://memory/seats#u{n}"}
+            for n in range(5)], "omitted": 0},
         agenda=_agenda(today=1, waiting=1, overdue=1, next_days=1),
         stance=_stance(*(f"Wish number {n} for every chat." for n in range(6))),
         domain_profiles=_profiles(
@@ -366,6 +371,7 @@ def _amounts(reply: dict[str, Any], half: int) -> dict[str, int]:
     """How much of each part of `ORDER` a reply holds."""
     leads, rules, skills = _leads_of(reply), reply.get("standing_rules"), reply.get("skills") or {}
     lines, shown = len(_stance_of(reply)), reply.get("domain_profiles") or {}
+    fitting = len((reply.get("fitting_lines") or {}).get("items", ()))
     policy, follow_ups = reply["capture_policy"], reply["agenda"].get(agenda.AGREED_UNDATED, {})
     return {
         "unnamed": "weather" in reply,
@@ -376,13 +382,16 @@ def _amounts(reply: dict[str, Any], half: int) -> dict[str, int]:
         "held profile": any(entry["state"] == "unchanged" for entry in shown.get("profiles", ())),
         "definitions": bool(shown.get("category_definitions")), "owed profiles": len(_entries_of(reply)),
         "later leads": max(leads - 3, 0), "third lead": leads > 2, "second lead": leads > 1, "first lead": leads > 0,
+        "fitting lines after the third": max(fitting - 3, 0), "first fitting lines": min(fitting, 3),
         "follow-ups' count alone": bool(follow_ups) and "rows" not in follow_ups,
         "other agenda rows": sum(part in reply["agenda"] for part in ("waiting", "next_days", agenda.ENDED)) + ("rows" in follow_ups),
         "the day's dates": sum("starts" in row for part in DAY for row in reply["agenda"].get(part, ())),
         "rest of the stance": max(lines - half, 0), "first half of the stance": min(lines, half),
         "empty rules": bool(rules and not rules["items"]), "rules": len((rules or {}).get("items", ())),
         "approaches": bool((reply.get("task_context") or {}).get("methods", {}).get("items")),
-    } | {name: name in reply for name in ORDER if "_" in name or name in ("related", "map", "learning", "records",
+    } | dict(zip(("map", "a list's row on the map"), (
+        sum(("state" in item) is found for item in (reply.get("map") or {}).get("items", ())) for found in (False, True)
+    ), strict=True)) | {name: name in reply for name in ORDER if "_" in name or name in ("related", "learning", "records",
                                                                         "positions", "anchors", "ambiguity")}
 
 

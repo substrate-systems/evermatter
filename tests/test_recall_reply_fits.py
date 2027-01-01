@@ -28,6 +28,7 @@ from evermatter import (
     command_surface,
     commands,
     disk_report,
+    fitting_lines,
     lexstore,
     prominence,
     read_door,
@@ -750,6 +751,31 @@ def test_a_recall_that_names_no_size_keeps_every_row_it_found(vault: Path, reply
 
     assert reply["records"]["entries"] == packet["records"]["entries"]
     assert working_set.LISTS_BUDGET_CHARS < len(text.encode()) <= working_set.MAX_BUDGET_CHARS
+
+
+@pytest.mark.parametrize("spare", (0, 150))
+def test_the_fitting_lines_push_nothing_out_of_a_recall_that_names_no_size(vault: Path, reply_text, spare: int) -> None:
+    """A reply just below the default size has no room for the block, and the map or the skills list paid for it."""
+    line = {"title": "Working style", "text": "Prefers one recommendation.", "ref": "evermatter://memory/stance-1#unit"}
+    packet = _small(agenda=None, task_context=None, stance={"state": "ready", "generation": "stance-g", "items": [line]}, map={
+        "state": "ready", "generation": "map-g", "description": "Topics in this memory.",
+        "items": [{"title": "Glazes", "description": "A hub page.", "ref": "evermatter://memory/glazes"}]})
+    short = reply_text(packet)
+    assert "omitted" not in json.loads(short), "the padding starts from a whole reply"
+    size = working_set.LISTS_BUDGET_CHARS - _line(vault) - spare
+    line["text"] += "x" * (size - len(short))
+    before = reply_text(packet)
+    assert len(before) == size
+
+    packet["fitting_lines"] = {
+        "about": fitting_lines.ABOUT, "state": "ready", "supersession": "checked", "items": [
+            {"category": "tip", "text": f"Batch {n} of the clay dries for nine days.", "title": "Clay log",
+             "ref": f"evermatter://memory/clay-{n}#unit"} for n in range(6)
+        ], "omitted": 0}
+    reply = json.loads(reply_text(packet))
+
+    assert reply.pop("fitting_lines") == packet["fitting_lines"]
+    assert reply == json.loads(before)
 
 
 @pytest.mark.parametrize("state, name", (("skill_check", "skills"), ("task_read", "task_context"), ("review_due", "stance")))

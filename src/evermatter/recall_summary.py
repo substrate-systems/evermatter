@@ -9,7 +9,7 @@ names the packet itself lists.
 default) and `full`. Compact keeps one closed list of keys; everything else a
 full reply carries under `diagnostics`. A block that is empty, unavailable or
 unchanged leaves the compact reply, except the rules in force, which stay in
-every state; `limits` or `user_summary` say what that means for the agent.
+every state, and the lines that may fit, which stay when they are unavailable; `limits` or `user_summary` say what that means for the agent.
 """
 
 from __future__ import annotations
@@ -128,6 +128,8 @@ TOP_LEVEL_KEEP = frozenset(
         "positions",
         # The rules in force on the turn's leads, in every state: "no rule" and "could not check" differ.
         "standing_rules",
+        # The saved lines that fit the message: with their state, because a line that was not read is no "nothing saved".
+        "fitting_lines",
         # A resolved task can still leave the person's request ambiguous.
         "intent_resolution",
         # The owner's dated agenda, which follows `positions`: its counts, rows and what it could not check.
@@ -170,6 +172,7 @@ TOP_LEVEL_KEEP = frozenset(
 BLOCK_KEEP: Mapping[str, frozenset[str]] = {
     "positions": frozenset({"about", "items"}),
     "standing_rules": frozenset({"about", "state", "reason", "supersession", "items", "overflow_refs", "omitted"}),
+    "fitting_lines": frozenset({"about", "state", "reason", "supersession", "items", "omitted"}),
     "stance": frozenset({"items"}),
     "task_context": frozenset({"candidates", "methods"}),
     "turn_slice": frozenset({"description", "items"}),
@@ -187,6 +190,7 @@ BLOCK_KEEP: Mapping[str, frozenset[str]] = {
 _BLOCK_ITEM_LISTS: Mapping[str, tuple[str, ...]] = {
     "positions": ("items",),
     "standing_rules": ("items",),
+    "fitting_lines": ("items",),
     "stance": ("items",),
     "task_context": ("candidates",),
     "turn_slice": ("items",),
@@ -230,11 +234,13 @@ ITEM_KEEP = frozenset(
 )
 
 METHOD_ITEM_KEEP = ITEM_KEEP | frozenset({"approval", "contract", "skill"})
-#: Item keys a block keeps beyond ITEM_KEEP: a rule's page, whether it shares the turn's words, and the rule it replaced.
+#: Item keys a block keeps beyond ITEM_KEEP, such as a rule's page, whether it shares the turn's words, and the rule it replaced.
 _BLOCK_ITEM_KEEP: Mapping[str, frozenset[str]] = {
     # The next step can say that the check date of a served line has passed.
     "stance": ITEM_KEEP | frozenset({"review_due"}),
     "standing_rules": ITEM_KEEP | frozenset({"page_ref", "shares_turn_terms", "replaced"}),
+    # What a line is, and the three marks that change how far to trust it.
+    "fitting_lines": ITEM_KEEP | frozenset({"category", "review_due", "rule_in_force", "approval"}),
     # The route that put a profile in the block, with its floor and, for a caller who sees every line, its score.
     "domain_profiles": ITEM_KEEP | frozenset({"basis"}),
 }
@@ -802,7 +808,10 @@ def _compact_block(name: str, block: Any) -> dict[str, Any] | None:
     if not isinstance(block, Mapping):
         return block if block else None
     state = block.get("state") or block.get("reason")
-    if name not in _EVERY_STATE and (state in {"empty", _UNAVAILABLE, _UNCHANGED} or block.get("unchanged") is True):
+    # Lines that nobody could look for are no "nothing saved", and a block that found none takes no room.
+    unread = name == "fitting_lines" and state == _UNAVAILABLE
+    if name not in _EVERY_STATE and not unread and (
+            state in {"empty", _UNAVAILABLE, _UNCHANGED} or block.get("unchanged") is True):
         return None
     kept = BLOCK_KEEP[name]
     out = {key: value for key, value in block.items() if key in kept}

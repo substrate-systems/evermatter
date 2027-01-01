@@ -4695,6 +4695,70 @@ def _format_standing_rules_block(block: object) -> str:
     return "\n".join([header, *lines, *tail, *([note] if note else [])])
 
 
+#: The most a vault may set for `budgets.fitting_lines_max_chars` (`activation_conventions.BUDGET_BOUNDS`, pinned by a
+#: test): this caps only a malformed block.
+_FITTING_LINES_MAX_CHARS = 8000
+
+
+def _fitting_line(item: dict) -> str:
+    """One saved line that fits the message, written exactly as the service's `fitting_lines.item_line` counts it."""
+    # nosemgrep: ep-word-set -- the fitting-lines block's closed wire fields
+    keys = ("category", "approval", "date", "title", "text", "review_due", "ref")
+    category, approval, date, title, text, review_due, ref = (" ".join(str(item.get(key) or "").split()) for key in keys)
+    marks = [category or "line"]
+    if item.get("rule_in_force"):
+        marks.append("rule in force")
+    if approval:
+        marks.append(f"procedure {approval}")
+    dated = f"{date}, " if date else ""
+    due = f" (review due {review_due})" if review_due else ""
+    return f"- {', '.join(marks)} ({dated}{title}): {text}{due} [{ref}]"
+
+
+def _format_fitting_lines_block(block: object) -> str:
+    """The saved lines that fit the message under the service's framing; nothing for a block with no line.
+
+    The header says whether a later change was checked, and a last line counts what was left out and says why the block
+    is not the whole.
+    """
+    if not isinstance(block, dict):
+        return ""
+    lines, used = [], 0
+    for item in block.get("items") or ():
+        if not isinstance(item, dict) or not item.get("text"):
+            continue
+        line = _fitting_line(item)
+        if used + len(line) + 1 > _FITTING_LINES_MAX_CHARS:
+            break
+        lines.append(line)
+        used += len(line) + 1
+    if not lines:
+        return ""
+    # nosemgrep: ep-word-set -- the block's closed supersession values
+    checked = "checked" if block.get("supersession") == "checked" else "unchecked"
+    about = " ".join(str(block.get("about") or "").split())
+    omitted = block.get("omitted")
+    left = [f"{omitted} more not shown"] if isinstance(omitted, int) and omitted > 0 else []
+    if block.get("state") == "partial":
+        reason = " ".join(str(block.get("reason") or "").split())[:_POSITIONS_REASON_MAX_CHARS]
+        left.append(f"partial ({reason})" if reason else "partial")
+    return "\n".join([
+        f"- lines that may fit (supersession {checked}):" + (f" {about}" if about else ""), *lines,
+        *([f"- lines that may fit: {'; '.join(left)}"] if left else []),
+    ])
+
+
+def _without_last_fitting_line(packet: dict) -> dict | None:
+    """The packet without the last of the lines that may fit, which it counts as not shown; None when it holds none."""
+    block = packet.get("fitting_lines")
+    items = block.get("items") if isinstance(block, dict) else None
+    if not isinstance(items, list) or not items:
+        return None
+    omitted = block.get("omitted")
+    count = omitted if isinstance(omitted, int) else 0
+    return {**packet, "fitting_lines": {**block, "items": items[:-1], "omitted": count + 1}}
+
+
 def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, last_stance: str = "") -> tuple[str, bool, bool]:
     """Keep reset and standing data before optional routes, with one supplied move last.
 
@@ -4742,12 +4806,13 @@ def _format_map_with_slice(packet: dict, max_chars: int, last_generation: str, l
     registers_text = _format_domain_registers_block(packet.get("domain_registers"))
     positions_text = _format_positions_block(packet.get("positions"))
     rules_text = _format_standing_rules_block(packet.get("standing_rules"))
+    lines_text = _format_fitting_lines_block(packet.get("fitting_lines"))
     # The positions lead, after the fixed protocol reset, as they lead the service's response. Replays of that response
     # on a leading yes/no question opened every first answer with the person's position when its block came first,
-    # and in 1 of 8 when it came last. Do not move it back. The rules in force follow them, as in the response.
+    # and seldom did when it came last. Do not move it back. The rules in force and then the fitting lines follow, as in the response.
     parts = (
-        reset, positions_text, rules_text, agenda_text, stance_text, upkeep, skills_text, profiles_text, registers_text, text, task, turn, tally,
-        current, action,
+        reset, positions_text, rules_text, lines_text, agenda_text, stance_text, upkeep, skills_text, profiles_text, registers_text, text, task,
+        turn, tally, current, action,
     )
     return "\n".join(part for part in parts if part), complete, shown
 
@@ -6337,6 +6402,12 @@ def _fetch_context(
                 block, complete, map_shown = _format_map_with_slice(
                     packet, render_cap, last_generation, last_stance
                 )
+                # The lines that may fit give way before anything else does, the last ranked first.
+                while _client_size(block) > room_for_body(block) and (fewer := _without_last_fitting_line(packet)):
+                    packet = fewer
+                    block, complete, map_shown = _format_map_with_slice(
+                        packet, render_cap, last_generation, last_stance
+                    )
         else:
             block = "" if session_only else _format_working_set_block(packet, render_cap)
 

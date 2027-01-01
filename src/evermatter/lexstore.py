@@ -5294,6 +5294,21 @@ class QueryTermBudget:
     common_after_units: int | None = None
 
 
+@dataclass(slots=True)
+class QueryTermCounts:
+    """On how many of a query's pages each of its stems stands, as the ranking counted them (`search_bm25_result`)."""
+
+    pages: int = 0
+    frequencies: dict[str, int] = field(default_factory=dict)
+
+    def common(self, stem: str, budget: QueryTermBudget) -> bool:
+        """Whether `budget` calls this stem a near-stopword of this corpus, however short the query is."""
+        return (
+            self.pages >= budget.common_min_pages
+            and self.frequencies.get(stem, 0) > budget.common_fraction * self.pages
+        )
+
+
 def select_query_units(
     units,
     frequencies: Mapping[str, int],
@@ -5462,6 +5477,7 @@ def search_bm25_result(
     term_budget: QueryTermBudget | None = None,
     term_selection: dict[str, int] | None = None,
     retained_query_units: list | None = None,
+    query_term_counts: QueryTermCounts | None = None,
 ) -> CatalogQueryResult[list[tuple[str, float]]]:
     """Non-walking maintained-catalog BM25 query with explicit readiness.
 
@@ -5490,6 +5506,8 @@ def search_bm25_result(
     — counts only, never a term. `retained_query_units`, when given, receives
     the units the MATCH asks for, chosen on the same snapshot, for a caller
     that must tell the query's distinctive words from its common ones.
+    `query_term_counts`, when given, receives the counts that the units were
+    chosen by, for every stem that was measured, dropped or kept.
 
     `k` may be a function of the number of pages the request admits, with a
     `query_context`: it is applied to the count read in the ranking's own
@@ -5530,6 +5548,7 @@ def search_bm25_result(
         query_units=units if term_budget is not None or excluded_corroboration_stems else None,
         term_selection=term_selection,
         retained_query_units=retained_query_units,
+        query_term_counts=query_term_counts,
     )
 
 
@@ -13650,6 +13669,7 @@ class LexicalStore:
         query_units: list | None = None,
         term_selection: dict[str, int] | None = None,
         retained_query_units: list | None = None,
+        query_term_counts: QueryTermCounts | None = None,
     ) -> CatalogQueryResult[list[tuple[str, float]]]:
         return self._serve_from_ready_catalog_result(
             scope,
@@ -13669,6 +13689,7 @@ class LexicalStore:
                 query_units=query_units,
                 term_selection=term_selection,
                 retained_query_units=retained_query_units,
+                query_term_counts=query_term_counts,
             ),
             "lexical sidecar BM25 query failed (%s)",
             allow_delta=allow_delta,
@@ -14635,6 +14656,7 @@ class LexicalStore:
         query_units: list | None = None,
         term_selection: dict[str, int] | None = None,
         retained_query_units: list | None = None,
+        query_term_counts: QueryTermCounts | None = None,
     ) -> list[tuple[str, float]]:
         _require_current_parser(conn)  # answer read: ranking over the snapshot's rows
         if query_context is not None:
@@ -14676,6 +14698,8 @@ class LexicalStore:
                     token: admitted.document_frequency.get(token, 0) for token in measured
                 }
                 pages = admitted.pages
+            if query_term_counts is not None:
+                query_term_counts.pages, query_term_counts.frequencies = pages, dict(frequencies)
             kept, counted, dropped = select_query_units(
                 query_units,
                 frequencies,

@@ -961,6 +961,23 @@ def _unit_top(
 _PATHS_PER_READ = 900
 
 
+def _keyed_vectors(
+    rows: Iterable[tuple[Any, Any]], space: recall_space.SpaceIdentity | None, named: Mapping[str, str] | None = None,
+) -> dict[str, np.ndarray]:
+    """Stored `(text, blob)` rows as vectors by text; a blob that is no whole vector at the space's width is left out.
+
+    With `named`, only its texts keep their vector, each under the caller's own string, so a text is not held twice.
+    """
+    dim = space.dim if space is not None else recall_space.current_dim()
+    width = dim * np.dtype(np.float32).itemsize
+    found: dict[str, np.ndarray] = {}
+    for text, blob in rows:
+        key = str(text) if named is None else named.get(str(text))
+        if key is not None and isinstance(blob, (bytes, memoryview)) and len(blob) == width:
+            found[key] = np.frombuffer(blob, dtype=np.float32).copy()
+    return found
+
+
 #: Rows per batch in the corpus-level unit-vector read. Bounds the result set a
 #: single SELECT materialises; it is not a limit on what the read returns.
 SEMANTIC_UNIT_READ_BATCH = 2_000
@@ -4651,20 +4668,12 @@ class EmbeddingIndex:
         try:
             conn.execute("BEGIN", ())
             space = recall_space.read_identity(conn, tables=_VECTOR_TABLES)
-            dim = space.dim if space is not None else recall_space.current_dim()
-            width = dim * np.dtype(np.float32).itemsize
 
             def keyed(select: str, texts: Iterable[str] | None) -> dict[str, np.ndarray]:
-                # The caller's own strings are the keys, so a text is not held twice.
                 named = None if texts is None else {text: text for text in texts}
                 if named is not None and not named:
                     return {}
-                found = {}
-                for text, blob in conn.execute(select, (rel_path,)):
-                    key = str(text) if named is None else named.get(str(text))
-                    if key is not None and isinstance(blob, (bytes, memoryview)) and len(blob) == width:
-                        found[key] = np.frombuffer(blob, dtype=np.float32).copy()
-                return found
+                return _keyed_vectors(conn.execute(select, (rel_path,)), space, named)
 
             return (
                 keyed("SELECT chunk_text, vector FROM chunks WHERE file_path = ?", chunks),
@@ -4673,6 +4682,34 @@ class EmbeddingIndex:
             )
         finally:
             conn.close()
+
+    def stored_unit_vectors(
+        self, rel_paths: Iterable[str],
+    ) -> tuple[dict[str, np.ndarray], recall_space.SpaceIdentity | None]:
+        """The published unit vectors of several pages, keyed by exact text, and their space identity.
+
+        One read transaction over primary-key ranges, so a reader of a few dozen pages never loads the matrix of
+        every unit. Like `stored_text_vectors_with_space`, it offers only whole vectors at the sidecar's width and
+        never creates the sidecar. One encoder wrote all of it, so equal text on two pages has one vector.
+        """
+        wanted = sorted(set(rel_paths))
+        if not wanted or not self.path.exists():
+            return {}, None
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN")
+            space = recall_space.read_identity(conn, tables=_VECTOR_TABLES)
+            rows: list[tuple[Any, Any]] = []
+            for start in range(0, len(wanted), _PATHS_PER_READ):
+                batch = wanted[start : start + _PATHS_PER_READ]
+                rows += conn.execute(
+                    "SELECT content, vector FROM semantic_unit_vectors "
+                    f"WHERE parent_path IN ({','.join('?' * len(batch))})",
+                    batch,
+                ).fetchall()
+        finally:
+            conn.close()
+        return _keyed_vectors(rows, space), space
 
     def _vec_search(
         self, query_vec: np.ndarray, k: int, *, defer_text: bool = False,
