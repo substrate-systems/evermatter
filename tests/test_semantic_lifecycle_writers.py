@@ -2691,6 +2691,7 @@ def test_an_out_of_band_disconnection_leaves_the_older_decision_in_force_and_aud
     A change the server did not see as an edit of this page, here one made on disk, does not
     lapse it: the older decision carries and the audit reports it as carried.
     """
+    _write(tmp_path, "Knowledge Base/log.md", "# Activity log\n")
     observation = "## Observations\n\n- [operating constraint] Keep retries bounded #reliability\n"
     first = note_module.note(
         tmp_path, content=f"# First\n\n{observation}", note_type="insight", title="First",
@@ -2726,6 +2727,7 @@ def test_a_peer_edit_that_removes_the_last_inbound_connection_leaves_the_decisio
     tmp_path: Path,
 ) -> None:
     """Base let that peer edit commit, then asked the page again on its next edit."""
+    _write(tmp_path, "Knowledge Base/log.md", "# Activity log\n")
     observation = "## Observations\n\n- [operating constraint] Keep retries bounded #reliability\n"
     first = note_module.note(
         tmp_path, content=f"# First\n\n{observation}", note_type="insight", title="First",
@@ -3084,6 +3086,8 @@ def test_real_edit_resolves_multi_project_saved_contracts(tmp_path: Path) -> Non
 def test_set_frontmatter_project_plan_is_pure_until_semantic_commit(
     tmp_path: Path,
 ) -> None:
+    _write(tmp_path, "Knowledge Base/log.md", "# Activity log\n")
+    _write(tmp_path, ".exomem/schema/SKILL.md", "# Skill\n")
     source = _source("A")
     page = _write(tmp_path, _PAGE, source)
     registry_path = tmp_path / "Knowledge Base/_Schema/project-keys.yaml"
@@ -3293,6 +3297,7 @@ def test_manage_memory_file_replays_overwrite_frontmatter_across_clock_tick(
 def test_tier2_overwrite_true_on_absent_path_preserves_creation_behavior(
     tmp_path: Path,
 ) -> None:
+    _write(tmp_path, "Knowledge Base/log.md", "# Activity log\n")
     rel = "Knowledge Base/Identity/new.md"
 
     result = create_file_module.create_file(

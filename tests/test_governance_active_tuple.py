@@ -31,6 +31,7 @@ from evermatter import (
     graph_sync,
     media_jobs,
     media_processing,
+    needed_pages,
     page_lineage,
     preserve,
     recall_space,
@@ -207,6 +208,11 @@ def _write_workspace(vault: Path, documents: tuple[tuple[str, bytes], ...]) -> N
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
+
+
+def _has_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests count the vault's pages, so the folder holds none before the save; say that it is no emptied one."""
+    monkeypatch.setattr(needed_pages, "_holds_a_page", lambda _vault: True)
 
 
 def _write_dependent_member(
@@ -5575,6 +5581,7 @@ def test_semantic_creation_publishes_the_next_v4_catalog_before_returning(
     vault = tmp_path / "vault"
     relative = "Knowledge Base/Notes/new.md"
     _write_workspace(vault, _documents(ceiling=2))
+    _has_pages(monkeypatch)
     migration = _migrate_with_empty_projection_catalog(vault, now=now)
     _configure_custody(
         monkeypatch,
@@ -7721,6 +7728,7 @@ def test_preserve_binary_publishes_bound_companion_and_v4_catalog_successor(
     now = int(time.time())
     vault = tmp_path / "vault"
     _write_workspace(vault, _documents(ceiling=2))
+    _has_pages(monkeypatch)
     migration = _migrate_with_empty_projection_catalog(vault, now=now)
     _configure_custody(
         monkeypatch,
@@ -7819,6 +7827,7 @@ def test_preserve_binary_rebuilds_vector_measurements_before_v4_activation(
     monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     vault = tmp_path / "vault"
     _write_workspace(vault, _documents(ceiling=2))
+    _has_pages(monkeypatch)
     migration, _prior = _migrate_with_vector_projection_items(
         vault,
         items=(),
@@ -7897,6 +7906,7 @@ def test_preserve_binary_v4_preflight_failure_leaves_no_canonical_bytes(
     now = int(time.time())
     vault = tmp_path / "vault"
     _write_workspace(vault, _documents(ceiling=2))
+    _has_pages(monkeypatch)
     migration = _migrate_with_empty_projection_catalog(vault, now=now)
     _configure_custody(
         monkeypatch,
@@ -7945,6 +7955,7 @@ def test_preserve_binary_v4_catalog_terminal_loss_is_explicitly_uncertain(
     now = int(time.time())
     vault = tmp_path / "vault"
     _write_workspace(vault, _documents(ceiling=2))
+    _has_pages(monkeypatch)
     migration = _migrate_with_empty_projection_catalog(vault, now=now)
     _configure_custody(
         monkeypatch,

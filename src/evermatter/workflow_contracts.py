@@ -17,7 +17,7 @@ from uuid import UUID
 import yaml
 from yaml.constructor import ConstructorError
 
-from . import bounded_yaml, needed_pages
+from . import bounded_yaml
 from .kbdir import managed_root
 from .vault import (
     PathGuard,
@@ -614,7 +614,7 @@ def save_contract(
             + hashlib.sha256(content.encode("utf-8")).hexdigest(),
         )
         if log_plan.entry_left_out:
-            raise WorkflowContractError("WORKFLOW_CONTRACT_AUDIT_UNAVAILABLE")
+            raise WorkflowContractError("WORKFLOW_CONTRACT_AUDIT_UNAVAILABLE", log_plan.warning or "")
         batch_atomic_write(
             [
                 PlannedWrite(path=path, content=content, create_only=name is None, guard=guard),
@@ -622,8 +622,6 @@ def save_contract(
             ],
             vault_root=Path(vault_root),
         )
-    except needed_pages.VaultNotConnected as error:
-        raise WorkflowContractError("WORKFLOW_CONTRACT_AUDIT_UNAVAILABLE", error.reason) from error
     except PathGuardError as error:
         raise WorkflowContractError("WORKFLOW_CONTRACT_INVALID", "contract write was refused") from error
     return {

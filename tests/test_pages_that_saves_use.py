@@ -513,6 +513,18 @@ def test_files_that_prove_no_content_open_no_emptied_folder(new_vault, monkeypat
     assert sorted(new_vault.rglob("*")) == before
 
 
+def test_a_file_that_is_there_can_still_be_moved_and_deleted_without_any_page(new_vault, monkeypatch):
+    mcp = _mcp(monkeypatch)
+    _disconnect(new_vault, ("Knowledge Base/Evidence",))
+    (new_vault / KB / "Evidence/raw.txt").write_text("raw\n", encoding="utf-8")
+
+    moved = _files(mcp, "move", old_path=KB + "Evidence/raw.txt", new_path=KB + "Evidence/kept.txt")
+    deleted = _files(mcp, "delete", path=KB + "Evidence/kept.txt", why="tidy")
+
+    assert "VAULT_NOT_CONNECTED" not in {_code(moved), _code(deleted)}
+    assert not (new_vault / KB / "log.md").exists()
+
+
 def test_a_settings_change_in_an_emptied_folder_opens_it_for_no_save(new_vault, monkeypatch):
     """A workflow contract needs its log entry, so it is refused. A vocabulary change goes on, and the next save does not."""
     from test_workflow_contracts import _proposal
@@ -522,7 +534,7 @@ def test_a_settings_change_in_an_emptied_folder_opens_it_for_no_save(new_vault, 
     mcp = _mcp(monkeypatch)
     _disconnect(new_vault, ("Knowledge Base",))
 
-    with pytest.raises(workflow_contracts.WorkflowContractError, match="AUDIT_UNAVAILABLE: The vault's folder looks empty"):
+    with pytest.raises(workflow_contracts.WorkflowContractError, match="AUDIT_UNAVAILABLE: The page .*log.md is missing"):
         workflow_contracts.save_contract(new_vault, workflow_contracts.parse_proposal(_proposal()), why="reviewed")
     assert [path for path in new_vault.rglob("*") if path.is_file()] == []
     semantic_language_registry.save_registry(new_vault, {

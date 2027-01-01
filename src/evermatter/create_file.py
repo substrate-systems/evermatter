@@ -370,6 +370,8 @@ def create_file(
     if curated and allow_curated:
         log_body_parts.append(f"allow_curated=true (target tree: {curated}).")
     op_word = "create_file (overwrite)" if overwrite else "create_file"
+    if not existing_file:
+        needed_pages.refuse_emptied_folder(vault_root)
     try:
         log_plan = plan_log_writes(
             vault_root,
@@ -379,8 +381,6 @@ def create_file(
             body=" ".join(log_body_parts),
             operation_token=creation_token,
         )
-    except needed_pages.VaultNotConnected:
-        raise
     except (OSError, UnicodeError, ValueError) as error:
         raise CreateFileError(
             "LOG_PLAN_CONFLICT", "file log update could not be planned safely"

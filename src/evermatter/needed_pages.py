@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath
 
 from .held_fs import vault_name_key
 from .kbdir import managed_join, managed_split
-from .vault import LogWritePlan, PathGuard, PathGuardError, read_guarded_text, relative_posix
+from .vault import PathGuard, PathGuardError, read_guarded_text, relative_posix
 
 log = logging.getLogger(__name__)
 
@@ -107,37 +107,47 @@ class VaultNotConnected(PathGuardError):
     """A save found a needed page missing in a folder that is no vault at the moment."""
 
 
+def can_take_entry(vault_root: Path, page: Path) -> bool:
+    """Whether an entry can go on this listing: the page is there, or `read_listing` can build it."""
+    from .vault_store import read as store_read
+
+    if store_read.holds_file(vault_root, relative_posix(page, vault_root)):
+        return True
+    try:
+        require_vault_here(vault_root)
+    except VaultNotConnected:
+        return False
+    return True
+
+
+def no_entry(vault_root: Path, page: Path) -> str:
+    """What the reply of an operation says when `can_take_entry` is false and the operation went on."""
+    return f"The page {relative_posix(page, vault_root)} is missing, so this save has no entry on it."
+
+
 def takes_entry(vault_root: Path, page: Path, warnings: list[str]) -> bool:
-    """Whether a save adds its entry to this listing: the page is there, or `read_listing` can build it.
+    """Whether a save of something new adds its entry to this listing.
 
     For a save whose own page does not need the listing. In a folder that is no vault at the moment nothing is built.
     Where pages are there, the save goes on without the entry and `warnings` says so; where none is, it is refused.
     """
-    from .vault_store import read as store_read
-
-    rel = relative_posix(page, vault_root)
-    if store_read.holds_file(vault_root, rel):
+    if can_take_entry(vault_root, page):
         return True
+    refuse_emptied_folder(vault_root)
+    warnings.append(no_entry(vault_root, page))
+    return False
+
+
+def refuse_emptied_folder(vault_root: Path) -> None:
+    """Raise `VaultNotConnected` for a save of something new in a folder that is no vault now and holds no page.
+
+    An operation on a file that is there, such as a move or a delete, never asks this.
+    """
     try:
         require_vault_here(vault_root)
     except VaultNotConnected:
         if not _holds_a_page(vault_root):
             raise
-        warnings.append(f"The page {rel} is missing, so this save has no entry on it.")
-        return False
-    return True
-
-
-def plan_settings_log(plan: Callable[[], LogWritePlan]) -> LogWritePlan:
-    """The log plan of a change of the settings, which can be saved before the vault holds any page.
-
-    No log starts in a folder without pages; the change goes on and the plan's warning says so.
-    """
-    try:
-        return plan()
-    except VaultNotConnected:
-        return LogWritePlan((), warning=(
-            "The vault's folder holds no page, so this change of the settings has no entry in log.md."))
 
 
 def _holds_a_page(vault_root: Path) -> bool:

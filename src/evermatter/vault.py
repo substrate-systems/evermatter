@@ -14164,15 +14164,13 @@ def plan_log_entries(
     from .governance import connector_boundary
 
     entries = tuple(entries)
-    skipped: list[str] = []
     if not required:
-        takes_entry = needed_pages.takes_entry(vault_root, log_file, skipped)
         if not connector_boundary.effect_admission(vault_root)(log_file):
             # A restricted writer's entry is skipped like every effect outside its ceiling, so the
             # plan neither reads the log nor reports a rotation that would not happen.
             return LogWritePlan(())
-        if not takes_entry:
-            return LogWritePlan((), warning=skipped[0])
+        if not needed_pages.can_take_entry(vault_root, log_file):
+            return LogWritePlan((), warning=needed_pages.no_entry(vault_root, log_file))
     current, live_guard, rebuilt = needed_pages.read_listing(vault_root, log_file)
     if rebuilt is not None and any(entry.rel_path_no_ext == managed_join("log") for entry in entries):
         # The operation puts the missing log itself at its path, so a rebuild beside it would write the page twice.
@@ -14470,14 +14468,14 @@ def write_log_entry(
 
     Returns None on success, or the warning that the op puts in its warnings list. Atomic via `replace`.
     """
+    plan = plan_log_entry(
+        vault_root,
+        date_iso=date_iso,
+        op=op,
+        rel_path_no_ext=rel_path_no_ext,
+        body=body,
+    )
     try:
-        plan = plan_log_entry(
-            vault_root,
-            date_iso=date_iso,
-            op=op,
-            rel_path_no_ext=rel_path_no_ext,
-            body=body,
-        )
         batch_atomic_write(plan.writes, vault_root=vault_root)
         return plan.warning
     except Exception as error:  # noqa: BLE001 — standalone logging is best-effort
