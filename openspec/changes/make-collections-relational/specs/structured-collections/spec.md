@@ -162,13 +162,29 @@ A revise SHALL add, change or remove a field's `unit`, or give a unit to a field
 
 ### Requirement: An ordered filter leaves out a row without a value
 
-A `filters` predicate `gt`, `gte`, `lt` or `lte`, and a `date_from` or `date_to` bound on the date column that the query uses, SHALL NOT match a row whose field is missing, null or empty text. `missing` SHALL still select such a row. Bounds without a `date_column` SHALL read the field `date` wherever the schema that the caller may read declares it, whichever rows hold a value. The Python and the native reader SHALL answer alike.
+A `filters` predicate `gt`, `gte`, `lt` or `lte`, and a `date_from` or `date_to` bound on the date column that the query uses, SHALL NOT match a row whose field is missing, null or empty text. `missing` SHALL still select such a row. The Python and the native reader SHALL answer alike.
 
 #### Scenario: What is due by a day
 - **WHEN** a query asks for rows with `due` at most `2026-03-01`, and one row has that date, one a later date and one no date
 - **THEN** only the row with that date is returned
 - **AND** `missing` on `due` returns only the row without a date
 
+### Requirement: Date bounds read the declared date field
+
+`date_from` and `date_to` without a `date_column` SHALL read the field `date` where the schema that the caller may read declares it, whichever rows hold a value, and else its only field of type `date`. The reply SHALL name the chosen field. Where no field is settled, the query SHALL be refused before a row is read, and the refusal SHALL name the `date` and `datetime` fields that `date_column` can take, or say that there is none. The Python and the native reader SHALL answer alike.
+
 #### Scenario: The first rows hold no date
 - **WHEN** a list declares `date`, its first 600 rows hold none, three later rows do, and a query sends `date_to` alone
 - **THEN** only the later rows up to that day are returned
+
+#### Scenario: The date field has another name
+- **WHEN** a list declares `seen_on` as its only `date` field, and a query sends `date_from` without `date_column`
+- **THEN** only the rows with `seen_on` from that day on are returned, and the reply names `seen_on`
+
+#### Scenario: No single date field
+- **WHEN** a list declares two `date` fields under other names than `date`, or none, and a query sends `date_from` without `date_column`
+- **THEN** the query is refused, and the refusal names both fields, or says that the list declares none
+
+#### Scenario: A derived collection
+- **WHEN** a query sends `date_from` without `date_column` to a collection derived from files
+- **THEN** it is refused as before, and the refusal names the typed query
