@@ -1067,3 +1067,58 @@ def test_a_number_some_page_holds_does_not_cancel_the_lone_distinctive_word(vaul
     """The ladder listing holds `450`, so by frequency it is as rare as `quillet`; a number names no page, so it is not a second distinctive word."""
     _single_rare_word_vault(vault)
     assert _slice_refs(vault, "When will the keen buyer of my quillet ring? It was 450.") == [SALE_LISTING]
+
+
+def test_every_due_item_on_the_pages_of_a_turn_is_told_the_longest_overdue_first(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three items were due on what the turn reached, the reply told the page's own one and hid the two older ones."""
+    from evermatter import due_state, working_set_index
+
+    _structured(vault)
+    page = vault / CARGO_SLED
+    page.write_text(
+        page.read_text(encoding="utf-8").replace("updated: 2026-09-02", "created: 2026-01-01\nupdated: 2026-01-01")
+        + "\n## Prediction\n\n- id: p1\n- check_by: 2026-09-03\n\nThe sled is rated for 400 kg all winter.\n",
+        encoding="utf-8",
+    )
+    linked = {f"{KB}/Notes/Insights/cargo-sled-{name}.md": day
+              for name, day in (("runner-wear", "2026-09-01"), ("rope-check", "2026-09-02"))}
+    for path, day in linked.items():
+        _write(vault, path, (
+            "---\ntype: insight\nstatus: active\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n"
+            "# A trial\n\nA winter trial of the [[Cargo Sled]].\n\n"
+            f"## Prediction\n\n- id: p1\n- check_by: {day}\n\nThe sled lasts until spring.\n"
+        ))
+    due_state.reconcile(vault)
+    lexstore.ensure_fresh(vault)
+    working_set_index.WorkingSetIndex(vault).rebuild()
+    _cold()
+    served = [row for row in due_state.served_entries(vault) if row["path"] in {CARGO_SLED, *linked}]
+    assert [row["path"] for row in served] == [*linked, CARGO_SLED], "the fixture must owe one item on each page"
+
+    packet = _activate(vault, turn=SLED_TURN)
+    assert [item["ref"] for item in packet["relevant_due_refs"]] == [row["ref"] for row in served]
+    assert {item["anchor"] for item in packet["relevant_due_refs"]} == {CARGO_SLED}
+    assert "relevant_due_more" not in packet
+
+    monkeypatch.setattr(due_state, "RELEVANT_DUE_MAX", 1)
+    packet = _activate(vault, turn=SLED_TURN)
+    assert [item["ref"] for item in packet["relevant_due_refs"]] == [served[0]["ref"]]
+    category = served[1]["category"]
+    assert packet["relevant_due_more"] == {
+        "say": "2 more due items on what this message reached: "
+               f'list_review_items with categories ["{category}"] shows them.',
+        "items": [{"anchor": CARGO_SLED, "category": category, "count": 2}],
+    }
+    # What the sentence tells the agent to call does show them.
+    listed = json.dumps(commands.op_review_memory(vault, mode="attention", categories=[category]), default=str)
+    assert all(row["ref"] in listed for row in served[1:])
+
+    # A caller whose view withholds one of the linked pages gets neither its item nor its count.
+    _withhold(vault, served[1]["path"], ceiling=0)
+    _built(vault).close()
+    _cold()
+    with principal.request_scope(_external()), principal.invocation_scope():
+        restricted = _activate(vault, _external(), turn=SLED_TURN)
+    assert restricted["relevant_due_more"]["items"] == [{"anchor": CARGO_SLED, "category": category, "count": 1}]

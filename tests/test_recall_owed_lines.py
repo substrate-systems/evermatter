@@ -316,6 +316,25 @@ def test_the_text_of_a_rules_block_without_a_rule_takes_no_room_of_an_owed_line(
     assert 0 in held and any(0 < wishes < half for wishes in held)
 
 
+def test_a_reply_that_holds_some_of_the_due_items_counts_the_others() -> None:
+    """A cut list of due items looked like all that is due."""
+    due = [{"id": f"due-{n}", "category": "review_due", "anchor": HOUSE, "ref": f"evermatter://review/{n}",
+            "fingerprint": "f" * 24, "due_since": "2026-08-01"} for n in range(8)]
+    more = {"say": "", "items": [{"anchor": HOUSE, "category": "review_due", "count": 2}]}
+    packet = _packet(relevant_due_refs=due, relevant_due_more=more)
+    held = set()
+    for size, reply in _cuts(packet, range(500, _size(packet), 20)):
+        shown = len(reply.get("relevant_due_refs", ()))
+        told = reply.get("relevant_due_more")
+        held.add(shown)
+        if shown:
+            assert shown + sum(item["count"] for item in told["items"]) == 10, size
+            assert shown == 8 or "relevant_due_refs" in reply["omitted"], size
+        else:
+            assert told is None and "relevant_due_refs" in reply["omitted"], size
+    assert 0 in held and any(0 < shown < 8 for shown in held)
+
+
 #: Every part of a reply in the order of design decision 2, without the leads' second reference and the shortest status.
 ORDER = (
     "unnamed", "empty rules' text", "owner_page", "related", "domain_registers", "skills list", "map", "learning",

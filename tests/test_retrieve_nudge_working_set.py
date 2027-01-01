@@ -379,6 +379,27 @@ def test_relevant_due_rendering_keeps_both_guards_or_omits_the_entire_candidate(
     assert candidate["ref"] not in tight and candidate["fingerprint"] not in tight
 
 
+def test_every_due_item_has_a_line_and_a_ceiling_that_cuts_them_leaves_their_number() -> None:
+    """The block told the first due item and nothing of the others."""
+    packet = _packet()
+    items = [
+        {"ref": f"exomem://review/{n:024x}", "fingerprint": f"{n:024x}", "category": "prediction_window",
+         "due_since": "2026-08-01", "anchor": "exomem://memory/00000000-0000-4000-8000-000000000091"}
+        for n in range(3)
+    ]
+    packet["relevant_due_refs"] = items
+    packet["relevant_due_more"] = {"say": "", "items": [{"anchor": "a", "category": "prediction_window", "count": 4}]}
+
+    full = hook._format_working_set_block(packet, 8000)
+    lines = [line for line in full.splitlines() if "exomem://review/" in line]
+    assert [json.dumps(item, separators=(",", ":")) in line for item, line in zip(items, lines, strict=True)] == [True] * 3
+    assert "6 more due here; list_review_items" in lines[0]
+
+    cut = hook._format_working_set_block(packet, len(full) - 1)
+    assert items[2]["ref"] not in cut and items[1]["ref"] in cut
+    assert "6 more due here; list_review_items" in cut
+
+
 def test_the_block_keeps_whole_items_and_drops_trailing_ones() -> None:
     packet = _packet(
         units=[

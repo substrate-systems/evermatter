@@ -280,6 +280,10 @@ def test_a_project_is_no_page_only_as_the_anchor_of_a_due_item(store_view):
     assert release(store_view, {"task_context": {"candidates": [{"anchor": "project:quarry"}]}}, [record()])
     due["relevant_due_refs"][0]["anchor"] = B
     assert release(store_view, due, [record()])
+    more = {"relevant_due_more": {"items": [{"category": "review", "anchor": "project:quarry", "count": 2}]}}
+    assert release(store_view, more, [record()]) == ()
+    more["relevant_due_more"]["items"][0]["anchor"] = B
+    assert release(store_view, more, [record()])
 
 
 def test_a_link_to_a_place_in_a_page_names_the_page(store_view):

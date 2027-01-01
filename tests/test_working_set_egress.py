@@ -155,6 +155,28 @@ def test_final_egress_withdraws_due_advice_when_only_its_state_source_disappears
     assert "relevant_due_refs" not in final
     assert final == absent
     assert final["missing"] == ([{"role": "current_state", "reason": "withheld"}] if ceiling else [])
+
+
+def test_a_count_of_due_items_leaves_with_the_material_that_it_belongs_to() -> None:
+    """A number of due items on a page that the filter withdrew says that the page exists."""
+    from evermatter import due_state
+
+    items = [{"ref": f"exomem://review/{anchor}", "anchor": anchor, "category": "prediction_window"}
+             for anchor in (OPEN_PATH, RESTRICTED_PATH)]
+    packet = {
+        "abstained": False, "anchors": [{"ref": OPEN_PATH, "path": OPEN_PATH, "status": "resolved"}],
+        "relevant_due_refs": items,
+        "relevant_due_more": due_state.more_due([*items, items[1]]),
+    }
+
+    final = due_state.filter_relevant_refs(packet)
+
+    assert final["relevant_due_refs"] == items[:1]
+    assert final["relevant_due_more"] == due_state.more_due(items[:1])
+    assert final["relevant_due_more"]["say"].startswith("1 more due item on")
+    assert RESTRICTED_PATH not in str(final)
+
+
 UNIT_REF_WIKILINK = _unit_ref(OPEN_PATH, "wikilink")
 UNIT_REF_PROSE_LEAK = _unit_ref(OPEN_PATH, "prose-leak")
 
