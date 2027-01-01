@@ -34,6 +34,7 @@ import hashlib
 import hmac
 import os
 import re
+import sys
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
