@@ -271,6 +271,9 @@ def test_the_outcome_repeats_no_name_that_the_person_gave(upload_env, title):  #
 
     status = _released_status(upload_env, _status_name(reply))
     assert status["outcome"] == (f"Kept as {title}." if title else "Kept.") + " It came by the link."
+    # The step that the server adds is a sentence too: it names the page only by the field that holds the name.
+    [step] = status["next"]
+    assert "delete the archive" not in step["text"] and "a link to this answer's page" in step["text"], step
     assert "You may delete the archive now" in json.dumps(status["receipt"])
 
 

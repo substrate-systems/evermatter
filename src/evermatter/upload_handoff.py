@@ -764,7 +764,8 @@ def read_status(vault_root: Path, name: object) -> dict:
         status["receipt"], title = visible_saved_receipt(vault_root, status["receipt"], record=False,
                                                          include_title=True)
         receipt = status["receipt"]
-        if isinstance(receipt, Mapping) and (step := picture_step(receipt.get("page") or receipt.get("sidecar_path"))):
+        if isinstance(receipt, Mapping) and (step := picture_step(
+                receipt.get("page") or receipt.get("sidecar_path"), by_link=record.get("by_link") is True)):
             status["next"] = [step]
     if "redeem" in status and isinstance(status.get("kept_as"), str) and not capabilities.has_doors():
         # The record holds the redeem as the arrival wrote it, for a list with the doors.
@@ -816,16 +817,19 @@ def _status_outcome(status: Mapping[str, Any], title: str | None, *, arrived: bo
     return "Not known yet: check again shortly."
 
 
-def picture_step(page: object) -> dict[str, str] | None:
+def picture_step(page: object, *, by_link: bool = False) -> dict[str, str] | None:
     """What follows a kept picture: its meaning, on the pages of the people and work it concerns.
 
     A send takes several calls, and an agent then forgets the second half of the task, so the answer names it.
+    The step of a picture that came `by_link` names no page: an Evidence page carries the picked file's own name,
+    also under a title, and whoever used the link chose that name.
     """
     if not isinstance(page, str) or media_types.media_type_for(page.removesuffix(".md")) != "image":
         return None
     name = page.removesuffix(".md")
     # A file's name can come from a stranger. One that closes the link or starts a line would speak as this step.
-    link = f"[[{name}]]" if name.isprintable() and not set(name) & set("[]|#^") else "a link to this answer's page"
+    named = not by_link and name.isprintable() and not set(name) & set("[]|#^")
+    link = f"[[{name}]]" if named else "a link to this answer's page"
     return {"step": "meaning", "text": (
         "The picture is kept. Unless you saved what it says, do so now, as capture allows, on the page of each person "
         "the user knows and each piece of work it concerns: a handle or number, a date, a decision, a promise, and "
