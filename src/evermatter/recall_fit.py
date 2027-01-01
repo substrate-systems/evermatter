@@ -249,7 +249,7 @@ def fit(
     work = _Cutting(bare, reply, dict(appended), limit, turn=turn, own_chars=own_chars, stance_half=stance_half,
                     opens=opens(), grows=grows, policy_in_full=policy_in_full, carry=carry)
     best: Fitted | None = None
-    held, kept = (0 if work.reached else -1, False, False), {}
+    held, kept = (0 if work.reached else -1, False, False, False), {}
     for form in _FORMS:
         if form in (_MARKED, _RAISED) and not work.marks:
             continue
@@ -304,6 +304,8 @@ class _Cutting:
         #: The profiles whose lines the caller does not hold, each by its place.
         self.owed = [place for place, entry in enumerate(self.profiles)
                      if entry.get("lines") and entry.get("state") != recall_summary._UNCHANGED]  # noqa: SLF001
+        #: How many of the owed profiles a reply keeps to hold every one that the message itself selected.
+        self.picked = max((level for level, place in enumerate(self.owed, 1) if _selected(self.profiles[place])), default=0)
         parts = (*self.named, _KNOWN, _MEANINGS, _LATER, _AGREED, _DETAILS, _COUNTED, _DURABLE)
         self.full = {part: level for part in parts if (level := self._fullest(part))}
         ordered = {part for part, _ in _STEPS}
@@ -391,12 +393,13 @@ class _Cutting:
         partial = block.get("state") not in ("ready", "empty") or block.get("overflow_refs") or block.get("omitted")
         return level < self.rules or bool(partial)
 
-    def _held(self, levels: Mapping[str, int]) -> tuple[int, bool, bool]:
+    def _held(self, levels: Mapping[str, int]) -> tuple[int, bool, bool, bool]:
         """How much a reply holds of what it should, the most wanted first, to compare the forms of the status by.
 
         That is how many of four it holds: something that the turn reached, the first lead, a rule in force, a row found
-        by its name. Then the lead before the others, and the row before the rule. A standing line is none of them: it
-        answers no question.
+        by its name. Then the lead before the others, and the row before the rule. Between replies that are equal in all
+        of that, the one with the whole of each profile that the message itself selected holds more, so the rows of the
+        day give way to it and no find does. Any other standing line counts for nothing: it answers no question.
         """
         reached = [name for name in self.reached if levels[name]]
         # The first lead is the block's first item, so any level holds it.
@@ -406,7 +409,9 @@ class _Cutting:
         # The same holds for the first rows of a collection that the words reached: a form of the status that keeps them
         # holds more than one that gives them up for its agenda.
         few = bool(self.few) and levels["records"] > 0
-        return bool(reached) + lead + (_RULES in reached) + named + few, lead, named
+        # What the message selected binds the answer: a form of the status that gives up its rows for it holds more.
+        selected = bool(self.picked) and levels.get(_PROFILES, 0) >= self.picked
+        return bool(reached) + lead + (_RULES in reached) + named + few, lead, named, selected
 
     def _floor(self, part: str, how: str | int) -> int:
         """The level to which a step cuts its part."""
@@ -469,8 +474,8 @@ class _Cutting:
         return lacks if any(lacks) else ()
 
     def fitted(
-        self, form: int, short: bool = False, *, counted: bool = True, yielding: tuple[int, bool, bool] | None = None,
-    ) -> tuple[Fitted, tuple[int, bool, bool], dict[str, int]] | None:
+        self, form: int, short: bool = False, *, counted: bool = True, yielding: tuple[int, bool, bool, bool] | None = None,
+    ) -> tuple[Fitted, tuple[int, bool, bool, bool], dict[str, int]] | None:
         """The fullest reply with this form of the status, how much of what is wanted it holds, and its levels. Only a
         `short` one may give up the dates of the items for the day, and one not `counted` has no sentence on missing
         lines. The owed lines give their room to what the turn reached in the shortest status, when it holds none of
@@ -861,6 +866,13 @@ def _items(block: Any, name: str) -> list[tuple[str, int]]:
         # The leads are read by the owner's approaches for the task, but none of those is a lead.
         items.insert(1, _APPROACHES)
     return items
+
+
+def _selected(entry: Mapping[str, Any]) -> bool:
+    """Whether the message itself put the profile in the block, and not a working subject or a profile below it."""
+    basis = entry.get("basis")
+    # nosemgrep: ep-word-set -- the closed routes of `domain_profiles.Reading.basis_of`.
+    return bool(basis) and basis.get("route") not in ("subject", "ancestor")
 
 
 def _reached_counts(packet: Mapping[str, Any]) -> tuple[int, int]:

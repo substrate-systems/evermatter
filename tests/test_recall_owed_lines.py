@@ -1661,3 +1661,26 @@ def test_an_unnamed_size_still_stops_at_what_the_client_carries() -> None:
     assert grown is not None
     assert len(json.dumps(grown.reply, ensure_ascii=False, separators=(",", ":")).encode()) <= 2600
     assert "records" in grown.reply["omitted"] or "task_context" in grown.reply["omitted"]
+
+
+def _day_rows_of(reply: dict[str, Any]) -> int:
+    return sum(len((reply.get("agenda") or {}).get(part, ())) for part in DAY)
+
+
+@pytest.mark.parametrize(("route", "outranks"), [("words", True), ("similar", True), ("subject", False)])
+def test_a_profile_that_the_message_selected_goes_before_the_days_rows(route: str, outranks: bool) -> None:
+    """A profile of the message's own subject binds the answer. One that only a working subject brought does not."""
+    packet = _packet(agenda=_agenda(today=6), task_context=_leads(2),
+                     domain_profiles=_profiles(_entry("Cooking", COOKING, *WISHES, basis={"route": route})))
+    cuts = list(_cuts(packet))
+    fits = min(size for size, reply in cuts if _entries_of(reply))
+    rows_without_lines = [size for size, reply in cuts if size > fits and _day_rows_of(reply) and not _entries_of(reply)]
+    lines_before_rows = [reply for _, reply in cuts if _entries_of(reply) and _day_rows_of(reply) < 6]
+
+    if outranks:
+        assert not rows_without_lines, "a reply with room for the profile kept rows of the day instead"
+        assert lines_before_rows, "no size made the profile take the room of a row of the day"
+        # The rows that gave way are still counted.
+        assert all(reply["agenda"]["counts"]["today"] == 6 for reply in lines_before_rows if "agenda" in reply)
+    else:
+        assert not lines_before_rows, "a profile that only a working subject brought cost a row of the day"
