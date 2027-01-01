@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from evermatter.governance import capture_redaction, scrubber
+from evermatter.governance.principal import owner_principal, request_scope
 
 # Built here, so that no text of a real key's form stands in the repository.
 VALUE = "Ab3" * 7
@@ -53,3 +54,12 @@ def test_a_card_number_is_removed_in_each_grouping(sign):
 def test_text_that_only_looks_like_a_key_stays(text):
     """Catches a wider form that takes a sentence, a path, a slug or a number of another kind out of a saved text."""
     assert capture_redaction.redact(text).text == text
+
+
+@pytest.mark.parametrize("surface", ["rest", "transfer", "mcp"])
+def test_the_notice_speaks_to_the_person_and_asks_only_an_agent_to_tell(surface):
+    """Catches words for an agent on a page that shows the sentence to the person."""
+    with request_scope(owner_principal(surface=surface)):
+        said = capture_redaction.warning("text", ("credential",))
+    assert said.startswith("Removed a password or key from the text before saving. The saved text shows where it was.")
+    assert ("Tell the person" in said) is (surface == "mcp")

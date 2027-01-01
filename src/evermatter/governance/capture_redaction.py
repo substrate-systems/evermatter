@@ -126,8 +126,15 @@ def redact(text: str) -> Redaction:
 
 
 def warning(field: str, removed: tuple[str, ...]) -> str:
-    """The plain sentence a capture result carries for one redacted field."""
+    """What a capture result says of one redacted field.
+
+    The person reads the first two sentences on a page of their own account, and an agent reads them in its reply, so
+    they speak to both. Only an agent is asked to pass them on.
+    """
     names = {"payment_card": "a card number", "credential": "a password or key"}
     what = " and ".join(names[kind] for kind in removed)
-    return (f"Removed {what} from the {field} before saving. Tell the person; "
-            "the kept text shows where it was.")
+    said = f"Removed {what} from the {field} before saving. The saved {field} shows where it was."
+    from .principal import current_principal
+
+    caller = current_principal()
+    return f"{said} Tell the person." if caller is not None and caller.surface == "mcp" else said
