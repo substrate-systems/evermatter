@@ -332,7 +332,7 @@ def mark_receipt(receipt: dict[str, Any], key: object, version: object) -> None:
     commits no single row names none.
     """
     if isinstance(key, str) and isinstance(version, str):
-        _put_first(receipt, page_ids.ROW_ID_SLOTS[0], page_ids.part_id(key, version))
+        receipt[page_ids.ROW_ID_SLOTS[0]] = page_ids.part_id(key, version)
 
 
 def id_head(item_id: str) -> str:
