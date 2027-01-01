@@ -7,18 +7,20 @@ every inspection decoded every row again. These tests count the events that an i
 from __future__ import annotations
 
 import sqlite3
+import time
 from contextlib import closing
 
 import pytest
-from test_collection_store_service import CID, call
+from test_collection_store_service import CID, _until, call
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
 
-from evermatter.collection_store import connection, governance, history, runtime
+from evermatter.collection_store import chain, connection, governance, history, runtime
 
 
 @pytest.fixture
-def verified(monkeypatch):
-    """The transaction ids that `verify_event` is asked about."""
+def verified(service, monkeypatch):  # noqa: F811
+    """The transaction ids that `verify_event` is asked about, once the start's own pass over the histories is over."""
+    _until(lambda: runtime._server(service.root)._proofs_rest > 0)
     seen, real = [], history.verify_event
 
     def counted(conn, txn, **kwargs):
@@ -53,7 +55,9 @@ def test_an_inspection_verifies_only_the_events_that_no_earlier_reader_proved(se
     root = service.root
     first = _inspect(root)
     del verified[:]
-    assert _inspect(root) == first
+    again = _inspect(root)
+    # The idle steps publish summary pages meanwhile, so only that count may differ.
+    assert {**again, "projection": None} == {**first, "projection": None}
     assert verified == []
     _append(root, "Second")
     del verified[:]
@@ -136,3 +140,63 @@ def test_a_rolled_back_write_leaves_the_readers_their_proof(service, verified, m
     del verified[:]
     assert _inspect(root)["coverage"]["committed"] == 1
     assert verified == []
+
+
+def _forget(service):
+    """Leave the service as a start does: no thread holds a proof of any history."""
+    server = runtime._server(service.root)
+    server.call(lambda: server.manager._collection_store._handle.release_cache._forget_events(), read_only=True)
+    return server
+
+
+def _ahead(server, **kwargs):
+    return server.call(lambda: server.manager._collection_store._handle.release_cache.prove_histories(**kwargs),
+                       read_only=True)
+
+
+def test_a_start_proves_each_history_before_anyone_asks(service, verified):
+    root = service.root
+    _append(root, "Second")
+    server = _forget(service)
+    del verified[:]
+    server._proofs_rest = server._ticks["proofs"] = 0.0
+    _until(lambda: _kept(service).proved(CID))
+    _until(lambda: server._proofs_rest > time.monotonic())
+    assert verified
+    del verified[:]
+    assert _inspect(root)["audit"]["status"] == "ok"
+    assert verified == [], "the request found the proof that the idle step made"
+
+
+def test_a_step_that_gives_way_goes_on_where_it_ended(service, verified):
+    root = service.root
+    for title in ("Second", "Third", "Fourth"):
+        _append(root, title)
+    server = _forget(service)
+    del verified[:]
+    steps = 0
+    while True:
+        seen = len(verified)
+        try:
+            _ahead(server, pause=lambda seen=seen: len(verified) > seen)
+            break
+        except history.Paused:
+            steps += 1
+            assert not _kept(service).proved(CID), "no reader takes a part of a pass"
+    assert steps >= 3
+    assert verified and len(verified) == len(set(verified))
+    assert _kept(service).proved(CID)
+
+
+def test_a_history_that_fails_its_check_is_left_to_the_request_that_reads_it(service, monkeypatch):
+    root = service.root
+    _until(lambda: runtime._server(root)._proofs_rest > 0)
+    server = _forget(service)
+
+    def refused(*_args, **_kwargs):
+        raise chain.StoreChainError(1, "altered")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(history, "verify", refused)
+        _ahead(server, pause=lambda: False)
+    assert not _kept(service).proved(CID)

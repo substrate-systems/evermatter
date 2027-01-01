@@ -1393,6 +1393,10 @@ VIEW_BATCH_PATHS = 16
 #: Longest run of edit-back windows in one checkout: it bounds how long that checkout's admission
 #: is reused and how long a publication waits for an idle instant.
 VIEW_SLICE_SECONDS = 0.05
+#: The longest a history proof step runs before it looks at the queue again, and the rest after a whole pass. A start
+#: proves each history once; the later passes only find a proof that a schema change dropped.
+PROOF_SLICE_SECONDS = 0.25
+PROOF_REST_SECONDS = 900.0
 #: Quiet a tick needs before it starts. A call in flight already shuts the gate (its foreground mark,
 #: then ``_served_at``), so the gap only parts back-to-back calls; it stays under a 50 ms client poll.
 FOREGROUND_GRACE_SECONDS = 0.02
@@ -2608,6 +2612,7 @@ class StoreServer:
         self._ticks = {
             "create": 0.0, "import": 0.0, "backfill": 0.0, "views": 0.0, "derived": 0.0,
             "registry": 0.0, "anchors": 0.0, "scopes": 0.0, "lineage": 0.0, "merge": 0.0,
+            "proofs": 0.0,
         }
         self._merging = None  # the full-text index that the merge tick works on, made at its first tick
         self._scope_retry = None  # when the scope-set pass next tries its unresolved rows, made at its first tick
@@ -2648,6 +2653,7 @@ class StoreServer:
         self._view_census_needed = False
         self._view_retry_at = 0.0
         self._backfill_refused = {}  # collection id -> when its refused backfill is retried
+        self._proofs_rest = 0.0  # until when the history proofs rest, whatever wakes the ticks
         self._lease_refused = {}  # maintenance step -> the lease refusal last logged for it
         self._backfill_last = ""  # the collection the last batch advanced; the next one follows it
         self._references_seeded = None  # the writer handle whose reference build states were last seeded
@@ -5557,6 +5563,35 @@ class StoreServer:
             self._merging = None
             return text_merge.LOOK_SECONDS
         return (time.monotonic() - began) * text_merge.REST_SHARE if outcome == rederive.ADVANCED else 0.0
+
+    def _proofs_tick(self):
+        """Prove each collection's history after a start, one short step per tick (`ReleaseCache.prove_histories`).
+
+        A proof lives as long as the writer handle. Without this step the first request that inspects a collection
+        after a start checks its whole history, which takes many seconds for a large one.
+        """
+        from ..governance import policy, principal
+        from . import history
+        from .preview import preview_store
+
+        if self.runtime is None or self._idle_released():
+            return IMPORT_IDLE_SECONDS
+        now = time.monotonic()
+        if now < self._proofs_rest:
+            return self._proofs_rest - now  # every write wakes the ticks, and a commit keeps its own proof
+        ends = now + PROOF_SLICE_SECONDS
+        try:
+            # It writes nothing, so it holds no vault boundary.
+            with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
+                  state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot()):
+                writer.handle.release_cache.prove_histories(
+                    pause=lambda: time.monotonic() >= ends or self._aside())
+        except history.Paused:
+            return 0.0
+        except Exception:  # noqa: BLE001 - a request proves for itself what this step could not
+            logger.warning("the histories of the collections could not be checked ahead; retrying later", exc_info=True)
+        self._proofs_rest = time.monotonic() + PROOF_REST_SECONDS
+        return PROOF_REST_SECONDS
 
     def _lineage_tick(self):
         """Derive the sensitivity lineage that commits left owed: page debt, Records rows and rechecks.

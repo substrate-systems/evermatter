@@ -1374,6 +1374,11 @@ class KeptProjections:
                 self._events.move_to_end(cid)
             return kept, self._events_store
 
+    def proved(self, cid):
+        """Whether a reader can take a proof of ``cid``'s history from here."""
+        with self._lock:
+            return cid in self._events
+
     def keep_events(self, cid, proof, store, clock=None):
         """Keep a whole pass over committed events; the store thread, which alone drops them, names no clock."""
         with self._lock:
@@ -1657,6 +1662,23 @@ class ReleaseCache:
         elif self.pending is None:
             self._share_events(cid)
         return through
+
+    def prove_histories(self, *, pause):
+        """Prove the history of each collection that the readers hold no proof of, so that no request has to.
+
+        Raises `history.Paused` where ``pause`` answers true; the next call goes on from there. A history that fails
+        its check is left to the request that reads it, which reports it, and does not keep the others from theirs.
+        """
+        from . import chain
+
+        self.check()
+        for (cid,) in self.conn.execute("SELECT collection_id FROM collections ORDER BY collection_id LIMIT ?",
+                                        (_MAX_SHARED_EVENT_PROOFS,)).fetchall():
+            if not self.kept.proved(cid):
+                try:
+                    self.verify_events(cid, pause=pause)
+                except chain.StoreChainError:
+                    continue
 
     def _share_events(self, cid):
         """Hand the store thread's proof of ``cid``'s committed events to the readers beside it."""
