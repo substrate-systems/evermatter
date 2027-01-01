@@ -16,7 +16,9 @@ A file that maps each refusal code to an allowed ground was considered and dropp
 
 ### 3. Counting
 
-A new counter, `evermatter_tool_outcomes_total`, holds the tool and one of these outcomes: `done`, `partial`, `preview`, `accepted`, `not_done`, `unknown`. The outcome is read before the reply is shortened, because a short reply can leave the status out.
+A new counter, `evermatter_tool_outcomes_total`, holds the client, the tool, its operation, the refusal code and one of these outcomes: `done`, `partial`, `preview`, `accepted`, `not_done`, `unknown`. The outcome is read before the reply is shortened, because a short reply can leave the status out.
+
+The totals of each day stand in a small SQLite file in the state folder of the memory, because a counter in the process starts at zero after each restart. A call only adds to a dictionary, and a background thread writes the sums about once a second. A process that is killed loses about one second of counts.
 
 The counter does not follow an accepted save to its end. A failed save can be sent again or settled later, so a second counter would count some ends twice. The intake queue holds the state of each save, and a daily report reads its totals by state.
 

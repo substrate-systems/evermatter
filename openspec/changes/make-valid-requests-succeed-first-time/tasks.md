@@ -6,8 +6,8 @@
 
 ## 2. Counting
 
-- [ ] 2.1 Read the outcome of a call from its result in one function, before the reply is shortened, and use it on each surface that counts calls.
-- [ ] 2.2 Show with tests that a failed, a partial, an accepted and an unconfirmed save, a preview and a read without a requested column are not counted as `done`.
+- [x] 2.1 Read the outcome of a call from its result in one function, before the reply is shortened, and use it on each surface that counts calls.
+- [x] 2.2 Show with tests that a failed, a partial, an accepted and an unconfirmed save, a preview and a read without a requested column are not counted as `done`.
 
 ## 3. Inputs that must succeed
 
