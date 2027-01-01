@@ -262,7 +262,7 @@ Each process that saves to such a vault SHALL write the committed pages into the
 
 ### Requirement: The store of a vault with its own coordinator stays writable
 
-The store on this computer SHALL be the only original of a vault that brought its own coordinator. A sync tool on the vault's folder SHALL stop no save and no rollback. A published replica that is gone, or an older one of the same store, SHALL be written again. A replica with a later decision of another state root SHALL stop the writers.
+The store on this computer SHALL be the only original of a vault that brought its own coordinator. A sync tool on the vault's folder SHALL stop no save and no rollback. A published replica that is gone or damaged, or an older one of the same store, SHALL be written again. A readable replica with a later decision of another state root SHALL stop the writers.
 
 #### Scenario: A sync tool is switched on
 
@@ -271,7 +271,7 @@ The store on this computer SHALL be the only original of a vault that brought it
 
 #### Scenario: The generated folder is deleted
 
-- **WHEN** a person deletes the folder of the published replica, or restores an older one
+- **WHEN** a person deletes the folder of the published replica, or restores an older one, or its file is damaged
 - **THEN** the next save succeeds and the replica is published again
 
 ### Requirement: Processes that share a vault's own coordinator pass the lease on request

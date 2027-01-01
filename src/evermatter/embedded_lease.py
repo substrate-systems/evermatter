@@ -564,10 +564,15 @@ def peers_of(config: writer_lease.LeaseConfig) -> LeasePeers | None:
 
 def sole_store(vault_root: Path) -> bool:
     """Whether the store on this computer is the only original of the vault: it holds the pages, and the vault brought
-    its own coordinator. What the vault folder holds is then this store's output, or a person's edit."""
-    from .vault_store import mode
+    its own coordinator. What the vault folder holds is then this store's output, or a person's edit.
 
-    return _LOCAL is not None and mode.store_mode_active(vault_root)
+    A rollback ends store mode before it publishes that, so this stays true until the publication is done.
+    """
+    from .vault_store import marker, mode
+
+    if _LOCAL is None:
+        return False
+    return mode.state(vault_root) in (mode.STORE_MODE, mode.INTERRUPTED_ROLLBACK) or marker.hand_back_owed(vault_root)
 
 
 def shares_lease() -> bool:

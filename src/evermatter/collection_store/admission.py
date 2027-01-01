@@ -686,7 +686,7 @@ def continue_past(session, runtime, token, preview, *, why):
     """
     from ..vault_store import marker as vault_marker
 
-    if not runtime.retire_idle_handle(drain_seconds=takeover.SETTLE_DRAIN_SECONDS):
+    if not runtime.retire_idle_handle():
         raise CollectionStoreError(takeover.BUSY, "the live store is still borrowed")
     abandoned = preview["abandoned_publication"]
     with session.writer(token) as writer:

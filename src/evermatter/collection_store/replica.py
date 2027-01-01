@@ -1574,15 +1574,18 @@ class _Publisher:
         return embedded_lease.sole_store(self.root)
 
     def earlier_output(self):
-        """Whether the installed replica is an older one of this store, as a backup or a sync tool puts back.
+        """Whether the installed replica is a damaged or an older one of this store, as a backup or a sync tool leaves.
 
-        A root that released the vault's claim wrote a later decision into its replica. That one is no older output.
+        Another root that holds the vault's claim wrote a later decision into its replica. That one is no older output.
+        If it is damaged on its way, that root writes it again when the replica of this store arrives there.
         """
         if not self.sole():
             return False
         from ..vault_store import marker
 
         found, here = marker.read_replica(self.root), marker.order(self.metadata)
+        if found.state == marker.UNREADABLE:
+            return True
         lineage = {entry["instance_id"] for entry in json.loads(self.metadata[schema.META_LINEAGE])}
         return (found.readable and found.store_id == self.identity["store_id"] and found.instance_id in lineage
                 and found.order.known and here.known

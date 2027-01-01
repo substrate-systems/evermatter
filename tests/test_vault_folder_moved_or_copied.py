@@ -6,7 +6,6 @@ the take-over of a state directory must never do.
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import os
@@ -188,7 +187,7 @@ def test_a_sync_tool_that_is_switched_on_later_stops_no_save(install, tool):  # 
     install.save_by_command("walnut chair")
 
 
-@pytest.mark.parametrize("lost", ["the folder", "the file", "an older file"])
+@pytest.mark.parametrize("lost", ["the folder", "the file", "an older file", "a damaged file"])
 def test_a_lost_replica_is_written_again(install, lost):  # noqa: F811
     """Defect: a deleted or restored `_Collections` stopped every save for good, and no step that was named helped."""
     _start(install)
@@ -201,6 +200,8 @@ def test_a_lost_replica_is_written_again(install, lost):  # noqa: F811
         replica.unlink()
         if lost == "an older file":
             replica.write_bytes(older)
+        if lost == "a damaged file":
+            replica.write_bytes(b"not a database")
 
     install.save_by_command("green lamp")
     _add_record(install, "rose bed")
@@ -209,29 +210,6 @@ def test_a_lost_replica_is_written_again(install, lost):  # noqa: F811
     shown = _records(install)
     assert "herb bed" in shown and "rose bed" in shown
     _page(install, "copper kettle")
-
-
-def test_a_damaged_replica_is_replaced_by_the_step_that_the_refusal_names(install):  # noqa: F811
-    """Defect: the owner's step answered that the store was busy for as long as the chat was open."""
-    _start(install)
-    next(install.vault.rglob("collections.sqlite")).write_bytes(b"not a database")
-    assert "COLLECTION_STORE_DIVERGED" in install.command("capture_source", "--title", "green lamp", "--content", "Hall.",
-                                                          "--source-kind", "note").stderr
-
-    async def exercise() -> None:
-        async with install.chat("owner") as chat:
-            step = {"operation": "maintenance.adopt_local"}
-            plan = json.loads(await chat._call("inspect_memory", step | {"arguments": {}}))["plan_id"]
-            arguments = {"plan_id": plan, "why": "the file is damaged", "apply": True}
-            for _ in range(20):
-                told = await chat._call("manage_memory", step | {"arguments": arguments})
-                if '"error"' not in told:
-                    break
-                await asyncio.sleep(1)
-            assert '"status":"adopted"' in told.replace(" ", ""), told[:900]
-            await chat.save("walnut chair")
-
-    asyncio.run(exercise())
 
 
 def test_an_older_copy_never_replaces_newer_pages(install):  # noqa: F811
