@@ -1792,7 +1792,7 @@ def _span_claim_target(
         matches = [_ClaimText(span, None, named)] if named is not None else []
     if (
         not matches and vault_root is not None and span.strip() and span.strip() in body
-        # Only a caller that reads this text in the note is told that it stands there: a masked value is not confirmed.
+        # Only a caller that reads this text in the note is told that it stands there.
         and not egress.caller_restricted(vault_root) and span.strip() in scrubber.scrub_text(body)[0]
     ):
         raise ObserveMemoryError(

@@ -535,8 +535,8 @@ def test_a_text_that_is_no_line_of_its_own_says_where_it_stands(tmp_path: Path, 
     assert page.read_bytes() == before
 
 
-def test_a_guessed_part_of_a_masked_value_gets_the_same_answer_as_a_wrong_one(tmp_path: Path) -> None:
-    """Defect: "this text stands in the note" confirmed the start of a key that a read of the page masks."""
+def test_a_text_that_no_read_of_the_note_shows_stands_nowhere(tmp_path: Path) -> None:
+    """The answer that names a place in the note is for a text that the caller reads there."""
     page = _compact_entity_page(tmp_path)
     key = "ghp_" + "Ab3dE6gH9k" * 4
     page.write_text(page.read_text(encoding="utf-8") + f"\nThe shop's key is {key} for now.\n", encoding="utf-8")
