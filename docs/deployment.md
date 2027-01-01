@@ -2788,6 +2788,9 @@ Three kinds of copy exist:
 - A backup copy is an export or another copy of the archive. A whole-archive
   export carries the canonical copies as they are. A compatibility export
   carries an ordinary file at each filing's path instead.
+  A Cloud export carries an ordinary file at the path of each live filing. It
+  also carries the canonical copy when another file in the archive, such as a
+  page in Trash, still refers to those bytes.
 
 ### Uploads and what they reveal
 

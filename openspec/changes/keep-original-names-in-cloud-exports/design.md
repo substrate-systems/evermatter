@@ -1,46 +1,42 @@
 ## Context
 
-The pause copies each present member into staging and writes a plan. The pack reads the plan and writes the ZIP. Shared objects are members at their pool path today. `export_compatible_vault` already writes originals at their logical paths, for a release that knows no shared storage, but the three-step Cloud export does not use it.
+The pause copies each present member into staging and writes a plan. The pack reads the plan, hashes each staged copy and writes the ZIP. Shared objects are members at their storage path today. `export_compatible_vault` already writes originals at their logical paths, for a release that knows no shared storage, but the three-step Cloud export does not use it.
 
 ## Decisions
 
-### The pause plans names, the pack writes them
+### The pack chooses the names, from the staged copies
 
-The pause walks the filings once under the hold, as `bound_originals` finds them, and groups them by the pool object that holds their bytes. For an object whose filings all qualify, the plan carries `named`: a list of `[logical path, pool path]`. The object is copied into staging once, at its pool path. The pack writes one ZIP member per logical path from that copy and no member at the pool path.
+The pack has each staged file and its real SHA-256 before it writes the manifest. It finds the names there, so the pause does no extra work, holds writers no longer and keeps its plan. It reads no vault.
 
-Alternative: copy the bytes into staging once per name. Rejected, because staging would need room for every copy and the hold would last longer.
+Alternative: plan the names in the pause. Rejected after review. The pause does not hash, it would read every page under the hold, and the walk that it would use skips Trash, the archive folder and unreadable pages. An original that only such a page files would then have left the archive.
 
-Alternative: use `export_compatible_vault`. Rejected, because it drops the format marker, rewrites Trash metadata and refuses an export when one original is missing. Today's Cloud export ships such a page and its state.
+Alternative: use `export_compatible_vault`. Rejected, because it drops the format marker, rewrites Trash metadata and refuses an export when one original is missing.
 
-### When an object keeps its checksum name
+### One rule decides whether the stored object may leave
 
-An object stays a member at its pool path when:
+The pack searches every staged file for the checksum of each shared object. A file that holds the checksum and is a live page at its original's companion path gives that original a name. Any other file that holds the checksum keeps the object at its storage path, beside the names.
 
-- no page files it;
-- a page under Trash files it, because a Trash entry's record is tied to the stored form;
-- its size or SHA-256 differs from a filing's binding, or a filing cannot be read;
-- a logical path is already a member, or collides with one in letter case;
-- a filing is an access file, which an export does not place.
+So a page in Trash, a page that was moved without its original, a page that cannot be read and a record that only mentions the checksum all keep the object. No case needs its own rule, and an unknown case costs one extra copy instead of a lost file.
 
-One object that several pages file is either named for all of them or kept for all of them. So the archive never holds fewer originals than today.
+### Which names the archive takes
 
-### Restore
+A name is taken when the path is inside the archive's path rules, its class is canonical, no file has it, and no folder on its way is a file or is spelled differently. The access file is never written from an original. Otherwise the object keeps its storage path.
 
-The marker stays, so the restored archive uses shared storage for new files. It already supports ordinary files beside shared ones, which is the state of an archive in the middle of a conversion. An import of the same archive on Cloud reads ordinary files too.
+Only an object whose bytes match its checksum gets a name. Damaged bytes stay at the storage path, as today, and do not stop the export.
 
 ### Limits
 
-The size check before the copy counts each name, because the archive holds the bytes once per name. An export that would pass the size limit only because of repeated names keeps the checksum names instead of failing.
+A second name holds the bytes a second time. An object whose extra names would pass the limit on files or bytes keeps its storage path, so names never make an export fail.
 
-### Plan version
+### Restore
 
-The plan is read by the pack of the same release, in the same export. `PLAN_VERSION` goes up by one, so a pack of another release refuses the plan rather than leaving out the names.
+The marker stays, so the restored archive uses shared storage for new files. It already reads an ordinary file beside the marker as the original, which is the state of an archive in the middle of a conversion.
 
 ## Risks
 
-- A page that changes between the walk and the copy: the hold stops writers, and the pack verifies the digest that the plan records.
-- A wrong name on a file: the plan records the SHA-256 of each named original, and the pack fails the export when the bytes differ.
-- More work under the hold: one read of each page. Measure it on a large invented archive before the merge.
+- The search reads the staged files once more. It reads in blocks and holds about one megabyte.
+- A page that spells the checksum with escape signs in its header would not be found. No writer of Evermatter does that.
+- An original whose name ends in `.tmp`, `.partial` or `.lock` keeps its checksum name.
 
 ## Undo
 

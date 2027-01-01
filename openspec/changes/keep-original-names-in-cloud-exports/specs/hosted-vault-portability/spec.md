@@ -2,17 +2,17 @@
 
 ### Requirement: A Cloud export gives shared originals their own file names
 
-A Cloud export SHALL write each original that shared storage holds at the path that its page names, byte-identical, once for each page outside Trash that files it. It SHALL then omit the object at its storage path. The archive SHALL keep the format marker of shared storage.
+A Cloud export SHALL write each original that shared storage holds at the path that its page names, byte-identical, once for each live page that files it. The archive SHALL keep the format marker of shared storage.
 
 #### Scenario: A person exports a memory with a stored PDF
 
 - **WHEN** an owner exports a Cloud memory whose page names a PDF that shared storage holds
 - **THEN** the archive contains the PDF at the path that the page names, and its SHA-256 equals the one on the page
-- **AND** no member carries the same bytes under a checksum name
+- **AND** no member has the same bytes under a checksum name
 
 #### Scenario: Two pages file the same bytes
 
-- **WHEN** two pages outside Trash file identical bytes under two names
+- **WHEN** two live pages file identical bytes under two names
 - **THEN** the archive contains both names, each byte-identical
 
 #### Scenario: The archive is restored
@@ -20,11 +20,17 @@ A Cloud export SHALL write each original that shared storage holds at the path t
 - **WHEN** an export with named originals is restored
 - **THEN** every page opens its original, and a new file goes to shared storage
 
-### Requirement: An export keeps every shared object that it cannot name
+### Requirement: An export keeps every shared object that something else refers to
 
-An object SHALL stay in the archive at its storage path when no page files it, a page under Trash files it, its bytes differ from a filing's binding, or a filing's name cannot be placed without a collision. This SHALL hold for all filings of the object together. When repeated names alone would pass the archive's size limit, the export SHALL keep the storage paths instead of failing.
+A Cloud export SHALL also keep an object at its storage path when any file in the archive holds its checksum and is not a live page that got its name. It SHALL keep an object at its storage path alone when its bytes do not match its checksum, when no page names it, or when its extra names would pass a limit of the archive. Names SHALL NOT make an export fail.
 
-#### Scenario: An object cannot be named
+#### Scenario: One of two copies is in Trash
 
-- **WHEN** shared storage holds an object that only a page under Trash files
-- **THEN** the archive contains that object at its storage path
+- **WHEN** a live page and a page in Trash file identical bytes
+- **THEN** the archive contains the named file and the object at its storage path
+- **AND** recovery from Trash after a restore gives the file back
+
+#### Scenario: A name cannot be placed
+
+- **WHEN** a page names its original at a path that another file, a folder or the archive's path rules exclude
+- **THEN** the archive contains the object at its storage path, and the export completes

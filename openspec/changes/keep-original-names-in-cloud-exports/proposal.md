@@ -4,11 +4,11 @@ A person who exports their Cloud memory gets every page, but a picture or PDF th
 
 ## What Changes
 
-- The Cloud export writes an original from shared storage at the path that its page names, once for each page that files it.
-- An object of shared storage that the export cannot place this way stays in the archive under its checksum, so nothing is left out.
+- The Cloud export writes an original from shared storage at the path that its page names, once for each live page that files it.
+- The object also stays under its checksum when any other file in the archive still refers to it, such as a page in Trash. Nothing is left out.
 - The format marker of shared storage stays in the archive, so a restore builds the same kind of archive as today.
 
-Exports through `export_quiesced_vault`, backups and cell moves stay as they are.
+Exports through `export_quiesced_vault`, operator exports, backups and cell moves stay as they are.
 
 ## Capabilities
 
@@ -18,4 +18,4 @@ Exports through `export_quiesced_vault`, backups and cell moves stay as they are
 
 ## Impact
 
-`cloud_export_steps.py` (pause and pack), the export tests and `docs/deployment.md`. No stored data, no API and no screen changes. An archive can grow when several pages file the same bytes.
+A new module `export_names.py`, the writer of the planned archive in `vault_portability.py`, the export tests and `docs/deployment.md`. The pause, its plan, stored data, the API and the screens do not change. An archive can grow when several pages file the same bytes.

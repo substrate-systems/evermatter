@@ -1360,11 +1360,34 @@ def stream_planned_archive(
         check_member_limits(len(snapshots) + 1, member.size, total_bytes, effective_limits)
         snapshots.append(_SourceSnapshot(_normalized_relative_path(member.path), Path(), member.size, member.sha256,
                                          classify_artifact(member.path).artifact_class.value, None, member.write))
+    snapshots = _with_original_names(snapshots, effective_limits)
     snapshots.sort(key=lambda snapshot: snapshot.path)
     check_path_collisions(snapshot.path for snapshot in snapshots)
     manifest = _build_manifest(snapshots, context, __version__, armed_requirement)
     _write_export_archive(sink, snapshots, manifest)
     return manifest
+
+
+def _with_original_names(snapshots: list[_SourceSnapshot], limits: PortabilityLimits) -> list[_SourceSnapshot]:
+    """Put each original of shared storage at the paths that its pages name, as `export_names.named` decides."""
+    from . import export_names
+
+    def allowed(path: str) -> bool:
+        try:
+            return (len(path.encode("utf-8")) <= limits.max_path_bytes and _normalized_relative_path(path) == path
+                    and classify_artifact(path).artifact_class is ArtifactClass.CANONICAL)
+        except (PortabilityError, ValueError):  # No archive can hold this path.
+            return False
+
+    names = export_names.named(
+        [export_names.Member(snapshot.path, snapshot.source_path, snapshot.size, snapshot.sha256)
+         for snapshot in snapshots if snapshot.write is None],
+        others=[snapshot.path for snapshot in snapshots if snapshot.write is not None], allowed=allowed,
+        spare_files=limits.max_files - len(snapshots),
+        spare_bytes=limits.max_total_bytes - sum(snapshot.size for snapshot in snapshots),
+    )
+    return [replace(snapshot, path=path, classification=classify_artifact(path).artifact_class.value)
+            for snapshot in snapshots for path in names.get(snapshot.path, (snapshot.path,))]
 
 
 def _json_no_duplicates(raw: bytes) -> Any:
