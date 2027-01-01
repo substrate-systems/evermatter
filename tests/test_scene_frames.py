@@ -50,8 +50,8 @@ def _scene(rep: float) -> Scene:
     return Scene(start_ts=rep - 2, end_ts=rep + 2, rep_ts=rep, boundary_score=0.5)
 
 
-def _video(vault: Path) -> Path:
-    p = vault / "Knowledge Base/Evidence/Test/clips/demo.mp4"
+def _video(vault: Path, home: str = "Evidence/Test/clips") -> Path:
+    p = vault / f"Knowledge Base/{home}/demo.mp4"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(b"\x00video")
     return p
@@ -285,11 +285,11 @@ def test_rewrite_clears_stale_frames(vault: Path) -> None:
     assert scene_frames.parse_frame_ts(next(d.glob("scene-*.jpg")).name) == 40.0
 
 
-def _saved_video(vault: Path) -> Path:
+def _saved_video(vault: Path, home: str = "Evidence/Test/clips") -> Path:
     """A video whose transcript is complete, with one scene picture."""
-    video = _video(vault)
+    video = _video(vault, home)
     video.with_name(f"{video.name}.md").write_text(
-        "---\ntype: evidence\nmedia_type: video\nevidence_file: Evidence/Test/clips/demo.mp4\n"
+        f"---\ntype: evidence\nmedia_type: video\nevidence_file: Knowledge Base/{home}/demo.mp4\n"
         "extracted_by: test\n---\n\n# Evidence: demo.mp4\n\n## Extracted text\n\nwords\n", encoding="utf-8")
     scene_frames.write_scene_frames(vault, video, [(_scene(5.0), _FakeImg())])
     return video
@@ -300,17 +300,26 @@ def _waits_for_pictures(vault: Path, video: Path) -> bool:
     return job is not None and job.do_clip
 
 
-def test_a_moved_video_gets_its_pictures_at_the_new_path_without_a_restart(vault: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("home", ["Notes/talks-in", "Evidence/Test/clips"])
+def test_a_moved_video_gets_its_pictures_at_the_new_path_without_a_restart(vault: Path, monkeypatch, home: str) -> None:
     """Defect: a move left the pictures at the old path, and the video had none until the server started again."""
     monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
-    video = _saved_video(vault)
+    video = _saved_video(vault, home)
+    page = next(scene_frames.frames_dir_for(video).glob("scene-*.md"))
+    page.write_text(page.read_text(encoding="utf-8") + "\nOur own remark.\n", encoding="utf-8")
     moved = video.parent.parent / "talks" / video.name
 
     move_file.move_file(
         vault, old_path=video.relative_to(vault).as_posix(), new_path=moved.relative_to(vault).as_posix())
 
-    assert moved.is_file() and list(scene_frames.frames_dir_for(video).glob("scene-*.md")), "a page that somebody may have edited stays"
+    assert moved.is_file() and not list(scene_frames.frames_dir_for(video).glob("scene-*"))
     assert _waits_for_pictures(vault, moved)
+    kept = [path.read_text(encoding="utf-8") for path in (vault / "Knowledge Base/_trash").rglob(page.name)]
+    assert ["Our own remark." in text for text in kept] == ([True] if home.startswith("Notes") else []), "nobody edits Evidence"
+
+    move_file.move_file(
+        vault, old_path=moved.relative_to(vault).as_posix(), new_path=video.relative_to(vault).as_posix())
+    assert scene_frames.write_scene_frames(vault, video, [(_scene(5.0), _FakeImg())]), "the old names are free again"
 
 
 def test_a_video_back_from_trash_gets_its_pictures_without_a_restart(vault: Path, monkeypatch) -> None:

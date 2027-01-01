@@ -16,6 +16,6 @@
 
 ## 2. Release
 
-- [ ] 2.1 Time the whole background job of a one-hour video on a computer without a graphics card: detection, text recognition, picture vectors, transcript and topic cut. Record the peak memory of the server and the media process together, and how long a note that is saved during the cut waits for its vectors, and how long a search and a save take before and during the cut. If the two new parts take longer than the video itself, lower the limit of pictures or the number of windows.
+- [ ] 2.1 Time the whole background job of a one-hour video on a computer without a graphics card: detection, text recognition, picture vectors, transcript and topic cut. Record the peak memory of the server and the media process together, and how long a note that is saved during the cut waits for its vectors, and how long a search and a save take before and during the cut. If the two new parts take longer than the video itself, lower the limit of pictures or the number of windows. If they add more than 1 GB to the peak, let the server make the second cut in a vault of files too.
 - [ ] 2.2 Measure the memory of the scene pass and of the topic cut in a Cloud cell. Switch them on there if the cell keeps its reserve.
 - [ ] 2.3 Give a vault in the store a way to make the scene pictures of earlier videos, and to bring both parts to all earlier files in one run.

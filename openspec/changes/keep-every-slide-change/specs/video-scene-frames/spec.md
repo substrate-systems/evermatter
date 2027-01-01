@@ -106,6 +106,37 @@ Scene detection and frame persistence SHALL run on a personal server unless `EVE
 - **THEN** the uniform sampler selects the keyframes, its ClipIndex rows hold their decoded times, and no
   `.frames/` directory is created
 
+#### Scenario: A person saves a video at home
+
+- **WHEN** a personal server with no setting processes a newly saved video
+- **THEN** it keeps one picture for each scene up to the limit, and the text on it becomes findable
+
+#### Scenario: The picture search is missing
+- **WHEN** a video is saved on a server whose picture search is off or not installed
+- **THEN** no scene is detected and no scene picture is written
+
+#### Scenario: A saved video moves to another path
+- **WHEN** Evermatter moves a video, renames it, or recovers it from Trash
+- **THEN** its scene pictures are made again at the new path without a restart
+- **AND** no picture vector stays at the old path
+- **AND** the old pictures of a moved video go to Trash with their pages, or are deleted in Sources and Evidence
+
+#### Scenario: The owner turns it off
+
+- **WHEN** the variable or the config key says `0`, `false`, `no` or `off`
+- **THEN** no scene picture is made
+
+#### Scenario: The config file cannot be read
+
+- **WHEN** the setting is not in the environment, and the config file cannot be read
+- **THEN** no scene picture is made, because the file may say `off`
+
+#### Scenario: A video that was saved earlier
+
+- **WHEN** a server starts with the new default and a saved video is already in the picture index
+- **THEN** the video is not processed again
+- **AND** its recovery from Trash does not wait for scene pictures
+
 ## ADDED Requirements
 
 ### Requirement: Scene Budget Follows Video Length

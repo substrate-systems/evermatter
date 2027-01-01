@@ -2729,6 +2729,10 @@ def _move_file_local(
         )
         if moved_binary is not None:
             # The binary's media rows follow its new path; what file mode drops at the old one goes.
+            try:
+                media_processing.retire_scene_pictures(vault_root, moved_binary[0])
+            except Exception:  # noqa: BLE001 - the move is committed, and after_removal clears the pictures
+                log.warning("the old scene pictures of %s did not reach Trash", moved_binary[0], exc_info=True)
             store_media.after_removal(vault_root, [moved_binary[0]])
             store_media.derive(vault_root, [moved_binary[1]])
             media_processing.look_again(vault_root, [moved_binary[1]])

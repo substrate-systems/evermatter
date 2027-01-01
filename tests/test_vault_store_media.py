@@ -516,6 +516,10 @@ def test_a_moved_and_a_recovered_video_are_read_again_without_a_restart(vault, s
         preserve.update_sidecar_extraction(vault, vault / f"{rel}.md", text="extracted text", engine="text")
     jobs = media_jobs.MediaJobStore(vault)
     jobs.retire_ocr(vault / rel, "text")
+    picture = vault / f"{rel}.frames/scene-000-t5000ms.jpg"
+    picture.parent.mkdir()
+    picture.write_bytes(b"picture")
+    picture.with_name(f"{picture.name}.md").write_text("---\ntype: source\ntitle: Slide\n---\n\nOur own remark.\n", encoding="utf-8")
     enter_store_mode(vault)
     thread = StoreThread(vault)
     serve_through(monkeypatch, thread)
@@ -531,6 +535,8 @@ def test_a_moved_and_a_recovered_video_are_read_again_without_a_restart(vault, s
         thread.close()
 
     assert asked == [moved, moved]
+    [kept] = rows(vault, "SELECT path FROM pages WHERE path LIKE '%scene-000%'")
+    assert "/_trash/" in kept[0] and not picture.exists(), "a page that somebody may have edited goes to Trash"
     assert jobs.get_by_binary(vault / moved).do_clip
 
 

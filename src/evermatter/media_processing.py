@@ -1814,10 +1814,30 @@ def look_again(vault: Path, rels: Iterable[str]) -> None:
             log.warning("frame vectors of a moved original wait for the next start", exc_info=True)
 
 
-def pictures_follow_move(vault: Path, old_rel: str, new_rel: str) -> None:
-    """In a vault of files, give a moved picture or video its rows at the new path, and a video its scene pictures.
+def retire_scene_pictures(vault: Path, old_rel: str) -> None:
+    """Take a moved video's scene pictures away from its old path: new ones are made at the new path.
 
-    The scene pictures at the old path stay until `reconcile` removes them, because somebody may have edited a page."""
+    They go to Trash, because somebody may have edited a page. In Sources and Evidence nobody can, and no folder
+    goes to Trash, so they are removed there.
+    """
+    from . import delete_directory, scene_frames
+
+    video = vault / old_rel
+    if media_types.media_type_for(old_rel) != "video" or not scene_frames.list_scene_frame_children(vault, video):
+        return
+    try:
+        delete_directory.delete_directory(
+            vault, path=scene_frames.frames_dir_for(video).relative_to(vault).as_posix(),
+            confirm=True, recursive=True, force_orphan=True, allow_curated=True,
+        )
+    except delete_directory.DeleteDirectoryError as error:
+        if error.code != "APPEND_ONLY":
+            raise
+        scene_frames.clear_scene_frames(vault, video)
+
+
+def pictures_follow_move(vault: Path, old_rel: str, new_rel: str) -> None:
+    """In a vault of files, give a moved picture or video its rows at the new path, and a video its scene pictures."""
     from . import embeddings
 
     if media_types.media_type_for(old_rel) not in media_types.VISUAL_KINDS:
@@ -1826,6 +1846,10 @@ def pictures_follow_move(vault: Path, old_rel: str, new_rel: str) -> None:
         embeddings.delete_clip_after_remove(vault, [old_rel])
     except Exception:  # noqa: BLE001 - derived rows; reconcile drops what a failure leaves
         log.warning("the picture rows at a moved original's old path wait for reconcile", exc_info=True)
+    try:
+        retire_scene_pictures(vault, old_rel)
+    except Exception:  # noqa: BLE001 - the move is done; reconcile removes them
+        log.warning("the scene pictures at a moved video's old path wait for reconcile", exc_info=True)
     look_again(vault, [new_rel])
 
 
