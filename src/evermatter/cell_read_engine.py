@@ -226,7 +226,7 @@ def offer(command: Any, vault_root: Path, arguments: dict[str, Any]) -> dict[str
     if reserved_paths.reserved_preflight(command, arguments) is not None:
         return None
     if mode == "shadow":
-        comparer.python_answers(command, root, arguments, origin, who, attached=engine.ready())
+        comparer.python_answers(command, root, arguments, origin, who)
         return None
     pair = comparer.sample(command, root, arguments, origin, who)
     before = () if pair is None else read_door_shadow.moment(root)

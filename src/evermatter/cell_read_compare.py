@@ -232,13 +232,11 @@ class Comparer(read_door_verdict.Withdrawals):
         gone = self.withdrawn.get(command)
         return "on" if gone is None else "shadow" if "release" in gone else "off"
 
-    def python_answers(self, command: Any, root: Path, arguments: dict[str, Any], origin: Any, who: Any, *,
-                       attached: bool) -> None:
+    def python_answers(self, command: Any, root: Path, arguments: dict[str, Any], origin: Any, who: Any) -> None:
         """Python begins to answer this read of a command in shadow. Ask the engine too once its reply has left."""
         def listen() -> None:
             # The tool reads a collection once more that changed during its release checks, and then only that reply counts.
-            pair = _pair_of(arguments) or self._claim(
-                command, root, arguments, origin, who, sampled=False, attached=attached)
+            pair = _pair_of(arguments) or self._claim(command, root, arguments, origin, who, sampled=False)
             if pair is not None:
                 pair.listen()
 
@@ -250,12 +248,12 @@ class Comparer(read_door_verdict.Withdrawals):
         if time.monotonic() < self._next_sample[command.name]:
             return None
         pairs: list[Pair | None] = []
-        self._guarded("claim", lambda: pairs.append(
-            self._claim(command, root, arguments, origin, who, sampled=True, attached=True)))
+        self._guarded("claim", lambda: pairs.append(self._claim(
+            command, root, arguments, origin, who, sampled=True)))
         return pairs[0] if pairs else None
 
-    def _claim(self, command: Any, root: Path, arguments: dict[str, Any], origin: Any, who: Any, *, sampled: bool,
-               attached: bool) -> Pair | None:
+    def _claim(self, command: Any, root: Path, arguments: dict[str, Any], origin: Any, who: Any, *,
+               sampled: bool) -> Pair | None:
         from . import capabilities, command_surface
         from .governance import raw_protection
         from .read_door_ingress import RESTING
@@ -265,8 +263,8 @@ class Comparer(read_door_verdict.Withdrawals):
         if request is None or not raw_protection.is_owner(who):
             return None
         with self._lock:
-            reason = ("stopped" if self._stopping.is_set() else "engine_unavailable" if not attached
-                      else RESTING if self._rests[command.name].lasts() else "slots" if self._busy else None)
+            reason = ("stopped" if self._stopping.is_set() else RESTING if self._rests[command.name].lasts()
+                      else "slots" if self._busy else None)
             if reason is None:
                 self._busy = True
         if reason is not None:
@@ -539,17 +537,13 @@ class Comparer(read_door_verdict.Withdrawals):
             raise _Stopped
 
     def _ask_engine(self, pair: Pair, *, confirms: bool = False) -> Engine:
-        from . import cell_read_engine, media_brakes, read_door_shadow
+        from . import cell_read_engine, read_door_shadow
 
         self._end_if_asked()
         before = read_door_shadow.moment(self.root)
         attempt = read_door.Attempt(command=pair.name, shadow=True, confirms=confirms)
-        reply = None
-        if media_brakes.short_of_memory():
-            attempt.reason = "memory"
-        else:
-            reply = pair.as_asked(lambda: cell_read_engine.ask(
-                attempt, pair.command, pair.root, copy.deepcopy(pair.arguments), pair.origin))
+        reply = pair.as_asked(lambda: cell_read_engine.ask(
+            attempt, pair.command, pair.root, copy.deepcopy(pair.arguments), pair.origin))
         self._rests[pair.name].ended(None if attempt.served else attempt.reason)
         return Engine(attempt, reply, before, attempt.elapsed_ms())
 
