@@ -243,7 +243,7 @@ def test_a_short_unit_id_names_nothing_for_a_caller_that_is_never_given_one(
     absent = _rest_read(client, unknown, CF_HEADERS)
 
     assert json.loads(real[1])["data"]["status"] == "missing"
-    assert (real[0], real[1].replace(short, unknown)) == absent
+    assert (real[0], real[1].replace(short.encode(), unknown.encode())) == absent
 
 
 # ---------------------------------------------------------------------------
