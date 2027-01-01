@@ -179,7 +179,7 @@ def test_a_part_a_frame_and_a_member_name_the_page_that_they_belong_to(folders):
 @pytest.mark.parametrize("path", ["index.md", "log.md", "_Schema/SKILL.md", "Entities/People/Somebody.md"])
 def test_pages_of_the_service_and_entities_are_protected(folders, path):
     """Defect: a run removes a page that the service needs, or the page of an Entity with its history."""
-    kind = "type: person\n" if path.startswith("Entities/") else "type: note\n"
+    kind = "type: entity\nentity_type: person\n" if path.startswith("Entities/") else "type: note\n"
     page = put_file(folders, path, f"---\ntitle: Kept\n{kind}exomem_id: {number(1)}\n---\n\nText.\n")
     assert refused(folders, page) == {Refusal.PROTECTED: {page}}
 
