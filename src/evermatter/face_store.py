@@ -22,14 +22,13 @@ import logging
 import os
 import secrets
 import sqlite3
-import unicodedata
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
-from . import private_state, reserved_paths, state_paths
+from . import private_state, reserved_paths, state_paths, unicode_forms
 
 log = logging.getLogger(__name__)
 
@@ -316,7 +315,7 @@ def record_availability(index: sqlite3.Connection, reason: str | None) -> None:
 
 def fold_name(name: str) -> str:
     """The key under which two person names are the same: Unicode NFKC case folding."""
-    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", name).casefold())
+    return unicode_forms.normalize("NFKC", unicode_forms.normalize("NFKC", name).casefold())
 
 
 def pack_vector(vector: np.ndarray) -> bytes:

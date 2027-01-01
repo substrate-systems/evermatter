@@ -501,6 +501,21 @@ def _natural_key_item(writer, manifest, natural_key):
     return found[0]
 
 
+def _unverified(writer, row, assessment) -> bool:
+    """Whether the collection's chain cannot vouch for a row's history, by the rule of a collection in files.
+
+    An imported collection keeps its `baseline` assessment for ever. Files stop reporting it at the first governed
+    write, so here a change after the import ends it. Only a change whose pages are released to the caller counts.
+    """
+    if assessment["status"] != "baseline":
+        return assessment["status"] != "ok"
+    changes = writer.connection.execute(
+        "SELECT * FROM txns WHERE collection_id=? AND txn_id>? ORDER BY txn_id DESC",
+        (row["collection_id"], row["created_txn"]))
+    return not any((paths := event_paths(txn)) and all(map(writer._operation.allows_history_path, paths))
+                   for txn in _rows(changes))
+
+
 def row_history(writer, manifest, *, item_key=None, natural_key=None, limit=None, continuation=None):
     """Merge retained legacy corrections with canonical versions in the existing envelope.
 
@@ -524,7 +539,8 @@ def row_history(writer, manifest, *, item_key=None, natural_key=None, limit=None
     if item is None:
         raise collections.CollectionError("RECORD_NOT_FOUND", "record key does not exist")
     item = {"row_id": item[0]}
-    assessment = audit(writer, writer._collection_row(manifest))
+    collection = writer._collection_row(manifest)
+    unverified = _unverified(writer, collection, audit(writer, collection))
     relative = record_history.history_dir(cid, item_key)
     names = registry_history.kept_names(writer.root, relative, suffix=record_history._SUFFIX) or []
     unchanged = registry_history.kept_names(writer.root, relative, suffix=record_history._UNCHANGED) or []
@@ -636,7 +652,7 @@ def row_history(writer, manifest, *, item_key=None, natural_key=None, limit=None
         page.append(record_history.project_revision(writer.root, writer._operation.policy, writer._operation.who, revision))
     truncated = len(older) > len(page)
     result = {"collection_id": cid, "item_key": item_key,
-              "status": "unverified" if withheld or assessment["status"] in {"gap", "history_incomplete"}
+              "status": "unverified" if withheld or unverified
                         else "unavailable_legacy" if missing else "complete",
               **({"unavailable": missing} if missing else {}), "retained": len(candidates), "returned": len(page),
               "truncated": truncated, "continuation": page[-1]["version"] if truncated else None, "revisions": page}

@@ -197,9 +197,9 @@ def parameters(command: str, form: str, tool: str | None) -> FileParameters:
     if form == "leaf":
         return FileParameters(leaf.mcp_meta.get(_FILE_PARAMETERS, ()), transcriptions)
 
-    from .public_tools import TOOLS
+    from .public_surface import typed_tool
 
-    wire = TOOLS.get(tool or "")
+    wire = typed_tool(tool)
     if wire is None:
         return FileParameters(())
     handles = wire.meta.get(_FILE_PARAMETERS, ())

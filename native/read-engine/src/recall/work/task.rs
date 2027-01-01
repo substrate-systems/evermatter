@@ -24,7 +24,7 @@ use crate::recall::{pyjson, tokens, Corpora, Recall};
 use crate::records::header_value;
 use crate::search::links::{page_part, Links};
 use crate::search::query::space;
-use crate::search::rank::{calendar_day, fuse};
+use crate::search::rank::{calendar_day, fuse, StandIns};
 use crate::search::words;
 use crate::sha256;
 use crate::yaml::Y;
@@ -415,7 +415,7 @@ impl Task {
                 lists.push(methods);
             }
             let lists: Vec<&[String]> = lists.iter().map(Vec::as_slice).collect();
-            let fused = fuse(&lists, &vec![1.0; lists.len()], &search.ranking);
+            let fused = fuse(&lists, &vec![1.0; lists.len()], &StandIns::new(), &search.ranking);
             let mut leading: Vec<String> = Vec::new();
             for path in routed.iter().chain(fused.iter().map(|(path, _)| path)) {
                 if world.carriers.contains_key(path) && !leading.contains(path) {

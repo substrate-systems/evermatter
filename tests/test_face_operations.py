@@ -230,16 +230,19 @@ def test_two_groups_named_one_name_in_different_case_belong_to_one_person(doors,
     assert {group["person"] for group in status["groups"]} == {"Fixture Persona"}
 
 
-def test_a_hosted_deployment_refuses_turn_on_without_its_operator_setting(vault, monkeypatch, capsys) -> None:
-    """Catches faces turned on where the operator never enabled them."""
-    monkeypatch.setenv("EVERMATTER_HOSTED_CELL", "1")
+@pytest.mark.parametrize("deployment", ["EVERMATTER_HOSTED_CELL", "EVERMATTER_CLOUD_CELL"])
+def test_a_hosted_deployment_refuses_turn_on_without_its_operator_setting(vault, monkeypatch, capsys, deployment) -> None:
+    """Catches faces turned on where the operator never enabled them, and a refusal that hides that cause."""
+    monkeypatch.setenv(deployment, "1")
     monkeypatch.delenv(face_store.HOSTED_SETTING, raising=False)
 
     monkeypatch.setattr("sys.stdin", Terminal("turn faces on\n"))
     code = cli.main(["faces", "on", "--vault", str(vault)])
 
+    refusal = capsys.readouterr().err
     assert code == 1
-    assert "FACES_UNAVAILABLE" in capsys.readouterr().err
+    assert "FACES_UNAVAILABLE" in refusal
+    assert "the operator has not enabled faces" in refusal
     assert not face_store.store_dir(vault).exists()
 
 

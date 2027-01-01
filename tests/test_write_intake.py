@@ -6392,7 +6392,7 @@ def test_a_partly_stored_batch_whose_login_ends_before_its_retry_still_names_the
         while "outcome" not in _read_past_busy(vault, ref)["queued_write"]:
             assert time.monotonic() < deadline, "the batch never recorded its first three files"
             time.sleep(0.1)
-        monkeypatch.setattr(write_intake, "login_state", lambda _principal: auth_sessions.OriginLogin.NOT_VALID)
+        monkeypatch.setattr(auth_sessions, "background_login_state", lambda _who: auth_sessions.OriginLogin.NOT_VALID)
         failed = _wait_for_state(vault, ref, "failed")
         summary = _read_past_busy(vault, ref)["user_summary"]
     finally:

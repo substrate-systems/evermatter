@@ -60,11 +60,9 @@ Read diagnostics with care. A recall reply leads with `user_summary` and `limits
 
 A hit on a recording, image or document names the original file. Treat the file as the result and
 the matched transcript or text as the reason. A purely visual hit matched the picture, not text. A
-video hit names the time of the matching frame. To see it, call
-`inspect_memory(operation="media.video", arguments={"path": "<video>", "start_sec": 0, "end_sec": 30})`
-around that time, after one overview call, or pass `"at_sec"` for the one frame on screen then. A recording
-hit names the matched moment in `transcript_match_at`; `media.audio` measures the seconds around it and returns
-a link that downloads them as a file the person can play. To see an image, use `media.image`. To give the person the original, see
+video hit names the time of the matching frame. A recording hit names the
+matched moment in `transcript_match_at`. This plugin has no tool that shows a picture or a frame: to look at one, or
+to give the person the original, see
 [tools](tools.md#recover-a-stored-original).
 
 ## Read what the packet leaves open
@@ -85,12 +83,11 @@ An omitted lead does not show that the vault lacks the answer.
 ## Semantic units
 
 Unit recall returns an exact unit id. `read_page(page="<page>", part="units")` lists the ids of one
-page; pass an id as `unit_ref` to `connections.context` for the graph around one claim. A compact
+page. A compact
 observation's category does not imply a typed edge: traversal follows authored relations only.
 A category filter matches a rich unit by its heading when the unit names no category; with no alias
 for that heading, the unit's kind stands in. Category, kind, tags, context and relations are
-separate axes. Graph context comes back bounded. Check its truncation before you call it complete, and keep its
-`depth` small unless the user asks for more.
+separate axes.
 
 ## Topic brief
 

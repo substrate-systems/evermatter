@@ -75,6 +75,8 @@ pub struct Meaning<'a> {
     pub sidecar: &'a rusqlite::Connection,
     pub matrix: Arc<Matrix>,
     pub query: &'a [f32],
+    /// The pages that the search may rank and that wait for their vector: none of them has a row in the lane.
+    pub waiting: HashSet<String>,
     /// The pages whose rows the store does not vouch for.
     pub withheld: HashSet<String>,
 }
@@ -164,6 +166,7 @@ pub fn withheld(
     query: &Query,
     lane: &Lane,
     words: [&[String]; 2],
+    stand_ins: &rank::StandIns,
     weights: &[f64],
     config: &rank::Config,
     depth: usize,
@@ -182,7 +185,7 @@ pub fn withheld(
         }
     }
     let lexical: HashSet<&str> = words.iter().flat_map(|lane| lane.iter().map(String::as_str)).collect();
-    let fused = rank::fuse(&[&lane.ranking, words[0], words[1]], weights, config);
+    let fused = rank::fuse(&[&lane.ranking, words[0], words[1]], weights, stand_ins, config);
     for script in scripts {
         let mut kept = 0;
         for (path, _) in &fused {

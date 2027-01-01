@@ -57,6 +57,7 @@ from . import (
     request_side,
     save_answer,
     sidecar_store,
+    unicode_forms,
     write_advice,
 )
 from . import capabilities as capabilities_module
@@ -3368,16 +3369,20 @@ class LeaseCoordinatorClient:
         except ValueError as exc:
             raise _coordinator_unavailable_error(exc) from None
 
-    def probe_collection_store_fence_retire(self) -> None:
-        """Prove that the coordinator serves the fence retire and accepts this operator credential.
+    def probe_collection_store_fence_move(self) -> None:
+        """Check operator authentication on the migration's fence route without moving the fence."""
+        self._probe_collection_store_operator("PUT", "")
 
-        The probe sends no field: the coordinator checks the operator credential, then
-        answers 400 before it reads any fence, so the probe changes nothing. Only that
-        400 proves both; any other answer refuses.
-        """
-        contract_route = "/v1/vaults/<id>/collection-store-fence/retire"
+    def probe_collection_store_fence_retire(self) -> None:
+        """Check operator authentication on the export's fence route without retiring the fence."""
+        self._probe_collection_store_operator("POST", "/retire")
+
+    def _probe_collection_store_operator(self, method: str, suffix: str) -> None:
+        # The coordinator authenticates before validating the empty body. The missing fields
+        # make it return 400 before either handler reads or writes a fence.
+        contract_route = f"/v1/vaults/<id>/collection-store-fence{suffix}"
         vault = urllib.parse.quote(str(self.config.vault_id), safe="")
-        request = self._json_request("POST", f"/v1/vaults/{vault}/collection-store-fence/retire", {})
+        request = self._json_request(method, f"/v1/vaults/{vault}/collection-store-fence{suffix}", {})
         try:
             with self._open_request(request):
                 pass
@@ -3396,7 +3401,7 @@ class LeaseCoordinatorClient:
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise _coordinator_unavailable_error(exc) from None
         raise _coordinator_unavailable_error(
-            ValueError("the coordinator accepted a fence retire that names no fence")
+            ValueError("the coordinator accepted a fence request missing required fields")
         )
 
     def schema_admission(self, schema_version: int) -> SchemaAdmission:
@@ -6393,7 +6398,7 @@ def _receipt_tag(key: str) -> str:
 def _nfc(value: Any) -> Any:
     """Normalise every string in an argument tree, so one text composed two ways is one request."""
     if isinstance(value, str):
-        return unicodedata.normalize("NFC", value)
+        return unicode_forms.normalize("NFC", value)
     if isinstance(value, Mapping):
         return {_nfc(key): _nfc(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -9402,6 +9407,11 @@ class LeaseManager:
                 nonlocal kwargs
                 wide_hold["timing"] = None
                 prepare = getattr(command, "prepare_arguments", None)
+                if intake_replay is not None:
+                    from .write_intake_bound_target import refuse_another_page
+
+                    claim = intake_replay.claim
+                    refuse_another_page(mutation_subject, command, claim.arguments, claim.page_keys, claim.id)
                 if prepare is None:
                     with admitted_operation():
                         yield

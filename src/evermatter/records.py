@@ -12,7 +12,6 @@ import os
 import re
 import sqlite3
 import stat
-import unicodedata
 import uuid
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing
@@ -30,6 +29,7 @@ from . import (
     record_governance,
     relation_registry,
     state_paths,
+    unicode_forms,
     vault,
     writer_lease,
 )
@@ -5756,7 +5756,7 @@ def _held_directory_is_outside_source(manifest: collections.CollectionManifest) 
 
 def _portable_key(path: str) -> str:
     return "/".join(
-        unicodedata.normalize("NFKC", part).casefold() for part in path.strip("/").split("/")
+        unicode_forms.normalize("NFKC", part).casefold() for part in path.strip("/").split("/")
     )
 
 
@@ -5854,10 +5854,14 @@ def _validate_held_reference(held: object) -> str | None:
 
 
 def _held_not_found() -> collections.CollectionError:
+    from . import capabilities
+
+    listed = ("inspect_memory lists it in records.inspect" if capabilities.has_doors()
+              else f"{capabilities.active_call_text('record_memory', {'action': 'inspect', 'collection': '<collection>'})} lists it")
     return collections.CollectionError(
         "HELD_NOT_FOUND", "held candidate does not exist",
         {"argument": "held",
-         "remediation": "Pass the full held id, as inspect_memory lists it in records.inspect under coverage.held_refs[].held_id."},
+         "remediation": f"Pass the full held id, as {listed} under coverage.held_refs[].held_id."},
     )
 
 
@@ -6397,9 +6401,9 @@ def _new_item_path(
 def _casefold_alias(path: Path) -> bool:
     if not path.parent.is_dir():
         return False
-    wanted = unicodedata.normalize("NFC", path.name).casefold()
+    wanted = unicode_forms.normalize("NFC", path.name).casefold()
     return any(
-        unicodedata.normalize("NFC", child.name).casefold() == wanted
+        unicode_forms.normalize("NFC", child.name).casefold() == wanted
         for child in path.parent.iterdir()
     )
 
@@ -6432,7 +6436,7 @@ def _assert_portable_absent(root: Path, target: Path) -> None:
             ) from error
         if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
             raise collections.CollectionError("INVALID_COLLECTION_PATH", "target parent is unsafe")
-        wanted = unicodedata.normalize("NFC", component).casefold()
+        wanted = unicode_forms.normalize("NFC", component).casefold()
         aliases: list[str] = []
         try:
             with os.scandir(current) as entries:
@@ -6441,7 +6445,7 @@ def _assert_portable_absent(root: Path, target: Path) -> None:
                         raise collections.CollectionError(
                             "INVALID_COLLECTION_PATH", "target parent exceeds the entry limit"
                         )
-                    if unicodedata.normalize("NFC", child.name).casefold() == wanted:
+                    if unicode_forms.normalize("NFC", child.name).casefold() == wanted:
                         aliases.append(child.name)
         except OSError as error:
             raise collections.CollectionError(
@@ -6670,7 +6674,7 @@ def _semantic_body(
 
 def _normalize_json(value: Any) -> Any:
     if isinstance(value, str):
-        return unicodedata.normalize("NFC", value)
+        return unicode_forms.normalize("NFC", value)
     if isinstance(value, Mapping):
         return {str(key): _normalize_json(item) for key, item in sorted(value.items())}
     if isinstance(value, list):

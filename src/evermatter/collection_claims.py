@@ -18,11 +18,11 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
+from . import unicode_forms
 from .context_refs import parse_ref
 from .structure_promotion import _is_term, _terms
 from .text_scripts import is_scriptio_continua
@@ -59,7 +59,7 @@ class RoutingTarget:
 
 def normalize_text(value: object) -> str:
     """Normalize claim-bearing text without changing its authored storage."""
-    return unicodedata.normalize("NFKC", str(value)).strip().casefold()
+    return unicode_forms.normalize("NFKC", str(value)).strip().casefold()
 
 
 def normalize_terms(values: Iterable[object]) -> frozenset[str]:

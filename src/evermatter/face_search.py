@@ -18,7 +18,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import face_groups, face_store, originals
+from . import cloud_cell, face_groups, face_store, originals
 from .cli_ops import OpError
 
 #: How many named people an `UNKNOWN_PERSON` refusal lists.
@@ -48,6 +48,8 @@ def require_owner(vault_root: Path) -> None:
 
 
 def faces_off() -> OpError:
+    if cloud_cell.cloud_mode_enabled():  # No Cloud tool list offers a face operation, so no refusal there names one.
+        return OpError("FACES_OFF", "Faces are off for this memory, so no search by person ran.", "Search without people.")
     return OpError(
         "FACES_OFF",
         "Face search is off for this account, so no search by person ran.",
@@ -57,6 +59,9 @@ def faces_off() -> OpError:
 
 
 def faces_unavailable(reason: str) -> OpError:
+    if cloud_cell.cloud_mode_enabled():
+        return OpError("FACES_UNAVAILABLE", "People in pictures are not recognised here, so no search by person ran.",
+                       "Search without people.")
     return OpError(
         "FACES_UNAVAILABLE",
         f"Face search cannot run here ({reason}), so no search by person ran.",
@@ -79,6 +84,8 @@ def faces_unreadable(error: sqlite3.DatabaseError) -> OpError:
     return OpError(
         "FACES_UNREADABLE",
         f"The face data cannot be read: {cause}, so nothing ran.",
+        "Search without people for now. The operator of this server can repair the face data."
+        if cloud_cell.cloud_mode_enabled() else
         "Search without people for now. faces.status explains the fix; the owner erases the face data with "
         "faces.delete and turns faces on again.",
         details={"error": str(error)},
@@ -130,8 +137,9 @@ def pages(vault_root: Path, restriction: Restriction, people: Sequence[str]) -> 
         raise OpError(
             "UNKNOWN_PERSON",
             f"No person is named {', '.join(repr(name) for name in unknown)}, so no search by person ran.",
-            f"Use a name the owner gave a face group. Named people: {listed}. "
-            "The owner names groups with faces.name; faces.status lists the groups.",
+            f"Use a name the owner gave a face group. Named people: {listed}."
+            + ("" if cloud_cell.cloud_mode_enabled()
+               else " The owner names groups with faces.name; faces.status lists the groups."),
             details={"named_people": named},
         )
     both = set.intersection(*found.values()) if found else set()

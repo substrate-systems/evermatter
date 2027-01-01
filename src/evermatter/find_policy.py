@@ -5,7 +5,7 @@ from __future__ import annotations
 import heapq
 import math
 import re
-from collections.abc import Callable, Set
+from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, NamedTuple
@@ -761,6 +761,7 @@ def lexical_visibility(
     rrf_k: int,
     window: int,
     view_of: Callable[[str], Any],
+    stand_ins: Mapping[str, int] | None = None,
 ) -> LexicalVisibility:
     """Which lexical votes fusion withholds, and whether the request crosses scripts.
 
@@ -790,7 +791,8 @@ def lexical_visibility(
 
     Only candidates that can reach the fused window are read. The walk follows
     the fusion of the dense and lexical lanes (`lexical_rankings` weighted by
-    `lane_weights`, the dense lane first) and stops once `window` pages have kept
+    `lane_weights`, the dense lane first, with the `stand_ins` that fusion gives
+    it) and stops once `window` pages have kept
     their votes. Withholding only lowers the withheld page's score, so the pages
     that keep their votes rank among themselves exactly as in this walk, and a
     page the walk did not reach cannot enter the first `window` of the fusion.
@@ -824,7 +826,7 @@ def lexical_visibility(
     from . import fusion
 
     order = fusion.reciprocal_rank_fusion_weighted(
-        [vector_ranking, *lexical_rankings], list(lane_weights), k=rrf_k
+        [vector_ranking, *lexical_rankings], list(lane_weights), k=rrf_k, stand_ins=stand_ins
     )
     withheld: set[str] = set()
     any_content_match = False

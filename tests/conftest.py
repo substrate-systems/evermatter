@@ -539,10 +539,11 @@ def _intake_bounds_off_the_runner_clock():
 
     The kept write, the save notice's count read, its wait for another reply's count read and its
     refresh bound, a receipt's snapshot, a reply's read of earlier saves, a declared refusal's
-    check and the read of a call's own claim each stop at a wall-clock bound of a few tens to a few
-    hundred milliseconds, and each miss is a designed answer (`kept: unavailable`, an unknown notice,
-    an unavailable receipt, earlier saves unknown, a save queued instead of refused at once, a
-    retryable answer that ran nothing, a redeem that sends nothing and says it is busy). A loaded test runner
+    check, the read of a call's own claim and the lookup of the pages that a save names each stop at a
+    wall-clock bound of a few tens of milliseconds to two seconds, and each miss is a designed answer
+    (`kept: unavailable`, an unknown notice, an unavailable receipt, earlier saves unknown, a save queued
+    instead of refused at once, a retryable answer that ran nothing, a redeem that sends nothing and says it
+    is busy, a queued save that runs by the name of its page). A loaded test runner
     misses them while the test asserts the success path. The session widens them; a test of a miss
     forces it (a store fault, a held lock, a bound of 0) or sets the shipped bound from the yielded
     values, so a miss is never left to the clock.
@@ -550,6 +551,7 @@ def _intake_bounds_off_the_runner_clock():
     from evermatter import (
         commands,
         write_intake,
+        write_intake_bound_target,
         write_intake_kept,
         write_intake_notice,
         writer_lease,
@@ -574,6 +576,8 @@ def _intake_bounds_off_the_runner_clock():
         patch.setattr(write_intake, "_UNSETTLED_READ_SECONDS", 5.0)
         patch.setattr(commands, "_DECLARED_REFUSAL_SECONDS", 5.0)
         patch.setattr(writer_lease, "_FOREGROUND_CLAIM_READ_SECONDS", 5.0)
+        patch.setattr(write_intake_bound_target, "_BIND_SECONDS", 10.0)
+        patch.setattr(write_intake_bound_target, "_READ_SECONDS", 20.0)
         yield shipped
 
 

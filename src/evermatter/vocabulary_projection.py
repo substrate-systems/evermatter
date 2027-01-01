@@ -164,16 +164,18 @@ def _note_pairs(connection, path, known_types, after):
             "SELECT DISTINCT t.path, t.source_hash, t.exomem_id, t.page_type "
             f"FROM {epistemic_graph.trusted_source(connection, 'graph_edges')} e JOIN {epistemic_graph.trusted_source(connection, 'graph_nodes')} t "
             "ON t.node_key=e.dst_page_key "
-            "WHERE e.source_path=? AND t.kind='file' "
-            f"AND (exomem_edge_behaves({epistemic_graph.EDGE_COLUMNS}, 'plain_link') = 1 "
-            f"OR exomem_edge_relation({epistemic_graph.EDGE_COLUMNS}) = ?) "
-            f"AND t.page_type IN ({placeholders}) AND t.path {comparison} ? "
+            # Each line of a page has an edge, and reading an edge's meaning is the costly part. SQLite tests a
+            # term on `e` alone before it looks up `t`, so the CASE keeps that part for edges to a wanted page.
+            f"WHERE e.source_path=? AND CASE WHEN t.kind='file' AND t.page_type IN ({placeholders}) "
+            f"AND t.path {comparison} ? "
+            f"THEN (exomem_edge_behaves({epistemic_graph.EDGE_COLUMNS}, 'plain_link') = 1 "
+            f"OR exomem_edge_relation({epistemic_graph.EDGE_COLUMNS}) = ?) ELSE 0 END "
             "ORDER BY t.path LIMIT ?",
             (
                 epistemic_graph._page_rel(path),
-                relation_registry.generic_relation_key(),
                 *known_types,
                 boundary,
+                relation_registry.generic_relation_key(),
                 limit,
             ),
         ).fetchall()

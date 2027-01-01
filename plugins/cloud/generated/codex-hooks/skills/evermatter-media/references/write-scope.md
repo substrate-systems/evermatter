@@ -51,10 +51,10 @@ where a compiled area is `<Area>/`: below `Notes/` in a `nested` vault, at the t
 |---|---|---|
 | `Sources/**` | `save_source` | Append-only; never edit an existing file. `_attachments/` subfolders may hold binary originals, also append-only |
 | `<Area>/**` (each compiled area, such as `Insights/` or `Research/`) | `create_note`, `edit_note`, `add_observation`, `supersede_note` | Follow the live engagement policy, the operation envelope and the standing authority. `_attachments/` subfolders may hold binary outputs, append-only |
-| `Entities/**` | `connections.create_entity`, `edit_note`, `supersede_note` | Same policy as the compiled areas |
+| `Entities/**` | `create_entity`, `edit_note`, `supersede_note` | Same policy as the compiled areas |
 | `Evidence/**` | `save_evidence` | Append-only proof-bearing and handed-over artifacts; no frontmatter on binaries |
 | `index.md`, `<subfolder>/index.md`, `log.md` | the server | Catalogs and the activity feed. The server updates them on every governed write. Never hand-edit them |
-| `_Schema/**` | governed schema and registry writers (`schema.*`) | Follow the operation envelope and any active holds. An instruction change needs an explicit user request; never rewrite the skill autonomously |
+| `_Schema/**` | none in this plugin, except a skill's own files | An instruction change needs an explicit user request; never rewrite the skill autonomously |
 
 A subfolder `index.md` is a catalog only: a header, one line on what the folder holds, then the entries.
 Orientation prose belongs in the schema. If audit finds index drift, it proposes a regeneration.
@@ -127,16 +127,15 @@ Within `Sources/`, files are never edited after creation. If a source needs corr
 - For a factual error, capture a new source and supersede the compiled notes that drew on the old one.
 - For a typo or formatting, leave it. Sources reflect what was captured at capture time.
 - For a wrong `source_type` or `domain`, correct it with
-  `manage_memory(operation="files.reclassify", arguments={'path': ..., 'source_kind': ..., 'domain': ..., 'reason': ...})`.
-  Preview it first with `inspect_memory(operation="files.reclassify")`: it shows the destination, the references
+  `move_page(page=..., kind=..., subject=..., reason=...)`.
+  Preview it first with `move_page(preview=true)`: it shows the destination, the references
   it rewrites and any refusal.
-- To undo the latest correction, call
-  `manage_memory(operation="files.revert_reclassification", arguments={'path': ..., 'reason': ...})`.
+- To undo a correction, call `move_page` again with the earlier kind and subject.
 
 The append-only rule governs content, not location, and not the capture-time classification.
 
 - Moving a source within `Sources/`, for example into a themed subfolder, is allowed through
-  `manage_memory(operation="files.move", arguments={...})`. The bytes stay unchanged and inbound wikilinks are
+  `move_page`. The bytes stay unchanged and inbound wikilinks are
   rewritten.
 - Reclassification is the governed form of the same move. It derives the destination from the corrected
   classification, requires a reason, appends the previous path, kind and domain to `reclassified_from`, and
