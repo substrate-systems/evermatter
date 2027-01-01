@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -142,11 +143,30 @@ def for_hook(descriptor: ActiveSurfaceDescriptor, command: str, arguments: Mappi
     """The descriptor for one REST or CLI call: a hook's recall is spelled for the agent that reads it.
 
     A hook recalls over REST or the CLI and puts the reply in front of an agent that holds the MCP tools, so a call
-    that the reply names must be one of those. A hook names its app in `client`. Another
-    caller of these doors follows the reply over the same door, which takes the grouped calls alone.
+    that the reply names must be one of those. Another caller of these doors follows the reply over the same door,
+    which takes the grouped calls alone.
     """
-    if command != "activate_context" or not arguments.get("client"):
-        return descriptor
+    return for_agent(descriptor) if command == "activate_context" and _sent_by_hook(arguments) else descriptor
+
+
+def _sent_by_hook(arguments: Mapping[str, Any]) -> bool:
+    """Whether a recall holds the two keys that the retrieve hook derives, which the help asks no caller for.
+
+    The help asks each caller for its app's name, a conversation id and a project key or a folder's path. The hook
+    sends an episode key and a folder key in place of the last two. An agent can hold an episode key that a save gave
+    it, so that key alone is no proof. A caller that sends both keys is taken for a hook.
+    """
+    session, workspace = arguments.get("session"), arguments.get("workspace")
+    if not (arguments.get("client") and isinstance(session, str) and isinstance(workspace, str)):
+        return False
+    from .episode_capture import EPISODE_KEY_RE
+    from .repository_identity import WORKSPACE_KEY_HEX
+
+    return bool(EPISODE_KEY_RE.fullmatch(session) and re.fullmatch(rf"[0-9a-f]{{{WORKSPACE_KEY_HEX}}}", workspace))
+
+
+def for_agent(descriptor: ActiveSurfaceDescriptor) -> ActiveSurfaceDescriptor:
+    """The descriptor of another door, spelled for an agent that holds the MCP tools."""
     from .commands import product_commands_for
     from .public_surface import public_surface
 
@@ -289,6 +309,10 @@ def project_call_routes(value: Any, *, strict: bool = True) -> Any:
     if not isinstance(value, dict):
         return value
     result = {key: project_call_routes(item, strict=strict) for key, item in value.items()}
+    if isinstance(remedy := result.get("graph_sync_remediation"), str):
+        from . import graph_sync
+
+        result["graph_sync_remediation"] = graph_sync.spelled_remedy(remedy)
     tool = result.get("tool")
     if not isinstance(tool, str):
         return result

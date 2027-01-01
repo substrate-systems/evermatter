@@ -1763,7 +1763,8 @@ def _check_duplicated_sidecars(
             detail = f"{damage.depth} nested copies; {damage.duplicate_chars:,} duplicate chars"
             severity = "error" if damage.recovery_only else "warn"
             proposed_fix = (
-                "maintain_memory(mode='fix') keeps the longest extraction and drops the nesting"
+                f"{capabilities.active_call_text('maintain_memory', {'mode': 'fix'})} keeps the longest extraction "
+                "and drops the nesting"
             )
         if damage.recovery_only:
             detail += "; extraction survives ONLY in a nested copy"

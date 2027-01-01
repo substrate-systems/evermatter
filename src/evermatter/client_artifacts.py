@@ -26,6 +26,7 @@ from urllib.parse import urljoin, urlsplit
 
 from . import (
     access,
+    capabilities,
     duplicates,
     evidence_reuse,
     evidence_title,
@@ -2892,7 +2893,8 @@ def preserve_artifacts(
                     raise SafeFetchError(
                         "INVALID_FILE",
                         "archive=members takes a held upload: send the zip with "
-                        "transfer_artifact(operation=upload, hold=true) and pass that handle",
+                        + capabilities.active_call_text("transfer_artifact", {"operation": "upload", "hold": True})
+                        + " and pass that handle",
                     )
             staged[index] = stage_artifact(
                 file, budget, batch_deadline=batch_deadline, vault_root=vault_root, lane="evidence", index=index

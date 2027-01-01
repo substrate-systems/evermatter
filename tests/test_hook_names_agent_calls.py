@@ -14,20 +14,26 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from conftest import FIXTURE_VAULT
 from starlette.testclient import TestClient
 from test_activate_context_surface import _run_cli, _surface_server
+from test_sidecar_repair import _sidecar
 from test_skills_context import KB, skills_vault  # noqa: F401 - the second is a fixture
 
 from evermatter import (
     capabilities,
     commands,
+    context_catalogue,
     context_views,
+    graph_sync,
+    prominence,
     read_next_action,
     server_rest,
     skills_context,
+    tag_variants,
 )
 from evermatter._hooks import evermatter_retrieve_nudge as hook
 from evermatter.command_surface import resolve_command
@@ -39,7 +45,15 @@ LISTED = frozenset(public_surface().listed_names(commands.product_commands_for("
 GROUPED_ONLY = frozenset(
     name for command in commands.PRODUCT_COMMANDS for name in command.callable_names) - LISTED
 CALL = re.compile(r"\b([a-z]+(?:_[a-z]+)+)(\([^()]*\))")
-ATTRIBUTION = {"client": "claude-code", "session": "a-session"}
+KEY = hook.episode_key("claude-code", "a-session")
+FOLDER = hook.workspace_key("/work/engine", probe=False)
+ATTRIBUTION = {"client": "claude-code", "session": KEY, "workspace": FOLDER}
+#: What a caller that is no hook can send when it follows the help of `client`, `session` and `workspace`.
+NO_HOOK = [
+    {}, {"client": "claude-code"}, {"client": "claude-code", "session": "a conversation"},
+    {"client": "claude-code", "session": KEY}, {"client": "claude-code", "session": KEY, "workspace": "/work/engine"},
+    {"client": "claude-code", "workspace": FOLDER}, {"session": KEY, "workspace": FOLDER},
+]
 TURN = "how should the zeta engine be tuned"
 
 
@@ -65,6 +79,20 @@ def _assert_callable(text: str) -> int:
                 commands.product_commands_for("mcp"), strict=True, passthrough=frozenset())
             continue
         assert {keyword.arg for keyword in keywords} <= _fields(tool), text
+    return len(calls)
+
+
+def _assert_callable_over(door: str, text: str) -> int:
+    """The same check for a reader of a REST or CLI reply, whose door takes the grouped commands alone."""
+    served = commands.product_commands_for(door)
+    calls = CALL.findall(text)
+    for tool, arguments in calls:
+        command = resolve_command(tool, served)
+        assert command is not None, text
+        keywords = ast.parse(f"{tool}{arguments}", mode="eval").body.keywords
+        assert {keyword.arg for keyword in keywords} <= {param.name for param in command.params}, text
+    names = {name for command in served for name in command.callable_names}
+    assert not set(re.findall(r"[a-z]+(?:_[a-z]+)+", text)) & (LISTED - names), text
     return len(calls)
 
 
@@ -117,18 +145,18 @@ class _Lane:
 
 
 @pytest.mark.parametrize("turn", ["", TURN])
-def test_a_hooks_recall_over_rest_names_calls_the_agent_has(rest, turn) -> None:
+def test_a_hooks_recall_over_rest_names_calls_the_agent_has(rest, tmp_path, turn) -> None:
     lane = _Lane(rest)
     headers = None if turn else hook._SESSION_FETCH_HEADERS
 
     packet = hook._fetch_packet_via_rest(
-        turn, lane, timeout=60, attribution=ATTRIBUTION, base_url="http://service", max_chars=4000, headers=headers)
+        turn, lane, timeout=60, attribution=hook.attribution("a-session", str(tmp_path)), base_url="http://service", max_chars=4000, headers=headers)
 
     assert lane.urls == ["http://service/api/recall_context"]
     _assert_agents_packet(packet)
 
 
-def test_a_hooks_recall_over_the_cli_names_calls_the_agent_has(served_vault, monkeypatch, capsys) -> None:
+def test_a_hooks_recall_over_the_cli_names_calls_the_agent_has(served_vault, tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setattr(hook.shutil, "which", lambda name: name)
 
     def run(argv, **_kwargs):
@@ -137,7 +165,30 @@ def test_a_hooks_recall_over_the_cli_names_calls_the_agent_has(served_vault, mon
 
     monkeypatch.setattr(hook.subprocess, "run", run)
 
-    _assert_agents_packet(hook._fetch_packet_via_cli(TURN, timeout=60, attribution=ATTRIBUTION, max_chars=4000))
+    _assert_agents_packet(hook._fetch_packet_via_cli(
+        TURN, timeout=60, attribution=hook.attribution("a-session", str(tmp_path)), max_chars=4000))
+
+
+@pytest.mark.parametrize("door", ["rest", "cli"])
+def test_a_caller_that_is_no_hook_gets_calls_of_its_own_door(rest, capsys, door) -> None:
+    for who in NO_HOOK:
+        if door == "rest":
+            reply = rest.post("/api/recall_context", json={"turn": TURN, **who}, headers={"Authorization": "Bearer sekret"})
+            assert reply.status_code == 200, reply.text
+            packet = reply.json()["data"]
+        else:
+            flags = [item for name, value in who.items() for item in (f"--{name}", value)]
+            code, out = _run_cli(["recall_context", *flags, "--json", "--", TURN], capsys)
+            assert code == 0, out
+            packet = hook._parse_packet(json.loads(out))
+        assert sum(_assert_callable_over(door, text) for text in _prose(packet)) >= 2, who
+
+
+def test_a_recall_over_mcp_names_calls_of_its_list_whatever_it_sends(served_vault, monkeypatch) -> None:
+    app = _surface_server(monkeypatch)
+    for who in ({}, {"client": "claude-code"}, ATTRIBUTION):
+        reply = asyncio.run(app.call_tool("recall_context", {"turn": TURN, **who}, run_middleware=True)).structured_content
+        assert sum(_assert_callable(text) for text in _texts(reply) if CALL.search(text)) >= 2, who
 
 
 def test_each_reader_gets_its_own_spelling_from_the_same_held_map(rest) -> None:
@@ -217,6 +268,62 @@ def test_advice_in_an_mcp_reply_names_calls_the_agent_has(served_vault, monkeypa
     advice = [text for text in _texts(reply) if marker in text]
     assert advice, reply
     assert [_assert_callable(text) for text in advice] == [calls] * len(advice), advice
+
+
+def _reply(monkeypatch, tool: str, arguments: dict) -> dict:
+    return asyncio.run(_surface_server(monkeypatch).call_tool(tool, arguments, run_middleware=True)).structured_content
+
+
+def _assert_advice(reply: dict, marker: str) -> None:
+    advice = [text for text in _texts(reply) if marker in text]
+    assert advice, reply
+    assert all(_assert_callable(text) for text in advice)
+
+
+NOTE = {"type": "insight", "title": "An isolated note", "detail": "full", "unlinked_reason": "nothing else is about this",
+        "content": "## Finding\n\nA conclusion that links to nothing.\n"}
+
+
+def test_a_vault_scan_names_a_review_the_agent_can_open(served_vault, monkeypatch) -> None:
+    monkeypatch.setattr(context_catalogue.ContextCatalogue, "owner_coverage", lambda _self: {"available": False})
+    _assert_advice(_reply(monkeypatch, "inspect_memory", {"operation": "imports.scan"}), "Unfiled entries")
+
+
+def test_a_nested_extraction_names_a_repair_the_agent_can_run(served_vault, monkeypatch) -> None:
+    sidecar = served_vault / KB / "Evidence" / "Case" / "report.pdf.md"
+    sidecar.parent.mkdir(parents=True)
+    sidecar.write_text(_sidecar("The same extraction.", "The same extraction."), encoding="utf-8")
+    call = {"operation": "maintenance.audit", "arguments": {"categories": ["duplicated_sidecar"]}}
+    _assert_advice(_reply(monkeypatch, "inspect_memory", call), "keeps the longest extraction")
+
+
+def test_a_variant_tag_names_a_listing_the_agent_can_open(served_vault, monkeypatch) -> None:
+    monkeypatch.setattr(prominence, "resolve", lambda *_args, **_kwargs: "maximal")
+    monkeypatch.setattr(
+        tag_variants, "_index_for", lambda _root: SimpleNamespace(target=lambda tag: ("failures", 3) if tag == "failure" else None))
+    _assert_advice(_reply(monkeypatch, "create_note", {**NOTE, "tags": ["failure"]}), "kept as authored")
+
+
+@pytest.mark.parametrize("remedy", ["_RETRY_OR_RECONCILE", "_LINEAGE_UNAVAILABLE_REMEDIATION"])
+def test_a_failed_graph_rebuild_names_a_repair_the_agent_can_run(served_vault, monkeypatch, remedy) -> None:
+    def stopped(*_args, **_kwargs):
+        raise graph_sync.GraphRebuildStopped(getattr(graph_sync, remedy))
+
+    monkeypatch.setattr(graph_sync, "registered_checkpoint", lambda *_args, **_kwargs: SimpleNamespace(checkpoint_sha256="0" * 64))
+    monkeypatch.setattr(graph_sync, "join_registered_if_settled", stopped)
+    _assert_advice(_reply(monkeypatch, "create_note", NOTE), "recover the derived graph")
+
+
+def test_a_fetched_archive_names_the_upload_the_agent_can_make(served_vault, monkeypatch) -> None:
+    attachment = {"download_url": "https://files.example.com/export.zip", "file_id": "a-file"}
+    call = {"scope": "Case", "category": "Export", "files": [attachment], "options": {"archive": "members"}}
+    _assert_advice(_reply(monkeypatch, "save_evidence", call), "held upload")
+
+
+def test_the_examples_of_the_full_instructions_name_calls_the_agent_has(served_vault, monkeypatch) -> None:
+    examples = _reply(monkeypatch, "read_instructions", {"profile": "full"})["examples"]
+    assert len(examples) >= 8
+    assert all(_assert_callable(example["call"]) for example in examples)
 
 
 @pytest.mark.parametrize("field", ["path", "ref"])
