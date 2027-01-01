@@ -16,6 +16,10 @@ A Planning write that sets `deferred_until` on a plan whose `follow_up` names no
 - **WHEN** a curation step sets `deferred_until` on a plan that names no field for it
 - **THEN** the step is refused, the plan is unchanged, and the message gives the fields, the `follow_up` to declare, and `add_plan_item` and `edit_plan_item`
 
+#### Scenario: The fields are there already
+- **WHEN** a plan declares all three fields and no `follow_up`, and an agent sets `deferred_until`
+- **THEN** the write adds the `follow_up` alone, and the reply says that the plan has a field for the day
+
 ### Requirement: A put-off keeps the field that the plan names for it
 A put-off SHALL add nothing to a plan that names its own field for the day, and nothing where a field named `owner` or `deferred_until` has a type that `follow_up` does not take. A write that then sets a field which the plan does not declare SHALL be refused, and the message SHALL say what to change.
 
@@ -26,6 +30,14 @@ A put-off SHALL add nothing to a plan that names its own field for the day, and 
 #### Scenario: A field in the way
 - **WHEN** a plan holds a link field `owner` and no `follow_up`, and an agent sets `deferred_until`
 - **THEN** the write is refused, and the message says to revise the plan with a date field and a `follow_up` that names it
+
+### Requirement: A day that the plan does not read is named in the reply
+When a plan declares a field `deferred_until` and its `follow_up` names another field for the day, a write that sets `deferred_until` alone SHALL be saved, and the reply SHALL say that the item is not put off and name the field that the plan reads.
+
+#### Scenario: Two date fields
+- **GIVEN** a plan that declares `deferred_until` and `later`, with `follow_up: {owner: who, deferred_until: later}`
+- **WHEN** an agent sets `deferred_until` on an item
+- **THEN** the value is saved, and the reply says that the item is not put off yet and names `later`
 
 ### Requirement: The shipped example of a plan names its deferral
 The plan example that `records.describe` serves SHALL declare `owner`, `deferred_until` and `deferral_note`, and a `follow_up` that names them.

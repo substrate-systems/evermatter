@@ -188,6 +188,19 @@ def deferral_refusal(manifest: collections.CollectionManifest, supplied: Mapping
         "deferred_until, beside the string field that says who acts as owner")
 
 
+def unread_put_off(manifest: collections.CollectionManifest, supplied: Mapping[str, Any]) -> str | None:
+    """The field that a plan reads for the day of a put-off, when this write set the day in its other field alone.
+
+    The plan declares `deferred_until` too, and may use it for something else, so the write stands and the reply says
+    which field holds the item back. Clearing the value puts nothing off.
+    """
+    follow_up = manifest.follow_up
+    named = follow_up.deferred_until if follow_up is not None else None
+    if not named or named == DEFERRED_UNTIL or DEFERRED_UNTIL not in manifest.schema.fields:
+        return None
+    return named if supplied.get(DEFERRED_UNTIL) is not None and named not in supplied else None
+
+
 def require_valid_window(supplied: Mapping[str, Any]) -> None:
     """Refuse a bad window value before a write adds the fields that would carry it."""
     _validate_optional(

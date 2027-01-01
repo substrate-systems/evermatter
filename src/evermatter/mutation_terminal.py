@@ -138,6 +138,10 @@ _PLAN_RECEIPT_FIELDS = (
     "coerced",
     # Only a write that added the plan's window fields carries this: the owner reviews the schema change.
     "added_fields",
+    # The field that holds an item back in this plan, where the write set the day of a put-off in another one.
+    "put_off_field",
+    # The write made the plan's `follow_up` name a field for the day of a put-off, one that it added or had already.
+    "put_off_declared",
 )
 
 #: The closed mutation state machine. A client may branch on exactly these values and
@@ -2928,12 +2932,13 @@ def _plan_fields_added(leaf: Any) -> str:
     """The fields that a plan write declared on its plan, as its receipt names them, in plain words for the person."""
     from . import planning
 
-    if not valid_planning_receipt(leaf) or not isinstance(leaf.get("added_fields"), list):
+    if not valid_planning_receipt(leaf):
         return ""
+    added = leaf.get("added_fields") if isinstance(leaf.get("added_fields"), list) else []
     window = [end for name, end in ((planning.WINDOW_START, "a start"), (planning.WINDOW_END, "an end"))
-              if name in leaf["added_fields"]]
+              if name in added]
     parts = ["start and end date fields" if len(window) > 1 else f"{window[0]} date field"] if window else []
-    if planning.DEFERRED_UNTIL in leaf["added_fields"]:
+    if planning.DEFERRED_UNTIL in added or leaf.get("put_off_declared") is True:
         parts.append("a field for the day that you put an item off to")
     return " and ".join(parts)
 
@@ -3150,6 +3155,8 @@ def project_terminal(
             # The person hears of the schema change that the write made to their plan, not only the agent.
             # Plain words, since the agent repeats this to the person; Planning fixes these fields.
             compact["user_summary"] += f". This plan now has {added}"
+        if valid_planning_receipt(leaf) and isinstance(field := leaf.get("put_off_field"), str):
+            compact["user_summary"] += f". The item is not put off yet: this plan keeps that day in {field}"
     flagged = _identity_findings(artifact_receipt)
     if flagged and "user_summary" in compact:
         compact["user_summary"] += f". {flagged[0][1]}"

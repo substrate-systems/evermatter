@@ -111,6 +111,21 @@ def test_a_plan_that_names_its_own_field_keeps_it_and_says_which_one_it_is(servi
     assert marked_on(root) == [18, 19]
 
 
+def test_a_day_in_a_field_that_the_plan_does_not_read_is_saved_and_the_reply_says_so(service):
+    """The plan may use `deferred_until` for something else, so the write stands; silence would promise a put-off."""
+    root = service.root
+    row = served_plan(root, before_the_field(
+        "follow_up: {owner: who, deferred_until: later}\n",
+        "    who: {type: string}\n    later: {type: date}\n    deferred_until: {type: date}\n"))
+
+    reply = put_off(root, row, deferred_until="2026-12-18")
+
+    assert "The item is not put off yet: this plan keeps that day in later" in reply["user_summary"]
+    assert row_of(root)["deferred_until"] == "2026-12-18" and marked_on(root) == [*range(11, 20)]
+    for changes in ({"later": "2026-12-18", "deferred_until": "2026-12-19"}, {"deferred_until": None}):
+        assert "not put off" not in put_off(root, row_of(root), **changes)["user_summary"]
+
+
 def test_a_put_off_that_a_busy_store_queues_gives_the_plan_its_field_when_it_is_saved(service, monkeypatch):
     """The item is edited after the plan gains the field, also when both wait behind another save."""
     root = service.root
@@ -159,10 +174,25 @@ def test_a_plan_that_holds_the_field_but_does_not_name_it_gains_the_declaration(
     root = service.root
     row = served_plan(root, before_the_field("", "    deferred_until: {type: date}\n"))
 
-    assert put_off(root, row, deferred_until="2026-12-18")["added_fields"] == ["owner", "deferral_note"]
+    reply = put_off(root, row, deferred_until="2026-12-18")
+    assert reply["added_fields"] == ["owner", "deferral_note"]
+    assert "This plan now has a field for the day that you put an item off to" in reply["user_summary"]
 
     assert row_of(root)["deferred_until"] == "2026-12-18"
     _until(lambda: marked_on(root) == [18, 19])  # The dates are indexed again, since rows already hold the field.
+
+
+def test_a_write_that_only_names_the_fields_in_follow_up_says_so(service):
+    """Every field is there, so the write adds none, and the plan still changes."""
+    root = service.root
+    row = served_plan(root, before_the_field(
+        "", "    owner: {type: string}\n    deferred_until: {type: date}\n    deferral_note: {type: string}\n"))
+
+    reply = put_off(root, row, deferred_until="2026-12-18")
+
+    assert "added_fields" not in reply
+    assert "This plan now has a field for the day that you put an item off to" in reply["user_summary"]
+    assert "This plan now has" not in put_off(root, row_of(root), deferred_until="2026-12-19")["user_summary"]
 
 
 def test_the_owner_answer_that_a_plan_already_gives_stays_as_it_is(file_vault):

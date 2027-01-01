@@ -137,10 +137,10 @@ def plan_memory(
         if action in {"add", "update", "triage"}:
             from .collection_store import record_inputs
 
-            values, added = _with_own_fields(vault_root, action, values)
+            values, told = _with_own_fields(vault_root, action, values)
             with record_inputs.guards_rebound() if guards else nullcontext():
                 written = _write(vault_root, action, values)
-            return {**written, "added_fields": list(added)} if added else written
+            return {**written, **told}
         if action == "inspect" and collection is None:
             from .record_governance import inventory_collections
 
@@ -328,7 +328,7 @@ def _current_manifest(
 
 def _with_own_fields(
     vault_root: Path, action: str, values: dict[str, Any]
-) -> tuple[dict[str, Any], tuple[str, ...]]:
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """An add or update that sets a date on a plan which lacks Planning's own field for it: add what is missing, then write.
 
     That is the window pair for a window date, and the deferral with its `follow_up` for a put-off
@@ -343,17 +343,22 @@ def _with_own_fields(
     the optional fields declared, and the write ends as that refusal: the fields are a preparatory
     step (`writer_lease.mutation_step`). A manifest that cannot be
     edited in place refuses the write, naming the fields.
+
+    The second value is what the reply adds to the receipt: the fields that the plan gained, whether its `follow_up`
+    now names one for the day of a put-off, and the field for that day that this write missed (`planning.unread_put_off`).
     """
     supplied = values.get("item") if action == "add" else values.get("changes") if action == "update" else None
     if not isinstance(supplied, Mapping) or not planning.sets_an_own_field(supplied):
-        return values, ()
+        return values, {}
     manifest, text = _current_manifest(vault_root, values.get("collection"), action)
     if refused := planning.deferral_refusal(manifest, supplied):
         raise refused
+    unread = planning.unread_put_off(manifest, supplied)
+    told: dict[str, Any] = {"put_off_field": unread} if unread else {}
     added = planning.fields_to_add(manifest, supplied)
     if not added or _undeclared(manifest, supplied, added):
         # Another undeclared field refuses the write anyway; adding these first would leave them behind.
-        return values, ()
+        return values, told
     planning.require_valid_window(supplied)
     try:
         revised_text, revised_manifest = _declared(vault_root, manifest, text, added)
@@ -378,7 +383,11 @@ def _with_own_fields(
     # The revise moved the container hash: a guard that named the hash it revised from now names the revised one.
     if values.get("expected_container_hash") == guards["expected_container_hash"]:
         values = {**values, "expected_container_hash": revised["after_container_hash"]}
-    return values, tuple(added.fields)
+    if added.fields:
+        told["added_fields"] = list(added.fields)
+    if planning.DEFERRED_UNTIL in added.follow_up:
+        told["put_off_declared"] = True
+    return values, told
 
 
 class _LayoutRefused(Exception):
