@@ -113,6 +113,12 @@ def test_builds_that_were_asked_for_soon_keep_the_short_gap_and_leave_the_others
     working_set_runtime._schedule_build(tmp_path, job=job, label="burst", soon=True)
     working_set_runtime.join_builds(tmp_path)
     assert len(runs) == burst + 1, "a new collection wakes the build that waits for the whole gap"
+    working_set_runtime._schedule_build(tmp_path, job=job, label="burst", soon=True)
+    working_set_runtime._schedule_build(tmp_path, job=job, label="burst")
+    deadline = time.monotonic() + 30
+    while len(runs) < burst + 2 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert len(runs) == burst + 2, "a later trigger that can wait, as a new link graph's, does not take back the short gap"
 
 
 def test_stopping_the_runtime_ends_a_build_that_waits_out_its_window(tmp_path: Path, builds) -> None:
