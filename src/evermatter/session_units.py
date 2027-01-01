@@ -62,6 +62,11 @@ class Current:
 REPLACEMENTS_CHECKED = "checked"
 REPLACEMENTS_UNCHECKED = "unchecked"
 REPLACEMENTS_UNPROVEN = "unproven"
+#: What a block of standing lines says as `unchecked` when the lookup could not finish, as right after a save.
+UNCHECKED_LINES = (
+    "Evermatter could not check yet whether a newer line on another page replaces one of these, "
+    "so a later change may not be shown."
+)
 
 
 @dataclass(frozen=True, slots=True)

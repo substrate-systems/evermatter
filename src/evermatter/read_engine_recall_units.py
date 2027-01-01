@@ -78,9 +78,10 @@ def _budget(root: Path, name: str) -> int:
 
 
 def _stance(root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
-    from . import stance
+    from . import session_units, stance
 
-    return {"enabled": stance.enabled(), "room": max(0, _budget(root, "stance_max_chars")), "session": _session(root)}
+    return {"enabled": stance.enabled(), "room": max(0, _budget(root, "stance_max_chars")),
+            "unchecked": session_units.UNCHECKED_LINES, "session": _session(root)}
 
 
 @kept
@@ -202,13 +203,14 @@ def _domains(root: Path) -> dict[str, Any]:
 
 
 def _domain_profiles(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
-    from . import context_views, domain_profiles, source_taxonomy
+    from . import context_views, domain_profiles, session_units, source_taxonomy
 
     return {
         **_domains(root),
         "about": domain_profiles._about(root, context_views.CallerView.current(root)),  # noqa: SLF001
         "note_cut": domain_profiles.NOTE_CUT,
         "note_omitted": domain_profiles.NOTE_OMITTED,
+        "unchecked": session_units.UNCHECKED_LINES,
         "subjects": _subjects(root, source_taxonomy.load_taxonomy(root), args),
     }
 

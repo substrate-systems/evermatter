@@ -189,7 +189,7 @@ TOP_LEVEL_KEEP = frozenset(
 BLOCK_KEEP: Mapping[str, frozenset[str]] = {
     "positions": frozenset({"about", "items"}),
     "standing_rules": frozenset({"about", "state", "reason", "supersession", "items", "overflow_refs", "omitted"}),
-    "stance": frozenset({"items"}),
+    "stance": frozenset({"items", "unchecked"}),
     "task_context": frozenset({"candidates", "methods"}),
     "turn_slice": frozenset({"description", "items"}),
     "map": frozenset({"description", "items"}),
@@ -197,7 +197,7 @@ BLOCK_KEEP: Mapping[str, frozenset[str]] = {
     # A served line's `categories` stay on it, inside the kept `lines`; their meanings and the count left out stay too.
     # `omitted` names each profile a cap or the budget cut, so a cut is never silent in the compact reply.
     "domain_profiles": frozenset({
-        "about", "profiles", "items", "category_definitions", "definitions_omitted", "omitted", "note",
+        "about", "profiles", "items", "category_definitions", "definitions_omitted", "omitted", "note", "unchecked",
     }),
     "domain_registers": frozenset({"registers", "omitted"}),
 }

@@ -44,6 +44,8 @@ struct Profiles {
     /// What the block says when a line is cut, and when it only names a profile.
     note_cut: String,
     note_omitted: String,
+    /// What it says when a later change may not show (`session_units.UNCHECKED_LINES`).
+    unchecked: String,
     semantic_floor: Number,
     lexical_floor: Number,
     /// The part of its floor from which a page came close to it.
@@ -167,10 +169,11 @@ impl Part for Profiles {
             .flat_map(|domain| by_domain[domain].iter().map(|page| (&page.path, *domain)))
             .collect();
         let session = Session::new(recall, &self.session)?;
-        let admitted = session.admit(domains.keys().copied(), |page| {
+        let admitted = session.admit_standing(domains.keys().copied(), |page| {
             Ok(self.session.profile(page)?
                 && place(&page.declared("topics")?, &recall.frame.placement)?.as_deref() == domains.get(&page.path).copied())
         })?;
+        let unproven = admitted.unproven;
         let mut lines: HashMap<&str, Vec<Line>> = HashMap::new();
         for line in admitted.lines {
             let domain = *domains.get(&line.path).ok_or(Reason::StoreError)?;
@@ -285,6 +288,9 @@ impl Part for Profiles {
         }
         if !shown.is_empty() {
             block.push(("about", J::str(&self.about)));
+            if unproven {
+                block.push(("unchecked", J::str(&self.unchecked)));
+            }
         }
         if !notes.is_empty() {
             block.push(("note", J::Str(notes.join(" "))));

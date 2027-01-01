@@ -474,9 +474,10 @@ def compile_block(
     ]
     domain_by_path = {page.path: domain for domain in (*order, *cut) for page in by_domain[domain]}
     reader = _Reader(root, caller, catalogue, taxonomy, domain_by_path)
-    admitted, status_basis = session_units.admit(
-        root, caller, domain_by_path, reader.accepts, release_groups=domain_by_path, today=today,
+    admission = session_units.admit(
+        root, caller, domain_by_path, reader.accepts, release_groups=domain_by_path, keep_unproven=True, today=today,
     )
+    admitted, status_basis = admission.items, admission.basis
     admitted_by_domain: dict[str, list[working_set.LaneItem]] = {}
     for item in admitted:
         admitted_by_domain.setdefault(domain_by_path[item.path], []).append(item)
@@ -539,6 +540,8 @@ def compile_block(
     if any(entry["lines"] for entry in block["profiles"]):
         # Before the pin, which keys the block by its digest. An empty or wholly unchanged block says nothing new.
         block["about"] = _about(root, caller)
+        if admission.replacements == session_units.REPLACEMENTS_UNPROVEN:
+            block["unchecked"] = session_units.UNCHECKED_LINES
     if notes := [*([] if whole else [NOTE_CUT]), *([NOTE_OMITTED] if block["omitted"] else [])]:
         block["note"] = " ".join(notes)
     # A cut subject domain served as an ancestor, or with no profile here, is not this block's subject entry.

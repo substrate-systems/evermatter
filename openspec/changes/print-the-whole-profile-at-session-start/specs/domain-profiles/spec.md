@@ -38,14 +38,15 @@ The service SHALL answer `POST /api/session_profile` with only the profiles of t
 
 ### Requirement: A session profile is whole or says what is missing
 
-The first bound product SHALL be served by whole lines in page order, up to 8,000 characters of printed lines without their references. A further bound product and a parent domain SHALL be served whole or named with their page. A line SHALL hold its sentence with the tags and the `(context)` at its end, and its release SHALL be decided on that whole text. Each profile SHALL carry `live`, `omitted` and `unreadable`.
+Every line of the first bound product SHALL be served, in page order. All printed lines SHALL stay within 8,000 characters without their references. A further bound product and a parent domain SHALL be served too, or named with their page. A line SHALL hold its sentence with the tags and the `(context)` at its end, and its release SHALL be decided on that whole text. Each profile SHALL carry `live`, `omitted` and `unreadable`.
 
 #### Scenario: A profile over the ceiling
 - **WHEN** the first product's live lines exceed 8,000 characters
-- **THEN** the reply holds its lines up to the first that does not fit, and `omitted` counts the others
+- **THEN** the reply holds every line, the longest are cut to one common length at the end of a sentence or of a word and marked as shortened, and a shorter line stays as it is
+- **AND** `omitted` counts lines only when even lines of 160 characters do not fit
 
 #### Scenario: A second product does not fit
-- **WHEN** a second bound product does not fit whole in what is left
+- **WHEN** a second bound product does not fit in what is left, also with lines of 160 characters
 - **THEN** it is named with its label and page, and none of its lines is served
 
 #### Scenario: A rule with an exception

@@ -4219,7 +4219,13 @@ def _format_stance_block(block: object, last_generation: str = "", max_chars: in
             break
         kept.append(line)
         used += len(line) + (1 if len(kept) > 1 else 0)
-    return "\n".join([*kept, *([tail] if tail else [])]) if len(kept) == len(lines) else ""
+    return "\n".join([*kept, *([tail] if tail else []), *_unchecked_line("stance", block)]) if len(kept) == len(lines) else ""
+
+
+def _unchecked_line(kind: str, block: dict) -> list[str]:
+    """What a block says about its lines when Evermatter could not check them for a later change."""
+    said = " ".join(str(block.get("unchecked") or "").split())
+    return [f"- {kind}: {said}"] if said else []
 
 
 #: The service already bounds the block to the vault's `budgets.skills_max_chars`; this is the most a vault may set
@@ -4470,6 +4476,8 @@ def _format_domain_profiles_block(block: object) -> str:
         if isinstance(entry, dict) and entry.get("ref"):
             label = str(entry.get("label") or entry.get("domain") or "")
             left_out.append(_packet_line(f"profile {label}", "not shown; where it fits this turn, read it with read_page", str(entry["ref"])))
+    if lines:
+        gaps += _unchecked_line("profiles", block)
     body = [*gaps, *_whole_lines(lines, _PROFILES_MAX_CHARS), *_whole_lines(left_out, _PROFILES_MAX_CHARS)]
     about = " ".join(str(block.get("about") or "").split())
     return "\n".join([f"- profiles: {about}" if about else "- profiles:", *body]) if body else ""

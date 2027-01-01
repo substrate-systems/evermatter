@@ -25,9 +25,9 @@ from evermatter import (
     read_next_action,
     served_context,
     serving_vault,
+    session_units,
     stance,
     unit_corrections,
-    working_set_currency,
 )
 from evermatter.governance import principal
 
@@ -61,22 +61,22 @@ def _stance(root, *, today=date(2026, 11, 2), limit=800, who=None):
         return stance.guard_block(root, caller, block)
 
 
-def test_a_block_lost_to_the_clock_is_no_measure_of_the_read_engine(stance_vault, monkeypatch):
-    """Catches a recall without its standing preferences, for want of time, that the shadow holds against the engine's whole
-    one: the engine would be withdrawn for being right."""
+def test_a_block_left_unchecked_by_the_clock_is_no_measure_of_the_read_engine(stance_vault, monkeypatch):
+    """Catches a recall that could not check its standing preferences, for want of time, and that the shadow holds against the
+    engine's checked one: the engine would be withdrawn for being right."""
     marks = []
     token = read_door._LEFT.set(marks)
     try:
         assert _stance(stance_vault)["state"] == "ready" and not marks
         monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 0.0)
-        with pytest.raises(working_set_currency.CurrencyUnavailable):
-            _stance(stance_vault)
+        block = _stance(stance_vault)
+        assert block["items"] and block["unchecked"] == session_units.UNCHECKED_LINES
     finally:
         read_door._LEFT.reset(token)
     assert marks == [read_door.mark({"kind": read_door.CUT_SEARCH})]
 
 
-def test_a_block_lost_to_a_limit_stays_a_measure_of_the_read_engine(stance_vault, monkeypatch):
+def test_a_block_left_unchecked_by_a_limit_stays_a_measure_of_the_read_engine(stance_vault, monkeypatch):
     """Catches a recall that passes the lookup's limit every time and so would never be compared at all."""
     _page(stance_vault, "global", "stance: true\n", body="## Claim\n- id: old\n\nOld operating rule.\n")
     _page(stance_vault, "inspection", "", body=(
@@ -86,8 +86,8 @@ def test_a_block_lost_to_a_limit_stays_a_measure_of_the_read_engine(stance_vault
     try:
         assert _stance(stance_vault)["state"] == "empty"
         monkeypatch.setattr(unit_corrections, "REPLACEMENT_EDGE_LIMIT", 0)
-        with pytest.raises(working_set_currency.CurrencyUnavailable):
-            _stance(stance_vault)
+        block = _stance(stance_vault)
+        assert block["items"] and block["unchecked"] == session_units.UNCHECKED_LINES
     finally:
         read_door._LEFT.reset(token)
     assert not marks
@@ -452,7 +452,7 @@ def test_draft_successor_cannot_retire_a_global_claim(stance_vault):
     assert _stance(stance_vault) == before
 
 
-def test_replacement_lookup_refuses_a_graph_newer_than_the_admitted_page(stance_vault, monkeypatch):
+def test_a_graph_newer_than_the_admitted_page_leaves_its_lines_unchecked(stance_vault, monkeypatch):
     from evermatter import commands, unit_corrections, working_set_runtime
     from evermatter.writer_lease import invoke_command
 
@@ -488,7 +488,7 @@ def test_replacement_lookup_refuses_a_graph_newer_than_the_admitted_page(stance_
         patch.setattr(unit_corrections, "replaced_units", publish_revision)
         mixed = invoke_command(recall, stance_vault, turn="Which operating rule is current?")["stance"]
     assert published
-    assert mixed["state"] == "unavailable" and mixed["items"] == []
+    assert mixed["state"] == "ready" and mixed["unchecked"] == session_units.UNCHECKED_LINES
     assert _stance(stance_vault)["state"] == "empty"
 
 
@@ -585,7 +585,7 @@ runpy.run_module("evermatter", run_name="__main__")
     for operation in ("confirm", "withdraw"):
         block = recall(operation)
         if operation == "withdraw":
-            assert block["state"] == "unavailable" and block["items"] == []
+            assert block["state"] == "ready" and block["unchecked"] == session_units.UNCHECKED_LINES
         else:
             assert block["state"] == "ready"
             assert [item["text"] for item in block["items"]] == ["Unrelated operating rule."]
