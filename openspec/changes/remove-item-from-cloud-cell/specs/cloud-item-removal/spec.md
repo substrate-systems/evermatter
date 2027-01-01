@@ -38,6 +38,11 @@ The account holder SHALL name the item, the recipients and the answers in a note
 - **WHEN** a line of the plan stands on the request note or on the log, and the owner writes an answer for it into the note
 - **THEN** the line keeps its id, and the answer counts in the next plan
 
+#### Scenario: A log entry moves to an archive between two plans
+
+- **WHEN** the owner answered a line for a log entry about another page, and the entry moves to an archive of the log
+- **THEN** the line keeps its id and its answer
+
 #### Scenario: The request stands on the item itself
 
 - **WHEN** the request note is the item, or a page that goes with it
@@ -273,7 +278,7 @@ The plan SHALL list every place outside the item that holds a searched phrase, w
 
 ### Requirement: The owner can free an item that a page cites
 
-The plan SHALL list every blocking citation and the edit that frees the item. A copy that no owner can edit and that holds a searched phrase SHALL go with the item when the owner answers so: a history entry, a Trash copy, a held edit, a kept save or an undo bundle. No other carried state is such a copy. The plan SHALL refuse when it holds a searched phrase, unless the owner answers that it may stay.
+The plan SHALL list every blocking citation and the edit that frees the item. A copy that no owner can edit and that holds a searched phrase SHALL go with the item when the owner answers so: a history entry, a Trash copy, a held edit, a kept save, an undo bundle, or an entry about another page on a page that the product writes to list pages or events (an index page, the log or an archive of the log). No other carried state is such a copy. The plan SHALL refuse when it holds a searched phrase, unless the owner answers that it may stay.
 
 #### Scenario: An old Source has provenance and a plain link
 
