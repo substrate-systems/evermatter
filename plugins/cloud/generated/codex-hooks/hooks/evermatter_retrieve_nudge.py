@@ -413,6 +413,12 @@ SESSION_START_BUDGET_SECONDS = ACTIVATION_DOOR_BUDGET_SECONDS + 1.0
 #: say whether something is hidden from this caller, and the hook must not guess.
 _NO_PROFILE_LINE = "- profiles: No profile was found for this folder's work."
 _UNREAD_PROFILE_LINE = "- profiles: The profile for this folder's work could not be read."
+#: How a start ends that owes the session its profile: the service was asked and gave none that says so itself.
+_OWED_PROFILE_OUTCOMES = frozenset({"timeout", "failed", "unavailable"})  # nosemgrep: ep-word-set -- the hook's own closed outcomes.
+# The next prompt asks once more and waits this long for it, far more than such a request takes on a busy machine and
+# far less than a start waits. A start that is older than the age below is another piece of work.
+OWED_PROFILE_BUDGET_SECONDS = 3.0
+_OWED_PROFILE_MAX_AGE_SECONDS = 3600.0
 
 # Local mirror of extract.py::_env_flag's truthy-parse convention. This script
 # deliberately never imports evermatter (see module docstring), so the helper is
@@ -1286,8 +1292,8 @@ def _log(prompt: str, lane: str = "off", hits: int = 0, session: str = "", *, ev
         pass
 
 
-def _log_session_profile(outcome: str, counts: dict, ready_ms: int | None) -> None:
-    """One `session profile` row: how the entry ended and what it showed of the first product. Metadata only, as `_log`.
+def _log_session_profile(outcome: str, counts: dict, ready_ms: int | None, *, when: str = "session profile") -> None:
+    """One `session profile` row, or an `owed profile` row for the prompt after a start without one: how the entry ended and what it showed of the first product. Metadata only, as `_log`.
 
     A count that was not read is `null`, never 0: a reader of the log must not take an unread profile for an empty one.
     """
@@ -1295,7 +1301,7 @@ def _log_session_profile(outcome: str, counts: dict, ready_ms: int | None) -> No
         fields = {**{name: counts.get(name) for name in ("shown", "live", "unreadable")}, "ready_ms": ready_ms}  # nosemgrep: ep-word-set -- the row's closed count fields.
         # A malformed count reads as unread: it must not cost the row.
         written = " ".join(f"{name}={value if type(value) is int else 'null'}" for name, value in fields.items())
-        row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} session profile | outcome={outcome} {written}\n"
+        row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {when} | outcome={outcome} {written}\n"
         _state_core().write_nudge_file(_hook_home() / "evermatter-retrieve-nudge.log", row.encode("utf-8"), append=True)
     except Exception:  # noqa: BLE001 - hook must never break a session start
         pass
@@ -2739,11 +2745,41 @@ def _printed_profiles_path(session_id: str) -> Path:
     return activation_token_path(_hook_home(), _hook_client(), session_id).with_suffix(".printed-profiles")
 
 
-def _record_printed_profiles(session_id: str, domains: list[str]) -> None:
-    if session_id and domains:
+def _record_printed_profiles(session_id: str, domains: list[str], *, owed: bool = False) -> None:
+    """Keep what the start printed. `owed` says that it printed no profile because the service did not serve one in time."""
+    if session_id and (domains or owed):
         _write_activation_value(
-            _printed_profiles_path(session_id), json.dumps({"at": time.time(), "domains": domains}),
+            _printed_profiles_path(session_id),
+            json.dumps({"at": time.time(), "domains": domains, **({"owed": True} if owed else {})}),
         )
+
+
+def _owed_session_profile(data: object, max_chars: int) -> str:
+    """The profile that this session's start owes it, asked for once with the next prompt, or `""`.
+
+    A start on a busy machine can end without the profile, and nothing else brings the whole of it later. The record
+    is settled before the request, so a service that stays slow costs one prompt its wait and no more. Never raises.
+    """
+    try:
+        if not isinstance(data, dict) or data.get("agent_id") is not None or _inject_mode() != _MCP_MODE:
+            return ""
+        session_id = str(data.get("session_id") or data.get("sessionId") or "")
+        if not session_id or not (kept := _read_activation_value(_printed_profiles_path(session_id))):
+            return ""
+        record = json.loads(kept)
+        if record.get("owed") is not True or not 0 <= time.time() - float(record["at"]) <= _OWED_PROFILE_MAX_AGE_SECONDS:
+            return ""
+        _state_core().unlink_nudge_file(_printed_profiles_path(session_id))
+        if _PROMINENCE_PRESETS.get(_prominence()) is None:
+            return ""
+        asked = _ask_session_profile(data, time.monotonic(), OWED_PROFILE_BUDGET_SECONDS, max_chars)
+        if asked is None:
+            return ""
+        _log_session_profile(asked.outcome, asked.counts, asked.ready_ms, when="owed profile")
+        # The start has said already that there was none to read.
+        return asked.text if asked.domains else ""
+    except Exception:  # noqa: BLE001 - hook must never break prompt submission
+        return ""
 
 
 def _printed_profiles(session_id: str, since: float) -> frozenset[str]:
@@ -5933,7 +5969,7 @@ def _repository_switch_context(data: dict) -> str:
 
 def _append_prompt_extras(context: str, data: object, deadline: float, separator: str) -> str:
     # These can depend on paths or pending text. Measure actual room before either marks its line delivered.
-    for read in (_deferred_capture_reminder, partial(_stale_hooks_line, deadline=deadline)):
+    for read in (_owed_session_profile, _deferred_capture_reminder, partial(_stale_hooks_line, deadline=deadline)):
         prefix = context + separator if context else ""
         if extra := read(data, max_chars=HOOK_CONTEXT_MAX_CHARS - _client_size(prefix)):
             context = prefix + extra
@@ -6564,52 +6600,72 @@ def _fetch_session_profile(data: dict, deadline: float, held: dict) -> tuple[int
     return status, reply if isinstance(reply, dict) else None, time.monotonic()
 
 
+class _AskedProfile(NamedTuple):
+    """One answered, late or failed request for the session's profile."""
+
+    text: str
+    outcome: str
+    counts: dict
+    domains: list[str]
+    ready_ms: int | None
+
+
+def _ask_session_profile(data: dict, started: float, budget: float, max_chars: int) -> _AskedProfile | None:
+    """The session's profile as text, asked for once inside `budget`; None without a lane or with profiles switched off."""
+    deadline = started + budget
+    held: dict = {}
+
+    def ask() -> tuple[str, int, dict | None, float]:
+        try:
+            return ("answered", *_fetch_session_profile(data, deadline, held))
+        except Exception as error:  # noqa: BLE001 - the row names it
+            late = isinstance(getattr(error, "reason", error), TimeoutError)
+            return "timeout" if late else "failed", 0, None, 0.0
+
+    fetched = _bounded(ask, deadline - time.monotonic())
+    if not held.get("lane"):
+        return None
+    ended, status, reply, answered = fetched if fetched is not None else ("timeout", 0, None, 0.0)
+    ready_ms = round((answered - started) * 1000) if ended == "answered" and status else None
+    text, outcome, counts, domains = "", ended, {}, []
+    if ended == "answered":
+        outcome = "no_path" if status == 404 else "failed"
+        if reply is not None:
+            if reply.get("state") == "off":
+                return None
+            try:
+                # Without it, a start would say "no profile" while the owner's access file cannot be read.
+                warning = " ".join(str(reply.get("access_warning") or "").split())
+                above = f"- access rules: {warning}\n" if warning else ""
+                text, outcome, counts, domains = _format_session_profile(reply, max_chars - _client_size(above))
+                text = above + text
+            except Exception:  # noqa: BLE001 - a malformed reply prints nothing
+                pass
+    return _AskedProfile(text, outcome, counts, domains, ready_ms)
+
+
 def _print_session_profile(data: dict, started: float, deliver: Callable[[str], bool] | None = None) -> None:
     """The `--session-profile` entry: print the whole profile of the session's product as soon as it is held.
 
     It runs beside the `--session-start` entry and waits for nothing of it. It stores no continuity token and touches
-    no back-off record: only the printed domains, after the print, so that the other entry leaves them out. Each run
-    that had a lane leaves one log row, also when it printed nothing. Never raises. `deliver` takes the text of a client
-    that reads another reply, and says whether it reached the client.
+    no back-off record: only the printed domains, after the print, so that the other entry leaves them out, or that the
+    session is owed its profile, which the next prompt then asks for (`_owed_session_profile`). Each run that had a lane
+    leaves one log row, also when it printed nothing. Never raises. `deliver` takes the text of a client that reads
+    another reply, and says whether it reached the client.
     """
     try:
         if os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE") or _inject_mode() != _MCP_MODE:
             return
         if _PROMINENCE_PRESETS.get(_prominence()) is None:  # prominence=off: explicit invocation only
             return
-        deadline = started + SESSION_START_BUDGET_SECONDS
-        held: dict = {}
-
-        def ask() -> tuple[str, int, dict | None, float]:
-            try:
-                return ("answered", *_fetch_session_profile(data, deadline, held))
-            except Exception as error:  # noqa: BLE001 - the row names it
-                late = isinstance(getattr(error, "reason", error), TimeoutError)
-                return "timeout" if late else "failed", 0, None, 0.0
-
-        fetched = _bounded(ask, deadline - time.monotonic())
-        if not held.get("lane"):
+        asked = _ask_session_profile(data, started, SESSION_START_BUDGET_SECONDS, HOOK_CONTEXT_MAX_CHARS)
+        if asked is None:
             return
-        ended, status, reply, answered = fetched if fetched is not None else ("timeout", 0, None, 0.0)
-        ready_ms = round((answered - started) * 1000) if ended == "answered" and status else None
-        text, outcome, counts, domains = "", ended, {}, []
-        if ended == "answered":
-            outcome = "no_path" if status == 404 else "failed"
-            if reply is not None:
-                if reply.get("state") == "off":
-                    return
-                try:
-                    # Without it, a start would say "no profile" while the owner's access file cannot be read.
-                    warning = " ".join(str(reply.get("access_warning") or "").split())
-                    above = f"- access rules: {warning}\n" if warning else ""
-                    text, outcome, counts, domains = _format_session_profile(reply, HOOK_CONTEXT_MAX_CHARS - _client_size(above))
-                    text = above + text
-                except Exception:  # noqa: BLE001 - a malformed reply prints nothing
-                    pass
+        text, outcome, counts, domains, ready_ms = asked
         if text and not (deliver(text) if deliver else _print_context("SessionStart", text)):
             text, outcome, counts = "", "failed", {**counts, "shown": 0}
-        if text:
-            _record_printed_profiles(str(data.get("session_id") or data.get("sessionId") or ""), domains)
+        _record_printed_profiles(str(data.get("session_id") or data.get("sessionId") or ""), domains if text else [],
+                                 owed=outcome in _OWED_PROFILE_OUTCOMES)
         _log_session_profile(outcome, counts, ready_ms)
     except Exception:  # noqa: BLE001 - hook must never break a session start
         pass

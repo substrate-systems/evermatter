@@ -126,6 +126,11 @@ def _state(tmp_path: Path) -> dict[str, str]:
 # --- the entry -------------------------------------------------------------------------------------------
 
 
+def _owed(tmp_path: Path) -> bool:
+    """Whether the start left a record, and only the one, that the session is owed its profile."""
+    return [json.loads(text).get("owed") for text in _state(tmp_path).values()] == [True]
+
+
 @pytest.mark.parametrize("source", ["startup", "resume", "clear", "compact"])
 def test_every_start_prints_the_whole_profile_from_one_request_that_names_only_the_work(
     monkeypatch, capsys, tmp_path, source,
@@ -245,7 +250,8 @@ def test_a_service_that_refuses_leaves_the_packets_profile_with_its_gap_counted(
 
     assert _profile_start(monkeypatch, capsys) == ""
     assert len(asked) == 1, "no second lane and no retry"
-    assert _state(tmp_path) == {}, "no lane, back-off, token or printed-profile record"
+    # A service without the path has no profile to ask for again.
+    assert _state(tmp_path) == {} if status == 404 else _owed(tmp_path), "no lane, back-off or token record"
     started = _session_start(monkeypatch, capsys)
 
     assert GOALS[0] in started and GOALS[2] not in started
@@ -288,7 +294,7 @@ def test_a_slow_service_ends_the_entry_at_its_budget(monkeypatch, capsys, tmp_pa
             thread.join(5)
 
     assert text == "" and 0.5 <= waited < 2.0
-    assert _state(tmp_path) == {}
+    assert _owed(tmp_path)
     assert _row(tmp_path) == {"outcome": "timeout", "shown": "null", "live": "null", "unreadable": "null", "ready_ms": "null"}
 
 
@@ -305,7 +311,7 @@ def test_an_entry_that_ends_before_its_print_is_done_records_no_printed_profile(
         closed.setattr(hook.sys, "stdout", _ClosedPipe())
         assert hook.main(["--session-profile"]) == 0
 
-    assert _state(tmp_path) == {}
+    assert _owed(tmp_path)
     assert (_row(tmp_path)["outcome"], _row(tmp_path)["shown"], _row(tmp_path)["live"]) == ("failed", "0", "24")
     assert GOALS[0] in _session_start(monkeypatch, capsys)
 
@@ -360,6 +366,55 @@ def test_the_first_prompt_brings_the_packets_profile_once_more_as_before(monkeyp
 
     assert "continuity" not in asked[-1][1]
     assert GOALS[0] in prompted and "2 of 24" not in prompted
+
+
+@pytest.mark.parametrize("first", [{"state": "unavailable"}, _refused(503), lambda: 1 / 0])
+def test_the_next_prompt_brings_the_profile_that_a_start_missed_and_asks_once(monkeypatch, capsys, tmp_path, first) -> None:
+    """Defect: a session that started while the machine was busy worked on without the person's goals."""
+    replies = [first, _reply(), _reply()]
+
+    def profile():
+        reply = replies.pop(0)
+        return reply() if callable(reply) else reply
+
+    asked = _service(monkeypatch, profile=profile, packet=_packet())
+    _profile_start(monkeypatch, capsys)
+
+    first_prompt, second_prompt = _prompt(monkeypatch, capsys), _prompt(monkeypatch, capsys)
+
+    assert all(goal in first_prompt for goal in GOALS) and GOALS[5] not in second_prompt
+    assert [route for route, _ in asked].count("session_profile") == 2
+    assert " owed profile | outcome=complete shown=24 live=24 " in _log_text(tmp_path)
+    assert len(_rows(tmp_path)) == 1
+
+
+def test_a_profile_that_is_missed_twice_costs_no_later_prompt_a_request(monkeypatch, capsys) -> None:
+    asked = _service(monkeypatch, profile={"state": "unavailable"}, packet=_packet())
+    _profile_start(monkeypatch, capsys)
+
+    said = [_prompt(monkeypatch, capsys) for _ in range(3)]
+
+    assert [route for route, _ in asked].count("session_profile") == 2
+    assert not any("could not be read" in text for text in said)
+
+
+@pytest.mark.parametrize("reply", [_reply(), {"state": "none"}, {"state": "off"}])
+def test_a_start_that_was_answered_owes_nothing(monkeypatch, capsys, reply) -> None:
+    asked = _service(monkeypatch, profile=reply, packet=_packet())
+    _profile_start(monkeypatch, capsys)
+    _prompt(monkeypatch, capsys)
+
+    assert [route for route, _ in asked].count("session_profile") == 1
+
+
+def test_an_old_start_and_a_helper_get_no_late_profile(monkeypatch, capsys) -> None:
+    _service(monkeypatch, profile=_reply(), packet=_packet())
+    hook._record_printed_profiles(SESSION, [], owed=True)
+    event = {"session_id": SESSION, "cwd": "/tmp"}
+
+    assert hook._owed_session_profile({**event, "agent_id": "a1"}, 9000) == ""
+    monkeypatch.setattr(hook, "_OWED_PROFILE_MAX_AGE_SECONDS", -1.0)
+    assert hook._owed_session_profile(event, 9000) == ""
 
 
 # --- the text --------------------------------------------------------------------------------------------
@@ -439,7 +494,7 @@ def test_no_profile_an_unread_one_and_the_switch_each_say_what_they_are(monkeypa
     outcomes = [re.search(r"outcome=(\w+)", row).group(1) for row in _rows(tmp_path)]
     assert outcomes == ["none", "unavailable"], "a profile that is switched off is no start to count"
     assert all("shown=null live=null unreadable=null" in row for row in _rows(tmp_path))
-    assert _state(tmp_path) == {}
+    assert _owed(tmp_path), "only the unread one is asked for again"
 
 
 # --- the log --------------------------------------------------------------------------------------------

@@ -26,6 +26,22 @@ At every `SessionStart` source, the retrieve hook with `--session-profile` SHALL
 - **WHEN** the activation mode is not native, the prominence level is `off`, the nudge is disabled, or no credentialed lane exists
 - **THEN** the profile entry sends no request, prints nothing and exits at once
 
+### Requirement: A missed profile comes with the next prompt
+
+When a start's profile request failed, ended at its budget or was answered `unavailable`, the hook SHALL ask once more with the session's next prompt, within one hour and three seconds of waiting, and SHALL print the profile in what room the prompt's context has. It SHALL ask at most once for each such start, and never for a helper of the session.
+
+#### Scenario: The machine was busy at the start
+- **WHEN** the start's request ends without an answer and the service answers the next prompt's request
+- **THEN** that prompt's context holds the profile, a log row says that an owed profile was printed, and later prompts make no such request
+
+#### Scenario: The service stays slow
+- **WHEN** the second request brings no profile either
+- **THEN** the prompt goes on without a word about it, and no later prompt waits for it
+
+#### Scenario: The start was answered
+- **WHEN** the start printed a profile, or the service said that there is none or that profiles are off
+- **THEN** no prompt asks for it
+
 ### Requirement: The printed profile names its page once and hides no gap
 
 The profile entry's text SHALL carry no reference on a line and SHALL name each profile page once. It SHALL stay within `HOOK_CONTEXT_MAX_CHARS`, counted as the client counts it.
