@@ -286,6 +286,6 @@ In a cut compact recall one sentence SHALL replace both notices, in `save_notice
 
 #### Scenario: Two processes answer one recall
 
-- **WHEN** the short sentences of two processes give different numbers
+- **WHEN** the short sentences of two processes, of the same kind, give different numbers
 - **THEN** the comparison of their replies says that they differ
 - **AND** a short sentence beside whole notices leaves it undecided, where the whole notices count the saves another way

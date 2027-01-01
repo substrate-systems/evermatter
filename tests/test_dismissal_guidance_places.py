@@ -108,7 +108,7 @@ def _sizes(reply: dict[str, Any]) -> dict[str, int]:
 
 @pytest.fixture
 def long_forms(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The longer forms of the notices, which a cut recall keeps only while a cap is full: these tests pin what they say
+    """The longer forms of the notices, which a recall keeps while it is whole: these tests pin what they say
     and how they give way. A cut recall otherwise takes one sentence (`test_cut_recall_save_notices`)."""
     monkeypatch.setattr(write_intake_recall.RecallNotices, "takes_short", lambda _self: False)
 

@@ -16,7 +16,7 @@ failures out of other answers and the unknown state are in every form.
 
 `SHORT` is no step of that order. A recall that was cut takes it at once: one sentence stands for both notices, and the
 block keeps its numbers, so that the notices do not take the room of what the recall found. The review that the sentence
-names has each save with its reason. Only a full cap, which refuses new saves, keeps the longer forms.
+names has each save with its reason. A full cap, which refuses new saves, adds its own line to the sentence.
 """
 
 from __future__ import annotations
@@ -134,7 +134,9 @@ class RecallNotices:
             return self._add(reply, level, released=True)
         delivery.recall_block = self._block(level)
         named = self.counts is not None and bool(self.counts.named)
-        delivery.notice_without_names = self._notice(level, released=False) if named else None
+        # The sentence of `SHORT` also loses its queued number, so a text without names can differ too.
+        held = self._notice(level, released=False)
+        delivery.notice_without_names = held if named or held != self._notice(level) else None
         return write_intake_notice.with_save_notice(reply, self._notice(level))
 
 
@@ -177,8 +179,8 @@ def agree(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool | None:
     if any(map(_in_short, notices, blocks)):
         told = [_old_failures(*said) for said in zip(notices, blocks, strict=True)]
         cut = [_cut_sentence(*said) for said in zip(notices, blocks, strict=True)]
-        if None in told and cut[0] != cut[1]:
-            return None  # The whole words count those saves another way, and only a cut reply has the sentence.
+        if None in told and (cut[0] != cut[1] or write_intake_notice.UNKNOWN_LINE in notices):
+            return None  # The whole words count those saves another way, or one process could not read them.
         # Beside equal numbers the size of the reply alone can have made one of them short.
         return False if None in told or any(_UNTOLD not in pair and pair[0] != pair[1]
                                             for pair in zip(*told, strict=True)) else None

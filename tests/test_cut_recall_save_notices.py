@@ -1,6 +1,6 @@
 """What a cut recall says of saves that failed days ago, at the text that the server sends.
 
-One short sentence stands for both save notices there, and a full cap alone keeps the longer words (OpenSpec
+One short sentence stands for both save notices there, and a full cap adds its own line (OpenSpec
 make-room-in-cut-recalls, "A cut recall tells of saves in one sentence"). The rig is that of
 `test_dismissal_guidance_places`: the server's own middleware, with released packets of invented content.
 """
@@ -43,6 +43,7 @@ from evermatter import (
     write_intake,
     write_intake_access,
     write_intake_notice,
+    write_intake_recall,
     write_intake_settle,
     writer_lease,
 )
@@ -186,6 +187,38 @@ def test_a_withheld_block_leaves_the_sentence_and_the_reply_within_its_size(
         assert reply["unsettled_writes"]["state"] == "unknown", size
         assert "could not check your earlier saves" in reply["unsettled_writes"]["summary"], size
         assert "failed" not in reply["user_summary"], size
+
+
+@pytest.mark.parametrize("fresh", (False, True), ids=("old", "new"))
+def test_a_withheld_block_takes_the_queued_number_out_of_a_sentence_that_names_no_save(
+    server, vault: Path, managers, drainer, signed_logins, monkeypatch, fresh: bool,  # noqa: F811
+) -> None:
+    """Defect: a sentence that names no save left as released, so the queued number passed a login check that could not be
+    read, and the reply was longer than its size."""
+    who = _login("login-a")
+    _old_failures(vault, who, 0 if fresh else 2)  # also sets up the counts that a first save does
+    if fresh:
+        _new_failures(vault, who, 2, "Fresh notes")
+    _queued(vault, who, "Queued notes")
+    monkeypatch.setattr(write_intake, "_stored_details_admitted", lambda *_args, **_kwargs: False)
+    assert "1 still queued" in _recall(server, vault, who, fits._packet())["save_notice"]  # noqa: SLF001
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.UNREADABLE)
+
+    for size in (6000, 5000, 4000, 3000):
+        reply = _recall(server, vault, who, fits._packet(), max_chars=size)  # noqa: SLF001
+
+        assert reply["save_notice"].startswith("2 saves failed"), size
+        assert "still queued" not in reply["save_notice"], size
+        assert reply["unsettled_writes"]["state"] == "unknown", size
+
+
+def test_two_cut_replies_of_which_one_could_not_read_the_notice_are_left_undecided() -> None:
+    """Catches a difference reported between two processes, of which one only could not read its counts."""
+    said = write_intake_notice.short_line(0, 3, past=False)
+    unread = {"save_notice": write_intake_notice.UNKNOWN_LINE, "unsettled_writes": {"summary": said, "failed": 3}}
+
+    assert write_intake_recall.agree(unread, {"save_notice": said, "unsettled_writes": {"failed": 3}}) is None
 
 
 # -- every other state keeps its words -------------------------------------------------------------------------------
