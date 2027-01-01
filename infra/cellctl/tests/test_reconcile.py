@@ -1796,7 +1796,7 @@ async def test_a_cell_that_a_removal_holds_is_left_as_it_is(cell_db: CellDatabas
         cluster.observations[cell_id] = dataclasses.replace(cluster.observations[cell_id], pod_ready=False)
         # Past the time of every backup, and with a new size waiting.
         await _pass(connection, cluster, now + timedelta(days=2))
-        assert not cluster.applied
+        assert not cluster.applied and not cluster.jobs
         assert not (await db.select_all_rows(connection))[0].ready, "the gateway must tell the owner to wait"
         await owner.execute("UPDATE exomem_cloud_cells SET removal_active = false")
         await _pass(connection, cluster, now + timedelta(days=2, seconds=5))
