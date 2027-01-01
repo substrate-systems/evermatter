@@ -705,6 +705,7 @@ The gate is a measurement. Every step runs on a generated vault of 20,000 pages 
 - The `unsettled_writes` entry of a row that a redeem left incomplete names no redeem call yet on a personal install, and on Cloud it names the call but says `committed: false` although a part was saved. The read of the row by its reference names the call (task 8.40).
 - A row that stays because the vault lacks part of its input ends with a dismissal, or with a redeem that sets the missing text or field to null, which gives that input up. Saving the missing words in a note does not close it. On a Cloud cell that waits for the switch (decision 19), it stays and counts in the caps until then.
 - A request that the store took cannot be recalled. Past the ceiling its call answers "Not confirmed yet", or the bare refusal where receipts are off, and the save may still apply.
+- A plan item can lose a planning value (`save-a-day-without-its-planning-state`), but its operation does not declare that it can omit something. So a commit whose answer was lost closes the row as applied, and nobody hears of that value. It needs a lost answer and a value that did not fit in one save.
 - Arrival order holds among queued rows only. An interactive save queues no row, so it is not ordered behind a queued row of heavy work or early receipts mode. It waits in the store's own request line, bounded by W.
 
 ## Alternatives rejected

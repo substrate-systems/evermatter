@@ -428,8 +428,8 @@ _TYPED: tuple[WireTool, ...] = (
     _shorter(
         "add_plan_item",
         "Add a task, goal or commitment to a plan. Dates go in window_start and window_end. Date a thing that ends, such as "
-        "a voucher, on the day to act by, in due or window_end alone, with the true last day in the title. With no plan "
-        "yet, create_plan comes first.",
+        "a voucher, on the day to act by, in due or window_end alone, with the true last day in the title. Promised by "
+        "somebody else: name them in owner. With no plan yet, create_plan comes first.",
         {"item": f"{_OWN_COLUMN}. kind is area, outcome, initiative or work-item (default). "
                  "read_instructions with topic add_plan_item lists the values."},
     ),
