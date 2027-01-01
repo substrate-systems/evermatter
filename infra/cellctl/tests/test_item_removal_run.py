@@ -144,7 +144,8 @@ def planned(cluster, earlier=None, **changes):
 
 APPROVE = {"digest": "5" * 64, "at": "2026-12-02T00:00:00Z", "asked_at": "2026-12-01T00:00:00Z",
            "requester": "6f1c1d5e-0000-4000-8000-000000000002", "second_factor": False}
-EMPTY = {"versions": "{}", "uploads": "{}"}
+NOTHING = json.dumps({"Prefix": f"cells/{CELL}/"})
+EMPTY = {"versions": NOTHING, "uploads": NOTHING, "media_versions": NOTHING, "media_uploads": NOTHING}
 
 
 def go(cluster, run, *names):
@@ -185,6 +186,7 @@ def test_a_whole_run_leaves_the_cell_on_the_clean_volume_alone(world):
     assert names[-4:] == ["case", "last_backup_snapshot", "removal_active", "case"], "the case comes before the routes"
     assert statements[-3][1]["point"] == POINT["clean"] and statements[-2][1]["active"] == "false"
     go(cluster, run, "check-backup", "list-points", "retire-points", "destroy")
+    assert cluster.objects["pv", run.new_volume]["spec"]["persistentVolumeReclaimPolicy"] == "Delete", "as its class says"
     assert left(cluster, "pv") == {run.new_volume} and left(cluster, "pvc") == {"cell-data"}
     assert not left(cluster, "job") and run.older == [POINT["old"], POINT["kept"]]
     go(cluster, run, "close")
@@ -205,7 +207,55 @@ def test_every_step_before_the_opening_has_a_way_back(world, steps):
     assert cluster.objects["statefulset", "cell"]["spec"]["replicas"] == 1
     assert states(statements) == ["rolled_back"]
     assert [values["active"] for name, values in statements if name == "removal_active"] == ["true", "false"]
-    assert all(values.get("point") != POINT["clean"] for _name, values in statements)
+    points = [values["point"] for name, values in statements if name == "last_backup_snapshot"]
+    assert points == ([POINT["kept"]] if "apply" in TO_VERIFIED[:steps] else []), "never the backup without the item"
+
+
+def test_the_way_back_takes_the_pointer_to_the_clean_backup_back(world, monkeypatch):
+    """Defect: `open` stops after it named the clean backup, the cell goes back, and its next recovery lacks the item."""
+    cluster, run, statements = world
+    go(cluster, run, *TO_VERIFIED)
+    patch = cluster.patch
+
+    def failing(kind, name, change, **more):
+        if (kind, name) == ("pv", run.new_volume):
+            raise tool.Stop("no answer")
+        patch(kind, name, change, **more)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(cluster, "patch", failing)
+        with pytest.raises(tool.Stop):
+            go(cluster, run, "open")
+    assert run.done == "verified" and not routed(cluster)
+    go(cluster, run, "back")
+    assert [values["point"] for name, values in statements if name == "last_backup_snapshot"] == [POINT["clean"], POINT["kept"]]
+    assert left(cluster, "pv") == {"volume-old"} and states(statements)[-1] == "rolled_back"
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_an_opening_ends_with_its_fetch(world, monkeypatch, tmp_path, fails):
+    """Defect: the way into the cell stays open until its time limit, or the next step deletes its own Job with it."""
+    _cluster, run, _statements = world
+    folder, ended = tmp_path / "opened", []
+
+    def command(words, **_more):
+        if words[0] == "kubectl":
+            return tool.subprocess.CompletedProcess(words, int(fails), b"a part", b"")
+        if words[2] == "mint":
+            folder.mkdir()
+            (folder / "kubeconfig").write_text("x")
+            (folder / "opening").write_text("opening=abc\n")
+            return tool.subprocess.CompletedProcess(words, 0, f"{folder}\n", "")
+        ended.append(words[-2:])
+        return tool.subprocess.CompletedProcess(words, 0)
+
+    monkeypatch.setattr(tool.subprocess, "run", command)
+    try:
+        with tool.opening(run) as execute:
+            assert not ended and execute("a-pod", "cat", "owner.age") == b"a part"
+    except tool.Stop:
+        assert fails
+    assert ended == [[NAMESPACE, "break-glass-abc"]] and not folder.exists()
 
 
 @pytest.mark.parametrize("phase", ["apply", "verify"])
@@ -350,7 +400,9 @@ def test_a_step_that_stopped_while_the_routes_opened_goes_on_and_not_back(world,
     assert run.done == "open" and routed(cluster)
 
 
-def test_a_case_stays_open_while_an_older_copy_or_a_copy_of_the_run_is_left(world):
+@pytest.mark.parametrize("store", ["versions", "media_versions"])
+def test_a_case_stays_open_while_an_older_copy_or_a_copy_of_the_run_is_left(world, store):
+    """Defect: the case closes while the backups or the media files still have a version of the item."""
     cluster, run, statements = world
     go(cluster, run, *TO_VERIFIED, "open", "check-backup", "list-points", "retire-points", "destroy")
     assert not any((run.folder / part).exists() for part in tool.PARTS)
@@ -358,8 +410,11 @@ def test_a_case_stays_open_while_an_older_copy_or_a_copy_of_the_run_is_left(worl
     with pytest.raises(tool.Stop):
         go(cluster, run, "close")
     (run.folder / "owner.age").unlink()
-    old = {"Key": "pack", "LastModified": "2027-01-01T00:00:00Z", "IsLatest": False}
-    marker = {"Key": "pack", "LastModified": "2027-01-03T00:00:00Z", "IsLatest": True}
-    tool.take(cluster, run, "close", versions=json.dumps({"Versions": [old], "DeleteMarkers": [marker]}), uploads="{}")
+    with pytest.raises(tool.cases.Refused):
+        tool.take(cluster, run, "close", **{**EMPTY, store: json.dumps({"Prefix": "cells/bbbbbbbbbbbbbbbb/"})})
+    old = {"Key": f"cells/{CELL}/pack", "LastModified": "2027-01-01T00:00:00Z", "IsLatest": False}
+    marker = {"Key": f"cells/{CELL}/pack", "LastModified": "2027-01-03T00:00:00Z", "IsLatest": True}
+    listing = json.dumps({**json.loads(NOTHING), "Versions": [old], "DeleteMarkers": [marker]})
+    tool.take(cluster, run, "close", **{**EMPTY, store: listing})
     assert run.done == "waiting" and states(statements)[-1] == "awaiting_expiry"
     assert statements[-1][1]["expires_on"] == "2027-02-06"

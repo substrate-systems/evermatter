@@ -330,12 +330,15 @@ async def run_item_removal(ctx: Context) -> None:
 
 
 def _listing(ctx: Context, removal: Removal, run_id: str) -> dict[str, Any]:
-    """The last step reads what the store still holds of the older copies. The store of this cluster has no lock."""
-    store, prefix = ctx.s3(), f"{ctx.a.cell_id}/"
-    versions = store.list_object_versions(Bucket=BACKUP_BUCKET, Prefix=prefix)
-    uploads = store.list_multipart_uploads(Bucket=BACKUP_BUCKET, Prefix=prefix)
+    """The last step reads what the store still holds of the older copies. The store of this cluster has no lock, and the
+    cluster has no media bucket, so the media listings are empty."""
+    store, prefix = ctx.s3(), f"cells/{ctx.a.cell_id}/"
+    versions, uploads = ({**store.get_paginator(call).paginate(Bucket=BACKUP_BUCKET, Prefix=prefix).build_full_result(),
+                          "Prefix": prefix} for call in ("list_object_versions", "list_multipart_uploads"))
+    nothing = {"Prefix": prefix}
     files = []
-    for name, listing in (("versions", versions), ("uploads", uploads)):
+    for name, listing in (("versions", versions), ("uploads", uploads), ("media-versions", nothing),
+                          ("media-uploads", nothing)):
         file = removal.folder / f"{name}.json"
         file.write_text(json.dumps(listing, default=lambda value: value.isoformat()))
         files += [f"--{name}", str(file)]

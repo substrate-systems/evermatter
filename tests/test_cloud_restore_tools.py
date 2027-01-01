@@ -1134,6 +1134,18 @@ def test_a_restore_of_a_snapshot_from_before_a_removal_stops(tmp_path: Path, rem
     assert (result.returncode == 0) is allowed
 
 
+@pytest.mark.skipif(shutil.which("bash") is None, reason="the restore script is bash")
+@pytest.mark.parametrize(("answer", "allowed"), [("k7m2-q9x4=none", True), ("k7m2-q9x4=the letter", False), ("none", False)])
+def test_a_restore_without_a_record_needs_the_word_of_the_account_holder(tmp_path: Path, answer: str, allowed: bool) -> None:
+    """The failure: both records are lost, and the account can never be restored, or it is restored without asking."""
+    result = _restore_shell(
+        tmp_path, f'CELL_ID={CELL_ID} CUTOFF_NS={SNAPSHOT_NS} PGHOST="$2/no-database"; export PGHOST\n'
+        f'check_arguments restore {CELL_ID} {"a" * 64} "answer:{answer}"\ncheck_removals "answer:{answer}"\necho went on')
+
+    assert ("went on" in result.stdout) is allowed, result.stderr
+    assert (result.returncode == 0) is allowed
+
+
 # A wait that outlasts the opening lets the reaper delete every pod of a namespace that the opening
 # named: during the in-place restore that is the Job's pod while it writes the tenant's volume, and
 # during the start it is the starting cell. The waits run on a fake clock: `sleep` and a blocking

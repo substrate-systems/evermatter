@@ -135,20 +135,28 @@ Do these steps on the same day. The cell serves, and makes no backup during `ret
 
 ## Close it
 
-The custody operator makes both listings with the retention reader's key, outside the cluster. Keep that key away from the run.
+The custody operator lists both buckets, the backups and the media files, outside the cluster.
+Use the retention reader's key for the backups and the key watcher's list key for the media bucket. Keep both keys away from the run.
 List without a limit, for the exact prefix of the cell:
 
 ```bash
 aws s3api list-object-versions --bucket "$BUCKET" --prefix "cells/$CELL_ID/" > versions.json
 aws s3api list-multipart-uploads --bucket "$BUCKET" --prefix "cells/$CELL_ID/" > uploads.json
-$REMOVE close "$RUN_ID" --versions versions.json --uploads uploads.json
+aws s3api list-object-versions --bucket "$MEDIA_BUCKET" --prefix "cells/$CELL_ID/" > media-versions.json
+aws s3api list-multipart-uploads --bucket "$MEDIA_BUCKET" --prefix "cells/$CELL_ID/" > media-uploads.json
+$REMOVE close "$RUN_ID" --versions versions.json --uploads uploads.json \
+  --media-versions media-versions.json --media-uploads media-uploads.json
 ```
+
+The step needs all four listings, also for a cell that never stored a media file. An empty listing is fine.
+It refuses a listing with a limit, and one that does not name the prefix of this cell. A current `aws` tool writes the prefix into each listing.
+It cannot see which bucket a listing came from, so check both names.
 
 - `left=<n> ends_by=<day>`: older copies still exist. Record the day and run `close` again after it, with new listings.
 - `MISSED`: a day that the account holder was given has passed. Keep the case open, and find out why before you give a new day.
 - `the case is closed`: no older version is left.
 
-A cell with a media bucket needs the same listings for its prefix there. A cell with backups in the old bucket needs the deletion by version in [Cloud key custody](cloud-key-custody.md#clean-up-after-a-cell-deletion).
+A cell with backups in the old bucket needs the deletion by version in [Cloud key custody](cloud-key-custody.md#clean-up-after-a-cell-deletion).
 
 Replace the earlier exports in the operator's store with the last one. Delete the mails of the case.
 
@@ -191,7 +199,12 @@ A source counts as a proof only when it was not itself restored from an older co
    `infra/scripts/cloud_removal_cases.py dump --out cases.json`
 
    When the export cannot be read and the database was restored, stop. Go on as soon as one of them can be used again.
-   When the running number of the table is lower than that of the export, load the missing cases into the table first.
+   When the running number of the table is lower than that of the export, the table is no proof. Load the missing cases into it first, and then export again:
+
+   `infra/scripts/cloud_removal_cases.py load --exported cases.json`
+
+   It adds only cases that the table lacks and raises the number. It changes no case.
+   When it says that the table has a case in another state, nothing was loaded. Go on with the export as the source.
 4. Get the time that the copy itself records. The log of its restore Job shows it, and `restic cat snapshot` does too.
 5. Check it. Exit code 0 and `no removal is later than this copy` allow the copy.
 
@@ -209,7 +222,14 @@ A source counts as a proof only when it was not itself restored from an older co
 ### When both records are lost
 
 Ask the account holder which items were removed since the day of the copy. Put a random code into the question, and apply the [mail rule](#mail-rule).
-The answer "none" with that code opens the copy. When they name an item, use a later copy or go on below.
+The answer "none" with that code opens the copy. Give it to the check with the code of the question, for example for the code `k7m2-q9x4`:
+
+```bash
+infra/scripts/cloud_removal_cases.py check --cell "$CELL_ID" --copy-time "$COPY_TIME" --owner-answer k7m2-q9x4=none
+```
+
+`cloud_restore.sh restore` takes `answer:k7m2-q9x4=none` in the place of `cases.json`.
+Any other answer opens nothing. When they name an item, use a later copy or go on below.
 
 ### When every later copy is lost
 
@@ -219,7 +239,12 @@ Then the older copy is the last one of the whole account, and the account holder
    Do it before you ask, because parts of a hidden backup can end within days. Do not load the password.
 2. Write to the account's address. Name each item that was removed after that copy, by its reference and the day of its removal.
    Say that this is the last copy, that all these items come back with it, and that the encrypted copy is kept for 90 days. Give that day and a random code.
-3. An agreement counts under the mail rule, with the code, and when it names all the items. Then restore. Set each of their cases to `undone`, with `undone_at`, and export the cases.
+3. An agreement counts under the mail rule, with the code, and when it names all the items. Then set each of their cases to `undone`, because the check refuses the copy until then:
+
+   `infra/scripts/cloud_removal_cases.py undone --cell "$CELL_ID" --copy-time "$COPY_TIME" --item "$ITEM_ID"`
+
+   Give `--item` once for each item. The command refuses when these are not exactly the items that the copy brings back.
+   Export the cases, put the file into the operator's store, and restore with that export.
    The account holder can ask for a new removal in the ordinary way.
 4. A refusal needs the mail rule and the code too. It can be taken back until the copy ends.
    When they ask that the copy goes sooner, confirm that to the account's address and delete it seven days later. A mail stops it.

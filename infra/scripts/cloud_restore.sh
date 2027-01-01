@@ -14,6 +14,8 @@
 #   cloud_restore.sh restore CELL_ID SNAPSHOT CASES
 #     CASES is the record of the items that were removed for good, as
 #     docs/runbooks/cloud-item-removal.md says ("Before an older copy opens").
+#     When both records are lost, CASES is answer:CODE=none: the account holder
+#     answered "none" to the question with that random code.
 #     A snapshot that is older than a removal is refused before any downtime.
 #     Replace the cell's backed-up paths (/data/vault and /data/host) with
 #     SNAPSHOT. The prior contents stay in /data/.restore-prior-<run ID>. The
@@ -99,7 +101,7 @@ check_arguments() {
   if [ "$mode" = drill ]; then
     [[ "$3" = live || "$3" =~ ^prior:[0-9a-f]{8}$ ]] || die 'REFERENCE must be live or prior:<8 hex>'
   else
-    [ -s "$3" ] || die 'CASES is not a readable file'
+    [[ "$3" = answer:* ]] || [ -s "$3" ] || die 'CASES is not a readable file, and no answer:CODE=none'
   fi
 }
 
@@ -121,7 +123,7 @@ launch() {
     infra/key-custodian/src/keycustodian "$work/")
   (cd -- "$work" && sha256sum "${RELEASE_FILES[@]}" infra/cellctl/src/cellctl/*.py \
     infra/key-custodian/src/keycustodian/*.py) > "$work/release.sha256"
-  if [ "$mode" = restore ]; then
+  if [ "$mode" = restore ] && [[ "$3" != answer:* ]]; then
     install -m 600 -- "$3" "$work/cases.json"
     set -- "$1" "$2" "$work/cases.json"
   fi
@@ -352,8 +354,10 @@ read_snapshot_cutoff() {
 # check_removals CASES: a copy from before a removal would bring the item back, so it ends here. The copy is in
 # the scratch namespace alone, which the exit removes.
 check_removals() {
+  local record=(--exported "$1" --exported-not-brought-back)
+  [[ "$1" != answer:* ]] || record=(--owner-answer "${1#answer:}")
   py "$CASES" check --cell "$CELL_ID" --copy-time "$(date -u -d "@$((CUTOFF_NS / 1000000000))" +%FT%TZ)" \
-    --exported "$1" --exported-not-brought-back || die 'the record of the removals does not allow this snapshot'
+    "${record[@]}" || die 'the record of the removals does not allow this snapshot'
 }
 
 # Judges each restored root against the reference capture, then sets VERDICT to the worst root's.

@@ -23,8 +23,9 @@ it has finished. No step prints a word of the account.
     list-points RUN_ID                list the older restore points of the cell
     retire-points RUN_ID              remove exactly those
     destroy RUN_ID                    destroy the old volume and every other volume of the run
-    close RUN_ID --versions FILE --uploads FILE
-                                      say what is left of the older backups and by when it ends; close when nothing is
+    close RUN_ID --versions FILE --uploads FILE --media-versions FILE --media-uploads FILE
+                                      say what is left of the older backups and files and by when it ends; close when
+                                      nothing is
     back RUN_ID                       before `open`: start the cell on its old volume again
     status RUN_ID                     say how far the run is and which copies it still has
 
@@ -700,11 +701,13 @@ def destroy(cluster: Cluster, run: Run) -> None:
     print(f"check that the provider no longer lists the volume {handle or '(already gone)'}")
 
 
-def close(cluster: Cluster, run: Run, versions: str, uploads: str) -> None:
-    """Say when the last older copy ends, and close the case once none is left."""
+def close(cluster: Cluster, run: Run, versions: str, uploads: str, media_versions: str, media_uploads: str) -> None:
+    """Say when the last older copy in both stores ends, and close the case once none is left."""
     if left := leftovers(cluster, run):
         raise Stop(f"the run still has {', '.join(left)}")
-    count, day = cases.expiry(json.loads(versions), json.loads(uploads), cases.moment(run.clean_at))
+    left_in = [cases.expiry(run.cell, json.loads(of), json.loads(open_ones), cases.moment(run.clean_at))
+               for of, open_ones in ((versions, uploads), (media_versions, media_uploads))]
+    count, day = sum(number for number, _day in left_in), max((ends for _number, ends in left_in if ends), default=None)
     if day is not None:
         known = cases.sql("SELECT expires_on FROM exomem_cloud_removal_cases WHERE case_id = (:'case')::uuid;", case=run.case)
         missed = {"expiry_missed_on": known} if known and known < dt.datetime.now(dt.UTC).date().isoformat() else {}
@@ -768,7 +771,7 @@ STEPS = {
     "back": Step(back, ("stopped", "kept", "applied", "backed-up", "swapped", "started", "verified"), "back"),
 }
 #: The files that the operator gives to a step, by the name of the option.
-FILES = {"close": ("versions", "uploads")}
+FILES = {"close": ("versions", "uploads", "media-versions", "media-uploads")}
 
 
 #: The words that the operator gives to a step, by the name of the option.
@@ -842,8 +845,9 @@ def main(argv: list[str]) -> int:
         os.environ["PATH"] = f"{tools}:{os.environ['PATH']}"
     cluster = Cluster(args.kubeconfig)
     try:
-        more = {option: getattr(args, option).read_text(encoding="utf-8") for option in FILES.get(args.step, ())}
-        more |= {option.replace("-", "_"): getattr(args, option.replace("-", "_")) for option in TEXTS.get(args.step, ())}
+        files, texts = ([option.replace("-", "_") for option in of.get(args.step, ())] for of in (FILES, TEXTS))
+        more = {name: getattr(args, name).read_text(encoding="utf-8") for name in files}
+        more |= {name: getattr(args, name) for name in texts}
         if args.step == "approve":
             more["second_factor"] = args.second_factor
         if args.step == "plan":
