@@ -2066,7 +2066,8 @@ def op_bootstrap(
                 "raw_evidence_or_artifact": "preserve_evidence, preserve_artifacts, or transfer_artifact",
                 "new_durable_conclusion": "create_note",
                 "conclusion_drawn_from_captured_material": "create_note(sources=[...]) links provenance; one live citing derivative clears the citation backlog, not semantic compilation",
-                "small_correction": "edit_note",
+                "typo_or_wording": "edit_note",
+                "line_that_the_user_corrects_or_that_failed": tools_text("observe_memory", "write"),
                 "semantic_unit_mutation": tools_text("observe_memory", "write"),
                 "substantial_rewrite": "supersede_note",
                 "stable_named_entity": call_text("connect_memory", {"operation": "create-entity"}),
@@ -2401,7 +2402,7 @@ def op_bootstrap(
                 "tool": "create_note",
                 "when": "new durable conclusion",
             },
-            "minor_edit": {"tool": "edit_note", "when": "small correction to an existing page"},
+            "minor_edit": {"tool": "edit_note", "when": "a typo or the wording of a page; a line that the user corrects gets a new line in its place"},
             "mutate_semantic_unit": {
                 "tool": "observe_memory",
                 "when": "add, update, remove, or validate one compact/rich semantic unit",
