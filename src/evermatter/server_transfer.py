@@ -14,6 +14,7 @@ import secrets
 import tempfile
 import time
 from collections.abc import Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from email.utils import formatdate
 from pathlib import Path
@@ -1208,6 +1209,9 @@ class _HeldFileResponse(FileResponse):
     A client that disconnects stops the stream (task 5.4.12a). uvicorn drops `send` silently after a
     disconnect, so only `receive` reports it, and a stream left running would hold its download slot
     and `local_originals` pin for the rest of the span.
+
+    Starlette 1.11 opens the path itself and passes the open file to the body writers, where an earlier version
+    passes whether to send only the headers. Each writer here ignores that argument and asks `_headers_only`.
     """
 
     def __init__(self, held: reserved_paths.GenericFileCopy, *, media_type: str,
@@ -1217,6 +1221,15 @@ class _HeldFileResponse(FileResponse):
         super().__init__("", headers=headers, media_type=media_type, filename=filename,
                          stat_result=held.source_stat)
         self.held = held
+        self._headers_only = False
+
+    @asynccontextmanager
+    async def _open_file(self):
+        """Give Starlette 1.11 the stat of the held original and no file.
+
+        With a file it would also wait for the client's disconnect itself, beside `__call__` below.
+        """
+        yield None, self.held.source_stat
 
     async def __call__(self, scope, receive, send) -> None:
         """Stream the body until it ends or the client disconnects.
@@ -1225,6 +1238,7 @@ class _HeldFileResponse(FileResponse):
         then releases the handle, the pin and the slot. A read already running in a worker thread finishes first,
         so at most one chunk is read after the disconnect.
         """
+        self._headers_only = scope["method"].upper() == "HEAD"
         failure: Exception | None = None
         async with anyio.create_task_group() as group:
             group.start_soon(_cancel_on_disconnect, receive, group.cancel_scope)
@@ -1249,32 +1263,31 @@ class _HeldFileResponse(FileResponse):
             if done:
                 return
 
-    async def _handle_simple(self, send, send_header_only: bool, send_pathsend: bool) -> None:
+    async def _handle_simple(self, send, *_) -> None:
         await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
-        if send_header_only:
+        if self._headers_only:
             await send({"type": "http.response.body", "body": b"", "more_body": False})
         else:
             await self._send_span(send, 0, self.held.size, more_after=False)
 
-    async def _handle_single_range(self, send, start: int, end: int, file_size: int, send_header_only: bool) -> None:
+    async def _handle_single_range(self, send, start: int, end: int, file_size: int, _) -> None:
         headers = MutableHeaders(raw=list(self.raw_headers))
         headers["content-range"] = f"bytes {start}-{end - 1}/{file_size}"
         headers["content-length"] = str(end - start)
         await send({"type": "http.response.start", "status": 206, "headers": headers.raw})
-        if send_header_only:
+        if self._headers_only:
             await send({"type": "http.response.body", "body": b"", "more_body": False})
         else:
             await self._send_span(send, start, end, more_after=False)
 
-    async def _handle_multiple_ranges(self, send, ranges: list[tuple[int, int]], file_size: int,
-                                      send_header_only: bool) -> None:
+    async def _handle_multiple_ranges(self, send, ranges: list[tuple[int, int]], file_size: int, _) -> None:
         boundary = secrets.token_hex(13)
         content_length, header_for = self.generate_multipart(ranges, boundary, file_size, self.headers["content-type"])
         headers = MutableHeaders(raw=list(self.raw_headers))
         headers["content-type"] = f"multipart/byteranges; boundary={boundary}"
         headers["content-length"] = str(content_length)
         await send({"type": "http.response.start", "status": 206, "headers": headers.raw})
-        if send_header_only:
+        if self._headers_only:
             await send({"type": "http.response.body", "body": b"", "more_body": False})
             return
         for start, end in ranges:
@@ -1528,11 +1541,13 @@ async def _send_excerpt(vault_root: Path, capability: str, found: tuple, scope, 
             artifact_recovery.excerpt_claim(vault_root, capability)
     except media_restore.MediaRestoring as restoring:
         estimate = restoring.estimate_seconds
+        waited = {} if restoring.waited_seconds is None else {"waited_seconds": restoring.waited_seconds}
         response = refusal(503, {
             "code": media_restore.RESTORING_CODE,
             "reason": "the recording is being restored from its media store; open this link again later",
             "estimated_seconds": "unknown" if estimate is None else estimate,
             "estimate_basis": restoring.estimate_basis or "unknown",
+            **waited,
         }, retry_after=_RESTORING_RETRY_SECONDS if estimate is None else estimate)
     except artifact_recovery.RecoveryBusy:
         response = refusal(503, {"code": "EXCERPT_BUSY",

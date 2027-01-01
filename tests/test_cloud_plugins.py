@@ -23,6 +23,7 @@ from evermatter import (
     cloud_plugins,
     directory_edition,
     install_hook,
+    openai_edition,
     package_skills,
     workflow_skills,
 )
@@ -194,6 +195,7 @@ def test_codex_edition_carries_the_cloud_server_skills_and_hooks(codex_build: Pa
     }
     assert {path.name for path in (package / "skills").iterdir()} == {
         path.name for path in (codex_build / "claude-hooks/skills").iterdir()
+        if path.name != "evermatter-curate"  # The tool list of OpenAI's apps has no tool for that work.
     }
     hooks = json.loads((package / "hooks/hooks.json").read_text())["hooks"]
     assert set(hooks) == {"UserPromptSubmit", "PostToolUse", "Stop", "PreCompact", "SessionStart"}
@@ -201,9 +203,10 @@ def test_codex_edition_carries_the_cloud_server_skills_and_hooks(codex_build: Pa
         for group in groups:
             for handler in group["hooks"]:
                 script = re.search(r"hooks/(\w+\.py)", handler["command"]).group(1)
-                assert (package / "hooks" / script).read_bytes() == (
+                # Two scripts take the words of the tool list that Codex gets; tests/test_openai_edition.py holds those.
+                assert ((package / "hooks" / script).read_bytes() == (
                     ROOT / "src/evermatter/_hooks" / script
-                ).read_bytes()
+                ).read_bytes()) == (script not in openai_edition._HOOK_WORDS)
                 assert "--client codex --hook-home-env PLUGIN_DATA" in handler["command"]
                 assert handler["commandWindows"].startswith("py -3 ")
                 assert ("--activation-mode mcp --account-level" in handler["command"]) == (
@@ -237,12 +240,12 @@ def test_codex_readme_names_the_pinned_install_and_the_retrust_step(codex_build:
     # after its real-client proof.
     directory = (codex_build / "openai/README.md").read_text()
     assert "without lifecycle hooks" in directory and "codex-hooks" not in directory
-    # OpenAI's rules bind the plugin that its directory lists, in ChatGPT and in Codex. No other package names Codex there.
-    for edition, sentence in (("openai", "With this plugin, ChatGPT and Codex keep none"), ("codex-hooks", "Only the ChatGPT app")):
-        for name in ("engagement", "page-types"):
-            text = " ".join((codex_build / edition / f"skills/evermatter/references/{name}.md").read_text().split())
-            assert sentence in text
-            assert ("Codex and every other app follow that request" in text) == (edition != "openai")
+    # OpenAI's rules on restricted data hold in the tool list of its apps, so both packages state them with no exception.
+    for edition in ("openai", "codex-hooks"):
+        for name in ("evermatter/references/engagement.md", "evermatter/references/page-types.md", "evermatter-capture/SKILL.md"):
+            text = " ".join((codex_build / edition / "skills" / name).read_text().split())
+            assert "Never keep a payment card, password" in text and "also when the person asks" in text
+            assert "Codex and every other app follow that request" not in text and "Only the ChatGPT app" not in text
 
 
 def test_codex_marketplace_entry_and_the_local_hook_skip_follow_the_built_plugin() -> None:
@@ -431,7 +434,8 @@ def test_every_edition_discloses_the_tools_that_change_the_account_and_the_recor
         readme = (codex_build / edition / "README.md").read_text()
         section = readme.split("## What the tools do")[1].split("\n## ")[0]
         listed = re.findall(r"^- `(\w+)` ", section, flags=re.MULTILINE)
-        assert listed == changing, edition
+        own = "openai" if edition in ("openai", "codex-hooks") else "full"
+        assert listed == [tool.name for tool in cloud_plugin_tools.cloud_tools(own) if not tool.read_only], edition
         assert definition["recordings"] in readme, edition
     section = (codex_build / "claude/README.md").read_text().split("## What the tools do")[1]
     assert re.search(r"- `edit_note` .*can overwrite, supersede or delete", section)
@@ -839,9 +843,7 @@ def test_cloud_packages_share_complete_canonical_skill_bytes(tmp_path: Path) -> 
     assert release["profile"] == "product-cloud"
     for name in ("evermatter", *(str(item["name"]) for item in workflow_skills.list_skills())):
         for relative, content in package_skills.skill_payload(name).items():
-            # OpenAI's rules bind Codex too in its own package, so that one sentence differs there.
-            expected = cloud_plugins.name_codex_beside_chatgpt(content)[0].encode()
-            assert (tmp_path / "openai/skills" / name / relative).read_bytes() == expected
+            assert (tmp_path / "claude-hooks/skills" / name / relative).read_bytes() == content.encode()
         # The directory edition links the core skill's references instead of copying them. It rewrites the files that
         # `directory_edition` names and keeps the bytes of every other one.
         rewritten = {"SKILL.md", *(directory_edition._REWRITES if name == "evermatter" else ())}
@@ -945,7 +947,8 @@ def test_gemini_archive_carries_the_cloud_address_release_and_every_skill(
         names = set(archive.namelist())
         manifest = json.loads(archive.read("gemini-extension.json"))
         pages = {name: archive.read(name).decode() for name in names if name.endswith(".md")}
-        other = zipfile.ZipFile(tmp_path / "openai.zip")
+        # Grok's package, which keeps the full list of tools as this one does; OpenAI's skill names its own tools.
+        other = zipfile.ZipFile(tmp_path / "grok.zip")
         core = "skills/evermatter/SKILL.md"
         assert archive.read(core) == other.read(core)
     assert manifest["mcpServers"] == {"evermatter": {"type": "http", "url": definition["resource"]}}

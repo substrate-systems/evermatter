@@ -4,46 +4,31 @@ Governance is opt-in. With no configured policy, use the knowledge base normally
 declaration, grant request or other policy ceremony to routine work.
 
 When a configured confidential scope or a reserved withhold notice applies, interpret the user's
-natural-language request and propose the matching operation below. Evermatter deterministically validates the
+natural-language request and choose the
+matching call below. Evermatter deterministically validates the
 principal, session, scope, token and policy before it changes or releases anything.
-`read_instructions(topic="governance.propose")` lists an operation's fields.
+This plugin shows the sharing rules and can pause, resume or undo them. It has no tool that writes
+a new rule: it does not offer that yet.
 
 ## Lifecycle
 
 | Intent | Operation |
 |---|---|
-| Turn an intent into a reviewable policy change | `manage_memory(operation="governance.propose", arguments={...})` |
-| Commit it after the user confirms | `manage_memory(operation="governance.commit", arguments={"proposal_id": ...})` |
-| Suspend, resume or undo a policy change | `governance.suspend`, `governance.resume`, `governance.undo` |
-| Inspect without changing policy | `inspect_memory(operation="governance.list")`, `governance.explain`, `governance.simulate` |
-| Grant bounded access with a token that Evermatter issued | `manage_memory(operation="access.grant", arguments={...})` |
-| Propose a durable standing access, or withdraw one | `governance.grant_standing` then `governance.commit`, `governance.revoke_standing` |
-| Withdraw a session grant | `access.revoke` |
-| Declare a purpose | `access.declare` |
-| Preview or commit a governance backfill | `governance.backfill_preview`, `governance.backfill_commit` |
+| Suspend, resume or undo a policy change | `change_sharing(do="pause", rule_ids=[...])`, `change_sharing(do="resume", rule_ids=[...])`, `change_sharing(do="undo")` |
+| Inspect without changing policy | `show_sharing(show="rules")`, `show_sharing(show="one_page", pages=[...])`, `show_sharing(show="several_pages", pages=[...])` |
 
-With `propose` and `grant_standing`, explain the interpretation, scope, consequences, duration and reversal path.
-Use `commit` only after confirmation: until then nothing has changed and no access is open. Declare a purpose
-only when the applicable policy or reserved notice calls for one. A grant or a purpose declaration never
-authorizes more than Evermatter's current policy allows. After a refused write,
-`inspect_memory(operation="governance.vocabulary_request")` inspects a pending additive request, and
-`governance.vocabulary_status` inspects its activation. Approval belongs to the separate authenticated user
-control surface.
+Undo takes back the latest change only. To end one certain rule, pause it. Change a rule only when the person says so,
+and say first what it opens or closes.
 
 ## Closing pages to one app
 
 A rule, a grant and `default_deny` act on an audience, and an app that signs in as the owner has the audience
 `owner`.
 
-- On Evermatter Cloud, every app the person connects signs in as the owner. `governance.propose` refuses a new
-  rule or grant for another audience and a new `default_deny`, and `governance.list` marks stored ones under
-  `without_effect`. To stop one app, the person disconnects it on Home. An import that this app started can still
+- On Evermatter Cloud, every app the person connects signs in as the owner. `show_sharing(show="rules")`
+  marks a stored rule for another audience under `without_effect`. To stop one app, the person disconnects it on Home. An import that this app started can still
   run for up to one hour, and any other app of the person can cancel it. A rule for `owner` closes the pages to
   all the person's own apps, the one in use included.
-- On a server that the person runs, an app that signs in with an account bound as the owner is the owner too. A
-  rule for another audience holds back other sign-ins, not that app. To hold back one such app, the host gives
-  its client [its own denied
-  scopes](https://github.com/substrate-systems/evermatter/blob/main/docs/connector-boundaries.md).
 
 ## Closing unclassified material
 
@@ -96,38 +81,11 @@ effects are the activity log and index entries, a cited Source's `ingested_into`
 rewrites in linking pages. A fenced episode still prepares, records and resumes, because the workflow keeps its
 state under the governance tree. A skipped back-reference shows as one warning without a path.
 
-## Authorization sessions
-
-An authorization session is an opaque, policy-bound capability for one verified principal. It is separate from a
-connector login or a transport session. Create it with
-`manage_memory(operation="session.open", arguments={'ttl_seconds': ...})` only when no authorization-session
-credential is already present. A successful open returns `issued_credential.bearer` exactly once. Keep that
-bearer in protected client memory. Never save it in the vault, a note, a prompt, logs, shell history or an
-environment variable.
-
-A session operation is `session.<action>`, and the closed set of actions is `open`, `status`, `rotate` and `close`.
-
-Present the bearer only through the protected carrier for the active surface:
-
-- MCP: the consumed `authorization_session_credential` tool placeholder;
-- REST or Hosted: the `X-Evermatter-Authorization-Session` header, separate from the service `Authorization`;
-- CLI: `--authorization-session-fd`, pointing to an already-open protected descriptor.
-
-Body, query, literal command-line and environment alternatives are not valid carriers. A transport session id, a
-connection id or a caller-chosen session handle is not authority.
-
-Call `session.status` and `session.close` with the current verified credential and no TTL. Call `session.rotate`
-with a new bounded `ttl_seconds`: it returns one replacement bearer and invalidates the predecessor. Closing the
-session also revokes its purpose, its session grants and its unconsumed tokens. If Evermatter reports that session
-authority is unavailable, repair or retry the authority service. Reconnecting or inventing a handle cannot
-restore it.
-
 ## Reserved administration paths
 
 `_Governance/**` and Evermatter's internal state files, including `.governance.sqlite` and its
 transactional siblings, are reserved administration state. Generic browse, read, move, delete, transfer, dataset
-and media operations hide or refuse them on purpose. Use the `governance.*` operations for policy inspection and
-lifecycle changes. Do not retry a reserved-path refusal with a different spelling, alias, link or file system
+and media operations hide or refuse them on purpose. Use `show_sharing` and `change_sharing` for the policy. Do not retry a reserved-path refusal with a different spelling, alias, link or file system
 command.
 
 Before first enrollment, an absent governance workspace means governance is not configured. After enrollment,
@@ -152,8 +110,8 @@ source trail. A bridge carries three fields, all or none:
 Author them in `fields` of the normal reviewed `create_note` or `supersede_note` flow. Evermatter binds the fields
 into the reviewed draft.
 
-The draft is not authorization. Releasing it to an audience needs a separate owner-reviewed `governance.propose`
-and `governance.commit` whose release grant binds the exact bridge bytes, the audience, the source snapshots, the
+The draft is not authorization. Releasing it to an audience needs a separate approval by the owner, which
+this plugin does not offer yet. That approval binds the exact bridge bytes, the audience, the source snapshots, the
 relevant restrictions and the provenance-strip targets. Editing the bridge or a dependency makes that approval
 stale until a fresh exact approval is reviewed. A due review appears in the ordinary review queue. Dismissing or
 snoozing that item never renews approval.
@@ -173,7 +131,6 @@ competing. Say why in `why`.
   `quiet` drops the family from the default review union, from every due-state carrier and from write-path
   advisories, while it stays reachable on explicit request. `off` also drops it from explicit category review.
   `normal` restores it. Audit measurement is never affected. A quiet family is silent, not clean.
-- `inspect_memory(operation="review.dispositions")` lists every family set to `quiet` or `off`, with the reason,
-  the time and the count of items dismissed by hand before the change.
+- `memory_settings` with no arguments shows every family set to `quiet` or `off`.
 - A relation suggestion is accepted through `decide_review_item`; [vocabulary](vocabulary.md) covers choosing a
   relation and recording a decision for one the item does not offer.

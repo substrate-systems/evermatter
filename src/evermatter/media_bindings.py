@@ -1743,6 +1743,7 @@ def follow_until(vault: Path, *, lag: int = 0, rounds: int | None = None) -> Fol
         target = _head(view)
     count = 0
     while True:
+        foreground_priority.check_stopped()
         followed = follow(vault)
         count += 1
         if followed.state == RACED and rounds is not None and count < rounds:
@@ -2075,6 +2076,7 @@ def _rebuild_files(vault: Path, ledger, *, drain: DrainSnapshot | None = None) -
             displaced: list[tuple[originals.DisplacedReference, Binding]] = []
             recorded = Recorded(vault)
             for rel, data in _pages(vault):
+                foreground_priority.check_stopped()
                 try:
                     binding = from_page(vault, rel, data, selected=selected, placements=placements, include_retired=True)
                 except originals.DisplacedReference as error:
@@ -2590,6 +2592,7 @@ def _rebuild_store(vault: Path, ledger, *, drain: DrainSnapshot | None = None) -
                 f"SELECT path, body FROM {pages} WHERE path >= ? AND path < ? ORDER BY path",  # noqa: S608
                 (prefix, prefix + "\U0010ffff"))
             while batch := walk.fetchmany(_PRIOR_BATCH):
+                foreground_priority.check_stopped()
                 # A page that was bound before this census and no longer names its original stays unknown (D3): the
                 # prior binary is read for each batch of pages, never one query per page.
                 prior = _published_binaries(conn, (rel for rel, _data in batch))

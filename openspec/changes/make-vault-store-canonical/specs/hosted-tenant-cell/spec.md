@@ -20,6 +20,7 @@ Every cell process that writes the vault store SHALL run an embedded writer-leas
 - **WHEN** a file-mode cell starts and its collection store, its lease database or its marker is damaged
 - **THEN** the cell starts, serves its pages from files and saves them as a cell without a store does
 - **AND** it logs the cause, and Records and Planning in that store stay refused
+- **AND** its readiness answer says that collections are refused, with the code, as it does while the step that moves them is unfinished
 
 #### Scenario: A process ends while it creates a collection
 

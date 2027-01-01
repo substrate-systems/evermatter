@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    save_findings,
     serving_vault,
     write_intake,
     write_intake_access,
@@ -51,6 +52,8 @@ class RecallNotices:
     counts: write_intake_notice.Counts | None
     #: The transport's last login check decides whether the block and the names leave.
     checked: bool
+    #: What the reply says of wrong saves, in every form.
+    wrong: save_findings.Said = save_findings.Said()
 
     def _named(self, level: int) -> frozenset[str]:
         """The saves that the notice gives with their references in this form."""
@@ -58,6 +61,10 @@ class RecallNotices:
             save.ref for save in self.counts.named)
 
     def _notice(self, level: int, *, released: bool = True) -> str | None:
+        wrong = self.wrong.lines if released else self.wrong.without_names
+        return "\n".join([*wrong, *filter(None, [self._counted(level, released=released)])]) or None
+
+    def _counted(self, level: int, *, released: bool = True) -> str | None:
         if self.counts is None:
             return None
         # A withheld block titles nothing, and a queued save is none that the notice counts.
@@ -71,7 +78,7 @@ class RecallNotices:
 
     def _block(self, level: int) -> dict[str, Any] | None:
         return None if self.block is None else _worded(
-            self.block, level, named=self._named(level), alone=self._notice(level) is None)
+            self.block, level, named=self._named(level), alone=self._counted(level) is None)
 
     def _add(self, reply: Mapping[str, Any], level: int, *, released: bool) -> dict[str, Any]:
         """`reply` as it is sent with this form, or with what is left of it when the last login check withholds it."""
@@ -94,8 +101,8 @@ class RecallNotices:
         if not self.checked or delivery is None:
             return self._add(reply, level, released=True)
         delivery.recall_block = self._block(level)
-        named = self.counts is not None and bool(self.counts.named)
-        delivery.notice_without_names = self._notice(level, released=False) if named else None
+        named = self.wrong.lines != self.wrong.without_names or (self.counts is not None and bool(self.counts.named))
+        delivery.notice_without_names = (self._notice(level, released=False) or "") if named else None
         return write_intake_notice.with_save_notice(reply, self._notice(level))
 
 
@@ -121,7 +128,8 @@ def read(vault_root: Path, released: dict[str, Any], *, notice: bool) -> tuple[R
             block = write_intake._pending_unsettled(Path(vault_root), scopes)  # noqa: SLF001
             block = None if block is None else write_intake.for_recall(block)
     counts = write_intake_notice.caller_counts(vault_root, who) if notice else None
-    return RecallNotices(block, counts, checked), _without(released, block)
+    wrong = save_findings.said(vault_root, who, brief=True) if notice else save_findings.Said()
+    return RecallNotices(block, counts, checked, wrong), _without(released, block)
 
 
 def agree(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool | None:
@@ -135,6 +143,11 @@ def agree(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool | None:
     notices, blocks = ([reply.get(key) for reply in replies] for key in (write_intake_notice.NOTICE_KEY, "unsettled_writes"))
     if notices[0] == notices[1] and blocks[0] == blocks[1]:
         return True
+    bare = [save_findings.split(notice) for notice in notices]
+    if any(has_wrong for _rest, has_wrong in bare):
+        # Of a wrong save only one reply tells, so another one without that line is no difference.
+        said = agree(*({**reply, write_intake_notice.NOTICE_KEY: rest} for reply, (rest, _has) in zip(replies, bare, strict=True)))
+        return None if said is not False else False
     unread = [block == _UNREAD for block in blocks]
     if any(map(write_intake_notice.in_full, notices)):
         alike = write_intake_notice.agree(*notices), blocks[0] == blocks[1] or (None if any(unread) else False)
@@ -363,7 +376,7 @@ def _worded(block: dict[str, Any], level: int, *, named: frozenset[str], alone: 
     alike = [save["ref"] for save in saves if save.get("redeem") == write_intake_kept.redeem_call(save["ref"])]
     once = len(alike) > 1
     if once:
-        saves = [{**save, "redeem": write_intake_kept.REDEEM_OPERATION} if save["ref"] in alike else save for save in saves]
+        saves = [{**save, "redeem": write_intake_kept.redeem_name()} if save["ref"] in alike else save for save in saves]
     say = partial(write_intake._unsettled_sentence, **facts.wording)  # noqa: SLF001
     # Each title stands beside its reference, so the summary only counts.
     counted = partial(say, names=(), kept_names=(), later_names=())

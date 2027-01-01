@@ -6600,11 +6600,14 @@ def _toggle_rules(vault_root: Path, operation: str, **kwargs: Any) -> dict[str, 
 def _refuse_undo_of_another_change(asked: Any, latest: str | None) -> None:
     """Undo takes back the latest change, so a call that names another one is refused before it writes."""
     if asked is not None and asked != latest:
+        from .. import capabilities
+
         raise GovernanceError(
             "UNDO_NOT_LATEST",
             "the named change is not the latest one, or it is already taken back, and undo takes back only the latest, "
             "so nothing was changed. Look at the rules as they are now first. To take back the latest change, send undo "
-            "without proposal_id. To take back an earlier one, propose the rules as they should be now.",
+            "without proposal_id. To take back an earlier one, "
+            + ("propose the rules as they should be now." if capabilities.has_doors() else "pause the rule instead."),
         )
 
 

@@ -355,10 +355,10 @@ _STRUCTURED_WORK_CAPTURE = (
 #: approval as a note, which the agenda cannot read. It names kinds the agent judges, never words the server
 #: matches. A thing that ends is dated on the day to act by, because the agenda warns only from the week before the
 #: item's date, and its title keeps the true last day, because a recall finds an item by its title.
+_FIRST_PLAN = "With no plan and saving allowed, pass records.describe's planning example to plans.create."
 _PLANNING_CAPTURE = (
     "A stated commitment goes in Planning, even without a date. A booked event goes to a fitting dated Records "
-    "collection. "
-    "With no plan and saving allowed, pass records.describe's planning example to plans.create. "
+    f"collection. {_FIRST_PLAN} "
     "A day or period goes in window_start/window_end, a deadline in a declared due field, "
     "else window_end alone. "
     "A thing that ends (a voucher): item before picture, true last day and giver in title, "
@@ -961,6 +961,17 @@ def capture_lead(disposition: str) -> dict[str, str]:
     return {"disposition": disposition, "say": meaning}
 
 
+def _planning_capture() -> str:
+    """The planning rule, whose step for the first plan names the one tool that creates it where a list has one."""
+    from . import capabilities
+
+    if capabilities.has_doors():
+        return _PLANNING_CAPTURE
+    create = capabilities.active_tool("plan_memory", {"action": "create"})
+    return _PLANNING_CAPTURE.replace(
+        _FIRST_PLAN, f"If saving is allowed and there is no plan, start one with {create} before adding the item.")
+
+
 def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
     """The activation `capture_policy` block: the live capture authority in plain words.
 
@@ -979,7 +990,7 @@ def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
         "disposition": disposition,
         "link_acceptance": link_acceptance,
         "say": f"{lead['say']} {link_lead(link_acceptance)} {_CORRECTION_CAPTURE} {_BASELINE_CAPTURE} {_EPISTEMIC_CAPTURE} {_ADOPTION_TRIGGER} {_ORIGINAL_CAPTURE} {_DELIVERY_CAPTURE}",
-        CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE} {_PLANNING_CAPTURE}",
+        CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE} {_planning_capture()}",
     }
 
 
@@ -1144,6 +1155,6 @@ def write_prominence(value: str) -> Path:
             f"unknown prominence: {value!r} "
             f"(expected one of {CANON} or an alias {tuple(_ALIASES)})"
         )
-    data = mode.read_config()
-    data.update(schema=1, prominence=canonical)
-    return mode.write_config(data)
+    with mode.changed_config() as data:
+        data.update(schema=1, prominence=canonical)
+    return mode.config_path()

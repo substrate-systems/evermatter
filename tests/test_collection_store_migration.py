@@ -56,6 +56,7 @@ from evermatter.collection_store import (
     legacy_import,
     migration,
     preflight,
+    replica,
     runtime,
     schema,
     takeover,
@@ -1499,6 +1500,9 @@ def test_an_s1_migration_whose_files_changed_after_publication_restores_its_stor
     instance, head = live_head(root)
     enrolled = fence()
     crash_apply(tmp_path, cut, released=S1_RELEASED)
+    workspaces = replica.replica_path(root).parent
+    if cut == "between-replica-renames":
+        assert list(workspaces.glob(replica.WORKSPACE_PREFIX + "*"))
     edit_by_hand(root)
     capsys.readouterr()
 
@@ -1508,6 +1512,7 @@ def test_an_s1_migration_whose_files_changed_after_publication_restores_its_stor
     # Whether the migrated store reached the replica or the coordinator.
     reached = cut not in ("before-publication", "between-replica-renames")
     assert (applied["status"], applied["restored"]["forked"]) == ("marker_admitted", reached)
+    assert not list(workspaces.glob(replica.WORKSPACE_PREFIX + "*"))
     routed = marker(root)
     assert {entry["collection_id"] for entry in routed["collections"]} == {DAILY, *MIGRATED}
     assert (fence().store_id, fence().generation) == (enrolled.store_id, enrolled.generation)
@@ -1627,6 +1632,35 @@ def test_an_s1_restore_cut_before_its_fork_finishes_on_the_next_apply(s1, capsys
         assert summary_titles(root) == ["Summary row"]
     finally:
         service.stop()
+
+
+def test_retry_names_the_service_start_that_heals_the_restored_stores_publication(s1, capsys, tmp_path, monkeypatch):
+    root = s1
+    _, head = live_head(root)
+    crash_apply(tmp_path, "before-publication", released=S1_RELEASED)
+    edit_by_hand(root)
+    crash_apply(tmp_path, "between-replica-renames", released=S1_RELEASED)
+    assert live_head(root)[1] == head
+    assert not replica.replica_path(root).exists()
+    capsys.readouterr()
+
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", SHORT_LEASE_TTL)
+    assert migrate(root, "apply") == 1
+    refusal = capsys.readouterr().err
+    assert "COLLECTION_STORE_SYNC_PENDING" in refusal
+
+    wait_out_the_lease()
+    service = start_service(root)
+    try:
+        assert replica.replica_path(root).is_file()
+        assert summary_titles(root) == ["Summary row"]
+    finally:
+        service.stop()
+
+    assert migrate(root, "apply") == 0
+    assert printed(capsys)["status"] == "marker_admitted"
+    assert stored_body(root, KEY) == "Edited by hand\n"
+    assert "start the service once" in refusal
 
 
 def refuse_ledger_round_trip(original):

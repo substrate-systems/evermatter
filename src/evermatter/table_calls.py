@@ -50,10 +50,14 @@ def keep_rule() -> str:
 
 
 def may_preview(vault_root: Path) -> bool:
-    """Whether the caller could send an import preview here: a collection store exists and the caller owns the vault."""
+    """Whether the caller could send an import preview here: its tool list has one, a collection store exists and the
+    caller owns the vault."""
+    from . import capabilities
     from .collection_store import ownership, preview
     from .governance import principal, raw_protection
 
+    if not capabilities.has_tool_for("record_memory", {"action": "import", "import_request": {"mode": "preview"}}):
+        return False
     root = Path(vault_root)
     # A vault that enrolled a store, or a call that a store serves: either way the importer can run here.
     store = not ownership.file_only(root) or preview.bound_writer(root) is not None

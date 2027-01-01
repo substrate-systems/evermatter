@@ -88,7 +88,7 @@ A read refused because the collection store is busy committed nothing; retry it 
 A save can come back queued and not committed, when memory was busy. The service holds it and
 applies it in arrival order. Tell the user it is queued, never that it is saved, and do not resend
 it. Read its outcome later with
-`inspect_memory(operation="review.queued_write", arguments={"ref": "<queued write ref>"})`. It ends
+`check_progress(of="save", id="<queued write ref>")`. It ends
 applied, or failed with its refusal and the original arguments to correct and send again.
 
 ## Refusals
@@ -106,9 +106,8 @@ call. Wait `after_s` seconds when provided. With no `retry`, follow the fix in `
 ### Relations on a write
 
 Name a specific relation on every new edge. A new generic edge is refused for every pair of pages,
-and the write commits nothing. Choose one of the listed candidates, best first. When none fits,
-propose one with `schema.propose_relation` and save it with `schema.save_relations`
-([vocabulary](vocabulary.md)). When no relation fits, keep the link in prose in the body.
+and the write commits nothing. Choose one of the listed candidates, best first. When none fits, keep the
+link in prose in the body ([vocabulary](vocabulary.md)).
 A prose link to a page counts for connectivity. A link to a Records collection needs a typed relation
 to count. Between two entities, leave out the edge when nothing says how they relate and tell the user.
 Naming an entity in prose with a wikilink stays fine. A new plain-link edge (`- links_to [[Page]]`
@@ -117,8 +116,7 @@ entities with `UNTYPED_ENTITY_RELATION_REFUSED`. Both refusals list the candidat
 A weak relation (`knows`, or `mentions`: this page mentions that one) is refused with
 `FALLBACK_RELATION_NEEDS_REVIEW` until you preview the same write and send the preview's
 `review_token` as `review`. A token from another write is refused. A vault relation needs this
-review when it declares `fallback`. `manage_memory` operations `files.create` (also
-with `overwrite`) and `files.append`, and `supersede_note` take no review: add the weak
+review when it declares `fallback`. `supersede_note` takes no review: add the weak
 relation afterwards through `edit_note`.
 `create_entity` saves the entity without each generic, plain or weak edge that this section refuses.
 Its `user_summary` says which links it left out. Its `next_action` names the `edit_note` call that
@@ -140,5 +138,5 @@ Otherwise leave it open, so a later mention can still offer it; dismissing a nam
 ### Held Record candidates
 
 A refused Record append or update is held rather than lost. Fix the fields the message names and
-resume with its `retry`, which carries the `held` reference, or discard it with `records.discard`.
+resume with its `retry`, which carries the `held` reference, or discard it with `remove_record`.
 Never loop on the same refusal, and never preserve diagnostic breadcrumbs as Evidence.

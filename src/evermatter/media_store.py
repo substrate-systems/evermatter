@@ -43,6 +43,7 @@ from . import (
     media_drain_record,
     originals,
     reserved_paths,
+    restore_throughput,
     trash_metadata,
 )
 from .kbdir import managed_root
@@ -110,9 +111,14 @@ def _resident(vault: Path, snapshot: OriginalSnapshot, config: dict[str, object]
 
 
 class HydrationCapacityBusy(MediaStoreError):
-    """The hydration capacity is in use now: a slot, its bytes or the same object's download. Waiting can clear it."""
+    """The hydration capacity is in use now: a slot, its bytes or the same object's download. Waiting can clear it.
 
-    def __init__(self) -> None:
+    `held_bytes` is what every live holder of the hydration budget reserved when the reservation was refused: the
+    bytes ahead of a waiting restore.
+    """
+
+    def __init__(self, held_bytes: int = 0) -> None:
+        self.held_bytes = held_bytes
         super().__init__(STORE_BUSY_CODE, "hydration capacity is in use")
 
 
@@ -1091,7 +1097,7 @@ def _reserve(store: MediaJobStore, token: str, needed: int, limits: media_capaci
     finally:
         conn.close()
     if busy:
-        raise HydrationCapacityBusy()
+        raise HydrationCapacityBusy(int(row[0]))
 
 
 #: The two answers of ``managed_event``: look at the file again later, or leave its bytes alone.
@@ -1463,6 +1469,7 @@ def _offload_candidates(vault: Path, *, limit: int | None = None) -> Iterator[Or
     archive = originals.ArchiveReads(root)  # one read of the store binding for the pass's resolutions
     examined = 0
     for binary_rel, companion_rel in rows:
+        foreground_priority.check_stopped()  # a run of rows that offer no candidate never reaches the caller's yield
         examined += 1
         after = binary_rel
         binary = root / binary_rel
@@ -1487,6 +1494,7 @@ def _offload_candidates(vault: Path, *, limit: int | None = None) -> Iterator[Or
     # once at the end of each rotation so a full page of bindings cannot starve them.
     rotation_ended = limit is None or examined < limit
     for companion_rel in media_bindings.flagged_companions(root) if rotation_ended else ():
+        foreground_priority.check_stopped()
         sidecar = root / companion_rel
         if not sidecar.is_relative_to(managed) or any(
                 part in VAULT_SCAN_SKIP_DIRS for part in sidecar.parent.relative_to(managed).parts):
@@ -3583,13 +3591,16 @@ def _hydrate(vault: Path, snapshot: OriginalSnapshot, ledger: MediaJobStore, tok
         raise MediaStoreError("MEDIA_ORIGINAL_CHANGED", "the original changed before hydration")
     if current.state != "evicted":
         return  # Another completed hydration needs no second provider read.
+    # Every hydration path passes here, so each finished one feeds the restore estimate that a later process reads.
+    meter = restore_throughput.Meter(progress)
     if (key := _shared_restore_key(vault, snapshot)) is not None:
         try:
-            _hydrate_shared(vault, snapshot, ledger, token, key, progress=progress)
+            _hydrate_shared(vault, snapshot, ledger, token, key, progress=meter)
         except OpError as error:
             if error.code != media_capacity.UPLOAD_SPACE_BUSY:
                 raise
             raise HydrationSpaceRefused(error) from error
+        meter.record(vault)
         return
     temporary = held_fs.publish_temporary_name()
     custody = None
@@ -3597,7 +3608,7 @@ def _hydrate(vault: Path, snapshot: OriginalSnapshot, ledger: MediaJobStore, tok
         try:
             custody = source_original_custody.prepare(vault, snapshot, ledger, token, job=job)
             _hydrate_reserved(vault, snapshot, ledger, token, temporary, lifetime=lifetime, custody=custody,
-                              progress=progress)
+                              progress=meter)
         except OpError as error:
             if error.code != media_capacity.UPLOAD_SPACE_BUSY:
                 raise
@@ -3612,6 +3623,7 @@ def _hydrate(vault: Path, snapshot: OriginalSnapshot, ledger: MediaJobStore, tok
                 gone = bool(row is not None and row[0] is None and
                             _remove_temporary(vault, ledger._relative(snapshot.path), temporary))
             _release(ledger, token, temporary_gone=gone)
+    meter.record(vault)
 
 
 def _release(ledger: MediaJobStore, token: str, *, temporary_gone: bool = True) -> None:
@@ -5750,6 +5762,7 @@ def _physical_drain_census(vault: Path, conn: sqlite3.Connection, *,
             stored = view.held_pages(key for key, serves in owned.items() if serves) if view else ()
             updates = []
             for row in batch:
+                foreground_priority.check_stopped()  # checking one stored file can read it whole
                 key = row["object_key"]
                 if row["verify_local"]:
                     present = _verified_pool_bytes(vault, row["sha256"], row["size"])
@@ -5772,6 +5785,7 @@ def _physical_drain_census(vault: Path, conn: sqlite3.Connection, *,
     for (relative,) in conn.execute("SELECT binary_rel FROM media_cache c WHERE NOT EXISTS "
                                     "(SELECT 1 FROM drain_census d WHERE d.object_key = c.binary_rel) "
                                     "ORDER BY binary_rel"):
+        foreground_priority.check_stopped()
         if original_pool.is_canonical_member(relative) or _on_volume(vault, relative):
             continue
         try:
@@ -6051,6 +6065,7 @@ def _drain_pass(vault: Path, claimable: Callable[[], object | None] | None) -> t
     # SQLite scans the whole size tie for a tuple comparison. Seek inside the tie, then the next size.
     visited = 0
     while not frozen or visited < _EVICTION_BATCH:
+        foreground_priority.check_stopped()  # each round can fetch one whole original
         visited += 1
         with closing(ledger._connect(readonly=True)) as conn:
             usage = shutil.disk_usage(vault)

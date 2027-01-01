@@ -71,6 +71,16 @@ class _Part:
         return None if self.page is None else build.link_target(self.page).rpartition("/")[0]
 
 
+@dataclass(frozen=True, slots=True)
+class Chosen:
+    """A checked selection: the reference and the chosen id of each collection and skill, and the keys of each registry."""
+
+    collections: list[tuple[str, str]]
+    skills: list[tuple[str, str]]
+    vocabulary: Mapping[str, Sequence[str]]
+    capabilities: tuple[pack_format.Capability, ...]
+
+
 def export(
     root: Path, *, pack_id: str, version: str, title: str, description: str,
     collections: Sequence[str | Mapping[str, str]] = (), skills: Sequence[str | Mapping[str, str]] = (),
@@ -83,35 +93,15 @@ def export(
         raise PackError("PACK_SOURCE_NOT_ALLOWED", "a remote call cannot write to a path on the host.",
                         "Leave out the path and take the zip from the vault with the existing file download.")
     pack_format.check_identity(pack_id, version)
-    collection_items = _selection_list(collections, "collections")
-    skill_items = _selection_list(skills, "skills")
-    selected_vocabulary = {} if vocabulary is None else vocabulary
-    if not isinstance(selected_vocabulary, Mapping):
-        raise PackError("PACK_EXPORT_SELECTION_INVALID", "Vocabulary must be a mapping.",
-                        "Give each registry name a list of key strings.")
-    count = len(collection_items) + len(skill_items) + len(selected_vocabulary)
-    if not count:
-        raise PackError("PACK_EXPORT_EMPTY", "nothing is selected.", "Select at least one collection, skill or vocabulary key to export.")
-    pack_format.check_part_limit(count)
-    collection_parts = _selections(collection_items, "collections")
-    skill_parts = _selections(skill_items, "skills")
-    _check_vocabulary_selection(selected_vocabulary)
-    raw_capabilities = capabilities
-    if capabilities is None or isinstance(capabilities, tuple):
-        raw_capabilities = list(capabilities or ())
-    declared_capabilities = pack_format.parse_capabilities(raw_capabilities)
-    parts = [*_collections(root, collection_parts), *_skills(root, skill_parts), *_vocabulary(root, selected_vocabulary)]
-    _name_parts(parts)
-    pack_format.check_capability_skills(declared_capabilities, {part.id for part in parts if part.kind == pack_format.KIND_SKILL})
-    refused = _symbolise(root, parts)
-    manifest = _manifest(pack_id, version, title, description, parts, declared_capabilities)
-    findings = [*refused, *_vocabulary_findings(root, parts), *_checks(root, parts, manifest)]
+    selected = chosen(collections, skills, vocabulary, capabilities)
+    parts = [*_collections(root, selected.collections), *_skills(root, selected.skills), *_vocabulary(root, selected.vocabulary)]
+    manifest, findings = drafted(root, parts, pack_id, version, title, description, selected.capabilities)
     refusals = [item for item in findings if item.effect == REFUSED]
     if refusals:
         return _result(REFUSED_STATUS, findings, parts, (
             f"Nothing was written: {len(refusals)} finding{'s' if len(refusals) != 1 else ''} cannot travel in a pack. "
             "Fix each one named in refused, then export again."))
-    files = {pack_format.PACK_FILE: _dump(manifest).encode(), **{item.file: item.text.encode() for item in parts}}
+    files = written_files(manifest, parts)
     data = source.zip_bytes(files)
     # The importer's own reader is the last check: the pack that would be written is one that preview can read.
     pack_format.read_zip(data)
@@ -133,8 +123,51 @@ def export(
         "so check the pack before the user shares it."), files=files, written=written)
 
 
+def drafted(
+    root: Path, parts: list[_Part], pack_id: str, version: str, title: str, description: str,
+    capabilities: tuple[pack_format.Capability, ...], *, part_of: Callable[[str], str | None] | None = None,
+    name_check: Callable[[Path, list[Text]], export_checks.NameCheck] | None = None,
+) -> tuple[dict[str, Any], list[Finding]]:
+    """Write the text of each part. Return the manifest of the pack that the parts make, and what the checks find in it.
+
+    Without ``part_of`` and ``name_check`` the links and the names are read from the vault as it is now. The audit of an
+    earlier export gives its own (`save_audit_packs`).
+    """
+    _name_parts(parts)
+    pack_format.check_capability_skills(capabilities, {part.id for part in parts if part.kind == pack_format.KIND_SKILL})
+    refused = _symbolise(parts, part_of or _part_finder(root, parts))
+    manifest = _manifest(pack_id, version, title, description, parts, capabilities)
+    return manifest, [
+        *refused, *_vocabulary_findings(root, parts), *_checks(root, parts, manifest, name_check or export_checks.name_check)]
+
+
+def written_files(manifest: Mapping[str, Any], parts: Sequence[_Part]) -> dict[str, bytes]:
+    """The bytes of each file of the pack, by its name in the zip."""
+    return {pack_format.PACK_FILE: _dump(manifest).encode(), **{item.file: item.text.encode() for item in parts}}
+
+
 # --- reading the selection -------------------------------------------------------------------------------------------
 
+
+def chosen(collections: object, skills: object, vocabulary: object, capabilities: object) -> Chosen:
+    """The selection of a call, or the refusal of one that is empty, malformed or beyond the limits of a pack."""
+    collection_items = _selection_list(collections, "collections")
+    skill_items = _selection_list(skills, "skills")
+    selected_vocabulary = {} if vocabulary is None else vocabulary
+    if not isinstance(selected_vocabulary, Mapping):
+        raise PackError("PACK_EXPORT_SELECTION_INVALID", "Vocabulary must be a mapping.",
+                        "Give each registry name a list of key strings.")
+    count = len(collection_items) + len(skill_items) + len(selected_vocabulary)
+    if not count:
+        raise PackError("PACK_EXPORT_EMPTY", "nothing is selected.", "Select at least one collection, skill or vocabulary key to export.")
+    pack_format.check_part_limit(count)
+    collection_parts = _selections(collection_items, "collections")
+    skill_parts = _selections(skill_items, "skills")
+    _check_vocabulary_selection(selected_vocabulary)
+    raw_capabilities = capabilities
+    if capabilities is None or isinstance(capabilities, tuple):
+        raw_capabilities = list(capabilities or ())
+    return Chosen(collection_parts, skill_parts, selected_vocabulary, pack_format.parse_capabilities(raw_capabilities))
 
 def _selection_list(value: object, field: str) -> Sequence[object]:
     if value is None:
@@ -192,12 +225,16 @@ def _collections(root: Path, selected: Sequence[tuple[str, str]]) -> list[_Part]
         raise PackError("PACK_EXPORT_SELECTION_INVALID", f"{subject} could not be read for export.",
                         "Use the exact vault path of a readable manifest within the pack's file limit.") from error
     for (_, part_id), (manifest, text) in zip(selected, manifests, strict=True):
-        front, body, _block = yaml_text.frontmatter(text, strict=False)
-        # Whoever exports, a pack carries no SQL view: install refuses one, and its statement and read set can name
-        # what a collection the pack leaves out holds.
-        front = sql_views.without_sql_views(front)
-        found.append(_Part(part_id, pack_format.KIND_COLLECTION, manifest.title, front, body, manifest.path, manifest.collection_id, schema=manifest.schema))
+        found.append(collection_part(part_id, manifest, text))
     return found
+
+
+def collection_part(part_id: str, manifest: structured_collections.CollectionManifest, text: str) -> _Part:
+    front, body, _block = yaml_text.frontmatter(text, strict=False)
+    # Whoever exports, a pack carries no SQL view: install refuses one, and its statement and read set can name
+    # what a collection the pack leaves out holds.
+    front = sql_views.without_sql_views(front)
+    return _Part(part_id, pack_format.KIND_COLLECTION, manifest.title, front, body, manifest.path, manifest.collection_id, schema=manifest.schema)
 
 
 def _skills(root: Path, selected: Sequence[tuple[str, str]]) -> list[_Part]:
@@ -216,14 +253,19 @@ def _skills(root: Path, selected: Sequence[tuple[str, str]]) -> list[_Part]:
         except UnicodeDecodeError as error:
             raise PackError("PACK_EXPORT_SELECTION_INVALID", f"Skill selection {position} needs UTF-8 text.",
                             "Save the selected skill as UTF-8, then export again.") from error
-        front, body, _block = yaml_text.frontmatter(text, strict=False)
-        identity = next((memory_refs.normalize_id(front[key]) for key in memory_refs.IDENTITY_KEYS if key in front), None)
-        ref_identity = memory_refs.parse_memory_ref(vault.split_wikilink_target(reference)[0])
-        if ref_identity is not None and ref_identity != identity:
-            raise PackError("PACK_EXPORT_SELECTION_INVALID", f"Skill selection {position} no longer matches its reference.",
-                            "Select the skill by the exact vault path of its skill page.")
-        found.append(_Part(part_id, pack_format.KIND_SKILL, str(front.get("name") or ""), dict(front), body, page, identity))
+        found.append(skill_part(part_id, reference, page, text, position))
     return found
+
+
+def skill_part(part_id: str, reference: str, page: str, text: str, position: int) -> _Part:
+    """The part that the skill at ``page`` makes. ``position`` is its place in the caller's own list."""
+    front, body, _block = yaml_text.frontmatter(text, strict=False)
+    identity = next((memory_refs.normalize_id(front[key]) for key in memory_refs.IDENTITY_KEYS if key in front), None)
+    ref_identity = memory_refs.parse_memory_ref(vault.split_wikilink_target(reference)[0])
+    if ref_identity is not None and ref_identity != identity:
+        raise PackError("PACK_EXPORT_SELECTION_INVALID", f"Skill selection {position} no longer matches its reference.",
+                        "Select the skill by the exact vault path of its skill page.")
+    return _Part(part_id, pack_format.KIND_SKILL, str(front.get("name") or ""), dict(front), body, page, identity)
 
 
 # No file name: the reply hides the name of a withheld page, so this text would differ from the one for a missing page.
@@ -256,16 +298,20 @@ def _vocabulary(root: Path, selected: Mapping[str, Sequence[str]]) -> list[_Part
             raise PackError("PACK_EXPORT_SELECTION_INVALID", f"Vocabulary selection {registry_position} names an unknown registry.",
                             "Name a registry such as relations.") from error
         entries = registry.load(spec, root, authorize_overlay=authorize_overlay).entries
-        upserts = {}
-        for key_position, key in enumerate(keys, start=1):
-            entry = entries.get(key)
-            # A shipped key exists in every vault already, so a pack that carried it would only collide.
-            if entry is None or entry.origin != "vault" or entry.status != "active":
-                raise PackError("PACK_EXPORT_SELECTION_INVALID", f"Key {key_position} for the {name} registry is unavailable for export.",
-                                "Choose an active key added by this vault. Skip shipped keys.")
-            upserts[key] = {item: value for item, value in entry.as_dict().items() if item not in {"key", "status", "origin", "replaced_by"}}
-        found.append(_Part("", pack_format.KIND_VOCABULARY, name, registry=name, entries=upserts))
+        found.append(vocabulary_part(name, keys, entries))
     return found
+
+
+def vocabulary_part(name: str, keys: Sequence[str], entries: Mapping[str, registry.Entry]) -> _Part:
+    upserts = {}
+    for key_position, key in enumerate(keys, start=1):
+        entry = entries.get(key)
+        # A shipped key exists in every vault already, so a pack that carried it would only collide.
+        if entry is None or entry.origin != "vault" or entry.status != "active":
+            raise PackError("PACK_EXPORT_SELECTION_INVALID", f"Key {key_position} for the {name} registry is unavailable for export.",
+                            "Choose an active key added by this vault. Skip shipped keys.")
+        upserts[key] = {item: value for item, value in entry.as_dict().items() if item not in {"key", "status", "origin", "replaced_by"}}
+    return _Part("", pack_format.KIND_VOCABULARY, name, registry=name, entries=upserts)
 
 
 def _name_parts(parts: list[_Part]) -> None:
@@ -321,8 +367,8 @@ def _linked_reference_ids(parts: list[_Part]) -> Iterator[str]:
                 yield identity
 
 
-def _symbolise(root: Path, parts: list[_Part]) -> list[Finding]:
-    """Write each part's text with symbols for the selected parts; the findings are what names a part outside the selection."""
+def _part_finder(root: Path, parts: list[_Part]) -> Callable[[str], str | None]:
+    """What finds the id of the selected part that the page of a link names, in the vault as it is now."""
     by_identity = {part.identity: part.id for part in parts if part.identity}
     pages = {part.page: part for part in parts if part.page}
     try:
@@ -342,6 +388,13 @@ def _symbolise(root: Path, parts: list[_Part]) -> list[Finding]:
             target = owners[0] if len(owners) == 1 else None
         selected = pages.get(target) if target is not None else None
         return selected.id if selected is not None and (identity is None or identity == selected.identity) else None
+
+    return part_of
+
+
+def _symbolise(parts: list[_Part], part_of: Callable[[str], str | None]) -> list[Finding]:
+    """Write each part's text with symbols for the selected parts; the findings are what names a part outside the selection."""
+    by_identity = {part.identity: part.id for part in parts if part.identity}
 
     def identity_of(value: str) -> str | None:
         return by_identity.get(memory_refs.parse_memory_ref(value) or memory_refs.normalize_id(value) or "")
@@ -432,7 +485,9 @@ def _vocabulary_findings(root: Path, parts: list[_Part]) -> list[Finding]:
     return found
 
 
-def _checks(root: Path, parts: list[_Part], manifest: Mapping[str, Any]) -> list[Finding]:
+def _checks(
+    root: Path, parts: list[_Part], manifest: Mapping[str, Any], name_check: Callable[[Path, list[Text]], export_checks.NameCheck],
+) -> list[Finding]:
     texts = list(export_checks.frontmatter_texts(PACK_PART, manifest))
     found: list[Finding] = []
     for part in parts:
@@ -444,7 +499,7 @@ def _checks(root: Path, parts: list[_Part], manifest: Mapping[str, Any]) -> list
         texts.append(Text(part.id, "body", part.body))
         if part.kind == pack_format.KIND_COLLECTION:
             found += export_checks.view_literals(part.id, part.front)
-    names = export_checks.name_check(root, texts)
+    names = name_check(root, texts)
     found += export_checks.check_texts(root, texts, names)
     unchecked = export_checks.owner_unchecked(names)
     return [*found, *([unchecked] if unchecked else [])]

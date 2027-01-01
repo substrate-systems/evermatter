@@ -1958,8 +1958,9 @@ from a private copy of the held stage, outside the writer boundary. It removes
 the stage only when all three match, no SQLite companion exists, and the name
 still holds the same unchanged file. It then removes the empty workspace. Keep
 any other workspace, including an older SQLite journal, a substituted leaf, or a
-stage that does not open, for inspection. A copy cut short by a hard death is
-such a stage: it holds no committed metadata. The intent records the
+stage that does not open, for inspection. A copy cut short by a hard death
+before its commit has a blank first page and holds no store, so the next attempt
+removes it. The intent records the
 workspace's identity before the first scratch byte, and the stage's name
 carries the intent token. That tie does not prove the stage either. The
 workspace's name shows the token to any program that lists the vault, so a

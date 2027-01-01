@@ -25,7 +25,7 @@ The user asks to continue, resume or pick up a project, to recover prior state, 
 1. Call `recall_context(turn=<the request>)` unless this conversation already holds context for the subject. Follow its `next_action`. Check the `skills` that `recall_context` returned for an owner skill that covers this task. If one does, read it with `read_page` and follow its method through the steps below: it decides what to look at and where it goes.
 2. For a subject the packet does not cover, call `search_memory(query=..., detail="compact")`; use `search_memory(query=..., deep=true)` when several pages matter and the state needs synthesis.
 3. Read the pages that the packet or the hits point to with `read_page`, only where an excerpt is not enough.
-4. When the packet names an episode key (`ep-...`), read it with `inspect_memory(operation="episodes.inspect", arguments={"episode": "<ep- key>"})`; an episode is what the previous session decided and left open. Without a key, `search_memory` finds recorded recaps among the Sources; no other episode operation looks one up.
+4. When the packet names an episode key (`ep-...`), find its recap with `search_memory` and read it with `read_page`; an episode is what the previous session decided and left open.
 5. Read the open plan items with `query_plan_items()` and then `query_plan_items(collection=...)`, and observed outcomes with `query_records(collection=...)`, when the topic has them. All of these only read.
 6. Summarise the current state, the decisions already made, the blockers and the likely next actions.
 

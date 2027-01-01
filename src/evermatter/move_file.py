@@ -2731,6 +2731,11 @@ def _move_file_local(
             store_media.after_removal(vault_root, [moved_binary[0]])
             store_media.derive(vault_root, [moved_binary[1]])
 
+        from . import due_state
+
+        rewritten = (write.path.relative_to(vault_root).as_posix() for write in (*writes, *extra_writes))
+        due_state.refresh_placed_pages(vault_root, [old_rel, new_rel, *(paired_binary or ()), *rewritten])
+
         if log_plan.warning:
             warnings.append(log_plan.warning)
         return MoveFileResult(
