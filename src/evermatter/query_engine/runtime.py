@@ -287,6 +287,12 @@ def _larger_than_one_query() -> str:
             f'"analytics". {budget_advice.wider_rows()}')
 
 
+#: The way past a flat Records query that spent its time. It counts every match, so a lower limit saves little.
+RECORDS_SPENT = ('A lower limit saves little, because this query also counts every match. Filter on a field that fewer rows '
+                 'share, or, for a Records collection, send query {"version": 1, "select": ["<field>"], "page": {"limit": 20}}, '
+                 "which reads one page at a time.")
+
+
 def records_refusal(error: QueryError, deadline: Deadline, *,
                     rows_fit: bool | None = None) -> collections.CollectionError:
     """The refusal of a Records query that ``error`` stopped, the same on every route it takes.
@@ -303,6 +309,8 @@ def records_refusal(error: QueryError, deadline: Deadline, *,
             else _larger_than_one_query() if rows_fit is False
             else "This query needs more row visits than one Records query may make."
         )
+    elif error.code == "QUERY_TIMEOUT":
+        details["remediation"] = RECORDS_SPENT
     return collections.CollectionError(error.code, f"the records query stopped: {error.message}", details)
 
 

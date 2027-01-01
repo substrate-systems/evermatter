@@ -287,7 +287,7 @@ def _remedied(remediation: str):
     try:
         yield
     except collections.CollectionError as refusal:
-        if refusal.code == "QUERY_TIMEOUT" and not refusal.details.get("remediation"):
+        if refusal.code == "QUERY_TIMEOUT" and refusal.details.get("remediation") in (None, runtime.RECORDS_SPENT):
             refusal.details["remediation"] = remediation
         raise
 
