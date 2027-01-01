@@ -68,7 +68,7 @@ repeat that sentence.
 | 0 | The server took the file. Read the `outcome`: a request that answers 202 holds or keeps the file without saving it. |
 | 1 | The file is not kept, or the server refused it, or whether it was saved is not known yet. |
 | 2 | The block stopped before any byte moved: a value, the file, the private folder or a tool failed its check. |
-| 3 | `curl` could not reach Evermatter. Say so and try again later. |
+| 3 | `curl` could not reach Evermatter. Say so and try again later. When it fails every time, tell the person that the block does not read their `curl` settings file: a proxy or certificate that stands only there has to be set in the environment, as `https_proxy` or `CURL_CA_BUNDLE`. |
 | 4 | The server refused every route this upload has. Tell the person that this server cannot take a file this large yet. |
 | 5 | The run command found that the block differs from this text. Copy it again, once. |
 

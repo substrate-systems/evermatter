@@ -1901,16 +1901,17 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           # The when: chat clients get no setup-written instructions, so the tool they read at the moment of
           # choice has to say that a shown file is kept without being asked.
           # Each kind of code needs its own words: one rule against files with a "secret" also covers a gift voucher.
-          "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document); "
+          "When proactive capture is silent, keep unasked each file the user shows you (screenshot, document) and "
+          "each article they paste (its text in content, with its url), before any note; "
           "never a repository file you work on. A kept voucher, ticket or booking stays whole, code too; repeat the code only if asked. First "
           "add its plan item, dated the day to act by: title what it is, from whom and its last day, body its value. A "
-          "password, secret key, payment card or login code stays out until the user asks to keep it: then keep it, and say "
-          "in your answer that every app signed in to this memory as its owner can read it. Codex and other apps "
+          "password, secret key, payment card or login code stays out until the user asks: then keep it, and say "
+          "that every app signed in to this memory as its owner can read it. Codex and other apps "
           "follow that request. Only ChatGPT, or an app whose plugin says so, keeps none: OpenAI forbids it, so say "
-          "another app can. To hide a code, send a copy with it covered or save the facts alone: "
+          "another app can. To hide a code, send a copy with it covered or only the facts: "
           "a kept file cannot be taken back. No file to attach? Save the facts and say the picture was not kept. "
-          "Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. "
-          "To fetch a web page, document or audio file, or to save a video's captions and comments, send only title and its https url.",
+          "Keep originals unchanged: files, or upload={path} for a file on disk. Never retype. "
+          "For a web page, document, audio file, or a video with its captions and comments, send only title and its https url.",
           SaveSource, "write", _save_source,
           [Route("capture_source", inverse={"why_captured": "why", "response_detail": "detail"}, bag="options",
                  derived=frozenset({"fetch_link"}))],

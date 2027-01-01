@@ -380,7 +380,8 @@ Two consequences worth knowing as a user. **Confirm-required is not advice.**
 Deletion, restructure application, supersession, entity merge and a collection outside the automatic-creation bounds ask you every time,
 whatever your level; some of those are enforced by the server and some are the
 assistant honouring the contract, and the served envelope says which is which
-rather than implying a gate that is not there. **Nothing here adapts behind your
+rather than implying a gate that is not there. When you say yourself that something saved is wrong, and what is
+right, that is your yes, and the old line is replaced at once. **Nothing here adapts behind your
 back.** Three items of one family put down by hand earns one offer to quiet that
 family, once; declining it by saying nothing is durable, and nothing is ever
 quieted, loosened or tightened except by a decision you actually make.

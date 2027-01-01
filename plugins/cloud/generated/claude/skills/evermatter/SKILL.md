@@ -392,7 +392,9 @@ obtain the confirmation in the conversation, and the server-side gates still
 apply — deletion needs its explicit confirm, and the adoption apply surface
 commits only a plan that was previewed. Supersession has no
 server-side gate today; that is named future work, not an implied gate, so the
-confirmation is yours to obtain.
+confirmation is yours to obtain. When the person says that a saved line is wrong
+and what holds now, those words are the confirmation: replace it at once and say
+so. What you conclude yourself, from a source or a comparison, still needs a yes.
 
 `curation.work_item`, `curation.propose`, `curation.preview`, `curation.status` and `curation.propose_compensation` map to `structural_suggestions`; `off` still permits an explicit user request. `curation.relocate` maps to `structural_suggestions` too: it derives and seals the plan that moves or renames a set of pages, and answers with the grouped summary you preview, or with `preparing` when the same call must run again. `curation.apply`, `curation.resume` and `curation.apply_compensation` use `restructure_execution`: preview and confirm one immutable plan fingerprint, let each request run the steps its time allows, let resume continue that approval until the run ends, and confirm compensation separately.
 

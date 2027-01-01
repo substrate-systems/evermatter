@@ -10,8 +10,8 @@ need the applicable confirmation. A new entity after resolve-before-create follo
 Resolve entity candidates against the active entity registry and the selected knowledge packs.
 
 1. Call `inspect_memory(operation="connections.resolve_entity", arguments={"name": ...})` first.
-2. If one active page matches, use `edit_note` for a small stable-fact correction, or write the
-   relation that connects it.
+2. If one active page matches, replace a fact that changed with `add_observation` and `replaces`, fix a
+   slip such as a misspelt name with `edit_note`, or write the relation that connects it.
 3. If none matches, call `manage_memory(operation="connections.create_entity", arguments={"entity_type": ..., "name": ..., "summary": ...})`
    only when the identity is stable, and central or recurring, and useful beyond the current
    source. [Engagement](engagement.md) holds the eligibility rule.
@@ -496,7 +496,8 @@ scope limit or a named procedural hold.
 
 Ask for confirmation when the active authority or a named procedure requires it. Keep confirmation for
 restructure (including supersession, entity merge and substantial curation) and for accepting a queued
-relation. A permitted additive write needs no extra confirmation because it creates a note, an entity or a
+relation. A correction that the person states, with what holds now, is that confirmation
+([one claim](supersession.md#supersede-one-claim)). A permitted additive write needs no extra confirmation because it creates a note, an entity or a
 registry entry. Raw capture also follows the live authority: first-use labels can require registry writes.
 
 Ask about type, scope, domain, medium or page framing only when a material choice remains ambiguous after you

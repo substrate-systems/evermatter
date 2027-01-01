@@ -149,7 +149,8 @@ def _owner_actions(action_class: str) -> str:
 CONFIRM_REQUIRED: str = (
     "confirm-required: restructure application, out-of-bounds or Planning collection creation, supersession, "
     f"entity merge, deletion, {_owner_actions('restructure_execution')}. Deletion has a server confirm parameter; "
-    "adoption apply is preview-first; supersession has no server-side gate yet: future work. Additive owner "
+    "adoption apply is preview-first; supersession has no server-side gate yet: future work. "
+    "A correction that the person states, with what holds now, confirms its own supersession. Additive owner "
     f"promotions on v1: {_owner_actions('proactive_capture')}, bounded collection creation and added fields follow "
     "proactive_capture. Meaning, alias, deprecation and deletion edits stay restructure."
 )

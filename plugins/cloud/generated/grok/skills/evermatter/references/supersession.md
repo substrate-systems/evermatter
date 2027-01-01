@@ -7,8 +7,8 @@ engagement policy supplies the authority for that replacement; supersession is a
 
 Read the affected claims and their evidence before you choose the writer.
 
-- **Correct in place** when the page's subject and retrieval question still fit. Fix one claim with
-  `edit_note` on its unit, or add a corrective unit with `add_observation`
+- **Correct in place** when the page's subject and retrieval question still fit. Fix a slip that changes
+  no claim, such as a misspelt name, with `edit_note`, or add a corrective unit with `add_observation`
   ([writing](writing.md#correcting-existing-knowledge)). Guarded edits keep the earlier text:
   `read_page(page="<page>", part="history")` shows it. Never write a replacement page only to keep
   old wording.
@@ -82,6 +82,13 @@ A stale claim inside a page, an entity page included, supersedes at unit level w
    For a claim that is still plain list text, pass its exact text in `replaces`.
 3. Expect one new unit that supersedes the old one. The old unit's text stays, and recall, search
    and the graph follow the link.
+
+The new line replaces the whole item, so it repeats what stays true of it.
+
+When the person says that a saved line is wrong and what holds now, their words are the confirmation:
+replace it at once and say so in one line. Ask first when you conclude it yourself, from a source or a
+comparison. When they say only that a line no longer holds, record that with `assess_observation` and
+replace nothing.
 
 Name only a line that says what the person is talking about. They can report on something that no
 line holds, such as "your suggestion worked" when nobody saved the suggestion. Then save the report
