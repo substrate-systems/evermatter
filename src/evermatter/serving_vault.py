@@ -552,6 +552,7 @@ def drain_counts(vault_root: Path | str) -> tuple[int | None, Held]:
     drained. Media jobs count in neither: they are derived work, which the destination derives again (D12).
     """
     from . import import_filing, link_acquisition, upload_sessions, write_intake
+    from .collection_store import importer
     from .vault_store import mode
 
     vault = Path(vault_root)
@@ -564,6 +565,7 @@ def drain_counts(vault_root: Path | str) -> tuple[int | None, Held]:
         "kept_saves": saves[1],
         "import_stages": _guarded(lambda: import_filing.unfinished_count(vault)),
         "projection_intents": intents[1],
+        "running_imports": _guarded(lambda: importer.running_count(vault)),
     }
     return pending, held
 

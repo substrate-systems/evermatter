@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
 
-from . import activation_conventions, bm25, text_scripts
+from . import activation_conventions, bm25, text_scripts, unicode_forms
 from .record_words import RUN_CHARACTERS_PER_WORD
 
 MAX_CHARS = 300
@@ -37,11 +37,11 @@ def _folded(words: frozenset[str]) -> frozenset[str]:
 
 
 def fold(text: str) -> str:
-    text = unicodedata.normalize("NFKC", text.translate(_REMOVE)).casefold()
+    text = unicode_forms.normalize("NFKC", text.translate(_REMOVE)).casefold()
     if text.isascii():
         return text
-    return unicodedata.normalize("NFC", "".join(
-        c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c)))
+    return unicode_forms.normalize("NFC", "".join(
+        c for c in unicode_forms.normalize("NFD", text) if not unicodedata.combining(c)))
 
 
 def keys(text: str, stops: Collection[str]) -> tuple[str, ...]:

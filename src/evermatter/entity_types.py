@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -21,7 +20,7 @@ from typing import Any, TypeAlias
 
 import yaml
 
-from . import memory_refs, vault
+from . import memory_refs, unicode_forms, vault
 from .kbdir import managed_root
 from .vocabulary import registry as vocabulary_registry
 
@@ -1100,7 +1099,7 @@ def _parse_facets(
 
 
 def _safe_folder(value: str) -> bool:
-    cleaned = unicodedata.normalize("NFKC", value).strip()
+    cleaned = unicode_forms.normalize("NFKC", value).strip()
     device_name = cleaned.partition(".")[0].casefold()
     return bool(
         cleaned
