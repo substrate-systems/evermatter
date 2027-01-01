@@ -226,6 +226,8 @@ def test_two_open_chats_both_save_and_a_killed_one_leaves_the_vault_to_the_other
                 await first.finds(name)
 
     asyncio.run(exercise())
+    logs = [path for path in install.root.rglob("*") if path.is_file() and ".log" in path.name]
+    assert logs and not [path for path in logs if "carries no mark" in path.read_text(errors="replace")]
 
 
 # --- in this process -------------------------------------------------------------------------
