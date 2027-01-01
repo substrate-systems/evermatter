@@ -28,8 +28,8 @@ Only successful calls SHALL become events. `action` SHALL be `recalled` or `save
 Rows of one validated app ID, client family and action SHALL join the newest event of that key when they are at most 60 seconds older than its newest row.
 `items` SHALL be null when any joined row's count is unknown.
 A `recalled` row whose validated app ID is the one that the gateway names for the request that asks SHALL be no event and take no place in the list, and the list still accounts for it. That app's saves SHALL stay events.
-This holds for every app that asks: the settings page still lists the reads of every other app. A null app ID MUST match no row.
-The answer SHALL hold `own_reads_left_out: true` when such a row lies at or after `since`, and no such key otherwise. The key means that the list is complete except for the asking app's own reads.
+This holds for every app that asks: the answer that the settings page gets still lists the reads of every other app. A null app ID MUST match no row.
+The answer SHALL hold `own_reads_left_out: true` when such a row lies at or after `since`, and no such key otherwise. The key means that the list is complete from `since` on, except for the asking app's own reads.
 A client name MUST NOT decide this, because a caller chooses it and could hide its reads from the owner.
 `note_count` SHALL count every page saved in the Knowledge Base, sources, records and compiled notes alike, without navigation pages or collection manifests.
 `note_count` SHALL be null when any part of the Knowledge Base cannot be read, and MUST NOT be older than a committed write.

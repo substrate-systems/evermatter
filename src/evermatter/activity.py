@@ -7,9 +7,9 @@ times) and the count of saved pages. Unknown is a visible state: an event's `ite
 from which the event list accounts for every call. It never covers a row the
 reader could not read or the list could not show.
 
-The list shows what other apps did than the one that asks, so that app's own
-reads take no place in it: the owner's settings page makes them while the
-owner looks around. `own_reads_left_out` then says so. The Cloud gateway's
+The list leaves out what the asking app itself read, and keeps its saves: the
+owner's settings page reads while the owner looks around, and those reads
+would fill the list. `own_reads_left_out` then says so. The Cloud gateway's
 authenticated grant names the app, never the client name, which a caller
 chooses and could use to hide its reads from the owner.
 """

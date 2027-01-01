@@ -155,7 +155,7 @@ The actor ID is owner-private metadata and never enters principal resolution or 
 
 The settings page reads the memory while its owner looks around in it, with the same calls as an assistant.
 These reads filled the 20 places, and the website could remove them only after the cell had cut the list, which left it short.
-So the cell leaves out the reads of the grant that asks, before it counts places. It still accounts for these rows, so they never move `since`.
+So the cell leaves out the reads of the grant that asks, before it counts places. It still accounts for these rows, so `since` can be the time of one of them.
 The rule needs no knowledge of which app is the settings page, and a client name could not carry it: an app that took the page's name would hide its reads.
-An assistant that asks for the section misses its own reads too, which `own_reads_left_out` says; the settings page lists them.
+An assistant that asks for the section misses its own reads too, which `own_reads_left_out` says; the answer that the settings page gets lists them.
 The website keeps its own filter for an earlier grant of its own, such as the one before an account recovery.
