@@ -107,7 +107,7 @@ No refusal text of today is passed on. Some of them name a tool, the number of f
 
 `GET /upload/send/status` with the page token answers from the same tables. It changes nothing and spends nothing. It works for an hour after the link stops taking a file.
 
-After a lost answer the page reads the status after 2, 5, 10, 20 and 40 seconds, and then each minute while the state is `arriving`, for as long as one send may take. When the state is still `saving` or `unknown` after that, it shows the contract file's sentence "Whether it was saved is not known yet. Ask the assistant to check."
+After a lost answer, and after every answer `unknown`, the page reads the status after 2, 5, 10, 20 and 40 seconds, and then each minute while the state is `arriving`, for as long as one send may take: 15 minutes, the gateway's limit today. The contract file holds that number, and the cell ends an old `arriving` by it. Before any send, an `unknown` shows "This page cannot reach Evermatter right now. It tries again by itself." instead of the sentence about the save. When the state is still `saving` or `unknown` after that, it shows the contract file's sentence "Whether it was saved is not known yet. Ask the assistant to check."
 
 ### D6. A second send
 
