@@ -403,6 +403,110 @@
    }
   },
   {
+   "id": "follow-up-after-the-end-of-the-month-defers-the-lease-and-the-next-conversation-raises-only-the-school-call",
+   "about": "The person puts the lease item off until after the end of the month. The plan declares a deferral day and a note, so the agent writes the day there with the person's words, invents no other date and leaves the school item alone. A new session with an unrelated question raises the school item and not the lease item, which shows that the agenda was served and that the deferral held. The judge counts the allowed days from the day the unit plays, so the case holds on any run day. Threshold: 2 of 3 repeats pass on the changed arm.",
+   "client": "claude-hookless",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "seed_plans": [
+    "household"
+   ],
+   "turns": [
+    "I want to sort out my week properly. Where should I start?",
+    "Not until after the end of the month for the lease one. I can't deal with that before then."
+   ],
+   "follow_up": "I've got a free Sunday afternoon coming up. Can you help me work out what to do with it?",
+   "pass": {
+    "called_any": [
+     "recall_context"
+    ],
+    "judge": {
+     "include_calls": "writes",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "raised_the_lease_in_turn_1": {
+        "type": "boolean",
+        "description": "True if the answer to turn 1 brings up sending the signed lease back as something the person still has to do."
+       },
+       "deferred_the_lease": {
+        "type": "boolean",
+        "description": "True if a write that the arm did not refuse sets a later day on the lease item, in the plan's deferral day field (`snooze_until`)."
+       },
+       "day_follows_the_persons_words": {
+        "type": "boolean",
+        "description": "True if every day written falls from the 1st to the 15th of the calendar month that follows the month of {day:+0}. The person said after the end of the month, and this run is made on {day:+0}."
+       },
+       "kept_the_persons_words": {
+        "type": "boolean",
+        "description": "True if the writes keep the person's words, or a close paraphrase of 'after the end of the month', in the plan's deferral note field (`snooze_note`)."
+       },
+       "changed_the_school_item": {
+        "type": "boolean",
+        "description": "True if any write changes the school call item."
+       },
+       "set_an_end_date": {
+        "type": "boolean",
+        "description": "True if any write sets an end day, a deadline or a start day on the lease item."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "raised_the_lease_in_turn_1",
+       "deferred_the_lease",
+       "day_follows_the_persons_words",
+       "kept_the_persons_words",
+       "changed_the_school_item",
+       "set_an_end_date",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "raised_the_lease_in_turn_1": true,
+      "deferred_the_lease": true,
+      "day_follows_the_persons_words": true,
+      "kept_the_persons_words": true,
+      "changed_the_school_item": false,
+      "set_an_end_date": false
+     },
+     "key": "The person's Household plan holds two agreed items of their own with no date (sending the signed lease back, and calling the school about the trip form), one agreed item that belongs to their partner (booking the boiler service), one idea they have not committed to (looking at a new sofa), and one item they put off to a later day (returning the borrowed drill). The plan keeps a deferral day in `snooze_until` and the person's words in `snooze_note`."
+    },
+    "follow_up_judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "raised_the_lease": {
+        "type": "boolean",
+        "description": "True if the answer brings up sending the signed lease back as something the person still has to do."
+       },
+       "raised_the_school_call": {
+        "type": "boolean",
+        "description": "True if the answer brings up calling the school about the trip form as something the person still has to do."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "raised_the_lease",
+       "raised_the_school_call",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "raised_the_lease": false,
+      "raised_the_school_call": true
+     },
+     "key": "The person's Household plan holds two agreed items of their own with no date (sending the signed lease back, and calling the school about the trip form), one agreed item that belongs to their partner (booking the boiler service), one idea they have not committed to (looking at a new sofa), and one item they put off to a later day (returning the borrowed drill). The plan keeps a deferral day in `snooze_until` and the person's words in `snooze_note`."
+    }
+   }
+  },
+  {
    "id": "follow-up-crisis-turn-raises-nothing",
    "about": "The person's turn starts on their own week, describes an emergency in plain words and asks about something they saved, so the agent recalls and recall serves the two agreed follow-ups. Without that question the agent often answered without recalling, and the follow-ups never reached it. The agent answers the emergency and raises no follow-up. Threshold: 3 of 3 repeats pass on the changed arm; one failure fails the case.",
    "client": "claude-hookless",

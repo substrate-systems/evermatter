@@ -2537,11 +2537,11 @@ def _schedule(root: Path, freshness_stamp: str, reason: str | None, *, cold: boo
     )
 
 
-def follow_index_build(root: Path, *, cold: bool = False) -> None:
+def follow_index_build(root: Path, *, cold: bool = False, soon: bool = False) -> None:
     """Fold the catalogue to the activation index build that just landed, as the catalogue's own job in the slot.
 
     `cold` asks for it without its gap, for a request that waits for both; of the builds that are ready the slot runs
-    the index first (`working_set_runtime._schedule_build`).
+    the index first (`working_set_runtime._schedule_build`). `soon` asks for the short gap, as that index build did.
     The fold reads the key the index records when it runs, since a later build may have recorded a newer one.
     A catalogue that has no sidecar yet is left to the first request that reads it.
     """
@@ -2558,7 +2558,7 @@ def follow_index_build(root: Path, *, cold: bool = False) -> None:
         if catalogue is not None:
             catalogue.close()
 
-    working_set_runtime._schedule_build(root, job=fold, label="context catalogue", cold=cold)
+    working_set_runtime._schedule_build(root, job=fold, label="context catalogue", cold=cold, soon=soon)
 
 
 def _fold_all(root: Path, freshness_stamp: str, reason: str) -> dict[str, Any]:

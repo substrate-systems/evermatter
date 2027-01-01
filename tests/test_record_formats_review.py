@@ -58,7 +58,7 @@ def test_markdown_items_hides_candidates_from_public_caps_but_keeps_authorized_i
     assert second.snapshot != first.snapshot
 
     (events / "authorized.bin").write_bytes(b"public")
-    with pytest.raises(collections.CollectionError, match="too many item files"):
+    with pytest.raises(collections.CollectionError, match="RECORD_ITEM_LIMIT"):
         record_formats.load_adapter(tmp_path, manifest, authorize_path=authorized).read()
 
 
@@ -69,7 +69,7 @@ def test_markdown_items_raw_ceiling_is_independent_of_public_file_cap(
     manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
     monkeypatch.setattr(record_formats, "_MAX_RAW_ITEM_ENTRIES", 2)
 
-    with pytest.raises(collections.CollectionError, match="too many item entries"):
+    with pytest.raises(collections.CollectionError, match="RECORD_ITEM_LIMIT"):
         record_formats.load_adapter(
             tmp_path, manifest, authorize_path=lambda path: path == manifest.storage.source
         ).read()

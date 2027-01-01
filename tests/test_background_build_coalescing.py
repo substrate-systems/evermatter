@@ -76,6 +76,51 @@ def test_a_burst_of_triggers_runs_one_build_per_window(tmp_path: Path, builds) -
     assert min(gaps) >= 0.9 * WINDOW, gaps
 
 
+def test_builds_that_were_asked_for_soon_keep_the_short_gap_and_leave_the_others_their_own(
+    tmp_path: Path, builds, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Many new collections in a row: a build each would hold the interpreter lock while recalls come."""
+    builds(300, tmp_path)
+    monkeypatch.setattr(working_set_runtime, "SOON_COALESCE_SECONDS", WINDOW)
+    runs: list[float] = []
+    told_to_end: list[bool] = []
+
+    def job() -> None:
+        runs.append(time.monotonic())
+        time.sleep(0.05)  # triggers come while the build runs, too
+        told_to_end.append(working_set_runtime._RUNNING[tmp_path.absolute()].awaited.is_set())
+
+    def other() -> None:
+        pass
+
+    started, asked = time.monotonic(), 0
+    while time.monotonic() - started < 2.5 * WINDOW:
+        working_set_runtime._schedule_build(tmp_path, job=job, label="burst", soon=True)
+        working_set_runtime._schedule_build(tmp_path, job=other, label="sibling", soon=True)
+        asked += 1
+        time.sleep(0.005)
+    working_set_runtime.join_builds(tmp_path)
+
+    burst = len(runs)
+    assert 2 <= burst < asked
+    gaps = [later - earlier for earlier, later in pairwise(runs)]
+    assert min(gaps) >= 0.9 * WINDOW, gaps
+    assert not any(told_to_end), "only a build that a request waits for makes a running one give way"
+
+    working_set_runtime._schedule_build(tmp_path, job=job, label="burst")
+    time.sleep(2 * WINDOW)
+    assert len(runs) == burst, "a save of rows after them waits out the whole gap"
+    working_set_runtime._schedule_build(tmp_path, job=job, label="burst", soon=True)
+    working_set_runtime.join_builds(tmp_path)
+    assert len(runs) == burst + 1, "a new collection wakes the build that waits for the whole gap"
+    working_set_runtime._schedule_build(tmp_path, job=job, label="burst", soon=True)
+    working_set_runtime._schedule_build(tmp_path, job=job, label="burst")
+    deadline = time.monotonic() + 30
+    while len(runs) < burst + 2 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert len(runs) == burst + 2, "a later trigger that can wait, as a new link graph's, does not take back the short gap"
+
+
 def test_stopping_the_runtime_ends_a_build_that_waits_out_its_window(tmp_path: Path, builds) -> None:
     builds(60, tmp_path)
     stop = threading.Event()
@@ -492,6 +537,37 @@ def test_a_map_refresh_that_finds_the_index_behind_is_published_after_the_index_
         held = context_views._OWNER_MAPS.get(family)
     assert held is not None
     assert held[1].freshness_key == key
+
+
+def test_a_map_owed_from_before_an_index_build_is_built_at_the_key_of_that_build(
+    served, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request owed its map at the key it read, and the index build that followed recorded a newer one.
+
+    The pass took the newer index for a stale one: it skipped, and had the index built again to record the older key.
+    """
+    root, call = served
+    with context_views._OWNER_MAPS_LOCK:
+        family, asker = next((f, a) for f, a in context_views._ASKERS.items() if f[0] == root.absolute())
+    older = working_set_runtime._live_stamp(root)
+    _bake(call, "2026-03-02")
+    working_set_runtime.join_builds(root)
+    newer = working_set_runtime._live_stamp(root)
+    assert newer != older
+    with context_views._OWNER_MAPS_LOCK:
+        context_views._OWNER_MAPS.clear()
+    context_views._owe(family, asker, older)
+    built: list[str] = []
+    monkeypatch.setattr(working_set_runtime, "_warm_index", lambda _root, stamp, _stop: built.append(stamp) is None)
+
+    context_views.follow_index_build(root)
+    working_set_runtime.join_builds(root)
+
+    assert built == [], "the index was current"
+    with context_views._OWNER_MAPS_LOCK:
+        held = context_views._OWNER_MAPS.get(family)
+    assert held is not None and held[1].freshness_key == newer
+    assert working_set_index.WorkingSetIndex(root).freshness_stamp() == newer
 
 
 def test_a_map_pass_a_request_cancels_publishes_the_map_on_the_next_pass(

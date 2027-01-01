@@ -4430,7 +4430,7 @@ class StoreServer:
             # The audit log owes the embeddings; this only ends the drain's idle wait.
             semantic_drain.signal(self.root)
             derivation.fold_skills(self.root, paths)
-            working_set_runtime.schedule_after_write(self.root)
+            working_set_runtime.schedule_after_write(self.root, soon=working_set_runtime.names_collection(paths))
         except Exception:  # noqa: BLE001 - the commit stands, and each consumer finds it at its own next pass
             logger.warning("the save core's commits could not be followed on the store thread", exc_info=True)
 

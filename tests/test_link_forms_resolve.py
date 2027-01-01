@@ -70,7 +70,8 @@ def test_a_link_to_a_file_is_kept_as_written_without_a_warning(world, link):
 
 
 @pytest.mark.parametrize("link", ["Knowledge Base/Evidence/scan.pdf", "Evidence/scan.pdf", "[[Evidence/scan.pdf]]",
-                                  "[[Evidence/scan.pdf|the receipt]]", "[[scan.pdf]]", "scan.pdf"])
+                                  "[[Evidence/scan.pdf|the receipt]]", "[[scan.pdf]]", "scan.pdf",
+                                  "exomem://vault/Knowledge%20Base/Evidence/scan.pdf"])
 def test_a_link_to_a_captured_file_stores_the_ref_of_its_page(world, link):
     """The page beside the file holds the identity, so the link still opens after both move."""
     file = world.root / "Knowledge Base/Evidence/scan.pdf"

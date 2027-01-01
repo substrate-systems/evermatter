@@ -885,7 +885,8 @@ class CollectionWriter:
         return {"links": reference_report.check_links(self.root, self.handle.path, visible.collection_id,
                                                               handle=self.handle)}
 
-    def inspect_collection(self, collection, *, facade_profile: str | None = None) -> dict[str, Any]:
+    def inspect_collection(self, collection, *, facade_profile: str | None = None,
+                           continuation: str | None = None) -> dict[str, Any]:
         """Report the dark writer's canonical state without publishing or repairing.
 
         This preview contract supports guard refresh and writer wire goldens.
@@ -893,7 +894,8 @@ class CollectionWriter:
         """
         # ``read_snapshot`` joins the transaction a snapshot read already opened, as every other read here does.
         with self.read_snapshot():
-            result, selection = self._inspect_collection(collection, facade_profile=facade_profile)
+            result, selection = self._inspect_collection(
+                collection, facade_profile=facade_profile, continuation=continuation)
             operation = self._operation
             from .field_admission import public_basis
 
@@ -918,7 +920,8 @@ class CollectionWriter:
             result["governance"] = {"notices": notices}
         return governance._seal_inspection_projection(result, evidence)
 
-    def _inspect_collection(self, collection, *, facade_profile: str | None = None) -> tuple[dict[str, Any], governance._ReleaseSelection]:
+    def _inspect_collection(self, collection, *, facade_profile: str | None = None,
+                            continuation: str | None = None) -> tuple[dict[str, Any], governance._ReleaseSelection]:
         from .. import due_state, record_governance
 
         row, manifest, declared = self._collection(
@@ -1116,8 +1119,10 @@ class CollectionWriter:
             payload["contract"]["item_keys"] = collections.item_key_contract(manifest)
             payload["derived_rows"] = derived_rows.rebuild_status(self.connection, self.handle.path,
                                                                   manifest.collection_id)
-        if release is None and (manifest.item_presentation or manifest.record_presentation or manifest.item_filename):
-            payload["presentation"] = record_governance._presentation_inspection(inspection.presentation, manifest)
+        if continuation is not None or release is None and (
+                manifest.item_presentation or manifest.record_presentation or manifest.item_filename):
+            payload["presentation"] = record_governance._presentation_inspection(
+                inspection.presentation, manifest, continuation=continuation)
         if declared.kind == "intended" and facade_profile != "records":
             payload["contract"].pop("plans")
             payload["contract"].pop("claims", None)

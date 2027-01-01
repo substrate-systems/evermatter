@@ -103,6 +103,10 @@ WARM_COALESCE_MAX_SECONDS = 300.0
 #: trails a save by a gap anyway, so giving way costs its owner at most one more, and requests that never stop meet a
 #: build that keeps the slot at most once per gap. Not the configured gap: 0 there would mean that no build gives way.
 GIVE_WAY_SECONDS = WARM_COALESCE_SECONDS
+#: The gap of a build that brings a collection's declaration to recall (`names_collection`), when the one above is longer.
+#: A person asks about a list right after it was made. Not 0: many new lists in a row would then build back to back,
+#: and each Python build holds the interpreter lock that recalls need.
+SOON_COALESCE_SECONDS = 2.5
 
 
 def warm_coalesce_seconds() -> float:
@@ -391,6 +395,8 @@ class _Pending:
     since: float
     #: When the first cold trigger came, or None while no trigger was cold.
     cold_since: float | None
+    #: When the first trigger came that asks for the short gap (`SOON_COALESCE_SECONDS`), or None while none did.
+    soon_since: float | None = None
     #: Whether a trigger was a committed write's (`schedule_after_write`), or came for a change that moves no key: the
     #: build records the key it reads at start.
     live: bool = False
@@ -3131,11 +3137,22 @@ def join_builds(vault_root: Path) -> None:
         thread.join()
 
 
-def schedule_after_write(vault_root: Path) -> None:
+def names_collection(paths: Iterable[str | Path]) -> bool:
+    """Whether these pages hold a collection's declaration, which is what recall lists it from.
+
+    In a vault of files a save of rows writes the declaration again, so there a caller gives only the new pages.
+    """
+    from .structured_collections import MANIFEST_FILENAME
+
+    return any(Path(path).name == MANIFEST_FILENAME for path in paths)
+
+
+def schedule_after_write(vault_root: Path, *, soon: bool = False) -> None:
     """Bring the activation index, then the context catalogue and the owner map, to a write that committed.
 
     Without it only a recall that finds them behind asks for that build, and that recall is answered from the
-    state before the write. The build keeps its gap, so a burst of writes folds into one build per gap. Inside
+    state before the write. The build keeps its gap, so a burst of writes folds into one build per gap; with
+    `soon`, for a write that brings a collection (`names_collection`), it and what follows it keep only the short one. Inside
     a mutation it is scheduled once the terminal is durable, as the skill fold is. An unmanaged runtime has no
     background slot: its next request updates inline. Never fails the write.
     """
@@ -3147,7 +3164,7 @@ def schedule_after_write(vault_root: Path) -> None:
 
     def schedule() -> None:
         try:
-            _schedule_build(root, live=True)
+            _schedule_build(root, live=True, soon=soon)
         except Exception:  # noqa: BLE001 - the write is already committed; a request schedules the build instead
             log.warning("activation index build after a write could not be scheduled", exc_info=True)
 
@@ -3202,15 +3219,15 @@ def _live_stamp(root: Path) -> str:
     return stamp
 
 
-def _follow_index_build(root: Path) -> None:
-    """Schedule what mirrors the index once its build lands: the catalogue fold and the owner maps."""
+def _follow_index_build(root: Path, *, soon: bool = False) -> None:
+    """Schedule what mirrors the index once its build lands: the catalogue fold and the owner maps, `soon` as it was."""
     if not _managed():
         return
     try:
         # Imported here: both modules import this one, and only their own jobs know what they mirror.
         from . import context_views
 
-        context_views.follow_index_build(root)
+        context_views.follow_index_build(root, soon=soon)
     except Exception:  # noqa: BLE001 - a request schedules them instead when it finds them behind
         log.warning("context builds after the activation index could not be scheduled", exc_info=True)
 
@@ -3233,8 +3250,11 @@ _INDEX_LABEL = "activation index"
 
 
 def _ready_at(entry: _Pending, ended: float | None, gap: float) -> float:
-    """When a pending build may start: a gap after its own job's last build ended, and at once when cold."""
+    """When a pending build may start: a gap after its own job's last build ended, the short gap when it was asked for
+    soon, and at once when cold."""
     ready = entry.since if ended is None else max(entry.since, ended + gap)
+    if entry.soon_since is not None and ended is not None:
+        ready = min(ready, max(entry.soon_since, ended + SOON_COALESCE_SECONDS))
     return ready if entry.cold_since is None else min(ready, entry.cold_since)
 
 
@@ -3266,6 +3286,7 @@ def _schedule_build(
     cold: bool = False,
     triggered_at: float | None = None,
     live: bool = False,
+    soon: bool = False,
 ) -> None:
     """Run a cold or stale build away from the request thread, in the vault's one background slot.
 
@@ -3289,7 +3310,10 @@ def _schedule_build(
     anchors, a catalogue never built, a map never published, or a restricted
     caller that would answer warming. Any other build is ready once
     `warm_coalesce_seconds()` has passed since its own job's last build ended,
-    so a burst of saves folds into one build per gap. The cost is freshness,
+    so a burst of saves folds into one build per gap. A `soon` trigger, for a
+    save that brought a collection's declaration, waits only for
+    `SOON_COALESCE_SECONDS` of that gap. Unlike a cold one it makes no running
+    build give way. The cost is freshness,
     not answers: requests keep serving what is stored and mark it stale. A
     save therefore reaches what a job serves within the rest of that job's
     running build, its gap, the build holding the slot when the gap ends, one
@@ -3350,6 +3374,7 @@ def _schedule_build(
             stamp_at=at if newer else (prior.stamp_at if prior is not None else 0.0),
             since=prior.since if prior is not None else now,
             cold_since=prior.cold_since if prior is not None and prior.cold_since is not None else (now if cold else None),
+            soon_since=prior.soon_since if prior is not None and prior.soon_since is not None else (now if soon else None),
             live=live or (prior is not None and prior.live),
         )
         running = _RUNNING.get(root)
@@ -3461,7 +3486,7 @@ def _run_slot(root: Path) -> None:
                 _BUILD_RECORD.succeeded(root, job=label)
                 outcome = "done"
                 if entry.job is None:
-                    _follow_index_build(root)
+                    _follow_index_build(root, soon=entry.soon_since is not None)
             except foreground_priority.BulkCancelled as ended_early:
                 _BUILD_RECORD.ended(root)
                 outcome = "gave way" if isinstance(ended_early, foreground_priority.GaveWay) else "cancelled"
@@ -3477,7 +3502,8 @@ def _run_slot(root: Path) -> None:
                     jobs = _PENDING.setdefault(root, {})
                     newer = jobs.get(label)
                     jobs[label] = replace(
-                        newer or entry, since=entry.since, cold_since=None if newer is None else newer.cold_since)
+                        newer or entry, since=entry.since, cold_since=None if newer is None else newer.cold_since,
+                        soon_since=newer.soon_since if newer is not None and entry.soon_since is None else entry.soon_since)
                 else:
                     _JOB_ENDS.setdefault(root, {})[label] = ended
             # What a save waits for before a recall reads it from this job. The gap bounds the number of lines.

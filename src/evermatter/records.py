@@ -34,7 +34,12 @@ from . import (
 )
 from . import structured_collections as collections
 from .collection_profiles import profile_for
-from .collection_store import link_declarations, reference_declarations, unit_declarations
+from .collection_store import (
+    import_operation,
+    link_declarations,
+    reference_declarations,
+    unit_declarations,
+)
 from .kbdir import managed_join
 
 log = logging.getLogger(__name__)
@@ -88,7 +93,7 @@ _EXPORT_CHECKPOINT_DOMAIN = b"exomem-collection-store-export-checkpoint:v1\0"
 #: Identity stand-in for the pre-commit round-trip probe. The probe proves the
 #: caller's values survive serialization; the real key is assigned later and is
 #: never what the comparison looks at.
-_ROUND_TRIP_PROBE_KEY = "00000000-0000-4000-8000-000000000000"
+_ROUND_TRIP_PROBE_KEY = record_formats.PROBE_ITEM_KEY
 _MAX_RECEIVED_KEY_CHARS = 256
 _HELD_TYPE = record_formats.HELD_TYPE
 _HELD_DIRECTORY = "Held"
@@ -386,7 +391,7 @@ def append_record(
                 "UNREPRESENTABLE_RECORD_BODY", "markdown-log storage cannot represent item bodies"
             )
         try:
-            values = _validate_values(manifest, item)
+            values = _validate_file_values(manifest, item)
         except collections.CollectionError as error:
             raise _hold_refusal(
                 root,
@@ -529,7 +534,7 @@ def append_record(
                 "RECORD_ID_CONFLICT", "record ID already has different data"
             )
         if manifest.storage.strategy == "markdown-items":
-            _require_item_room(snapshot, 1)
+            _require_item_room(root, snapshot, 1)
         audit_correlation = _transition_id()
         after_manifest_text = record_formats.render_manifest_audit_head(
             manifest_text, audit_correlation, semantic_profile=manifest.semantic_profile
@@ -1614,6 +1619,7 @@ def bulk_upsert_records(
                     continue
                 source_rel, source_guard_row = resolved.path, resolved.guard
                 values = _bulk_row_values(manifest, raw["item"], source_rel, root=root)
+                _require_readable_row(manifest, values)
             except collections.CollectionError as error:
                 outcomes.append(_bulk_error_row(index, error))
                 continue
@@ -1738,7 +1744,7 @@ def bulk_upsert_records(
 
         inserts = sum(1 for plan in plans if plan.kind == "insert")
         if not is_log:
-            _require_item_room(snapshot, inserts)
+            _require_item_room(root, snapshot, inserts)
         used, depth_known = _bulk_used_depth(root, manifest)
         if not depth_known:
             # The history hit a read ceiling or a malformed line: the depth cannot be
@@ -2102,7 +2108,7 @@ def _file_update_target(
 
 def _validate_append_values(manifest, values, *, hold) -> collections.CollectionError | None:
     try:
-        _validate_values(manifest, values)
+        _validate_file_values(manifest, values)
     except collections.CollectionError as error:
         if not _holding_enabled(manifest, hold) or error.code not in _CANDIDATE_CONTENT_CODES:
             raise
@@ -2154,7 +2160,7 @@ def file_save_value_refusal(root, manifest, action, arguments, *, declared=None)
         _refuse_excluded_authored_names(values)
         _validate_append_body(manifest, _resumed_body(resumed, body))
         try:
-            _validate_values(manifest, values)
+            _validate_file_values(manifest, values)
         except collections.CollectionError as error:
             return error
         return None
@@ -2178,7 +2184,7 @@ def file_save_value_refusal(root, manifest, action, arguments, *, declared=None)
     target = _file_update_target(root, stored, key, changes, deleted,
                                  arguments.get("expected_container_hash"), arguments.get("expected_item_version"))
     try:
-        _validate_values(manifest, target.values, written=target.changes)
+        _validate_file_values(manifest, target.values, written=target.changes)
     except collections.CollectionError as error:
         return error
     return None
@@ -2264,7 +2270,7 @@ def update_record(
         source_guard, current_hash = target.source_guard, target.source_hash
         merged = target.values
         try:
-            values = _validate_values(manifest, merged, written=changes)
+            values = _validate_file_values(manifest, merged, written=changes)
         except collections.CollectionError as error:
             raise _hold_refusal(
                 root,
@@ -4974,6 +4980,47 @@ def _validate_values(
     return value
 
 
+def _validate_file_values(
+    manifest: collections.CollectionManifest, item: Mapping[str, Any], *, written: Collection[str] | None = None
+) -> dict[str, Any]:
+    """`_validate_values` for a row whose file is its only copy, which must also read back from that file."""
+    values = _validate_values(manifest, item, written=written)
+    _require_readable_row(manifest, values)
+    return values
+
+
+def _require_readable_row(manifest: collections.CollectionManifest, values: Mapping[str, Any]) -> None:
+    """Refuse a row that the reader of its log file would not find, before anything is written.
+
+    Values that are fine one by one can still meet a sign of the heading grammar where they join. The file would hold a
+    heading that is no record: its row is missing from every read, or the file no longer parses and refuses every later
+    save. A store keeps the row itself, so its saves do not ask this.
+    """
+    if manifest.storage.strategy != "markdown-log" or record_formats.log_row_is_readable(manifest, values):
+        return
+    tokens = record_formats.log_grammar_tokens(manifest)
+    plain = {**dict.fromkeys(tokens.heading_string_fields, "x"), **({tokens.note_field: None} if tokens.note_field else {})}
+    at_fault: list[str] = []
+    if record_formats.log_row_is_readable(manifest, {**values, **plain}):
+        # A field is at fault when its own value breaks the row among plain ones; else two of them break it together.
+        at_fault = [name for name in plain if not record_formats.log_row_is_readable(
+            manifest, {**values, **plain, name: values.get(name)})]
+        at_fault = at_fault or [name for name, value in plain.items() if record_formats.log_row_is_readable(
+            manifest, {**values, name: value})][:1]
+    signs = ", ".join(repr(sign) for sign in (tokens.separator, tokens.note_open, tokens.note_close) if sign)
+    if at_fault:
+        issues = [_Issue(
+            field=name, code="UNREPRESENTABLE_RECORD_VALUE", received=_value_class(values.get(name)),
+            reason=f"the row could not be read back from its log with this {name!r}: give one that is more than spaces "
+                   f"and holds no sign of the heading at its start or end ({signs})") for name in at_fault]
+    else:
+        issues = [_Issue(
+            field="", code="UNREPRESENTABLE_RECORD_VALUE", received=_value_class(values), scope="frontmatter",
+            reason="the row could not be read back from its log: its heading and child rows do not give every value that "
+                   "the schema requires, or one of them has no form that the heading's format reads")]
+    raise _issue_refusal(issues)
+
+
 @dataclass(frozen=True, slots=True)
 class _Issue:
     """One field-addressed validation failure."""
@@ -6331,7 +6378,7 @@ def _presentation_relationship_resolver(
     )
 
 
-def _require_item_room(snapshot: record_formats.AdapterSnapshot, adding: int) -> None:
+def _require_item_room(root: Path, snapshot: record_formats.AdapterSnapshot, adding: int) -> None:
     """Refuse new item files that the reader would refuse afterwards, and with them every row of the collection.
 
     The reader counts each file and folder below the item folder, so files that are no rows count too."""
@@ -6340,7 +6387,8 @@ def _require_item_room(snapshot: record_formats.AdapterSnapshot, adding: int) ->
         raise collections.CollectionError(
             "COLLECTION_ITEM_LIMIT",
             f"the collection's folder would hold more than {record_formats._MAX_ITEM_FILES} files and folders, and nothing was saved; "
-            "add these rows to a new collection, or take files that are no rows out of the folder",
+            "add these rows to a new collection, or take files that are no rows out of the folder, or have the owner move "
+            f"the collection into the collection store, which holds more rows: {import_operation.route(root)}",
             {"items": entries, "adding": adding, "maximum": record_formats._MAX_ITEM_FILES},
         )
 

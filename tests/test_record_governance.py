@@ -2381,7 +2381,40 @@ def test_a_link_filter_after_a_walk_cut_short_by_its_cap_is_refused_instead_of_m
 
     assert refused.value.code == "LINK_INDEX_INCOMPLETE"
     assert "retry_after_ms" not in (refused.value.details or {})  # a retry would meet the same cap
+    assert "1 page" in json.dumps(refused.value.as_public_dict())
     assert list(rows["unresolved_links"]) == ["asset", "receipt"]
+
+
+@pytest.mark.parametrize("restricted", [False, True], ids=["owner", "restricted-caller"])
+def test_a_link_filter_after_a_walk_cut_short_gets_the_index_on_its_retry(
+    tmp_path: Path, corpus_cache_on: None, monkeypatch: pytest.MonkeyPatch, restricted: bool
+) -> None:
+    """The cap bounds what one caller's walk costs, so the walk stops there and asks for the published index.
+
+    The refusal says to wait, the same query answers once the one build is done, and repeating it while the
+    build runs starts no second one: a caller that repeats a refused query cannot buy more work with it."""
+    manifest = _empty_columns_fixture(tmp_path)
+    (tmp_path / "Knowledge Base" / "Vehicle.md").write_text("# Vehicle\n", encoding="utf-8")
+    cap = "_PUBLIC_LINK_INDEX_RAW_CANDIDATES" if restricted else "_INTERNAL_LINK_INDEX_RAW_CANDIDATES"
+    monkeypatch.setattr(record_governance, cap, 1)
+    freshness.rebaseline(tmp_path)
+    monkeypatch.setattr(semantic_contract, "link_corpus_coming", lambda *_args: False)  # the query walks first
+    builds, build = [], semantic_contract.warm_corpus_context
+    monkeypatch.setattr(semantic_contract, "warm_corpus_context", lambda root: builds.append(root) or build(root))
+    who = RequestPrincipal(audience_id=EXTERNAL, surface="mcp") if restricted else owner_principal(surface="mcp")
+    query = {"collection": manifest.path, "filters": [{"column": "asset", "op": "eq", "value": "[[Vehicle]]"}]}
+
+    with held_link_index_warm(monkeypatch):
+        for _ in range(3):
+            with request_scope(who), pytest.raises(OpError) as refused:
+                record_memory.record_memory(tmp_path, "query", **query)
+            assert refused.value.code == "LINK_INDEX_WARMING"
+            assert refused.value.details["retry_after_ms"] > 0
+    with request_scope(who):
+        answered = record_memory.record_memory(tmp_path, "query", **query)
+
+    assert [row["asset"] for row in answered["rows"]] == ["[[Vehicle]]"]
+    assert len(builds) == 1
 
 
 def test_a_walk_cut_short_refuses_a_selection_only_on_a_link_field_that_lost_a_value(
@@ -2645,8 +2678,6 @@ def test_current_state_shape_still_takes_the_late_projection_path(tmp_path: Path
         columns=None,
         sort_by="occurred_on",
         date_column=None,
-        date_from=None,
-        date_to=None,
         aggregate=None,
         expand_children=False,
         expand_child=None,

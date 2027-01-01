@@ -865,8 +865,19 @@ A memory reference whose owner an unpublished outside edit may have changed SHAL
 - **WHEN** no corpus generation can be borrowed and none is coming, as with the corpus cache off, background warms off, or vault change events that are not live
 - **THEN** the projector runs the bounded synchronous walk with its existing caps
 - **AND** a vault over the cap withholds the bare titles and memory references that the walk could not index
-- **AND** a query names each returned link field that lost a value in `unresolved_links`, and refuses a selection on such a field with the code `LINK_INDEX_INCOMPLETE` instead of answering without those values
+- **AND** a query names each returned link field that lost a value in `unresolved_links`, and refuses a selection on such a field instead of answering without those values
 - **AND** a link field whose values all name a page by path loses no value, so a selection on it answers
+
+#### Scenario: A walk over the cap asks for the published index
+
+- **WHEN** a flat query's walk stops at its cap in a process that can publish a corpus generation, and the query selects on a link field that lost a value
+- **THEN** the process starts one background build of that generation or joins the one that runs, whoever the caller is
+- **AND** the query is refused with the retryable code `LINK_INDEX_WARMING`, and the same query answers once the generation is published
+
+#### Scenario: No process publishes the index
+
+- **WHEN** the walk stops at its cap and no generation can be published, as in a one-shot process or with background warms off
+- **THEN** a selection on a link field that lost a value is refused with the code `LINK_INDEX_INCOMPLETE`, which says how many pages one walk reads and what to do instead
 
 #### Scenario: A stale memory reference is withheld
 
@@ -1203,7 +1214,6 @@ Under one hold of the vault boundary, a create or its resume SHALL prove the sto
 - **WHEN** a create checks the chain before its commit, after it and after the publication
 - **THEN** the first check covers the whole chain and the later ones only the transactions after the proved head
 
-
 ### Requirement: A collection manifest may declare one capture method
 
 A collection manifest MAY carry an optional `capture` block with one key, `method`: a non-empty string of at most 512 characters naming one vault page by wiki link or Exomem reference. The page MAY be of any kind, such as a procedure, a pattern, a skill page or a note. The system SHALL validate the block with the manifest and round-trip it unchanged through inspection and `describe`. An unknown key, a block that is not a mapping, and a missing, empty, non-string or oversized `method` SHALL refuse with `INVALID_COLLECTION_CAPTURE` naming the key. Validation SHALL NOT require the page to exist.
@@ -1233,3 +1243,55 @@ The system SHALL resolve the reference only when a route or an inspection needs 
 #### Scenario: A title carries no link and stays bounded
 - **WHEN** the declared page's title contains wiki-link markup or exceeds 160 characters
 - **THEN** the resolved title carries the link's text without markup and at most 160 characters
+
+### Requirement: A row link can name a file other than a page
+
+A link value that names an existing vault file with an extension other than `.md`, such as a PDF, by its path SHALL resolve to that file for each reader who may see it, with or without a published page index. A file that the reader may not see SHALL give the same result as an absent file, including whether the link could be checked. A write SHALL keep such a link as written and SHALL NOT warn that the file has no stable identity.
+
+#### Scenario: A link to a PDF opens
+
+- **WHEN** a row links a PDF by its vault path or as a wikilink with its path, and the reader may see the file
+- **THEN** a read returns the link as one that reaches its target
+
+#### Scenario: A hidden file reads like an absent one
+
+- **WHEN** one link names a file that the reader may not see and another names a file that does not exist
+- **THEN** both links give the same result, whether or not the page index is ready
+
+### Requirement: A row link to a captured file names the page beside it
+
+A captured file has a page beside it, such as `scan.pdf.md` for `scan.pdf`. While the reader may see that page, a link that names the file by its path SHALL resolve to the page, and a write SHALL store the page's stable reference.
+
+#### Scenario: A link to a captured file survives a rename
+
+- **WHEN** a row links a PDF that has a page beside it, by its vault path or as a wikilink with its path
+- **THEN** the write stores the stable reference of that page
+- **AND** the link still opens after the file and its page are renamed together
+
+#### Scenario: The page beside a file is hidden
+
+- **WHEN** the reader may see the file but not the page beside it
+- **THEN** the link gives the same result as for a file without a page
+
+### Requirement: A cut list of drifted item pages continues to its end
+
+A cut list of drifted item pages SHALL say in `omitted` how many it left out and SHALL carry in `next` the inspect call that lists the next ones, from a place in the order of the findings. A continuation of another form SHALL be refused.
+
+#### Scenario: Every drifted page is reached
+
+- **WHEN** more pages drifted than one inspection lists and the caller sends each `next` call
+- **THEN** the lists together hold each drifted page once, and the last one carries neither `omitted` nor `next`
+
+#### Scenario: A page repaired on the way hides no other page
+
+- **WHEN** a listed page is repaired before the caller sends the `next` call
+- **THEN** the next list still starts with the first page that was not listed
+
+### Requirement: A file collection at its bound names the way to more rows
+
+A collection that keeps one file for each row SHALL be refused past the bound on its files with a message that holds that number and the steps by which the vault's owner moves the collection into the collection store. That move SHALL read a collection past the file bound, up to the raw bound of the same folder walk, and a folder past the raw bound SHALL be refused with that number.
+
+#### Scenario: A collection past the file bound moves into the store
+
+- **WHEN** the owner moves a collection whose folder holds more files than the file mode reads and no more than the raw bound
+- **THEN** every row is in the store and the collection takes new rows

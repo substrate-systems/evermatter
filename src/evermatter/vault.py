@@ -6269,17 +6269,18 @@ def _create_missing_guard_parents(
             _after_batch_parent_created(vault_root, relative)
 
 
-def _schedule_index_build(vault_root: Path | None) -> None:
+def _schedule_index_build(vault_root: Path | None, created: Iterable[Path] = ()) -> None:
     """Ask for the activation index build of a batch that the live registry already holds.
 
     The build records the registry's key as it starts. Asked for earlier, it can record the key from before the
     batch, and the next recall then finds the index behind and answers without the page that was just saved.
+    `created` are the batch's new files: one that declares a collection asks for the build soon.
     """
     if vault_root is None:
         return
     from . import working_set_runtime
 
-    working_set_runtime.schedule_after_write(Path(vault_root))
+    working_set_runtime.schedule_after_write(Path(vault_root), soon=working_set_runtime.names_collection(created))
 
 
 def post_commit_batch_fanout(
@@ -6303,6 +6304,7 @@ def post_commit_batch_fanout(
     # Register the self-authored replacements so the live watcher drops
     # their echo instead of re-embedding the same files a second time.
     publication_intents = tuple(publication_intents)
+    created_paths = list(created_paths)
     from . import file_watcher
 
     # The fan-out driver's own two steps, which sat between the mark and
@@ -6313,12 +6315,12 @@ def post_commit_batch_fanout(
         corpus_publication = file_watcher.register_self_write_and_close(
             vault_root, replaced, publication_intents
         )
-    _schedule_index_build(vault_root)
+    _schedule_index_build(vault_root, created_paths)
     try:
         from . import index_sync
 
         kwargs: dict[str, Any] = {
-            "created_paths": list(created_paths),
+            "created_paths": created_paths,
             # A handed-off publication is still owed like False, but the
             # publish worker owns the delta: republishing it inline would
             # race that worker under this same boundary.
@@ -7899,6 +7901,11 @@ def _batch_atomic_write_locked(
     if media_change is not None:
         media_bindings.finish_file_change(Path(vault_root), media_change, committed=True)
 
+    created_paths = [
+        final
+        for (final, _workspace, _artifact), snapshot in zip(staged, snapshots, strict=True)
+        if snapshot is None
+    ]
     if vault_root is not None:
         # Before the write acknowledges, so the free-text census names every
         # file this batch installed, whatever its kind and whichever fan-out
@@ -7913,7 +7920,7 @@ def _batch_atomic_write_locked(
         context_catalogue.fold_written_skills(vault_root, _under_vault(vault_root, replaced))
         if fast_receipt is None and not post_commit_fanout and publication_intents_out is None:
             # Nothing below registers this batch and no caller owes its fan-out, so the build is asked for here.
-            _schedule_index_build(vault_root)
+            _schedule_index_build(vault_root, created_paths)
 
     if fast_receipt is not None:
         if canonical_commit_monotonic is None:  # pragma: no cover - receipt implies a batch
@@ -7933,7 +7940,7 @@ def _batch_atomic_write_locked(
                     vault_root, replaced, publication_intents
                 )
             publication_intents.clear()
-        _schedule_index_build(vault_root)
+        _schedule_index_build(vault_root, created_paths)
         with call_spans.span("commit_tail.batch_complete"):
             complete_active_derived_batch(
                 fast_receipt,
@@ -7941,13 +7948,6 @@ def _batch_atomic_write_locked(
             )
 
     if post_commit_fanout and fast_receipt is None:
-        created_paths = [
-            final
-            for (final, _workspace, _artifact), snapshot in zip(
-                staged, snapshots, strict=True
-            )
-            if snapshot is None
-        ]
         graph_epoch_paths = {graph_floor_path, graph_checkpoint_path}
         fanout_replaced = [path for path in replaced if path not in graph_epoch_paths]
         created_paths = [path for path in created_paths if path not in graph_epoch_paths]

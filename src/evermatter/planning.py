@@ -1822,7 +1822,9 @@ def _value_debt(
     return diagnostics
 
 
-def inspect(vault_root: Path, collection: str | collections.CollectionManifest) -> dict[str, Any]:
+def inspect(
+    vault_root: Path, collection: str | collections.CollectionManifest, *, continuation: str | None = None,
+) -> dict[str, Any]:
     """Report the current Planning contract without repairing canonical files."""
     manifest = record_governance.resolve_collection(vault_root, collection)
     if manifest.semantic_profile != "planning":
@@ -1830,7 +1832,7 @@ def inspect(vault_root: Path, collection: str | collections.CollectionManifest) 
             "PLANNING_PROFILE_REQUIRED", collections.profile_route_reason(manifest, "planning", "inspect")
         )
     authorize_path = record_governance.full_release_filter(vault_root)
-    result = record_governance.inspect_collection(vault_root, manifest)
+    result = record_governance.inspect_collection(vault_root, manifest, continuation=continuation)
     diagnostics = result["diagnostics"]
     assert isinstance(diagnostics, list)
     try:
@@ -2004,7 +2006,7 @@ def _valid_inspection(payload: Mapping[str, Any], manifest: collections.Collecti
 def _valid_presentation_inspection(value: Any) -> bool:
     if (
         not isinstance(value, Mapping)
-        or set(value) != {"items", "counts", "truncated"}
+        or not record_governance.valid_presentation_shape(value)
         or not isinstance(value["items"], list)
         or len(value["items"]) > 128
         or not isinstance(value["counts"], Mapping)

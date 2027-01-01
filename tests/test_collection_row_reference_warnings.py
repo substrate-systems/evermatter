@@ -89,6 +89,9 @@ def test_a_bulk_upsert_bounds_its_unresolved_report(world):
             expected_container_hash=guards["expected_container_hash"])
     values = result["reference_check"]["unresolved_values"]
     assert len(values["values"]) == 20 and values["truncated"] and values["total"] == 25
+    assert values["omitted"] == 5 and values["rest"][0]["call"]["args"]["action"] == "query"
+    assert any("20 more in reference_check.unresolved_values, whose rest names the call" in text
+               for text in result["warnings"])
 
 
 def test_an_update_warns_on_a_newly_unresolvable_value(world):

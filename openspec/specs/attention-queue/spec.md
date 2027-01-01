@@ -1002,10 +1002,10 @@ resolves an activation or attention item, or vice versa.
 - **THEN** activation and attention review decisions remain unchanged
 
 ### Requirement: Unreflected observations is a structured family derived from collection claims
-The audit SHALL register an `unreflected_observations` category. An entry SHALL exist per (collection, observation page) when a compiled-note or Evidence write routes to exactly one routing-target collection under the command-surface routing rule (declared predicates first, ranked by predicates held and then coverage; otherwise coverage of the effective claims over the collections the page does not contradict, where a collection that holds some of its declared predicates and is itself a valid word route ranks ahead of one that holds none), and no record in that collection links the page or carries a matching natural-key value; a predicate entry SHALL carry its matched predicates and store the page's folded facets so a serve recomposes it identically. The recompute SHALL additionally group every untracked page older than the discovery lookback that routes to a collection with strength `strong` or by its declared predicates, and that no record reflects, into ONE grouped entry per collection (`kind: backfill`), keyed by the manifest, carrying the count, whether the count is `truncated`, at most a provisional number of observation references and a `signal_version` derived from the collection and its declared `claims` and `claims.match` only, so a decision holds while more matching pages accumulate or records are appended, and a change to the declared claims asks again. The grouped entry SHALL be computed only by the recompute and never on the request path; write-time deltas SHALL leave it unchanged. It SHALL be bounded by a pre-filter admitting a page for a collection only when its title and tags share at least two of the collection's claim words without contradicting its predicates, or its frontmatter satisfies them, and by a provisional maximum of parsed pages per collection per recompute. A collection that reaches that maximum SHALL resume after a cursor keyed by its collection identity and claims signal on the next recompute, carrying forward what earlier windows found, and SHALL report `truncated` beside its count wherever the count is shown until a scan reaches the last page. The grouped entry SHALL be asked about once at every prominence and SHALL NOT be filed in bulk under a standing prominence. Entries younger than a provisional grace window SHALL be stored as pending with their due date and served only after it. The finding SHALL carry the collection, the page reference, the matched terms and a `signal_version` derived from authored state only; its fingerprint SHALL be the collection identity, the page reference and the sorted matched terms, so a re-write adding matched terms resurfaces a dismissed entry while the dismissal record stands. The finding SHALL resolve only when a record in that collection links the page or carries a matching natural-key value, when the page is gone, or when the collection no longer covers the entry's terms — never by time and never by the runtime writing a record. The category SHALL be in the default attention union, in the due-state projection categories and in the structured delta categories, with edit rules of its own, separate from `unreflected_outcomes`, and therefore a registered family for dispositions. Disclosure SHALL require that the requesting audience may read both the page and the manifest; served entries SHALL be recomposed at serve time.
+The audit SHALL register an `unreflected_observations` category. An entry SHALL exist per (collection, observation page) when a compiled-note or Evidence write routes to exactly one routing-target collection under the command-surface routing rule (a declaration that the page satisfies, or one that it holds in part while it carries no value for the rest), and no record in that collection links the page or carries a matching natural-key value; a predicate entry SHALL carry its matched predicates and store the page's folded facets so a serve recomposes it identically. The recompute SHALL additionally group every untracked page older than the discovery lookback that satisfies a collection's whole `claims.match` and routes to it, and that no record reflects, into ONE grouped entry per collection (`kind: backfill`), keyed by the manifest, carrying the count, whether the count is `truncated`, at most a provisional number of observation references and a `signal_version` derived from the collection and its declared `claims` and `claims.match` only, so a decision holds while more matching pages accumulate or records are appended, and a change to the declared claims asks again. The grouped entry SHALL be computed only by the recompute and never on the request path; write-time deltas SHALL leave it unchanged. It SHALL be bounded by a pre-filter admitting a page for a collection only when its frontmatter satisfies the collection's predicates, a `category` predicate being decided after parsing, and by a provisional maximum of parsed pages per collection per recompute. A collection that reaches that maximum SHALL resume after a cursor keyed by its collection identity and claims signal on the next recompute, carrying forward what earlier windows found, and SHALL report `truncated` beside its count wherever the count is shown until a scan reaches the last page. The grouped entry SHALL be asked about once at every prominence and SHALL NOT be filed in bulk under a standing prominence. Entries younger than a provisional grace window SHALL be stored as pending with their due date and served only after it. The finding SHALL carry the collection, the page reference, the matched terms and a `signal_version` derived from authored state only; its fingerprint SHALL be the collection identity, the page reference and the sorted matched terms, so a re-write adding matched terms resurfaces a dismissed entry while the dismissal record stands. The finding SHALL resolve only when a record in that collection links the page or carries a matching natural-key value, when the page is gone, or when the page no longer routes to the collection under that rule — never by time and never by the runtime writing a record. The category SHALL be in the default attention union, in the due-state projection categories and in the structured delta categories, with edit rules of its own, separate from `unreflected_outcomes`, and therefore a registered family for dispositions. Disclosure SHALL require that the requesting audience may read both the page and the manifest; served entries SHALL be recomposed at serve time.
 
 #### Scenario: A preserved publication artifact opens an entry
-- **WHEN** an Evidence artifact tagged with a platform and account value a collection claims is preserved and no record links it
+- **WHEN** an Evidence artifact that satisfies a collection's `match` is preserved and no record links it
 - **THEN** after the grace window the audit reports one `unreflected_observations` finding for that collection and page, and it appears in the default attention listing and the due-state block
 
 #### Scenario: The record settles it by state change
@@ -1025,7 +1025,7 @@ The audit SHALL register an `unreflected_observations` category. An entry SHALL 
 - **THEN** it remains unresolved after reconcile; only discovery of previously untracked old pages is bounded by the lookback
 
 #### Scenario: Ties and unclaimed pages stay quiet
-- **WHEN** a page's terms cover two collections equally, or no collection's effective claims
+- **WHEN** two declarations hold equally on a page, or the only collection that shares its words declares no `match`
 - **THEN** no entry is created
 
 #### Scenario: Grace window keeps an episode quiet
@@ -1053,7 +1053,7 @@ The audit SHALL register an `unreflected_observations` category. An entry SHALL 
 - **THEN** the first recompute reports that maximum with `truncated`, a later recompute resumes after the cursor and reports the larger count, the count stops being truncated once the scan reaches the last page, and another collection's grouped entry, even one declaring identical claims, is unaffected by the first one's budget and cursor
 
 #### Scenario: Only confident routes join the backfill
-- **WHEN** old notes share claim words with a collection but route to it only as `moderate`
+- **WHEN** old notes hold a collection's declaration only in part
 - **THEN** no grouped entry is produced for them
 
 #### Scenario: Backfill stays off the request path
@@ -1657,3 +1657,23 @@ Ownership review SHALL use the project membership rule in `governance-kernel` to
 
 - **WHEN** a compiled page carries `project: no`
 - **THEN** the page names no project and no `ownership_review` item exists for it
+
+### Requirement: An entry that rested on shared words is not served
+
+The served list and every count SHALL route a single entry again by the declaration rule, and SHALL leave out an entry that no longer routes. A grouped entry SHALL carry a mark of the rule that found its pages. The served list, every count and the recompute SHALL ignore a group without the present mark, and the recompute SHALL then scan that collection from its first page. The group's `signal_version` SHALL NOT change, so an earlier decision holds.
+
+#### Scenario: A single entry from shared words is gone at the next read
+- **WHEN** the stored projection holds an entry for a collection that declares no `match`
+- **THEN** no listing and no count serves it, before and after the next recompute, and no page or record changes
+
+#### Scenario: A group from shared words is gone at the next read
+- **WHEN** the stored projection holds a group without the mark
+- **THEN** no listing and no count serves it, and the next recompute builds a group only from pages that satisfy the whole declaration
+
+#### Scenario: A dismissed group stays dismissed
+- **WHEN** the owner dismissed a collection's group before the rule changed, and its declared claims are the same
+- **THEN** the group that the recompute builds stays dismissed
+
+#### Scenario: A dismissed entry of a whole declaration stays dismissed
+- **WHEN** the owner dismissed an entry whose page satisfies a whole declaration, and nothing but the rule changed since
+- **THEN** the entry keeps its matched words and its `signal_version`, stays dismissed, and an edit of the page that changes neither raises no action

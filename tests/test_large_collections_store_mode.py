@@ -7,6 +7,7 @@ store mode, and its refusal says so.
 
 from __future__ import annotations
 
+import json
 import uuid
 from contextlib import closing, nullcontext
 
@@ -29,7 +30,7 @@ from evermatter import __main__ as cli
 from evermatter import record_formats, record_governance
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
-from evermatter.collection_store import connection
+from evermatter.collection_store import connection, legacy_import
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.plan_memory import plan_memory
@@ -151,17 +152,44 @@ def in_the_store(root):
 
 
 @pytest.mark.parametrize("mode", ["files", "store"])
-def test_a_collection_kept_in_files_refuses_a_save_over_its_bound_by_name(vault, mode):  # noqa: F811
-    seed_files(vault, 2_001)
+def test_a_collection_kept_in_files_refuses_a_save_over_its_bound_by_name(vault, mode, monkeypatch):  # noqa: F811
+    """The refusal says the number and the move that lifts it, as a vault in this mode makes that move."""
+    monkeypatch.setattr(record_formats, "_MAX_ITEM_FILES", 3)
+    seed_files(vault, 4)
     if mode == "store":
         # The migration leaves a collection that it cannot read in files, and the save then takes the file route.
-        migrate(vault)
+        with monkeypatch.context() as unreadable:
+            unreadable.setattr(record_formats, "_MAX_RAW_ITEM_ENTRIES", 3)
+            migrate(vault)
         assert in_the_store(vault) == 0
     with store_thread(vault) if mode == "store" else nullcontext(), pytest.raises(OpError) as refused:
         call(vault, "record_memory", action="append", collection=BIG, item={"title": "New"}, why="add one row")
-    assert (refused.value.code, refused.value.message) == (
-        "RECORD_ITEM_LIMIT", "collection has too many item entries")
-    assert len(list((vault / BIG).parent.joinpath("Items").iterdir())) == 2_001
+    assert refused.value.code == "RECORD_ITEM_LIMIT"
+    assert "more than 3 files and folders" in refused.value.message
+    said = json.dumps(refused.value.as_public_dict())
+    assert ("maintenance.collections" if mode == "store" else "evermatter collections migrate") in said
+    assert len(list((vault / BIG).parent.joinpath("Items").iterdir())) == 4
+
+
+def test_a_collection_over_the_file_bound_moves_into_the_store_and_grows(vault):  # noqa: F811
+    """The refusal above names this move, so it has to take the very collection that the file mode no longer reads."""
+    seed_files(vault, 2_001)
+    migrate(vault)
+    assert in_the_store(vault) == 2_001
+    with store_thread(vault):
+        call(vault, "record_memory", action="append", collection=BIG, item={"title": "New"}, why="add one row")
+    assert in_the_store(vault) == 2_002
+
+
+def test_the_move_refuses_a_folder_over_its_own_bound_with_that_number(tmp_path, monkeypatch):
+    monkeypatch.setattr(record_formats, "_MAX_ITEM_FILES", 1)
+    monkeypatch.setattr(record_formats, "_MAX_RAW_ITEM_ENTRIES", 2)
+    seed_files(tmp_path, 3)
+    manifest = collections.load_manifest(tmp_path, tmp_path / BIG)
+    with pytest.raises(collections.CollectionError) as refused:
+        legacy_import._import_adapter(tmp_path, manifest).read()
+    assert refused.value.code == "RECORD_ITEM_LIMIT" and refused.value.details["maximum"] == 2
+    assert "until at most 2 files" in refused.value.details["remediation"]
 
 
 def test_the_same_collection_below_the_bound_moves_into_the_store_and_grows(vault):  # noqa: F811
