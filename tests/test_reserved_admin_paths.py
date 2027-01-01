@@ -339,6 +339,7 @@ def test_a_descriptor_field_that_the_prefilter_has_no_condition_for_lets_every_p
 def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> None:
     from evermatter import (
         brief_watermarks,
+        call_outcomes,
         cell_lease,
         claims,
         compiled_history,
@@ -432,6 +433,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         "source-import-intents",
         "source-imports",
         "read-door-shadow",
+        "call-outcomes",
         "served-context",
         "store-relationships",
         "upload-stage",
@@ -495,6 +497,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         (release_notes.state_path(root), "app-update-notices"),
         (state_paths.vault_state_dir(root) / ".access-rules.json", "access-rules"),
         (release_notes.lock_path(root), "app-update-notices"),
+        (state_paths.vault_state_dir(root) / call_outcomes.SIDECAR_NAME, "call-outcomes"),
         (served_context.sidecar_path(root), "served-context"),
         (state_paths.vault_state_dir(root) / read_door_shadow.SIDECAR_NAME, "read-door-shadow"),
         (brief_watermarks.sidecar_path(root), "brief-watermarks"),

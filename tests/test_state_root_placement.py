@@ -36,6 +36,7 @@ def _constructor_map():
     from evermatter import (
         access,
         brief_watermarks,
+        call_outcomes,
         claims,
         deferred_index,
         due_state,
@@ -121,6 +122,7 @@ def _constructor_map():
         "brief-watermarks": (brief_watermarks.sidecar_path,),
         "record-words": (record_word_index.sidecar_path,),
         "row-names": (row_name_index.sidecar_path,),
+        "call-outcomes": (lambda root: state_paths.vault_state_dir(root) / call_outcomes.SIDECAR_NAME,),
         "served-context": (served_context.sidecar_path,),
         "read-door-shadow": (lambda root: state_paths.vault_state_dir(root) / read_door_shadow.SIDECAR_NAME,),
         "source-import-intents": (source_import._pending_path,),
@@ -194,6 +196,7 @@ _SOURCE_DESCRIBED_EXTERNAL_FAMILIES = {
     "references-store",
     "refs-store",
     "review-state",
+    "call-outcomes",
     "served-context",
     "read-door-shadow",
     "source-import-intents",
