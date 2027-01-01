@@ -185,6 +185,9 @@ def store_vault(base, monkeypatch, coordinator_url):  # noqa: F811
     monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(base / "ledger"))
     monkeypatch.delenv("EVERMATTER_MCP_TOOL_SHAPE", raising=False)
+    # A new vault starts with a plan list. With any collection in the store the release gate acts on each item, and then the
+    # engine hands some of these reads back. A test that is about that makes a collection of its own.
+    monkeypatch.setattr("evermatter.planning.write_first_collection", lambda _root: None)
     call_ledger.reset_chain_cache()
     with library_scope():
         root = base / "vault"
