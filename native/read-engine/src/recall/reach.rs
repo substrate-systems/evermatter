@@ -5,6 +5,8 @@
 //! index's own statistics rank them. Only where a collection may withhold a page, and the turn is asked for any page that
 //! it names, do those of the pages that the worker admits rank them (`admitted`).
 
+mod population;
+
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -427,8 +429,7 @@ impl<'a> Reach<'a> {
         if let Some(pages) = self.corpus.get() {
             return Ok(*pages);
         }
-        let (clause, values) = self.left_out(&[]);
-        let pages = self.count(&format!("SELECT COUNT(*) FROM pages p WHERE p.in_kb = 1{clause}"), values)?;
+        let pages = self.population()?;
         Ok(*self.corpus.get_or_init(|| pages))
     }
 
