@@ -481,6 +481,7 @@ def resolve(folders: Folders, item: str, *, note: str | None = None, given_up: f
 @contextmanager
 def opened(folders: Folders) -> Iterator[Index]:
     """One look at an account at rest, with the paths named by its own layout while it is open."""
+    cell_remove_carry.check_store(folders.state)
     with cell_remove_carry.layout_of(folders.vault), Cell(folders) as cell, _named_errors(cell):
         yield Index(cell)
 

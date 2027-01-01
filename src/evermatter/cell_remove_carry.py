@@ -452,8 +452,6 @@ class _Survey:
     #: The folders that were empty already, so that an empty folder of the owner stays.
     empty: list[tuple[Tree, str]] = field(default_factory=list)
     links: list[tuple[Place, str]] = field(default_factory=list)
-    #: Whether the store has another schema or cannot be read, so that nothing else here may ask it.
-    store_unread: bool = False
     redacted: dict[int, tuple[str, str | None]] = field(default_factory=dict)
     classes: list[sensitivity_lineage.CarriedClasses] = field(default_factory=list)
 
@@ -573,13 +571,14 @@ def _redactions(conn: sqlite3.Connection, removal: Removal, key: bytes) -> dict[
     return redacted_log.redactions(conn, {*removal.pages, *removal.names}, _stored_paths(conn) - removal.pages, key)
 
 
-def _check_store(survey: _Survey) -> None:
-    """Refuse a store that is damaged or has another schema, before anything asks it for the item."""
-    file = next((each for each in survey.files if each.store), None)
-    if file is None:
-        return
+def check_store(state: Path) -> None:
+    """Refuse a store that is damaged or has another schema, before anything asks it for a page. Even the layout of the
+    vault is read through the store. Raises `CarryRefused`."""
+    path = state / STORE_FILENAME
     try:
-        with closing(sqlite3.connect(at_rest(file.path), uri=True)) as live:
+        if not path.is_file() or not path.stat().st_size:
+            return
+        with closing(sqlite3.connect(at_rest(path), uri=True)) as live:
             tables = {name for (name,) in live.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
             version = live.execute(
                 "SELECT value FROM store_meta WHERE key = ?", (schema.META_SCHEMA_VERSION,)
@@ -590,9 +589,7 @@ def _check_store(survey: _Survey) -> None:
             code = Code.STORE_SCHEMA
     except (OSError, sqlite3.Error):
         code = Code.UNREADABLE
-    survey.examined.block(code, file.place)
-    survey.files.remove(file)
-    survey.store_unread = True
+    raise CarryRefused({code: [Place(Tree.STATE, STORE_FILENAME)]})
 
 
 def _stored_paths(conn: sqlite3.Connection) -> set[str]:
@@ -675,6 +672,7 @@ def _require_folders(source: Folders) -> None:
     missing = [Place(tree, "") for tree, path in source.trees() if not path.is_dir()]
     if missing:
         raise CarryRefused({Code.FOLDER_MISSING: missing})
+    check_store(source.state)
 
 
 def _survey(source: Folders, removal: Removal, key: bytes) -> _Survey:
@@ -685,7 +683,6 @@ def _survey(source: Folders, removal: Removal, key: bytes) -> _Survey:
             _survey_tree(survey, tree, root, removal, source.state.resolve() if tree is Tree.HOST else None)
         except OSError as error:
             raise CarryRefused({Code.UNREADABLE: [Place(tree, _inside(root, error.filename))]}) from error
-    _check_store(survey)
     names = _names_of(source, survey, removal)
     naming = _check_changes(source, survey, removal, names)
     for file in survey.files:
@@ -736,8 +733,6 @@ def _file_names(examined: Examined, file: _File, names: Names) -> bool:
 
 def _check_listed(source: Folders, survey: _Survey, removal: Removal) -> None:
     """Refuse a listed page, file or database that does not exist: the list was made for other state."""
-    if survey.store_unread:
-        return
     gone = {place for place in survey.examined.gone if not place.table}
     missing = {place for place in removal.going if not place.table} - gone
     pages = removal.pages - {place.path for place in gone if place.tree is Tree.VAULT}
@@ -769,7 +764,8 @@ def layout_of(vault: Path) -> Iterator[None]:
 
 
 def examine(source: Folders, removal: Removal) -> Examined:
-    """What a carry would do, and every reason not to run it. It reads the old state and writes nothing."""
+    """What a carry would do, and every reason not to run it. It reads the old state and writes nothing. Raises
+    `CarryRefused` when a folder or the store itself cannot be read."""
     _require_folders(source)
     with layout_of(source.vault):
         # The tokens are not shown, so this key never meets a carry.

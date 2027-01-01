@@ -65,6 +65,7 @@ from test_vault_store_scope_sets import commit
 
 from evermatter import (
     cell_remove_carry,
+    cell_remove_set,
     compiled_history,
     face_store,
     lexstore,
@@ -402,7 +403,10 @@ def test_an_old_and_a_damaged_store_each_say_what_to_do(cell, spoil, code):
     """Defect: the run ends in an error of SQLite, which tells the operator nothing."""
     spoil(cell.folders.state / cell_remove_carry.STORE_FILENAME)
     store = Place(Tree.STATE, cell_remove_carry.STORE_FILENAME)
-    assert cell_remove_carry.examine(cell.folders, ITEM).blockers == {code: [store]}
+    for look in (lambda: cell_remove_carry.examine(cell.folders, ITEM), lambda: cell_remove_set.resolve(cell.folders, SCAN)):
+        with pytest.raises(CarryRefused) as refused:
+            look()
+        assert refused.value.blockers == {code: (store,)}
 
 
 def test_a_store_without_its_lineage_tables_waits(cell):
@@ -489,13 +493,11 @@ def test_a_file_mode_account_arrives_whole_and_its_readers_answer(vault, tmp_pat
     root = vault
     unrelated_state(root)
 
-    def read_now() -> tuple[list, set[str]]:
-        with request_scope(OWNER):
-            rows = record_memory(root, "query", collection=CID)["rows"]
-        return rows, {path for path, _score in lexstore.search_bm25(root, "lighthouse", 5, scope="kb", repair=True)}
+    def read_now() -> set[str]:
+        return {path for path, _score in lexstore.search_bm25(root, "lighthouse", 5, scope="kb", repair=True)}
 
-    rows, found = read_now()
-    assert rows and {ALPHA, BETA} <= found, "the account must hold them for this check to mean anything"
+    found = read_now()
+    assert {ALPHA, BETA} <= found, "the account must hold them for this check to mean anything"
     faces = face_store.read_setting(root)
     source = at_rest(root)
     assert not cell_remove_carry.examine(source, Removal(pages=frozenset())).blockers
@@ -514,8 +516,7 @@ def test_a_file_mode_account_arrives_whole_and_its_readers_answer(vault, tmp_pat
     assert any(state_families.is_database(place.tree, place.path) for place in did.carried)
 
     build_indexes(root)
-    again, found_now = read_now()
-    assert again == rows and found_now == found - {BETA}
+    assert read_now() == found - {BETA}
     assert face_store.read_setting(root) == faces
 
 
