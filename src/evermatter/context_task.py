@@ -395,8 +395,10 @@ class Reach:
 
 
 #: The discovery reason that a lane deciding the served pages failed, as `working_set.task_candidates` and
-#: `working_set.attach_task_links` report it. Their other reasons are deadlines, read from the budget, or bounds.
+#: `working_set.attach_task_links` report it, and the reason of the second alone for links that the graph's start-up
+#: proof still holds back. Their other reasons are deadlines, read from the budget, or bounds.
 _LANE_FAILED = "lane_failed"
+_LINKS_LOADING = "links_loading"
 
 
 def _serve_until_the_call_deadline() -> None:
@@ -1287,9 +1289,9 @@ def compile_context(
             root, candidates, link_targets=link_targets, caller=caller, timings=timings, target_paths=target_paths,
         ):
             _add_missing(block, reason)
-            if reach is not None and reason == _LANE_FAILED:
+            if reach is not None and reason in (_LANE_FAILED, _LINKS_LOADING):
                 # The leads' link targets are pages the turn reaches; without them the served pages are short.
-                reach.stop(_LANE_FAILED)
+                reach.stop(reason)
         # A lead is admitted together with its first connection when both fit; the rest fill the
         # room every lead and method leaves, in lead order. A lead's own method outranks its first
         # link, but a first link may take the room that a later lead would have used.

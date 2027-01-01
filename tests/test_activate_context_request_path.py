@@ -1489,6 +1489,8 @@ def test_nested_refresh_deferral_dispatches_once_after_an_exception_and_preserve
     # A real readiness abstention must flush its queued warm, too.
     index.reset()
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    # With time to wait, this recall would take the build with it and abstain from nothing.
+    monkeypatch.setattr(working_set_runtime, "first_turn_warm_wait_seconds", lambda: 0.0)
     try:
         cold = commands.op_activate_context(activation_vault, turn=TURN)
         assert cold["abstention"]["reason"] == "index_warming"

@@ -924,9 +924,13 @@ def test_a_collection_that_the_path_check_has_not_cleared_does_not_cost_the_whol
         release.set()
 
 
-@pytest.mark.parametrize("still_checking", [False, True])
+LOST_MAP = {"map": {"state": "unavailable"}}
+LINKS_LOADING = {"task_context": {"state": "partial", "missing": [{"role": "task_context", "reason": "links_loading"}]}}
+
+
+@pytest.mark.parametrize(("lost", "still_checking"), [(LOST_MAP, False), (LOST_MAP, True), (LINKS_LOADING, False)])
 def test_recall_runs_again_and_waits_when_skipping_the_wait_lost_a_whole_section(
-    stored, writer, monkeypatch, still_checking,  # noqa: F811
+    stored, writer, monkeypatch, lost, still_checking,  # noqa: F811
 ):
     from evermatter import commands, request_budget
 
@@ -946,14 +950,15 @@ def test_recall_runs_again_and_waits_when_skipping_the_wait_lost_a_whole_section
         skipped_runs.append(skipped is not None)
         if skipped is not None:
             skipped.refused = True
-            packet["map"] = {"state": "unavailable"}
+            packet.update(lost)
         return packet
 
     monkeypatch.setattr(commands, "_op_activate_context_body", loses_a_section)
     with request_budget.bound_to(50):
         packet = _activate(stored, turn="the lantern at the lighthouse harbour", max_chars=8000)
     assert skipped_runs == [True, False]
-    assert (packet.get("map") or {}).get("state") != "unavailable"
+    [section] = lost
+    assert packet.get(section) != lost[section]
     # The second run cannot tell what it left out, so while the check is still open the reply says that it is.
     assert ("path_check" in packet["generation"]) is still_checking
 

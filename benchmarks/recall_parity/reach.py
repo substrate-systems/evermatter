@@ -71,9 +71,10 @@ _POINTER_BLOCKS = ("pointers", "related")
 #: Keys under which a packet item names its page or row.
 _REF_KEYS = ("read_ref", "ref", "source_ref")
 RECORD_KEY_PREFIX = "records:"
-#: Packet `missing` reasons that say a lane ran out of budget or failed, which a slow or starved recall shows as.
+#: Packet `missing` reasons that say a lane ran out of budget, failed or had no links to read yet, which a slow,
+#: starved or just started recall shows as.
 #: The packet fixes the names (`working_set`); `lane_truncated` is a cap on a list, not a lane that gave up.
-GAP_REASONS = ("budget", "lane_failed")
+GAP_REASONS = ("budget", "lane_failed", "links_loading")
 
 
 class ReachError(RuntimeError):

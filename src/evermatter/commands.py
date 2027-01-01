@@ -8953,7 +8953,7 @@ def _lost_a_section(node: Any) -> bool:
     if isinstance(node, Mapping):
         if (
             node.get("state") == "unavailable"
-            or node.get("reason") in ("unavailable", "lane_failed")
+            or node.get("reason") in ("unavailable", "lane_failed", "links_loading")
             or node.get("state_available") is False
         ):
             return True
@@ -10244,6 +10244,7 @@ def _op_activate_context_body(
                         reached=lambda: reach.paths,
                         packet_limit=working_set_module.clamp_budget(max_chars),
                         spent_after=reserved_chars,
+                        warm_wait=warm_left,
                     )
                 # Optional slice work must not stop the built map reaching its final authorization check.
                 with find_types.timing_span(timings, "working_set.guard"):
