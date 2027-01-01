@@ -26,8 +26,13 @@ Semantic segments SHALL be on for a personal server unless `EVERMATTER_SEMANTIC_
 
 #### Scenario: A change of a recording's page does not wait
 
-- **WHEN** a call edits, moves or recovers the page of a timed recording
-- **THEN** the call answers without the topic cut, and a background pass makes it
+- **WHEN** a call edits, moves or recovers the page of a timed recording, and a background pass runs in the service
+- **THEN** the call answers without the topic cut, and the background pass makes it
+
+#### Scenario: A vault moves into the store
+
+- **WHEN** the store embeds an unchanged recording for the first time
+- **THEN** the recording keeps its stored parts, and no topic cut runs
 
 #### Scenario: The config file cannot be read
 

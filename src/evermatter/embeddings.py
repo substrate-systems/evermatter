@@ -2715,6 +2715,20 @@ class ParentRows(NamedTuple):
     scored_in_batches: bool = False
 
 
+def _cut_before_the_store(vault_root: Path, index: Any, page: Any, mtime: float) -> list[str] | None:
+    """The stored chunks of a recording that did not change since a vault of files embedded it, else None.
+
+    The store's first pass meets each such page once, before the page has a stamp. To cut them all there would hold
+    back the vectors of every note that comes after them.
+    """
+    if getattr(page, "media_type", None) not in ("audio", "video") or index.store_stamps([page.rel_path]):
+        return None
+    if _chunks_for_page(vault_root, page, allow_encode=False) is not None:
+        return None
+    chunks, embedded = index.stored_chunks_for(page.rel_path)
+    return chunks if chunks and embedded is not None and abs(embedded - mtime) < 0.001 else None
+
+
 def parent_rows_from_source(
     vault_root: Path,
     index: Any,
@@ -2748,11 +2762,11 @@ def parent_rows_from_source(
     identity = getattr(index, "identity", None)
     width = identity.dim if identity else recall_space.current_dim()
     preparation.check_page(page, vector_dim=0)  # The first chunk pass encodes nothing.
-    chunks = (
-        [] if statements_only else _chunks_within_reservation(
+    chunks = [] if statements_only else _cut_before_the_store(vault_root, index, page, mtime) if reuse_current else None
+    if chunks is None:
+        chunks = _chunks_within_reservation(
             vault_root, page, preparation, vector_dim=width, before_topics=before_topics
         )
-    )
     state = semantic_index.current_parent_index_state(
         vault_root, rel_path, source=preparation.source
     )

@@ -19,6 +19,7 @@ import pytest
 from evermatter import embeddings, index_sync, runtime_resources
 from evermatter import find as find_mod
 from evermatter import semantic_segments as ss
+from evermatter.embedding_index import StoreStamp
 
 # --- format_ts ----------------------------------------------------------------
 
@@ -453,6 +454,7 @@ def test_an_edit_or_a_move_of_a_recording_does_not_wait_for_its_topic_cut(vault,
     page, cuts = _stored_recording(vault, monkeypatch)
     rel = page.relative_to(vault).as_posix()
     index = embeddings.get_embedding_index(vault)
+    monkeypatch.delenv("EVERMATTER_DISABLE_FILE_WATCHER", raising=False)
 
     report = index_sync.upsert_after_write(vault, [page])
 
@@ -460,6 +462,31 @@ def test_an_edit_or_a_move_of_a_recording_does_not_wait_for_its_topic_cut(vault,
     assert [part.outcome for part in report.components if part.component == "embeddings"] == ["deferred"]
     index_sync.drain_deferred_work(vault)
     assert len(cuts) == 1 and index.stored_chunks_for(rel)[0]
+
+
+def test_the_first_pass_of_the_store_keeps_the_parts_of_an_unchanged_recording(vault, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defect: after the move into the store, notes had no search by meaning until every old recording was cut again."""
+    page, cuts = _stored_recording(vault, monkeypatch)
+    rel = page.relative_to(vault).as_posix()
+    embeddings.index_incremental(vault, log_fn=lambda _message: None)
+    index = embeddings.get_embedding_index(vault)
+    before = index.stored_chunks_for(rel)[0]
+    cuts.clear()
+
+    def prepared(mtime: float):
+        content = page.read_bytes()
+        with runtime_resources.parser_preparation(len(content)) as preparation:
+            preparation.reserve_source(len(content))
+            preparation.hold(content, vectors=True)
+            return embeddings.parent_rows_from_source(
+                vault, index, rel, content, mtime=mtime, preparation=preparation)
+
+    assert prepared(page.stat().st_mtime).replacement[1] == before and cuts == []
+    prepared(page.stat().st_mtime + 60)
+    assert len(cuts) == 1
+    index.record_store_stamps({rel: StoreStamp("a" * 64, 1, owed=True)})
+    prepared(page.stat().st_mtime)
+    assert len(cuts) == 2
 
 
 def test_seam_declines_a_timed_video_rather_than_encode_when_asked(vault, monkeypatch) -> None:

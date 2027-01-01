@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import gc
 import logging
+import importlib.util
 import os
 import sqlite3
 import threading
@@ -1969,11 +1970,18 @@ def _apply_exact_path_custody(
 
 
 def _cut_by_topic(vault_root: Path, paths: Iterable[Path]) -> bool:
-    """Whether one of these pages is a recording whose chunks the topic cut makes, which can run the model for minutes."""
+    """Whether one of these pages is a recording whose chunks the topic cut makes, which can run the model for minutes.
+
+    Never where no file watcher runs, because only its pass takes what was queued.
+    """
     from . import embeddings, semantic_segments
     from . import find as find_module
 
-    if not semantic_segments.semantic_segments_enabled():
+    if (
+        not semantic_segments.semantic_segments_enabled()
+        or os.environ.get("EVERMATTER_DISABLE_FILE_WATCHER")
+        or importlib.util.find_spec("watchdog") is None
+    ):
         return False
     pages = (find_module._CACHE.get(path, vault_root) for path in paths if path.suffix.lower() == ".md")
     return any(

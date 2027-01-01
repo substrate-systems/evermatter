@@ -9,10 +9,10 @@
 - [x] 1.6 Run no model in an index run, a background build or a freshness check for a recording whose stored parts are current.
 - [x] 1.7 Switch nothing on by default while the config file cannot be read.
 - [x] 1.8 Keep both parts off in a hosted cell, and read no video again at each start because text recognition is missing.
-- [x] 1.9 Queue the topic cut of a recording that is edited, moved or recovered, and let the store alone cut a video after the text of its pictures.
+- [x] 1.9 Queue the topic cut of a recording that is edited, moved or recovered, and let the store alone cut a video after the text of its pictures. Keep the stored parts at the move into the store.
 
 ## 2. Release
 
-- [ ] 2.1 Time the whole background job of a one-hour video on a computer without a graphics card: detection, text recognition, picture vectors, transcript and topic cut. Record also how long a note that is saved during the cut waits for its vectors. If the two new parts take longer than the video itself, lower the limit of pictures or the number of windows.
+- [ ] 2.1 Time the whole background job of a one-hour video on a computer without a graphics card: detection, text recognition, picture vectors, transcript and topic cut. Record the peak memory of the server and the media process together, and how long a note that is saved during the cut waits for its vectors. If the two new parts take longer than the video itself, lower the limit of pictures or the number of windows.
 - [ ] 2.2 Measure the memory of the scene pass and of the topic cut in a Cloud cell. Switch them on there if the cell keeps its reserve.
 - [ ] 2.3 Give a vault in the store a way to make the scene pictures of earlier videos, and to bring both parts to all earlier files in one run.

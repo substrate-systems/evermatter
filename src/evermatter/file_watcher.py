@@ -2820,7 +2820,7 @@ class FileWatcher:
                 report = index_sync.upsert_after_write(
                     self._vault_root,
                     ups,
-                    defer_semantic=defer_semantic,
+                    defer_semantic=defer_semantic or None,  # None: a recording that is cut by topic is queued
                     publish_corpus_change=False,
                     watcher_deleted_rel_paths=del_rels,
                 )

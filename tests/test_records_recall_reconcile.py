@@ -210,7 +210,7 @@ def test_watcher_raw_record_burst_does_not_consume_semantic_cap(
         (
             paths,
             {
-                "defer_semantic": False,
+                "defer_semantic": None,
                 "publish_corpus_change": False,
                 "watcher_deleted_rel_paths": [],
             },
