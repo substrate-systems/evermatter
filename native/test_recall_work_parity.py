@@ -368,6 +368,42 @@ def test_each_page_that_the_reason_of_a_link_names_has_a_record(
         assert shown <= {record["path"] for record in reply.records}, reply.records
 
 
+#: Units that hold their link in a row: with text, without, over two lines with a name for the block, under a second heading,
+#: in a page that links the lead, and twice to one page.
+GLASS = {
+    f"{NOTES}/kiln-roster.md": page(
+        "Kiln roster",
+        "The kiln roster names who fires the glass kiln.\n\n"
+        "## Finding\n- relations: supports: [[Annealing shelf]]\n\nFires only after the shelf is swept,\nas the founder asked.\n\n"
+        "Not this second paragraph.\n\n"
+        "## Risk\n- relations: relates_to: [[Annealing shelf]]\n\nSaid of another thing.\n\n"
+        "## Claim\n- id: sand\n- relations: relates_to: [[Sand merchant]]\n- as_of: 2026-04-01\n\n"
+        "Framework contract for [[Sand merchant|sand]], renewed each spring. ^terms\n\n"
+        "## Constraint\n- relations: relates_to: [[Empty crate]]\n\n### Detail\n\nUnder a second heading.\n",
+    ),
+    f"{NOTES}/annealing-shelf.md": page("Annealing shelf", "The shelf cools slowly."),
+    f"{NOTES}/sand-merchant.md": page("Sand merchant", "A quarry in the north."),
+    f"{NOTES}/empty-crate.md": page("Empty crate", "It held the old moulds."),
+    f"{NOTES}/apprentice-book.md": page(
+        "Apprentice book", "## Finding\n- relations: supports: [[Kiln roster]]\n\nSecond cousin of the firer.\n",
+    ),
+}
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_the_reason_of_a_units_link_is_the_units_own_text(vault_root, engine, tmp_path, packets):  # noqa: F811
+    """A unit's row only names the link, so both engines quote what the unit says, or else the other page's lede."""
+    served = same_parts(vault_root, engine, tmp_path, packets, GLASS, (
+        "kiln roster", "Who fires the glass kiln by the kiln roster?",
+    ))
+    for packet in served:
+        for words in (
+            "Fires only after the shelf is swept, as the founder asked.", "renewed each spring.", "Second cousin of the firer.",
+        ):
+            assert places(packet, words), (words, packet)
+        assert not [place for place in places(packet, "relations:") if place.endswith(".why")], packet
+
+
 TALKS = "Evidence/Talks/audio"
 
 
