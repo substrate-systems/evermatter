@@ -629,12 +629,27 @@ def with_entry(manifest_text: str, key: str, name: str, spec: Mapping[str, Any],
     return _with_members(manifest_text, key, {name: dict(spec)}, what, partial(json.dumps, ensure_ascii=False))
 
 
+def _after_last_member(text: str, node: yaml.Node, members: Mapping[str, Any]) -> int | None:
+    """Where a new line of the block mapping `node` goes, or None for another form or a member that it has already."""
+    if (not isinstance(node, yaml.MappingNode) or node.flow_style or not node.value
+            or any(getattr(name, "value", None) in members for name, _ in node.value)):
+        return None
+    last = node.value[-1][1]
+    while isinstance(last, yaml.CollectionNode) and not last.flow_style and last.value:
+        last = last.value[-1][1] if isinstance(last, yaml.MappingNode) else last.value[-1]
+    if text[:last.end_mark.index].endswith("\n"):  # A block scalar ends with its own line.
+        return last.end_mark.index
+    line_end = text.find("\n", last.end_mark.index)
+    return len(text) if line_end < 0 else line_end + 1
+
+
 def _with_members(manifest_text: str, key: str, members: Mapping[str, Any], what: str,
                   render: Callable[[dict[str, Any]], str]) -> str:
     """`manifest_text` with `members` in the mapping `key`, every byte outside the value of `key` kept.
 
     The value is written again as one flow mapping, which YAML reads as it reads the block form, and a manifest
-    without `key` gains it at the end of its frontmatter. The edit is checked against the document it edits.
+    without `key` gains it at the end of its frontmatter. A block that holds the person's comments keeps them: it gains
+    the new members as lines of its own. The edit is checked against the document it edits.
     """
     _front, _body, front_text = vault.parse_frontmatter(manifest_text, strict=True)
     document = bounded_yaml.compose(front_text or "")
@@ -646,8 +661,16 @@ def _with_members(manifest_text: str, key: str, members: Mapping[str, Any], what
     newline = "\r\n" if "\r\n" in front_text else "\n"
     if node is None:
         revised = (front_text if front_text.endswith("\n") else front_text + newline) + f"{key}: {value}{newline}"
+    elif (at := _after_last_member(front_text, node, members)) is not None and "#" in front_text[named.end_mark.index:at]:
+        indent = " " * node.value[0][0].start_mark.column
+        lines = "".join(f"{indent}{render({name: spec})[1:-1]}{newline}" for name, spec in members.items())
+        before = front_text[:at] if front_text[:at].endswith("\n") else front_text[:at] + newline
+        revised = before + lines + front_text[at:]
     else:
         start, end = node.start_mark.index, node.end_mark.index
+        between = front_text[named.end_mark.index:start]
+        if node.flow_style and between.startswith(":") and "#" in between:
+            value, start = f": {value} {between[1:].strip()}", named.end_mark.index
         # The value takes the line of its key: the read engine reads no flow mapping below it (`yaml.rs`).
         if front_text[named.end_mark.index:start].strip() == ":":
             start = named.end_mark.index

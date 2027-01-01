@@ -289,3 +289,20 @@ def test_the_declaration_is_added_without_moving_other_content():
 
     assert revised == text.replace("follow_up:\n  owner: area\n",
                                    "follow_up: {owner: area, deferred_until: deferred_until}\n")
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    ("follow_up:\n  # who acts\n  owner: area  # one of us\n  # the end\n",
+     "follow_up:\n  # who acts\n  owner: area  # one of us\n  deferred_until: deferred_until\n  # the end\n"),
+    ("follow_up:  # who acts\n  owner: area\n",
+     "follow_up:  # who acts\n  owner: area\n  deferred_until: deferred_until\n"),
+    ("follow_up:  # who acts\n  {owner: area}\n",
+     "follow_up: {owner: area, deferred_until: deferred_until} # who acts\n"),
+])
+def test_the_declaration_keeps_the_persons_comments(before, after):
+    """Defect: the comments went with the old value, or kept the value below its key, where the read engine misses it."""
+    text = planning_manifest().replace("lifecycle: active\n", f"lifecycle: active\n{before}", 1)
+
+    revised = automatic_collection.with_follow_up(text, {"deferred_until": "deferred_until"})
+
+    assert revised == text.replace(before, after)
