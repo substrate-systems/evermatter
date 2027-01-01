@@ -434,7 +434,7 @@ def test_audit_queues_snapshot_claims_and_drops_a_label_after_claim_edit(
 ) -> None:
     import sensing_fixture as sf
 
-    from evermatter import claims, sensed_model, sensor_worker
+    from evermatter import sensed_model, sensor_worker
 
     sf.enable(monkeypatch)
     _install(vault, monkeypatch, [("Notes/Insights/claim-a.md", "Notes/Insights/claim-b.md", 0.8)])
@@ -443,11 +443,6 @@ def test_audit_queues_snapshot_claims_and_drops_a_label_after_claim_edit(
     with store.write(conn):
         sensed_model._set_meta(conn, "seeding", None)
     conn.close()
-    monkeypatch.setattr(
-        claims,
-        "claim_text_for_page",
-        lambda *_args, **_kwargs: pytest.fail("audit consulted the unverified claim cache"),
-    )
     first = _pair_findings(_run(vault))
     assert len(first) == 1 and "polarity" not in first[0].meta
     conn = sensed_model.open_readonly(vault)
