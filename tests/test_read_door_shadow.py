@@ -742,6 +742,48 @@ def shadow(vault):
         yield made
 
 
+def test_a_comparison_that_ended_leaves_its_counts_and_no_row(shadow):
+    """Catches a digest that stays in the file, a count that is lost with its row, a retry that counts twice, and a
+    command that returns to the engine because its rows were deleted."""
+    digests = ("kiln-digest", "choir-digest", "hive-digest")
+    shadow.keep([
+        Read("read_memory", compared=Compared("same"), input=digests[0]),
+        Read("read_memory", copy="first", compared=Compared("differs", ("truth", "$.reply.title:value")), input=digests[1]),
+        Read("record_memory", reason="slots", input=digests[2])], [Tally("read_memory", "busy", 3)])
+    shadow.keep([Read("read_memory", compared=Compared("same"), input=digests[1])], [], retry_of="first")
+    shadow.withdraw("record_memory", "2026-03-01T08:00:00+00:00", ["truth"])
+
+    def told():
+        found = {}
+        for command in ("read_memory", "record_memory"):
+            of = shadow.this_release(command)
+            found[command] = (of["compared"], of["same"]["count"], of["differs"]["count"], of["not_compared"],
+                              {reason: part["count"] for reason, part in of["handed_back"].items()},
+                              "truth" in str(of["blocks_a_switch"]))
+        return found
+
+    before, gone = told(), shadow.withdrawn()
+    assert before["read_memory"][:3] == (2, 1, 1), before
+    assert shadow.forget_rows()
+    assert shadow._connection.execute("SELECT count(*) FROM reads").fetchone() == (0,)
+    assert told() == before
+    assert shadow.withdrawn() == gone
+    files = b"".join(file.read_bytes() for file in shadow.path.parent.glob(f"{shadow.path.name}*"))
+    assert not [digest for digest in digests if digest.encode() in files]
+    assert shadow.forget_rows(), "nothing is left to do a second time"
+
+
+def test_the_words_of_a_request_go_and_its_digest_stays(shadow):
+    """Catches a text that stands in the free parts of the file, or in the log beside it, after the setting is gone."""
+    shadow.keep([Read("read_memory", compared=Compared("differs", ("truth",)), request=f"the motet of row {number}",
+                      input=f"digest-{number}") for number in range(40)], [])
+    files = lambda: b"".join(file.read_bytes() for file in shadow.path.parent.glob(f"{shadow.path.name}*"))  # noqa: E731
+    assert b"the motet" in files(), "control"
+    assert shadow.forget_words()
+    assert b"the motet" not in files()
+    assert shadow._connection.execute("SELECT count(*), count(input), count(request) FROM reads").fetchone() == (40, 40, 0)
+
+
 def test_the_status_counts_every_owners_read_and_says_why_each_was_handed_back(shadow, vault):
     """Catches a share that leaves out the reads the engine refuses, or counts requests that are no owner's read."""
     shadow.keep([
