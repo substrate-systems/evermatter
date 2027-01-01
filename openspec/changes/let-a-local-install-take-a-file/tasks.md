@@ -7,25 +7,25 @@
 
 ## 2. Part 1: local HTTP server
 
-- [ ] 2.1 Issue and claim an upload of the service key, for the saves with `upload`.
-- [ ] 2.2 Name the server's own loopback address in the upload.
-- [ ] 2.3 Test a REST, a library and a command-line caller, a changed key, a restart before the send, and a held file that is saved by its handle before and after a restart.
+- [x] 2.1 Issue and claim an upload of the service key, for the saves with `upload`.
+- [x] 2.2 Name the server's own loopback address in the upload.
+- [x] 2.3 Test a REST, a library and a command-line caller, a changed key, a restart before the send, and a held file that is saved by its handle before and after a restart.
 - [x] 2.0 Carry the requirement of `name-a-way-on-without-the-skill` "The way on is the ticket's page on a personal server" whole in this change, with one exception: a local install names no page and no call for one until part 3.
-- [ ] 2.3a Refuse a file above one request and a session for parts. The refusal and `max_bytes` name the limit of one request. Leave `upload_files` out of the step for a client without a shell, in the reply and in the file guide.
-- [ ] 2.4 Save a picture through the real server and a real shell, and compare the stored bytes with the original.
+- [x] 2.3a Refuse a file above one request and a session for parts. The refusal and `max_bytes` name the limit of one request. Leave `upload_files` out of the step for a client without a shell, in the reply and in the file guide.
+- [x] 2.4 Save a picture through the real server and a real shell, and compare the stored bytes with the original.
 
 ## 3. Part 2: stdio
 
-- [ ] 3.1 Refuse before the ticket where this process cannot commit.
-- [ ] 3.2 Start the listener with the first open upload, from an empty context, and stop it after the last one. Write nothing to standard output.
-- [ ] 3.3 Refuse a foreign `Host` and `Origin`, a request without a token of this process, and every other path. Test that no request to it is a proven stdio request.
-- [ ] 3.4 Answer saved, not saved or not known. Keep nothing for later: neither `admit_arrival` nor `write_intake_kept.keep_exit` runs for such an upload. Leave `upload_files` out of the step for a client without a shell.
-- [ ] 3.5 Save a PDF and a picture through a real stdio process, on a file-mode and a store-mode vault. Check the port during the send and after the last upload.
+- [x] 3.1 Refuse before the ticket where this process cannot commit.
+- [x] 3.2 Start the listener with the first open upload, from an empty context, and stop it after the last one. Write nothing to standard output.
+- [x] 3.3 Refuse a foreign `Host` and `Origin`, a request without a token of this process, and every other path. Test that no request to it is a proven stdio request.
+- [x] 3.4 Answer saved, not saved or not known. Keep nothing for later: neither `admit_arrival` nor `write_intake_kept.keep_exit` runs for such an upload. Leave `upload_files` out of the step for a client without a shell.
+- [x] 3.5 Save a PDF and a picture through a real stdio process, on a file-mode and a store-mode vault. Check the port during the send and after the last upload.
 
 ## 4. Texts
 
-- [ ] 4.1 Change the row for exit 3 in `references/upload-block.md` for a loopback address. Where a send finds its ticket used, tell the assistant to compare the digest in `uploads.status` with its file.
-- [ ] 4.2 Update `references/tools.md`, `docs/capture-original-files.md` with what stays exposed, and the generated copies.
+- [x] 4.1 Change the row for exit 3 in `references/upload-block.md` for a loopback address. Where a send finds its ticket used, tell the assistant to compare the digest in `uploads.status` with its file.
+- [x] 4.2 Update `references/tools.md`, `docs/capture-original-files.md` with what stays exposed, and the generated copies.
 
 ## 5. Part 3: the page
 
