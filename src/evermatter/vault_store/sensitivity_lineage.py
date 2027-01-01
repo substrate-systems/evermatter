@@ -1032,12 +1032,13 @@ def _claimants_stay(
     source: sqlite3.Connection, key: str, removed: Collection[str], rewritten: Mapping[str, str],
 ) -> bool:
     """Whether an item that stays still refers to a removed one by `key`. A page that the carry rewrites counts only
-    when its new text still holds what its author wrote, so an edit that frees the item also ends its name here."""
+    when its new text still holds what its author wrote, so an edit that frees the item also ends its name here. An
+    original never counts: its claim is derived from the page that links to it, so it ends with the removed page."""
     for stater, target in source.execute(
         "SELECT i.key, c.target FROM sensitivity_claims c JOIN sensitivity_items i ON i.item_id = c.stater "
         "WHERE c.lookup_key = ? AND c.reverse = 0", (key,),
     ):
-        if stater in removed:
+        if stater in removed or stater.startswith(BINARY_KEY):
             continue
         text = rewritten.get(stater)
         if text is None or (target or key.rpartition(":")[2]).casefold() in text:

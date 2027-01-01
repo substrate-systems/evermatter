@@ -60,6 +60,7 @@ from evermatter.vault_store import (
     read,
     redacted_log,
     rederive,
+    scope_pass,
     sensitivity_lineage,
     store_guard,
     write,
@@ -114,6 +115,9 @@ def settled(root: Path, bound: CollectionWriter) -> None:
     derivation.drain(root, bound)
     settle_to_the_end(root, bound)
     settle_lineage(root, bound)
+    retry = scope_pass.Retry()
+    while scope_pass.settle(root, bound, retry) == rederive.ADVANCED:
+        pass
     derivation.drain(root, bound)
 
 
