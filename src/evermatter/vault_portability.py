@@ -109,21 +109,21 @@ def _is_graph_commit_receipt(path: str, _parts: tuple[str, ...]) -> bool:
     ) is not None
 
 
-# nosemgrep: ep-word-set -- the program's own folders at the root of a vault: fixed file locations, not words that a person wrote.
-_PROGRAM_FOLDERS = frozenset({"logs", "runtime-logs", "models", "secrets", "credentials"})
+# nosemgrep: ep-word-set -- folder names at the root of a vault that an export reserves: a closed set that this code defines.
+_RESERVED_FOLDERS = frozenset({"logs", "runtime-logs", "models", "secrets", "credentials"})
 
 
 def _is_owned_content(path: str, parts: tuple[str, ...]) -> bool:
-    """A page anywhere, or a file in a folder that is not the program's, with no hidden name on its path.
+    """A page anywhere, or a file in a folder that is not reserved at the root, with no hidden name on its path.
 
-    The program keeps its keys, models, logs and unfinished files at the root, in its own folders there or
-    under a hidden name. So a folder inside Evidence that the owner calls Models, or a presentation that ends in
+    The name rules for keys, models, logs and unfinished files hold at the root of a vault, in the reserved folders
+    there and under a hidden name. So a folder inside Evidence that the owner calls Models, or a presentation that ends in
     `.key`, is theirs. Only the path decides, because a later check of the archive may run in a process that
     has bound no layout or another one.
     """
     if any(part.startswith(".") for part in parts):
         return False
-    return path.casefold().endswith(".md") or (len(parts) > 1 and parts[0].casefold() not in _PROGRAM_FOLDERS)
+    return path.casefold().endswith(".md") or (len(parts) > 1 and parts[0].casefold() not in _RESERVED_FOLDERS)
 
 
 def _is_provider_log(path: str, parts: tuple[str, ...]) -> bool:
