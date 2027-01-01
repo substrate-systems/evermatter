@@ -36,13 +36,16 @@ from yt_dlp.extractor.common import InfoExtractor  # noqa: E402
 from yt_dlp.globals import extractors  # noqa: E402
 
 from evermatter import (  # noqa: E402
+    extraction_parts,
     held_uploads,
     link_providers,
     link_resolver,
     link_save,
+    preserve,
     state_paths,
     upload_sessions,
 )
+from evermatter import find as find_module  # noqa: E402
 from evermatter.__main__ import _save_main  # noqa: E402
 from evermatter.governance import raw_protection  # noqa: E402
 from evermatter.vault import parse_frontmatter  # noqa: E402
@@ -276,6 +279,33 @@ def test_saving_a_signed_in_post_keeps_the_original_its_link_and_the_publisher_c
     served = site.media_requests
     code, out, _ = _save(site, service, capsys, "--browser", "firefox")
     assert code == 0 and out.startswith("Already saved:") and site.media_requests == served
+
+
+def test_the_captions_of_a_long_video_are_saved_whole_and_a_search_finds_their_last_line(
+    site, service, capsys, monkeypatch
+):
+    """Captions over 100,000 characters were left out whole, so a long video had no text until it was transcribed."""
+    vault = service[0]
+    cues = [
+        f"{n // 900:02d}:{n // 15 % 60:02d}:{4 * n % 60:02d}.000 --> {n // 900:02d}:{n // 15 % 60:02d}:{4 * n % 60 + 3:02d}.000\n"
+        f"Caption {n}: the orchard plan keeps row {n} for pears.\n"
+        for n in range(2_200)
+    ]
+    last = "03:00:00.000 --> 03:00:03.000\nWe close with the zorblax quillfeather.\n"
+    monkeypatch.setitem(globals(), "CAPTIONS", "WEBVTT\n\n" + "\n".join([*cues, last]))
+    monkeypatch.setattr(preserve, "_MAX_EXTRACT_BYTES", 50_000)
+    index(vault)
+
+    code, out, err = _save(site, service, capsys)
+
+    assert code == 0 and "its transcript" in out.splitlines()[0] and "captions:" not in out, err
+    page = vault / _source_path(out)
+    content = page.read_text(encoding="utf-8")
+    text = extraction_parts.whole_text(vault, page, content)
+    assert len(text) > 100_000 and text.endswith("We close with the zorblax quillfeather.")
+    assert parse_frontmatter(content)[0]["extraction_parts"] > 2
+    [hit] = find_module.find(vault, query="zorblax quillfeather")
+    assert hit.path == page.relative_to(vault).as_posix()
 
 
 def test_a_failed_download_and_its_retry_never_show_the_signed_address_or_the_login(

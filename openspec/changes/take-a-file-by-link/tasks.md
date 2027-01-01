@@ -39,3 +39,8 @@
 
 - [x] 5.1 Test each state of the table on both lanes, and the two tokens against each other.
 - [ ] 5.2 In each app with only the connector, save a photo from a phone and a PDF from a computer by one link.
+
+## 6. Limits that cut what a reader needs
+
+- [x] 6.1 Send the server's own refusals whole: a file that failed, a save on arrival that failed or was kept, and the reason of a stopped import window. Keep the bound on the text of a fault. Verify: `tests/test_attachment_custody.py`, `tests/test_one_step_upload.py`, `tests/test_cloud_import_windows.py`.
+- [x] 6.2 Keep a transcription of up to 2,000,000 characters whole, on part pages for a Source as for Evidence, and the captions of a long video with it. Verify: `tests/test_long_transcriptions.py`, `tests/test_link_save.py`.

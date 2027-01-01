@@ -245,7 +245,8 @@ def transcript_from_bytes(raw: bytes, *, max_chars: int | None) -> tuple[str | N
     if not lines:
         return None, "the caption track holds no text"
     if max_chars is not None and len(lines) > max_chars:
-        return None, f"the captions are over {max_chars:,} characters"
+        return None, (f"the captions have {len(lines):,} characters, and at most {max_chars:,} can be saved with a file; "
+                      "the service transcribes the recording itself")
     return lines, None
 
 

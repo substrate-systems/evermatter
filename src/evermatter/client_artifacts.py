@@ -3193,17 +3193,15 @@ def _preserve_members(
     return {"file_id": artifact.file_id, **receipt}
 
 
-#: A transcription is a page of text, not a document dump.
-MAX_TRANSCRIPTION_CHARS = 100_000
+#: More than a day of unbroken speech, so it stops a runaway and no real recording. It also keeps a transcription of one
+#: byte per character inside the 4 MiB that one request may hold. A text longer than a page goes on part pages.
+MAX_TRANSCRIPTION_CHARS = 2_000_000
 
 
-def _refuse_transcriptions(reason: str) -> None:
-    raise OpError(
-        "INVALID_PRESERVE",
-        reason,
-        "Name each transcription by the `file_id` of one supplied file.",
-        details={"field": "transcriptions", "reason": reason},
-    )
+def _refuse_transcriptions(
+    reason: str, remediation: str = "Name each transcription by the `file_id` of one supplied file.",
+) -> None:
+    raise OpError("INVALID_PRESERVE", reason, remediation, details={"field": "transcriptions", "reason": reason})
 
 
 def _transcriptions_by_file(
@@ -3238,11 +3236,12 @@ def _transcriptions_by_file(
             or not isinstance(file_id, str)
             or not isinstance(text, str)
             or not text.strip()
-            or len(text) > MAX_TRANSCRIPTION_CHARS
         ):
+            _refuse_transcriptions("each transcription is {file_id, text} with non-empty text")
+        if len(text) > MAX_TRANSCRIPTION_CHARS:
             _refuse_transcriptions(
-                "each transcription is {file_id, text} with non-empty text of at most "
-                f"{MAX_TRANSCRIPTION_CHARS:,} characters"
+                f"a transcription has {len(text):,} characters, and one may have at most {MAX_TRANSCRIPTION_CHARS:,}",
+                "Save the file without this transcription, and save the text as a file of its own.",
             )
         file_id = file_id.strip()
         if file_id not in supplied:

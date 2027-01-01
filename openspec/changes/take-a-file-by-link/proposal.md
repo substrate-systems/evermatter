@@ -14,6 +14,8 @@ The goal: in any app with the connector, the file is saved, or the person gets o
 - A reload of the page keeps the link usable, and the link takes a file for an hour.
 - Every ticket reply that holds a status name has a `status` step, also on Cloud and also for a file in parts.
 - A send that the client or the person refused stays refused. The assistant does not send the same file another way on its own.
+- The server sends its own refusals whole, because the way out stands at their end.
+- A transcription that comes with a file is kept whole up to 2,000,000 characters. Until now, a text above 100,000 characters was refused, and the captions of a long video were left out.
 
 Not in this change: a page that sends a file in parts. A file above one request still has no link; the reply says so and names what takes it.
 
@@ -22,10 +24,11 @@ Not in this change: a page that sends a file in parts. A file above one request 
 ### Modified Capabilities
 
 - `client-artifact-preservation`: a page link for every upload that is saved as it arrives, on a personal server and on Cloud; the page's answers, words and status read.
+- `link-capture`: the limit of a supplied transcript and of a caption track, and where a long one is kept.
 
 ## Impact
 
-Server: `upload_handoff.py`, `server_transfer.py`, `file_routes.py`, the skill's upload reference. Gateway: the page on Cloud, the pass, one relayed send and one relayed status read. The ticket, its lane, its limits and the shell send stay as they are. No stored data changes form.
+Server: `upload_handoff.py`, `server_transfer.py`, `file_routes.py`, `client_artifacts.py`, `add.py`, `link_resolver.py`, `cloud_import_windows.py`, the skill's upload reference. Gateway: the page on Cloud, the pass, one relayed send and one relayed status read. The ticket, its lane, its limits and the shell send stay as they are. No stored data changes form.
 
 The closest existing parts are the personal send page and the private status record. The gaps are Source tickets, Cloud, answers that name stored paths, and a page that loses its ticket on reload.
 
