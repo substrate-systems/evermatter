@@ -521,11 +521,14 @@ mod tests {
         }
     }
 
-    /// Python counts every key that the call names, also a second one of a name.
+    /// Python counts a repeated key of a list once. The engine counts each, and gives a call with more back.
     #[test]
     fn a_call_names_no_more_projects_than_python_takes() {
-        let (known, listed) = (known(), made("domain", Value::from("list")));
-        let named = |count| Some(vec!["tides".to_owned(); count]);
+        let keys: Vec<String> = (0..65).map(|number| format!("tides-{number}")).collect();
+        let mut known = known();
+        known.extend(keys.iter().cloned());
+        let listed = made("domain", Value::from("list"));
+        let named = |count: usize| Some(keys[..count].to_vec());
         assert_eq!(projects("trial", &listed, &known, None, named(64)).unwrap().0.len(), 64);
         assert!(projects("trial", &listed, &known, None, named(65)).is_err());
         let ignored = made("domain", Value::Null);
