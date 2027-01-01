@@ -2,11 +2,11 @@
 
 ### Requirement: A person can send one file from a page
 
-The reply to an upload ticket for one file SHALL include a `page` link, for a Source upload, for an Evidence upload that saves on arrival, and for each such ticket of a batch. The link SHALL open `/upload/send` with a page token in the URL fragment. A ticket whose file goes in parts SHALL have no link, and its reply SHALL say that the file is too large for one. The page SHALL tell the person to cover any card number, security code or password before sending.
+The reply to an upload of one file that is saved as it arrives SHALL include a `page` link: for `save_source` and `save_evidence` with `upload`, and for an Evidence upload with a destination. The link SHALL open `/upload/send`, on the origin of the upload's endpoint, with a page token in the URL fragment. `upload` SHALL accept no `path`, for a file that only the person can reach, and its reply SHALL then hold the link and no send step. An upload whose file goes in parts SHALL have no link, and its reply SHALL say that the file is too large for one. The page SHALL tell the person to cover any card number, security code or password before sending.
 
 #### Scenario: A client with no shell keeps the file
 
-- **WHEN** an agent with no shell receives a ticket for a Source upload and gives the person the page link
+- **WHEN** an agent calls `save_source` with `upload` and no `path`, and gives the person the page link
 - **THEN** the person picks the file on the page, and the page shows "Saved. You can close this page."
 - **AND** the Source has the title, the kind and the reason of the agent's call
 
@@ -15,16 +15,43 @@ The reply to an upload ticket for one file SHALL include a `page` link, for a So
 - **WHEN** an app asks for a ticket for a file that the server takes in parts
 - **THEN** the reply holds no `page`, and a step says that the file is too large for a link and names what takes it
 
+### Requirement: The send page holds no secret
+
+`/upload/send` SHALL return the same static bytes for every link and SHALL contain no token. It SHALL be served with a content security policy that allows only its own script and same-origin connections, with `Referrer-Policy: no-referrer` and `Cache-Control: no-store`. The token SHALL travel only in the fragment and in the authorization header of the send and of the status read, and the page SHALL store it only in the tab's session storage.
+
+#### Scenario: The ticket stays out of the page and its requests
+
+- **WHEN** a person opens the page link
+- **THEN** the served page holds no token, and no request's address holds it
+
 ## ADDED Requirements
 
 ### Requirement: A Cloud cell gives the link that its gateway serves
 
-A Cloud cell SHALL give the `page` link only when its gateway names the page with the request, and on the origin that the gateway names.
+A Cloud cell SHALL give the `page` link only when its gateway sends a pass with the request, and SHALL copy the pass into the link unchanged. The pass SHALL be encrypted, so that its holder reads no id of an account, a cell or a login in it. The gateway SHALL remove the header of the pass from what a client sends.
 
 #### Scenario: The gateway does not serve the page yet
 
-- **WHEN** an app opens an upload on a Cloud cell whose gateway does not name the page
+- **WHEN** an app opens an upload on a Cloud cell whose gateway sends no pass
 - **THEN** the reply holds no `page`, and its step gives the person's Home link
+
+### Requirement: The gateway denies no file that it relayed
+
+After a byte of a send was relayed, the gateway SHALL answer with the cell's answer, also when the login ended meanwhile, and with `unknown` when it has no readable answer. It SHALL NOT answer `ended`, `busy` or `not_saved` by itself then.
+
+#### Scenario: The login ends while the file is sent
+
+- **WHEN** the cell saves the file and the login ended during the send
+- **THEN** the page says that the file is saved
+
+### Requirement: An open link blocks no upload
+
+Open links SHALL be counted apart from open tickets. At the limit for one login, a new upload SHALL end the oldest link that received nothing.
+
+#### Scenario: Nobody opened the earlier links
+
+- **WHEN** a login holds the most open links it may hold, and opens another upload
+- **THEN** the upload gets its link, and the oldest unused link answers `ended`
 
 ### Requirement: An answer to a page token shows nothing of the memory
 
@@ -43,12 +70,17 @@ A page token SHALL open the same upload as the ticket in the reply, and a claim 
 
 ### Requirement: The server writes the words of the page
 
-The server SHALL give the text for each state of an upload, and the personal page and the Cloud page SHALL show that text unchanged. The states SHALL be `ready`, `saving`, `saved`, `not_saved`, `held`, `unknown`, `used`, `ended`, `too_large` and `busy`. A text SHALL say "saved" only when the save committed. One contract file SHALL hold the table, and both the server and the gateway SHALL be tested against it.
+The server SHALL give the text for each state of an upload, and the personal page and the Cloud page SHALL show that text unchanged. The states SHALL be `ready`, `arriving`, `saving`, `saved`, `not_saved`, `held`, `unknown`, `used`, `ended`, `too_large` and `busy`. A text SHALL say "saved" only when the save committed. A reason SHALL come from a closed list, and SHALL name no tool, count or stored page. One contract file SHALL hold the tables and every sentence of a page, and both the server and the gateway SHALL be tested against it.
 
 #### Scenario: The save is refused
 
 - **WHEN** the server refuses the file and kept nothing
 - **THEN** the text says that the file is not saved and why, and `again` is true while the link takes another send
+
+#### Scenario: The phone loses its network during the send
+
+- **WHEN** the connection breaks before the last byte
+- **THEN** no text says that the file arrived or that it is too large, and the link still takes the file
 
 #### Scenario: The save did not finish
 
@@ -80,7 +112,7 @@ A send with a page token SHALL keep the picked file's own name and real type, wh
 
 ### Requirement: The page survives a reload
 
-The page SHALL remove the token from the address and SHALL keep it in the tab's session storage until the upload is saved, used or ended.
+The page SHALL remove the token from the address and SHALL keep it in the tab's session storage until the upload is saved, used or ended. A new token in the address SHALL replace the stored one. The page SHALL offer to copy the link, for a browser that opens no file list.
 
 #### Scenario: The phone unloads the page while the camera is open
 

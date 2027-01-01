@@ -2,35 +2,59 @@
 
 A ticket is a bearer secret for one upload. It fixes the login, the lane, the destination or the save call, the size limit and, when the assistant gave one, the digest. The sender in a shell reads the send's answer, which names the page and the `cite` that the assistant writes next. The personal page reads the same answer and shows the stored path and the hash.
 
-Two halves are built from this contract: the server (this repository) and the gateway with its page (Substrate). Both halves test against `infra/contracts/upload-page-v1.json`, which holds the table of D4.
+On Cloud a request reaches the gateway first. The gateway learns the cell and the login from a signed route capsule inside the ticket. The capsule lasts 900 seconds, and both halves refuse a longer one. It is signed and not encrypted, so its holder can read the ids in it.
+
+Two halves are built from this contract: the server (this repository) and the gateway with its page (Substrate). Both halves test against `infra/contracts/upload-page-v1.json`, which holds the token's form, the tables of D4 and every sentence that a page shows.
 
 ## Decisions
 
-### D1. The link is `<origin>/upload/send#<page token>`
+### D1. Which upload has a link
 
-The page token stands in the fragment, which no request carries. On a personal server the origin is the server's. On Cloud it is the origin that the gateway names for the request, and the cell adds `page` only when the gateway says with the request that it serves the page (`Evermatter-Upload-Page: 1`). An older gateway says nothing, so the cell keeps the Home link of today. The gateway can therefore be released before or after the cell.
+A link belongs to an upload that is saved as the file arrives:
 
-### D2. A page token of its own, for the same upload
+- `save_source` and `save_evidence` with `upload`;
+- an Evidence upload for one file with a destination (`upload_files`).
 
-The page token is `evermatter-upload-page:` and 64 hexadecimal digits. The server stores only its digest, beside the ticket's record. A claim with either token spends the one upload, so a file is taken once, whichever way it comes.
+The file of a person's phone has no path that the assistant knows. So `upload.path` becomes optional: `"upload": {}` opens the upload for a file that only the person can reach. Its reply holds the link and the `status` step, and no send step, because there is no path to send from.
 
-The reason is what an answer shows. The sender's answer names the stored page, and says "Already saved" when the bytes were there before. A person who passes a link on, or a chat that is shared, would pass on a way to ask whether a given file is in the memory. An answer to a page token holds only the fields of D4, and it does not tell a new file from an earlier copy.
+An upload whose file only waits for a later call has no link: after the person's send the assistant would have to find and name the file. A file in parts and a batch have none either. For several files the assistant makes one call for each.
 
-Alternative: one token, and a form field that asks for the short answer. Rejected, because the holder of the link chooses the field.
+### D2. The link
 
-### D3. What the page sends
+`<origin>/upload/send#evermatter-upload-page:<secret>` on a personal server.
 
-`POST /upload` with `Authorization: Bearer <page token>` and a multipart form: `filename`, then `file`. The server takes lane, hold, destination and save call from the ticket, and refuses every other field, as today.
+`<origin>/upload/send#evermatter-upload-page:<pass>.<secret>` on Cloud.
 
-The person may pick a file with another name or type than the assistant expected, such as a photo in another format. The stored original keeps the picked file's name and its real type. The title, kind, reason and destination stay the assistant's. If the assistant gave a digest and the picked file differs, nothing is kept and the link stays usable. Today a ticket bound to a save refuses another file name, and a declared size must match. Both checks stay for the ticket in the reply and do not apply to a page token.
+The origin is the origin of the upload's `endpoint`. The page, `POST /upload` and the status read are on that one origin. The fragment reaches no request and no server log.
 
-### D4. One table of answers
+The secret is 64 hexadecimal digits, made by the cell. The server stores only its digest. The pass is made by the gateway. It is opaque to the cell and to the page, has at most 320 lowercase letters and digits, and is encrypted, so its holder reads no id in it. The gateway finds the cell, the login and an end time in it. What is inside is the gateway's choice.
 
-Each answer to a page token is JSON with `state`, `text`, `again` (whether this link takes another send) and, for `too_large`, `max_bytes`. The page shows `text` as plain text and nothing else.
+The gateway sends a fresh pass with each request to a cell, in the header `Evermatter-Upload-Page`, and removes that header from what a client sends. The cell copies the pass into the link. Without the header the cell gives no link and keeps the Home link of today, so either half can be released first. The route capsule does not change, and an older cell ignores the header.
+
+Alternatives:
+
+- **The route capsule in the link.** Rejected: it shows ids, is long, and ends after 15 minutes. A longer capsule would make an older cell refuse the whole request.
+- **A short id that the gateway stores.** The shortest link. Rejected for now: the gateway would write a row for each request, or need a way for a cell to register an id in the middle of a reply. The pass can be replaced by such an id later without a change to the cell.
+- **A page behind the sign-in to Evermatter Cloud**, with a link that holds no secret. It needs no pass. Rejected as the only way: a browser inside a chat app on a phone shares no sign-in with the phone's own browser, so the person would sign in by mail in the middle of a send. A personal server has no such sign-in at all.
+
+### D3. A secret of its own, for the same upload
+
+A claim with the page secret or with the ticket spends the one upload, so a file is taken once, whichever way it comes.
+
+The reason for a second secret is what an answer shows. The sender's answer names the stored page, and says "Already saved" when the bytes were there before. A person who passes a link on, or a chat that is shared, would pass on a way to ask whether a given file is in the memory. An answer to a page token holds only the fields of D4, and it does not tell a new file from an earlier copy.
+
+Alternative: one secret, and a form field that asks for the short answer. Rejected, because the holder of the link chooses the field.
+
+Today the claim deletes the ticket's record. The page's record therefore stands with the upload's status record: the digest of the page secret, the login that opened the upload, the end of the send and the end of the read. Every upload with a link gets a status name, also a Cloud upload with a destination, which has none today.
+
+### D4. What an answer says
+
+Each answer to a page token is JSON with `state`, `text`, `again` (whether this link takes another send) and, for `too_large`, `max_bytes`. The page shows `text` as plain text.
 
 | `state` | HTTP | `again` | `text` |
 |---|---|---|---|
-| `ready` | 200 | true | Pick the file. This link takes one file, up to 100 MB. |
+| `ready` | 200 | true | Pick the file. This link takes one file, up to {limit}. |
+| `arriving` | 200 | false | The file is on its way. Keep this page open. |
 | `saving` | 200 | false | The file has arrived and is being saved. |
 | `saved` | 201 on the send, 200 on a read | false | Saved. You can close this page. |
 | `not_saved` | the refusal's own | true | Not saved: {reason}. You can try again here. |
@@ -38,58 +62,98 @@ Each answer to a page token is JSON with `state`, `text`, `again` (whether this 
 | `held` | 202 | false | The file arrived, but it is not saved yet. Tell the assistant. |
 | `unknown` | 202 | false | Whether it was saved is not known yet. This page looks again by itself. |
 | `used` | 409 | false | This link has been used. Ask the assistant whether the file was saved. |
-| `ended` | 410 | false | This link has ended. Ask the assistant for a new one. |
+| `ended` | 410 | false | This link has ended. If you already sent the file, ask the assistant whether it was saved. |
 | `too_large` | 413 | true | Not saved: the file is larger than {limit}. Ask the assistant how to add a larger file. |
 | `busy` | 503 with `Retry-After` | true | Not saved: Evermatter cannot save right now. Try again here in a minute. |
 
-`ready` names the ticket's own limit. `held` covers a file in a hold, one that waits for a retry and one whose save was kept: in each the assistant can finish without the person. `used` is the answer to a send; a status read of a used link gives the state of its file instead.
+`used` is the answer to a send. A read of a used link gives the state of its file instead.
 
-`{reason}` is the sentence part that today's refusals give a person (`person_reason`). A refusal whose reason would name a stored page or an access rule reads "Evermatter did not take this file".
+Each stored state of an upload has one row:
 
-The gateway answers by itself only when the cell cannot: an unknown token reads `ended`, a cell that does not answer before the send reads `busy`, and a send whose answer is lost reads `unknown`.
+| Stored | Answer to a read |
+|---|---|
+| nothing received | `ready` |
+| nothing received, and the last send was refused | `not_saved`, `again` true |
+| arriving: claimed, and the last byte has not come | `arriving` |
+| claimed, and every byte has come | `saving` |
+| saved | `saved` |
+| refused or failed for good | `not_saved`, `again` false |
+| held, waiting for a retry, or kept for a later save | `held` |
+| unknown, or a record that cannot be read now | `unknown` |
+| past the end of the read, not found, malformed | `ended` |
+
+Today `arriving` covers the whole time until the save settles. The server adds the step to `saving` when the last byte is stored.
+
+`{reason}` comes from a closed list by the refusal's code:
+
+| Cause | `{reason}` |
+|---|---|
+| the connection broke while the file was sent | the file did not arrive completely |
+| the ticket's digest differs | this is not the file that the assistant asked for |
+| an empty file | the file is empty |
+| no room for the file now | there is no room for it right now |
+| every other refusal | Evermatter did not take this file |
+
+No refusal text of today is passed on. Some of them name a tool, the number of files that a login holds, or a stored page. A broken connection is recorded as `TOO_LARGE` today. It gets a code of its own, and the upload stays usable.
+
+**The gateway's own answers** use the same form:
+
+- A pass that it cannot open, or that has ended, or whose login has ended before the send: `ended`.
+- Too many requests, or a cell that does not answer, before a byte was relayed: `busy`.
+- Once bytes were relayed: what the cell says, also when the login ended meanwhile. Without a readable answer from the cell: `unknown`. Never `ended`, `busy` or `not_saved`.
 
 ### D5. A status read for the page
 
-`GET /upload/send/status` with the page token answers with the same table. It works from the link's issue until the status record ends, an hour after the link does. It changes nothing and spends nothing.
+`GET /upload/send/status` with the page token answers from the same tables. It changes nothing and spends nothing. It works for an hour after the link stops taking a file.
 
-After a lost answer the page reads the status after 2, 5, 10, 20 and 40 seconds. If the state is still `saving` or `unknown`, it shows: "Whether it was saved is not known yet. Ask the assistant to check."
-
-An unknown, a malformed and an ended token get the same answer.
+After a lost answer the page reads the status after 2, 5, 10, 20 and 40 seconds, and each minute while the state is `arriving`. When the state is still `saving` or `unknown` after that, it shows the contract file's sentence "Whether it was saved is not known yet. Ask the assistant to check."
 
 ### D6. A second send
 
-The link keeps at most one file. A send that kept nothing leaves it usable, up to five sends, as the ticket does today. A send while another one runs answers `saving` and takes no byte. A send after the file was kept answers `used`.
+The link keeps at most one file. A send that kept nothing leaves it usable, up to five sends, as the ticket does today. A send while another one runs takes no byte, and answers with the state of the first. A send after the file was kept answers `used`.
 
-### D7. The page on a phone
+### D7. What the page sends
 
-A phone can unload the page while the camera or the file list is open. The page takes the token out of the address at once, as today, and keeps it in the tab's session storage until the state is `saved`, `used` or `ended`. Without storage the page works until it is reloaded, and then says that the link must be opened again from the chat.
+`POST /upload` with `Authorization: Bearer <page token>` and a multipart form: `filename`, then `file`. The page token takes no other field: lane, hold, destination, save call and digest come from the stored upload. The gateway opens the pass, and gives the cell `evermatter-upload-page:<secret>` the way it gives a ticket today, with its proof for the login.
+
+The person may pick a file with another name or type than the assistant expected, such as a photo in another format. The stored original keeps the picked file's name and its real type. The title, kind, reason and destination stay the assistant's. Today an upload bound to a save refuses another file name. That check stays for the ticket in the reply and does not apply to a page token.
+
+### D8. The page on a phone
+
+A phone can unload the page while the camera or the file list is open. The page takes the token out of the address at once, as today, and keeps it in the tab's session storage until the state is `saved`, `used` or `ended`. A new token in the address replaces the stored one, also when only the part after `#` changes and the browser does not load the page again. Without storage the page works until it is reloaded, and then says that the link must be opened again from the chat.
+
+Some chat apps open a link in a browser of their own, where the file list may not open. The page has a "Copy link" button, and a sentence that says to open the link in the phone's browser when no file can be picked.
 
 The page shows the picked file's name before the send. It names the limit, and it refuses a larger file without sending it.
 
-### D8. How long
+### D9. How long, and how many
 
-A page link lives 60 minutes, and never longer than the login or the Cloud route behind it. A ticket for a shell keeps its 15 minutes: both tokens have their own end. Fifteen minutes is short for a person who must fetch a phone.
+A link takes a file for 60 minutes, and never longer than the login. The ticket of a shell keeps its 15 minutes. Fifteen minutes is short for a person who must fetch a phone. In the upload's status, `expired` and the remaining time mean the later of the two ends.
 
-### D9. What the assistant does
+A login may hold 16 open tickets. An upload counts there only while its ticket is open. After that it counts as an open link. When a login has 16 open links, the next upload ends the oldest one that received nothing, so a link that nobody opened blocks no upload.
+
+### D10. What the assistant does
 
 The order in the reply stays: a file that the app holds goes in `files`; a shell with the skill sends the file; else the person gets the link. ChatGPT holds its attachments as handles, so the step says first that an attachment in this chat goes in `files` and needs no link.
 
-After the send the assistant reads `uploads.status`, which keeps its full receipt. For a picture, the read carries the same `meaning` step that the sender's answer has.
+After the send the assistant reads `uploads.status`, which keeps its full receipt and says that the file came by the link. For a picture, the read carries the same `meaning` step that the sender's answer has.
 
 A send that the client or the person refused stays refused. The assistant offers no link for it by itself. It says at most that the person can add the file, and how.
 
 ## Risks
 
-- A link is a bearer secret. Who holds it can add one file to the memory and read nothing. It works once, for an hour at most, and ends with the login. The saved page records that the file came by a link.
+- A link is a bearer secret. Who holds it can add one file to the memory and read nothing of it. It works once, for an hour at most, and ends with the login.
 - A stranger with the link can use it up, or save a wrong file under the assistant's title. The assistant sees the saved file's name in the status read, and the person can remove it.
-- The words live in the server, so a gateway with its own page text could drift. The contract file holds the table, and both repositories test against it.
+- A model can copy a long link wrongly. The page then says that the link has ended. The pass is limited to 320 characters for this reason, and the outcome check counts such links.
+- Whether the browser inside each chat app opens the camera and the file list is not tested yet. The "Copy link" button is the way out.
+- A file above the size of one request has no way by link. The page names the limit, and the assistant names what takes a larger file. The goal is not reached for such a file.
 
 ## Rollout
 
-1. The server: page token, answers, status read, the personal page. On a personal server this is live with the release.
-2. The gateway and its page, switched on for a canary cell.
-3. The gateway names the page for every cell. There is no switch in the server.
+1. The server: page secret, answers, status read, the personal page. On a personal server this is live with the release.
+2. The gateway and its page, with the pass switched on for a canary cell.
+3. The gateway sends the pass to every cell. There is no switch in the server.
 
-Undo on Cloud: the gateway stops naming the page, and replies give the Home link again. Links that were given out answer `ended`.
+Undo on Cloud: the gateway stops sending the pass, and replies give the Home link again. The gateway keeps opening passes until the last one has ended, so a link that was given out still works.
 
 Outcome check: in each app with only the connector, a photo from a phone and a PDF from a computer are saved by one link, as a Source with the assistant's title; the page says "Saved"; the assistant's next status read agrees.
