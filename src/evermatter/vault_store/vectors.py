@@ -355,17 +355,19 @@ def _resting(index: EmbeddingIndex) -> dict[str, float]:
     return rests
 
 
-def _rest_failed(index: EmbeddingIndex, rel: str, took: float) -> None:
+def _rest_failed(index: EmbeddingIndex, took: dict[str, float]) -> None:
+    """Let each page rest whose failed attempt is recorded; `took` is how long each attempt was."""
     from .. import semantic_drain
     from . import vector_coverage
 
-    rest = min(FAILED_PAGE_REST_FACTOR * took, FAILED_PAGE_REST_MAX_SECONDS)
-    if rest <= semantic_drain.IDLE_POLL_SECONDS:
+    rests = {rel: min(FAILED_PAGE_REST_FACTOR * seconds, FAILED_PAGE_REST_MAX_SECONDS) for rel, seconds in took.items()}
+    rests = {rel: rest for rel, rest in rests.items() if rest > semantic_drain.IDLE_POLL_SECONDS}
+    if not rests:
         return
     with index.store_record() as record:
-        lasting = rel in record.failed_bytes(vector_coverage.FAILED_ATTEMPTS)
-    if lasting:
-        _RESTS.setdefault(index, {})[rel] = time.monotonic() + rest
+        lasting = record.failed_bytes(vector_coverage.FAILED_ATTEMPTS)
+    now = time.monotonic()
+    _RESTS.setdefault(index, {}).update({rel: now + rest for rel, rest in rests.items() if rel in lasting})
 
 
 @dataclass(slots=True)
@@ -627,8 +629,7 @@ def _carry_out(
                 rel: stamp._replace(owed=True) for rel, stamp, _rows in batch if rel not in renewing
             }
             index.record_store_stamps(failed)
-            for rel in failed:
-                _rest_failed(index, rel, took[rel])
+            _rest_failed(index, {rel: took[rel] for rel in failed})
             owed += len(failed)
             renewal_failed = renewal_failed or len(failed) < len(batch)
         # Not reached when the debt cannot be recorded either: the pages stay in the batch for the next flush,
@@ -664,7 +665,7 @@ def _carry_out(
                 renewal_failed = renewal_failed or not stamp.parked
             elif rows is None and stamp.owed:
                 index.record_store_stamps({rel: stamp})
-                _rest_failed(index, rel, took[rel])
+                _rest_failed(index, {rel: took[rel]})
                 owed += 1
             elif rows is None:
                 # Not admitted to recall: no rows, and a stamp so that the page is not examined again.
