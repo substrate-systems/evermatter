@@ -242,7 +242,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The plan tools and `save_source` name the day to act by, the true last day in the title and what an extension changes
 # (2026-12-28, warn-before-things-end): a chat app without the skill reads nothing else. The longer rule is in
 # read_instructions, which costs no wire. The wire is 46,352 bytes.
-TOTAL_BUDGET = 46_352
+# `save_source` names a pasted article beside a shown file, and `save_episode` says that a recap keeps no article or link:
+# an app without the skill answered from the pasted text and kept only a recap. The wire is 46,439 bytes.
+TOTAL_BUDGET = 46_439
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -290,8 +292,8 @@ TOOL_CEILINGS: dict[str, int] = {
     "recall_context": 3500,
     # The writers release names a page as `evermatter://`, 4 B longer than `exomem://`, in one save_episode
     # description (rename-stored-identifiers-to-evermatter): 1,601 B. `about` naming the page-ref shape and the refs
-    # it refuses took it to 1,627 B on 2026-12-09.
-    "save_episode": 1700,
+    # it refuses took it to 1,627 B on 2026-12-09. The sentence that a recap keeps no article or link took it to 1,739 B.
+    "save_episode": 1740,
     "save_evidence": 2790,
     # The one-call fetch sentence (acquire-sources-from-links), `options.link` (add-link-capture-local-file)
     # and `upload` (keep-a-sandbox-file-in-one-step), and when to keep a file unasked (keep-shown-files-unasked).

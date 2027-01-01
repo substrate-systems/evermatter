@@ -269,6 +269,14 @@ def test_a_failure_maps_to_one_closed_outcome_from_its_signal(error, outcome, re
     assert (failure.outcome, failure.reason) == (outcome, reason)
 
 
+@pytest.mark.parametrize("error", [_error("dns"), _error("status", 404), _error("tls")])
+def test_a_link_that_does_not_open_says_how_to_keep_the_address(error) -> None:
+    # Failure caught: the agent kept a recap of two offers without their addresses, because no reply said they were lost.
+    fix = policy.classify(error).fix
+
+    assert "nothing holds it yet" in fix and "as content" in fix
+
+
 def test_a_status_with_no_known_signal_is_unclassified_and_keeps_its_diagnostics() -> None:
     failure = policy.classify(_error("status", 418))
 
