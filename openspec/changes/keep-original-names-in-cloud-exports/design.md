@@ -40,4 +40,4 @@ The marker stays, so the restored archive uses shared storage for new files. It 
 
 ## Undo
 
-Revert the commit. Archives that were written stay valid, because they hold ordinary files and the marker.
+Revert the commit. Archives with named originals stay valid, because they hold ordinary files and the marker. An archive that holds a file in a top folder called `Models`, `Secrets` or `Credentials` restores only with a release that has this change, and an older release refuses it as a whole.

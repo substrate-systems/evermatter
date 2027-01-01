@@ -2911,6 +2911,16 @@ ordinary file at its filing's path. The export reads the source archive and
 changes nothing in it. Evermatter 0.182.0 is the declared release without shared
 storage: its own restore reads a compatibility export byte for byte.
 
+Evermatter 0.182.0 refuses the whole export with `DISALLOWED_ARTIFACT` when a
+page or file has a name that it keeps for itself. These are any folder called
+`Models`, `Secrets` or `Credentials`, a folder called `Logs` or `Runtime-logs`
+at the top of the archive, and a file that ends in `.key`, `.pem`, `.p12`,
+`.pfx`, `.jwk`, `.tmp`, `.partial`, `.lock`, `.lck`, `.swp`, `.bak` or `~`.
+The same holds for a file called `lock`, `mutation.guard`, `oauth-token`,
+`session-token`, `encryption-key`, `master-key` or `service-credential`; the
+last five also with `.json`, `.yaml`, `.yml` or `.txt` after the name.
+Before you export for that release, rename or move such folders and files.
+
 The export does these things:
 
 - It checks each original against its page's digest and size, and each page
