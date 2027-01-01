@@ -1107,6 +1107,7 @@ def test_a_search_for_someone_names_the_entities_that_python_names(vault_root, e
     engine_client.reopen_store(1)
     monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "log"))
     monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)  # a page is cited by what the corpus holds
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
     log = tmp_path / "log" / "queries.jsonl"
 
