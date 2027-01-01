@@ -3739,7 +3739,8 @@ def op_find(
             if speakers and query.strip():
                 from . import speaker_links, speaker_passages
 
-                speaker_passages.scope(vault_root, hits, speaker_links.with_linked_names(vault_root, speakers))
+                speaker_passages.scope(
+                    vault_root, hits, speaker_links.with_linked_names(vault_root, speakers, not_ready=degraded))
             # Per reader, on the released copies only, never on a cached candidate. Each pointer passes
             # its own release check, so a refused picture drops alone and the hit keeps its content.
             try:
@@ -8551,6 +8552,10 @@ _SEARCH_NOTICE_RECENT = (
     "Some saved pages are still being indexed and may be missing from these results."
 )
 _SEARCH_NOTICE_WARMING = "Search is still starting up, so these results may miss related pages."
+_SEARCH_NOTICE_SPEAKER_NAMES = (
+    "The link from a voice to its person page could not be read just now, so lines of a speaker who is known by another "
+    "name may be missing. Search again in a moment."
+)
 _SEARCH_NOTICE_PICTURES_SKIPPED = "Pictures were not searched by what they show."
 _SEARCH_NOTICE_DEGRADED = "One search method failed, so these results may miss related pages."
 _SEARCH_NOTICE_BUDGET = (
@@ -8580,6 +8585,7 @@ def _pages_waiting_notice(count: int | None) -> str:
 
 def _search_notice(envelope: Mapping[str, Any]) -> str | None:
     """The one sentence that says these results may be incomplete, or None when they are not."""
+    from . import speaker_links
     from .vault_store.read import PARSER_PASS_LANE
 
     warming = envelope.get("warming")
@@ -8592,6 +8598,8 @@ def _search_notice(envelope: Mapping[str, Any]) -> str | None:
             or find_module._RECALL_PROJECTION_STALE_COMPONENT in components
         ):
             return _SEARCH_NOTICE_RECENT
+        if components == [speaker_links.NAMES_COMPONENT]:
+            return _SEARCH_NOTICE_SPEAKER_NAMES
     # The time limit comes before a component that still warms and before a failed method: a cut search can
     # report either, though time ran out, and retrying is the remedy.
     if envelope.get("budget"):

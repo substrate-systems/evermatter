@@ -824,16 +824,16 @@ SCENE_HIST_THRESHOLD = 0.35  # `video_scene_hist_threshold`: L1 distance between
 SCENE_MIN_SECS = 4.0  # `video_scene_min_secs`: boundaries closer than this merge
 
 
-_FALSY_ENV = {"", "0", "false", "no", "off"}
-
-
 def scene_frames_enabled() -> bool:
-    """EVERMATTER_VIDEO_SCENE_FRAMES gates scene detection + persisted scene frames.
+    """`video_scene_frames` gates scene detection + persisted scene frames.
 
-    Default OFF: video keyframe selection stays the uniform sampler and no frame
-    files are written.
+    On by default on a personal server. A Cloud cell needs the setting, because its memory
+    limit has not been measured with the scene pass. Off, keyframe selection is the uniform
+    sampler and no frame files are written.
     """
-    return os.environ.get("EVERMATTER_VIDEO_SCENE_FRAMES", "").strip().lower() not in _FALSY_ENV
+    from . import cloud_cell
+
+    return mode.flag_setting("video_scene_frames", default=not cloud_cell.cloud_mode_enabled())
 
 
 def _scene_hash_threshold() -> int:
@@ -1095,7 +1095,7 @@ def embed_video_frames(
     Each vector is 512-d, L2-normalized. Raises ClipUnavailable if CLIP/PyAV/Pillow are
     missing or no frame decodes.
 
-    With `EVERMATTER_VIDEO_SCENE_FRAMES` set, keyframes are chosen by visual-change scene
+    With `scene_frames_enabled`, keyframes are chosen by visual-change scene
     detection (`embed_video_scenes`) instead of the uniform sampler.
 
     `keyframes_out`, when given, receives each embedded keyframe as `(timestamp, PIL image)`, so a caller

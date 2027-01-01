@@ -27,8 +27,8 @@ SETTING_ENV = "EVERMATTER_LINK_ACQUISITION"
 #: The agent token that `robots.txt` names this fetcher by, and the `User-Agent` that says what fetches and for whom.
 AGENT_TOKEN = "Evermatter"
 USER_AGENT = "Evermatter/1.0 (fetches one page for one person, on their request; +https://evermatter.ai)"
-#: A page whose main text is longer than this is filed without supplied text (`link-acquisition`).
-MAX_SUPPLIED_TEXT_CHARS = 100_000
+#: A text longer than this, in UTF-8 bytes, is not supplied with its original (`link-acquisition`): it is what a page holds.
+MAX_SUPPLIED_TEXT_BYTES = artifacts.MAX_TRANSCRIPTION_BYTES
 #: Episodes a feed answer lists.
 MAX_FEED_EPISODES = 5
 #: The longest `Retry-After` that a narrow retry waits for, and the most retries one fetch makes.
@@ -467,6 +467,16 @@ def main_text(html: bytes) -> str | None:
 
     text = trafilatura.extract(page_text.decode(html), include_comments=False, include_tables=True, output_format="txt")
     return text.strip() if isinstance(text, str) and text.strip() else None
+
+
+def text_fits(text: str) -> bool:
+    """Whether the page of a Source holds `text` whole."""
+    return artifacts.text_bytes(text) <= MAX_SUPPLIED_TEXT_BYTES
+
+
+def room_with(text: str) -> int:
+    """How many characters of a page that starts with `text` fit, whatever the further characters are."""
+    return len(text) + (MAX_SUPPLIED_TEXT_BYTES - artifacts.text_bytes(text)) // 4  # a character takes at most 4 bytes
 
 
 # --- Failures -----------------------------------------------------------------------------------------------

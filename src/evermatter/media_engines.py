@@ -2,7 +2,7 @@
 
 `EVERMATTER_MEDIA_ENGINES` holds the comma-separated engines this deployment runs. Unset,
 a Cloud cell runs none and every other install runs the personal defaults.
-Previews require explicit selection on every install. cellctl renders the variable
+Previews are among the personal defaults. cellctl renders the variable
 into the cells an operator selects, or into every cell for a fleet-default engine.
 
 A media kind whose extractor needs no engine (plain text, email, calendar) runs on
@@ -36,8 +36,8 @@ PREVIEWS = "previews"
 # (`show-preserved-images-to-agents`). It is never a personal default: a personal install
 # decodes views in its own process, so this engine exists only for a Cloud cell to select.
 IMAGES = "images"
-_PERSONAL_DEFAULTS = (DOCUMENTS, OCR, SPEECH, FRAMES)
-ENGINES = (*_PERSONAL_DEFAULTS, PREVIEWS, IMAGES)
+_PERSONAL_DEFAULTS = (DOCUMENTS, OCR, SPEECH, FRAMES, PREVIEWS)
+ENGINES = (*_PERSONAL_DEFAULTS, IMAGES)
 #: The engines that run a model. Their text takes minutes to produce again, so a repair
 #: never reruns them (`extraction_parts.sweep`).
 MODEL_ENGINES = frozenset({OCR, SPEECH})

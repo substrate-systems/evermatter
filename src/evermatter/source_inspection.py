@@ -36,6 +36,8 @@ _READ_ROWS = (
     f"Read, filter and count the rows with {operation_entries.call_text('query_dataset', {'path': '<data_file>'}, 'public')}; "
     "for JSON add the list's name as record_path. Row values are not copied into this card."
 )
+#: Said where a search looks into a part of the file or into none of it, so that an empty search is no proof.
+_NOT_ALL_SEARCHED = "A search does not look into all of this file, so a search that finds nothing proves nothing about it."
 STATUS_LIMITED = "limited"
 #: Largest original whose values are searchable, and the largest rendering of them.
 VALUE_DATASET_BYTES = TEXT_PREVIEW_BYTES
@@ -106,7 +108,7 @@ def _dataset_unavailable(suffix: str, status: str) -> Inspection:
     return Inspection(
         status,
         "Automatic schema inspection unavailable: " + status + ". "
-        "The original is preserved. Exact queries have separate format and size limits.",
+        f"The original is preserved. Exact queries have separate format and size limits. {_NOT_ALL_SEARCHED}",
         dataset_format=suffix[1:],
     )
 
@@ -180,6 +182,10 @@ def _inspect_dataset(data: bytes, suffix: str) -> Inspection:
         unavailable = _dataset_unavailable(suffix, parsed)
         return dataclasses.replace(unavailable, tables=json_tables(document[0])) if document else unavailable
     fmt, rows, columns = parsed
+    values = render_values(data, suffix)
+    searched = values is not None and not values.truncated and not any(
+        len(text) > VALUE_MAX_CHARS for record in values.records for _path, text in record.fields)
+    read_rows = _READ_ROWS if searched else f"{_READ_ROWS} {_NOT_ALL_SEARCHED}"
 
     if fmt in {"csv", "tsv"}:
         return Inspection(
@@ -187,7 +193,7 @@ def _inspect_dataset(data: bytes, suffix: str) -> Inspection:
             f"Parsed records: {len(rows)}.\n\nObserved columns: {len(columns)}.\n\n"
             "The first record is assumed to be a header by the tabular query parser. "
             "Header labels are omitted here because a headerless first record can contain data. "
-            + _READ_ROWS,
+            + read_rows,
             fmt,
             len(rows),
             (Table(None, len(rows)),) if rows else (),
@@ -208,7 +214,7 @@ def _inspect_dataset(data: bytes, suffix: str) -> Inspection:
         body.append("No fields observed.")
     if limited:
         body.extend(["", "Field listing is limited or sampled; use an exact query to inspect records."])
-    body.extend(["", _READ_ROWS])
+    body.extend(["", read_rows])
     return Inspection(
         STATUS_LIMITED if limited else STATUS_READY, "\n".join(body), fmt, len(rows), json_tables(document[0])
     )

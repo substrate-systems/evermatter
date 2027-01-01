@@ -3632,6 +3632,31 @@ def test_scene_enabled_video_recovery_finalizes_after_exact_scene_rebuild(
     assert lifecycle.is_tombstoned(vault, rel) is False
 
 
+def test_a_video_saved_without_scene_pictures_recovers_when_they_are_on(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing makes pictures for a video that was filed earlier, so its recovery cannot wait for them."""
+    from evermatter.governance import lifecycle
+
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
+    monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "1")
+    rel = "Knowledge Base/Notes/Insights/earlier-video.mp4"
+    (vault / rel).write_bytes(b"earlier-video")
+    _write_restricting_policy(vault, "Notes/Insights/earlier-video.mp4")
+    with library_scope():
+        deleted = delete_file.delete_file(vault, path=rel, confirm=True)
+        recover_from_trash.recover_from_trash(vault, trash_path=deleted.trash_path)
+    assert lifecycle.is_tombstoned(vault, rel) is True
+    embeddings.ClipIndex(vault).upsert_frames(
+        rel, [(5.0, np.zeros(embeddings.CLIP_DIM, dtype=np.float32))], 0.0,
+    )
+
+    with library_scope():
+        lifecycle.reconcile(vault)
+
+    assert lifecycle.is_tombstoned(vault, rel) is False
+
+
 def test_corrupt_lifecycle_marker_fails_closed_for_stale_egress(vault: Path) -> None:
     from evermatter.governance import lifecycle, membership, policy
 

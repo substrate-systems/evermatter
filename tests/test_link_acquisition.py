@@ -1598,6 +1598,24 @@ def test_the_first_part_of_a_long_page_leads_to_the_section_in_its_last_part(upl
     assert origin.url("/media/chart.png") in parts[-1]
 
 
+@_needs_trafilatura
+def test_the_words_of_a_very_long_page_are_saved_where_no_engine_reads_the_file_later(
+        upload_env, origin, monkeypatch, tmp_path):
+    """Defect: a Cloud account kept only the file of a page of a hundred thousand characters, and a search found no word."""
+    from evermatter import extraction_parts
+
+    monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "")
+    days = "".join(f"<p>On day {day} the sea stood {day % 7} feet over the quay at noon.</p>" for day in range(4000))
+    origin.serve("/article", ARTICLE.replace(b"</article>", days.encode() + b"</article>"))
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert (reply["outcome"], reply["text"]) == ("saved", "ready")
+    (page,) = _pages(upload_env[0])
+    text = extraction_parts.whole_text(upload_env[0], page, page.read_text(encoding="utf-8"))
+    assert len(text) > 150_000 and all(f"On day {day} the sea" in text for day in (0, 2_000, 3_999))
+
+
 # --- a link to a picture ----------------------------------------------------------------------------------
 
 

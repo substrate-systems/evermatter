@@ -1880,6 +1880,35 @@ def _read_sidecar_text(vault: Path, sidecar: Path) -> str | None:
         ) from error
 
 
+def backfill_preview(vault: Path, binary: Path) -> None:
+    """Mark the current filing for preview generation without reprocessing its text."""
+    from . import media_previews
+
+    relative = binary.relative_to(vault).as_posix()
+    companion = originals.bound_companion(vault, relative)
+    if companion is None or access.access_tier(vault, relative) in {access.TIER_EXCLUDED, access.TIER_READONLY}:
+        return
+    page, fields, data = companion
+    if fields.get("parent_media") or not recall_policy.admits_markdown_content(vault, page, data):
+        return
+    original = data.decode("utf-8")
+    binding = originals.binary_binding(fields)
+    content = original
+    if binding is None:
+        resolved = _confine_to_knowledge_base(vault, binary)
+        provenance = _read_provenance(vault, binary, resolved)
+        content = _backfill_completed_provenance(content, provenance)
+        digest = provenance.sha256
+    else:
+        digest = binding.sha256
+    marked = media_previews.stamp_intent(content, relative, digest, previous=original, backfill=True)
+    if marked != original:
+        _preserve_module().commit_media_sidecar_writes(
+            vault, (PlannedWrite(path=vault / page, content=marked, expected_hash=content_hash(original)),),
+        )
+    media_previews.enqueue(vault, binary, expected_sha256=digest)
+
+
 def _read_provenance(
     vault: Path,
     binary: Path,

@@ -1992,7 +1992,9 @@ def _scene_derivatives_exact(vault_root: Path, videos: tuple[str, ...]) -> bool:
                 frame_dir = scene_frames.frames_dir_for(Path(vault_root) / rel)
                 frames = _frame_sidecars(vault_root, frame_dir)
                 if frames is None:
-                    return False
+                    # A video filed while scene frames were off has none, and nothing makes them later
+                    # unless its owner asks. Without a frame there is nothing that could be stale.
+                    continue
                 persisted: set[int] = set()
                 for timestamp, read_sidecar in frames:
                     millis = int(round(timestamp * 1000))

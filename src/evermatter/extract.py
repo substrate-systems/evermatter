@@ -96,17 +96,13 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-_SEMANTIC_SEGMENTS_FALSY = {"", "0", "false", "no", "off"}
 _TIMED_LINE_RE = re.compile(
     r"^\[(?:(\d+):)?(\d{1,2}):(\d{2})\](?:\s\[([^\]\n]+)\]:)?\s?(.*)$"
 )
 
 
 def _semantic_segments_enabled() -> bool:
-    return (
-        os.environ.get("EVERMATTER_SEMANTIC_SEGMENTS", "").strip().lower()
-        not in _SEMANTIC_SEGMENTS_FALSY
-    )
+    return _semantic_segments_module().semantic_segments_enabled()
 
 
 def _semantic_segments_module():

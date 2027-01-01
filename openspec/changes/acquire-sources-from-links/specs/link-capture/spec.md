@@ -1,5 +1,21 @@
 ## MODIFIED Requirements
 
+### Requirement: The publisher's caption track becomes the transcript
+
+When the resolver reports the publisher's caption track (`subtitles`), the command SHALL convert it to timed lines. The format SHALL be the one that the media worker writes for speech output. It SHALL NOT use automatic captions. It SHALL supply the lines as a transcription of at most one stored page (512 KB) and SHALL NOT truncate them. A Source with no supplied transcript SHALL keep `extracted_by: pending`.
+
+#### Scenario: The publisher supplied captions
+- **WHEN** the resolver reports a caption track within the limit
+- **THEN** the Source holds the timed lines as its transcript with `extracted_by: client-transcription`
+
+#### Scenario: Captions are over the limit
+- **WHEN** the converted caption text does not fit on one stored page
+- **THEN** the command supplies no transcript, the Source stays `pending`, and the media worker transcribes it
+
+#### Scenario: Only automatic captions exist
+- **WHEN** the resolver reports only automatic captions
+- **THEN** the command supplies no transcript and the outcome says that transcription is still running
+
 ### Requirement: Links are fetched on the person's device
 
 `evermatter save <link>` SHALL resolve and download the media on the machine that runs it, unless given `--file`. It SHALL read a browser login only through the resolver's own cookie option on that machine. No cookie, token for the link's site or signed media address SHALL reach the service. The service SHALL fetch a link for a caller only through `link-acquisition`. The command SHALL ship as the optional extra `evermatter[link]` and SHALL leave every other command unchanged without it.

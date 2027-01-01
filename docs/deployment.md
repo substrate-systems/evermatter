@@ -218,9 +218,11 @@ OCR leaves each word with a confidence under `EVERMATTER_OCR_WORD_CONFIDENCE_FLO
 (default `70`, scale 0 to 100) out of search. The sidecar keeps those words in a
 `## Low-confidence OCR` section. Set the variable to `0` to keep every word searchable in each image that OCR reads from then on.
 
-`EVERMATTER_MEDIA_ENGINES` limits which engines run, for example `documents,ocr`.
-Unset, a personal install runs every engine and a Cloud cell runs none. cellctl
-renders the variable into a Cloud cell, for one cell or as the fleet default.
+`EVERMATTER_MEDIA_ENGINES` selects the exact engines to run. The personal defaults are
+`documents,ocr,speech,frames,previews`. To switch off preview generation, set the list
+to `documents,ocr,speech,frames`. A Cloud cell with no engine selection runs none.
+cellctl renders the variable into a Cloud cell, for one cell or as the fleet default.
+A server with missing codecs still keeps the originals. See [stored media previews](runbooks/cloud-media.md#stored-media-previews).
 HEIC photos are read only with libheif 1.23.7 or newer. The `ml`, `cuda` and `cloud` images and the `image-codecs` extra hold it; with an older one the photos are kept and wait. See `docs/runbooks/cloud-media.md`.
 
 Lean / CPU-only boxes can skip all of this — set
@@ -2273,7 +2275,8 @@ running. Override with `EVERMATTER_CLIP_DEVICE=cuda`/`mps`/`cpu` if needed.
 New image extractions use OCR. Text from earlier captions and tags stays searchable.
 You can remove the retired caption and image tag settings from your deployment.
 
-**Video scene frames** (`EVERMATTER_VIDEO_SCENE_FRAMES`, default off) upgrade video
+**Video scene frames** (`EVERMATTER_VIDEO_SCENE_FRAMES`, on by default on a personal server,
+off on a Cloud cell unless it is set) upgrade video
 indexing from uniform-interval keyframes to visual-change scene detection, and
 persist one representative JPEG per scene in a `<video>.frames/` directory next to
 the video (each with a sidecar pointing back at the parent + timestamp). Frames
@@ -2288,19 +2291,20 @@ Tune boundaries with `EVERMATTER_VIDEO_SCENE_THRESHOLD` (hash bits, 1 to 64, def
 `EVERMATTER_VIDEO_SCENE_HIST_THRESHOLD` (0 to 2, default 0.35) and
 `EVERMATTER_VIDEO_SCENE_MIN_SECS` (default 4). Each can instead be a key in the mode
 config file: `video_scene_threshold`, `video_scene_hist_threshold` and
-`video_scene_min_secs`. The environment wins, and a change applies to videos processed
+`video_scene_min_secs`. Turn the frames off with `EVERMATTER_VIDEO_SCENE_FRAMES=0` or the key
+`video_scene_frames: false`. The environment wins, and a change applies to videos processed
 after it. To upgrade already-indexed videos,
-run `evermatter backfill-media` with the flag set — idempotent, and it replaces the
+run `evermatter backfill-media` — idempotent, and it replaces the
 old uniform CLIP rows with scene-aware ones.
 
-**Semantic video segments** (`EVERMATTER_SEMANTIC_SEGMENTS`, default off) make the
+**Semantic video segments** (`EVERMATTER_SEMANTIC_SEGMENTS`, on at home, off on Cloud unless set) make the
 moment the retrieval unit for audio/video. Transcripts render as one timed line
 per ASR segment (`[51:20] …`, diarized `[51:20] [Alice]: …`), and the embedding
 chunker segments them at fused topic boundaries — bge similarity valleys plus
 scene-change, speaker-turn, and OCR-change events from the persisted scene
 frames. A transcript match then surfaces `transcript_match_at` on the hit with
 the nearest scene frame attached. Pure measurement, no LLM, no new dependency;
-gate off is byte-identical. The service's writers and the store's vector drain
+`EVERMATTER_SEMANTIC_SEGMENTS=0` or the config key `semantic_segments: false` turns them off. The service's writers and the store's vector drain
 have a fixed memory budget: they score a long transcript in batches. One with too
 many lines, or too much text in them, to fit even so is not found by meaning; its
 words still find it. The worker re-embeds a video's sidecar once after its frame

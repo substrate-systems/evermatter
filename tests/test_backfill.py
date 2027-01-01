@@ -557,7 +557,7 @@ def test_needs_retime_classification(vault) -> None:
 
 
 def test_retime_guard_when_gate_disabled(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "0")
     _drop_audio_with_plain_transcript(vault)
     monkeypatch.setattr(
         extract, "extract_text",

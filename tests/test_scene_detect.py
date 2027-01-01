@@ -197,7 +197,7 @@ def _fake_pil(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_gate_off_uses_uniform_sampler(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EVERMATTER_VIDEO_SCENE_FRAMES", raising=False)
+    monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "0")
     _fake_pil(monkeypatch)
     frames = [(float(t), _FakeImg(_GRAD)) for t in range(0, 40, 8)]
     called: dict[str, object] = {}

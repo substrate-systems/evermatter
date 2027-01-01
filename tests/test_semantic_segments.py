@@ -367,8 +367,17 @@ def test_seam_non_media_page_identical_to_chunk_text(vault, monkeypatch) -> None
     )
 
 
-def test_seam_gate_off_identical_for_timed_media(vault, monkeypatch) -> None:
+@pytest.mark.parametrize("cloud", [False, True], ids=["at home", "on Cloud"])
+def test_a_recording_is_cut_by_topic_at_home_and_by_line_on_cloud(monkeypatch, cloud: bool) -> None:
     monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.setattr("evermatter.cloud_cell.cloud_mode_enabled", lambda: cloud)
+    assert ss.semantic_segments_enabled() is not cloud
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1" if cloud else "off")
+    assert ss.semantic_segments_enabled() is cloud
+
+
+def test_seam_gate_off_identical_for_timed_media(vault, monkeypatch) -> None:
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "0")
     body = "## Extracted text\n\n" + _timed_block(["alpha"] * 10)
     page = _page("A video", body, media_type="video")
     assert embeddings._chunks_for_page(vault, page) == embeddings.chunk_text(
@@ -428,7 +437,7 @@ def test_seam_declines_a_timed_video_rather_than_encode_when_asked(vault, monkey
     assert embeddings._chunks_for_page(vault, flat, allow_encode=False) == embeddings.chunk_text(
         flat.title, flat.body
     )
-    monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "0")
     assert embeddings._chunks_for_page(vault, timed, allow_encode=False) == embeddings.chunk_text(
         timed.title, timed.body
     )
