@@ -1656,6 +1656,7 @@ The observer package identity describes the caller, while the deployment identit
 Neither identity proves the other.
 
 The `evermatter.canary_systemd` adapter installs only `exomem-recall-canary.service` and `exomem-recall-canary.timer`.
+When only `evermatter-recall-canary.service` and its timer are installed, every command uses them and keeps their names.
 The oneshot has a finite timeout, and systemd prevents concurrent executions of that service.
 It has no runtime dependency, restart policy or repair action.
 The observer never shares the worker's interpreter.

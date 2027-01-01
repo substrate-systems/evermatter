@@ -760,6 +760,10 @@ These names are boundary decisions and do not move:
 - the temp-dir `exomem/logs` fallback
 - the recall canary units `exomem-recall-canary.service` and `exomem-recall-canary.timer`
 
+This release still creates the record, the two log folders and the canary units
+under these names. When only the `evermatter` name exists, as after a return from a
+later release, this release finds and uses it.
+
 After a Windows move, update the configured service name in `cold-standby.ps1` to
 `evermatter`.
 

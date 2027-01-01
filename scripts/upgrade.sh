@@ -169,7 +169,8 @@ fi
 # A host with no canary skips this. A failure only warns: the upgrade stands and the old canary stays.
 refresh_recall_canary() {
     local python="$1" release="$2"
-    [[ -f "$UNIT_DIR/exomem-recall-canary.service" ]] || return 0
+    # An installed canary keeps its name; a later release gives a first install the evermatter name.
+    [[ -f "$UNIT_DIR/exomem-recall-canary.service" || -f "$UNIT_DIR/evermatter-recall-canary.service" ]] || return 0
     # The host has one canary, and it observes the default service, whichever port it calls.
     if ! evermatter_unit_is_default "$UNIT_FILE"; then
         echo "Recall canary: $UNIT_FILE is not the default unit; leaving the recall canary alone."

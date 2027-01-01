@@ -1748,7 +1748,7 @@ def test_a_failed_managed_upgrade_says_whether_the_service_still_serves(
 
 
 def _managed_upgrade_with_recall_canary(
-    tmp_path: Path, *, canary_installed: bool, second_unit: bool = False
+    tmp_path: Path, *, canary_installed: bool, second_unit: bool = False, product: str = "exomem"
 ) -> tuple[subprocess.CompletedProcess, str]:
     """Run a managed upgrade whose new release's interpreter fails any canary_systemd call.
 
@@ -1771,7 +1771,7 @@ def _managed_upgrade_with_recall_canary(
     env, unit = _managed_install(tmp_path, f"printf '%s\\n' {shlex.quote(json.dumps(served))}; exit 0")
     env["EXOMEM_UV"] = "/own folder/uv"
     if canary_installed:
-        (unit.parent / "exomem-recall-canary.service").touch()
+        (unit.parent / f"{product}-recall-canary.service").touch()
     arguments = []
     if second_unit:
         second = unit.with_name("exomem-second.service")
@@ -1793,11 +1793,12 @@ def _managed_upgrade_with_recall_canary(
     return result, Path(env["TRACE_FILE"]).read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("product", ["exomem", "evermatter"])
 def test_a_recall_canary_that_cannot_move_warns_and_never_fails_the_managed_upgrade(
-    tmp_path: Path,
+    tmp_path: Path, product: str,
 ) -> None:
     require_posix_executable_scripts()
-    result, trace = _managed_upgrade_with_recall_canary(tmp_path, canary_installed=True)
+    result, trace = _managed_upgrade_with_recall_canary(tmp_path, canary_installed=True, product=product)
     assert result.returncode == 0, result.stderr
     assert "active python -I -m exomem.canary_systemd upgrade" in trace
     assert "upgrade: the recall canary was not moved to 0.80.0; retry with: cd " in result.stderr
