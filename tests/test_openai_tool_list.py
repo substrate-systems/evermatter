@@ -371,3 +371,19 @@ def test_no_other_field_leaves_its_keys_open():
     tools = json.loads(FIXTURE.read_text(encoding="utf-8"))["tools"]
 
     assert {path for name, tool in tools.items() for path in _open_fields(tool["inputSchema"], name)} == OPEN_FIELDS
+
+
+def test_an_attached_file_whose_address_did_not_come_names_the_upload(cell):
+    """Codex with a direct connection hands over the path it sees; only the hosted app puts an address there."""
+    key, app, _ = cell
+
+    async def go(client):
+        return [await _ask(client, "tools/call", {"name": tool, "arguments": arguments}, _mcp_origin(key, CHATGPT))
+                for tool, arguments in (
+                    ("save_source", {"title": "Orchard map", "source_kind": "map", "files": [
+                        {"file_id": "/home/user/orchard.png", "download_url": "/home/user/orchard.png"}]}),
+                    ("save_source", {"title": "Orchard map", "source_kind": "map", "upload": {"path": "/home/user/orchard.png"}}))]
+
+    refused, offered = (answer["result"]["content"][0]["text"] for answer in _run(app, go))
+    assert "the app sent no web address for this file" in refused and "upload={path}" in refused
+    assert json.loads(offered)["send"]["ticket"]

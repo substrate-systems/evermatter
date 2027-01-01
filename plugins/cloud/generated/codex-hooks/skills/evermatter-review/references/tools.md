@@ -26,8 +26,8 @@ use of a tool, `read_instructions(topic="<tool>")` lists its fields and one exam
 
 ## Keep a file that has no file handle
 
-When the client hands you a file handle, pass it in `files` of `save_source` or `save_evidence` and
-skip this section. Keep one file on your disk in two steps. Several files at once and an archive
+Put a file attached to the chat in `files` of `save_source` or `save_evidence`, by the path or name you see, and skip
+this section unless the answer says that no address came. Keep one file on your disk in two steps. Several files at once and an archive
 import keep the `upload_files` sequence below.
 
 1. Call `save_source` or `save_evidence` with `upload={path}` and the save arguments you would pass

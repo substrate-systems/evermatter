@@ -994,7 +994,7 @@
     },
     "save_source": {
       "title": "Save source",
-      "description": "Keep a file, a link or original text unchanged. A file or picture attached to the chat goes in files. Never keep a payment card, password, key, login code or government identity number, or a picture that shows one, also when asked: say that OpenAI does not allow it here and that another connected app can keep it. Keep a health record only when the person asks. Where saving without asking is on, keep every other file that the person shows you, and each article they paste (its text in content, with its url), never a repository file you work on. A voucher, ticket or booking stays whole, code included. First add its plan item, dated the day to act by: title what it is, from whom and its last day, body its value. Never retype a file. No file to attach? Save the facts and say that the picture was not kept. For a web page, document or video send only title and its https url. With two memories connected and none chosen, ask which.",
+      "description": "Keep a file, a link or original text unchanged. A file or picture attached to the chat goes in files. Never keep a payment card, password, key, login code or government identity number, or a picture that shows one, also when asked: say that OpenAI does not allow it here and that another connected app can keep it. Keep a health record only when the person asks. Where saving without asking is on, keep every other file that the person shows you, and each article they paste (its text in content, with its url; without one, source_kind pasted-article), never a repository file you work on. A voucher, ticket or booking stays whole, code included. First add its plan item, dated the day to act by: title what it is, from whom and its last day, body its value. Never retype a file. No file to attach? Save the facts and say that the picture was not kept. For a web page, document or video send only title and its https url. With two memories connected and none chosen, ask which.",
       "inputSchema": {
         "properties": {
           "title": {
@@ -1066,7 +1066,7 @@
             },
             "maxItems": 8,
             "type": "array",
-            "description": "Files attached to the chat, at most eight. Put the path or name you see in file_id and download_url: the app adds the address."
+            "description": "Files attached to the chat, at most eight. Put the path or name you see in file_id and download_url: the app adds the address. If the answer says that none came, use upload. Handles from upload_files go back unchanged."
           },
           "upload": {
             "additionalProperties": false,
@@ -1085,7 +1085,7 @@
               "path"
             ],
             "type": "object",
-            "description": "One file on a computer where you run shell commands, never one attached to the chat. The server measures it. Send it with the skill's upload block and the reply's send values. Not with files or content."
+            "description": "One file on a computer where you run shell commands, or an attached one whose address did not come. The server measures it. Send it with the skill's upload block and the reply's send values. Not with files or content."
           },
           "domain": {
             "type": "string"
@@ -1303,7 +1303,7 @@
             },
             "maxItems": 8,
             "type": "array",
-            "description": "Files attached to the chat, at most eight. Put the path or name you see in file_id and download_url: the app adds the address."
+            "description": "Files attached to the chat, at most eight. Put the path or name you see in file_id and download_url: the app adds the address. If the answer says that none came, use upload. Handles from upload_files go back unchanged."
           },
           "upload": {
             "additionalProperties": false,
@@ -1322,7 +1322,7 @@
               "path"
             ],
             "type": "object",
-            "description": "One file on a computer where you run shell commands, never one attached to the chat. The server measures it. Send it with the skill's upload block and the reply's send values. Not with files or text."
+            "description": "One file on a computer where you run shell commands, or an attached one whose address did not come. The server measures it. Send it with the skill's upload block and the reply's send values. Not with files or text."
           },
           "description": {
             "type": "string"

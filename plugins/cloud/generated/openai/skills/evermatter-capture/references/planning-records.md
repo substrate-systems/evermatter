@@ -499,8 +499,7 @@ Examples:
   `save_source(files=[...])`, classified on both axes. Do not reach for `save_evidence` because the file handle was
   convenient. The lane is what the artifact is for. A Source can be promoted to Evidence later when it turns out to
   be proof, while the reverse is refused.
-- "Keep this receipt for the warranty case" -> `save_evidence` (with `upload={path}` for a file on disk when
-  the client has no file handle), not a general note.
+- "Keep this receipt for the warranty case" -> `save_evidence` (with `files` for a file attached to the chat), not a general note.
 - "I completed a dated training session" -> resolve exactly one compatible collection before `add_record(...)`.
   Keep the session as an observed Record, not a compiled conclusion. If none fits, `add_record` with
   `new_collection` creates a minimal collection under the served capture disposition, as above.
