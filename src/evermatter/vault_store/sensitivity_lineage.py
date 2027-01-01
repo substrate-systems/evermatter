@@ -1079,7 +1079,7 @@ def classes_to_carry(
     removed = {key for path in going for key in (path, BINARY_KEY + path)}
     texts = {path: body.decode("utf-8", "replace").casefold() for path, body in rewritten.items()}
     kept = []
-    for path, key in ((path, key) for path in going for key in (path, BINARY_KEY + path)):
+    for path, key in [(rel, key) for rel in going for key in (rel, BINARY_KEY + rel)]:
         row = source.execute("SELECT item_id FROM sensitivity_items WHERE key = ? AND retired = 0", (key,)).fetchone()
         classes = _classes(source, row[0]) if row is not None else set()
         if not classes:
