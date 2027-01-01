@@ -34,4 +34,5 @@
 ## 6. Release and closure
 
 - [ ] 6.1 Release through the ordinary path and refresh the ChatGPT schema; on the installed service, check `unit`, a conversion and a saved view in a scratch vault.
+  - 2027-01-01, release 0.267.0 installed, scratch vault: a declared unit is served with its values, a write in another unit is converted and named in the receipt, a volume is refused for a mass field, and a saved view runs by name and is offered by recall once the indexes hold it. Open: the ChatGPT schema refresh.
 - [ ] 6.2 Archive after `capture-structured-work-automatically` archives.
