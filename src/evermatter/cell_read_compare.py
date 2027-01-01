@@ -112,8 +112,35 @@ class Pair:
         return contextvars.Context().run(bound)
 
 
-#: The pairs that the HTTP request of this context began. None where no layer says when a reply has left.
-_REQUEST: ContextVar[list[Pair] | None] = ContextVar("evermatter_cell_pairs", default=None)
+class _Request:
+    """The pairs of one HTTP request, until it ends. A tool can outlive its request, and a pair that it began then would
+    hold the only place for ever."""
+
+    def __init__(self) -> None:
+        self.pairs: list[Pair] = []
+        self._over, self._lock = False, threading.Lock()
+
+    def take(self, pair: Pair) -> bool:
+        with self._lock:
+            if not self._over:
+                self.pairs.append(pair)
+            return not self._over
+
+    def let_go(self, pair: Pair) -> bool:
+        """Whether the pair was still this request's to give up. After its end somebody else frees the place."""
+        with self._lock:
+            if not self._over:
+                self.pairs.remove(pair)
+            return not self._over
+
+    def end(self) -> list[Pair]:
+        with self._lock:
+            self._over = True
+            return list(self.pairs)
+
+
+#: The HTTP request of this context. None where no layer says when a reply has left.
+_REQUEST: ContextVar[_Request | None] = ContextVar("evermatter_cell_request", default=None)
 
 
 class AfterReply:
@@ -126,23 +153,24 @@ class AfterReply:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        pairs: list[Pair] = []
-        token = _REQUEST.set(pairs)
+        request = _Request()
+        token = _REQUEST.set(request)
         try:
             await self.app(scope, receive, send)
         except BaseException:
-            for pair in pairs:
+            for pair in request.end():
                 pair.comparer.drop(pair, "reply_cut")
             raise
         finally:
             _REQUEST.reset(token)
-        for pair in pairs:
+        for pair in request.end():
             pair.comparer.begin(pair)
 
 
 def _pair_of(arguments: dict[str, Any]) -> Pair | None:
     """The pair of the call that has these arguments."""
-    return next((pair for pair in _REQUEST.get() or () if pair.given is arguments), None)
+    request = _REQUEST.get()
+    return None if request is None else next((pair for pair in request.pairs if pair.given is arguments), None)
 
 
 def python_said(arguments: dict[str, Any], reply: Any) -> None:
@@ -232,9 +260,9 @@ class Comparer(read_door_verdict.Withdrawals):
         from .governance import raw_protection
         from .read_door_ingress import RESTING
 
-        pairs = _REQUEST.get()
+        request = _REQUEST.get()
         # Another reader's request leaves no row and no count.
-        if pairs is None or not raw_protection.is_owner(who):
+        if request is None or not raw_protection.is_owner(who):
             return None
         with self._lock:
             reason = ("stopped" if self._stopping.is_set() else "engine_unavailable" if not attached
@@ -251,16 +279,15 @@ class Comparer(read_door_verdict.Withdrawals):
         except BaseException:
             self._free()
             raise
-        pairs.append(pair)
+        if not request.take(pair):
+            self._free()
+            return None
         return pair
 
     def served(self, pair: Pair, engine: Engine | None) -> None:
         """Note the reply that the engine gives the caller, or that Python answers this one after all."""
         pair.engine = engine
-        if engine is None:
-            pairs = _REQUEST.get()
-            if pairs is not None and pair in pairs:
-                pairs.remove(pair)
+        if engine is None and _REQUEST.get().let_go(pair):
             self._free()
 
     def begin(self, pair: Pair) -> None:
@@ -312,7 +339,8 @@ class Comparer(read_door_verdict.Withdrawals):
 
     def join(self) -> None:
         """Wait for the thread, which keeps what was counted before it ends."""
-        self._thread.join(STOP_SECONDS)
+        if self._thread.is_alive():  # A worker that could not start has none.
+            self._thread.join(STOP_SECONDS)
 
     def _run(self) -> None:
         from . import foreground_priority
@@ -404,9 +432,7 @@ class Comparer(read_door_verdict.Withdrawals):
     def _compare(self, pair: Pair) -> None:
         began = time.monotonic()
         try:
-            if (reason := self._held_up()) is not None:
-                self._miss(pair, reason)
-            elif not self._guarded("pair", self._both, pair):
+            if not self._guarded("pair", self._both, pair):
                 self._miss(pair, "error")
         except _Stopped:
             self._miss(pair, "stopped")
@@ -439,6 +465,9 @@ class Comparer(read_door_verdict.Withdrawals):
 
     def _both(self, pair: Pair) -> None:
         """Compare the reply that the caller got with the other program's, and ask both once more where the rule says so."""
+        if (reason := self._held_up()) is not None:
+            self._miss(pair, reason)
+            return
         if pair.sampled:
             engine, asked = pair.engine, self._ask_python(pair)
             if asked is None:

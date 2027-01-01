@@ -267,6 +267,34 @@ def test_a_read_that_the_tool_makes_twice_is_one_request(cell):
     cell.serve(scenario)
 
 
+def test_a_read_that_outlives_its_request_holds_no_place(cell):
+    """Catches a pair that nobody will ever begin, after which no request is compared any more."""
+    answers = cell_read_compare.Comparer.python_answers
+
+    def late(comparer, *given, **options):
+        cell.monkeypatch.setattr(cell_read_compare.Comparer, "python_answers", answers)
+        cell_read_compare._REQUEST.get().end()
+        answers(comparer, *given, **options)
+
+    async def scenario(client):
+        cell.monkeypatch.setattr(cell_read_compare.Comparer, "python_answers", late)
+        assert (await _read(cell, client))["title"] == "Kiln schedule"
+        assert not cell_read_engine._comparer._busy
+        await _read(cell, client, "Choir rota")
+        assert (await _once(compared=1))["compared"] == 1
+
+    cell.serve(scenario)
+    assert len(cell.engine.asked) == 1
+
+
+def test_a_read_that_outlives_its_request_frees_no_other_place():
+    """Catches a read that Python answers after all and that gives up a place which a later request holds by then."""
+    request, pair = cell_read_compare._Request(), object()
+    assert request.take(pair)
+    assert request.end() == [pair]
+    assert not request.let_go(pair)
+
+
 @pytest.mark.parametrize("who", ["a caller without a gateway's proof", "another reader than the owner"])
 def test_nobody_but_the_owner_is_compared_or_counted(cell, who):
     async def scenario(client):
@@ -540,15 +568,17 @@ def test_an_engine_answers_nobody_while_the_withdrawn_commands_cannot_be_read(ce
     cell.serve(scenario, "on", opens=False)
 
 
-def test_a_comparison_that_fails_costs_no_caller_anything_and_says_no_text(cell, caplog):
-    judged = read_door_verdict.judged
+@pytest.mark.parametrize("part", [(read_door_verdict, "judged"), (media_brakes, "short_of_memory")], ids=["judge", "brake"])
+def test_a_comparison_that_fails_costs_no_caller_anything_and_says_no_text(cell, caplog, part):
+    """Catches a fault that ends the comparer's thread, after which nothing is compared and nothing is said."""
+    works = getattr(*part)
 
     def breaks(*given, **options):
-        cell.monkeypatch.setattr(read_door_verdict, "judged", judged)
+        cell.monkeypatch.setattr(*part, works)
         raise RuntimeError("Kiln schedule")
 
     async def scenario(client):
-        cell.monkeypatch.setattr(read_door_verdict, "judged", breaks)
+        cell.monkeypatch.setattr(*part, breaks)
         assert (await _read(cell, client))["title"] == "Kiln schedule"
         await _until(lambda: _said()["not_compared"] == {"error": 1})
         await _read(cell, client)
