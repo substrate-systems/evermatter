@@ -58,6 +58,9 @@ PROFILES = {
     # which also sets the wall bound, so a read near its row cap titles its slices on a loaded host.
     "census": {"timeout_ms": 5000, "max_row_visits": 100_000, "max_temp_bytes": 64 * _MIB,
                "max_groups": 1000, "max_state_bytes": 8 * _MIB},
+    # The row link audit admits the source rows and pays once per distinct value in each field.
+    "row_link_audit": {"timeout_ms": 10_000, "max_row_visits": 200_000, "max_temp_bytes": 64 * _MIB,
+                       "max_groups": 1000, "max_state_bytes": 32 * _MIB},
 }
 #: The default wall-clock bound on any query deadline (`wall_backstop_ms`). The budget counts the request
 #: thread's CPU, so time spent waiting for the GIL behind in-process background threads is not the query's
@@ -135,6 +138,10 @@ class Deadline:
         """Count CPU that a worker process spent for this call, which the thread's own clock does not see."""
         if math.isfinite(ms) and ms > 0:
             self._cpu -= ms / 1000
+
+    def renew_cpu(self) -> None:
+        """Start the CPU budget again for a proof that repeats the query's own checks. The wall-clock bound goes on."""
+        self._cpu = time.thread_time()
 
     def release_checkpoint(self):
         """Keep release checks within the same deadline as the query that produced the result."""
@@ -527,6 +534,20 @@ class ReadSession:
             raise QueryError("QUERY_RESULT_TOO_LARGE")
         check()
         return selected
+
+    def whole_values(self, row_id, layout, selection, *, max_bytes):
+        """The named fields of a row of an older format, whose collection the caller proved to be released whole."""
+        try:
+            if layout is None:
+                values = self._selected_json_values(row_id, selection, max_bytes=max_bytes, check=self.check)
+            else:
+                values = typed_storage.selected_current_values(self.connection, layout, row_id, selection,
+                                                               max_bytes=max_bytes, check=self.check)
+        except typed_storage.TypedStorageError as error:
+            raise QueryError("QUERY_UNAVAILABLE") from error
+        if wire_bytes(values) > max_bytes:
+            raise QueryError("QUERY_RESULT_TOO_LARGE")
+        return values
 
     def _temp_bytes(self) -> int:
         pages = self.connection.execute("PRAGMA temp.page_count").fetchone()[0]

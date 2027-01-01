@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import functools
 import json
+import os
 from pathlib import Path
 
 from .. import capabilities, collection_profiles, held_fs, memory_refs, vault
@@ -194,8 +195,10 @@ def require_new_file_ownership(root, marker, entry):
     # File declarations retain authority before cutover, including when first enrollment has no routing marker.
     with unbound():
         proof = ownership.current(root)
+        # Each check reads again every manifest that the handed listing names. A caller without one walks here.
         manifests, errors = collections.discover_collections_with_errors(
-            root, authorize_path=lambda path: marker is None or selected_entry(root, marker, path) is None)
+            root, authorize_path=lambda path: marker is None or selected_entry(root, marker, path) is None,
+            listing=_handed_listing(root, marker, entry))
     # An incomplete declaration cannot prove separation; its owner must repair it before creating C.
     if any(proof.selected(root, error.path) is None and
            (marker is None or selected_entry(root, marker, error.path) is None) for error in errors):
@@ -204,6 +207,35 @@ def require_new_file_ownership(root, marker, entry):
         if _overlap(entry, file_ownership(manifest)):
             # Prevent taking a file collection's source or audit namespace; a false refusal costs another destination.
             raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "collection ownership namespaces overlap")
+
+
+def _handed_listing(root, marker, entry):
+    """The listing that the request's sending thread handed over, or None where this check must walk itself.
+
+    Another program does not name its files to the listing. What it can put at the new collection's own paths shows
+    on the disk by name: a declaration, another spelling, or a folder that the walk did not see, which a file
+    collection elsewhere may take as its source. Any of them means a walk, and the walk decides.
+    """
+    from .. import records
+
+    handed = collections.handed_declarations(root)
+    if handed is None or (marker is not None and selected_entry(root, marker, entry["manifest_path"]) is not None):
+        return handed
+    own = (entry["manifest_path"], entry["source_path"])
+    try:
+        for path in own:
+            records._assert_portable_absent(root, root / path)
+    except collections.CollectionError:
+        return None
+    named = handed.files_named(collections.MANIFEST_FILENAME)
+    if any(path not in named and os.path.lexists(root / path)
+           for path in (own[0], f"{own[1]}/{collections.MANIFEST_FILENAME}")):
+        return None
+    # The view of a collection that the store holds makes its folders at any time.
+    stored = [other for each in (marker or {}).get("collections", ())
+              for other in (each["manifest_path"], each["source_path"])]
+    unseen = {handed.unseen_folder(root, path) for path in own} - {None}
+    return handed if all(any(other.startswith(f"{folder}/") for other in stored) for folder in unseen) else None
 
 
 def _owns(entry, path):
@@ -588,7 +620,8 @@ def _export_intent(intent):
             or intent.get("verified", True) is not True
             or not all(isinstance(intent[name], str) and intent[name]
                        for name in ("request_id", "plan_id", "expected_marker", "exported_at", "why"))
-            or not isinstance(intent["collections"], list) or not intent["collections"]):
+            # A vault that moved without collections has an empty store, and its export names none.
+            or not isinstance(intent["collections"], list)):
         _invalid()
     for entry in intent["collections"]:
         if (not isinstance(entry, dict) or set(entry) != {"collection_id", "manifest_path", "source_path"}

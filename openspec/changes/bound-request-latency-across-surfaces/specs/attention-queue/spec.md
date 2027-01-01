@@ -32,9 +32,9 @@ The two scopes SHALL retain separate emission history. A local block MUST NOT su
 
 ### Requirement: The id of a stored due entry binds from the entry
 
-A decision that names a review item by its id SHALL bind the id before writer admission. For the owner, when a stored due-state entry has exactly this id, the entry SHALL bind the decision, and the service SHALL NOT read a review queue to bind it. Any other id SHALL bind from the review queues.
+A decision that names a review item by its id SHALL bind the id before writer admission. For the owner, when a stored due-state entry has exactly this id and its page still yields it, the entry SHALL bind the decision, with no read of a review queue. Any other id SHALL bind as `epistemic-inbox` says.
 
-A restricted audience is served fingerprints recomposed over what it may see. Its ids SHALL bind only from the queues that this audience can read. A stored entry SHALL NOT answer a restricted audience.
+The ids of a restricted audience SHALL bind only from the queues that it can read, and a stored entry SHALL NOT answer it.
 
 #### Scenario: The keep-whole call of a note-cohesion question is decided
 
@@ -45,7 +45,7 @@ A restricted audience is served fingerprints recomposed over what it may see. It
 #### Scenario: An id that no stored entry has binds from the review queues
 
 - **WHEN** a decision names an id, and no stored entry has exactly this id
-- **THEN** the review queues decide the id, as they did before this requirement
+- **THEN** the entries of newer pages and then the review queues decide the id, as `epistemic-inbox` says
 
 #### Scenario: A restricted caller names the id of a withheld page
 
@@ -54,13 +54,19 @@ A restricted audience is served fingerprints recomposed over what it may see. It
 
 ### Requirement: Review listings read a held review pass
 
-For an unrestricted caller, the attention and activation views SHALL take their review findings from a pass that the service holds in process memory, per vault. An unrestricted caller is a bound caller from whom the release rules can withhold no page. The service SHALL store no row and no file for the pass. Filtering, ranking, review state and release decisions SHALL run in each request on copies of the held findings. A held pass SHALL be current while the vault's change generation, the UTC day and a maximum age hold.
+For an unrestricted caller, the attention and activation views SHALL take their review findings from a pass that the service holds in process memory, per vault. An unrestricted caller is a bound caller from whom the release rules can withhold no page. The service SHALL store no row and no file for the pass. Filtering, ranking, review state and release decisions SHALL run in each request on copies of the held findings. A held pass that finished every check SHALL be current while the vault's change generation, the UTC day and a maximum age hold.
 
 Only the background worker of the serving runtime SHALL run a pass. A request SHALL never run one. A read with no held pass SHALL run its own audit of its own categories, as before, and SHALL ask the worker for a pass.
 
 A read of a stale pass SHALL answer from it and ask for one background refresh. The stale answer SHALL drop the items of a page that no longer exists and the due items that the due-state projection no longer holds, and it SHALL mark with `page_changed` the items of a page that changed after the pass. When the due-state projection cannot be read, the stale answer SHALL keep the due items. The listing reply SHALL carry the pass time as `as_of` and SHALL say in `refreshing` whether a pass is due or running.
 
 The worker SHALL run a pass when a read asks for one, and SHALL run the first pass of the process once the service has been quiet. Nothing else SHALL start a pass. Two passes SHALL start at least a set multiple of the last pass's duration apart, and that gap SHALL double with each failure in a row. A failed pass SHALL replace nothing. After a failed pass, a read of a stale pass SHALL keep the request path until a pass succeeds.
+
+The audit of a pass SHALL stop its checks at the pass's limit and not before it, and a check SHALL be able to use all the time that is left. The service SHALL then hold the findings of the checks that finished, together with the names of the others. A check SHALL count as slow from the pass that stopped it until a pass finishes it. A pass SHALL first run the other checks, of these first the ones that the last pass did not start, and then the slow checks one at a time, first the one whose last try is the oldest.
+
+A listing SHALL say that it is not complete when a check that it asked for is unfinished. No field and no sentence of such a listing SHALL give the number of all its items. It SHALL name the next background review only when such a review runs every check that the listing asked for. A read whose checks are all unfinished SHALL keep the request path. A pass with an unfinished check SHALL count as no failure and SHALL never be current. A pass in which no check finished SHALL count as failed.
+
+A look-up of one item that the finished checks do not hold, or hold with another fingerprint than the caller named, SHALL run the unfinished checks within its own budget. It SHALL first run alone the check that a list recorded for the version that the caller named, and then the others. It SHALL take the version that the caller named as soon as a read shows it, also when its budget cut another check. It SHALL refuse the item as missing or changed only when every check completed, and as `REVIEW_QUEUES_WARMING` when one did not. A decision that names a reference without a fingerprint SHALL read the item with all its reasons.
 
 A decision on an item whose page changed after the pass SHALL be refused with `REVIEW_ITEM_CHANGED`.
 
@@ -102,6 +108,30 @@ A decision that binds an id from the review queues SHALL read each queue whole a
 
 - **WHEN** a held pass is stale, because a page changed or the pass is older than the maximum age
 - **THEN** the service runs no background pass until a listing reads the held pass
+
+#### Scenario: A pass that ran out of time keeps what it finished
+
+- **WHEN** the audit of a pass reaches its deadline after some checks finished
+- **THEN** a listing shows the items of those checks, says that it is not complete and gives no totals
+- **AND** a further pass runs after a listing asks, once the ordinary gap has passed
+
+#### Scenario: One check needs most of the limit
+
+- **WHEN** one check needs more than half of the limit, and all checks together need less than the limit
+- **THEN** the pass finishes every check
+
+#### Scenario: Checks that do not fit are stopped in several passes
+
+- **WHEN** some checks never finish within the limit, and passes have stopped each of them once
+- **THEN** each later pass finishes all other checks and names each of the slow ones as unfinished
+- **AND** a list that asks for a slow check says so or runs the check itself, also when an earlier pass finished that check
+- **AND** a slow check that finishes again is no longer named
+
+#### Scenario: An item of an unfinished check is decided
+
+- **WHEN** a list of an unfinished check alone shows an item, and the caller decides on that item
+- **THEN** the look-up runs that check and records the decision on the signal that the list showed
+- **AND** a second unfinished check that is slow does not refuse the decision
 
 #### Scenario: A failed pass is tried again only when a listing asks
 

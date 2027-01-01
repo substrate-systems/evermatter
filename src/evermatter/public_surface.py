@@ -74,6 +74,7 @@ _AREAS: dict[str, str] = {  # nosemgrep: ep-word-dict -- the closed area names o
     "transfer_artifact": "uploads",
     "inspect_name_drift": "maintenance", "inspect_saved_days": "saves",
     "inspect_source_url": "sources",
+    "search_public_transcripts": "videos", "read_public_page": "web",
     "inspect_capture_erasure_policy": "sources",
     "reserve_source_capture": "sources", "settle_source_capture": "sources", "erase_captured_source": "sources",
     "read_guarded_note": "notes", "create_guarded_note": "notes", "supersede_guarded_note": "notes",
@@ -268,9 +269,10 @@ class PublicSurface:
                     command_name, leaf = tool.translate(wire, _CONTEXT)
                 except Refusal as refusal:
                     selected = _selected_call(tool, wire, commands, translate=False)
-                    raise OpError(refusal.code, f"{name}: {refusal.message}",
-                                  details={"candidates": list(refusal.candidates)} if refusal.candidates else None,
-                                  ) from None
+                    refused = OpError(refusal.code, f"{name}: {refusal.message}",
+                                      details={"candidates": list(refusal.candidates)} if refusal.candidates else None)
+                    refused.missing_fields = refusal.missing
+                    raise refused from None
                 command = resolve_command(command_name, commands)
                 if command is None:
                     raise OpError("INVALID_OPERATION", f"{name} is not available on this server.")
@@ -556,7 +558,7 @@ def _selected_call(
     """The grouped command and leaf fields that a refused typed call selects, or None when its route is unclear.
 
     A call the wire model refused is first read by the tool's own translation, which is pure: it names the route
-    the call selects or raises, and a raise falls back to the route the call's implied wire values select.
+    the call selects or raises, and a raise falls back to the tool's reading of a refused call.
     """
     from .command_surface import resolve_command
 
@@ -568,24 +570,26 @@ def _selected_call(
         else:
             command = resolve_command(command_name, commands)
             return None if command is None else (command, leaf)
-    route = tool.selected_route(call)
-    command = None if route is None else resolve_command(route.command, commands)
-    return None if command is None else (command, tool.leaf_spelling(route, call))
+    selected = tool.refused_call(call)
+    command = None if selected is None else resolve_command(selected[0], commands)
+    return None if command is None else (command, selected[1])
 
 
 def _carry_save(error: Exception, command: Any, leaf: dict[str, Any], carried: Mapping[str, Any]) -> None:
     """Carry a refused covered save's grouped command, so its refusal is authorized and then kept.
 
     `RenderedRefusalMiddleware` answers it after authorization and hands it to the write-intake seam's exit
-    writer (`write_intake_kept.keep_exit`). A call that is no covered save keeps today's early refusal.
+    writer (`write_intake_kept.keep_exit`). A call that is no covered save keeps today's early refusal, and so does
+    a preview, which saves nothing.
     """
-    from .commands import save_custody
+    from .commands import invocation_previews_write, save_custody
 
     try:
-        custody = save_custody(command, leaf)
+        previews = leaf.get("validate_only") is True or invocation_previews_write(command, leaf)
+        saves = not previews and save_custody(command, leaf) is not None
     except Exception:  # noqa: BLE001 - an unreadable refused call keeps today's early refusal
-        custody = None
-    if custody is None:
+        saves = False
+    if not saves:
         return
     operations = operation_entries.register_operations(command.name)
     selector = operations.selector if operations is not None else None
@@ -758,8 +762,32 @@ _CONTRACTS = {"records.import": _import_contract, "media.image": _image_features
               "records.refresh_source": _refresh_contract, "records.deliver_list": _delivery_contract}
 
 
+#: How a thing that ends is dated and changed, for a client that has no skill (OpenSpec warn-before-things-end).
+_THING_THAT_ENDS = {
+    "add_plan_item": (
+        "Date a thing that ends, such as a voucher, on the day to act by: in due if the plan declares it, else in "
+        "window_end alone. That is the last day, or earlier if it must be booked or asked for first. If it must be booked "
+        "and nothing says how early, choose a day at least two weeks before the end, or today if that has passed, and "
+        "say in the answer and in body that you chose it. Invent no other date. Put the thing in the person's words, "
+        "its true last day and, for a gift, who gave it in the title. Say in body how long before the end to act, and "
+        "where that comes from. Save the item before any picture. With a calendar connected, add an entry on that date "
+        "too, never in place of the item. If the picture fails, say so in the answer and in body. If the item still "
+        "fails after a correction, say that nothing warns yet and name the last day."
+    ),
+    "edit_plan_item": (
+        "When a thing that ends is extended, change in one call the last day in the title, a waiting status to an open one, "
+        "and the date: as long before the new last day as the item's text names, else as the old date was before the old "
+        "last day. body replaces the whole text: read the item, and send the old text, "
+        "the old last day included, with the new line. To put an item off to a day, write the day to deferred_until, "
+        "or to the field that the plan's follow_up names for it, and leave the item's date. A plan without such a field "
+        "gets it from that write. Never add window_start for it. Never settle an item from its date."
+    ),
+}
+
+
 def _plan_argument_help(topic: str, arguments: dict[str, Any], vault_root: Path | None) -> None:
     """Describe the caller's registry choices without changing the validators or shared listing."""
+    from .planning import COMMITMENT_FIELD, inbox_way
     from .planning_values import PlanningValues
     from .structured_collections import PLAN_REF_PREFIX
 
@@ -778,11 +806,20 @@ def _plan_argument_help(topic: str, arguments: dict[str, Any], vault_root: Path 
         parents = registry.find("kind", kind).attributes["parents"]
         allowed = ", ".join(dict.fromkeys(parents)) if parents else "no parent"
         parent_rules.append(f"{kind}: {allowed}")
+    # A vault entry can take `agreed` from every commitment value; the help then says nothing about the inbox.
+    agreed = next(
+        (name for name in fields[COMMITMENT_FIELD] if registry.find(COMMITMENT_FIELD, name).attributes.get("agreed")), None,
+    )
+    way = None if agreed is None else inbox_way(registry, {"lifecycle": "active", COMMITMENT_FIELD: agreed})
+    inbox = "" if way is None else (
+        f"Without a parent, save a commitment with {COMMITMENT_FIELD} {agreed}, horizon {way[0]} and status "
+        f"{' or '.join(way[1])}, and its dates in window_start and window_end. "
+    )
     field_schemas["parent"] = {
         "description": (
             f"Use a {PLAN_REF_PREFIX}<collection-id>/<item-key> reference in the same collection. "
-            "An active committed item requires a parent if its kind takes one. Otherwise, a kind that takes a parent "
-            "can omit it. Active items need active parents. Parent and child must agree when both name an area. "
+            f"An active committed item requires a parent if its kind takes one. {inbox}Otherwise, a kind that takes a "
+            "parent can omit it. Active items need active parents. Parent and child must agree when both name an area. "
             "Areas take neither a parent nor an area. Parent links cannot form a cycle. "
             "Parent kinds by child kind: " + "; ".join(parent_rules) + "."
         ),
@@ -793,7 +830,7 @@ def _plan_argument_help(topic: str, arguments: dict[str, Any], vault_root: Path 
         if registry.dependency[0] != "effective" else "Values from the active Planning registry."
     )
     arguments[key].update(
-        description=f"{source} Set dates with window_start and window_end.",
+        description=f"{source} Set dates with window_start and window_end. {_THING_THAT_ENDS[topic]}",
         properties=field_schemas,
     )
     if "status" in arguments:
@@ -973,7 +1010,7 @@ def build_tools(commands: Sequence[Any]) -> dict[str, Any]:
     """The FunctionTools that discovery lists for typed tools and doors."""
     from mcp.types import ToolAnnotations
 
-    from .command_surface import OPEN_WORLD_OPS
+    from .command_surface import OPEN_WORLD_OPS, PUBLIC_SITE_READS
 
     surface = public_surface()
     listed = surface.listed_names(commands)
@@ -997,7 +1034,7 @@ def build_tools(commands: Sequence[Any]) -> dict[str, Any]:
             publish(name, wire.title, wire.description, tool_schema(wire),
                     ToolAnnotations(readOnlyHint=wire.effect == "read",
                                     destructiveHint=wire.destructive, idempotentHint=wire.idempotent or wire.effect == "read",
-                                    openWorldHint=any(route.command in OPEN_WORLD_OPS for route in wire.routes)), wire.meta)
+                                    openWorldHint=any(route.command in OPEN_WORLD_OPS | PUBLIC_SITE_READS for route in wire.routes)), wire.meta)
     for effect, door in DOORS.items():
         if door not in listed:
             continue

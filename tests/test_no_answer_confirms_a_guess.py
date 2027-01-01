@@ -70,8 +70,8 @@ SHELF_TEXT = (f"---\ntype: collection\nexomem_id: {SHELF}\ntitle: Shelf\nsemanti
               "item_schema:\n  natural_key: [label]\n  fields:\n    label: {type: string, required: true}\n"
               "    whole: {type: string}\n    files: {type: array, items: {type: string}}\n"
               f'views:\n  kept:\n    query:\n      filters: [{{column: whole, op: in, value: ["{PAGE}", "{INNER}", plain]}}]\n---\n')
-#: A time, and the number of a request inside the text of an error.
-_CHANGING = re.compile(r'[0-9]{2}(:[0-9]{2})+([.][0-9]+)?|(?<="request_id":")[0-9a-f-]+')
+#: A time with its date, which changes between two calls at midnight, and the number of a request inside an error's text.
+_CHANGING = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2}T)?[0-9]{2}(:[0-9]{2})+([.][0-9]+)?|(?<="request_id":")[0-9a-f-]+')
 _VOLATILE = re.compile(r"mtime|_id$|surfaced|_at$|response|continuity|generation|as_of|elapsed|_ms$|used_chars|remaining")
 
 
@@ -107,12 +107,12 @@ def _call(world, who, name: str, arguments: dict[str, Any]) -> Any:
 
 def _repeats(question: tuple[str, dict[str, Any]], place: str, guesses: set[str]) -> bool:
     """Whether the answer may name one of `guesses` at `place`: the question is about that very path, or the place is the
-    field that repeats the argument or the sentence that an operation wrote itself."""
+    field that repeats the argument, a warning about it or the sentence that an operation wrote itself."""
     _name, arguments = question
     if guesses & {arguments.get("path"), arguments.get("id")}:
         return True
     sent = {name for name, value in arguments.items() if guesses & set(value if isinstance(value, list) else [str(value)])}
-    return bool(sent) and (place in ("/message", "/outcome") or place.lstrip("/").partition("[")[0] in sent)
+    return bool(sent) and (place.partition("[")[0] in ("/message", "/outcome", "/warnings") or place.lstrip("/").partition("[")[0] in sent)
 
 
 def _with_a_guess_beside(asked: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
@@ -163,6 +163,8 @@ def _questions(world) -> list[tuple[str, dict[str, Any]]]:
               for operation, words in (("resolve-relation", {"query": "supports"}), ("resolve-entity", {"query": "Mara Quillon"}))
               for argument in ("path", "target") for guess in (PAGE, FILE, INNER)]
     asked += [("review_memory", {"mode": mode, "sources": [guess]}) for mode in ("attention", "upkeep") for guess in (PAGE, INNER)]
+    # A warning says that the source was skipped.
+    asked += [(name, {"sources": [guess]}) for name in ("propose_compilation", "compile_source") for guess in (PAGE, INNER)]
     return asked
 
 
@@ -192,6 +194,8 @@ NOT_ASKED = {
     "inspect_captured_sources": "it reads the ledger of one capture system, by its own record ids",
     "inspect_source_url": "it takes a web address, no path",
     "observe_transfer": "it reads the state of an import by its id",
+    "read_public_page": "it asks a public site and reads no page of the vault",
+    "search_public_transcripts": "it asks a public site and takes no path; test_video_research.py checks the saved Source that its reply names",
     "served_context": "it repeats a packet that this caller was served",
     "session_profile": "it takes a repository and a folder of the host; test_every_reading_mode_and_a_closed_folder.py asks it",
 }

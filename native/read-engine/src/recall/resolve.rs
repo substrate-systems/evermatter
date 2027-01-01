@@ -14,6 +14,8 @@ use super::anchors::{Anchor, Anchors};
 use super::tokens::{name, script, tokens, tokens_again, unpossessed};
 use super::turn::{breaking, cased_word, cued, Language, Turn};
 
+mod contained;
+
 type Set = BTreeSet<String>;
 type Span = (usize, usize);
 
@@ -179,7 +181,7 @@ impl Lexicon {
 pub struct Names {
     lexicons: Vec<Lexicon>,
     /// The names that a longer run of their script may hold.
-    runs: Vec<String>,
+    runs: contained::Runs,
     /// The anchors that a phrase for a relationship stands for.
     holders: HashMap<String, Vec<usize>>,
 }
@@ -198,9 +200,8 @@ impl Names {
         };
         let lexicon = |(at, row)| Lexicon::of(row, short.get(&at), language);
         let lexicons: Vec<Lexicon> = anchors.rows.iter().enumerate().map(lexicon).collect();
-        let runs = lexicons.iter().flat_map(|lexicon| &lexicon.names);
         Names {
-            runs: runs.filter(|name| script(name).is_some() && name.chars().nth(1).is_some()).cloned().collect(),
+            runs: contained::Runs::of(&lexicons),
             lexicons,
             holders: rules.kin.iter().filter_map(named).collect(),
         }
@@ -291,7 +292,7 @@ struct Said<'t> {
     turn: &'t Turn,
     phrases: Set,
     terms: Set,
-    /// The terms that only two words together make.
+    /// Terms with no token position, supplied by a join or an embedded word.
     joined: Set,
     consumed: Set,
     /// The term of each word, None for a function word.
@@ -312,9 +313,10 @@ impl<'t> Said<'t> {
             .collect();
         let spoken: Set = folds.iter().flatten().cloned().collect();
         let mut terms = spoken.clone();
+        terms.extend(turn.embedded.iter().filter(|w| plain(w)).filter_map(|w| language.term(w)));
         terms.extend(joins.iter().map(|(joined, _)| joined.clone()));
         let joined = terms.difference(&spoken).cloned().collect();
-        let mut phrases: Set = turn.phrases.iter().chain(words).cloned().collect();
+        let mut phrases: Set = turn.phrases.iter().chain(&turn.embedded).chain(words).cloned().collect();
         phrases.extend(words.iter().map(|word| unpossessed(word)).filter(|w| !rules.stopwords.contains(*w)).map(str::to_owned));
 
         let named = |joined: &String| names.iter().any(|lexicon| lexicon.name_terms.contains(joined));
@@ -324,8 +326,8 @@ impl<'t> Said<'t> {
         if !inside.is_empty() {
             let spellings = |at: usize| [words[at].clone(), unpossessed(&words[at]).to_owned()];
             let outside = || (0..words.len()).filter(|at| !inside.contains(at));
-            let kept: Set = outside().flat_map(spellings).collect();
-            let kept_terms: Set = outside().filter_map(|at| language.term(&words[at])).collect();
+            let kept: Set = outside().flat_map(spellings).chain(turn.embedded.iter().cloned()).collect();
+            let kept_terms: Set = outside().map(|at| &words[at]).chain(&turn.embedded).filter_map(|w| language.term(w)).collect();
             consumed = inside.iter().flat_map(|&at| spellings(at)).filter(|word| !kept.contains(word)).collect();
             for term in inside.iter().filter_map(|&at| language.term(&words[at])) {
                 if !kept_terms.contains(&term) {
@@ -333,6 +335,7 @@ impl<'t> Said<'t> {
                 }
             }
         }
+        consumed.extend(turn.consumed_heads(|word| names.iter().any(|lexicon| lexicon.names.contains(word))));
         Said { turn, phrases, terms, joined, consumed, folds }
     }
 }
@@ -365,10 +368,7 @@ pub fn candidates<'a>(
     rules: &Rules,
     lanes: Lanes,
 ) -> Result<Vec<Candidate<'a>>, Reason> {
-    // `_contained_names` is not ported.
-    if turn.tokens.iter().any(|word| names.runs.iter().any(|name| name != word && word.contains(name.as_str()))) {
-        return Err(Reason::NotPorted);
-    }
+    let contained = names.runs.contained(&turn.tokens, &anchors.term_counts)?;
     let said = Said::of(turn, &names.lexicons, language, rules);
     let mut wanted: HashSet<&str> = HashSet::new();
     for (cues, categories) in &rules.cues {
@@ -446,7 +446,7 @@ pub fn candidates<'a>(
             }
         }
         let shares: Set = role_words(shared.get(&at)).iter().filter_map(|word| language.term(word)).collect();
-        if shared.contains_key(&at) {
+        if shared.contains_key(&at) || (contained.contains(&at) && !evidence.has(Evidence::WORDED)) {
             evidence.add(Evidence::RARE_TERM);
         }
         if lanes.near.contains(&row.id) {
@@ -929,7 +929,7 @@ fn bare(anchors: &[Candidate], rules: &Rules) -> Result<Vec<Sense>, Reason> {
             && item.contact.len() == 1
             && item.evidence.of(Evidence::CONTACT) == Evidence::RARE_TERM
         {
-            names.entry((&item.row.kind, item.contact.first().unwrap())).or_default().push(item);
+            names.entry((&item.row.kind, item.contact.first().expect("one word"))).or_default().push(item);
         }
     }
     let mut senses = Vec::new();

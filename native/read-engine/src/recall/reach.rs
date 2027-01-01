@@ -5,6 +5,8 @@
 //! index's own statistics rank them. Only where a collection may withhold a page, and the turn is asked for any page that
 //! it names, do those of the pages that the worker admits rank them (`admitted`).
 
+mod population;
+
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -230,10 +232,28 @@ pub fn select(
     Ok((ordered(kept), ordered(counted)))
 }
 
+/// `_title_units`: the units of a title. Of the parts that apostrophes join, only the longest counts, the later of two.
+fn title_units(title: &str) -> Result<Vec<Unit>, Reason> {
+    let written = super::tokens::name(title);
+    if !written.contains('\'') {
+        return said_on(title);
+    }
+    let mut units = Vec::new();
+    for token in tokens_again(&written) {
+        for word in token.split('-') {
+            let longest = word.split('\'').max_by_key(|part| part.chars().count()).unwrap_or_default();
+            if !longest.is_empty() {
+                units.extend(said_on(longest)?);
+            }
+        }
+    }
+    Ok(units)
+}
+
 /// `_names_title`: the turn says two words of the title near each other. Of the turn's stems, `only` those count.
 pub fn names(sentences: &[Sentence], title: &str, window: usize, only: Option<&HashSet<String>>) -> Result<bool, Reason> {
     let mut units: Vec<Unit> = Vec::new();
-    for unit in said_on(title)? {
+    for unit in title_units(title)? {
         if !units.contains(&unit) {
             units.push(unit);
         }
@@ -409,8 +429,7 @@ impl<'a> Reach<'a> {
         if let Some(pages) = self.corpus.get() {
             return Ok(*pages);
         }
-        let (clause, values) = self.left_out(&[]);
-        let pages = self.count(&format!("SELECT COUNT(*) FROM pages p WHERE p.in_kb = 1{clause}"), values)?;
+        let pages = self.population()?;
         Ok(*self.corpus.get_or_init(|| pages))
     }
 
@@ -1138,6 +1157,19 @@ fn components(pairs: &BTreeSet<Pair>) -> Vec<Vec<Pair>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One word of the turn with its ending must not name a title by itself, or any note with that name leads.
+    #[test]
+    fn a_word_and_its_ending_are_one_word_of_a_title() {
+        let named = |turn: &str, title: &str| names(&placed(turn).unwrap(), title, 8, None).unwrap();
+        for apostrophe in ["'", "\u{2019}"] {
+            let title = format!("Marlow{apostrophe}s position on harbour tolls");
+            assert!(!named(&format!("Recall Marlow{apostrophe}s viewing history"), &title));
+            assert!(named(&format!("What was Marlow{apostrophe}s position?"), &title));
+        }
+        // Hyphens join separate words.
+        assert!(named("the low-tide plan", "Low-tide walks"));
+    }
 
     /// A recall that ranks a page it must leave out, or that counts one toward its limit, loses a lead without a sign.
     #[test]

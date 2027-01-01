@@ -523,7 +523,7 @@ def _apply_and_crash(environment, database, cut, released):
     records._capture_sweep_carrier = records._due_state_carrier = lambda *a, **kw: None
     capability.RELEASED = released
 
-    from evermatter.collection_store import owner, takeover
+    from evermatter.collection_store import owner, replica, takeover
 
     def die(*args, **kwargs):
         os._exit(73)
@@ -544,6 +544,10 @@ def _apply_and_crash(environment, database, cut, released):
      # Between the replica publication and the lease renewal that records its head.
      "after-publication": lambda: setattr(admission, "_publish_current_epoch",
                                           after(admission._publish_current_epoch)),
+     # The replica has its new bytes, and the store has only the record that they were ready.
+     "after-replica-install": lambda: setattr(replica._Publisher, "copied_intent", die),
+     # The former replica gave up its name, and the new one has not taken it.
+     "between-replica-renames": lambda: setattr(replica._Publisher, "rename", after(replica._Publisher.rename)),
      "before-marker": lambda: setattr(admission, "_install_marker", die),
      "before-fork": lambda: setattr(owner, "record_fork", die),
      "before-staging": lambda: setattr(migration, "_stage", die)}[cut]()
@@ -687,17 +691,18 @@ def foreign_evidence(root):
     return sorted(sha256(path) for path in (root / "Knowledge Base/_Collections").glob(".foreign-*"))
 
 
-@pytest.mark.parametrize("cut,relationships", [
-    ("before-install", False), ("after-install", False), ("after-fence-cas", False),
-    ("after-publication", False), ("after-install", True),
+@pytest.mark.parametrize("stopped,cut,relationships", [
+    ("before-marker", "before-install", False), ("before-marker", "after-install", False),
+    ("before-marker", "after-fence-cas", False), ("before-marker", "after-publication", False),
+    ("before-marker", "after-install", True), ("after-replica-install", "after-install", False),
 ])
 def test_a_file_changed_outside_the_lease_after_the_fence_cut_supersedes_the_unadmitted_store(
-        env, capsys, tmp_path, cut, relationships):
+        env, capsys, tmp_path, stopped, cut, relationships):
     """A cutover that admits an import whose files changed after the fence cut, which no writer inside
     the lease could have made, or that stays refused until the owner restores the files by hand; or a
     supersede cut at any step that does not converge, or drops the superseded store's replica."""
     root = legacy_vault(env, relationships=relationships)
-    crash_apply(tmp_path, "before-marker")
+    crash_apply(tmp_path, stopped)
     with closing(connection.open_reader(connection.store_path(root))) as reader:
         superseded = reader.execute("SELECT value FROM store_meta WHERE key='store_id'").fetchone()[0]
     published = sha256(root / "Knowledge Base/_Collections/collections.sqlite")
@@ -1482,7 +1487,8 @@ def summary_titles(root):
     return [row["title"] for row in call(root, "record_memory", action="query", collection=DAILY)["rows"]]
 
 
-@pytest.mark.parametrize("cut", ["before-publication", "after-publication", "before-marker"])
+@pytest.mark.parametrize("cut", ["before-publication", "between-replica-renames", "after-replica-install",
+                                 "after-publication", "before-marker"])
 def test_an_s1_migration_whose_files_changed_after_publication_restores_its_store_and_migrates_again(
         s1, capsys, tmp_path, cut):
     """An apply on an S1 vault that admits an import whose files changed after it published its store,
@@ -1499,7 +1505,8 @@ def test_an_s1_migration_whose_files_changed_after_publication_restores_its_stor
     assert migrate(root, "apply") == 0
 
     applied = printed(capsys)
-    reached = cut != "before-publication"  # the migrated store reached the replica or the coordinator
+    # Whether the migrated store reached the replica or the coordinator.
+    reached = cut not in ("before-publication", "between-replica-renames")
     assert (applied["status"], applied["restored"]["forked"]) == ("marker_admitted", reached)
     routed = marker(root)
     assert {entry["collection_id"] for entry in routed["collections"]} == {DAILY, *MIGRATED}

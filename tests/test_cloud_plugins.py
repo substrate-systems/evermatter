@@ -237,6 +237,12 @@ def test_codex_readme_names_the_pinned_install_and_the_retrust_step(codex_build:
     # after its real-client proof.
     directory = (codex_build / "openai/README.md").read_text()
     assert "without lifecycle hooks" in directory and "codex-hooks" not in directory
+    # OpenAI's rules bind the plugin that its directory lists, in ChatGPT and in Codex. No other package names Codex there.
+    for edition, sentence in (("openai", "With this plugin, ChatGPT and Codex keep none"), ("codex-hooks", "Only the ChatGPT app")):
+        for name in ("engagement", "page-types"):
+            text = " ".join((codex_build / edition / f"skills/evermatter/references/{name}.md").read_text().split())
+            assert sentence in text
+            assert ("Codex and every other app follow that request" in text) == (edition != "openai")
 
 
 def test_codex_marketplace_entry_and_the_local_hook_skip_follow_the_built_plugin() -> None:
@@ -429,6 +435,8 @@ def test_every_edition_discloses_the_tools_that_change_the_account_and_the_recor
         assert definition["recordings"] in readme, edition
     section = (codex_build / "claude/README.md").read_text().split("## What the tools do")[1]
     assert re.search(r"- `edit_note` .*can overwrite, supersede or delete", section)
+    # The shared phrase must hold for a tool that deletes only what was never saved.
+    assert "delete saved content" not in section
     assert re.search(r"- `save_source` .*can send data to or fetch data from outside", section)
     assert re.search(r"- `manage_memory` .*sharing, imports.*connections.*exports", section)
     # Each line starts with what the tool does, in the words that the server sends for it.
@@ -577,6 +585,24 @@ def test_skill_description_validation_rejects_what_claude_ai_refuses(
         cloud_plugins._validate_skill_descriptions(tmp_path)
 
 
+#: The standard library's network clients, each with everything under it, and the one part that only reads an address.
+_NETWORK_MODULES, _ADDRESS_PARSER = {"urllib", "http", "socket", "ssl"}, "urllib.parse"
+
+
+def _network_imports(source: bytes) -> set[str]:
+    """The names by which a program imports something that can send, from `import a.b` and `from a import b` alike."""
+    imported = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.update(f"{node.module}.{alias.name}" for alias in node.names)
+    return {
+        name for name in imported
+        if name.split(".")[0] in _NETWORK_MODULES and not f"{name}.".startswith(f"{_ADDRESS_PARSER}.")
+    }
+
+
 def test_registered_cloud_hooks_do_not_read_or_forward_local_credentials(tmp_path: Path) -> None:
     # Catch a public archive carrying local credential access, or losing its
     # native activation/capture behaviour when that local-only dependency is absent.
@@ -590,21 +616,21 @@ def test_registered_cloud_hooks_do_not_read_or_forward_local_credentials(tmp_pat
         b"EVERMATTER_REST_API_KEY",
         b"Authorization",
     )
-    # The standard library's network clients; the directory pairs a credential read with a send.
-    network_modules = {"urllib", "http", "socket", "ssl"}
     with zipfile.ZipFile(tmp_path / "built/claude-hooks.zip") as archive:
         assert "hooks/evermatter_local_credentials.py" not in archive.namelist()
         for name in archive.namelist():
             if name.startswith("hooks/") and name.endswith(".py"):
                 for identifier in credential_identifiers:
                     assert identifier not in archive.read(name), (name, identifier)
-                imported = set()
-                for node in ast.walk(ast.parse(archive.read(name))):
-                    if isinstance(node, ast.Import):
-                        imported.update(alias.name.split(".")[0] for alias in node.names)
-                    elif isinstance(node, ast.ImportFrom) and node.module:
-                        imported.add(node.module.split(".")[0])
-                assert not imported & network_modules, (name, imported & network_modules)
+                # The directory pairs a credential read with a send.
+                assert not _network_imports(archive.read(name)), (name, _network_imports(archive.read(name)))
+        # The same check still refuses a hook that gains a client.
+        hook = archive.read("hooks/evermatter_tool_result.py")
+        for line, found in (
+            (b"import urllib.request", "urllib.request"), (b"from urllib import request", "urllib.request"),
+            (b"import http.client", "http.client"), (b"import urllib", "urllib"), (b"import socket", "socket"),
+        ):
+            assert _network_imports(hook + b"\n" + line + b"\n") == {found}
         archive.extractall(package)
     env = {
         name: value
@@ -813,7 +839,9 @@ def test_cloud_packages_share_complete_canonical_skill_bytes(tmp_path: Path) -> 
     assert release["profile"] == "product-cloud"
     for name in ("evermatter", *(str(item["name"]) for item in workflow_skills.list_skills())):
         for relative, content in package_skills.skill_payload(name).items():
-            assert (tmp_path / "openai/skills" / name / relative).read_bytes() == content.encode()
+            # OpenAI's rules bind Codex too in its own package, so that one sentence differs there.
+            expected = cloud_plugins.name_codex_beside_chatgpt(content)[0].encode()
+            assert (tmp_path / "openai/skills" / name / relative).read_bytes() == expected
         # The directory edition links the core skill's references instead of copying them. It rewrites the files that
         # `directory_edition` names and keeps the bytes of every other one.
         rewritten = {"SKILL.md", *(directory_edition._REWRITES if name == "evermatter" else ())}

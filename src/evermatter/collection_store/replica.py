@@ -896,7 +896,12 @@ class _Publisher:
                     )
                 self.record(leaf, installed.identity, parent=parent)
 
-    def open_workspace(self, pending, *, create=False):
+    def open_workspace(self, pending, *, create=False, recovery=False):
+        """Hold the intent's workspace, or leave none held when the directory is missing.
+
+        ``recovery``: a restored vault holds the same files under new inodes, so another directory at the
+        recorded name is taken over. `resolve` proves each file in it by content before it uses or removes one.
+        """
         self.check()
         self.workspace_relative = self.relative / pending["workspace_leaf"]
         if create:
@@ -909,12 +914,13 @@ class _Publisher:
         self.workspace = result.require()
         identity = self.workspace.identity
         recorded = pending["workspace_identity"]
-        if identity.device != self.parent.identity.device or (
-            recorded is not None
-            and not held_fs._same_file_identity(identity, held_fs.StableIdentity(**recorded))
-        ):
+        same = recorded is None or held_fs._same_file_identity(identity, held_fs.StableIdentity(**recorded))
+        if identity.device != self.parent.identity.device or not same and not recovery:
             raise _Retry("publication workspace identity changed")
-        if recorded is None:
+        if not same:
+            pending["workspace_identity"] = asdict(identity)
+            self.bookkeeping({_PENDING: _json(pending)})
+        elif recorded is None:
             if set(self.filesystem.iter_names(self.workspace)):
                 raise _Retry("unrecorded publication workspace is not empty")
             self.flush()
@@ -1095,7 +1101,7 @@ class _Publisher:
                 )
             return None
         if self.workspace is None:
-            self.open_workspace(pending)
+            self.open_workspace(pending, recovery=True)
         predecessor, _ = self.published()
         aside_leaf = f".exomem-collection-replica-aside-{pending['token']}"
         target_leaf = connection.STORE_FILENAME
@@ -1184,6 +1190,35 @@ class _Publisher:
                           _EPOCH: pending["lease_epoch"], _PENDING: None,
                           _INTENT: _intent_digest({authority.PENDING_CREATE: self.copied_intent(pending, artifact)})})
         return head
+
+    def put_back(self):
+        """Undo the first rename of a swap that stopped before its second; returns why it could not, else None.
+
+        The former replica takes its name again, proven by content, and the intent then describes a swap that has
+        not begun, which `resolve` settles as any other. No other file is touched.
+        """
+        pending = self.pending()
+        if pending is None or pending["phase"] != "ready":
+            return "no publication stopped inside its swap"
+        self.open_workspace(pending, recovery=True)
+        if self.workspace is None:
+            return "the stopped publication's workspace is missing"
+        predecessor, _ = self.published()
+        leaf = f".exomem-collection-replica-aside-{pending['token']}"
+        aside = self.file(leaf, parent=self.workspace)
+        if aside is None:
+            return "the stopped publication's workspace holds no former replica"
+        with aside:
+            if predecessor is None or self.digest(aside) != predecessor:
+                return "the replica that the stopped publication set aside is not the one that this store published"
+            arrived = self.file(connection.STORE_FILENAME)
+            if arrived is not None:
+                arrived.close()
+                return "a replica arrived meanwhile"
+            self.rename(aside, connection.STORE_FILENAME)
+            self.record(leaf, None, parent=self.workspace)
+        self.flush_installed(predecessor)
+        return None
 
     @contextmanager
     def bound(self):
@@ -1437,7 +1472,9 @@ class _Publisher:
         return child
 
     def displaced_predecessor_matches(self, pending, expected):
-        """During a ready swap the predecessor may occupy the operation's aside."""
+        """During a ready swap the predecessor may occupy the operation's aside.
+
+        Its bytes prove it, not the directory's inode, which a restore replaces."""
         if pending is None or pending["phase"] != "ready":
             return False
         relative = self.relative / pending["workspace_leaf"]
@@ -1445,10 +1482,6 @@ class _Publisher:
         if workspace is None:
             return False
         with workspace:
-            if not held_fs._same_file_identity(
-                workspace.identity, held_fs.StableIdentity(**pending["workspace_identity"])
-            ):
-                return False
             self.workspace = workspace
             try:
                 aside = self.file(f".exomem-collection-replica-aside-{pending['token']}",
@@ -1716,6 +1749,21 @@ def discard_abandoned_publication(
         return f"the abandoned workspace was kept: {error}"
 
 
+def put_back_former(
+    vault_root: Path, writer: connection.WriterConnection, *, authority_check: Callable[[], bool], deadline: float,
+) -> str | None:
+    """Give the former replica its name back when this store's publication stopped between its two renames.
+
+    Same authority and custody contract as ``publish_replica``. Returns None when the replica is back, or why not.
+    """
+    publisher = _publisher(vault_root, writer, authority_check, deadline, None)
+    try:
+        with _alone(publisher.root, deadline), publisher.bound():
+            return publisher.put_back()
+    except (_Diverged, _Retry, TimeoutError, held_fs.HeldFsError, OSError) as error:
+        return f"the former replica was not put back: {error}"
+
+
 def _publisher(root, writer, authority_check, deadline, cancelled):
     writer.require_owner_thread()
     if writer.path != connection.store_path(root).resolve():
@@ -1940,7 +1988,9 @@ def _outcome(writer, attempt, *, metadata=None):
                 "diverged", reason=f"foreign preservation pending: {error.code}"
             )
         return PublicationResult("retry_pending", reason=error.code, stopped=_stopped(error))
-    except (_Retry, TimeoutError, held_fs.HeldFsError, OSError, sqlite3.OperationalError) as error:
+    except (_Retry, TimeoutError, held_fs.HeldFsError, OSError, sqlite3.OperationalError, OpError) as error:
+        if isinstance(error, OpError) and error.code != connection.STORE_BUSY:
+            raise
         if schema.META_REPLICA_DIVERGENCE in (metadata() if metadata else _metadata(writer)):
             return PublicationResult("diverged", reason=f"foreign preservation pending: {error}")
         return PublicationResult("retry_pending", reason=_reason(error), stopped=_stopped(error))

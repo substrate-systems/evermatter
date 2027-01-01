@@ -26,8 +26,10 @@ from cellctl.manifests import (
     namespace_name,
     render_cell_manifests,
 )
+from cellctl.rollout import is_candidate, select_store_moves
 from cellctl.state import CellRow, ClusterObservation, RolloutRow
 from cellctl.storage.fake_hetzner import FakeHetznerVolumeProvider
+from cellctl.upgrade_window import WindowConfig
 
 from .conftest import CellDatabase
 from .test_local_storage import LOCAL, MIGRATING, _bound, _row
@@ -111,7 +113,16 @@ async def test_only_listed_cells_pin_migrate() -> None:
     assert await pins(config, {CELL: readiness("file"), OTHER: readiness("file")}) == {CELL: "migrate"}
 
 
-@pytest.mark.parametrize("changes", [{"store_migration_cell_ids": (CELL,)}, {"store_creation_images": (IMAGE_B,)}])
+def test_a_cell_that_erases_sources_is_not_named_for_the_store() -> None:
+    """Defect: a move takes erasure away from an owner who enabled it. The way back to files stays open."""
+    erasing = {"source_erasure_cell_ids": {"identity": (CELL,)}}
+    with pytest.raises(ValueError, match="erasure"):
+        store_config(store_migration_cell_ids=(OTHER, CELL), **erasing)
+    store_config(store_migration_cell_ids=(OTHER,), store_migration_rollback_cell_ids=(CELL,), **erasing)
+
+
+@pytest.mark.parametrize("changes", [{"store_migration_cell_ids": (CELL,)}, {"store_creation_images": (IMAGE_B,)},
+                                     {"store_creation_all_images": True}])
 def test_a_store_needs_the_backup_checks(changes) -> None:
     """Defect: a cell moves to a store whose backups nobody checks. The way back needs no check."""
     with pytest.raises(ValueError, match="store backup checks"):
@@ -500,6 +511,23 @@ async def test_the_operator_can_retry_only_the_named_failure() -> None:
     assert secret_data(rendered(decision))["store-migration"] == f"migrate:{POINT}:" + "a" * 64
 
 
+@pytest.mark.parametrize(("mode", "outcome", "listed"), [
+    ("file", "CELL_STORE_MIGRATED", "store_migration_cell_ids"),
+    ("store", "CELL_STORE_ROLLED_BACK", "store_migration_rollback_cell_ids"),
+])
+async def test_an_attempt_that_a_restore_undid_counts_as_failed(mode, outcome, listed) -> None:
+    """Defect: a cell that moved, missed its readiness deadline and was restored is moved again by itself."""
+    config = store_config(**{listed: (CELL,)})
+    block = {"mode": mode, "last_outcome": outcome, "retry_after": POINT}
+    answer = json.dumps({"vault_store": block}).encode()
+    assert await pins(config, {CELL: answer}) == {}
+    silent = json.dumps({"vault_store": {"mode": mode, "last_outcome": outcome}}).encode()
+    assert await pins(config, {CELL: silent}) == {}, "without a reference nothing permits another attempt"
+    named = dataclasses.replace(config, store_migration_retry_after={CELL: POINT})
+    action = "migrate" if mode == "file" else "rollback"
+    assert await pins(named, {CELL: answer}) == {CELL: f"{action}:{POINT}"}
+
+
 # --- The row's own record of an open attempt -----------------------------------------------------------------
 
 
@@ -545,12 +573,6 @@ def test_only_the_mode_that_the_attempt_asked_for_closes_it(action, before, afte
     assert reconcile._open_store_attempt(row, serving, attempt, memory) is None
 
 
-async def test_a_restored_mode_is_distinct_from_a_failed_conversion() -> None:
-    config = store_config(store_migration_cell_ids=(CELL,))
-    answer = json.dumps({"vault_store": {"mode": "file", "last_outcome": "CELL_STORE_MIGRATED"}}).encode()
-    assert await pins(config, {CELL: answer}) == {CELL: "migrate"}
-
-
 async def test_a_used_retry_entry_does_not_block_the_next_action() -> None:
     """Defect: the entry of a retry that succeeded silently blocks the rollback the operator asks for next."""
     leftover = {CELL: POINT}
@@ -566,10 +588,12 @@ def fresh() -> CellRow:
                    rollout_priority=1, desired_state="running", desired_image=None, generation=1)
 
 
-def creation(row, rollout, observed, previous=None, images=(IMAGE_B,)):
-    record = reconcile._creation_record(row, observed, previous or {}, images)
+def creation(row, rollout, observed, previous=None, images=(IMAGE_B,), all_images=False):
+    config = store_config(store_creation_images=images, store_creation_all_images=all_images)
+    record = reconcile._creation_record(row, observed, previous or {}, config.store_creation_enabled)
     decision = decide(row, rollout, observed, now=NOW, cell_image=IMAGE_B, start_upgrade=False, config=CONFIG)
-    return reconcile._creation_decision(decision, record, observed, images), {"store_creation": record}
+    return reconcile._creation_decision(
+        decision, record, observed, config.store_creation_allowed(decision.image)), {"store_creation": record}
 
 
 @pytest.mark.parametrize("pinned", [None, IMAGE_A])
@@ -579,6 +603,20 @@ def test_store_creation_waits_for_a_capable_image_even_while_paused(pinned) -> N
     assert not stopped.apply_manifests and stopped.row_updates["last_error_code"] == "STORE_CREATION_IMAGE_REQUIRED"
     first, _ = creation(fresh(), RolloutRow(paused=True, last_good_image=IMAGE_B), ClusterObservation(), record)
     assert first.image == IMAGE_B and first.replicas == 0 and not first.store_create
+
+
+@pytest.mark.parametrize("images", [(), (IMAGE_A,)])
+def test_every_image_can_create_a_store_when_the_operator_says_so(images) -> None:
+    """Defect: each release has a new digest, so every new cell waited until an operator added that digest."""
+    first, record = creation(fresh(), RolloutRow(), ClusterObservation(), images=images, all_images=True)
+    assert (first.image, first.replicas, first.store_create) == (IMAGE_B, 0, False)
+    claim = ClusterObservation(namespace_exists=True, namespace_cell_label=CELL, pvc_exists=True, pvc_uid="first",
+                               statefulset_exists=True, statefulset_image=IMAGE_B, statefulset_replicas=0)
+    start, bound = creation(fresh(), RolloutRow(), claim, record, images=images, all_images=True)
+    assert (start.replicas, start.store_create) == (1, True)
+    other = dataclasses.replace(claim, pvc_uid="replacement")
+    blocked, _ = creation(fresh(), RolloutRow(), other, bound, images=images, all_images=True)
+    assert blocked.row_updates["last_error_code"] == "STORE_CREATION_CLAIM_CHANGED"
 
 
 def test_store_creation_survives_restart_and_consumes_only_the_original_claim() -> None:
@@ -608,9 +646,10 @@ def test_store_creation_never_recruits_an_old_cell_or_a_restore() -> None:
     for history in (dict(observed_image=IMAGE_A), dict(last_backup_snapshot=POINT), dict(volume_id="old"),
                     dict(hold_kind="restore"), dict(observed_storage_pvc_uid="old")):
         old = dataclasses.replace(row, **history)
-        assert reconcile._creation_record(old, ClusterObservation(), {}, (IMAGE_B,)) is None
-    assert reconcile._creation_record(row, ClusterObservation(pvc_exists=True), {}, (IMAGE_B,)) is None
-    assert reconcile._creation_record(row, ClusterObservation(), {"retained_volumes": [{}]}, (IMAGE_B,)) is None
+        assert reconcile._creation_record(old, ClusterObservation(), {}, True) is None
+        assert creation(old, RolloutRow(), ClusterObservation(), all_images=True)[1]["store_creation"] is None
+    assert reconcile._creation_record(row, ClusterObservation(pvc_exists=True), {}, True) is None
+    assert reconcile._creation_record(row, ClusterObservation(), {"retained_volumes": [{}]}, True) is None
     with pytest.raises(ValueError, match="immutable"):
         dataclasses.replace(_cluster_config(), store_creation_images=("registry.example/cell:latest",))
 
@@ -646,7 +685,9 @@ def test_store_migration_adds_conversion_time_only_to_the_target(local) -> None:
     config = cluster.migration_timing(CONFIG, CELL, observation)
     assert config.upgrade_ready_deadline == CONFIG.upgrade_ready_deadline + timedelta(seconds=12)
     assert cluster.migration_timing(CONFIG, OTHER, observation) == CONFIG
-    for changes in (dict(statefulset_store_migration="rollback"), dict(statefulset_store_restore_point=None),
+    rollback = dataclasses.replace(observation, statefulset_store_migration="rollback")
+    assert cluster.migration_timing(CONFIG, CELL, rollback) == config
+    for changes in (dict(statefulset_store_migration=None), dict(statefulset_store_restore_point=None),
                     dict(statefulset_hold_kind=None)):
         assert cluster.migration_timing(CONFIG, CELL, dataclasses.replace(observation, **changes)) == CONFIG
     shortened = dataclasses.replace(CONFIG, upgrade_rebuild_deadline=CONFIG.upgrade_ready_deadline + timedelta(seconds=1))
@@ -715,8 +756,13 @@ async def test_the_row_holds_an_attempt_before_its_pod_starts(monkeypatch) -> No
     assert durable.custody["store_attempt"] == open_attempt()
 
 
-async def test_store_creation_reconciles_the_durable_row_before_starting_a_pod(monkeypatch) -> None:
-    config = store_config(store_creation_images=(IMAGE_B,))
+# The two ways to let IMAGE_B create a store: its digest is listed, or every image may.
+CREATING = [{"store_creation_images": (IMAGE_B,)}, {"store_creation_all_images": True}]
+
+
+@pytest.mark.parametrize("setting", CREATING)
+async def test_store_creation_reconciles_the_durable_row_before_starting_a_pod(monkeypatch, setting) -> None:
+    config = store_config(**setting)
     durable = DurableRow(monkeypatch, fresh(), config)
     cluster, advance = durable.cluster, durable.advance
 
@@ -734,8 +780,9 @@ async def test_store_creation_reconciles_the_durable_row_before_starting_a_pod(m
 
 
 @pytest.mark.parametrize(("wrong", "claimed"), [((IMAGE_A,), False), ((IMAGE_A,), True), ((), True)])
-async def test_a_waiting_new_cell_starts_once_the_image_list_is_right_again(monkeypatch, wrong, claimed) -> None:
-    right = store_config(store_creation_images=(IMAGE_B,))
+@pytest.mark.parametrize("setting", CREATING)
+async def test_a_waiting_new_cell_starts_once_its_image_may_create_again(monkeypatch, wrong, claimed, setting) -> None:
+    right = store_config(**setting)
     durable = DurableRow(monkeypatch, fresh(), right)
     cluster, advance = durable.cluster, durable.advance
     await advance(ClusterObservation())
@@ -755,10 +802,11 @@ async def test_a_waiting_new_cell_starts_once_the_image_list_is_right_again(monk
     assert durable.row.ready and durable.row.last_error_code is None
 
 
+@pytest.mark.parametrize("setting", CREATING)
 @pytest.mark.parametrize("claimed", [False, True])
-async def test_an_emptied_image_list_starts_a_waiting_new_cell_on_files(monkeypatch, claimed) -> None:
+async def test_creation_turned_off_starts_a_waiting_new_cell_on_files(monkeypatch, claimed, setting) -> None:
     """Defect: with creation turned off, a new cell that had reserved it waited for an image for ever."""
-    creating = store_config(store_creation_images=(IMAGE_B,))
+    creating = store_config(**setting)
     durable = DurableRow(monkeypatch, fresh(), creating)
     cluster, advance = durable.cluster, durable.advance
     await advance(ClusterObservation())
@@ -792,9 +840,11 @@ async def test_a_malformed_store_attempt_stops_only_its_own_cell(monkeypatch, he
     assert not durable.cluster.applied
 
 
-async def test_a_new_cell_that_came_up_on_files_is_an_error_and_not_ready(monkeypatch, caplog) -> None:
-    """Defect: the API server refuses the creation key, the cell starts on files and nobody ever hears of it."""
-    config = store_config(store_creation_images=(IMAGE_B,))
+@pytest.mark.parametrize("setting", CREATING)
+async def test_a_new_cell_that_came_up_on_files_is_an_error_and_not_ready(monkeypatch, caplog, setting) -> None:
+    """Defect: the API server refuses the creation key, or an old image does not know it. The cell then starts on
+    files and nobody ever hears of it."""
+    config = store_config(**setting)
     durable = DurableRow(monkeypatch, fresh(), config)
     cluster, advance = durable.cluster, durable.advance
     await advance(ClusterObservation())
@@ -819,8 +869,249 @@ async def test_a_new_cell_that_came_up_on_files_is_an_error_and_not_ready(monkey
 async def test_an_import_ends_the_check_of_a_new_cells_mode() -> None:
     claim = {"store_creation": {"pending": True, "claim": "first"}}
     done = ClusterObservation(pod_init_completed=True)
-    unconfirmed = reconcile._creation_record(fresh(), done, claim, (IMAGE_B,))
+    unconfirmed = reconcile._creation_record(fresh(), done, claim, True)
     assert unconfirmed == {"pending": False, "confirmed": False}
     importing = dataclasses.replace(fresh(), hold_kind="import")
-    assert reconcile._creation_record(importing, done, {"store_creation": unconfirmed}, (IMAGE_B,)) == {
+    assert reconcile._creation_record(importing, done, {"store_creation": unconfirmed}, True) == {
         "pending": False}
+
+
+# --- A named cell moves on the image it runs ------------------------------------------------------------------
+
+
+def running(cell_id: str = CELL, **overrides) -> CellRow:
+    fields = dict(cell_id=cell_id, tenant_id="00000000-0000-0000-0000-000000000001", storage_gib=10,
+                  rollout_priority=1, desired_state="running", desired_image=None, generation=1,
+                  observed_image=IMAGE_A, observed_state="running", ready=True)
+    return CellRow(**{**fields, **overrides})
+
+
+CANARY = "2" * 16
+SERVING = ClusterObservation(statefulset_exists=True, statefulset_image=IMAGE_A, statefulset_replicas=1, pod_ready=True)
+
+
+def moves(*, rows=None, observations=None, rollout=None, named=(CELL,), busy=False, due=frozenset({CELL, OTHER}),
+          cell_image=IMAGE_A, **kwargs):
+    rows = rows or [running(), running(OTHER)]
+    observations = {row.cell_id: SERVING for row in rows} | (observations or {})
+    return select_store_moves(rows, observations, rollout or RolloutRow(), named, cell_image, now=NOW,
+                              busy=busy, due=due, **kwargs)
+
+
+def test_named_cells_move_in_the_named_order_without_an_image_change() -> None:
+    assert moves(named=(OTHER, CELL)) == [OTHER, CELL]
+    assert moves(named=()) == []
+
+
+@pytest.mark.parametrize("blocked", [
+    {"due": frozenset()}, {"due": None}, {"busy": True}, {"rollout": RolloutRow(paused=True)},
+    {"refused": frozenset({CELL})}, {"exporting": frozenset({CELL})},
+    {"rows": [running(ready=False)]}, {"rows": [running(desired_state="stopped")]},
+    {"observations": {CELL: dataclasses.replace(SERVING, statefulset_hold_kind="backup")}},
+    {"observations": {CELL: dataclasses.replace(SERVING, statefulset_backup_retry_after=NOW + timedelta(minutes=1))}},
+])
+def test_a_move_waits_for_its_quiet_hour_and_for_every_other_hold(blocked) -> None:
+    """Defect: a move takes a cell away while its owner works, beside another update, or in a paused rollout."""
+    assert moves(**blocked) == []
+
+
+def test_a_named_cell_that_waits_for_an_image_moves_inside_that_upgrade() -> None:
+    """Defect: on the night of a release the cell starts its move on the old image, which cannot do it. That counts
+    as a failure, and the cell then waits for the operator's permission."""
+    assert moves(cell_image=IMAGE_B) == []
+    assert is_candidate(running(), SERVING, IMAGE_B), "its upgrade hold starts and pins the action"
+
+
+def test_a_move_hold_targets_the_image_the_cell_runs() -> None:
+    start = decide(running(), RolloutRow(last_good_image=IMAGE_A), SERVING, now=NOW, cell_image=IMAGE_B,
+                   start_upgrade=True, store_move=True, config=CONFIG, store_migration="migrate")
+    assert (start.hold_kind, start.previous_image, start.upgrade_target, start.store_migration) == (
+        "upgrade", IMAGE_A, IMAGE_A, "migrate")
+
+
+def test_a_move_hold_applies_the_key_on_the_same_image_and_ends_there() -> None:
+    hold = dict(statefulset_upgrade_target=IMAGE_A, statefulset_store_move=True)
+    recorded = step(restic_hold(**hold, backup_job_succeeded=True, backup_job_snapshot_id=POINT,
+                                backup_job_retention="restore-point"))
+    assert recorded.replicas == 0 and secret_data(rendered(recorded))["store-migration"] == f"migrate:{POINT}"
+    applied = step(restic_hold(**hold, statefulset_pre_upgrade_snapshot=POINT, statefulset_store_restore_point=POINT))
+    assert (applied.replicas, applied.image, applied.store_migration) == (1, IMAGE_A, "migrate")
+    done = step(restic_hold(**hold, statefulset_pre_upgrade_snapshot=POINT, statefulset_store_restore_point=POINT,
+                            statefulset_replicas=1, statefulset_target_applied_at=NOW, pod_exists=True, pod_ready=True))
+    assert (done.hold_kind, done.replicas, done.image) == (None, 1, IMAGE_A)
+    assert "store-migration" not in secret_data(rendered(done))
+
+
+def test_a_move_that_misses_its_deadline_restores_the_files_on_the_same_image() -> None:
+    late = restic_hold(statefulset_upgrade_target=IMAGE_A, statefulset_store_move=True, statefulset_pre_upgrade_snapshot=POINT,
+                       statefulset_store_restore_point=POINT, statefulset_replicas=1, pod_exists=True,
+                       statefulset_target_applied_at=NOW - CONFIG.upgrade_ready_deadline - timedelta(minutes=1))
+    missed = step(late)
+    assert (missed.hold_kind, missed.pre_upgrade_snapshot, missed.previous_image) == ("restore", POINT, IMAGE_A)
+    assert missed.rollout_updates["paused"] is True
+
+
+def test_a_move_without_a_restore_point_ends_and_backs_off() -> None:
+    """Defect: a move whose safety copy failed restarts the cell for nothing, again and again in one window."""
+    failed = step(restic_hold(statefulset_upgrade_target=IMAGE_A, statefulset_store_move=True, backup_job_failed=True,
+                              backup_job_retention="restore-point"))
+    assert failed.store_migration is None and failed.replicas == 0
+    ended = step(restic_hold(statefulset_upgrade_target=IMAGE_A, statefulset_store_move=True, statefulset_store_migration=None))
+    assert (ended.hold_kind, ended.replicas, ended.image) == (None, 1, IMAGE_A)
+    assert ended.backup_retry_after > NOW and ended.rollout_updates == {}
+
+
+def test_a_local_move_without_a_restore_point_never_applies_and_removes_its_snapshot() -> None:
+    dropped = local_step(local_hold(statefulset_upgrade_target=IMAGE_A, statefulset_store_move=True, backup_job_failed=True,
+                                    backup_job_retention="restore-point", clone_exists=True, clone_bound=True))
+    assert (dropped.replicas, dropped.store_migration, dropped.target_applied_at) == (0, None, None)
+    cleaning = local_step(local_hold(statefulset_upgrade_target=IMAGE_A, statefulset_store_move=True, statefulset_store_migration=None,
+                                     clone_exists=True))
+    assert cleaning.delete_snapshot_backup and cleaning.replicas == 0
+    ended = local_step(local_hold(statefulset_upgrade_target=IMAGE_A, statefulset_store_move=True, statefulset_store_migration=None,
+                                  snapshot_exists=False, clone_exists=False))
+    assert (ended.hold_kind, ended.replicas) == (None, 1) and ended.backup_retry_after > NOW
+
+
+def test_a_move_that_started_by_patch_stops_the_cell_before_anything_else() -> None:
+    """Defect: catalogue builds on the node must yield first, so the hold starts by patch and the pod still runs.
+    Its image is the target, which read as applied without a restore point: the cell stayed stopped for a person."""
+    patched = dict(statefulset_upgrade_target=IMAGE_A, statefulset_store_move=True, statefulset_replicas=1,
+                   pod_exists=True, pod_ready=True, pod_uses_volume=True)
+    for stopped in (step(restic_hold(**patched)), local_step(local_hold(**patched, snapshot_exists=False))):
+        assert (stopped.hold_kind, stopped.replicas, stopped.rollout_updates) == ("upgrade", 0, {})
+        assert stopped.store_move and stopped.store_migration == "migrate"
+
+
+def test_a_cell_that_served_after_its_move_is_never_restored_over_its_saves() -> None:
+    """Defect: the pod is lost after the deadline while the snapshot is still being deleted, and the restore drops
+    everything the customer saved since the move."""
+    applied = dict(statefulset_upgrade_target=IMAGE_A, statefulset_store_move=True, statefulset_store_restore_point=POINT,
+                   statefulset_pre_upgrade_snapshot=POINT, statefulset_replicas=1, pod_exists=True,
+                   statefulset_target_applied_at=NOW - CONFIG.upgrade_ready_deadline - timedelta(minutes=1))
+    serving = local_step(local_hold(**applied, pod_ready=True))
+    assert serving.store_served and serving.hold_kind == "upgrade"
+    lost = local_step(local_hold(**applied, pod_ready=False, statefulset_store_served=True))
+    assert (lost.hold_kind, lost.replicas, lost.store_served) == ("upgrade", 1, True)
+    assert lost.rollout_updates["paused"] is True and lost.row_updates["last_error_code"] == "UPGRADE_READINESS_TIMEOUT"
+    never_served = local_step(local_hold(**applied, pod_ready=False))
+    assert never_served.hold_kind == "restore"
+
+
+def test_a_recovery_that_ends_on_the_previous_image_is_no_store_move() -> None:
+    """Defect: a resumed forward-only hold back to the previous image ended as a move without a restore point."""
+    resumed = step(restic_hold(statefulset_upgrade_target=IMAGE_A, statefulset_store_migration=None,
+                               statefulset_pre_upgrade_snapshot=POINT))
+    assert (resumed.hold_kind, resumed.replicas, resumed.image) == ("upgrade", 1, IMAGE_A)
+    assert resumed.backup_retry_after is None
+
+
+def test_the_row_says_how_far_a_named_cells_move_is_and_keeps_it_across_a_restart() -> None:
+    config = store_config(store_migration_cell_ids=(CELL,))
+    memory = reconcile.LoopMemory()
+
+    def record(observation, previous, state=None, *, at=NOW, config=config):
+        if state is not None:
+            memory.vault_store_states[CELL] = state
+        return reconcile._store_move_record(running(), observation, previous, config, memory, at)
+
+    listed = record(SERVING, None, ("file", "none"))
+    assert listed == {"action": "migrate", "state": "listed", "at": NOW.isoformat()}
+    later = NOW + timedelta(hours=1)
+    moving = record(restic_hold(), listed, at=later)
+    assert moving == {"action": "migrate", "state": "moving", "at": later.isoformat()}
+    assert record(SERVING, moving) == moving, "a read from before the move must not end it"
+    assert record(SERVING, moving, ("store", "CELL_STORE_MIGRATED"))["state"] == "moved"
+    assert record(SERVING, moving, ("file", "CELL_STORE_MIGRATED"))["state"] == "failed"
+    assert record(SERVING, moving, ("file", "CELL_STORE_SPACE_SHORT"))["state"] == "failed"
+    assert record(SERVING, moving, ("unknown", "unknown"))["state"] == "unclear"
+    memory.vault_store_states.clear()
+    done = {"action": "migrate", "state": "moved", "at": NOW.isoformat()}
+    assert record(SERVING, done, config=store_config()) == done
+    assert record(SERVING, None, config=store_config()) is None
+    assert record(SERVING, listed, ("file", "none"), config=store_config()) is None, "nobody asks for it any more"
+
+    back = store_config(store_migration_rollback_cell_ids=(CELL,))
+    waiting = record(SERVING, done, ("store", "CELL_STORE_MIGRATED"), at=later, config=back)
+    assert waiting == {"action": "rollback", "state": "listed", "at": later.isoformat()}
+    assert record(SERVING, waiting, ("file", "CELL_STORE_ROLLED_BACK"), config=back)["state"] == "moved"
+    assert record(SERVING, waiting, ("store", "CELL_STORE_ROLLED_BACK"), config=back)["state"] == "failed"
+    assert record(SERVING, waiting, ("store", "CELL_STORE_LEASE_UNAVAILABLE"), config=back)["state"] == "failed"
+
+
+async def test_a_named_cell_moves_only_in_its_window_and_keeps_its_image(cell_db: CellDatabase) -> None:
+    """Defect: the cell goes away while its owner works, or the move changes the image."""
+    await _seed_cell(cell_db, CELL, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster, secrets, provider = FakeClusterGateway(), _secrets_config(), FakeHetznerVolumeProvider()
+    config = store_config(store_migration_cell_ids=(CELL,))
+    window = WindowConfig(enabled=True, lookback_days=7, min_coverage=0.5, default_hour_start=2, default_hour_end=5,
+                          idle_minutes=15, force_minutes=15)
+
+    memory = reconcile.LoopMemory()
+
+    async def run(now, **changes) -> None:
+        await reconcile.reconcile_once(connection, cluster, provider, secrets, config, now=now, memory=memory,
+                                       config=ReconcileConfig(upgrade_window=window))
+        cluster.observations[CELL] = _observed_from_applied(cluster, CELL, ready_pod_ip="10.42.0.9", **changes)
+
+    try:
+        await run(NOW)
+        cluster.readiness[CELL] = readiness("file")
+        await run(NOW + timedelta(seconds=5), statefulset_upgrade_window="3 default")
+        cluster.observations[CELL] = dataclasses.replace(cluster.observations[CELL], statefulset_upgrade_window="3 default")
+        owner = await asyncpg.connect(cell_db.dsn(role="substrate_owner"))
+        try:
+            await owner.execute("UPDATE exomem_cloud_cells SET last_backup_at = $1 WHERE cell_id = $2", NOW, CELL)
+        finally:
+            await owner.close()
+        await run(NOW + timedelta(seconds=10), statefulset_upgrade_window="3 default")
+        annotations, _, _ = applied_state(cluster)
+        assert STORE_MIGRATION_ANNOTATION not in annotations, "the move started outside the cell's window"
+
+        night = NOW.replace(hour=3, minute=50)
+        await run(night, statefulset_upgrade_window="3 default")
+        annotations, secret, _ = applied_state(cluster)
+        assert annotations[STORE_MIGRATION_ANNOTATION] == "migrate" and "store-migration" not in secret
+        image = cluster.applied[(namespace_name(CELL), "StatefulSet", "cell")]["spec"]["template"]["spec"]["containers"][0]["image"]
+        assert image == cluster.observations[CELL].statefulset_image
+    finally:
+        await connection.close()
+
+
+@pytest.mark.parametrize(("outcome", "starts"), [("none", [OTHER]), ("CELL_STORE_SPACE_SHORT", [])])
+async def test_two_named_cells_that_update_in_one_pass_move_one_after_the_other(
+    cell_db: CellDatabase, outcome, starts,
+) -> None:
+    """Defect: a release makes every named cell a candidate, and two nodes start two moves in one pass. After a
+    failure the next named cell must not start its own."""
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster, secrets, provider = FakeClusterGateway(), _secrets_config(), FakeHetznerVolumeProvider()
+    config = store_config(store_migration_cell_ids=(OTHER, CELL))
+    memory = reconcile.LoopMemory()
+
+    async def run(now) -> None:
+        await reconcile.reconcile_once(connection, cluster, provider, secrets, config, now=now, memory=memory)
+        for number, cell_id in enumerate((CANARY, CELL, OTHER)):
+            cluster.observations[cell_id] = _observed_from_applied(
+                cluster, cell_id, ready_pod_ip=f"10.42.0.{number + 1}", pv_node=f"node-{number}")
+            result = outcome if cell_id == OTHER and outcome != "none" else None
+            cluster.readiness[cell_id] = json.dumps({"vault_store": {"mode": "file", "last_outcome": result}}).encode()
+
+    try:
+        for cell_id, tenant in ((CANARY, "tenant-a"), (CELL, "tenant-b"), (OTHER, "tenant-c")):
+            await _seed_cell(cell_db, cell_id, tenant)
+        for minute in (0, 1, 15):
+            await run(NOW + timedelta(minutes=minute))
+        owner = await asyncpg.connect(cell_db.dsn(role="substrate_owner"))
+        try:
+            await owner.execute("UPDATE exomem_cloud_cells SET desired_image = $1 WHERE cell_id = ANY($2)", IMAGE_B,
+                                [CELL, OTHER])
+        finally:
+            await owner.close()
+        await run(NOW + timedelta(minutes=30))
+        held = {cell_id: dict(cluster.applied[(namespace_name(cell_id), "StatefulSet", "cell")]["metadata"]["annotations"])
+                for cell_id in (CELL, OTHER)}
+        assert [cell_id for cell_id, notes in held.items() if STORE_MIGRATION_ANNOTATION in notes] == starts
+    finally:
+        await connection.close()

@@ -65,6 +65,7 @@ from .vault import (
     ContentHashMismatchError,
     CreateOnlyConflict,
     DefiniteNoEffect,
+    FrontmatterError,
     InvalidSlugError,
     PathGuard,
     PathGuardError,
@@ -85,7 +86,9 @@ from .vault import (
     resolve_filename_slug,
     unique_path,
     yaml_flow_list,
+    yaml_json,
     yaml_scalar,
+    yaml_text,
 )
 from .vocabulary import registry as vocabulary_registry
 
@@ -621,8 +624,8 @@ def add(
     metadata-only correction carries over from its predecessor.
 
     `correction` is the call's correction, or the `CorrectionPlan` a caller already prepared for it. The text that
-    replaces a conversation recap is filed as a recap of that conversation. Preparing scans
-    every canonical Source, so a caller that read the predecessor first passes its plan; the plan's guards still fail
+    replaces a conversation recap is filed as a recap of that conversation. A caller that read the
+    predecessor first passes its plan; the plan's guards still fail
     the commit when the predecessor page or its receipt changed since.
 
     `link` is a validated link record (`link_record.validate`) that comes with an artifact: the page's provider
@@ -1054,6 +1057,12 @@ def add(
         source_md = media_previews.stamp_intent(
             source_md, artifact_path.relative_to(vault_root).as_posix(), artifact_digest,
         )
+
+    try:
+        # The check that `create_note` makes.
+        parse_frontmatter(source_md, strict=True)
+    except FrontmatterError as error:
+        raise AddError(error.code, [], f"draft frontmatter is invalid: {error.reason}; nothing was stored") from error
 
     rel_source_no_ext = source_path.relative_to(vault_root).with_suffix("").as_posix()
     count_errors: list[OSError] = []
@@ -2159,9 +2168,7 @@ def _render_source(
         lines.append("projects: " + yaml_flow_list(projects))
     lines.append(f"captured: {date_iso}")
     if source_identity is not None:
-        import json
-
-        lines.append("source_identity: " + json.dumps(source_identity))
+        lines.append("source_identity: " + yaml_json(source_identity, ascii_only=True))
         lines.append(f"capture_input_digest: {yaml_scalar(capture_input_digest)}")
     if passages is not None:
         lines.append(f"declared_passages: {len(passages)}")
@@ -2178,7 +2185,7 @@ def _render_source(
         media_type = _media_type_for(artifact_rel)
         if media_type:
             lines.append(f"media_type: {media_type}")
-        lines.append(f"evidence_file: {artifact_rel}")
+        lines.append(f"evidence_file: {yaml_text(artifact_rel)}")
         if media_type:
             # `pending` is what invites the extraction worker. It is safe to
             # write on a classified Source now that reconciliation edits the

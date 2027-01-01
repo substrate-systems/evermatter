@@ -23,7 +23,7 @@ import threading
 from collections import Counter
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 import test_vault_store_media as store_media_suite
@@ -1953,7 +1953,7 @@ def test_an_existing_pooled_projection_rebuilds_once_when_it_has_no_audit_identi
 
 # Tasks 3.8 and 3.13: the page classifier.
 
-UNPARSED = b"---\ntitle: [unclosed\n---\n"
+UNPARSED = b"---\nevidence_file: [unclosed\n---\n"
 
 
 def _bound(fields: str, rel: str) -> bytes:
@@ -2008,6 +2008,222 @@ def test_a_page_without_a_stored_copy_reference_keeps_the_owner_total_known_and_
         assert [path for path, _reason in media_bindings.flagged_pages(ledger)] == [rel]
 
 
+# A lost line break runs one field into the next, as a hand edit can leave it.
+RUN_ON = "---\ntype: task\nlinks:\n  - kind: x\n    label: some text readytags: [a, b]\n# comment\n{}---\nBody.\n"
+
+
+def _names_nothing(_header):
+    return False
+
+
+@pytest.mark.parametrize("rel", [f"{NOTES}/a-note.md", "Knowledge Base/_trash/a-note.md"], ids=["live", "trash"])
+def test_a_broken_page_that_can_name_no_original_stops_neither_the_total_nor_eviction_and_needs_no_rebuild(
+        stored, selected_store, store_thread, monkeypatch, rel):
+    """Catches one damaged note without a stored original that refuses every offload and keeps every local copy."""
+    assert media_bindings.recover(stored)
+    bind(store_thread, [1], size=30)
+    monkeypatch.setattr(media_bindings, "rebuild", lambda _root: pytest.fail("a damaged page started a rebuild"))
+    for body in (RUN_ON.format(""), "---\ntype: task\n---\nRepaired.\n", RUN_ON.format("")):
+        put_page(store_thread, rel, body.encode())
+        assert media_bindings.follow_until(stored).state == media_bindings.HEAD
+        total = media_bindings.head_total(stored)
+        assert (total.state, total.used_bytes) == (media_bindings.COUNTED, 30), total.blockers
+        assert side_row(stored, rel) is None
+        with closing(media_jobs.MediaJobStore(stored)._connect(readonly=True)) as conn:
+            assert media_bindings.current(stored, conn, kind=media_bindings.EVICTION)
+
+
+@pytest.mark.parametrize("rel", [f"{NOTES}/a-note.md", "Knowledge Base/_trash/a-note.md"], ids=["live", "trash"])
+@pytest.mark.parametrize("named", ["stored_object:\n  schema: 1\n", '"stored\\x5fobject":\n  schema: 1\n', "evidence_file: a.bin\n"],
+                         ids=["reference", "escaped", "original-without-reference"])
+def test_a_broken_page_that_may_name_an_original_stays_unknown_until_it_is_repaired_without_a_rebuild(
+        stored, selected_store, store_thread, monkeypatch, rel, named):
+    """Catches a damaged companion that the projection reads as an ordinary note, which undercounts the store."""
+    assert media_bindings.recover(stored)
+    bind(store_thread, [1], size=30)
+    monkeypatch.setattr(media_bindings, "rebuild", lambda _root: pytest.fail("a damaged page started a rebuild"))
+    put_page(store_thread, rel, RUN_ON.format(named).encode())
+    media_bindings.follow_until(stored)
+    total = media_bindings.head_total(stored)
+    assert total.state == media_bindings.UNKNOWN and [path for path, _reason in total.blockers] == [rel]
+    assert side_row(stored, rel)["flagged"] == 1
+
+    put_page(store_thread, rel, b"---\ntype: task\n---\nRepaired.\n")
+    media_bindings.follow_until(stored)
+    total = media_bindings.head_total(stored)
+    assert (total.state, total.used_bytes) == (media_bindings.COUNTED, 30), total.blockers
+
+
+def test_a_bound_page_whose_broken_header_lost_its_fields_keeps_the_total_unknown(stored, selected_store, store_thread):
+    """Catches damage that removes a page's original from the total: the text names none, but the page was bound."""
+    assert media_bindings.recover(stored)
+    path = stored_original(stored, store_thread)
+    assert media_store.offload(stored, path) is not None
+    assert media_bindings.follow_store(stored)
+    companion = originals.sidecar_path(path).relative_to(stored).as_posix()
+    put_page(store_thread, companion, RUN_ON.format("").encode())
+    for refresh in (media_bindings.follow_store, media_bindings.rebuild):
+        assert refresh(stored)
+        head = media_bindings.head_total(stored)
+        assert head.state == media_bindings.UNKNOWN
+        assert [blocked for blocked, _reason in head.blockers] == [companion]
+
+
+def test_a_broken_companion_that_was_moved_after_the_damage_keeps_the_total_unknown(stored, selected_store, store_thread):
+    """Catches a prior binding that is looked up by the new path only: the move would drop the original's bytes."""
+    assert media_bindings.recover(stored)
+    path = stored_original(stored, store_thread)
+    assert media_store.offload(stored, path) is not None
+    assert media_bindings.follow_store(stored)
+    companion = originals.sidecar_path(path).relative_to(stored).as_posix()
+    put_page(store_thread, companion, RUN_ON.format("").encode())
+    assert media_bindings.follow_store(stored)
+    moved = f"Knowledge Base/_trash/{PurePosixPath(companion).name}"
+    store_thread.run(lambda writer: write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test", puts=(write.PagePut(moved, RUN_ON.format("").encode()),),
+        deletes=(write.PageDelete(companion),))))
+    for refresh in (media_bindings.follow_store, media_bindings.rebuild):
+        refresh(stored)
+        head = media_bindings.head_total(stored)
+        assert head.state == media_bindings.UNKNOWN
+        assert moved in [blocked for blocked, _reason in head.blockers]
+
+
+def _unknown_after(stored, page):
+    """The total is unknown because of ``page``, now and after a rebuild."""
+    for refresh in (lambda: None, lambda: media_bindings.rebuild(stored)):
+        refresh()
+        head = media_bindings.head_total(stored)
+        assert head.state == media_bindings.UNKNOWN
+        assert page in [blocked for blocked, _reason in head.blockers]
+
+
+@pytest.mark.parametrize("renamed", [f"{NOTES}/renamed.md", f"{NOTES}/moved/counted-1.bin.md",
+                                     "Knowledge Base/_trash/2026-01-01/counted-1.bin.md"], ids=["name", "folder", "trash"])
+def test_a_broken_companion_that_is_moved_keeps_the_total_unknown(stored, selected_store, store_thread, renamed):
+    """Catches an owner who moves the page that blocks the total: a rebuild then knows nothing of the original."""
+    assert media_bindings.recover(stored)
+    bind(store_thread, [1], size=30)
+    companion = f"{NOTES}/counted-1.bin.md"
+    media_bindings.follow_until(stored)
+    assert media_bindings.head_total(stored).used_bytes == 30
+    put_page(store_thread, companion, RUN_ON.format("").encode())
+    media_bindings.follow_until(stored)
+    store_thread.run(lambda writer: write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test", moves=(write.PageMove(companion, renamed),))))
+    media_bindings.follow_until(stored)
+    _unknown_after(stored, renamed)
+    assert side_row(stored, renamed)["binary_rel"] == f"{NOTES}/counted-1.bin"
+
+
+def test_a_harmless_broken_note_that_moves_with_a_broken_companion_stays_out_of_the_total(
+        stored, selected_store, store_thread):
+    """Catches a deleted folder in which one broken companion makes every other broken note block the total."""
+    assert media_bindings.recover(stored)
+    bind(store_thread, [1], size=30)
+    media_bindings.follow_until(stored)
+    broken, trash = RUN_ON.format("").encode(), "Knowledge Base/_trash/2026-01-01"
+    put_page(store_thread, f"{NOTES}/plain.md", broken)
+    put_page(store_thread, f"{NOTES}/counted-1.bin.md", broken)
+    media_bindings.follow_until(stored)
+    store_thread.run(lambda writer: write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", moves=tuple(
+        write.PageMove(f"{NOTES}/{name}", f"{trash}/{name}") for name in ("counted-1.bin.md", "plain.md")))))
+    media_bindings.follow_until(stored)
+    _unknown_after(stored, f"{trash}/counted-1.bin.md")
+    assert side_row(stored, f"{trash}/plain.md") is None
+
+
+def test_a_note_that_took_over_an_original_by_mistake_is_cleared_by_a_move(stored, selected_store, store_thread):
+    """Catches the takeover's known limit becoming permanent: the owner must have a way to clear the note."""
+    assert media_bindings.recover(stored)
+    bind(store_thread, [1], size=30)
+    companion, note, moved = f"{NOTES}/counted-1.bin.md", f"{NOTES}/plain.md", f"{NOTES}/plain moved.md"
+    media_bindings.follow_until(stored)
+    assert media_bindings.head_total(stored).used_bytes == 30
+    put_page(store_thread, companion, RUN_ON.format("").encode())
+    media_bindings.follow_until(stored)
+    put_page(store_thread, note, RUN_ON.format("").encode())
+    store_thread.run(lambda writer: write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test", deletes=(write.PageDelete(companion),))))
+    media_bindings.follow_until(stored)
+    put_page(store_thread, note, b"---\ntype: task\n---\nRepaired.\n")
+    media_bindings.follow_until(stored)
+    _unknown_after(stored, note)
+    store_thread.run(lambda writer: write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test", moves=(write.PageMove(note, moved),))))
+    media_bindings.follow_until(stored)
+    assert media_bindings.head_total(stored).state == media_bindings.COUNTED
+
+
+#: Damage that removes every field in one save, and damage whose first save still leaves one.
+DAMAGE = pytest.mark.parametrize(
+    "damage", [("",), ("evidence_file: x\n", "")], ids=["one-save", "two-saves"])
+
+
+@DAMAGE
+@pytest.mark.parametrize("refresh", [media_bindings.check_outside, media_bindings.rebuild], ids=["sweep", "rebuild"])
+def test_a_counted_page_outside_the_store_that_breaks_makes_the_total_unknown(
+        stored, selected_store, store_thread, refresh, damage):
+    """Catches a page that counts through a side row only, whose damage would drop its original from the total."""
+    allow(selected_store, stored, 100)
+    outside = f"{NOTES}/.outside/original.bin"
+    companion = stored / f"{outside}.md"
+    companion.parent.mkdir()
+    companion.write_bytes(counted_page(outside, 20, "first-version"))
+    assert media_bindings.recover(stored)
+    for left in damage:
+        companion.write_bytes(RUN_ON.format(left).encode())
+        assert refresh(stored)
+    _unknown_after(stored, f"{outside}.md")
+
+
+def test_a_page_outside_the_store_that_never_closes_its_header_leaves_the_total_known(stored, selected_store, store_thread):
+    """Catches a projection that calls a page unknown which the census leaves out."""
+    allow(selected_store, stored, 100)
+    page = stored / f"{NOTES}/.outside/plain.md"
+    page.parent.mkdir()
+    page.write_bytes(b"---\nA rule, then prose.\n")
+    assert media_bindings.recover(stored)
+    assert media_bindings.head_total(stored).state == media_bindings.COUNTED
+    assert media_allowance.reference_usage(stored).used_bytes == 0
+
+
+@DAMAGE
+def test_a_displaced_page_that_breaks_keeps_the_total_unknown(stored, selected_store, store_thread, damage):
+    """Catches an older version that only a page elsewhere names: its damage would drop that version from the total."""
+    assert media_bindings.recover(stored)
+    path = stored_original(stored, store_thread)
+    original = path.relative_to(stored).as_posix()
+    assert media_store.offload(stored, path) is not None
+    older, old_page = read.owned_bytes(stored, f"{original}.md"), f"{NOTES}/Older reference.md"
+    put_page(store_thread, f"{original}.md", counted_page(original, 30, "new-version"))
+    put_page(store_thread, old_page, older)
+    assert media_bindings.rebuild(stored)
+    assert media_bindings.head_total(stored).state == media_bindings.COUNTED
+    for left in damage:
+        put_page(store_thread, old_page, RUN_ON.format(left).encode())
+        media_bindings.follow_until(stored)
+    _unknown_after(stored, old_page)
+
+
+def test_a_projection_from_the_release_before_drops_the_row_of_a_broken_page_that_names_no_original(
+        stored, selected_store, store_thread, monkeypatch):
+    """Catches an upgrade that changes the rule but keeps the old row, so offload stays refused until someone edits
+    the damaged note."""
+    rel = f"{NOTES}/a-note.md"
+    put_page(store_thread, rel, RUN_ON.format("").encode())
+    with monkeypatch.context() as before:
+        before.setattr(originals, "refused_header_names_none", _names_nothing)
+        before.setattr(media_bindings, "_RULE", "names-reference-v1")
+        assert media_bindings.rebuild(stored)
+        assert media_bindings.head_total(stored).state == media_bindings.UNKNOWN
+
+    assert media_bindings.recover(stored)
+
+    assert media_bindings.head_total(stored).state == media_bindings.COUNTED
+    assert side_row(stored, rel) is None
+
+
 def test_the_doctor_names_the_companion_notes_that_block_eviction_by_path(stored, selected_store, store_thread):
     """Catches an owner who learns only that eviction stopped, with no note to repair."""
     from evermatter import doctor
@@ -2055,7 +2271,7 @@ def test_the_doctor_counts_the_incomplete_texts_and_names_the_first_of_them(stor
         )
         assert "tesseract+incomplete" in prior
         put_page(store_thread, f"{NOTES}/whole.png.prior-{number}.md", prior.encode())
-    put_page(store_thread, f"{NOTES}/quoted.md", "---\ntype: note\nextracted_by: a+incomplete\n---\n\n# Note\n".encode())
+    put_page(store_thread, f"{NOTES}/quoted.md", b"---\ntype: note\nextracted_by: a+incomplete\n---\n\n# Note\n")
     assert doctor._check_incomplete_readings(stored).message.startswith("No picture or document")
 
     names = [f"{NOTES}/cut-{number}.png.md" for number in range(3)]

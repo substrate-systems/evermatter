@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -318,6 +320,56 @@ def test_an_update_replaces_values_and_keeps_the_body_unless_one_is_supplied(
 
 
 @pytest.mark.parametrize("vault_root", ["files", "store"], indirect=True)
+def test_a_row_under_the_former_key_of_a_corrected_item_never_replaces_it(vault_root: Path) -> None:
+    """Defect: an item keeps its identity when its key is corrected, so a new item under the former key overwrote it."""
+    from evermatter.collection_store.preview import bound_writer
+
+    key = _bulk(vault_root, _rows(1))["rows"][0]["item_key"]
+    writer = bound_writer(vault_root)
+    if writer is not None:
+        version = writer.current_guards(LEDGER_COLLECTION_PATH, key)[1]
+        update, append = writer.update_record, writer.append_record
+    else:
+        version = record_formats.load_adapter(vault_root, _manifest(vault_root)).read().records[0].source.hash
+        update, append = partial(records.update_record, vault_root), partial(records.append_record, vault_root)
+    update(LEDGER_COLLECTION_PATH, item_key=key, changes={"slug": "entry-corrected"}, why="correct the slug",
+           expected_container_hash=_hash(vault_root), expected_item_version=version)
+    before = _state(vault_root)
+
+    refused = _bulk(vault_root, _rows(1))
+
+    assert not refused["committed"] and refused["rows"][0]["code"] == "RECORD_NATURAL_KEY_CONFLICT"
+    assert "new UUID" in refused["rows"][0]["message"]
+    assert _state(vault_root) == before
+    # The step that the refusal names keeps both items, and the corrected item still takes its own rows.
+    append(LEDGER_COLLECTION_PATH, item=_rows(1)[0]["item"], item_key="11111111-1111-4111-8111-111111111111",
+           expected_container_hash=_hash(vault_root), why="a new item under the former slug")
+    corrected = _rows(1)
+    corrected[0]["item"]["slug"] = "entry-corrected"
+    for rows, holder in ((corrected, key), (_rows(1), "11111111-1111-4111-8111-111111111111")):
+        again = _bulk(vault_root, rows)
+        assert again["rows"][0]["code"] == "RECORD_NATURAL_KEY_CONFLICT" and again["rows"][0]["item_keys"] == [holder]
+
+
+def test_a_resend_to_a_log_file_with_a_space_at_the_edge_of_its_key_still_updates(tmp_path: Path) -> None:
+    """The log drops that space when it is read, so the stored key differs though nobody corrected it."""
+    from test_collection_store_writer import log_manifest_text, manifest_path
+
+    _evidence(tmp_path)
+    path = tmp_path / manifest_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(log_manifest_text(), encoding="utf-8")
+    (path.parent / "Log.md").write_text("# Work\n\n## Entries\n", encoding="utf-8")
+    (tmp_path / "Knowledge Base/log.md").write_text("# Log\n", encoding="utf-8")
+    for value, outcome in (("one", "inserted"), ("two", "updated")):
+        saved = records.bulk_upsert_records(
+            tmp_path, manifest_path(), source=EVIDENCE, why="save a loaf",
+            rows=[{"item": {"title": "Loaf ", "details": [{"field": "flour", "value": value}]}}],
+            expected_container_hash=hashlib.sha256((path.parent / "Log.md").read_bytes()).hexdigest())
+        assert saved["rows"][0]["outcome"] == outcome, saved["rows"]
+
+
+@pytest.mark.parametrize("vault_root", ["files", "store"], indirect=True)
 def test_a_repeated_natural_key_in_one_request_rejects_the_later_row(vault_root: Path) -> None:
     rows = _rows(2) + _rows(1)
     result = _bulk(vault_root, rows, on_reject="skip")
@@ -572,11 +624,62 @@ def test_a_batch_past_the_chain_depth_budget_refuses_up_front(
 
 
 def test_the_item_ceiling_refuses_whole(vault_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(records, "_MAX_ITEM_FILES", 3)
+    monkeypatch.setattr(record_formats, "_MAX_ITEM_FILES", 3)
     before = _state(vault_root)
     with pytest.raises(collections.CollectionError, match="COLLECTION_ITEM_LIMIT"):
         _bulk(vault_root, _rows(4))
     assert _state(vault_root) == before
+
+
+@pytest.mark.parametrize("save", ["one row", "a batch"])
+def test_a_full_folder_takes_no_row_and_stays_readable(
+    vault_root: Path, monkeypatch: pytest.MonkeyPatch, save: str
+) -> None:
+    """Catches the row that is saved and then locks its whole collection: the reader counts files and folders."""
+    _bulk(vault_root, _rows(2))
+    manifest = collections.load_manifest(vault_root, vault_root / LEDGER_COLLECTION_PATH)
+    (vault_root / manifest.storage.source / "empty").mkdir()
+    monkeypatch.setattr(record_formats, "_MAX_ITEM_FILES", 3)
+    before = _state(vault_root)
+    row = _rows(1, start=10)[0]
+    with pytest.raises(collections.CollectionError, match="COLLECTION_ITEM_LIMIT") as info:
+        if save == "a batch":
+            _bulk(vault_root, [row])
+        else:
+            records.append_record(
+                vault_root, LEDGER_COLLECTION_PATH, item=row["item"], why="add one", expected_container_hash=_hash(vault_root)
+            )
+    assert info.value.details == {"items": 3, "adding": 1, "maximum": 3}
+    assert _state(vault_root) == before
+    assert len(record_formats.load_adapter(vault_root, manifest).read().records) == 2
+
+
+@pytest.mark.parametrize("limit", ["_MAX_ITEM_BYTES", "_MAX_COLLECTION_BYTES"])
+@pytest.mark.parametrize("save", ["one row", "a batch", "a longer row"])
+def test_a_folder_without_room_for_the_text_takes_none_and_stays_readable(
+    vault_root: Path, monkeypatch: pytest.MonkeyPatch, save: str, limit: str
+) -> None:
+    """Catches the row that is saved and then locks its whole collection: the reader also limits the bytes of a file and of
+    all files together."""
+    _bulk(vault_root, _rows(2))
+    manifest = collections.load_manifest(vault_root, vault_root / LEDGER_COLLECTION_PATH)
+    read = record_formats.load_adapter(vault_root, manifest).read()
+    sizes = [len(data) for _, data in read.source_bytes]
+    monkeypatch.setattr(record_formats, limit, max(sizes) + 20 if limit == "_MAX_ITEM_BYTES" else sum(sizes) + 20)
+    before, row = _state(vault_root), _rows(1, start=10)[0]
+    with pytest.raises(collections.CollectionError, match="COLLECTION_ITEM_LIMIT") as info:
+        if save == "a batch":
+            _bulk(vault_root, [{**row, "body": "long " * 200}])
+        elif save == "one row":
+            records.append_record(vault_root, LEDGER_COLLECTION_PATH, item=row["item"], body="long " * 200, why="add one",
+                                  expected_container_hash=_hash(vault_root))
+        else:
+            old = read.records[0]
+            records.update_record(vault_root, LEDGER_COLLECTION_PATH, item_key=old.identity.key, body="long " * 200,
+                                  changes={"word_count": 7}, why="say more", expected_container_hash=_hash(vault_root), expected_item_version=old.source.hash)
+    assert info.value.details["maximum_bytes"] == getattr(record_formats, limit)
+    assert _state(vault_root) == before
+    assert len(record_formats.load_adapter(vault_root, manifest).read().records) == 2
 
 
 @pytest.mark.parametrize("vault_root", ["files", "store"], indirect=True)

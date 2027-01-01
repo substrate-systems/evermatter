@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -57,6 +58,15 @@ def _status(state, description, minutes_ago=1):
     return queue.Status(state, description, NOW - timedelta(minutes=minutes_ago))
 
 
+def _failed_batch(numbers, main, url="https://github.com/owner/repo/actions/runs/9"):
+    pulls = [_pull(number) for number in numbers]
+    outcome = queue.verdicts("batch", [(pull.number, pull.head) for pull in pulls], "failure", 2, "", main, main)
+    return [
+        replace(pull, queue=replace(_status(state, description), target_url=url))
+        for pull, (_, state, description) in zip(pulls, outcome, strict=True)
+    ]
+
+
 def test_a_batch_takes_every_ready_pull_request_in_auto_merge_order():
     pulls = [
         _pull(2, enabled_minutes_ago=5),
@@ -92,12 +102,82 @@ def test_a_queue_run_that_never_reported_frees_the_queue_and_its_members_are_tes
 
 
 def test_a_member_of_a_failed_batch_is_retested_alone_before_new_work():
-    retest = _pull(7, status=_status("pending", "retest alone: the batch failed"), enabled_minutes_ago=5)
+    old_mark = replace(_status("pending", "retest alone: the batch failed twice"), target_url="run/9")
+    retest = _pull(7, status=old_mark, enabled_minutes_ago=5)
+    later_retest = _pull(8, status=old_mark, enabled_minutes_ago=4)
 
-    decision = queue.plan([_pull(1, enabled_minutes_ago=60), retest], NOW)
+    decision = queue.plan([_pull(1, enabled_minutes_ago=60), retest, later_retest], NOW, main="a" * 40)
 
     assert decision.kind == "retest"
     assert [pull.number for pull in decision.members] == [7]
+
+
+def test_a_failed_batch_with_a_member_gone_retests_only_the_rest_together():
+    main = "a" * 40
+    departed, first, second = _failed_batch((1, 2, 3), main)
+    first = replace(first, auto_merge=NOW - timedelta(minutes=31))
+    departed = replace(departed, head="b" * 40, queue=None, head_since=NOW)
+    other_run = _failed_batch((4, 5, 6), main, "https://github.com/owner/repo/actions/runs/10")
+
+    # Even eligible survivors of another run and older new work stay out.
+    decision = queue.plan([departed, second, first, *other_run[:2], _pull(7, enabled_minutes_ago=60)], NOW, main=main)
+
+    assert decision.kind == "batch"
+    assert decision.members == (first, second)
+
+
+@pytest.mark.parametrize("situation", ["main moved", "all wait", "one waits"])
+def test_a_failed_batch_retests_alone_unless_multiple_survivors_can_share_the_same_base(situation):
+    base = "a" * 40
+    pulls = _failed_batch((1, 2, 3), base)
+    main = base[:12] + "b" * 28 if situation == "main moved" else base
+    waiting = {"main moved": 2, "all wait": 3, "one waits": 1}[situation]
+
+    decision = queue.plan(pulls[:waiting], NOW, main=main)
+
+    assert decision.kind == "retest"
+    assert decision.members == (pulls[0],)
+
+
+def test_a_batch_failure_names_its_size_and_base_within_the_status_description_limit():
+    main = "a" * 40
+    pulls = _failed_batch(range(1, queue.BATCH_LIMIT + 1), main)
+
+    for pull in pulls:
+        assert len(pull.queue.description) <= 140
+        assert pull.queue.description == f"retest alone: the batch failed twice; {len(pulls)} on {main}"
+
+
+def test_after_the_first_of_three_fails_alone_the_other_two_batch_once_then_retest_alone():
+    main = "a" * 40
+    first, second, third = _failed_batch((1, 2, 3), main)
+    decision = queue.plan([first, second, third], NOW, main=main)
+    assert decision.kind == "retest"
+    assert decision.members == (first,)
+
+    _, state, description = queue.verdicts("retest", [(first.number, first.head)], "failure", 2, "", main, main)[0]
+    assert state == "failure"
+    first = replace(first, queue=_status(state, description))
+    decision = queue.plan([first, second, third], NOW, main=main)
+    assert decision.kind == "batch"
+    assert decision.members == (second, third)
+
+    retry = _failed_batch([pull.number for pull in decision.members], main, "https://github.com/owner/repo/actions/runs/10")
+    assert all(pull.queue.description.endswith(f"; 2 on {main}") for pull in retry)
+    decision = queue.plan([first, *retry], NOW, main=main)
+    assert decision.kind == "retest"
+    assert decision.members == (retry[0],)
+
+
+def test_a_red_main_still_chooses_fixes_over_grouping_a_failed_batch():
+    main = "a" * 40
+    first, second, _ = _failed_batch((1, 2, 3), main)
+    fix = _pull(4, labels=(queue.FIX_LABEL,))
+
+    decision = queue.plan([first, second, fix], NOW, frozenset(), main=main)
+
+    assert decision.members == (fix,)
+    assert decision.held_back == (first, second)
 
 
 def test_a_failed_pull_request_waits_until_auto_merge_is_enabled_on_it_again():
@@ -242,6 +322,115 @@ def test_a_verdict_refuses_a_run_outside_the_queues_branches(monkeypatch):
 
     with pytest.raises(ValueError):
         queue.verdict()
+
+
+def _verdict_env(monkeypatch, branch, candidate, members, *, result="success", run_id="9", attempt="1"):
+    for key, value in {
+        "GITHUB_REF_NAME": branch,
+        "GITHUB_SHA": candidate,
+        "GITHUB_RUN_ID": run_id,
+        "GITHUB_RUN_ATTEMPT": attempt,
+        "GITHUB_REPOSITORY": "owner/repo",
+        "GITHUB_SERVER_URL": "https://github.com",
+        "QUEUE": members,
+        "RESULT": result,
+    }.items():
+        monkeypatch.setenv(key, value)
+
+
+@pytest.mark.parametrize("change", [
+    "none", "rerun", "disabled", "new head", "draft", "stale arm", "check failed", "closed", "never marked", "in another run", "main moved",
+])
+def test_a_batch_passes_only_while_each_member_can_still_land(monkeypatch, change):
+    main, candidate, tree = "a" * 40, "b" * 40, "c" * 40
+    branch = f"merge-queue/{main[:12]}-7"
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    own = "https://github.com/owner/repo/actions/runs/9" if change == "rerun" else queue.candidate_url(branch)
+    testing = replace(_status("pending", "testing on main aaaaaaa with #1 #2"), target_url=own)
+    first, second = _pull(1, status=testing), _pull(2, status=testing)
+    _verdict_env(monkeypatch, branch, candidate, f"batch 1@{first.head} 2@{second.head}")
+    left = {
+        "disabled": replace(second, auto_merge=None),
+        "new head": replace(second, head="d" * 40, queue=None),
+        "draft": replace(second, draft=True),
+        "stale arm": replace(second, head_since=NOW),
+        "check failed": replace(second, checks_passed=False),
+        "never marked": replace(second, queue=replace(testing, description="retest alone: the batch failed twice")),
+        "in another run": replace(second, queue=replace(testing, target_url=queue.candidate_url(f"{branch}0"))),
+    }
+    pulls = [first] if change == "closed" else [first, left.get(change, second)]
+    responses = {
+        f"git/commits/{candidate}": {"tree": {"sha": tree}},
+        f"git/refs/heads/{branch}": None,
+        **{f"commits/{pull.head}/statuses": [
+            {"context": queue.CONTEXT, "state": pull.queue.state, "description": pull.queue.description,
+             "target_url": pull.queue.target_url},
+        ] for pull in pulls if pull.queue},
+    }
+    posted = []
+    monkeypatch.setattr(queue, "open_pulls", lambda: ("e" * 40 if change == "main moved" else main, pulls))
+    monkeypatch.setattr(queue, "api", lambda path, **kwargs: responses[path])
+    monkeypatch.setattr(queue, "set_status", lambda head, state, description, url: posted.append((head, state, description)))
+    monkeypatch.setattr(queue, "wake", lambda: None)
+
+    assert queue.verdict() == 0
+
+    if change in ("none", "rerun"):
+        assert posted == [(pull.head, "success", f"passed on main aaaaaaa; tree {tree}") for pull in (first, second)]
+    elif change == "main moved":
+        assert posted == [(pull.head, "pending", "queued again: main moved during the queue run") for pull in (first, second)]
+    else:
+        # One that left with this run's mark goes back too: a "testing" status that stays would keep the queue busy for hours.
+        back = (first, second) if change in ("disabled", "draft", "stale arm", "check failed") else (first,)
+        assert posted == [(pull.head, "pending", "queued again: a member left during the run") for pull in back]
+
+
+@pytest.mark.parametrize(("result", "attempt", "written"), [
+    ("success", "1", None),
+    ("failure", "1", None),  # Its rerun request would take the member out of the other run.
+    ("failure", "2", "failed: the queue run failed twice"),
+])
+def test_only_a_proven_failure_holds_against_the_status_of_another_run(monkeypatch, result, attempt, written):
+    main, candidate, head = "a" * 40, "b" * 40, "c" * 40
+    branch = f"merge-queue/{main[:12]}-7"
+    _verdict_env(monkeypatch, branch, candidate, f"retest 1@{head}", result=result, attempt=attempt)
+    responses = {
+        f"git/commits/{candidate}": {"tree": {"sha": "d" * 40}},
+        "git/ref/heads/main": {"object": {"sha": main}},
+        f"commits/{main[:12]}": {"sha": main},
+        f"commits/{head}/statuses": [{
+            "context": queue.CONTEXT, "state": "pending", "description": "testing on main aaaaaaa with #1 #2",
+            "target_url": queue.candidate_url(f"{branch}0"),
+        }],
+        f"git/refs/heads/{branch}": None,
+    }
+    posted = []
+    monkeypatch.setattr(queue, "api", lambda path, **kwargs: responses[path])
+    monkeypatch.setattr(queue, "run_failures", lambda *_: None)
+    monkeypatch.setattr(queue, "set_status", lambda head, state, description, url: posted.append(description))
+    monkeypatch.setattr(queue, "wake", lambda: None)
+
+    assert queue.verdict() == 0
+    assert posted == ([written] if written else [])
+
+
+def test_a_batch_whose_members_cannot_be_read_gets_no_verdict(monkeypatch):
+    """Catches a pass that nobody proved, and a requeue that would repeat every test; a run without a verdict is rerun."""
+    main, candidate = "a" * 40, "b" * 40
+    first, second = _pull(1), _pull(2)
+    _verdict_env(monkeypatch, f"merge-queue/{main[:12]}-7", candidate, f"batch 1@{first.head} 2@{second.head}")
+    responses = {f"git/commits/{candidate}": {"tree": {"sha": "c" * 40}}}
+
+    def unreadable():
+        raise subprocess.CalledProcessError(1, ["gh", "api", "graphql"])
+
+    monkeypatch.setattr(queue, "open_pulls", unreadable)
+    monkeypatch.setattr(queue, "api", lambda path, **kwargs: responses[path])
+    monkeypatch.setattr(queue, "set_status", lambda *status: pytest.fail(f"posted {status}"))
+
+    with pytest.raises(subprocess.CalledProcessError):
+        queue.verdict()
+
 
 
 def _git(repository: Path, *args: str, env: dict | None = None) -> str:
@@ -505,6 +694,46 @@ def test_a_young_unknown_hold_waits_while_main_is_still_at_its_base(monkeypatch)
     assert not resolved and not posted
 
 
+@pytest.mark.parametrize("tested,waiting", [(3, 2), (3, 1), (None, 1), (1, 1)], ids=[
+    "two-survivors", "one-survivor", "legacy-hold", "tested-alone",
+])
+def test_an_unknown_hold_resolves_with_the_number_tested_not_the_number_waiting(monkeypatch, tested, waiting):
+    main, url = "a" * 40, "https://github.com/owner/repo/actions/runs/9"
+    pulls = [_pull(number) for number in range(1, (tested or waiting) + 1)]
+    if tested is None:
+        marks = [(pull.head, "pending", f"held until main's CI finishes on {main[:12]}") for pull in pulls]
+    else:
+        marks = queue.verdicts(
+            "batch", [(pull.number, pull.head) for pull in pulls], "failure", 2, "", main, main, queue.MAIN_UNKNOWN
+        )
+    pulls = [
+        replace(pull, queue=replace(_status(state, description), target_url=url))
+        for pull, (_, state, description) in zip(pulls, marks, strict=True)
+    ][:waiting]
+    posted = {}
+    responses = {f"commits/{main[:12]}": {"sha": main}, "actions/runs/9": {"run_attempt": 2}}
+    monkeypatch.setattr(queue, "api", lambda path: responses[path])
+    monkeypatch.setattr(queue, "main_failures", lambda sha: {main: frozenset()}[sha])
+    monkeypatch.setattr(queue, "run_failures", lambda *_: frozenset({("tests.test_x", "test_y")}))
+
+    def post(head, state, description, target_url):
+        posted[head] = replace(_status(state, description), target_url=target_url)
+
+    monkeypatch.setattr(queue, "set_status", post)
+
+    assert queue.main_state(pulls, main, NOW) == (True, None)
+
+    if tested == 1:
+        assert [(status.state, status.description) for status in posted.values()] == [("failure", "failed: the queue run failed twice")]
+    else:
+        mark = "retest alone: the batch failed twice" + (f"; {tested} on {main}" if tested else "")
+        assert set(posted) == {pull.head for pull in pulls}
+        assert all((status.state, status.description, status.target_url) == ("pending", mark, url) for status in posted.values())
+        decision = queue.plan([replace(pull, queue=posted[pull.head]) for pull in pulls], NOW, main=main)
+        assert decision.kind == ("batch" if waiting > 1 else "retest")
+        assert [pull.number for pull in decision.members] == [pull.number for pull in pulls]
+
+
 def test_a_hold_releases_only_on_a_green_main_that_ran_the_core_shards(monkeypatch):
     """Catches a docs-only green run, which runs no shard, releasing the held batches."""
     monkeypatch.setattr(
@@ -532,6 +761,51 @@ def test_a_hold_releases_only_on_a_green_main_that_ran_the_core_shards(monkeypat
     assert queue.released("m" * 40)
 
 
+_BUILD, _PARTS = "read engine build", ("read engine (pages and searches)", "read engine (recalls)", "read engine (doors)")
+
+
+@pytest.mark.parametrize(("ran", "released"), [
+    # A failed build leaves its matrix skipped under the template's name.
+    ({_BUILD: "failure", "read engine (${{ matrix.part }})": "skipped"}, True),
+    ({_BUILD: "success", _PARTS[0]: "success", _PARTS[1]: "success", _PARTS[2]: "failure"}, True),
+    ({_BUILD: "failure", "merge queue verdict": "skipped", "signal release evidence landed": "skipped"}, True),
+    ({_BUILD: "failure", "docker (lean build + smoke)": "skipped"}, False),
+    ({_BUILD: "failure", "lint + targeted types": "failure"}, False),
+    ({_BUILD: "failure", "core tests (py3.11, shard 2/24)": "cancelled"}, False),
+    ({_BUILD: "failure", "publish the measured test times": "failure"}, False),
+    ({"read engine of another kind": "failure"}, False),
+    ({}, False),
+])
+def test_a_red_read_engine_on_main_holds_no_other_pull_request(monkeypatch, ran, released):
+    """Catches a hold that lasts until someone repairs the engine, which no queue run builds, and one let go although a
+    required job outside the engine did not pass."""
+    monkeypatch.setattr(
+        queue,
+        "api",
+        lambda path, *fields, method="GET": {
+            "git/commits/" + "m" * 40: {"tree": {"sha": "t" * 40}},
+            "commits/" + "m" * 40 + "/pulls": [],
+        }[path],
+    )
+    ran = {"core tests (py3.11, shard 1/24)": "success", queue.PR_GATE: "failure", **ran}
+    jobs = [{"name": name, "conclusion": conclusion} for name, conclusion in ran.items()]
+    monkeypatch.setattr(
+        queue, "api_items", lambda path, key: {"workflow_runs": [{"id": 7, "conclusion": "failure"}], "jobs": jobs}[key]
+    )
+
+    assert queue.released("m" * 40) is released
+
+
+def test_the_queue_knows_the_engine_jobs_and_those_that_the_gate_does_not_need():
+    """Catches a renamed or new job in ci.yml that the queue would take for a missing result, or for the engine's."""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    template = jobs["read-engine-tests"]["name"]
+    parts = {template.replace("${{ matrix.part }}", part) for part in jobs["read-engine-tests"]["strategy"]["matrix"]["part"]}
+    assert queue.ENGINE_JOBS == {jobs["read-engine-build"]["name"], template, *parts}
+    outside = {job.get("name", key) for key, job in jobs.items() if key not in jobs["gate"]["needs"]}
+    assert queue.OPTIONAL_JOBS == outside - {queue.PR_GATE}
+
+
 def test_a_hold_releases_on_a_queue_passed_tree(monkeypatch):
     """Catches the holds outliving a queue run that already passed this exact tree."""
     tree = "t" * 40
@@ -549,8 +823,6 @@ def test_a_hold_releases_on_a_queue_passed_tree(monkeypatch):
 
 def test_the_queue_reads_the_gate_and_workflow_names_that_ci_yml_declares():
     """Catches a renamed required check or workflow, which would leave every pull request unqueued."""
-    import yaml
-
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     title = yaml.safe_load((ROOT / ".github/workflows/pr-title.yml").read_text())
     controller = yaml.safe_load((ROOT / ".github/workflows/merge-queue.yml").read_text())
@@ -569,6 +841,7 @@ def test_the_queue_reads_the_gate_and_workflow_names_that_ci_yml_declares():
     assert queue.PUSHES_WORKFLOWS in advance["env"]
     # Failure attribution reads these names back: a rename must fail this test, not the queue.
     assert workflow["jobs"]["merge-queue-verdict"]["name"] == queue.VERDICT_JOB
+    assert workflow["jobs"]["merge-queue-verdict"]["permissions"]["pull-requests"] == "read"
     assert workflow["jobs"]["core-tests"]["name"].startswith(queue.CORE_JOB)
     for job in ("core-tests", "harness-tests"):
         steps = workflow["jobs"][job]["steps"]
@@ -581,8 +854,6 @@ def test_the_queue_reads_the_gate_and_workflow_names_that_ci_yml_declares():
 
 def test_frozen_verifier_excludes_pushes_to_merge_queue_branches():
     """Catches a candidate push rerunning the verifier that already checked its PR."""
-    import yaml
-
     verifier = yaml.safe_load((ROOT / ".github/workflows/frozen-verifier.yml").read_text())
     assert f"{queue.BRANCH_PREFIX}**" in verifier[True]["push"]["branches-ignore"]
 
@@ -641,6 +912,79 @@ def test_a_pass_that_reran_a_queue_run_starts_no_second_batch(monkeypatch):
     queue.advance()
 
     assert commands == [("gh", "run", "rerun", "7"), ("gh", "workflow", "run", "merge-queue.yml")]
+
+
+def test_advance_and_verdict_retest_the_two_survivors_of_a_failed_batch_together(monkeypatch):
+    main, candidate, tree = "a" * 40, "b" * 40, "c" * 40
+    page = "https://github.com/owner/repo/actions/runs/9"
+    first, second, third = _pull(1), _pull(2), _pull(3)
+    pulls = [first, second, third]
+    statuses, dispatches, reruns = {}, [], []
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+    monkeypatch.setenv("GITHUB_RUN_ID", "7")
+    monkeypatch.setattr(queue, "open_pulls", lambda: (main, [replace(pull, queue=statuses.get(pull.head)) for pull in pulls]))
+    monkeypatch.setattr(queue, "changed_paths", lambda *_: ["src/example.py"])
+    monkeypatch.setattr(queue, "squash", lambda *_: candidate)
+    monkeypatch.setattr(queue, "run_failures", lambda *_: None)
+
+    def git(command, *args):
+        if command == "rev-parse":
+            return {f"refs/queue/{pull.number}": pull.head for pull in pulls}[args[0]]
+        assert command in ("fetch", "push")
+
+    def api(path, method="GET"):
+        if method == "DELETE":
+            assert path.startswith("git/refs/heads/merge-queue/")
+            return None
+        if path.endswith("/statuses"):
+            status = statuses[path.split("/")[1]]
+            return [{"context": queue.CONTEXT, "state": status.state, "description": status.description, "target_url": status.target_url}]
+        return {
+            f"git/commits/{candidate}": {"tree": {"sha": tree}},
+            "git/ref/heads/main": {"object": {"sha": main}},
+            f"commits/{main[:12]}": {"sha": main},
+            "actions/runs/9": {"id": 9, "status": "completed", "html_url": page},
+        }[path]
+
+    def run(*args):
+        if args[:4] == ("gh", "workflow", "run", "ci.yml"):
+            dispatches.append((args[args.index("--ref") + 1], args[-1].removeprefix("queue=")))
+        elif args[:3] == ("gh", "run", "rerun"):
+            reruns.append(args[3])
+        else:
+            assert args[:4] == ("gh", "workflow", "run", "merge-queue.yml")
+
+    def post(head, state, description, url=""):
+        statuses[head] = queue.Status(state, description, datetime.now(timezone.utc), url)
+
+    monkeypatch.setattr(queue, "git", git)
+    monkeypatch.setattr(queue, "api", api)
+    monkeypatch.setattr(queue, "run", run)
+    monkeypatch.setattr(queue, "set_status", post)
+
+    assert queue.advance() == 0
+    branch, members = dispatches.pop()
+    assert members == f"batch 1@{first.head} 2@{second.head} 3@{third.head}"
+    _verdict_env(monkeypatch, branch, candidate, members, result="failure")
+    assert queue.verdict() == 0
+    assert all(status.description.endswith(queue.RERUN) for status in statuses.values())
+    assert queue.advance() == 0
+    assert reruns == ["9"]
+    assert dispatches == []
+
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    assert queue.verdict() == 0
+    assert all(status.description == f"retest alone: the batch failed twice; 3 on {main}" for status in statuses.values())
+
+    pulls[0] = replace(first, auto_merge=None)
+    monkeypatch.setenv("GITHUB_RUN_ID", "8")
+    assert queue.advance() == 0
+    branch, members = dispatches.pop()
+    assert members == f"batch 2@{second.head} 3@{third.head}"
+    _verdict_env(monkeypatch, branch, candidate, members, run_id="10")
+    assert queue.verdict() == 0
+    assert {head for head, status in statuses.items() if status.state == "success"} == {second.head, third.head}
 
 
 def test_red_mode_reads_each_queued_pull_requests_changed_files_from_git(tmp_path, monkeypatch):

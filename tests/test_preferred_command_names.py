@@ -23,6 +23,8 @@ from evermatter.command_surface import resolve_command
 
 #: The tools a host lists on a local server; Cloud withholds the file transfers and lists its own two.
 _LISTED = set(public_tools.TOOLS) | set(public_surface.DOORS.values()) | {"recall_context"}
+# A server without a key for the outside service does not list this one; test_public_pages.py lists it.
+_LISTED -= {"read_public_page"}
 _CLOUD_TRANSFERS = {"observe_transfer", "transfer_memory"}
 
 
@@ -33,9 +35,9 @@ def test_name_resolution_preserves_filtered_command_identity() -> None:
         assert resolve_command(command.public_name, ()) is None
         assert resolve_command(command.name, ()) is None
     # The registry includes shared dismissal, two Cloud-only commands, two owner CLI/REST commands,
-    # and the REST-only agenda census.
-    assert len(commands.PRODUCT_COMMANDS) == len(set(commands.PRODUCT_PUBLIC_NAMES)) == 55
-    assert len(commands.product_commands_for("mcp")) == 49
+    # the REST-only agenda census, and the two tools for public sites that Cloud does not list.
+    assert len(commands.PRODUCT_COMMANDS) == len(set(commands.PRODUCT_PUBLIC_NAMES)) == 57
+    assert len(commands.product_commands_for("mcp")) == 50
     assert any(command.name == "served_context" for command in commands.product_commands_for("rest"))
     assert all(command.name != "served_context" for command in commands.product_commands_for("mcp"))
     assert sum(command.public_name != command.name for command in commands.PRODUCT_COMMANDS) == 7
@@ -56,8 +58,8 @@ def test_mcp_lists_the_public_tools_and_each_reaches_guarded_execution(vault, mo
         async with Client(mcp) as client:
             discovered = {tool.name for tool in await client.list_tools()}
             if cloud:
-                # The cell has no upload bridge here, so the three file-transfer tools stay withheld.
-                assert discovered == (_LISTED - {"upload_files", "download_files", "cancel_uploads"}) | _CLOUD_TRANSFERS
+                # The cell has no upload bridge here, so the three file-transfer tools stay withheld. It searches no video site.
+                assert discovered == (_LISTED - {"upload_files", "download_files", "cancel_uploads", "search_public_transcripts"}) | _CLOUD_TRANSFERS
             else:
                 assert discovered == _LISTED
             for command in commands.product_commands_for("mcp", cloud=cloud):

@@ -45,6 +45,7 @@ from . import (
     foreground_priority,
     held_fs,
     identity_change_log,
+    private_state,
     request_budget,
 )
 from .cli_ops import OpError
@@ -279,6 +280,9 @@ class PathRole:
     #: so that errors echo the caller's reference; reserved preflight on its
     #: write door belongs to the write-admission work.
     preflight: bool = True
+    #: Whether the dispatcher puts the page's lasting id in place of the name before the call waits or is stored
+    #: (`page_names.bind_on_arrival`), so a page that takes the name later is never used.
+    bound_on_arrival: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -478,6 +482,11 @@ def _vault_identity_key(vault_root: Path) -> str:
     return os.path.normcase(str(state_paths.resolved_vault_path(vault_root)))
 
 
+def identity_domains() -> frozenset[str]:
+    """Every private-owner domain, each of which has an identity lock of its own per vault."""
+    return frozenset(descriptor.id for descriptor in _REGISTRY)
+
+
 def _identity_coordination_domains(
     descriptor_ids: Iterable[str] | None,
 ) -> tuple[frozenset[str], bool]:
@@ -496,7 +505,7 @@ def _identity_coordination_domains(
         return domains, False
     if authority is not None and authority._seal is _OWNER_AUTHORITY_SEAL:
         return authority._descriptor_ids, False
-    return frozenset(descriptor.id for descriptor in _REGISTRY), True
+    return identity_domains(), True
 
 
 def _identity_coordination_active(
@@ -788,6 +797,11 @@ _REGISTRY = (
         "record-words", "record_word_index", StatePlacement.EXTERNAL_STATE,
         rebuildable=True,
         exact=_sqlite_family(".record-words.sqlite"),
+    ),
+    InternalStateDescriptor(
+        "row-names", "row_name_index", StatePlacement.EXTERNAL_STATE,
+        rebuildable=True,
+        exact=_sqlite_family(".row-names.sqlite"),
     ),
     InternalStateDescriptor(
         "source-corrections", "source_corrections", StatePlacement.VAULT_CANONICAL,
@@ -1355,9 +1369,9 @@ _COMMAND_PATH_ROLES = MappingProxyType(
         "browse_memory": _roles(("path", "recursive-source", "path")),
         "remember": _roles(("sources", "source", "path-or-ref-list")),
         "edit_memory": _roles(("path", "source-destination", "path")),
-        "replace_memory": _roles(
-            ("old_path", "source", "path"),
-            ("sources", "source", "path-or-ref-list"),
+        "replace_memory": (
+            *_roles(("old_path", "source", "path"), ("sources", "source", "path-or-ref-list")),
+            PathRole("by", "source", "path", bound_on_arrival=True),
         ),
         "read_guarded_note": _roles(("path", "source", "path-or-ref")),
         "create_guarded_note": _roles(("sources", "source", "path-or-ref-list")),
@@ -4540,13 +4554,40 @@ _SCHEDULED_IDENTITY_WARMS: set[str] = set()
 _PROMOTION_IDENTITY_PROOFS: dict[str, object] = {}
 #: A standby's inventory that serves after promotion until the promoted worker's own proof replaces it.
 _CARRIED_IDENTITY_CATALOGUES: dict[str, IdentityCatalogue] = {}
-_SKIP_IDENTITY_CATALOGUE_WAIT: ContextVar[bool] = ContextVar("skip_identity_catalogue_wait", default=False)
+
+
+@dataclass(slots=True)
+class IdentityWaitSkipped:
+    """What a read without a wait met. One inside another shares it, so the outer read hears of each refusal."""
+
+    refused: bool = False
+
+
+_SKIP_IDENTITY_CATALOGUE_WAIT: ContextVar[IdentityWaitSkipped | None] = ContextVar(
+    "skip_identity_catalogue_wait", default=None)
+
+
+def identity_wait_refused() -> bool:
+    """Whether the running read had to leave out a file that the private path check has not cleared yet."""
+    skipped = _SKIP_IDENTITY_CATALOGUE_WAIT.get()
+    return skipped is not None and skipped.refused
 
 
 @contextmanager
-def without_identity_catalogue_wait() -> Iterator[None]:
+def without_identity_catalogue_wait() -> Iterator[IdentityWaitSkipped]:
     """Keep the typed warming outcome when a read can serve other evidence."""
-    token = _SKIP_IDENTITY_CATALOGUE_WAIT.set(True)
+    skipped = _SKIP_IDENTITY_CATALOGUE_WAIT.get() or IdentityWaitSkipped()
+    token = _SKIP_IDENTITY_CATALOGUE_WAIT.set(skipped)
+    try:
+        yield skipped
+    finally:
+        _SKIP_IDENTITY_CATALOGUE_WAIT.reset(token)
+
+
+@contextmanager
+def with_identity_catalogue_wait() -> Iterator[None]:
+    """Wait for the check again, inside a read that skipped the wait and lost more than single files by it."""
+    token = _SKIP_IDENTITY_CATALOGUE_WAIT.set(None)
     try:
         yield
     finally:
@@ -5178,11 +5219,14 @@ def _baseline_identity_catalogue(vault_root: Path, *, background: bool = False) 
         schedule_identity_catalogue_warm(vault_root)
         # A caller holding either boundary would delay the background build by waiting. One with no
         # request budget, such as a REST route or a reconcile, waits up to the follower ceiling.
-        if (not _SKIP_IDENTITY_CATALOGUE_WAIT.get() and not foreground_priority._holds_a_boundary()
+        skipped = _SKIP_IDENTITY_CATALOGUE_WAIT.get()
+        if (skipped is None and not foreground_priority._holds_a_boundary()
                 and not _identity_coordination_active(vault_root)):
             if await_identity_catalogue_warm(vault_root, _flight_wait_seconds()):
                 cached = _warm_baseline_identity_catalogue(vault_root)
         if cached is None:
+            if skipped is not None:
+                skipped.refused = True
             raise OpError(
                 "MUTATION_WARMING", IDENTITY_WARMING_MESSAGE,
                 "Retry the same request after the private path check finishes.",
@@ -5872,8 +5916,12 @@ def _read_owner_bytes(
     *,
     limit: int,
     deadline: float | None = None,
+    owner_only: bool = False,
 ) -> bytes:
-    """Read one exact private owner file through a retained no-follow handle."""
+    """Read one exact private owner file through a retained no-follow handle.
+
+    With `owner_only`, a file that another account can use raises `private_state.NotOwnerOnly`.
+    """
 
     if not owner_authorized(descriptor_id):
         raise RuntimeError("private byte read lacks exact owner authority")
@@ -5937,6 +5985,12 @@ def _read_owner_bytes(
                         raise OSError("private byte read target is unavailable") from error
                     if size > limit:
                         raise OSError("private byte read exceeds its limit")
+                    if owner_only:
+                        try:
+                            private_state.require_owner_only(target, descriptor)
+                        except FileNotFoundError as error:
+                            # The file is open here, so it is not missing: a caller must not make a new one.
+                            raise OSError("private byte read target changed") from error
                     result = filesystem.read(file)
                     if not result.ok:
                         raise OSError("private byte read was refused")

@@ -1118,7 +1118,7 @@ def test_a_restricted_listing_checks_case_only_renames_in_one_store_batch(stored
         finally:
             snapshot.connection.set_trace_callback(None)
     assert all(entry in result for entry in entries)
-    ownership_reads = [query for query in statements if query.lstrip().upper().startswith("SELECT")
+    ownership_reads = [query for query in statements if query.lstrip().upper().startswith(("SELECT", "WITH"))
                        and any(f"'{old}'" in query for old in renamed)]
     assert len(ownership_reads) == 2
     assert all(all(f"'{old}'" in query for old in renamed) for query in ownership_reads)
