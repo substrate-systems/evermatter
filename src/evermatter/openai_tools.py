@@ -594,5 +594,6 @@ LEFT_OUT: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-dict -- the close
     "This list does not offer it. change_collection keeps an overview.": ("records.save_view",),
     "This list does not offer it yet.": (
         "governance.propose", "governance.commit", "governance.grant_standing", "governance.revoke_standing",
+        "saves.on_day",
     ),
 }
