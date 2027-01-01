@@ -82,11 +82,7 @@ A query SHALL accept the id of a row as a column to return and to filter on, und
 
 ### Requirement: A call is counted by the outcome that its result states
 
-The service SHALL count each tool call once as `done`, `partial`, `preview`, `accepted`, `not_done` or `unknown`, read from the result of this call's own work before the reply is shortened. A read that leaves out a column that the caller asked for SHALL count as `partial`. A read that returns one page of its answer and a committed save whose acknowledgement is uncertain SHALL count as `done`. The count SHALL hold the day, the client, the tool, its operation, the outcome and the refusal code, and no content.
-
-The client SHALL be one of a closed set of names. What a verified sign-in registered SHALL decide it before the name that the client gives itself. A client that cannot be told apart SHALL count as `other`.
-
-The day totals SHALL survive a restart of the service, and parallel processes SHALL NOT lower them. Counting MUST NOT fail a call. Only the owner of the memory SHALL read its totals.
+The service SHALL count each tool call once as `done`, `partial`, `preview`, `accepted`, `not_done` or `unknown`, read from the result of this call's own work before the reply is shortened. A read that leaves out a column that the caller asked for SHALL count as `partial`. A read that returns one page of its answer and a committed save whose acknowledgement is uncertain SHALL count as `done`. The count SHALL hold no content.
 
 #### Scenario: A reply reports a failed save
 
@@ -107,6 +103,14 @@ The day totals SHALL survive a restart of the service, and parallel processes SH
 
 - **WHEN** the result says that the outcome is not known
 - **THEN** the call is counted as `unknown`
+
+### Requirement: The owner reads the day totals of the calls by client
+
+The count SHALL hold the day, the client, the tool, its operation, the outcome and the refusal code, and no content.
+
+The client SHALL be one of a closed set of names. What a verified sign-in registered SHALL decide it before the name that the client gives itself. A client that cannot be told apart SHALL count as `other`.
+
+The day totals SHALL survive a restart of the service, and parallel processes SHALL NOT lower them. Counting MUST NOT fail a call. Only the owner of the memory SHALL read its totals.
 
 #### Scenario: A client only calls itself a known app
 
