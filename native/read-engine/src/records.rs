@@ -529,6 +529,15 @@ impl Collection {
         self.fields.iter().find(|(field, _)| field == name).map(|(_, spec)| spec)
     }
 
+    /// `record_formats._bounded_column`: `DEFAULT_DATE_COLUMN` where it is declared, else the only date field.
+    fn bounded_column(&self) -> Option<&str> {
+        if self.field(DEFAULT_DATE_COLUMN).is_some() {
+            return Some(DEFAULT_DATE_COLUMN);
+        }
+        let mut dates = self.fields.iter().filter(|(_, spec)| spec.kind == Kind::Date);
+        dates.next().filter(|_| dates.next().is_none()).map(|(name, _)| name.as_str())
+    }
+
     /// The fields whose values the projection of links reads.
     fn linked(&self) -> impl Iterator<Item = &str> {
         self.fields.iter().filter(|(_, spec)| spec.links()).map(|(name, _)| name.as_str())
@@ -1534,6 +1543,8 @@ fn filters_of(collection: &Collection, raw: &[Value], max_bytes: usize) -> Optio
 struct Envelope<'a> {
     collection: &'a Collection,
     fingerprint: String,
+    /// The column that the date bounds read, when the query names none.
+    dated_by: Option<&'a str>,
     mode: &'static str,
     /// The long-text columns that a browse left out, and what it says about them.
     omitted: Vec<&'a str>,
@@ -1558,7 +1569,8 @@ impl Envelope<'_> {
             projection.push(("hint", J::str(self.browse_hint)));
         }
         let units = self.units(&rows);
-        let query = J::obj([("fingerprint", J::str(self.fingerprint.as_str()))]);
+        let dated_by = self.dated_by.map(|column| ("date_column", J::str(column)));
+        let query = J::obj([("fingerprint", J::str(self.fingerprint.as_str()))].into_iter().chain(dated_by));
         let reply = reply_of(self.collection, snapshot, rows, sources, total_matched, continuation, J::Null, query);
         let reply = reply.into_iter().chain(units);
         J::obj(reply.chain([("projection", J::obj(projection))]))
@@ -1713,7 +1725,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     })
 }
 
-/// `query_compat.DEFAULT_DATE_COLUMN`: what date bounds read, and `latest` orders by, when the query names no column.
+/// `query_compat.DEFAULT_DATE_COLUMN`: what date bounds read first, and `latest` orders by, when the query names none.
 const DEFAULT_DATE_COLUMN: &str = "date";
 
 /// One flat query over one collection.
@@ -1739,9 +1751,12 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
     };
     let bounds = [(Op::Gte, &args.date_from), (Op::Lte, &args.date_to)];
     let bounded = bounds.iter().any(|(_, bound)| bound.is_some());
-    // The declaration decides the default, never a row. Python ignores the bounds of a collection without the field,
-    // so that query is refused below.
-    let date_column = args.date_column.as_deref().or(bounded.then_some(DEFAULT_DATE_COLUMN));
+    // The declaration decides the default, never a row. Python words the refusal where it decides none.
+    let dated_by = match args.date_column {
+        None if bounded => Some(collection.bounded_column().ok_or(Reason::ArgsUnported)?),
+        _ => None,
+    };
+    let date_column = args.date_column.as_deref().or(dated_by);
     let orders = |name: &str| collection.field(name).is_some_and(Spec::orders);
     if !sort_by.is_none_or(orders) || !date_column.is_none_or(selectable) || !columns.is_none_or(known) {
         return Err(Reason::ArgsUnported);
@@ -1820,6 +1835,7 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
     let mut envelope = Envelope {
         collection: &collection,
         fingerprint: page::fingerprint(&collection.id, repeated(written, J::Null), mode),
+        dated_by,
         mode,
         omitted: Vec::new(),
         browse_hint: &state.browse_hint,

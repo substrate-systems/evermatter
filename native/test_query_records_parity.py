@@ -1957,9 +1957,32 @@ def test_date_bounds_read_the_named_column_or_the_date(ask):
         newest = await asker.compare(
             {"collection": CHARTED, "options": {"date_to": "2026-01-03", "aggregate": "latest:name"}}, "bounds give the order")
         assert newest["aggregate"] == {"latest_by": "date", "row": None}
+
+    ask(scenario)
+
+
+def test_date_bounds_without_a_column_read_the_only_date_field_or_are_refused(ask):
+    """Ignored bounds show rows from outside the asked days. The reply names the field that it chose."""
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, VESSELS)
+        bounds = {"date_from": "2000-01-01"}
+        for args in ({}, {"columns": ["vessel"]}, {"options": {"detail": "full"}}):
+            args = {"collection": CID, **args, "options": {**args.get("options", {}), **bounds}}
+            page = await asker.compare(args, json.dumps(args))
+            assert (page["total_matched"], page["query"]["date_column"]) == (2, "built"), args
+        named = await asker.compare({"collection": CID, "options": {**bounds, "date_column": "built"}}, "named")
+        assert named["total_matched"] == 2 and "date_column" not in named["query"]
+        await walk(asker, {"collection": CID, "columns": ["vessel"], "limit": 1, "options": bounds}, 2)
+        newest = await asker.compare({"collection": CID, "options": {**bounds, "aggregate": "latest:vessel"}}, "latest")
+        assert (newest["aggregate"]["latest_by"], newest["query"]["date_column"]) == ("built", "built")
+
+        signals = "Knowledge Base/Records/Signals/_collection.md"
+        await collection(client, signals, SIGNALS.replace("    sheet: ", "    issued: {type: date}\n    sheet: "), [
+            {"edition": "First", "name": "Bay", "checked": "2026-01-02"}])
         await collection(client, PILOTS, LINKS, [{"pilot": "Wren"}])
-        assert await asker.agree({"collection": "Pilots", "options": {"date_from": "2026-01-03"}}) == "args_unported", \
-            "Python drops a bound that has no column, and says so"
+        for where, said in ((SIGNALLED, "out of checked, issued"), (LINKED, "this collection declares none")):
+            oracle = await asker.left({"collection": where, "options": bounds}, "args_unported")
+            assert oracle["error"]["code"] == "INVALID_RECORD_QUERY" and said in oracle["error"]["message"], oracle
 
     ask(scenario)
 

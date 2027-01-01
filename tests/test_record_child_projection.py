@@ -407,7 +407,7 @@ def json_dump(value: object) -> str:
 @pytest.mark.parametrize("expand", [None, "measurements"], ids=["rows", "expanded-rows"])
 def test_default_date_bounds_of_a_file_collection_follow_the_declaration(tmp_path: Path, expand: str | None) -> None:
     """The bounds of a query and of a saved view are dropped when no first row holds the declared date, also when each
-    row is expanded into its child rows. Where no date is declared, they are still ignored."""
+    row is expanded into its child rows. Where no `date` is declared, they read the only date field."""
     path = tmp_path / setup_collection(tmp_path).path
 
     def append(number: int, day: str | None = None) -> None:
@@ -423,7 +423,7 @@ def test_default_date_bounds_of_a_file_collection_follow_the_declaration(tmp_pat
 
     append(1)
     append(2)
-    assert matched(expand_child=expand, date_from="2026-01-02") == 2, "nothing declares a date"
+    assert matched(expand_child=expand, date_from="2026-08-02") == 1, "the only date field"
     text = path.read_text(encoding="utf-8")
     text = text.replace("    subject:\n", "    date:\n      type: date\n    subject:\n", 1)
     shaping = "" if expand is None else f"      expand_child: {expand}\n"

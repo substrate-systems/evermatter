@@ -4287,7 +4287,7 @@ def project_query_result(
             "derived": typed.derived,
             "aggregate": typed.aggregate,
             # A flat page names its query by fingerprint: the raw query can outgrow the page it bounds.
-            "query": typed.query if typed.page is None else {"fingerprint": typed.page.fingerprint},
+            "query": typed.query if typed.page is None else _page_query(typed.page),
             "source_versions": [
                 {"path": version.path, "hash": version.hash} for version in typed.source_versions
             ],
@@ -4347,6 +4347,11 @@ _FRAGMENT_HINT = ("One row arrives in fragments. Resend the same query with more
 _PENDING_FRAGMENT = object()
 
 
+def _page_query(page: record_page.PageInfo) -> dict[str, Any]:
+    """How a flat reply names its query, and the column that its date bounds read when the caller named none."""
+    return {"fingerprint": page.fingerprint} | ({} if page.date_column is None else {"date_column": page.date_column})
+
+
 def _page_projection(page: record_page.PageInfo) -> dict[str, Any]:
     """What a flat reply states about its projection: the mode, and the released columns it omitted."""
     projection: dict[str, Any] = {"mode": page.mode, "omitted_columns": len(page.omitted_columns)}
@@ -4367,7 +4372,7 @@ def finish_query_fragment(released: Any) -> Any:
     assert page.fragment is not None
     rows = released.get("rows")
     if (released.get("collection_id") != collection_id or released.get("snapshot") != snapshot
-            or released.get("query") != {"fingerprint": page.fingerprint}
+            or released.get("query") != _page_query(page)
             or not isinstance(rows, list) or len(rows) != 1 or "source_versions" not in released):
         return _withheld_query()
     row = rows[0]

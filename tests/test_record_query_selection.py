@@ -376,20 +376,59 @@ def test_a_continuation_from_before_the_bounds_applied_is_refused(store, monkeyp
         assert titles == ["Day 2026-01-01", "Day 2026-01-02", "Day 2026-01-03"]
 
 
+NO_DATE = ("date_from and date_to need a date field, and this collection declares none: leave them out, or name in "
+           "date_column the field that holds the dates")
+
+
+def test_date_bounds_read_the_only_date_field_whatever_its_name_and_the_reply_names_it(store):
+    """A bound that finds no field called `date` is dropped after a whole read, and every row answers. A field with a
+    time of day does not compete."""
+    make(store, summary=True, fields=FIELDS.replace(
+        "    date: {type: date}\n", "    seen_on: {type: date}\n    logged: {type: datetime}\n"),
+        items=[{"title": f"Row {day}", "seen_on": f"2026-01-0{day}"} for day in range(1, 5)] + [{"title": "Undated"}])
+
+    with selections() as made:
+        found = query(store, date_from="2026-01-02", date_to="2026-01-03")
+    assert made, "the bounds select in the store, not after a whole read"
+    assert {row["title"] for row in found.rows} == {"Row 2", "Row 3"}
+    assert (found.total_matched, found.query["date_column"]) == (2, "seen_on")
+    with whole_read_only():
+        assert answer(query(store, date_from="2026-01-02", date_to="2026-01-03")) == answer(found)
+    flat = {"page": record_page.PageRequest(), "date_from": "2026-01-02"}
+    assert query(store, **flat).page.date_column == "seen_on"
+    assert query(store, date_column="seen_on", **flat).page.date_column is None, "the caller named it"
+    assert query(store, aggregate="latest:title", date_from="2026-01-02").aggregate["row"]["title"] == "Row 4"
+
+
+@pytest.mark.parametrize("fields, reason", [
+    ("    seen_on: {type: date}\n    filed_on: {type: date}\n", "out of filed_on, seen_on"),
+    ("    logged: {type: datetime}\n", "out of logged"),
+    ("", NO_DATE),
+], ids=["two dates", "a time of day alone", "no date"])
+def test_date_bounds_that_no_field_settles_are_refused_before_a_row_is_read(store, monkeypatch, fields, reason):
+    """Ignored bounds show rows from outside the asked days, and a large list runs out of time on the way."""
+    make(store, summary=True, items=[{"title": "Row"}], fields=FIELDS.replace("    date: {type: date}\n", fields))
+    monkeypatch.setattr(reader.StoreAdapter, "read", lambda self: pytest.fail("a row was read"))
+    monkeypatch.setattr(reader._Selecting, "select", lambda self, *_args, **_options: pytest.fail("a row was selected"))
+    for asked in ({"date_from": "2026-01-01"}, {"date_to": "2026-01-01", "aggregate": "count"}):
+        with pytest.raises(collections.CollectionError) as refused:
+            query(store, **asked)
+        assert refused.value.code == "INVALID_RECORD_QUERY"
+        assert refused.value.reason.endswith(reason)
+
+
 def test_a_withheld_date_leaves_no_trace_in_a_query_with_bounds(store):
-    """Applied bounds, a smaller count or the name of the column would tell a caller that a withheld date exists."""
+    """A refusal that names the column, an applied bound or a smaller count would tell a caller that a withheld date
+    exists. So the caller gets the refusal of a list that declares no date."""
     make(store, summary=False, items=[], fields=FIELDS.replace("{type: date}", "{type: date, classification: location}"))
     undated(store, 2)
     dated(store, "2026-01-01", "2026-01-03")
 
-    plain = query(store, _external(), page=record_page.PageRequest())
-    found = query(store, _external(), date_from="2026-01-02", page=record_page.PageRequest())
-    assert (found.rows, found.columns, found.total_matched) == (plain.rows, plain.columns, 4)
-    asked = {**plain.query, "date_from": "2026-01-02"}
-    assert asked["date_column"] is None
-    assert found.query == asked, "the reply names no column that the caller did not name"
-    assert found.page.fingerprint == record_page.fingerprint(CID, asked, "default")
-    assert query(store, _external(), aggregate="count", date_from="2026-01-02").aggregate == {"count": 4}
+    assert query(store, _external()).total_matched == 4
+    for asked in ({"page": record_page.PageRequest()}, {"aggregate": "count"}):
+        with pytest.raises(collections.CollectionError) as refused:
+            query(store, _external(), date_from="2026-01-02", **asked)
+        assert (refused.value.code, refused.value.reason) == ("INVALID_RECORD_QUERY", NO_DATE)
     with pytest.raises(collections.CollectionError) as refused:
         query(store, _external(), date_from="2026-01-02", date_column="date")
     assert refused.value.code == "INVALID_RECORD_QUERY_FIELD"
