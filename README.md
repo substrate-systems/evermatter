@@ -119,7 +119,7 @@ After you update the package, an install made before the rename keeps working un
 `evermatter setup` or `evermatter install-skill`. Its `exomem` server key, tool names,
 hooks, permission rules and managed instruction block still match. Those two commands
 install the `evermatter` skills. They move each old `exomem` skill folder, with your
-edits, to `exomem-retired-skills` beside the client's `skills` folder, where the client
+edits, to `evermatter-retired-skills` beside the client's `skills` folder, where the client
 does not load it. When a later release renames a skill, `evermatter install-skill --force`
 moves the old copy the same way.
 
@@ -134,7 +134,7 @@ evermatter setup --migrate
    A URL server at the old Evermatter Cloud address also moves to the new address `https://mcp.evermatter.ai/mcp` in the same step, so you sign in once.
 3. It rewrites the managed instruction block in `CLAUDE.md` and `AGENTS.md`.
 4. It adds the `mcp__evermatter__` prefix beside the old one in explicit checkpoint bindings.
-5. It backs up each file it changes beside the original, once per run, as `<file>.exomem-bak`.
+5. It backs up each file it changes beside the original, once per run, as `<file>.evermatter-bak`.
 6. Restart Claude Code and Codex.
 
 Claude Code keeps a project's local registration per directory. The command renames
@@ -149,7 +149,7 @@ After the rename, if a server shows as not connected, sign in:
 
 The old token stays valid on the server, and the hooks keep captures in a queue until you sign in.
 `claude mcp remove` deletes Claude Code's local copy of that token, so a restore from the
-`.exomem-bak` backup also needs a new sign-in.
+`.evermatter-bak` backup also needs a new sign-in.
 
 Setup never edits a permission rule or hook that you wrote. A rule that names
 `mcp__exomem__*` stops matching for a server that the command renamed. Change it to

@@ -142,11 +142,11 @@ def test_migrate_renames_the_server_key_in_claude_and_codex_with_backups(tmp_pat
     servers = json.loads(install.config.read_text(encoding="utf-8"))["mcpServers"]
     assert set(servers) == {"evermatter", "other"}
     assert servers["evermatter"]["env"] == {"A": "1"}
-    assert install.config.with_suffix(".json.exomem-bak").read_text(encoding="utf-8") == claude_before
+    assert install.config.with_suffix(".json.evermatter-bak").read_text(encoding="utf-8") == claude_before
     config = tomllib.loads((install.codex_home / "config.toml").read_text(encoding="utf-8"))
     assert set(config["mcp_servers"]) == {"evermatter", "keeper"}
     assert config["mcp_servers"]["evermatter"]["env"] == {"EVERMATTER_VAULT_PATH": "/vault"}
-    assert (install.codex_home / "config.toml.exomem-bak").read_text(encoding="utf-8") == CODEX_CONFIG
+    assert (install.codex_home / "config.toml.evermatter-bak").read_text(encoding="utf-8") == CODEX_CONFIG
 
 
 def test_migrate_twice_changes_nothing_the_second_time(tmp_path: Path) -> None:
@@ -156,7 +156,7 @@ def test_migrate_twice_changes_nothing_the_second_time(tmp_path: Path) -> None:
     after_first = (
         install.config.read_bytes(),
         (install.codex_home / "config.toml").read_bytes(),
-        (install.codex_home / "config.toml.exomem-bak").read_bytes(),
+        (install.codex_home / "config.toml.evermatter-bak").read_bytes(),
     )
 
     code, out = install.migrate(claude)
@@ -167,7 +167,7 @@ def test_migrate_twice_changes_nothing_the_second_time(tmp_path: Path) -> None:
     assert after_first == (
         install.config.read_bytes(),
         (install.codex_home / "config.toml").read_bytes(),
-        (install.codex_home / "config.toml.exomem-bak").read_bytes(),
+        (install.codex_home / "config.toml.evermatter-bak").read_bytes(),
     )
 
 
@@ -195,7 +195,7 @@ def test_migrate_renames_a_codex_url_server_and_prints_the_sign_in_step(tmp_path
     assert "run /mcp" not in out  # the Claude entry here is stdio: no sign-in to renew
     config = tomllib.loads((install.codex_home / "config.toml").read_text(encoding="utf-8"))
     assert config["mcp_servers"] == {"evermatter": {"url": "https://memory.example/mcp"}}
-    backup = install.codex_home / "config.toml.exomem-bak"
+    backup = install.codex_home / "config.toml.evermatter-bak"
     assert backup.read_text(encoding="utf-8") == CODEX_HTTP_CONFIG
 
 
@@ -234,7 +234,7 @@ def test_migrating_two_scopes_leaves_the_backup_holding_the_original_file(tmp_pa
     code, _out = install.migrate()
 
     assert code == 0
-    assert install.config.with_suffix(".json.exomem-bak").read_bytes() == original
+    assert install.config.with_suffix(".json.evermatter-bak").read_bytes() == original
     config = json.loads(install.config.read_text(encoding="utf-8"))
     assert set(config["mcpServers"]) == {"evermatter", "other"}
     assert set(config["projects"][str(install.project)]["mcpServers"]) == {"evermatter"}
@@ -297,7 +297,7 @@ def test_migrate_moves_the_managed_instruction_block_and_leaves_the_rest(tmp_pat
     assert client_config.LEARNING_BEGIN in text and client_config.LEARNING_END in text
     assert client_config.LEGACY_LEARNING_BEGIN not in text
     assert text.startswith("# My rules\n\n") and text.endswith("\nMine below.\n")
-    assert claude_md.with_suffix(".md.exomem-bak").is_file()
+    assert claude_md.with_suffix(".md.evermatter-bak").is_file()
 
 
 def test_migrate_leaves_the_rules_and_hooks_the_user_wrote_and_lists_them(tmp_path: Path) -> None:

@@ -131,7 +131,7 @@ _LEGACY_MARKER = "name: knowledge-base"
 _LEGACY_FINGERPRINT = "Exomem"
 # Where `retire_renamed_skill` moves an old skill folder. It sits beside `skills/`, not inside it,
 # so the client does not load the backup as a second copy of the skill.
-RETIRED_SKILLS_DIR = "exomem-retired-skills"
+RETIRED_SKILLS_DIR = "evermatter-retired-skills"
 _FRONTMATTER_READ_LIMIT = 65536
 
 
