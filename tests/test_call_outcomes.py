@@ -115,8 +115,8 @@ def test_each_call_counts_as_what_its_own_work_did(served, service, monkeypatch)
         write_intake.stop(service.root)
 
     reads, saves = _outcomes(service.root, "query_records"), _outcomes(service.root, "add_record")
-    assert reads["done"] == 1, "a question that names a column that is not there is not done"
-    assert sum(reads.values()) == 2
+    # A question that names a column that is not there is not done.
+    assert reads.get("done") == 1 and sum(reads.values()) == 2, _read(service.root)["by_kind"]
     assert saves == {"done": 1, "not_done": 1, "accepted": 1}
 
 
@@ -197,7 +197,7 @@ def test_a_call_counts_under_the_client_that_its_sign_in_registered(
     async def run() -> None:
         authority = FakeAuthority()
         proxy = _proxy(authority=authority)
-        proxy._allowed_client_redirect_uris = ["https://*", "http://127.0.0.1:*"]
+        proxy._allowed_client_redirect_uris = [returns_to]
         await proxy.register_client(OAuthClientInformationFull(
             client_id="registered-client", client_secret="client-secret", redirect_uris=[AnyUrl(returns_to)],
             token_endpoint_auth_method="client_secret_post"))
