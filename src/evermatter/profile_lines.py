@@ -16,7 +16,6 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +36,7 @@ from . import (
     unit_corrections,
     vocabulary_resolution,
     working_set,
+    working_set_currency,
 )
 from .governance import egress
 
@@ -270,7 +270,9 @@ def _read(
     )
     kept = None if after is None else set(map(_key, after.units)) - ({_key(about)} if about else set())
     items = [
-        item for item, _review_due in session_units.current(admitted.items, admitted.basis, today=date.today()).items
+        item for item, _review_due in session_units.current(
+            admitted.items, admitted.basis, today=working_set_currency.owner_day(root),
+        ).items
         if kept is None or (item.categories, item.text) in kept
     ]
     checked = admitted.replacements == session_units.REPLACEMENTS_CHECKED

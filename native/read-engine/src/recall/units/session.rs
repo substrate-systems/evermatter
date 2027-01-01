@@ -52,6 +52,8 @@ pub struct Rules {
     governed: HashSet<String>,
     /// Whether the worker has the graph that knows of a replacement by another page.
     graph: bool,
+    /// The day on which a dated unit starts or ends (`working_set_currency.owner_day`).
+    today: String,
 }
 
 /// One admitted unit.
@@ -186,6 +188,63 @@ struct Candidate {
     /// Its key in the graph (`epistemic_graph.unit_node_key`) is not needed: a replacement by another page refuses.
     anchor: String,
     targets: Vec<String>,
+    /// The days that its author gave for its start and its end, as written.
+    from: Option<String>,
+    until: Option<String>,
+}
+
+impl Candidate {
+    fn start(&self) -> Option<(u32, u32, u32)> {
+        self.from.as_deref().and_then(calendar_day)
+    }
+
+    fn starts_later(&self, today: (u32, u32, u32)) -> bool {
+        self.start().is_some_and(|day| day > today)
+    }
+}
+
+/// `working_set_currency._effective`: the replacements that hold on `today`, each `(replaced, successor)`.
+fn effective(units: &[Candidate], edges: &BTreeSet<(usize, usize)>, today: (u32, u32, u32)) -> BTreeSet<(usize, usize)> {
+    let started: BTreeSet<(usize, usize)> = edges
+        .iter()
+        .copied()
+        .filter(|&(to, from)| {
+            !units[from].starts_later(today) || (units[to].starts_later(today) && units[from].start() <= units[to].start())
+        })
+        .collect();
+    let mut holds: BTreeSet<(usize, usize)> =
+        started.iter().copied().filter(|&(_, from)| !units[from].line.ended).collect();
+    loop {
+        let handed_on: HashSet<usize> = holds.iter().map(|&(to, _)| to).collect();
+        let more: Vec<(usize, usize)> =
+            started.difference(&holds).copied().filter(|(_, from)| handed_on.contains(from)).collect();
+        if more.is_empty() {
+            return holds;
+        }
+        holds.extend(more);
+    }
+}
+
+/// `working_set_currency._marked`: say in front of the text that a unit does not hold yet or holds again.
+fn mark(units: &mut [Candidate], edges: &BTreeSet<(usize, usize)>, today: (u32, u32, u32)) {
+    for at in 0..units.len() {
+        let unit = &units[at];
+        let mark = match unit.from.as_deref() {
+            Some(from) if unit.starts_later(today) => Some(format!("[Not in force before {from}]")),
+            _ if !unit.line.live => None,
+            _ => edges
+                .iter()
+                .filter(|&&(to, from)| to == at && from != at)
+                .map(|&(_, from)| &units[from])
+                .filter(|successor| !successor.starts_later(today) && successor.line.ended)
+                .filter_map(|successor| successor.until.as_deref())
+                .max()
+                .map(|until| format!("[In force again: the change to it ended {until}]")),
+        };
+        if let Some(mark) = mark.filter(|_| !units[at].line.text.is_empty()) {
+            units[at].line.text = format!("{mark} {}", units[at].line.text);
+        }
+    }
 }
 
 impl<'a> Session<'a> {
@@ -198,7 +257,7 @@ impl<'a> Session<'a> {
             deadline: &recall.language.deadline,
             units: search.units(),
             graph: &search.graph,
-            today: search.day()?,
+            today: calendar_day(&rules.today).ok_or(Reason::BadFrame)?,
         })
     }
 
@@ -355,6 +414,8 @@ impl<'a> Session<'a> {
                 },
                 anchor,
                 targets,
+                from: rows.as_of_written,
+                until: rows.until,
             });
         }
         Ok(found)
@@ -412,6 +473,7 @@ impl<'a> Session<'a> {
             text => Ok(text.map(str::to_owned)),
         };
         let (from, until) = (date("as_of")?, date("until")?);
+        let ended = until.clone();
         if from.as_ref().zip(until).is_some_and(|(from, until)| until < *from)
             || !self.units.accepts("as_of", row("as_of_precision")?)
             || !self.units.accepts("until", row("until_precision")?)
@@ -429,7 +491,7 @@ impl<'a> Session<'a> {
                 targets.push(target.trim_matches(space).to_owned());
             }
         }
-        Ok((Rows { check_by: date("check_by")?, as_of: from }, targets))
+        Ok((Rows { check_by: date("check_by")?, as_of_written: from.clone(), until: ended, as_of: from }, targets))
     }
 
     /// `session_units.served_categories`.
@@ -472,11 +534,11 @@ impl<'a> Session<'a> {
     /// Mark the units that another unit of the page replaces, and return who replaced whom
     /// (`working_set_currency.annotate`).
     fn replaced_here(&self, path: &str, units: &mut [Candidate]) -> Result<Vec<(usize, usize)>, Reason> {
-        let mut replaced: BTreeSet<(usize, usize)> = BTreeSet::new();
+        let mut edges: BTreeSet<(usize, usize)> = BTreeSet::new();
         for (from, to) in self.stored_edges(path)? {
             let place = |name: &String| units.iter().position(|unit| unit.anchor == *name);
             if let (Some(from), Some(to)) = (place(&from), place(&to)) {
-                replaced.insert((to, from));
+                edges.insert((to, from));
             }
         }
         for (at, unit) in units.iter().enumerate() {
@@ -492,13 +554,15 @@ impl<'a> Session<'a> {
                 // so even a `unit-` fragment must name a current anchor exactly.
                 let anchor = fragment.strip_prefix('^').unwrap_or(fragment);
                 let to = units.iter().position(|unit| unit.anchor == anchor).filter(|to| *to != at);
-                replaced.extend(to.map(|to| (to, at)));
+                edges.extend(to.map(|to| (to, at)));
             }
         }
-        for (to, _) in &replaced {
+        let holds = effective(units, &edges, self.today);
+        for (to, _) in &holds {
             units[*to].line.live = false;
         }
-        Ok(replaced.into_iter().map(|(to, from)| (from, to)).collect())
+        mark(units, &edges, self.today);
+        Ok(holds.into_iter().map(|(to, from)| (from, to)).collect())
     }
 
     /// `working_set_currency._target_fragment` compares the resolved page before it reads any unit anchor.
@@ -712,6 +776,9 @@ pub fn collapsed(text: &str) -> String {
 struct Rows {
     check_by: Option<String>,
     as_of: Option<String>,
+    /// `as_of` again, for the start: the other is spent on the date of the line.
+    as_of_written: Option<String>,
+    until: Option<String>,
 }
 
 /// `working_set_currency.own_time`: the first day that a unit's context names, unless something is due on it.

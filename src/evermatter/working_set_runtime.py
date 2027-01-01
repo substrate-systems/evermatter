@@ -73,6 +73,7 @@ from . import (
     view_lag,
     working_set,
     working_set_conversation,
+    working_set_currency,
     working_set_heat,
     working_set_index,
     working_set_kinship,
@@ -484,6 +485,7 @@ def cache_key(
 
     conventions_turn_hash: str = "",
     kinship_digest: str = "none",
+    day: str = "",
 
 ) -> tuple:
     """The packet identity.
@@ -533,8 +535,9 @@ def cache_key(
 
     """
     return (
-        # Currency and weak-state ages change at midnight without a vault write.
+        # Currency and weak-state ages change at midnight without a vault write, on the server and where the owner is.
         date.today().isoformat(),
+        day,
         tuple(freshness_key) if isinstance(freshness_key, (list, tuple)) else str(freshness_key),
         int(index_generation),
         str(roles_hash),
@@ -3753,6 +3756,7 @@ def serve(
         heat_digest=heat_digest,
         conventions_turn_hash=conventions_registry.turn_hash,
         kinship_digest=working_set_kinship.digest(root),
+        day=working_set_currency.owner_day(root).isoformat(),
     )
     # A reader other than the owner resolves anchors over its own view
     # (`working_set_resolve.audience_view`), so its packet is neither served

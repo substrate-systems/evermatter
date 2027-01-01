@@ -128,7 +128,7 @@ def compile_block(
                 if run:
                     block, served, counted = _compile(
                         root, caller, slice_block=slice_block, query=f"{turn}\n{focus}", snapshot=snapshot,
-                        today=today or date.today(), about=about,
+                        today=today or working_set_currency.owner_day(root), about=about,
                     )
     except working_set_currency.CurrencyUnavailable:
         # A page resolution changed while the units were read; the turn may retry, so say so rather than empty.
@@ -299,7 +299,7 @@ def in_force(
         if leads else {"state": "empty"}
     )
     block, served, counted = _compile(
-        root, caller, slice_block=slice_block, query=query, snapshot=snapshot, today=today or date.today(), about=False,
+        root, caller, slice_block=slice_block, query=query, snapshot=snapshot, today=today or working_set_currency.owner_day(root), about=False,
         shortlist=shortlist,
     )
     positions.pin(root, caller, block, served, counted, name=NAME)

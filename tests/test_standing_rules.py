@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -691,3 +692,90 @@ def test_admit_hands_every_block_a_line_as_it_was_written(vault: Path) -> None:
             "Vent the kiln room first", "2026-03-02",
         ),
     ]
+
+
+def _changed(vault: Path, dates: str) -> None:
+    """One rule, and the change to it that states `dates`."""
+    _schedule(vault, (
+        "Glaze firing schedule for the kiln.\n\n"
+        f"- [constraint] {EARLIER} ^weekdays\n\n"
+        f"## Constraint\n- id: weekends\n{dates}- relations: supersedes: [[#weekdays]]\n\n{LATER}\n"
+    ))
+    _ready(vault)
+
+
+def _lines(vault: Path, maps: pytest.MonkeyPatch) -> dict[str, Any]:
+    items = _recall_over_mcp(maps)["standing_rules"]["items"]
+    return {item["text"]: (item.get("replaced") or {}).get("text") for item in items}
+
+
+def test_a_change_that_starts_later_leaves_todays_rule_in_force(vault: Path, maps: pytest.MonkeyPatch) -> None:
+    """A change saved ahead of its day was served as in force, and today's rule as replaced."""
+    start = (date.today() + timedelta(days=2)).isoformat()
+    _changed(vault, f"- as_of: {start}\n")
+
+    assert _lines(vault, maps) == {EARLIER: None, f"[Not in force before {start}] {LATER}": None}
+
+
+def test_a_later_line_that_starts_with_a_bracket_is_still_marked(vault: Path, maps: pytest.MonkeyPatch) -> None:
+    """A line may open with a link or a label of its own, and it still has to say that it does not hold yet."""
+    start = (date.today() + timedelta(days=2)).isoformat()
+    later = f"[new] {LATER}"
+    _schedule(vault, (
+        "Glaze firing schedule for the kiln.\n\n"
+        f"- [constraint] {EARLIER} ^weekdays\n\n"
+        f"## Constraint\n- id: weekends\n- as_of: {start}\n- relations: supersedes: [[#weekdays]]\n\n{later}\n"
+    ))
+    _ready(vault)
+
+    assert _lines(vault, maps) == {EARLIER: None, f"[Not in force before {start}] {later}": None}
+
+
+def test_a_change_that_starts_today_replaces_the_rule(vault: Path, maps: pytest.MonkeyPatch) -> None:
+    _changed(vault, f"- as_of: {date.today().isoformat()}\n")
+
+    assert _lines(vault, maps) == {LATER: EARLIER}
+
+
+def test_a_change_that_has_ended_gives_the_earlier_rule_back(vault: Path, maps: pytest.MonkeyPatch) -> None:
+    """Its end retired the change and the change still retired the rule, so no rule was left."""
+    ended = (date.today() - timedelta(days=2)).isoformat()
+    _changed(vault, f"- as_of: 2026-01-01\n- until: {ended}\n")
+
+    assert _lines(vault, maps) == {f"[In force again: the change to it ended {ended}] {EARLIER}": None}
+
+
+@pytest.mark.parametrize(("first", "second", "served"), [
+    # A change that ran and was then replaced keeps the first rule replaced, although it has an end date.
+    ("- as_of: 2026-01-01\n- until: 2026-02-01\n", "- as_of: 2026-02-02\n", ["third"]),
+    # Two planned changes: the first rule holds today, and each change says from when.
+    ("- as_of: {2}\n", "- as_of: {9}\n", ["first", "[{2}] second", "[{9}] third"]),
+    # A planned change that is changed again before its day never holds.
+    ("- as_of: {9}\n", "- as_of: {9}\n", ["first", "[{9}] third"]),
+    # A planned change that is called off today.
+    ("- as_of: {9}\n", "", ["first", "third"]),
+])
+def test_a_chain_of_changes_serves_what_holds_today(
+    vault: Path, maps: pytest.MonkeyPatch, first: str, second: str, served: list[str]
+) -> None:
+    days = {number: (date.today() + timedelta(days=number)).isoformat() for number in (2, 9)}
+
+    def dated(text: str) -> str:
+        for number, day in days.items():
+            text = text.replace(f"{{{number}}}", day)
+        return text
+
+    words = {name: f"The kiln {name} rule for glaze loads" for name in ("first", "second", "third")}
+    _schedule(vault, (
+        "Glaze firing schedule for the kiln.\n\n"
+        f"- [constraint] {words['first']} ^first\n\n"
+        f"## Constraint\n- id: second\n{dated(first)}- relations: supersedes: [[#first]]\n\n{words['second']}\n\n"
+        f"## Constraint\n- id: third\n{dated(second)}- relations: supersedes: [[#second]]\n\n{words['third']}\n"
+    ))
+    _ready(vault)
+
+    expected = []
+    for entry in served:
+        mark, _, name = entry.rpartition(" ")
+        expected.append(f"[Not in force before {dated(mark[1:-1])}] {words[name]}" if mark else words[name])
+    assert sorted(_lines(vault, maps)) == sorted(expected)

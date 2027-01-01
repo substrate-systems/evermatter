@@ -15,9 +15,15 @@ from typing import Any
 from .read_engine_recall_steady import kept
 
 
-@kept
 def _session(root: Path) -> dict[str, Any]:
-    """What `session_units.admit` asks of a page and of each of its units."""
+    """What `session_units.admit` asks of a page and of each of its units, and the day that a unit's dates are read on."""
+    from . import working_set_currency
+
+    return {**_session_rules(root), "today": working_set_currency.owner_day(root).isoformat()}
+
+
+@kept
+def _session_rules(root: Path) -> dict[str, Any]:
     from . import (
         access,
         epistemic_graph,

@@ -25,8 +25,15 @@ def unit_provenance(unit: semantic_units.SemanticUnit, *, registry: relation_reg
 
 
 def boundaries(provenance: Mapping[str, Any], *, today: date) -> list[date]:
-    """The days after `today` on which the authored `until` or `check_by` of a unit changes its currency."""
+    """The days after `today` on which the authored `as_of`, `until` or `check_by` of a unit changes its currency."""
     found: list[date] = []
+    if value := provenance.get("as_of"):
+        try:
+            started = date.fromisoformat(str(value)[:10])
+        except ValueError:
+            started = today
+        if started > today:
+            found.append(started)
     if value := provenance.get("until"):
         boundary = date_precision.history_start(value, provenance.get("until_precision"))
         if boundary is not None and boundary > today:

@@ -18883,6 +18883,9 @@ class GraphView:
         self, predecessors: Mapping[str, tuple[str, str]], *, edge_limit: int, source_limit: int,
     ) -> frozenset[str] | None:
         """Find exact predecessor keys through incoming unit relations in an unrestricted view."""
+        from . import working_set_currency
+
+        today = working_set_currency.owner_day(self.vault_root).isoformat()
         # The graph snapshot must cover the predecessor bytes admitted earlier.
         pages = json.dumps(dict(predecessors.values()))
         different = self.conn.execute(
@@ -18939,6 +18942,8 @@ class GraphView:
                 and (edge.get("metadata") or {}).get("unit_ref")
                 and relation_registry.traversable_resolution_status(edge.get("registry_status"))
                 and self.has(edge, "replaces")
+                # A correction that has not started replaces nothing yet.
+                and str((edge.get("metadata") or {}).get("as_of") or "") <= today
             ):
                 by_source.setdefault(edge["source_path"], []).append(edge)
         if self.unavailable:

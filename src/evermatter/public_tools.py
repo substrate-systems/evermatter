@@ -661,7 +661,7 @@ class AddObservation(Wire):
 
 
 #: The fields of a new line that the operation of `replaces` does not write.
-_NOT_WITH_REPLACES = ("verdict", "check_by", "until", "anchor")  # nosemgrep: ep-word-set -- this tool's own field names.
+_NOT_WITH_REPLACES = ("verdict", "check_by", "anchor")  # nosemgrep: ep-word-set -- this tool's own field names.
 
 
 def _add_observation(wire: dict[str, Any], ctx: Context) -> Translated:
@@ -685,7 +685,7 @@ def _add_observation(wire: dict[str, Any], ctx: Context) -> Translated:
             "category": wire["category"], "reason": wire.get("why"),
             "tags": wire.get("tags"), "context": wire.get("context"),
             "relations": _links(links) if links else None,
-            "kind": wire.get("kind"), "as_of": wire.get("as_of"),
+            "kind": wire.get("kind"), "as_of": wire.get("as_of"), "until": wire.get("until"),
             "expected_hash": wire["note"] if _is_id(wire["note"]) else None,
             "validate_only": True if wire.get("preview") else None,
             "response_detail": wire.get("detail"), **_unlinked(wire), **_edit_review(wire),

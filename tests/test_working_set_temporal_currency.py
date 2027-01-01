@@ -12,7 +12,7 @@ spellings) are pinned here.
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -842,3 +842,22 @@ def test_a_replacement_in_the_text_and_in_the_store_is_one_pair(scheme):
         document, PAGE, relation_registry.core_registry(), ((new, old), (new, f"evermatter://{parent}#new")),
     )
     assert [(later.anchor, earlier.anchor) for later, earlier in pairs] == [("new", "old")]
+
+
+def test_a_later_lane_unit_replaces_nothing_yet_and_publishes_no_extra_date():
+    """A lane unit held no start date, so a change saved ahead of its day already retired today's line."""
+    today = date.today()
+    start = (today + timedelta(days=2)).isoformat()
+    ref = f"evermatter://vault/{PAGE.replace(' ', '%20')}"
+    current = _item(f"{ref}#old", "Two passes on canvas")
+    later = _item(f"{ref}#new", "Three passes on canvas", updated=start,
+                  provenance={"supersedes_targets": ["[[#old]]"], "unit_as_of": start})
+
+    annotated = working_set_currency.annotate((current, later), today=today)
+
+    assert [item.lifecycle for item in annotated] == ["active", "active"]
+    assert [item.text for item in annotated] == ["Two passes on canvas", f"[Not in force before {start}] Three passes on canvas"]
+    assert "unit_as_of" not in json.dumps(_packet(annotated))
+    begun = working_set_currency.annotate((current, later), today=today + timedelta(days=2))
+    assert [item.lifecycle for item in begun] == [working_set_currency.SUPERSEDED, "active"]
+    assert begun[1].text == "Three passes on canvas"

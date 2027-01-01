@@ -19,6 +19,7 @@ from . import (
     note_types,
     session_units,
     vocabulary_resolution,
+    working_set_currency,
 )
 from .governance import egress, principal
 
@@ -68,7 +69,7 @@ def compile_block(
     `known_generation` is the stance generation the caller holds: a block still at it repeats no line.
     A page marked `stance: true` and a profile page with no topics both supply it, under the same rules.
     """
-    today = today or date.today()
+    today = today or working_set_currency.owner_day(root)
     own_catalogue = catalogue is None
     catalogue = catalogue or context_catalogue.ContextCatalogue(root)
     try:

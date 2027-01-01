@@ -117,7 +117,7 @@ def compile_block(
     its own state and reason.
     """
     block, served, counted = _compile(
-        root, caller, reach=reach, query=f"{turn}\n{focus}", snapshot=snapshot, today=today or date.today(),
+        root, caller, reach=reach, query=f"{turn}\n{focus}", snapshot=snapshot, today=today or working_set_currency.owner_day(root),
         discovery_gap=discovery_gap,
     )
     _pin(root, caller, block, served, counted)

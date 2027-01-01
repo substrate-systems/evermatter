@@ -531,7 +531,9 @@ def observe_memory(
             normalized_verdict = None
             normalized_check_by = None
             normalized_as_of = _canonical_date(as_of, "as_of") if as_of else None
-            normalized_until = None
+            # A replacement with an end is a temporary change: the earlier line is served again after it.
+            normalized_until = _canonical_date(until, "until") if until else None
+            _require_date_order(normalized_as_of, normalized_until)
             preserved_metadata: tuple[tuple[str, str], ...] = ()
             target_anchor = _generated_anchor(
                 selected_kind,
@@ -552,6 +554,7 @@ def observe_memory(
                 relations=normalized_relations,
                 anchor=target_anchor,
                 as_of=normalized_as_of,
+                until=normalized_until,
             )
             after_body = semantic_units.apply_splices(body, resolved.edits)
             after_body = _append_rich(after_body, rendered)
@@ -2544,10 +2547,10 @@ def _require_edit_request(
                 "Provide the missing fields shown in the retry call.",
                 details={"retry_with": {"content": "<text>"}},
             )
-        if any(value is not None for value in (verdict, check_by, until, id)):
+        if any(value is not None for value in (verdict, check_by, id)):
             raise ObserveMemoryError(
                 "INVALID_OBSERVE_INPUT",
-                "supersede takes no verdict, check_by, until, or id",
+                "supersede takes no verdict, check_by, or id",
             )
     if op == "assess":
         if verdict is None and check_by is None and relations is None:

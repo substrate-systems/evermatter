@@ -519,9 +519,23 @@ def test_a_refusal_names_no_field_that_the_caller_does_not_have(tmp_path: Path, 
 
 
 def test_a_field_that_a_correction_cannot_write_is_named() -> None:
-    with pytest.raises(public_tools.Refusal, match="takes no until, anchor"):
+    with pytest.raises(public_tools.Refusal, match="takes no check_by, anchor"):
         _translate("add_observation", {"note": PAGE, "category": "vendors", "text": "Opens at ten.",
-                                       "replaces": "claim-1", "until": "2030-01-01", "anchor": "hours", "kind": "claim"})
+                                       "replaces": "claim-1", "check_by": "2030-01-01", "anchor": "hours", "kind": "claim"})
+
+
+def test_a_temporary_change_is_saved_with_its_end(tmp_path: Path) -> None:
+    """"For this week do this instead" could not be saved: a line that replaced another took no end date."""
+    page = _compact_entity_page(tmp_path)
+
+    with request_scope(owner_principal(surface="cli")):
+        _call("add_observation", tmp_path, {
+            "note": ENTITY_PAGE, "category": "vendors", "text": "Opens at ten this week.", "replaces": "claim-2",
+            "kind": "claim", "as_of": "2030-03-04", "until": "2030-03-08",
+        })
+
+    written = page.read_text(encoding="utf-8")
+    assert "as_of: 2030-03-04" in written and "until: 2030-03-08" in written
 
 
 def test_a_reason_without_an_old_line_is_refused() -> None:

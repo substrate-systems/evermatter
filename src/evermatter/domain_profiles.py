@@ -39,6 +39,7 @@ from . import (
     vocabulary_resolution,
     vocabulary_topics,
     working_set,
+    working_set_currency,
 )
 from .governance import egress, principal
 
@@ -398,7 +399,7 @@ def compile_block(
     Each served or omitted entry carries `basis`, the route that put its domain there. It stays out of the entry's
     generation, so a changed score alone never resends a profile the caller holds.
     """
-    today = today or date.today()
+    today = today or working_set_currency.owner_day(root)
     known = known_generations or {}
     if reading is None:
         reading = read(root, caller, turn=turn, turn_vector=turn_vector, catalogue=catalogue, lexical=lexical)
