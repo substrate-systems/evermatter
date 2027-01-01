@@ -157,8 +157,6 @@ pub enum Reason {
     CollectionShape,
     /// A row that the reply depends on holds a link, whose text Python derives.
     ProjectedLinks,
-    /// The worker's upkeep pass has findings to deliver, which Python serves and records.
-    UpkeepDue,
     EpisodeDue,
     /// The due state covers an older commit than the last one that touched a page.
     DueStateBehind,
@@ -281,7 +279,6 @@ impl Reason {
             Reason::QuestionNumericCue => "question_numeric_cue",
             Reason::CollectionShape => "collection_shape",
             Reason::ProjectedLinks => "projected_links",
-            Reason::UpkeepDue => "upkeep_due",
             Reason::EpisodeDue => "episode_due",
             Reason::DueStateBehind => "due_state_behind",
             Reason::DueRowsLate => "due_rows_late",

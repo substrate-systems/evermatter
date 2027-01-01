@@ -257,7 +257,6 @@ class Attempt:
     release_paths: frozenset[str] = frozenset()
     vocabulary: tuple[str | None, bool] | None = None
     #: The worker's eligibility before it counted its own recall.
-    upkeep_due: bool = False
     episode_due: bool = False
     fit_marks: list[str] = field(default_factory=list)
     #: For the comparison of a recall: whether the engine says that its own reply was cut short.

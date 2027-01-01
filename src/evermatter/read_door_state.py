@@ -43,12 +43,6 @@ def _text(value: Any) -> bytes:
 # -- facts: what a frame reads of the worker's process ----------------------------------------------------------------
 
 
-def _dreamer(_root: Path) -> dict[str, Any]:
-    from . import dreamer
-
-    return {"delivering": dreamer.delivering(), "failure": dreamer.failure()}
-
-
 def _corpus(root: Path) -> bool:
     from . import record_governance
 
@@ -67,7 +61,6 @@ def _used(_root: Path) -> list[str]:
 #: How the worker finds each fact.
 _FACTS: dict[str, Callable[[Path], Any]] = {
     "corpus": _corpus,
-    "dreamer": _dreamer,
     "used": _used,
 }
 
@@ -83,58 +76,35 @@ def fact(name: str, root: Path) -> Any:
 _REPORTS_LOCK = threading.Lock()
 #: The newest report of a door that this worker counted.
 _held = 0.0
-
-
-def _tables() -> dict[str, tuple[Any, dict[tuple[str, ...], Any]]]:
-    """The lock and the dict of each table."""
-    from . import episode_nudge, upkeep
-
-    return {
-        "episodes": (episode_nudge._LOCK, episode_nudge._STATE),  # noqa: SLF001
-        "sittings": (upkeep._DELIVERY_LOCK, upkeep._LAST_SEEN),  # noqa: SLF001
-        "days": (upkeep._DELIVERY_LOCK, upkeep._KEY_DAY),  # noqa: SLF001
-    }
+#: The table of how many recalls each caller made since its last recap.
+_EPISODES = "episodes"
 
 
 def _told() -> dict[str, dict[str, Any]]:
-    from . import upkeep
+    """What the worker counted for each caller, by the caller's key as text."""
+    from . import episode_nudge
 
-    told: dict[str, dict[str, Any]] = {}
-    for name, (lock, table) in _tables().items():
-        with lock:
-            told[name] = {json.dumps(key): value.seen if name == "sittings" else list(value)
-                          for key, value in table.items()}
-    with upkeep._DELIVERY_LOCK:  # noqa: SLF001
-        told["vaults"] = dict(upkeep._VAULT_LAST)  # noqa: SLF001
-    return told
+    with episode_nudge._LOCK:  # noqa: SLF001
+        return {_EPISODES: {json.dumps(key): list(value) for key, value in episode_nudge._STATE.items()}}  # noqa: SLF001
 
 
-def _tell(name: str, key: str, value: Any) -> None:
-    """Take one entry of these tables over from the worker. None takes it out."""
-    from . import upkeep
+def _tell(key: str, value: Any) -> None:
+    """Take one caller's count over from the worker. None takes it out."""
+    from . import episode_nudge
 
-    if name == "vaults":
-        lock, table, at = upkeep._DELIVERY_LOCK, upkeep._VAULT_LAST, key  # noqa: SLF001
-    else:
-        (lock, table), at = _tables()[name], tuple(json.loads(key))
-        if value is not None:
-            value = (upkeep._SessionActivity(value, None) if name == "sittings"  # noqa: SLF001
-                     else tuple(value) if name == "days" else value)
-    with lock:
+    with episode_nudge._LOCK:  # noqa: SLF001
         if value is None:
-            table.pop(at, None)
+            episode_nudge._STATE.pop(tuple(json.loads(key)), None)  # noqa: SLF001
         else:
-            table[at] = value
+            episode_nudge._STATE[tuple(json.loads(key))] = value  # noqa: SLF001
 
 
 def _count(report: Mapping[str, Any]) -> None:
     """Count a recall that the door answered, as the worker counts its own."""
-    from . import episode_nudge, upkeep
+    from . import episode_nudge
 
     if report["episode"] is not None:
         episode_nudge.count(tuple(report["episode"]))
-    if report["sitting"] is not None:
-        upkeep.saw(tuple(report["sitting"]), report["at"])
 
 
 def recalled(report: Mapping[str, Any]) -> None:
@@ -314,15 +284,14 @@ class Copy:
                 elif name == "facts":
                     self.facts[key] = json.loads(value)
                 else:
-                    _tell(name, key, json.loads(value) if value else None)
-                    told.add((name, key))
+                    _tell(key, json.loads(value) if value else None)
+                    told.add(key)
             self._covers = head["covers"]
             # The worker's count of these callers replaced this door's, which holds later recalls too.
             self._reports = [report for report in self._reports if report["at"] > head["held"]]
             for report in self._reports:
-                _count({"at": report["at"], **{
-                    member: report[member] if (name, json.dumps(report[member])) in told else None
-                    for member, name in (("episode", "episodes"), ("sitting", "sittings"))}})
+                if json.dumps(report["episode"]) in told:
+                    _count(report)
             self.number = head["number"]
         return True
 
@@ -334,18 +303,15 @@ class Copy:
         else:
             table.pop(key, None)
 
-    def recalled(self, root: Path, turn: str, session: Any) -> dict[str, Any]:
+    def recalled(self, root: Path) -> dict[str, Any]:
         """Count a recall that this door answered, and return what the worker has to count too."""
-        from . import episode_nudge, upkeep
+        from . import episode_nudge
 
         episode = episode_nudge.caller_key(root)
-        # An empty turn is a hook's fetch, which opens no session (``commands.op_activate_context``).
-        sitting = upkeep.delivery_key(root, session) if turn.strip() and self.facts["dreamer"]["delivering"] else None
         with self._lock:
             # A number of its own that grows, across doors too: the clock is the machine's.
             self._at = max(time.monotonic(), self._at + 1e-6)
-            report = {"kind": "recalled", "at": self._at, "episode": episode and list(episode),
-                      "sitting": sitting and list(sitting)}
+            report = {"kind": "recalled", "at": self._at, "episode": episode and list(episode)}
             _count(report)
             self._reports.append(report)
         return dict(report)

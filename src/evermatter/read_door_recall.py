@@ -5,8 +5,8 @@ The engine serves a recall only to an owner who reads the whole vault, and to no
 is the vault's governance, which is compared again before the reply leaves, and the pages that the engine names are
 decided on top of that.
 
-A recall also tells its caller some things once, and Python counts it. The upkeep item and the advice to save an episode
-are the worker's alone: the engine refuses a recall that may carry one. The vocabulary block is claimed here
+A recall also tells its caller some things once, and Python counts it. The advice to save an episode is the worker's
+alone: the engine refuses a recall that may carry it. The vocabulary block is claimed here
 (``told_once``). What the worker then counts and records, ``leave`` gives it after the reply.
 """
 
@@ -240,7 +240,7 @@ def _leave(
 
     client, session = arguments.get("client"), arguments.get("session")
     if (copy := read_door_state.COPY) is not None:
-        attempt.leave(**copy.recalled(root, str(arguments.get("turn") or ""), session))
+        attempt.leave(**copy.recalled(root))
     attempt.leave(
         "query_log", tool=COMMAND,
         watch=query_log.activation_watch(packet, client=client, duration_ms=took),

@@ -9037,8 +9037,8 @@ def op_activate_context(
     # names nothing (ruling S5-1), enter the packet cache key only as the
     # digest of that ranking, and are recorded by the activation log after the
     # packet exists — the session as a vault-keyed hash, the workspace not at
-    # all. `session` has one other reader, the upkeep carrier below, where it
-    # names the caller whose session start may carry one upkeep item.
+    # all. `session` has one other reader, the vocabulary notice below, which it
+    # tells one conversation from another.
     # `workspace`, `repository` and `repositories` have one other reader: the domain profiles
     # block, which finds the projects they name and touches their domains. None
     # enters the packet, the token or the log, and the repositories reach nothing else.
@@ -9240,9 +9240,6 @@ def op_activate_context(
                                 vault_root, _packet_leads(packet), purpose=purpose,
                             )
                         # A strong Records reach holds the move's full room until the block shows whether rows were cut.
-                        # Upkeep chooses its item from what is left (`upkeep._choose`), so on a nearly full packet the
-                        # hold can leave it none; upkeep records only an attached item, so that item waits for the
-                        # next session start, while the move that says rows were cut keeps its room.
                         next_action_held = read_next_action.attach(
                             packet, trigger=trigger, turn=turn,
                             hold=records_digest.reaches_strongly(packet, records_linked),
@@ -9274,27 +9271,14 @@ def op_activate_context(
                                 listed = subject_records.for_packet(
                                     vault_root, packet, turn, _packet_leads(packet), store_reads,
                                 )
-                            # After the guard and outside the packet cache, like `continuity`:
-                            # at a caller's session start, at most one upkeep item, and only in
-                            # the process whose background worker proposed it. Never raises.
                             from . import sensed_model
-                            from . import upkeep as upkeep_module
 
                             # An empty turn is the hook's session-context fetch, which it may abandon at its deadline, so it
-                            # must not consume this once-only delivery: the agent's first recall with a turn receives it.
+                            # must not consume a once-only delivery: the agent's first recall with a turn receives it.
                             # Nor does a recall that only the read door's shadow asks for once more.
                             carry_notices = (bool(str(turn or "").strip()) and not read_door_module.asked_again()
                                              and _abstention_reason(packet) != activation_result_module.WITHHELD)
                             deliveries = egress_module.profile_fit_deliveries(vault_root)
-                            if carry_notices:
-                                if read_door_module.marking():
-                                    from . import read_engine_recall_day
-
-                                    # Nobody but the comparison asks for this mark, so it never fails a recall.
-                                    with suppress(Exception):
-                                        if read_engine_recall_day._upkeep(vault_root, {"session": session})["due"]:
-                                            read_door_module.left_to_record("upkeep_due")
-                                upkeep_module.for_packet(vault_root, packet, session=session, after_release=deliveries)
                             # Also outside the cache: each resolved anchor page's sensed status.
                             with activation_span("activation.sensed_model"):
                                 sensed_model.for_packet(vault_root, packet)

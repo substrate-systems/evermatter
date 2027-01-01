@@ -116,7 +116,6 @@ Refusal = Literal[
     "unit_search_unported",
     "units_behind",
     "unplaced",
-    "upkeep_due",
     "vault_layout",
     "vector_lane",
     "vectors_behind",

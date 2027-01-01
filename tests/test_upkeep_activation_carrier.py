@@ -1,6 +1,6 @@
-"""D1-T11: the activation carrier.
+"""D1-T11: the session-start carrier (`upkeep.for_packet`).
 
-At a caller's session start, an activation packet may carry one upkeep item.
+No recall calls it: a proposal does not bear on a message. At a caller's session start, a packet may carry one item.
 The rule is in memory: a caller's key (U6's `session` when sent, else the
 capture sweep's ledger key) is at a session start when it is new or has been
 quiet for 30 minutes. Across all keys a vault gets at most one delivery per 10
@@ -133,7 +133,7 @@ def test_first_activation_of_a_session_carries_one_item(
     tmp_path: Path, clock: _Clock, serving: None
 ) -> None:
     vault = _ready(tmp_path)
-    packet = commands.op_activate_context(vault, turn="how is the orbit pump doing")
+    packet = _carry(vault)
     items = _items(packet)
     assert len(items) == 1
     item = items[0]
@@ -164,10 +164,10 @@ def test_second_activation_in_a_session_carries_none(
     tmp_path: Path, clock: _Clock, serving: None
 ) -> None:
     vault = _ready(tmp_path)
-    first = commands.op_activate_context(vault, turn="how is the orbit pump doing")
+    first = _carry(vault)
     assert _items(first)
     clock.advance(20 * MINUTE)
-    second = commands.op_activate_context(vault, turn="and the seals?")
+    second = _carry(vault)
     assert "upkeep" not in second
 
 
@@ -562,7 +562,7 @@ def test_activation_with_upkeep_never_touches_the_due_state_ledger(
                     lambda *a, _n=name, _o=original, **k: touched.append(_n) or _o(*a, **k),
                 )
     ledger = dict(due_state._EMISSION)
-    packet = commands.op_activate_context(vault, turn="how is the orbit pump doing")
+    packet = _carry(vault)
     assert _items(packet)
     assert "due_state" not in packet
     assert touched == []
@@ -589,9 +589,7 @@ def test_any_carrier_error_attaches_nothing(
         raise RuntimeError("sidecar exploded")
 
     monkeypatch.setattr(dreamer_store, "read_view", boom)
-    packet = commands.op_activate_context(vault, turn="how is the orbit pump doing")
-    assert "upkeep" not in packet
-    assert "map" in packet
+    assert "upkeep" not in _carry(vault)
 
 
 def test_policy_constants_are_the_decided_caps() -> None:

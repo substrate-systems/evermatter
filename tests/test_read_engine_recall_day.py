@@ -6,14 +6,6 @@ from pathlib import Path
 
 import pytest
 import yaml
-from test_upkeep_activation_carrier import (
-    MINUTE,
-    _carry,
-    _clean,  # noqa: F401
-    _ready,
-    clock,  # noqa: F401
-    serving,  # noqa: F401
-)
 
 from evermatter import (
     capture_sweep,
@@ -23,17 +15,6 @@ from evermatter import (
     measurement_units,
     read_engine_recall_day,
 )
-
-
-def test_a_recall_that_would_carry_an_upkeep_item_is_left_to_python(tmp_path: Path, clock, serving) -> None:  # noqa: F811
-    """Catches a waiting item that no recall ever shows, because the engine served the start of each session."""
-    vault = _ready(tmp_path)
-    seen = set()
-    for minutes, session in ((0, "a"), (20, "a"), (29, "a"), (1, "b"), (1, "b"), (31, "a"), (0, "c")):
-        clock.advance(minutes * MINUTE)
-        due = read_engine_recall_day._upkeep(vault, {"session": session})["due"]
-        seen.add((due, "upkeep" in _carry(vault, session=session)))
-    assert seen == {(True, True), (False, False)}
 
 
 def test_the_recall_that_brings_the_advice_to_save_a_recap_is_left_to_python(

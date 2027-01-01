@@ -55,7 +55,7 @@ SHADOW, ON = {SETTING: "shadow"}, {SETTING: "on"}
 PERSON = "Orrin Vale"
 SAID = "How often the invented ferry retries its mooring"
 #: The parts of a recall that its caller is told once.
-TOLD_ONCE = ("episode_due", "upkeep", "vocabulary_delta")
+TOLD_ONCE = ("episode_due", "vocabulary_delta")
 #: How old the door's copy of what the worker counts can be (design D10), and a moment more.
 BEHIND_SECONDS = 4
 
@@ -339,8 +339,36 @@ def test_every_recall_is_the_workers_while_the_access_file_has_a_fault(service):
         served(service, call)
 
 
-#: A recall of each step, or two at the same moment, and what its callers are told once. A vault in store mode tells no
-#: upkeep item: the upkeep worker waits for the watcher's file signatures, which such a vault does not have.
+PROPOSED = """
+from pathlib import Path
+from evermatter import dreamer_store
+store = dreamer_store.DreamerStore(Path({root!r}))
+conn = store.connect()
+page = {{"path": "Knowledge Base/Notes/Insights/quay.md", "ref": "quay", "sig": "1:2:3", "role": "contributor", "origin": "source:quay"}}
+with store.write(conn):
+    store.upsert_proposal(
+        conn, family="upkeep_hydration", kind="curation.hydrate", subject_path="Knowledge Base/Notes/Entities/quay.md",
+        subject_ref="quay", proposal_key="", evidence=[page], route={{"tool": "maintain_memory", "args": {{"mode": "curation"}}}},
+        reason_code="newer_linked_facts", producer="dreamer", signal_version="v1", now=1_800_000_000.0)
+conn.close()
+print(sum(row["state"] == "open" for row in dreamer_store.read_view(Path({root!r})).candidates))
+"""
+
+
+def test_the_engine_answers_the_first_recall_while_a_proposal_waits(service):
+    """Catches an upkeep proposal that hands the first recall of each conversation to the worker."""
+    service.running(**ON, EVERMATTER_DREAMER="paused")
+    try:
+        served(service, recall(service, "What is our retry policy?", session="before"))
+        assert service.run(PROPOSED.format(root=str(service.root / "vault"))) >= 1
+        ways = [service.through(recall(service, "What is our retry policy?", connection=name, session=name))[1]
+                for name in ("first", "second", "third")]
+        assert "served" in ways, ways
+    finally:
+        service.running(**SHADOW)
+
+
+#: A recall of each step, or two at the same moment, and what its callers are told once.
 STORY = {
     "the first two recalls": [],
     "the next one": [],

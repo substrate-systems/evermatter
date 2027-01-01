@@ -10,12 +10,11 @@ import os
 import socket
 import threading
 import time
-from collections import OrderedDict
 from types import SimpleNamespace
 
 import pytest
 
-from evermatter import due_state_queue, episode_nudge, read_door_state, upkeep
+from evermatter import due_state_queue, episode_nudge, read_door_state
 from evermatter.collection_store import runtime
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="no read door runs on Windows")
@@ -28,13 +27,10 @@ class Side:
     """One process's tables of what its callers were told."""
 
     def __init__(self, monkeypatch):
-        self.patch, self.episodes, self.days, self.vaults, self.seen = monkeypatch, {}, {}, {}, OrderedDict()
+        self.patch, self.episodes = monkeypatch, {}
 
     def __enter__(self):
         self.patch.setattr(episode_nudge, "_STATE", self.episodes)
-        self.patch.setattr(upkeep, "_LAST_SEEN", self.seen)
-        self.patch.setattr(upkeep, "_KEY_DAY", self.days)
-        self.patch.setattr(upkeep, "_VAULT_LAST", self.vaults)
 
     def __exit__(self, *_):
         pass
@@ -46,7 +42,7 @@ class Side:
 @pytest.fixture
 def pair(tmp_path, monkeypatch):
     """A worker's feed and a door's copy. ``sent()`` runs one pass and gives the number of entries that it carried."""
-    facts = {"corpus": True, "dreamer": {"delivering": True, "failure": None}, "used": []}
+    facts = {"corpus": True, "used": []}
     monkeypatch.setattr(read_door_state, "_FACTS", {name: lambda _root, name=name: facts[name] for name in facts})
     monkeypatch.setattr(read_door_state, "_held", 0.0)
     found = SimpleNamespace(
@@ -108,12 +104,11 @@ def test_a_recall_of_either_process_counts_once(pair, tmp_path, monkeypatch):
     """Catches advice that comes too early because the door's recall counts twice, or never because a message of the
     worker's took the door's own count back."""
     monkeypatch.setattr(episode_nudge, "caller_key", lambda _root: CALLER)
-    monkeypatch.setattr(upkeep, "delivery_key", lambda _root, _session: CALLER)
     pair.due = due()
     pair.sent()
     with pair.door:
-        report = pair.copy.recalled(tmp_path, "a turn", None)
-        assert report.pop("kind") == "recalled" and pair.door.recalls() == 1 and CALLER in pair.door.seen
+        report = pair.copy.recalled(tmp_path)
+        assert report.pop("kind") == "recalled" and pair.door.recalls() == 1
     with pair.worker:
         episode_nudge.count(CALLER)
         episode_nudge.count(CALLER)
@@ -121,29 +116,13 @@ def test_a_recall_of_either_process_counts_once(pair, tmp_path, monkeypatch):
     assert pair.door.recalls() == 3, "the worker's two, and the door's own, which the worker did not have yet"
     with pair.worker:
         read_door_state.recalled(report)
-        assert pair.worker.recalls() == 3 and pair.worker.seen[CALLER].seen == report["at"]
+        assert pair.worker.recalls() == 3
     pair.sent()
     assert pair.door.recalls() == 3
     with pair.worker:
         episode_nudge.count(CALLER)
     pair.sent()
     assert pair.door.recalls() == 4, "no report is counted again"
-
-
-def test_only_a_recall_that_starts_a_sitting_counts_as_its_start(pair, tmp_path, monkeypatch):
-    """Catches a hook's empty fetch that takes the start of the session, so that the first turn gets no upkeep item."""
-    monkeypatch.setattr(episode_nudge, "caller_key", lambda _root: CALLER)
-    monkeypatch.setattr(upkeep, "delivery_key", lambda _root, _session: CALLER)
-    pair.due = due()
-    pair.sent()
-    with pair.door:
-        assert pair.copy.recalled(tmp_path, "  ", None)["sitting"] is None
-        assert not pair.door.seen and pair.door.recalls() == 1, "the advice counts it, as it does in the worker"
-        assert pair.copy.recalled(tmp_path, "a turn", None)["sitting"] == list(CALLER)
-    pair.facts["dreamer"] = {"delivering": False, "failure": None}
-    pair.sent()
-    with pair.door:
-        assert pair.copy.recalled(tmp_path, "a turn", None)["sitting"] is None
 
 
 def test_a_corpus_that_nothing_published_is_asked_for(pair, tmp_path, monkeypatch):

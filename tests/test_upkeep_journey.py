@@ -419,11 +419,10 @@ def test_a_stale_decision_on_an_evicted_twin_holds_only_until_it_is_proposed_aga
     assert offered_path in offered, offered
 
 
-def test_an_empty_turn_fetch_leaves_the_session_item_to_the_first_recall_with_a_turn(
+def test_a_recall_carries_no_proposal_and_the_review_still_lists_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The start-of-turn hook fetches session context with an empty turn and may abandon that answer at its
-    deadline. An item attached to it would be recorded delivered and never reach the agent."""
+    """Catches upkeep that comes with a message it does not bear on, and a proposal that nobody can reach any more."""
     monkeypatch.setattr(upkeep, "_monotonic", lambda: 1_000_000.0)
     monkeypatch.setattr(upkeep, "_wall", lambda: time.time() + 3 * HOUR)
     upkeep.reset_delivery_state()
@@ -439,8 +438,10 @@ def test_an_empty_turn_fetch_leaves_the_session_item_to_the_first_recall_with_a_
         assert upkeep.pending_deliveries() == []
 
         recalled = _tool(vault, "activate_context", turn="how is the orbit pump doing", session="conversation-a")
-        assert len((recalled.get("upkeep") or {}).get("items") or []) == 1
-        assert len(upkeep.pending_deliveries()) == 1
+        assert "upkeep" not in recalled and recalled["map"]
+        assert upkeep.pending_deliveries() == []
+        listed = _tool(vault, "review_memory", mode="upkeep")["items"]
+        assert {item["id"] for item in listed} >= {row["id"] for row in _open(vault) if row["deliverable"]} != set()
     finally:
         dreamer.stop()
 
@@ -486,6 +487,8 @@ def test_a_working_set_prompt_shows_the_item_it_was_sent_beside_the_map_ref(
     def answer(request, timeout=None):
         bodies.append(json.loads(request.data.decode("utf-8")))
         answers.append(_tool(vault, "activate_context", **bodies[-1]))
+        # An older service attached the item to the recall itself.
+        upkeep.for_packet(vault, answers[-1], session=bodies[-1].get("session"))
         return _Response(json.dumps({"success": True, "data": answers[-1]}).encode("utf-8"))
 
     def prompt(text: str) -> str:
@@ -519,9 +522,8 @@ def test_the_next_ordinary_session_receives_and_disposes_of_an_item_unasked(
     """Task 8.5, end to end through the shared tool dispatcher.
 
     The worker thread is live (operator-paused, so this test drives its ticks
-    at chosen clocks); nothing calls `review_memory`. A tool-only caller's own
-    `activate_context` call is the only way an item reaches it: the server
-    pushes nothing. Quiet (the owner's `structural_suggestions` envelope) and
+    at chosen clocks). `upkeep.for_packet` stands for a session start that
+    carries an item. Quiet (the owner's `structural_suggestions` envelope) and
     defer (a fingerprint-bound snooze) hold items back; the agent disposes of
     what it receives through the item's own routes, the next pass resolves an
     applied route, and the live worker records every delivery.
@@ -549,7 +551,9 @@ def test_the_next_ordinary_session_receives_and_disposes_of_an_item_unasked(
 
     def activate(turn: str, session: str | None = None) -> dict:
         args = {"turn": turn} if session is None else {"turn": turn, "session": session}
-        return _tool(vault, "activate_context", **args)
+        packet = _tool(vault, "activate_context", **args)
+        upkeep.for_packet(vault, packet, session=session)
+        return packet
 
     def offered(packet: dict) -> dict | None:
         items = (packet.get("upkeep") or {}).get("items") or []

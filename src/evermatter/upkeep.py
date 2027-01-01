@@ -815,7 +815,7 @@ def deliverable_rows(
 
 
 # ----------------------------------------------------------------------
-# the activation carrier
+# the session-start carrier
 # ----------------------------------------------------------------------
 
 #: No two deliveries on one vault within this, whatever their callers: one
@@ -1053,6 +1053,9 @@ def for_packet(
 ) -> None:
     """Attach at most one upkeep item to a session-start packet. Never raises.
 
+    No recall calls this: a proposal does not bear on a message. It waits for the session start, the one place that may
+    still bring it unasked; `review` lists every open proposal until then.
+
     Live only in the process that runs the worker (the managed service), which
     is where deliveries are remembered and then recorded. Off, nothing is read
     and nothing is attached. Any error attaches nothing.
@@ -1127,12 +1130,6 @@ def _seen(key: tuple[str, ...], now: float) -> _SessionActivity:
     while len(_LAST_SEEN) > LEDGER_CAP:
         _LAST_SEEN.popitem(last=False)
     return activity
-
-
-def saw(key: tuple[str, ...], at: float) -> None:
-    """Note a recall whose reply carried no item: the read door answers no recall that may carry one."""
-    with _DELIVERY_LOCK:
-        _seen(key, at)
 
 
 def _finish_packet(

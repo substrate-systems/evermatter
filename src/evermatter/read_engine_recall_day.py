@@ -266,32 +266,6 @@ def _subject_records(root: Path, args: Mapping[str, Any]) -> dict[str, Any] | No
     }
 
 
-def _upkeep(root: Path, args: Mapping[str, Any]) -> dict[str, bool]:
-    """Whether this recall opens a caller's session in which ``upkeep`` may speak, by the tests of ``upkeep._attach``.
-
-    An upkeep item is recorded when it is delivered, so Python serves such a recall. Nothing is recorded here.
-    """
-    from . import dreamer_store, envelope, read_door, read_door_state, upkeep
-
-    if (attempt := read_door.ATTEMPT.get()) is not None and attempt.shadow and attempt.upkeep_due:
-        return {"due": True}
-
-    dreamer = read_door_state.fact("dreamer", root)
-    if not dreamer["delivering"] or envelope.active().get("structural_suggestions") == "off":
-        return {"due": False}
-    key = upkeep.delivery_key(root, args.get("session"))
-    if key is None:
-        return {"due": False}
-    now = upkeep._monotonic()  # noqa: SLF001
-    with upkeep._DELIVERY_LOCK:  # noqa: SLF001
-        starts = upkeep._session_start(upkeep._LAST_SEEN.get(key), now)  # noqa: SLF001
-        allowed = starts and upkeep._caps_allow(key, str(root), now, upkeep._wall())  # noqa: SLF001
-    if starts and dreamer["failure"] is not None:
-        return {"due": True}
-    view = dreamer_store.read_view(root) if allowed else None
-    return {"due": view is not None and any(row.get("state") == "open" for row in view.candidates)}
-
-
 def _vocabulary_delta(root: Path, args: Mapping[str, Any]) -> dict[str, Any] | None:
     """The entries that ``vocabulary_delta`` may name, and what the conversation was last told of them.
 
@@ -333,7 +307,7 @@ def _vocabulary_delta(root: Path, args: Mapping[str, Any]) -> dict[str, Any] | N
 
 
 def _episode_due(root: Path, _args: Mapping[str, Any]) -> dict[str, bool]:
-    """Whether this recall brings the advice to save a recap. Python then serves it, as with an upkeep item.
+    """Whether this recall brings the advice to save a recap. Python then serves it and records it.
 
     Nothing is counted here. Who sends the caller an answer of the engine counts it with
     ``episode_nudge.on_activation``. Python's own path counts a recall that the engine refuses.
@@ -401,6 +375,5 @@ PARTS: dict[str, Callable[[Path, Mapping[str, Any]], Any]] = {
     "records": _records,
     "records_links": lambda root, _args: _records_links(root),
     "subject_records": _subject_records,
-    "upkeep": _upkeep,
     "vocabulary_delta": _vocabulary_delta,
 }

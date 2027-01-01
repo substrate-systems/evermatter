@@ -67,7 +67,6 @@ from evermatter import (
     reply_judge,
     served_context,
     structured_collections,
-    upkeep,
     vocabulary_delta,
     working_set_runtime,
     write_intake_notice,
@@ -124,12 +123,11 @@ def recall(ask, monkeypatch):  # noqa: F811
         "files": {"activation": ".activation.sqlite"}, "turn": args.get("turn", "")})
     monkeypatch.setattr(read_engine_recall_day, "answers", lambda _root, purpose: f"answers for {purpose}")
     copy = read_door_state.Copy()
-    copy.number, copy.facts = 4, {"dreamer": {"delivering": True, "failure": None}}
+    copy.number = 4
     monkeypatch.setattr(read_door_state, "COPY", copy)
     monkeypatch.setattr(read_door_state, "_held", 0.0)
     DOOR.link.state = 4
     episode_nudge.reset_state()
-    monkeypatch.setattr(upkeep, "_LAST_SEEN", type(upkeep._LAST_SEEN)())
 
     def asked(reply=None, records=({"path": PAGE},), intents=(LOGGED,), arguments=None, **steps):
         return ask("activate_context", {"turn": TURN, **(arguments or {})}, packet() if reply is None else reply, records,
@@ -161,14 +159,13 @@ def test_a_recall_that_is_answered_leaves_the_worker_what_its_own_would(ask, rec
     assert [intent["kind"] for intent in left] == ["served_context", "recalled", "query_log"]
     assert not (tmp_path / "logs/activations.jsonl").exists() and not served_context.sidecar_path(vault).exists()
     assert json.loads(json.dumps(left)) == left, "all of it goes over the link"
-    assert episode_nudge._STATE and upkeep._LAST_SEEN, "the door counts its own recall at once"
+    assert episode_nudge._STATE, "the door counts its own recall at once"
 
     episode_nudge.reset_state()
-    upkeep._LAST_SEEN.clear()
     monkeypatch.setattr(read_door_state, "COPY", None)
     for intent in left:
         read_door_control._record(vault, json.loads(json.dumps(intent)))
-    assert [count for count, _ in episode_nudge._STATE.values()] == [1] and len(upkeep._LAST_SEEN) == 1
+    assert [count for count, _ in episode_nudge._STATE.values()] == [1]
     with closing(sqlite3.connect(served_context.sidecar_path(vault))) as kept:
         [(identifier, generation, refs)] = kept.execute("SELECT id, map_generation, slice_refs FROM served_context")
     assert identifier == reply["served_context_id"] and generation == "g1" and "0000000000a1" in refs
@@ -318,7 +315,7 @@ def test_a_copy_of_a_recall_tells_and_counts_nothing(ask, recall, vault, monkeyp
     # The door adds to each intent the request and the client that it belongs to.
     plain = [{name: value for name, value in intent.items() if name not in ("request_id", "client")} for intent in intents]
     assert plain[1:] == [CLAIM, {"kind": "vocabulary_proposal", "block": WORDS}]
-    assert not episode_nudge._STATE and not upkeep._LAST_SEEN and not served_context.sidecar_path(vault).exists()
+    assert not episode_nudge._STATE and not served_context.sidecar_path(vault).exists()
     [ours] = (intent for intent in ask.attempts[-1].intents if intent["kind"] == "query_log")
     assert workers_marks(vault, reply) == [read_door.mark({name: ours[name] for name in LOGGED})]
 
@@ -354,7 +351,6 @@ def test_a_recall_repeated_for_the_shadow_is_nobodys_recall(vault, tmp_path, mon
     monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
     monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
     monkeypatch.setattr(episode_nudge, "on_activation", lambda _root: pytest.fail("it counted"))
-    monkeypatch.setattr(upkeep, "for_packet", lambda *_a, **_k: pytest.fail("it delivered"))
     monkeypatch.setattr(vocabulary_delta, "pending", lambda *_a, **_k: pytest.fail("it read what is owed now"))
     monkeypatch.setattr(vocabulary_delta, "_claim", lambda *_a: pytest.fail("it told"))
     token = read_door._AGAIN.set(True)

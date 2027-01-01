@@ -76,7 +76,7 @@ def _as_caller(monkeypatch: pytest.MonkeyPatch, scope: str) -> None:
 
 @pytest.fixture
 def owing(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock, serving):  # noqa: F811
-    """A connector whose next recall owes its caller an upkeep item, a vocabulary notice and the advice to save."""
+    """A connector whose next recall owes its caller a vocabulary notice and the advice to save, while an upkeep proposal waits."""
     monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
     monkeypatch.setattr(query_log, "_disabled", lambda: False)
     monkeypatch.setattr(capture_sweep, "_proactive_capture_permitted", lambda: True)
@@ -145,20 +145,16 @@ def _rows(vault: Path) -> list[str]:
 
 
 def _nothing_was_given_out(vault: Path) -> None:
-    assert upkeep.pending_deliveries() == [] and not upkeep._LAST_SEEN  # noqa: SLF001 - no session was opened
     assert _rows(vault) == []
     [(activations, _)] = episode_nudge._STATE.values()  # noqa: SLF001 - the recall was not counted
     assert activations == episode_nudge.EPISODE_NUDGE_ACTIVATIONS - 1
 
 
-def _everything_is_given_out(vault: Path, packet: dict, detail: str) -> None:
+def _everything_is_given_out(vault: Path, packet: dict) -> None:
     assert packet.keys() >= ONCE
     assert _rows(vault) == [packet["served_context_id"]]
-    # The short form has no field for an upkeep item, so the item stays owed.
-    shown = ((packet.get("diagnostics") or {}).get("upkeep") if isinstance(packet.get("diagnostics"), dict) else None
-             ) or packet.get("upkeep")
-    assert bool(shown) is bool(upkeep.pending_deliveries()) is (detail == "full")
-    assert upkeep._LAST_SEEN  # noqa: SLF001
+    # No recall tells of the proposal that waits.
+    assert "upkeep" not in packet and "upkeep" not in (packet.get("diagnostics") or {})
 
 
 @pytest.mark.parametrize("detail", ["compact", "full"])
@@ -181,7 +177,7 @@ def test_a_left_recall_gives_out_nothing_and_the_next_one_gives_out_everything(
 
     monkeypatch.delenv(request_budget.BUDGET_ENV_VAR)
     request_budget.reset_resolution_cache()
-    _everything_is_given_out(vault, _call(mcp, response_detail=detail), detail)
+    _everything_is_given_out(vault, _call(mcp, response_detail=detail))
 
 
 @pytest.mark.parametrize("detail", ["compact", "full"])
@@ -195,9 +191,8 @@ def test_what_another_reply_gave_out_first_leaves_this_one(
     def other_reply() -> None:
         with library_scope():
             other = {"budget": {"limit_chars": 4000, "used_chars": 0}, "recent_context": []}
-            upkeep.for_packet(vault, other, session="one")
             vocabulary_delta.for_packet(vault, other, session="one")
-            assert other.keys() >= {"upkeep", "vocabulary_delta"} and episode_nudge.on_activation(vault)
+            assert "vocabulary_delta" in other and episode_nudge.on_activation(vault)
 
     def after_the_other(queue, packet, reply=None):
         fitted.append(set(packet if reply is None else reply))
@@ -208,8 +203,7 @@ def test_what_another_reply_gave_out_first_leaves_this_one(
     packet = _call(mcp, response_detail=detail)
 
     assert fitted[0] >= ONCE, "the fit left them in, so only the record can take them out"
-    assert not packet.keys() & (ONCE | {"upkeep"})
-    assert len(upkeep.pending_deliveries()) == 1
+    assert not packet.keys() & ONCE
     assert _rows(vault) == [packet["served_context_id"]]
 
 
@@ -275,7 +269,7 @@ def test_a_recall_of_the_door_that_was_left_gives_out_nothing(
     left = ask.attempts[-1]
     assert not claimed
     assert not {intent["kind"] for intent in left.intents} & {"served_context", "query_log", "recalled"}
-    assert not episode_nudge._STATE and not upkeep._LAST_SEEN  # noqa: SLF001
+    assert not episode_nudge._STATE  # noqa: SLF001
 
     way, reply, _ = asked()
     assert way == "served" and claimed == [CLAIM["value"]]

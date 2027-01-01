@@ -588,7 +588,6 @@ class Gate:
         if recall and worker is not None and DOOR.link is not None:
             left = await asyncio.to_thread(DOOR.link.marks, copy)
             attempt.vocabulary = read_door.vocabulary_basis(left or ())
-            attempt.upkeep_due = read_door.mark({"kind": "upkeep_due"}) in (left or ())
             attempt.episode_due = read_door.mark({"kind": "episode_due"}) in (left or ())
             # The worker has already answered its caller. The comparison still measures only engine work.
             attempt.started = time.monotonic()

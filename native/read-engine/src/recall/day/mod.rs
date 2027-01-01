@@ -34,8 +34,6 @@ pub const PARTS: &[Entry] = &[
     ),
     // `due_state.for_activation`.
     Entry::ported("relevant_due_refs", &["turn_slice"], due::admit),
-    // `upkeep.for_packet`.
-    Entry::ported("upkeep", &[], upkeep),
     // `sensed_model.for_packet` adds to the packet's `anchors`, and a packet in the maps mode has none.
     Entry::ported("sensed_model", &[], nothing),
     // `episode_nudge.on_activation`.
@@ -74,10 +72,6 @@ fn delivered(sent: Option<&Value>, reason: Reason) -> Result<Box<dyn Part>, Reas
     }
     let Delivered { due } = rules(sent)?;
     if due { Err(reason) } else { Ok(Box::new(Nothing)) }
-}
-
-fn upkeep(_: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
-    delivered(sent, Reason::UpkeepDue)
 }
 
 fn episode_due(_: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
