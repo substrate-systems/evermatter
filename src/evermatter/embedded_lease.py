@@ -448,8 +448,8 @@ def unfinished_move(vault_root: Path) -> str | None:
     if own_vault(database_path(vault_root)) is None or mode.store_mode_active(vault_root):
         return None
     if not custody.verify(vault_root, entering=True).verified:
-        return ("Its pages are in files, and they stay there while a sync tool has this folder. Only a vault in a "
-                "folder that is not synced moves into the store.")
+        return ("Its pages are in files, and they stay there. Only a vault outside every synced folder, with its saved "
+                "state on a local drive, moves into the store.")
     return ("Its pages are in files, not in the store. To move them there, run `evermatter store-mode migrate --apply "
             f"--why 'finish the setup' --vault {shlex.quote(str(vault_root))}`.")
 

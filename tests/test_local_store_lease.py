@@ -120,6 +120,13 @@ class Chat:
             await asyncio.sleep(0.5)
         assert "Saved" in reply and '"error"' not in reply, f"{self.role} could not save {name}: {reply[:900]}"
 
+    async def reads(self, tool: str, arguments: dict) -> str:
+        """The answer of a read. Only a server that still starts up may ask for another try."""
+        deadline = time.monotonic() + 60
+        while "MUTATION_WARMING" in (reply := await self._call(tool, arguments)) and time.monotonic() < deadline:
+            await asyncio.sleep(0.5)
+        return reply
+
     async def finds(self, name: str) -> None:
         deadline = time.monotonic() + 60
         while True:

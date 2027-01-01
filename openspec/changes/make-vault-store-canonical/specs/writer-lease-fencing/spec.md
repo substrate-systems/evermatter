@@ -256,7 +256,7 @@ The coordinator database SHALL record the folder that the vault was last opened 
 
 ### Requirement: The vault's folder and its store agree without a server
 
-Each process SHALL write the pages that it saves into the folder soon after each save, and a command or the terminal UI before it ends. The next process SHALL write what a killed one left. Before a process reads or saves, it SHALL take in what a person edited by hand while no process ran; a server's first request spends at most ten seconds on reading and settling files, and the server takes in the rest beside its requests.
+Each process SHALL write the pages that it saves into the folder soon after each save, and a command or the terminal UI before it ends. The next process SHALL write what a killed one left. Before a process reads or saves, it SHALL take in what a person edited by hand while no process ran; a server's first request starts no further file after ten seconds of reading and settling, and the server takes in the rest beside its requests.
 
 #### Scenario: A command saves and ends
 

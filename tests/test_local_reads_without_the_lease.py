@@ -60,12 +60,12 @@ def test_a_chat_without_the_lease_reads_records_in_full(install):  # noqa: F811
         async with install.chat("one") as one, install.chat("two") as two:
             await one.save("copper kettle")
             held = install.lease()[0]
-            found = await two._call("search_memory", {"query": "garden log"})
+            found = await two.reads("search_memory", {"query": "garden log"})
             assert "Garden log" in found.split('"next_action"')[0], found[:900]
             await one.save("green lamp")
-            rows = await two._call("query_records", {"collection": COLLECTION})
+            rows = await two.reads("query_records", {"collection": COLLECTION})
             assert "tomato bed" in rows, rows[:900]
             assert install.lease()[0] not in (None, held)
-            assert "tomato bed" in await one._call("query_records", {"collection": COLLECTION})
+            assert "tomato bed" in await one.reads("query_records", {"collection": COLLECTION})
 
     asyncio.run(two_chats())
