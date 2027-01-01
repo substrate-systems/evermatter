@@ -105,6 +105,10 @@ def _migrate_file_mode_at_first_start(vault_root: Path) -> None:
         ) from error
 
 
+#: How long the projector refresh waits before it asks for a held vault again.
+PROJECTOR_REFRESH_RETRY_SECONDS = 5.0
+
+
 @dataclass(frozen=True)
 class ServerRuntime:
     vault_root: Path
@@ -290,6 +294,7 @@ class LocalRuntimeActivation:
         self.receipt_warmup: threading.Thread | None = None
         self.upload_session_sweeper: threading.Thread | None = None
         self.claim_sweeper: threading.Thread | None = None
+        self.projector_refresh: threading.Thread | None = None
         self.latency_judge: threading.Thread | None = None
         self.graph_cleanup_attempted = False
         # Set when this process builds an HTTP app, the only thing that serves
@@ -400,7 +405,7 @@ class LocalRuntimeActivation:
         if self._shutdown.is_set():
             self._stop_background_workers()
             return
-        self._start_component("projector refresh", refresh_obsolete_projector)
+        self._start_component("projector refresh", self._start_projector_refresh)
         if self._shutdown.is_set():
             self._stop_background_workers()
             return
@@ -800,7 +805,8 @@ class LocalRuntimeActivation:
 
         for thread in (
             self.retrieval_warmup, self.recall_seed_follower, self.matrix_warmup, self.recall_reembed,
-            self.upload_session_sweeper, self.claim_sweeper, self.latency_judge, self.media_discovery,
+            self.upload_session_sweeper, self.claim_sweeper, self.projector_refresh, self.latency_judge,
+            self.media_discovery,
         ):
             if isinstance(thread, threading.Thread) and thread is not threading.current_thread():
                 thread.join()
@@ -909,6 +915,33 @@ class LocalRuntimeActivation:
         threading.Thread(
             target=read_engine_install.try_later, args=(self._shutdown,), name="read-engine-tries", daemon=True
         ).start()
+
+    def _start_projector_refresh(self, vault_root: Path) -> None:
+        """Refresh an obsolete projector now, or as soon as the writer that holds the vault has finished.
+
+        The takeover of a store can hold the vault longer than one try waits. An obsolete projector refuses every
+        content save of its owner, so the refresh never waits for the next start.
+        """
+        try:
+            refresh_obsolete_projector(vault_root)
+            return
+        except Exception as error:  # noqa: BLE001 - only a held vault is tried again
+            if getattr(error, "code", None) != "MUTATION_BUSY":
+                raise
+        log.info("projector refresh waits for the writer that holds the vault")
+
+        def retry() -> None:
+            while not self._shutdown.wait(PROJECTOR_REFRESH_RETRY_SECONDS):
+                try:
+                    log.info("projector refresh after a held vault: %s", refresh_obsolete_projector(vault_root))
+                    return
+                except Exception as error:  # noqa: BLE001 - a worker cannot deny transport liveness
+                    if getattr(error, "code", None) != "MUTATION_BUSY":
+                        log.warning("projector refresh failed; the next start tries it again", exc_info=True)
+                        return
+
+        self.projector_refresh = threading.Thread(target=retry, name="projector-refresh", daemon=True)
+        self.projector_refresh.start()
 
     def _start_claim_sweep(self, vault_root: Path) -> None:
         """Keep the input of a keyed save whose process died mid-call.

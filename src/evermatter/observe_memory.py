@@ -28,6 +28,7 @@ from . import (
     page_ids,
     project_membership,
     provenance,
+    relation_options,
     relation_registry,
     relation_review,
     request_budget,
@@ -2083,7 +2084,7 @@ def _plan_stored_relationships(
             )
             if definition.canonical is None or definition.status == "scope_violation":
                 raise ObserveMemoryError(
-                    "INVALID_SEMANTIC_RELATION", "the relation type is unavailable for these ends",
+                    "INVALID_SEMANTIC_RELATION", _unfit_relation(registry, kind, definition),
                     # A relation the registry does not know is unavailable whatever its target is.
                     reads_target_unit=unit is not None and definition.canonical is not None,
                 )
@@ -3153,6 +3154,24 @@ def _replaced_outcome(text: str, *, preview: bool) -> str:
     line = " ".join(text.split())
     quoted = line if len(line) <= _QUOTED_LINE else f"{line[:_QUOTED_LINE].rstrip()}…"
     return f"{'Committing this will replace' if preview else 'It replaces'} “{quoted}”, which stays readable."
+
+
+def _unfit_relation(
+    registry: relation_registry.RelationRegistry, kind: str, found: relation_registry.RelationResolution,
+) -> str:
+    """Why a relation cannot join these two ends, and which ones could; it never says what the target is."""
+    others = relation_options.such_as(relation_options.named_relations(registry))
+    if found.canonical is None or found.definition is None:
+        return f"the relation {kind!r} is not known here; use a specific relation that the evidence states{others}"
+    definition = found.definition
+    limits = [f"{what} {' or '.join(sorted(allowed))}" for allowed, what in (
+        (definition.source_kinds, "starts at a unit of kind"), (definition.target_kinds, "ends at a unit of kind"),
+        (definition.page_types, "is written on a page of type"),
+    ) if allowed]
+    if definition.projects:
+        limits.append("belongs to certain projects")
+    rule = f": it {', '.join(limits)}" if limits else ""
+    return f"the relation {kind!r} does not fit these ends{rule}; use another relation that the evidence states{others}"
 
 
 def _canonical_relations(values: list[dict[str, Any]]) -> tuple[tuple[str, str], ...]:
