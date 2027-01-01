@@ -53,3 +53,29 @@ The pause of a Cloud export SHALL report a planned size that holds a second copy
 
 - **WHEN** two live pages file one large recording, and the pack may write no more than the planned size
 - **THEN** the archive contains the recording under both names
+
+## MODIFIED Requirements
+
+### Requirement: Export contains canonical owned vault data
+A completed export SHALL preserve the exact bytes and vault-relative paths of canonical user-owned Markdown, sources, evidence and other durable vault files, including governed Markdown such as `Knowledge Base/log.md` and user-visible media sidecars. It SHALL exclude the runtime's own logs, query records, credentials, encryption keys, temporary or lock files, incomplete staging data, and rebuildable machine-local indexes such as embedding, lexical, graph, freshness, and CLIP databases.
+
+#### Scenario: Canonical Markdown and media are exported
+- **WHEN** a quiesced vault contains governed notes, sources, evidence, binary media, and user-visible Markdown sidecars
+- **THEN** the export contains each canonical file at its original vault-relative path with byte-identical content
+
+#### Scenario: Derived and secret material exists
+- **WHEN** the cell also contains rebuildable SQLite indexes, caches, runtime logs, query records, credentials, keys, locks, and temporary files
+- **THEN** none of those runtime or derived artifacts is included in the export
+- **AND** their exclusion does not remove canonical Markdown or binary content
+
+#### Scenario: A file of the owner has a name that the runtime also uses
+- **WHEN** the owner keeps a page in a folder called `Models`, or a file such as `talk.key` or `yarn.lock` in a folder of a managed area
+- **THEN** the export contains it, in every folder layout of the vault
+
+#### Scenario: Knowledge Base activity history exists
+- **WHEN** the canonical vault contains `Knowledge Base/log.md` or governed archive history under the vault
+- **THEN** those vault-history files are included even though runtime service and query logs are excluded
+
+#### Scenario: A vault whose root is the managed root is exported and restored
+- **WHEN** a process that has resolved no vault exports such a vault, and another one restores the archive
+- **THEN** the restore publishes every canonical file and the owner's review decisions
