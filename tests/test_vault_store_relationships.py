@@ -2614,7 +2614,7 @@ def test_a_relation_that_does_not_fit_says_which_ends_it_takes():
 def test_an_observation_the_registry_or_a_profile_page_refuses_is_refused_before_it_queues_on_a_served_store(
     served, writer, corpus_cache_on,  # noqa: F811
 ):
-    """Defect: an observation of a kind that the registry does not admit, or of a profile page named by its title and
+    """Defect: an observation of a kind that the registry does not admit and that it needs, or of a profile page named by its title and
     sent without the page's reviewed preview, came back queued and failed only at its replay, with
     UNSUPPORTED_SEMANTIC_KIND or PROFILE_PREVIEW_REQUIRED. The checks give the commit's own refusals from the pages
     that the serving process holds."""
@@ -2628,7 +2628,7 @@ def test_an_observation_the_registry_or_a_profile_page_refuses_is_refused_before
         ),
     ))
     unknown_kind = dict(path=insight_path, operation="add", category="finding", content="Two high tides.",
-                        kind="no_such_kind")
+                        kind="no_such_kind", verdict="refuted")  # a verdict needs a kind, so this one is not dropped
     on_a_profile = dict(path="Harbour", operation="add", category="rule", content="Prefer short sessions.")
     committed = {}
     for name, call in (("kind", unknown_kind), ("profile", on_a_profile)):
@@ -2648,7 +2648,7 @@ def test_an_observation_the_registry_or_a_profile_page_refuses_is_refused_before
     for name, call in (("kind", unknown_kind), ("profile", on_a_profile)):
         refusal = commands.declared_refusal_before_queueing(command, call, served)
         assert refusal is not None and str(refusal) == str(committed[name])
-    unkinded = {name: value for name, value in unknown_kind.items() if name != "kind"}
+    unkinded = {name: value for name, value in unknown_kind.items() if name not in ("kind", "verdict")}
     assert commands.declared_refusal_before_queueing(command, unkinded, served) is None
 
 

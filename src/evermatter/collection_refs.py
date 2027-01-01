@@ -309,30 +309,36 @@ def place_row_id(row: dict[str, Any], found: str, *, declared: Container[str] = 
     """Put a row's id under the first of `ROW_ID_SLOTS` that neither the row nor a ``declared`` field holds.
 
     ``declared`` names the collection's fields where a row can leave one out, as a version-1 row does.
-    The id comes first, before the row's key: an agent that edits the row takes the first value that looks like an id.
+    The id comes first, before the row's key, as in the compiled engine: an agent that edits the row takes the first
+    value that looks like an id.
     """
     slot = next((name for name in page_ids.ROW_ID_SLOTS if name not in row and name not in declared), None)
     if slot is not None:
-        _put_first(row, slot, found)
+        _put_before(row, row, slot, found)
 
 
-def _put_first(reply: dict[str, Any], name: str, value: object) -> None:
+#: The names under which the receipt of a row write carries the row's key.
+_RECEIPT_KEYS = ("item_key", "plan_id")
+
+
+def _put_before(reply: dict[str, Any], names: Container[str], name: str, value: object) -> None:
+    """Put `name` before the first of `names` that the reply has, or last when it has none."""
     rest = dict(reply)
+    place = next((index for index, held in enumerate(rest) if held in names), len(rest))
     reply.clear()
-    reply[name] = value
-    reply.update(rest)
+    reply.update([*list(rest.items())[:place], (name, value), *list(rest.items())[place:]])
 
 
 def mark_receipt(receipt: dict[str, Any], key: object, version: object) -> None:
     """Put on a committed row write's reply the id that the next edit of the row takes, under `id`.
 
     The id is the row's key at the version this write committed, which the reply already carries as
-    `item_key` and `after_item_hash`. A reply carries no collection columns, so `id` cannot collide
-    with one and `row_id` is never needed. A write that leaves no row at a version (a retraction) or
-    commits no single row names none.
+    `item_key` and `after_item_hash`, and it stands before the key. A reply carries no collection
+    columns, so `id` cannot collide with one and `row_id` is never needed. A write that leaves no row at a
+    version (a retraction) or commits no single row names none.
     """
     if isinstance(key, str) and isinstance(version, str):
-        receipt[page_ids.ROW_ID_SLOTS[0]] = page_ids.part_id(key, version)
+        _put_before(receipt, _RECEIPT_KEYS, page_ids.ROW_ID_SLOTS[0], page_ids.part_id(key, version))
 
 
 def id_head(item_id: str) -> str:

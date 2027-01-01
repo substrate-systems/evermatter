@@ -503,6 +503,10 @@ def append_record(
                     body=body if body_sent else None, given_key=bool(item_key))
                 if refused is not None:
                     raise refused
+                record_resend.say_what_the_row_gained(
+                    values, item if _sent is None else _sent, body if body_sent else None,
+                    row.values, _semantic_body(row.body, manifest, row.values),
+                    apart=record_resend.telling_apart(manifest, given_key=bool(item_key)))
             if _prepare is None:
                 # The row as it stands answers the add. A row that a person wrote in the file has no marker, so the
                 # reply names no transition.

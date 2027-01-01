@@ -925,10 +925,11 @@ class Basis:
 
     def _meant(self, value: str) -> str | None:
         """The type that `value` names in another spelling, or can only be a slip of, which the reply then tells."""
-        spellings = word_match.known(self.keys(lambda _type: True), shipped_registry().aliases)
-        if (same := word_match.same_word(value, spellings)) is not None:
+        shipped = shipped_registry()
+        spellings = word_match.known(self.keys(lambda _type: True), shipped.aliases)
+        if (same := word_match.same_word(value, spellings, word_match.known(shipped.types, shipped.aliases))) is not None:
             return same
-        if (near := word_match.typed_slip(value, spellings, shipped_registry().types)) is None:
+        if (near := word_match.only_reading(value, spellings, shipped.types)) is None:
             return None
         word_match.note(f"Its type is {near}, read from {value!r}")
         return near
@@ -1007,10 +1008,11 @@ class Basis:
 def meant_status(definition: NoteType, status: str) -> str:
     """The status of `definition` that `status` names in another spelling or as a slip, else `status` as it was sent."""
     spellings = word_match.known(definition.statuses)
-    if (same := word_match.same_word(status, spellings)) is not None:
+    shipped = shipped_registry().types.get(definition.key)
+    shipped_statuses = shipped.statuses if shipped is not None else ()
+    if (same := word_match.same_word(status, spellings, shipped_statuses)) is not None:
         return same
-    shipped_statuses = definition.statuses if definition.key in shipped_registry().types else ()
-    if (near := word_match.typed_slip(status, spellings, shipped_statuses)) is None:
+    if (near := word_match.only_reading(status, spellings, shipped_statuses)) is None:
         return status
     word_match.note(f"Its status is {near}, read from {status!r}")
     return near

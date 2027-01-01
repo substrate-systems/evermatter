@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: An add that says nothing new is answered from its row
-An append whose identity a live row has SHALL replay when every value that it sent, and its body when it sent one, equals the row's current value. Fields that it did not send, defaults of a profile among them, SHALL not count. The replay SHALL write nothing, and its outcome SHALL say that the row is already saved. The store form and the file form of a collection SHALL use the same comparison.
+An append whose identity a live row has SHALL replay when every value that it sent, and its body when it sent one, equals the row's current value. Fields that it did not send SHALL not make it differ. The replay SHALL write nothing, and its outcome SHALL say that the row is already saved. The store form and the file form of a collection SHALL use the same comparison.
 
 #### Scenario: The row got more since
 - **WHEN** a client appends a row, the row gets a further field or a body, and the client sends the first append again
@@ -10,6 +10,13 @@ An append whose identity a live row has SHALL replay when every value that it se
 #### Scenario: The add waited in the queue
 - **WHEN** an append waits behind a busy store and the row holds every sent value when its turn comes
 - **THEN** its settled outcome says that the row is already saved
+
+### Requirement: A replay names what its add did not send
+The same thing may have moved on since, or the add may be a second real entry. The reply of a replay SHALL name the fields, and the body, that the row has and the add did not send, and how another entry is saved. A default that the profile gives both SHALL NOT be named.
+
+#### Scenario: A loan that was returned
+- **WHEN** a client appends a loan, marks the row as returned, and sends the first append again
+- **THEN** the reply says that the row is already saved, names the field that marks the return, and says how a second loan is saved
 
 ### Requirement: An add needs only the row as it stands now
 The comparison of an append SHALL need no trace of how its row came to be. It SHALL hold also for a row that an import brought in, a row that a person wrote in its file and a row that was edited since. The receipt of a replay on a row that no save wrote SHALL name no transition.

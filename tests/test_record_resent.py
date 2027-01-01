@@ -28,6 +28,7 @@ from evermatter import (
     page_ids,
     record_formats,
     records,
+    word_match,
     write_intake,
 )
 from evermatter import server as server_module
@@ -145,9 +146,14 @@ def test_the_same_add_again_is_already_saved(purchases):
 def test_an_add_is_already_saved_when_its_row_got_more_since(purchases):
     purchases.add(SENT)
     purchases.edit({"shop": "Corner shop"}, body="For the study.\n")
-    _is_already_saved(purchases, SENT)
+    with word_match.notes() as said:
+        _is_already_saved(purchases, SENT)
+    assert len(said) == 1 and "The row also has shop, body text, which this save did not send" in said[0], said
+    assert "If this is another entry, save it with " in said[0], said
     _is_already_saved(purchases, {"title": "Desk lamp"})
-    _is_already_saved(purchases, {**SENT, "shop": "Corner shop"}, body="For the study.\n")
+    with word_match.notes() as said:
+        _is_already_saved(purchases, {**SENT, "shop": "Corner shop"}, body="For the study.\n")
+    assert said == [], "the add sent everything that the row has"
 
 
 def test_a_value_that_was_edited_back_is_already_saved(purchases):
@@ -327,8 +333,13 @@ def test_a_plan_item_that_moved_on_is_already_saved(store):  # noqa: F811
     create(store, "planning")
     purchases = _Backend(store.root, store)
     purchases.add({"title": "Paint the hall"})
+    with word_match.notes() as said:
+        _is_already_saved(purchases, {"title": "Paint the hall"})
+    assert said == [], "a default of the type is nothing that the row gained"
     purchases.edit({"status": "cancelled"})
-    _is_already_saved(purchases, {"title": "Paint the hall"})
+    with word_match.notes() as said:
+        _is_already_saved(purchases, {"title": "Paint the hall"})
+    assert len(said) == 1 and "The row also has status, " in said[0], said
     _is_refused(purchases, {"title": "Paint the hall", "status": "candidate"}, ["status"])
 
 
@@ -435,6 +446,7 @@ def test_the_reply_says_already_saved_and_the_refusal_leads_to_one_edit(served, 
             # Another reason makes it another call, so the answer comes from the row and not from the first reply.
             again = await _tool(client, "add_record", {**add, "why": "Track the dispatch again"})
             assert again["user_summary"].startswith("Already saved Panel shipment in Work ("), again
+            assert "The row also has count, which this save did not send and did not change" in again["user_summary"], again
             refused = await _tool(client, "add_record", {
                 **add, "why": "Track the dispatch again", "item": {"title": "Panel shipment", "count": 4}})
             error = refused["error"]
@@ -481,6 +493,7 @@ def test_an_add_that_waited_says_already_saved(served, service, monkeypatch) -> 
         write_intake.stop(service.root)
     assert read_back["queued_write"]["state"] == "applied", read_back
     assert read_back["user_summary"].startswith("Already saved Canonical in Work ("), read_back
+    assert "The row also has count" in read_back["user_summary"], read_back
 
 
 def test_delete_fields_beside_options_is_the_option_that_it_is(served) -> None:  # noqa: F811

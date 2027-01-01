@@ -3825,14 +3825,19 @@ class CollectionWriter:
     def _require_held(self, manifest, existing, candidate, declared_before):
         """Refuse an add whose key the live row `existing` has, unless that row holds every value the add sent."""
         sent = {name: candidate.values.get(name) for name in candidate.sent}
+        held = json.loads(existing["values_json"])
+        apart = record_resend.telling_apart(manifest, given_key=bool(candidate.arguments["item_key"]))
         refused = record_resend.refusal(
             self.root, existing["item_key"], self._version(existing), sent=sent,
             body=candidate.body if candidate.body_sent else None,
-            held=json.loads(existing["values_json"]), held_body=existing["body"],
+            held=held, held_body=existing["body"],
             declared=[name for name in manifest.schema.fields if name not in declared_before],
-            apart=record_resend.telling_apart(manifest, given_key=bool(candidate.arguments["item_key"])))
+            apart=apart)
         if refused is not None:
             raise refused
+        record_resend.say_what_the_row_gained(
+            candidate.values, candidate.sent, candidate.body if candidate.body_sent else None, held, existing["body"],
+            apart=apart)
 
     def _effective_now(self, existing, candidate, write) -> str | None:
         """The one time from which the row holds the values that an add sent, or None when they have more than one.

@@ -446,6 +446,7 @@ class SourceTaxonomy:
         """Resolve a source kind. A word is never refused for being close to a known key.
 
         What can only be a slip of one shipped kind is that kind (`word_match.typed_slip`). Any other near word, such as
+        the plural of a kind that a person added or
         `recipe` beside `receipt`, is a new kind, and the close one is on the resolution.
         """
         resolution = self._resolve(
@@ -458,12 +459,13 @@ class SourceTaxonomy:
             spelling: key for spelling, key in word_match.known(self.kinds, self.kind_aliases).items()
             if key in self.kinds and not self.kinds[key].reserved_path and not self.kinds[key].unchosen
         }
-        if (slip := word_match.typed_slip(resolution.key, spellings, core_taxonomy().kinds)) is not None:
-            read = self._resolve("source_kind", slip, self.kinds, self.kind_aliases)
-            return replace(read, raw=resolution.raw, slip_from=resolution.key)
+        slip = word_match.typed_slip(resolution.key, spellings, core_taxonomy().kinds)
         # The privacy label of every private kind near the word is kept, by a wider measure, so no slip files it as open.
         private = [key for key in word_match.near_words(resolution.key, spellings, widely=True)
-                   if self.kinds[key].sensitivity]
+                   if self.kinds[key].sensitivity and key != slip]
+        if slip is not None and not private:
+            read = self._resolve("source_kind", slip, self.kinds, self.kind_aliases)
+            return replace(read, raw=resolution.raw, slip_from=resolution.key)
         if near := word_match.near_words(resolution.key, spellings) or private:
             labels = tuple(dict.fromkeys(label for key in private for label in self.kinds[key].sensitivity))
             return replace(resolution, close_match=near[0], close_sensitivity=labels)
@@ -555,8 +557,12 @@ class SourceTaxonomy:
         key = normalize(raw, axis=axis)
         canonical = aliases.get(key, key)
         definition = definitions.get(canonical)
-        if definition is None and (same := word_match.same_word(key, word_match.known(definitions, aliases))):
-            canonical, definition = same, definitions.get(same)
+        if definition is None:
+            core = core_taxonomy()
+            shipped = (word_match.known(core.domains, core.domain_aliases) if axis == "domain"
+                       else word_match.known(core.kinds, core.kind_aliases))
+            if same := word_match.same_word(key, word_match.known(definitions, aliases), shipped):
+                canonical, definition = same, definitions.get(same)
         if definition is None:
             # Open vocabulary: an unknown but safe key is accepted as itself.
             return Resolution(

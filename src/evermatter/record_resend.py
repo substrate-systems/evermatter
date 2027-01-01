@@ -10,7 +10,7 @@ from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
-from . import context_refs, page_ids, unicode_forms
+from . import context_refs, page_ids, unicode_forms, word_match
 from . import structured_collections as collections
 
 #: What a difference in the row's text is called, beside the names of the row's fields.
@@ -35,6 +35,26 @@ def differing_fields(
     if body is not None and _stored_form(body) != _stored_form(held_body):
         names.append(BODY)
     return names
+
+
+def say_what_the_row_gained(
+    values: Mapping[str, Any], sent: Collection[str], body: str | None, held: Mapping[str, Any], held_body: str,
+    *, apart: str,
+) -> None:
+    """Name in the reply of a replay what the row has now and its add did not send.
+
+    The same thing may have moved on, such as a loan that is marked returned, or the add may be another real entry. The
+    add would be confirmed either way, so its caller must see the difference. `values` are the add's own values with
+    the defaults of its type, which count as nothing new.
+    """
+    gained = [name for name, value in held.items()
+              if name not in sent and _stored_form(value) != _stored_form(values.get(name))]
+    if body is None and held_body.strip():
+        gained.append("body text")
+    if gained:
+        word_match.note(
+            f"The row also has {collections.listed_within(gained)}, which this save did not send and did not change. "
+            f"If this is another entry, save it with {apart} that tells the two apart")
 
 
 def _stored_form(value: Any) -> str:

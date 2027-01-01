@@ -59,13 +59,23 @@ A new kind SHALL take the default sensitivity of every known kind within two edi
 
 ### Requirement: A label in another spelling is the same label
 
-A word that differs from one entry of its vocabulary only in case, spaces, hyphens, underscores or a regular plural SHALL be read as that entry, without a remark. This covers source kind, subject, document form, sensitivity class, note type, status, and the kind, relation and verdict of a line.
+A word that differs from one entry of its vocabulary only in case, spaces, hyphens or underscores SHALL be read as that entry, without a remark. So SHALL a regular plural or the joined form of a word that Evermatter ships. This covers source kind, subject, document form, sensitivity class, note type, status, and the kind, relation and verdict of a line.
 
 #### Scenario: A plural in every label saves at the first call
 
 - **WHEN** a source is saved with the kind `Research Reports`, the document form `abstracts` and the sensitivity `Financial`
 - **THEN** it is saved as `research-report`, `abstract` and `financial`
 - **AND** the reply makes no remark on these words
+
+### Requirement: Another form of a person's own word is never taken in silence
+
+The plural, the singular or the joined form of a word that a vault added SHALL NOT be read as that word without a remark. In a list that takes new words, such as source kinds and subjects, it SHALL stay a word of its own, and the reply SHALL name the near one. In a list that takes no new word, such as note types and verdicts, it SHALL be read as that entry, and the reply SHALL say so.
+
+#### Scenario: Customs beside a person's own custom
+
+- **WHEN** a vault has its own subject `custom` and a source is saved with the subject `customs`
+- **THEN** the source is saved with the subject `customs`
+- **AND** the reply names `custom` as the near subject
 
 ### Requirement: An entry of a person's own list is matched more strictly
 

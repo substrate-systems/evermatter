@@ -4,8 +4,9 @@ A save is never refused for how its caller spells a known word, and no word is t
 
 - `same_spelling` reads only case and the kind of separator as one word. It serves a person's own lists, such as
   projects and the options of a record field, where `Ms` and `M` or `<10` and `>10` are two entries.
-- `same_word` also reads a joined spelling and a regular plural as one word. It serves a vocabulary or the fixed words
-  of a call, and its answer needs no remark.
+- `same_word` also reads a joined spelling and a regular plural as one word. It serves the fixed words of a call and
+  the shipped words of a vocabulary, and its answer needs no remark.
+- `only_reading` reads a plural or a slip of an entry of a closed list, which takes no new word. Its caller says so.
 - `typed_slip` reads a slip of the keyboard, only as an entry that Evermatter ships, and a caller that acts on it
   says so in the reply (`note`).
 - `near_words` only finds the entries to name.
@@ -90,19 +91,44 @@ def same_spelling(word: object, spellings: Mapping[str, str]) -> str | None:
     return found.pop() if len(found) == 1 else None
 
 
-def same_word(word: object, spellings: Mapping[str, str]) -> str | None:
-    """The one entry that `word` names when only its case, separators or a regular plural differ, else None."""
+def same_word(word: object, spellings: Mapping[str, str], shipped: Container[str] | None = None) -> str | None:
+    """The one entry that `word` names when only its case, separators or a regular plural differ, else None.
+
+    Give the `shipped` spellings wherever a person can add entries: the plural or the joined form of a word that a
+    person added can be another word, such as `custom` and `customs`. Only its case and separators are read there.
+    """
     if not isinstance(word, str):
         return None
     if (same := same_spelling(word, spellings)) is not None:
         return same
+    found = _in_another_form(word, spellings)
+    entry = next(iter(found)) if len(found) == 1 else None
+    return entry if entry is not None and (shipped is None or any(form in shipped for form in found[entry])) else None
+
+
+def only_reading(word: object, spellings: Mapping[str, str], shipped: Container[str]) -> str | None:
+    """The one entry of a closed list that `word` can mean, for a caller who says so in the reply, else None.
+
+    The list takes no new word, so nothing else is meant by the plural of an entry that a person added.
+    """
+    if not isinstance(word, str):
+        return None
+    found = _in_another_form(word, spellings)
+    return next(iter(found)) if len(found) == 1 else typed_slip(word, spellings, shipped)
+
+
+def _in_another_form(word: str, spellings: Mapping[str, str]) -> dict[str, list[str]]:
+    """Each entry with the spellings of it that are `word` in the plural, the singular or joined."""
     forms = _forms(word)
-    found = {entry for spelling, entry in spellings.items() if forms & _forms(spelling)}
-    return found.pop() if len(found) == 1 else None
+    found: dict[str, list[str]] = {}
+    for spelling, entry in spellings.items():
+        if forms & _forms(spelling):
+            found.setdefault(entry, []).append(spelling)
+    return found
 
 
 def near_words(word: object, spellings: Mapping[str, str], *, widely: bool = False) -> tuple[str, ...]:
-    """Each entry that `word` is close to, the closest first, also where the first letter differs.
+    """Each entry that `word` is close to or a plural of, the closest first, also where the first letter differs.
 
     `report` is as close to `record` as a slip is, so a caller names the entry and does not take it.
 
@@ -114,7 +140,7 @@ def near_words(word: object, spellings: Mapping[str, str], *, widely: bool = Fal
 
     if not isinstance(word, str) or not (sent := "".join(_parts(word))):
         return ()
-    found: dict[str, int] = {}
+    found: dict[str, int] = {entry: 0 for entry in _in_another_form(word, spellings)}
     for spelling, entry in spellings.items():
         held = "".join(_parts(spelling))
         if not held:

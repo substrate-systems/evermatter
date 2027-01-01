@@ -24,4 +24,5 @@ def test_a_reply_names_the_row_id_before_the_key(served, service, monkeypatch) -
     added, edited, row = _serve(run, monkeypatch, service)
     for reply in (added, edited):
         assert _first_of(reply, "id", "item_key", "record_id") == "id", reply
+        assert next(iter(reply)) == "user_summary", "the sentence for the person leads every reply"
     assert "record_id" in row and _first_of(row, "id", "record_id") == "id", row

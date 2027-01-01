@@ -138,10 +138,7 @@ def _meant(raw: str, permitted: Iterable[str]) -> str | None:
 
     A plural names a shipped class only, because `partner` and `partners` can be two classes of a person.
     """
-    permitted = tuple(permitted)
-    same = word_match.same_spelling(raw, word_match.known(permitted))
-    plural = None if same else word_match.same_word(raw, word_match.known(permitted))
-    return plural if plural in active_keys(None) else same
+    return word_match.same_word(raw, word_match.known(permitted), active_keys(None))
 
 
 def takes_list(field: Any) -> bool:
