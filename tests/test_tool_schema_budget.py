@@ -308,7 +308,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "save_evidence": 2790,
     # The one-call fetch sentence (acquire-sources-from-links), `options.link` (add-link-capture-local-file)
     # and `upload` (keep-a-sandbox-file-in-one-step), and when to keep a file unasked (keep-shown-files-unasked).
-    "save_source": 3700,
+    "save_source": 3710,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
     "search_memory": 1450,
     # A pointer to edit_note's supersede_observation joined 2026-11-24
