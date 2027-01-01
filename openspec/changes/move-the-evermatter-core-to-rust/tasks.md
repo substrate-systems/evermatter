@@ -41,7 +41,8 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] 2.17 The owner reads a wrong save and closes its finding from a chat, with the confirmation of the kept saves (design D12).
   - Proof: `tests/test_write_intake_settle.py` reads and closes through the public tools, and checks a later finding, a damaged record and callers with limited access.
   - Proof: `tests/test_write_intake_confirmation.py` closes a finding at the signed-in page, and reads its labelled values, also that the command stays off.
-  - Proof: `tests/test_save_findings_access.py` walks every way out of the process for each kind of caller and rule, and compares each refusal with the one for a save that does not exist. `tests/test_local_ingress_worker.py` does that with a real sign-in over REST and MCP.
+  - Proof: `tests/test_save_findings_access.py` walks every way out of the process for each kind of caller and rule, beside the store and with a bound writer, and compares each refusal with the one for a save that does not exist. `tests/test_local_ingress_worker.py` does that with a real sign-in over REST and MCP.
+  - Proof: In a vault without a rule whose store holds a collection, `tests/test_save_findings_access.py` reads and closes a save through the dispatcher and the thread of the store, for the owner at the machine, with the REST key and signed in. A real sign-in does so over REST and MCP up to the link.
   - Proof: `tests/test_save_findings.py` compares the status and the notice with what `dismiss` returns, with and without a public address. It moves, renames and deletes the page of a save and puts another one in its place.
 
 ## 3. Reads 1 (design D10)

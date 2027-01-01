@@ -82,8 +82,8 @@ REMADE_ENTRY = (
 NOT_HERE = (
     "this save is not available here",
     "Check the reference. Only the owner with full access reads or closes what a check found in a save, and only in a vault without "
-    "an access rule or an erased page. On the machine of the service `evermatter status` names each such save, `evermatter save-core "
-    "request` shows it, and `evermatter save-core seen` closes it.")
+    "an access rule. A page that was deleted under such a rule counts as one until it is restored. On the machine of the service "
+    "`evermatter status` names each such save, `evermatter save-core request` shows it, and `evermatter save-core seen` closes it.")
 _told: dict[str, list[int]] = {}
 _LOCK = threading.Lock()
 
@@ -98,7 +98,8 @@ def may_read(vault: Path, who: Any) -> bool:
     that closes it. Only the owner whom nothing limits, and only in a vault without any rule.
 
     The pages of the save are not asked. What the store says now does not tell who could read the text when it was kept: the save
-    can have lost the tag that closed its page, and the page can have left its closed folder.
+    can have lost the tag that closed its page, and the page can have left its closed folder. The answer is the same on the store's
+    thread, where the closing is prepared, and beside it, where the save is read (`write_intake.no_rule_limits`).
     """
     from . import write_intake
 
@@ -134,7 +135,7 @@ def read_by_name(*, is_in_apps: bool) -> str:
         return (f"Your assistant shows that and the earlier text when you give it {ref_for('')} and the name of a save, and {on_machine} "
                 "prints both on the machine of the service")
     return (f"{on_machine} of a save prints that and the earlier text on the machine of the service. No assistant shows them, because "
-            "the vault has an access rule or an erased page")
+            "the vault has an access rule, or a page that was deleted under one and is not restored")
 
 
 def close_by(tokens: Collection[str] = (), *, is_in_apps: bool) -> str:
@@ -145,7 +146,7 @@ def close_by(tokens: Collection[str] = (), *, is_in_apps: bool) -> str:
         return (f"ask your assistant to dismiss {named} and confirm it at the link that you get, or run {on_machine} on the machine of "
                 "the service")
     return (f"run {on_machine} on the machine of the service. An assistant gives a link for that only where the service has a public "
-            "address (EVERMATTER_BASE_URL) and the vault has no access rule and no erased page")
+            "address (EVERMATTER_BASE_URL) and the vault has no access rule, and no page that was deleted under one and is not restored")
 
 
 def ref_for(token: str) -> str:

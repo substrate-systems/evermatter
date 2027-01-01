@@ -1509,7 +1509,19 @@ The closing of a finding SHALL NOT switch the command of its save on again. Whil
 
 ### Requirement: Only the owner whom nothing limits gets the kept text of a wrong save
 
-The request and the earlier text of a save with a finding, the names of its pages and the link that closes the finding SHALL go only to the owner whom nothing limits, in a vault without an excluded path, a rule of the access policy or an erased page. Everybody else SHALL get the answer for a reference that names nothing, whatever the save is about and wherever its pages lie. A notice SHALL then have the count of such saves alone.
+The request and the earlier text of a save with a finding, its page names and the link that closes it SHALL go only to the owner whom nothing limits, in a vault without a rule. A rule is an excluded path, anything in the access policy, or a page that was deleted under a rule of that policy and is not restored. Everybody else SHALL get the answer for a reference that names nothing, whatever the save is about and wherever its pages lie. A notice SHALL then only count such saves.
+
+#### Scenario: The store of a vault without a rule holds a collection
+
+- **GIVEN** a wrong save in such a vault, where a closing is prepared on the thread of the store and a reading runs beside it
+- **WHEN** the owner reads its reference, dismisses it and confirms at the link, at the machine, with the REST key or signed in
+- **THEN** each step answers, and the finding is closed
+
+#### Scenario: A page was deleted under a rule that is gone
+
+- **GIVEN** a page that went to the bin while a rule of the policy limited who reads it, and no rule since
+- **WHEN** the owner reads or dismisses the reference of a wrong save
+- **THEN** the answer is the one for a reference that names nothing, until the page is restored
 
 #### Scenario: The wrong save lost the tag that closed its page
 
