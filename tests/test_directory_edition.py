@@ -29,7 +29,7 @@ def flat(name: str) -> str:
 
 
 def test_the_reference_that_server_replies_name_says_how_a_file_is_kept_without_an_uploader() -> None:
-    # Server replies send a reader to "the skill's upload-block reference", so the name stays and the text answers.
+    # Server replies send a reader to the skill's `references/upload-block.md`, so the name stays and the text answers.
     text = flat("references/upload-block.md")
     for route in ("`save_source` with `title`, `source_kind` and `content`", "`category`, `text` and `name`",
                   "with the handle in `files`", 'observe_transfer(action="import_handoff")', "`home_url`", "`browser`"):

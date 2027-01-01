@@ -813,7 +813,7 @@ def test_a_save_bound_ticket_opens_a_session_for_a_file_above_the_packaged_limit
 @pytest.mark.parametrize("tool", ["save_source", "save_evidence"])
 def test_a_save_reply_names_where_the_block_lives_and_asks_for_no_lane(upload_env, monkeypatch, tmp_path, tool):  # noqa: F811
     # On a real model, a save reply that held only the two values left the agent writing its own send; a step that
-    # names the skill's upload-block reference made it load the skill and run the block.
+    # names the file of the skill made it load the skill and run the block.
     file = tmp_path / "small.bin"
     file.write_bytes(_payload(KIB))
     arguments = {"title": "Held recording", "source_kind": "session"} if tool == "save_source" else {
@@ -823,7 +823,7 @@ def test_a_save_reply_names_where_the_block_lives_and_asks_for_no_lane(upload_en
         reply = _ask(upload_env, monkeypatch, tmp_path, tool, {**arguments, "upload": {"path": str(file)}})
 
     [step] = reply["next"]
-    assert step["step"] == "send" and "upload-block reference" in step["text"], step
+    assert step["step"] == "send" and "`references/upload-block.md`" in step["text"], step
     assert "no lane" in step["text"] and "that you asked for in this call" not in step["text"], step
     assert set(reply["send"]) == {"url", "ticket"}, reply
 

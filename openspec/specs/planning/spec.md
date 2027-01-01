@@ -839,10 +839,6 @@ A served text SHALL ask for a committed inbox item only in a release whose prede
 - **WHEN** a release whose texts ask for a committed inbox item saved one without a parent, and the service returns to the release before
 - **THEN** every query of that plan answers, the agenda counts the item, and one status change completes or cancels it
 
-#### Scenario: The first release that accepts such an item
-- **WHEN** an agent reads the capture rule, the delegation envelope, the inventory hint or the plan help of the first release that accepts a committed inbox item
-- **THEN** none of them asks for one, and a Planning refusal names it at most as one of the accepted values
-
 #### Scenario: An operator plans a rollback below the floor
 - **WHEN** an operator reads `docs/release.md` before a rollback below the floor
 - **THEN** it says that queries of a plan with a committed inbox item, or with a completed item that is uncommitted or in the inbox, fail there, and that the remedy is to upgrade the service again

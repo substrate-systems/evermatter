@@ -875,7 +875,8 @@ def _public_call(command: str) -> tuple[str, dict]:
 
 
 #: Where the packaged block lives, named for an agent that has not loaded the skill: a place to read, never a command.
-_BLOCK_PLACE = "the upload block in the Evermatter skill's upload-block reference; load the skill first if it is not loaded"
+_BLOCK_PLACE = ("the upload block in the Evermatter skill's `references/upload-block.md`; load the skill first if it is "
+                "not loaded")
 
 
 def _send_step(what: str, *, lane: bool = True) -> dict:
@@ -1648,7 +1649,7 @@ def _batch_reply(issued: list[dict], lane: str) -> dict:
     steps = [
         first["next"][0],
         {"step": "send",
-         "text": (f"Send the {count} files once each with the skill's upload block, in the order of `uploads`. Give it "
+         "text": (f"Send the {count} files once each, in the order of `uploads`, with {_BLOCK_PLACE}. Give it "
                   f"the `send.url` and `send.ticket` of that file's ticket in `tickets`, the file's path, and the "
                   f"lane and file name that you asked for in this call. A file above one request goes in parts, "
                   f"which the block does by itself. Each upload works on its own: a send that keeps nothing leaves its upload usable for "
