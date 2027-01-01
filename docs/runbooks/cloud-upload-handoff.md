@@ -94,8 +94,12 @@ The chart refuses to render a non-empty list, or `uploadAllCells`, unless these 
   for uploads.
 
 `cloudGateway.uploadPagePass` names the cells whose replies hold a link for a person's browser: `off` (the default),
-`all`, or cell IDs with a comma between them. Name one test cell first, and only after the gateway serves the page. To
-undo it, set `off`: the gateway gives no new link, and the links that it gave keep working until they end.
+`all`, or a list of cell IDs. Name one test cell first, and only after the gateway serves the page. One named cell is
+enough to need the longer read timeout, which then holds for every route of the edge (see "Accepted risk" below).
+
+To undo it, set `off`. The gateway gives no new link, and the links that it gave keep working until they end. Leave the
+read timeout at `3720s` for 140 minutes after that: a shorter one cuts a long send by an earlier link. `off` does not
+stop a link that was given. To stop every upload of a cell at once, take the cell out of `cloudGateway.uploadCellIds`.
 
 The read-timeout check runs only when `cloudIngress.enabled` is true. With any
 other ingress, set the same timeout there: the chart cannot check it.

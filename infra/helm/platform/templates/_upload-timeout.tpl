@@ -29,7 +29,9 @@ Argument: the chart root.
 {{- end -}}
 {{- end -}}
 
-{{- /* The setting that names the cells whose replies may hold a link; "off" also for values of an earlier chart. */ -}}
+{{- /* The setting that names the cells whose replies may hold a link; "off" also for values of an earlier chart.
+The gateway reads a list as a JSON array, like the list of its upload cells. */ -}}
 {{- define "exomem.uploadPagePass" -}}
-{{- .Values.cloudGateway.uploadPagePass | default "off" -}}
+{{- $cells := .Values.cloudGateway.uploadPagePass | default "off" -}}
+{{- if kindIs "string" $cells }}{{ $cells }}{{ else }}{{ $cells | toJson }}{{ end -}}
 {{- end -}}

@@ -712,7 +712,7 @@ cloudGateway:
   # run a full upload and download. Resumable sessions stay per cell (uploadSessions.cellIds).
   uploadAllCells: false
   # The cells for which the gateway gives the link that lets a person send one file from any browser: "off", "all", or
-  # cell IDs with a comma between them. It selects among the upload cells above and adds none. The gateway keeps opening
+  # a list of cell IDs. It selects among the upload cells above and adds none. The gateway keeps opening
   # the links it gave when this goes back to "off". Anything but "off" needs a readTimeout of at least 3720s, because a
   # person's send may take an hour. Name one test cell first (docs/runbooks/cloud-upload-handoff.md).
   uploadPagePass: "off"

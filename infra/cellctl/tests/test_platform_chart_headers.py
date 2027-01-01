@@ -2381,20 +2381,21 @@ def test_uploads_refuse_a_traefik_read_timeout_that_would_cut_the_body(timeout: 
     assert "respondingTimeouts.readTimeout of at least 900s" in result.stderr, result.stderr
 
 
-def _page_pass_args(value: str, timeout: str) -> tuple[str, ...]:
+def _page_pass_args(value: object, timeout: str) -> tuple[str, ...]:
     return ("--set-json", f"cloudGateway.uploadCellIds={json.dumps(list(UPLOAD_CELLS))}",
             "--set-json", f"cloudGateway.uploadPagePass={json.dumps(value)}",
             "--set-string", f"traefik.ports.websecure.transport.respondingTimeouts.readTimeout={timeout}")
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
-@pytest.mark.parametrize("value", ["all", UPLOAD_CELLS[0], ",".join(UPLOAD_CELLS)])
-def test_the_page_pass_reaches_the_gateway_alone(value: str) -> None:
+@pytest.mark.parametrize(("value", "read"), [
+    ("all", "all"), ([UPLOAD_CELLS[0]], f'["{UPLOAD_CELLS[0]}"]'), (list(UPLOAD_CELLS), f'["{UPLOAD_CELLS[0]}","{UPLOAD_CELLS[1]}"]')])
+def test_the_page_pass_reaches_the_gateway_alone(value: object, read: str) -> None:
     off, on = _helm_template(*UPLOAD_ARGS), _helm_template(*_page_pass_args(value, "3720s"))
 
     name = "EVERMATTER_CLOUD_UPLOAD_PAGE_PASS"
     assert name not in _container_env(off, "exomem-cloud-gateway")
-    assert _container_env(on, "exomem-cloud-gateway")[name]["value"] == value
+    assert _container_env(on, "exomem-cloud-gateway")[name]["value"] == read
     assert _container_env(on, "cellctl") == _container_env(off, "cellctl")
 
 
@@ -2408,8 +2409,8 @@ def test_the_page_pass_refuses_a_read_timeout_that_would_cut_an_hours_send(timeo
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
-@pytest.mark.parametrize("value", ["", "on", "All", "aaaa", f"{UPLOAD_CELLS[0]}, {UPLOAD_CELLS[1]}", f"all,{UPLOAD_CELLS[0]}"])
-def test_the_page_pass_refuses_what_the_gateway_does_not_read(value: str) -> None:
+@pytest.mark.parametrize("value", ["", "on", False, UPLOAD_CELLS[0], [], ["all"], ["aaaa"], [UPLOAD_CELLS[0]] * 2])
+def test_the_page_pass_refuses_what_the_gateway_does_not_read(value: object) -> None:
     result = _helm_template_result(*_page_pass_args(value, "3720s"))
     assert result.returncode != 0, value
     assert "/cloudGateway/uploadPagePass" in result.stderr, result.stderr
