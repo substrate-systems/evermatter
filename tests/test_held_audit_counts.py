@@ -272,6 +272,21 @@ def test_counts_from_before_a_change_of_the_access_rules_are_not_released(vault,
     assert _read_counts(call) == {"status": "unavailable", "last_full_pass": None, "latest_attempt": None}
 
 
+@pytest.mark.parametrize("rules", ["access", "governance"])
+def test_counts_of_a_pass_are_dropped_when_a_rule_changed_and_was_put_back(vault, rules):
+    folder = access.access_config_path(vault).parent
+    path = folder / "_access.yaml" if rules == "access" else folder / "_Governance" / "rules" / "one.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("excluded: []\n", encoding="utf-8")
+    before = audit_counts.vault_binding(vault)
+    assert before is not None and before == audit_counts.vault_binding(vault)
+
+    path.write_text("excluded: [Notes/Shut]\n", encoding="utf-8")
+    changed = audit_counts.vault_binding(vault)
+    path.write_text("excluded: []\n", encoding="utf-8")
+    assert len({before, changed, audit_counts.vault_binding(vault)}) == 3
+
+
 def test_audit_poll_and_foreground_handoff_finish_while_counts_rename_waits(serving_audit, monkeypatch):
     call, _ = serving_audit
     rename = review_pass.os.replace

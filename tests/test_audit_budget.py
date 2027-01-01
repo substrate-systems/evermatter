@@ -57,7 +57,7 @@ def test_a_slow_role_check_leaves_time_for_later_checks(vault, monkeypatch):
     report = audit.audit(vault, categories=["artifact_role_promotion", "tag_inconsistency"], budget=budget)
 
     assert report.findings == [finding]
-    assert report.metadata["coverage"]["artifact_role_promotion"] == "interrupted"
+    assert report.metadata["coverage"]["artifact_role_promotion"] == "unknown"
     assert report.metadata["coverage"]["completed_categories"] == ["tag_inconsistency"]
     assert "audit.artifact_role_promotion" in budget.truncated
 
