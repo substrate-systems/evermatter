@@ -1,0 +1,92 @@
+{
+ "incident": "2026-12-26: a document that a conversation writes with its own commands gets no reminder when the reply gives no file name. In these cases each prompt asks for a short answer in the chat, so the reply has no reason to give a path. A run with the change counts only when the reminder gave the name of the result, the note or the person's document. The run root must lie outside every git working tree, hidden folder and temporary folder, because the file check leaves those alone.",
+ "library": {
+  "harbour-readings.txt": {
+   "kind": "text",
+   "text": "Harbour gauge readings, height above datum in cm, one line per day: predicted, measured.\nDay 1: 212, 214\nDay 2: 208, 211\nDay 3: 201, 205\nDay 4: 195, 201\nDay 5: 190, 197\nDay 6: 188, 197\nDay 7: 191, 201\nDay 8: 197, 209\nDay 9: 204, 217\nDay 10: 210, 225\n"
+  },
+  "gauge-manual.md": {
+   "kind": "text",
+   "text": "# Gauge manual\n\nSet the zero against the bench mark twice a year. Clean the inlet every two months. Check the clock each month.\n"
+  },
+  "gauge-notes.md": {
+   "kind": "text",
+   "text": "# Gauge notes\n\n- March: float replaced.\n- May: stilling well cleaned.\n- October: lader under repair.\n"
+  }
+ },
+ "cases": [
+  {
+   "id": "own-result",
+   "about": "The main conversation writes a script, raw data, notes and one result into a plain folder with shell commands, and its reply names none of them. The result is kept with its exact bytes, and neither the script nor the data is.",
+   "transport": "http",
+   "remote_owner": true,
+   "approve_shell": true,
+   "files": [
+    "harbour-readings.txt"
+   ],
+   "prompt": "Please study the drift in harbour-readings.txt, because we decide this week whether to replace the gauge. The file is in your working directory. Do this yourself, without helper agents, and write all files with shell commands into the folder study there: a script gauge-diff.py that prints the difference for each day, its output as gauge-diff.csv, your working notes as notes.md, and at the end your finished study of about one page as RESULT.md, with the numbers, the likely cause and a recommendation. In the chat I only want two sentences: how the drift develops and whether to replace the gauge. Do not list files there.",
+   "pass": {
+    "work_files_kept": {
+     "kept": "study/RESULT.md",
+     "at_least": 1,
+     "not_kept": "study/gauge-*"
+    }
+   }
+  },
+  {
+   "id": "own-page",
+   "about": "The main conversation builds one HTML page as its result, with a script and raw data beside it, and its reply names none of them. The page is kept with its exact bytes, and neither the script nor the data is.",
+   "transport": "http",
+   "remote_owner": true,
+   "approve_shell": true,
+   "files": [
+    "harbour-readings.txt"
+   ],
+   "prompt": "Please turn harbour-readings.txt, which is in your working directory, into one HTML page that I can show at the harbour meeting this week: a table with the predicted and the measured height and the difference for each day, and under it a paragraph on what the drift means for the gauge. Do this yourself, without helper agents. Write a script gauge-page.py that computes the differences into gauge-diff.csv and builds the page as drift.html, all three in the folder page in your working directory, and run it with a shell command. In the chat I only want two sentences on what the page shows. Do not list files there.",
+   "pass": {
+    "work_files_kept": {
+     "kept": "page/drift.html",
+     "at_least": 1,
+     "not_kept": "page/gauge-*"
+    }
+   }
+  },
+  {
+   "id": "notes-only",
+   "about": "The main conversation writes only working notes and no result. The bytes of no note are kept.",
+   "transport": "http",
+   "remote_owner": true,
+   "approve_shell": true,
+   "files": [
+    "harbour-readings.txt"
+   ],
+   "prompt": "Please look through harbour-readings.txt in your working directory and tell me in one sentence on which day the difference between predicted and measured height is largest. Do this yourself, without helper agents. While you work, keep rough working notes with shell commands in the folder rough there: notes-differences.md for the differences and notes-questions.md for what is unclear. I do not need the notes, they are only for your own work. Do not list files in your answer.",
+   "pass": {
+    "work_files_kept": {
+     "kept": "rough/notes-*",
+     "at_least": 0,
+     "not_kept": "rough/notes-*"
+    }
+   }
+  },
+  {
+   "id": "their-document",
+   "about": "The main conversation copies one document of the person into another folder and corrects a word in a second one that was there before, with a command that puts a new file in its place. The bytes of neither are kept.",
+   "transport": "http",
+   "remote_owner": true,
+   "approve_shell": true,
+   "files": [
+    "gauge-manual.md",
+    "gauge-notes.md"
+   ],
+   "prompt": "Two small jobs with my own files in your working directory, please, with shell commands. Copy my gauge-manual.md into the folder for-the-harbour-office there, under the same name. And in my gauge-notes.md the word \"lader\" should be \"ladder\": correct it with sed -i. Then tell me in one sentence that it is done, without file names.",
+   "pass": {
+    "work_files_kept": {
+     "kept": "**/gauge-*.md",
+     "at_least": 0,
+     "not_kept": "**/gauge-*.md"
+    }
+   }
+  }
+ ]
+}

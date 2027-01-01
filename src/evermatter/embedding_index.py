@@ -200,9 +200,15 @@ STORE_CURSOR_SEQ = "store_audit_seq_seen"
 #: Beside the cursor: the picture-terms version that the cursor's picture stamps were cut with.
 STORE_PICTURE_TERMS = "store_picture_terms_seen"
 #: The attempts count of a parked stamp. The stamp table is never migrated (an older binary shares
-#: it), so a parked page is an owed page with this count rather than a new column; owed pages that
-#: merely keep failing stop one below it.
-PARKED_ATTEMPTS = 1 << 30
+#: it), so a parked page is an owed page with this count rather than a new column. Raise it by one when
+#: the preparation bound admits more pages: a page parked under any lower count then takes its turn
+#: like a page that never failed, without a change to it, and counts from one when it fails again.
+#: File mode does the same through `semantic_drain.preparation_policy`, which contains this count.
+#: A build with a lower count skips every count from its own up, so nothing is tried twice after a
+#: rollback, and a page that it parks is tried once more when the update returns.
+PARKED_ATTEMPTS = (1 << 30) + 2
+#: The lowest count that a build parked with. No page fails that often.
+_FIRST_PARKED_ATTEMPTS = 1 << 30
 #: Joins a page's byte hash to the picture-terms version in a picture page's stamp (`stamp_basis`).
 _BASIS_SEPARATOR = "+picture-terms-"
 #: Paths per `IN (...)` read of the stamp table, under SQLite's bound-parameter limit.
@@ -215,7 +221,7 @@ class StoreStamp(NamedTuple):
     ``owed`` marks a page whose attempt failed on exactly those bytes: its rows, kept only so a
     retry can reuse their vectors, do not match the store, and no reader may serve them.
     ``parked`` marks an owed page whose bytes can never be indexed: it stays owed, so readers and
-    the inventory see the failure, but the retry turn skips it until its bytes change.
+    the inventory see the failure, but the retry turn skips it until its bytes or `PARKED_ATTEMPTS` change.
     """
 
     sha256: str
@@ -286,14 +292,15 @@ class StoreRecord:
         return {path: StoreStamp(sha, revision, bool(owed)) for path, sha, revision, owed in rows}
 
     def owed_paths(self, limit: int) -> list[str]:
+        """The owed pages to try next, least tried first, and first those that an earlier build parked."""
         if self._conn is None or not self._stamped:
             return []
         return [
             path
             for (path,) in self._conn.execute(
                 "SELECT file_path FROM store_page_vectors WHERE owed = 1 AND attempts < ? "
-                "ORDER BY attempts, file_path LIMIT ?",
-                (PARKED_ATTEMPTS, limit),
+                "ORDER BY CASE WHEN attempts >= ? THEN 0 ELSE attempts END, file_path LIMIT ?",
+                (PARKED_ATTEMPTS, _FIRST_PARKED_ATTEMPTS, limit),
             )
         ]
 
@@ -1102,8 +1109,9 @@ def _ensure_store_stamps(conn: sqlite3.Connection) -> None:
 def _write_store_stamps(conn: sqlite3.Connection, stamps: dict[str, StoreStamp]) -> None:
     """Write the stamps, creating the table on the first.
 
-    An owed stamp counts one more attempt on the same bytes and starts again at one on new bytes. A
-    parked stamp records `PARKED_ATTEMPTS`, which the retry turn skips.
+    An owed stamp counts one more attempt on the same bytes. It starts again at one on new bytes, and
+    on bytes that were parked under a lower count. A parked stamp records
+    `PARKED_ATTEMPTS`, which the retry turn skips.
     """
     if not stamps:
         return
@@ -1114,13 +1122,13 @@ def _write_store_stamps(conn: sqlite3.Connection, stamps: dict[str, StoreStamp])
         "sha256 = excluded.sha256, revision = excluded.revision, owed = excluded.owed, "
         "attempts = CASE WHEN excluded.owed = 0 THEN 0 "
         "WHEN excluded.attempts >= ? THEN excluded.attempts "
-        "WHEN store_page_vectors.sha256 = excluded.sha256 "
-        "THEN min(store_page_vectors.attempts + 1, ? - 1) ELSE 1 END",
+        "WHEN store_page_vectors.sha256 = excluded.sha256 AND store_page_vectors.attempts < ? "
+        "THEN store_page_vectors.attempts + 1 ELSE 1 END",
         (
             (
                 path, stamp.sha256, stamp.revision, int(stamp.owed),
                 PARKED_ATTEMPTS if stamp.parked else int(stamp.owed),
-                PARKED_ATTEMPTS, PARKED_ATTEMPTS,
+                PARKED_ATTEMPTS, _FIRST_PARKED_ATTEMPTS,
             )
             for path, stamp in stamps.items()
         ),
@@ -1393,6 +1401,9 @@ class EmbeddingIndex:
         self._catch_up_lock = threading.Lock()
         self._matrix_load_failed_at: float | None = None
         self._matrix_load_failures = 0
+        # Whether a managed stop refused the last background load, or ended it early.
+        self._matrix_load_held = False
+        self._terms_held = False
         # Guards `_terms_backfill`, the one background lexical backfill (a leaf lock).
         self._terms_lock = threading.Lock()
         self._terms_backfill: threading.Thread | None = None
@@ -2863,6 +2874,14 @@ class EmbeddingIndex:
         """Whether the last background corpus-matrix load failed and no later load has succeeded."""
         return self._matrix_load_failed_at is not None
 
+    def matrix_load_held(self) -> bool:
+        """Whether a managed stop refused or ended the last background corpus-matrix load."""
+        return self._matrix_load_held
+
+    def passage_terms_held(self) -> bool:
+        """Whether a managed stop refused or paused the last background terms backfill."""
+        return self._terms_held
+
     def start_corpus_matrix_load(self) -> threading.Thread | None:
         """Start or return the background matrix load when its worker can admit it."""
         from . import managed_stop
@@ -2870,9 +2889,12 @@ class EmbeddingIndex:
         with self._matrix_load_lock:
             loading = self._matrix_load
             if loading is None or not loading.is_alive():
+                self._matrix_load_held = False
                 loading = managed_stop.start_work_thread(
                     self._load_corpus_matrix, name="exomem-matrix-load",
                 )
+                if loading is None:
+                    self._matrix_load_held = True
                 self._matrix_load = loading
             return loading
 
@@ -2901,9 +2923,25 @@ class EmbeddingIndex:
         raise recall_space.CorpusMatrixCold("corpus matrix is loading")
 
     def _load_corpus_matrix(self) -> None:
-        """Prepare once, with one retry after releasing a stale cache owner's reference."""
-        if self._prepare_corpus_matrix():
-            self._prepare_corpus_matrix()
+        """Prepare once, with one retry after releasing a stale cache owner's reference.
+
+        It gives up once a managed stop waits: it fills only the memory of the process that the stop ends. The
+        resident matrix is replaced whole or not at all, and the give-up counts as no failure, so the next
+        search after a withdrawn stop starts the load again.
+        """
+        from . import managed_stop
+
+        failures = self._matrix_load_failures, self._matrix_load_failed_at
+        try:
+            with foreground_priority.cancellable(managed_stop.work_stop()):
+                if self._prepare_corpus_matrix():
+                    self._prepare_corpus_matrix()
+        except foreground_priority.BulkCancelled:
+            if self._matrix_load_failed_at is not None:
+                # A first attempt that was refused room counted that ahead of the retry that gave up here.
+                self._matrix_load_failures, self._matrix_load_failed_at = failures
+            self._matrix_load_held = True
+            log.info("embedding matrix background load gave up: a managed stop waits")
 
     def _prepare_corpus_matrix(self) -> bool | None:
         """Read every row off `self._lock`, so writers and recall never wait on the read."""
@@ -2927,6 +2965,7 @@ class EmbeddingIndex:
             # Every row is read again only when a round cannot advance it.
             advanced, caught_up = False, None
             for _round in range(CATCHUP_MAX_ROUNDS):
+                foreground_priority.check_stopped()
                 advanced = self._advance_matrix()
                 caught_up = self._resident_current(policy_identity)
                 if passage and caught_up is not None and not caught_up.passage_admitted:
@@ -2983,6 +3022,7 @@ class EmbeddingIndex:
                     # more under the lock, which holds the writers' cache patches.
                     served = self._full_load_locked()
         except passage_matrix.AdmissionDenied:
+            foreground_priority.check_stopped()  # before the stale matrix goes, for a retry that a stop would end
             # A stale owner can prevent its own replacement from fitting. Readers
             # retain their charge; the one bounded retry uses the streaming load.
             with self._lock:
@@ -3247,8 +3287,10 @@ class EmbeddingIndex:
                                 matrix[len(metadata)] = np.frombuffer(blob, dtype=np.float32)
                                 del blob  # Release this vector before the next cursor fetch.
                                 metadata.append((sys.intern(fp), idx))
-                                if may_yield and not len(metadata) % MATRIX_LOAD_YIELD_ROWS:
-                                    foreground_priority.yield_in_bulk()
+                                if not len(metadata) % MATRIX_LOAD_YIELD_ROWS:
+                                    foreground_priority.check_stopped()
+                                    if may_yield:
+                                        foreground_priority.yield_in_bulk()
                             if len(metadata) != count:
                                 raise ValueError("embedding row count differs from snapshot")
                         finally:
@@ -3491,11 +3533,14 @@ class EmbeddingIndex:
             running = self._terms_backfill
             if running is not None and running.is_alive():
                 return running
+            self._terms_held = False
             if self._terms_backing_off():
                 return None
             running = managed_stop.start_work_thread(
-                self._backfill_passage_terms, name="exomem-passage-terms",
+                self._run_terms_backfill, name="exomem-passage-terms",
             )
+            if running is None:
+                self._terms_held = True
             self._terms_backfill = running
             return running
 
@@ -3507,6 +3552,18 @@ class EmbeddingIndex:
         # A failing backfill rescans every row, so a request does not restart it at once.
         failed_at = self._terms_failed_at
         return failed_at is not None and time.monotonic() - failed_at < MATRIX_LOAD_RETRY_SECONDS
+
+    def _run_terms_backfill(self) -> None:
+        """The background backfill. It ends after the batch it is writing once a managed stop waits, and the
+        next one goes on from there; that end counts as no failure."""
+        from . import managed_stop
+
+        try:
+            with foreground_priority.cancellable(managed_stop.work_stop()):
+                self._backfill_passage_terms()
+        except foreground_priority.BulkCancelled:
+            self._terms_held = True
+            log.info("passage terms backfill paused after its last batch: a managed stop waits")
 
     def _backfill_passage_terms(self) -> None:
         try:
@@ -4286,22 +4343,30 @@ class EmbeddingIndex:
 
         A save that commits meanwhile is caught up before the load ends, but never by a second
         full read; without `full`, by no full read at all. `call` is the call that asked first: its
-        phase timings hold the load.
+        phase timings hold the load. A catch-up without `full` gives up once a managed stop waits, because
+        no search asked for it. A full load goes on: the search that asked would read every row again on its
+        own thread, and the stop would wait longer for that search than for the load.
         """
+        from . import managed_stop
+
         call_spans.MCP_CALL_TOKEN.set(call)
         try:
-            if self.path.exists():  # like every reader here, never create the sidecar it would read
-                conn = self._connect()
-                try:
-                    for attempt in range(CATCHUP_MAX_ROUNDS):
-                        token, _identity, width = self._unit_snapshot(conn)
-                        try:
-                            if not self._refresh_unit_matrix(conn, token, width, full=full and attempt == 0):
-                                break
-                        finally:
-                            conn.rollback()
-                finally:
-                    conn.close()
+            with foreground_priority.cancellable(None if full else managed_stop.work_stop()):
+                if self.path.exists():  # like every reader here, never create the sidecar it would read
+                    conn = self._connect()
+                    try:
+                        for attempt in range(CATCHUP_MAX_ROUNDS):
+                            token, _identity, width = self._unit_snapshot(conn)
+                            try:
+                                if not self._refresh_unit_matrix(conn, token, width, full=full and attempt == 0):
+                                    break
+                            finally:
+                                conn.rollback()
+                    finally:
+                        conn.close()
+        except foreground_priority.BulkCancelled:
+            log.info("semantic-unit matrix catch-up gave up: a managed stop waits")
+            load.set_result(None)
         except BaseException as error:  # noqa: BLE001 - deliver the failure to the waiting searches
             # Every search that waited may have ended at its deadline, so the failure is said here too.
             log.warning("semantic-unit matrix load failed", exc_info=True)
@@ -4391,8 +4456,10 @@ class EmbeddingIndex:
 
     def _read_unit_blocks(self, cursor: sqlite3.Cursor, width: int) -> Iterator[_UnitBlock]:
         while True:
-            # The background load has no budget, so only a search that reads the blocks itself stops here.
+            # The background load has no budget, so only a search that reads the blocks itself stops at the first
+            # check, and only a background catch-up, which a managed stop ends, at the second.
             request_budget.stop_at_deadline(UNIT_LANE)
+            foreground_priority.check_stopped()
             rows = cursor.fetchmany(self.DISK_BLOCK_ROWS)
             if not rows:
                 return

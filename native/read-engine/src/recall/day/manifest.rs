@@ -24,7 +24,7 @@ const RECORDS: &str = "records";
 const DATES: &[&str] = &["date", "datetime"];
 /// `structured_collections._DATED_STATE_TYPES`.
 const STATES: &[&str] = &["enum", "string"];
-/// `structured_collections._FOLLOW_UP_NOTE_TYPES`.
+/// `structured_collections.FOLLOW_UP_ROLE_TYPES["deferral_note"]`.
 const NOTES: &[&str] = &["string"];
 /// `structured_collections._SUBJECT_MEASURE_TYPES`.
 const MEASURES: &[&str] = &["integer", "number"];
@@ -77,6 +77,19 @@ impl Field {
     fn links(&self) -> bool {
         self.kind == "link" || self.kind == "array" && self.items.as_ref().is_some_and(|items| items.links())
     }
+
+    /// Whether a query of the rows shows the field `name` as its rows hold it. Python puts the row's own identity in the
+    /// place of `item_key`, and it reads no rows by a schema whose enum mixes texts, numbers and booleans.
+    fn bound(&self, name: &str) -> bool {
+        let family = |value: &Value| match value {
+            Value::String(_) => 0,
+            Value::Number(_) => 1,
+            Value::Bool(_) => 2,
+            _ => 3,
+        };
+        let choices = self.choices.as_deref().filter(|_| self.kind == "enum").unwrap_or_default();
+        name != "item_key" && choices.iter().all(|value| family(value) < 3 && family(value) == family(&choices[0]))
+    }
 }
 
 /// A declared field, as a block that shows rows reads it.
@@ -105,6 +118,12 @@ impl Column {
     pub fn day(&self) -> bool {
         self.kind == "date" && !self.references
     }
+}
+
+/// Whether an owner may read the field `name` (`governance.field_admission.admits_path`): a dotted name is a path below
+/// its first segment, which the schema has to declare too.
+pub fn admits(columns: &[Column], name: &str) -> bool {
+    name.split_once('.').is_none_or(|(root, _)| columns.iter().any(|column| column.name == root))
 }
 
 /// `structured_collections.SubjectDeclaration`: how the rows that cite a page add up for it.
@@ -202,7 +221,7 @@ impl Manifest {
         let columns = field_order(text).filter(|order| {
             child_tables(text, control) == Some(false)
                 && order.len() == schema.fields.len()
-                && order.iter().all(|name| schema.fields.contains_key(name))
+                && order.iter().all(|name| schema.fields.get(name).is_some_and(|field| field.bound(name)))
         });
         let column = |name: String| {
             let field = &schema.fields[&name];
@@ -488,6 +507,30 @@ mod tests {
             assert!(columns(&recipe).is_none(), "{recipe}");
         }
         assert_eq!(columns("record_presentation:\n  version: 1\n").map(|columns| columns.len()), Some(5));
+    }
+
+    /// Catches a header whose own `item_key` is shown for the row's, and rows that Python cannot read.
+    #[test]
+    fn a_field_that_a_query_does_not_show_as_written_leaves_no_columns_to_show() {
+        let columns = |name: &str, spec: &str| {
+            let header = format!("item_schema:\n  fields:\n    name: {{type: string}}\n    {name}: {spec}\n");
+            let schema = format!(r#"{{"fields":{{"name":{{"type":"string"}},"{name}":{spec}}}}}"#);
+            let control = Control::until(Instant::now() + Duration::from_secs(60));
+            let read = Manifest::parse(&format!("---\ntitle: Harbour works\n{header}---\n\nText.\n"), &schema, &control);
+            read.unwrap().columns.map(|columns| columns.len())
+        };
+        assert_eq!(columns("stage", r#"{"type": "enum", "enum": ["new", "shut"]}"#), Some(2));
+        assert_eq!(columns("stage", r#"{"type": "enum", "enum": ["new", 1]}"#), None);
+        assert_eq!(columns("stage", r#"{"type": "string"}"#), Some(2));
+        assert_eq!(columns("item_key", r#"{"type": "string"}"#), None);
+    }
+
+    #[test]
+    fn a_field_below_an_undeclared_one_is_not_read() {
+        let columns: Vec<_> = ["cost", "cost.eur", "part.name"].map(|name| Column {
+            name: name.to_owned(), kind: "number".to_owned(), references: false, unit: None, description: None,
+        }).into();
+        assert_eq!(["cost", "cost.eur", "part.name"].map(|name| admits(&columns, name)), [true, true, false]);
     }
 
     #[test]

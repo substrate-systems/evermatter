@@ -35,6 +35,7 @@ from typing import Any, NamedTuple
 from .. import (
     call_spans,
     foreground_priority,
+    held_fs,
     mutation_lock,
     read_gate,
     request_budget,
@@ -573,7 +574,7 @@ def borrowed_writer(root, handle, manager):
     from ..writer_lease import _ACTIVE_LEASE_MANAGER
     from .writer import CollectionWriter
 
-    # A snapshot on a reader of its own does not borrow the write handle, whatever it reads.
+    # A detached snapshot needs no writer checkout, even when the writer owns the pool.
     detached = isinstance(handle, connection.SnapshotHandle) and handle.own_reader
     checkout = nullcontext() if detached else manager._collection_store_checkout()
     with checkout:
@@ -1413,6 +1414,9 @@ VIEWS_POLL_DEFER_SECONDS = 10.0
 #: or `VIEWS_POLL_DEFER_SECONDS`). This much always runs, so each tick that starts moves, and a request
 #: waits at most this long for a window.
 VIEWS_WINDOW_MIN_SECONDS = 0.25
+#: The same for the passes over a collection's history in a starved views tick, which nothing else ends early. Below
+#: the wait a save gives the store thread before it is queued (`write_intake`), and above one batch of a walk.
+STARVED_WALK_SECONDS = 1.0
 # Bound watcher metadata independently of collection size; overflow requests a later census.
 _VIEW_CHANGE_CAPACITY = 1024
 #: How often it retries a vault whose store it could not open.
@@ -1548,7 +1552,7 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
     # The store checks what only it can see, such as the target of a reference, so a new store collection's manifest is
     # validated where its create runs. Without that service it is validated in process, as before.
     new_manifest = (proof.marker is not None and arguments.get("action") == "validate"
-                    and arguments.get("collection") is None and store_manifest(root, arguments))
+                    and arguments.get("collection") is None and summary_create(root, arguments))
     if proof.marker is not None or summary:
         # Only a vault with a store, or a summary create that may enrol one, pays for the store libraries.
         from . import connection
@@ -2018,30 +2022,44 @@ def summary_create(root, arguments):
     Only classifies: a manifest that does not parse keeps its existing route, whose own
     validation reports it.
     """
-    manifest = _sent_manifest(root, arguments)
-    return manifest is not None and manifest.view_mode == "summary"
-
-
-def store_manifest(root, arguments):
-    """Whether the call carries the manifest of a collection that keeps its rows in the store. Only classifies."""
-    from .. import structured_collections as collections
-
-    manifest = _sent_manifest(root, arguments)
-    return manifest is not None and manifest.storage.strategy == collections.SQLITE_STORAGE
-
-
-def _sent_manifest(root, arguments):
     from .. import structured_collections as collections
 
     path, text = arguments.get("manifest_path"), arguments.get("manifest_text")
     if not isinstance(path, str) or not isinstance(text, str):
-        return None
+        return False
     # A manifest that names no id gets one at create, so classify it as create will see it.
     text = collections.assign_missing_id(text)[0]
     try:
-        return collections.parse_manifest_bytes(Path(root), path, text.encode())
+        return collections.parse_manifest_bytes(Path(root), path, text.encode()).view_mode == "summary"
     except Exception:  # noqa: BLE001 - classification only
+        return False
+
+
+def create_look_up(vault_root, arguments):
+    """The read that a create in a served store needs (``Command.look_up_first``), or None for any other call.
+
+    A create checks every file declaration of the vault. The walk that finds them grows with the vault, so the
+    thread that sends the create runs it, and the store thread then only reads the manifests that it names. A row
+    save that may start its collection (``creates_from_row``) looks its title up in the same listing.
+    """
+    from .. import automatic_collection, save_answer
+    from .. import structured_collections as collections
+    from . import authority
+
+    root = Path(vault_root).resolve()
+    creates = automatic_collection.creates_from_row(
+        arguments.get("action"), arguments.get("collection"), arguments.get("new_collection")
+    ) or (arguments.get("action") == "create" and summary_create(root, arguments))
+    if not creates or not served(root):
         return None
+    try:
+        if authority.read_marker(root) is None:
+            return None  # A vault without a store creates files, or refuses the enrolment.
+    except (connection.CollectionStoreError, held_fs.HeldFsError, OSError):
+        return None  # The create itself says what is wrong with the marker.
+    path = arguments.get("manifest_path")
+    save_answer.note_create(collections._reference_key(root, path) or path if isinstance(path, str) else None)
+    return collections.declarations_look_up(root)
 
 
 def served_create(vault_root, arguments, facade_profile=None):
@@ -2610,6 +2628,8 @@ class StoreServer:
         self._derived_retry = DERIVED_RETRY_SECONDS
         self._views_after = None  # where the current pass over pending views continues
         self._views_passes = 0  # completed passes since the last maintenance wake
+        self._views_look_at = 0.0  # when to read the pending rows again after only unpublishable ones were left
+        self._views_stopped = frozenset()  # collections whose unpublishable views were logged
         self._views_owed = False  # a publication pass that a wake or a yielding tick left unstarted
         self._edit_back = None  # this store's edit-back settle state, made at its first views tick
         self._edit_handle = None
@@ -3065,9 +3085,10 @@ class StoreServer:
         An ordinary Records query uses its query session for the store snapshot too. ``row_list`` binds the read to
         the Records deadline, row-visit allowance and lifetime on either snapshot route; ``records_query`` also
         reads on the detached Records snapshot under its release proof (a Records query is both). ``borrow`` False is the
-        snapshot route of every store read (design D2): the read takes no checkout and no reader of the writer
-        handle, so only a move of the lease holds it, and it reads on a reader of its own. Such a
-        read that may queue first waits, to its acceptance deadline, for the saves of its connection
+        snapshot route of every store read (design D2). It takes no writer checkout. Inside the reader gate,
+        the writer's pool can lend an idle reader to successive requests for their checks and ordinary read
+        bodies. The query engine uses a private connection for its temporary tables.
+        A read that may queue first waits, to its acceptance deadline, for the saves of its connection
         on this store (``_await_own_writes``), so its snapshot holds them.
 
         ``records_exit`` is the reason routing found that this Records query's body would leave the detached snapshot
@@ -3106,7 +3127,6 @@ class StoreServer:
                     # A snapshot cannot hold a save of this caller that the store thread runs or
                     # has queued. A read inside a store request or another read is that save's own.
                     self._await_own_writes(acceptance, collection)
-                # Each try of a read that borrows the checkout borrows it; others use their own.
                 borrowed = borrow and not records_query
                 if queue and borrowed:
                     # A read that borrows the checkout waits out a store handoff as the queue does, to the same
@@ -3368,16 +3388,17 @@ class StoreServer:
         if reader_gate.current() is not None:
             yield
             return
-        gate = reader_gate.gate_for(connection.store_path(self.root))
+        path = connection.store_path(self.root)
+        gate = reader_gate.gate_for(path)
         wait_until = until if until is not None else self._deadlines(time.monotonic(), request_budget.current_checkpoint())[2]
         with call_spans.span("store.reader_wait"):
             slot = gate.take_store_read(client=reader_gate.request_client(),
                                         until=wait_until)
         if slot is None:
             raise connection.readers_busy("the store's readers are in use; send the same read again shortly")
-        # The slot's lends reuse their readers (`read_readers`). Those close before the slot is given back: a
-        # closed gate waits only for slots, then replaces the store file, which an open reader would refuse.
-        with slot, reader_gate.holding(slot), connection.read_readers():
+        # A writer's idle readers close with its handle before file replacement.
+        # Without a writer, all readers still close before this slot is given back.
+        with slot, reader_gate.holding(slot), connection.read_readers(reader_pool(self.root, path)):
             yield
 
     def _read_beside(self, work, *, initial, collection, progress, queue, records_query, records_read, exits,
@@ -3479,7 +3500,7 @@ class StoreServer:
                 unit_ran=unit_ran)
 
         holder = f"{READ_BESIDE_HOLDER}@{_call_site(sys._getframe(1))}"
-        # The snapshot route takes no checkout and no reader of the writer handle (design D2).
+        # The snapshot route can borrow a pooled reader without a writer checkout (design D2).
         borrow = borrow and not records_query
         snapshot_release = not borrow and not records_query and title_preflight is None
         restricted = False
@@ -3561,6 +3582,9 @@ class StoreServer:
                 if token is None or handle is None or handle._closed or runtime._writer_token != token:
                     return None
                 try:
+                    if refreshed:
+                        # The release that refused this read's first try may have found no fresh grant.
+                        manager.renew_lapsed_grant(token, lock_waits.holding)
                     if borrow:
                         # A write's reply trusts a fresh grant: its leaf just committed under this token after a
                         # fence check that asked the coordinator, and its snapshot refuses every store write.
@@ -3578,8 +3602,7 @@ class StoreServer:
                     return None  # the store thread's checkout reacquires, as it does for any read
                 return handle
 
-            # The snapshot route holds no checkout: it opens a reader of its own, and nothing that retires or
-            # flushes the writer waits for it. Its release checks the lease token and the move of the lease.
+            # Retirement closes idle readers and lets each active lend finish without waiting for it.
             if not opening:
                 if borrow:
                     capability.require_not_disabled(self.root)
@@ -3604,7 +3627,8 @@ class StoreServer:
                                 return _WriterAdmission(records_query, open_writer=False)
                             raise
                     # One rollback check after admission, as a borrow checks after its checkout.
-                    capability.require_not_disabled(self.root)
+                    with call_spans.span("store.snapshot_capability"):
+                        capability.require_not_disabled(self.root)
                 with call_spans.span("store.writer_handle"):
                     handle = admitted_handle(token)
                 if handle is not None and reached is not None:
@@ -3698,8 +3722,7 @@ class StoreServer:
 
             def current_query_writer():
                 with lock_waits.holding(manager._lock):
-                    # The read's reader is not the writer's, so a writer retired and reopened under this token, a
-                    # publication step and an export flush leave it valid. Only a move of the lease ends it.
+                    # The lend survives retirement and reopening of the writer under the same lease.
                     return (manager._fencing_token == token and not manager._stop.is_set()
                             and not manager._store_closed and not manager._store_lease_moving)
 
@@ -4277,7 +4300,7 @@ class StoreServer:
                         # A tick already overdue keeps its age: a stream of writes must not restart its starvation clock.
                         self._ticks = {tick: min(due, served) for tick, due in self._ticks.items()}
                         # The wake's publication pass is views work until a tick starts it, even if no request ever pauses.
-                        self._views_after, self._views_passes, self._views_owed = None, 0, True
+                        self._wake_views()
                     if (starved := self._starved_turn(served)) is not None:
                         # A starved tick gets one bounded turn per starvation bound even when requests never stop.
                         self._held_elsewhere_since = None  # a started tick ends any wait; a later hold starts anew
@@ -4484,7 +4507,8 @@ class StoreServer:
             finally:
                 request.receipt.release()
         elif request.attempt is not None and request.attempt.abandoned:
-            keep_abandoned_request(request.attempt, request.error)
+            # The request's own context names the login whose held files the kept save takes.
+            request.context.run(keep_abandoned_request, request.attempt, request.error)
 
     def _hold_for_publication(self, request):
         """Wait, borrowing nothing, until the publication step that queued ``request`` ends (`publication_turn`)."""
@@ -4525,7 +4549,7 @@ class StoreServer:
                     if request.wake_maintenance:
                         now = time.monotonic()
                         self._ticks = {tick: min(due, now) for tick, due in self._ticks.items()}
-                        self._views_after, self._views_passes, self._views_owed = None, 0, True
+                        self._wake_views()
                     request.done.set()
                     self._condition.notify_all()
                 self._after_request(request)
@@ -4756,6 +4780,12 @@ class StoreServer:
                 self._condition.notify_all()
                 return request
             return None
+
+    def _wake_views(self):
+        # Restarting at the first path on every save starves the later ones. Finish this pass, then
+        # give writes behind the cursor both full passes (install and confirm).
+        self._views_passes = -1 if self._views_after is not None else 0
+        self._views_owed = True
 
     def _view_work_due(self, now):
         if now < self._view_retry_at:
@@ -5081,7 +5111,7 @@ class StoreServer:
             return IMPORT_IDLE_SECONDS
         self.pending_create, self._create_held = None, False
         # The marker now admits the collection's views, which the views pass publishes.
-        self._views_after, self._views_passes, self._views_owed = None, 0, True
+        self._wake_views()
         self._ticks["views"] = min(self._ticks["views"], time.monotonic())
         return 0.0
 
@@ -5475,10 +5505,11 @@ class StoreServer:
                     # Committed pages derive first; the pass derives rows that are current.
                     outcome = rederive.WAITING
             if outcome == rederive.READY:
-                # Derived rows only, so the batch holds no vault boundary, as a drain does.
+                # Derived rows only, so the batch holds no vault boundary, as a drain does. It reads the host's
+                # configuration live, once: each page of the batch asks for it once for each registry.
                 with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
                       state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot(),
-                      derivation.scope(self.root)):
+                      derivation.scope(self.root), state_paths.resolution_scope()):
                     outcome = scope_pass.settle(self.root, writer, self._scope_retry)
         except Exception:  # noqa: BLE001 - a refused batch leaves the rows behind the store, and a later tick retries
             logger.warning(
@@ -5588,7 +5619,7 @@ class StoreServer:
             # holds use: no interactive waiter and no governed write feeds on them.
             return _mutate(self.root, method, *args, _holder_kind="background", **kwargs)
 
-    def _window_stop(self):
+    def _window_stop(self, minimum=None):
         """The stop test of one views window or lineage batch: `_aside`, but only once it has run its minimum.
 
         The clock starts at the first question, which a window asks at its entry, so a window that
@@ -5600,7 +5631,7 @@ class StoreServer:
             now = time.monotonic()
             if not opened:
                 opened.append(now)
-            return now - opened[0] >= VIEWS_WINDOW_MIN_SECONDS and self._aside()
+            return now - opened[0] >= (VIEWS_WINDOW_MIN_SECONDS if minimum is None else minimum) and self._aside()
 
         return stop
 
@@ -5623,6 +5654,9 @@ class StoreServer:
         census turn uses one bounded window. While no request waits (``_aside``), one checkout
         runs further windows for up to ``VIEW_SLICE_SECONDS``, so a census pays its checkout,
         policy and release checks once per slice, not once per window.
+
+        A history too long for one turn keeps its place and goes on in the next one, in a starved
+        turn too: no turn walks it to its end while a request waits.
 
         The tick reads under one view of path placement and governance policy, opened per tick
         and never kept across two. Its store writes decide live (``_write``).
@@ -5694,7 +5728,7 @@ class StoreServer:
                         result = self._write(method, *args, **kwargs)
                         if chain.recorded_head(writer.connection) != before:
                             # A new canonical edit needs its own install and confirmation passes.
-                            self._views_after, self._views_passes = None, 0
+                            self._wake_views()
                         return result
 
                     started = time.monotonic()
@@ -5740,6 +5774,7 @@ class StoreServer:
             return min(wait, projection_wait, IMPORT_IDLE_SECONDS)
         try:
             from . import history
+            from . import views as view_files  # `views` is this tick's edit-back switch
 
             # Every file-held input of a history release, not the policy alone: no census render repairs the rest.
             inputs = history.release_inputs(self.root)
@@ -5750,9 +5785,18 @@ class StoreServer:
                     inputs = self._write(writer.invalidate_history_pages)
                     self._history_policy = (*self._store_ids(writer.connection), inputs,
                                             *chain.recorded_head(writer.connection))
-            with connection.store_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
-                if reader.execute("SELECT 1 FROM projection_state WHERE state='pending' LIMIT 1").fetchone() is None:
-                    self._views_after, self._views_passes = None, 0
+                self._views_look_at = 0.0  # the pages queued just now are due, whatever the last idle look found
+            if queued and not owed and self._views_passes >= 2 and time.monotonic() < self._views_look_at:
+                return min(wait, IMPORT_IDLE_SECONDS)  # only files that can never be written, and no write since
+            if self._views_after is None:
+                # A pass under way goes on from its place without reading every pending row again.
+                with connection.store_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
+                    publishable, unpublishable = view_files.pending_views(reader)
+                self._say_views_stopped(unpublishable)
+                if not publishable:
+                    # A write starts at pass 0 again. A row that something else queues waits for the later look.
+                    self._views_passes = 2 if unpublishable else 0
+                    self._views_look_at = time.monotonic() + IMPORT_RETRY_SECONDS
                     return min(wait, IMPORT_IDLE_SECONDS)
             if not starved and self._aside():
                 # Leave the pass where it is and owed, so it stays views work, and keep this tick's age, so
@@ -5761,14 +5805,22 @@ class StoreServer:
                 return self._ticks["views"] - time.monotonic()
             with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
                 # Finish one path even under continuous demand; release its boundary before checking for readers.
+                pause, paused = self._window_stop(STARVED_WALK_SECONDS if starved else None), False
                 for _ in range(VIEW_BATCH_PATHS):
                     result = self._write(writer.reconcile_views, limit=1,
                                          after=self._views_after, pending_only=True,
                                          # A window ends between its rows when the store is wanted, as the
-                                         # handoff drain's windows do; a starved tick still finishes a path.
+                                         # handoff drain's windows do; a starved tick finishes the path it began.
                                          stop=None if starved else self._window_stop(),
+                                         # A pass over a long history keeps its place, so it gives way even then.
+                                         pause=pause,
                                          missing_ready=writer.handle.census(self.root).missing_ready if views else None)
                     self._views_after = result["next_path"]
+                    paused |= result.get("paused", False)
+                    if (starved and not result["examined"] and self._views_after is not None
+                            and not self._stopping()):
+                        # A paused history published nothing and keeps its place. Look past it on the same clock.
+                        continue
                     if self._views_after is None or self._aside() or self._stopping():
                         break
         except Exception:  # noqa: BLE001 - views a tick cannot publish stay pending for a later one
@@ -5780,9 +5832,24 @@ class StoreServer:
             # owed, and the tick keeps its age, exactly as when `_aside()` fired before the pass.
             self._views_owed = True
             return self._ticks["views"] - time.monotonic()
+        if self._views_after is None and paused:
+            # A history that keeps its place is not done, so this was no completed pass: go on in the next turn.
+            self._views_owed = True
+            return min(wait, 0.0)
         if self._views_after is None:
             self._views_passes += 1
+            if self._views_passes == 0:
+                self._views_owed = True
         return min(wait, 0.0 if self._views_after is not None or self._views_passes < 2 else IMPORT_RETRY_SECONDS)
+
+    def _say_views_stopped(self, stopped):
+        """Log once per collection that its pending views are not tried; inspect and doctor say it too."""
+        from . import views
+
+        for cid, (_count, fault) in stopped.items():
+            if cid not in self._views_stopped:
+                logger.warning("collection %s: %s", cid, views.refused_sentence(fault))
+        self._views_stopped = frozenset(stopped)
 
     def _idle_released(self):
         """Whether this process released the lease on idle and has not taken it again.

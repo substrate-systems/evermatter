@@ -13,7 +13,7 @@ use crate::cells::{Fault, Memo};
 use crate::json::J;
 use crate::protocol::Reason;
 use crate::read::{canonical_uuid, part_id, Reader};
-use crate::rows::{Layout, Stored};
+use crate::rows::{Cells, Stored};
 use crate::sha256;
 
 use super::super::manifest::Manifest;
@@ -21,6 +21,9 @@ use super::block::{Plan, Reading, Shown};
 use super::day::{Bound, Kind, Today, When};
 use super::rows::{choose, Dated, Placed, Tally, AGREED, ENDED};
 use super::Rules;
+
+#[path = "legacy.rs"]
+mod legacy;
 
 /// The state of a collection that decides its tally.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -49,13 +52,17 @@ pub struct Source {
     /// Whether its index of dates is ready, and why not. None for a collection without a state row.
     pub index: Option<(bool, String)>,
     encoding: String,
+    missing_layout: bool,
     stamp: Stamp,
 }
 
 #[cfg(test)]
 impl Source {
     pub fn test(id: String, manifest: Arc<Manifest>, index: Option<(bool, String)>) -> Source {
-        Source { id, path: String::new(), manifest, index, encoding: String::new(), stamp: Stamp::default() }
+        Source {
+            id, path: String::new(), manifest, index, encoding: String::new(), missing_layout: false,
+            stamp: Stamp::default(),
+        }
     }
 }
 
@@ -63,6 +70,9 @@ impl Source {
 pub struct Named {
     pub title: String,
     pub id: String,
+    /// The key and the version of the row in the store, which its record names.
+    pub key: String,
+    pub version: i64,
     pub deferral: Option<(J, J)>,
 }
 
@@ -91,13 +101,18 @@ pub fn gather(
     let mut read: BTreeMap<&str, (&Source, Arc<Tally>)> = BTreeMap::new();
     for source in all.iter().filter(|source| !source.manifest.derived) {
         let manifest = &source.manifest;
+        // Python admits the collection before using the date index. An absent ready mapping gives a gap by id.
+        let dated = manifest.planning || manifest.dated.is_some();
+        if source.missing_layout && (dated || source.index.is_some() || manifest.follow_up.is_some()) {
+            reading.unavailable.insert(source.id.clone());
+            reading.from.push((source.path.clone(), source.id.clone(), source.stamp.generation));
+            continue;
+        }
         // Whether the block can name the collection or count a row of it, so that the door decides its release.
         let mut told = manifest.planning || manifest.follow_up.is_some();
         if !manifest.planning && manifest.follow_up.is_some() {
             reading.in_records.insert(manifest.title.clone());
         }
-        // `date_index.effective`: a plan always has an index of dates, and another collection when it declares one.
-        let dated = manifest.planning || manifest.dated.is_some();
         if dated && source.index.as_ref().is_some_and(|(ready, _)| *ready) {
             let tally = tally(source)?;
             told |= tally.closed > 0 || tally.counts.iter().any(|count| *count > 0);
@@ -120,10 +135,17 @@ pub fn gather(
     }
     let mut names = HashMap::new();
     for (id, rows) in wanted {
-        name(read[id].0, &rows, &mut names)?;
+        let source = read[id].0;
+        name(source, &rows, &mut names)?;
+        // The block shows a row by its short id alone, so the door needs the row that the id is made of.
+        let named = rows.iter().filter_map(|row| names.get(row));
+        reading.from.extend(named.map(|named| (source.path.clone(), named.key.clone(), named.version)));
     }
     let shown = |(id, placed): &(&str, &Placed)| shown(read[id].0, placed, &names, day);
     reading.live = chosen.live.iter().map(shown).collect::<Result<_, _>>()?;
+    for (row, (_, placed)) in reading.live.iter_mut().zip(&chosen.live) {
+        row.raised = chosen.raised.contains(&placed.row.row);
+    }
     reading.agreed = chosen.agreed.iter().map(shown).collect::<Result<_, _>>()?;
     let ended: Vec<Shown> = chosen.ended.iter().map(shown).collect::<Result<_, _>>()?;
     reading.ended = ended.into_iter().map(|row| row.title).filter(|title| !title.is_empty()).collect();
@@ -169,7 +191,9 @@ fn collections(reader: &Reader) -> Result<Vec<Source>, Reason> {
         .conn
         .prepare_cached(
             "SELECT c.collection_id,c.encoding,c.generation,c.audit_head,m.manifest_hash,s.built_through,s.ready,s.cause,\
-             c.manifest_path \
+             c.manifest_path,CASE WHEN c.encoding='typed-v2' THEN NOT EXISTS( \
+                SELECT 1 FROM typed_encoding_mappings t WHERE t.collection_id=c.collection_id AND t.state='ready' \
+             ) ELSE 0 END \
              FROM collections c JOIN collection_manifests m \
              ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version \
              LEFT JOIN item_date_state s ON s.collection_id=c.collection_id",
@@ -187,11 +211,11 @@ fn collections(reader: &Reader) -> Result<Vec<Source>, Reason> {
                 manifest: row.get(4)?,
                 built_through: row.get::<_, Option<i64>>(5)?.unwrap_or_default(),
             };
-            Ok((row.get::<_, String>(0)?, row.get(1)?, stamp, index, row.get(8)?))
+            Ok((row.get::<_, String>(0)?, row.get(1)?, stamp, index, row.get(8)?, row.get(9)?))
         };
-        let (id, encoding, stamp, index, path) = listed(row).map_err(&fail)?;
+        let (id, encoding, stamp, index, path, missing_layout) = listed(row).map_err(&fail)?;
         let manifest = manifest(reader, &id, &stamp.manifest)?;
-        found.push(Source { id, path, manifest, index, encoding, stamp });
+        found.push(Source { id, path, manifest, index, encoding, missing_layout, stamp });
     }
     Ok(found)
 }
@@ -384,21 +408,24 @@ fn name(
     });
     let mut fields = labels.clone();
     fields.extend(deferral.iter().flatten());
-    let stored = match encoding.as_str() {
-        "json-v1" => Stored::Document,
-        "typed-v2" => {
-            Stored::Native(Layout::ready(reader.conn, id).map_err(&fail)?.ok_or(Reason::CollectionShape)?)
-        }
-        _ => return Err(Reason::CollectionShape),
+    enum Payload {
+        Current(Stored),
+        Legacy(legacy::Legacy),
+    }
+    let payload = if encoding == "typed-v1" {
+        Payload::Legacy(legacy::Legacy::open(reader, id, &fields)?)
+    } else {
+        Payload::Current(Stored::open(reader.conn, id, encoding).map_err(&fail)?.ok_or(Reason::CollectionShape)?)
+    };
+    let (source, columns, current) = match &payload {
+        Payload::Current(stored) => (stored.join(), stored.columns(&fields), stored.current()),
+        Payload::Legacy(legacy) => (legacy.source.clone(), legacy.columns.clone(), "i.row_version=q.row_version"),
     };
     let mut statement = reader
         .conn
         .prepare(&format!(
-            "SELECT i.row_id,i.item_key,i.row_version,i.payload_hash,i.natural_key,{},{} FROM {} \
+            "SELECT i.row_id,i.item_key,i.row_version,i.payload_hash,i.natural_key,{current},{columns} FROM {source} \
              WHERE i.collection_id=? AND i.row_id IN (SELECT value FROM json_each(?))",
-            stored.current(),
-            stored.columns(&fields),
-            stored.join()
         ))
         .map_err(&fail)?;
     let wanted = serde_json::to_string(rows).map_err(|_| Reason::StoreError)?;
@@ -412,10 +439,20 @@ fn name(
         if !canonical_uuid(&key) {
             return Err(Reason::PageUnported);
         }
-        let (version, payload): (i64, String) = (row.get(2).map_err(&fail)?, row.get(3).map_err(&fail)?);
-        let version = ["exomem-collection-row:v1", id, &key, &version.to_string(), &payload].join("\0");
-        let cells = stored.cells(row, 6, &fields, DECODED).map_err(&fault)?;
-        let value = |at: usize| cells.value(reader.conn, &memo, row, at, fields[at]).map_err(&fault);
+        let (version, payload_hash): (i64, String) = (row.get(2).map_err(&fail)?, row.get(3).map_err(&fail)?);
+        let named = ["exomem-collection-row:v1", id, &key, &version.to_string(), &payload_hash].join("\0");
+        enum Selected<'a> {
+            Current(Cells<'a>),
+            Legacy(Vec<J>),
+        }
+        let selected = match &payload {
+            Payload::Current(stored) => Selected::Current(stored.cells(row, 6, &fields, DECODED).map_err(fault)?),
+            Payload::Legacy(layout) => Selected::Legacy(layout.values(row, 6, &fields).map_err(fault)?),
+        };
+        let value = |at: usize| match &selected {
+            Selected::Current(cells) => cells.value(reader.conn, &memo, row, at, fields[at]).map_err(fault),
+            Selected::Legacy(values) => values.get(at).cloned().ok_or(Reason::PageUnported),
+        };
         let mut parts = Vec::new();
         for at in 0..labels.len() {
             parts.extend(text(&value(at)?)?);
@@ -432,8 +469,8 @@ fn name(
                 (holds(&until) && holds(&words)).then_some((until, words))
             }
         };
-        let id = part_id(&key, &sha256::hex_digest(version.as_bytes()));
-        names.insert(row.get(0).map_err(&fail)?, Named { title, id, deferral });
+        let id = part_id(&key, &sha256::hex_digest(named.as_bytes()));
+        names.insert(row.get(0).map_err(&fail)?, Named { title, id, key, version, deferral });
     }
     Ok(())
 }

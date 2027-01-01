@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from sqlite3 import Connection
 
-from . import held_fs, kbdir, reserved_paths, vault
+from . import bounded_yaml, held_fs, kbdir, reserved_paths, vault
 from .cli_ops import OpError
 
 RECORD_NAME = reserved_paths.RELAYOUT_RECORD_NAME
@@ -138,7 +138,7 @@ def _document(text: str | bytes | None) -> dict | None:
     if not text:
         return None
     try:
-        result = vault.yaml.safe_load(text)
+        result = bounded_yaml.safe_load(text)
     except vault.yaml.YAMLError:
         return None
     if (isinstance(result, dict) and result.get("schema_version") == _SCHEMA_VERSION

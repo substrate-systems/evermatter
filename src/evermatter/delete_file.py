@@ -82,9 +82,11 @@ class DeleteFileResult:
     inbound_ignored_count: int
     warnings: list[str]
     index: dict | None = None
+    stored_links: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return {
+            **self.stored_links,
             "path": self.path,
             "trash_path": self.trash_path,
             "trash_meta_path": self.trash_meta_path,
@@ -161,11 +163,12 @@ def delete_file(
     now: dt.datetime | None = None,
     validate_only: bool = False,
     expected_hash: str | None = None,
+    include_stored_links: bool = False,
     _fold: Placement | None = None,
 ) -> DeleteFileResult | DeleteFileValidation:
     with ExitStack() as originals_context:
         try:
-            return _delete_file_local(vault_root, path=path, confirm=confirm, force_orphan=force_orphan, force_superseded=force_superseded, allow_curated=allow_curated, expected_dead_inbound=expected_dead_inbound, today=today, now=now, validate_only=validate_only, expected_hash=expected_hash, originals_context=originals_context, _fold=_fold)
+            return _delete_file_local(vault_root, path=path, confirm=confirm, force_orphan=force_orphan, force_superseded=force_superseded, allow_curated=allow_curated, expected_dead_inbound=expected_dead_inbound, today=today, now=now, validate_only=validate_only, expected_hash=expected_hash, include_stored_links=include_stored_links, originals_context=originals_context, _fold=_fold)
         except originals.RetirementUnconfirmed as error:
             raise DeleteFileError(code=error.code, reason=error.reason) from error
 
@@ -183,6 +186,7 @@ def _delete_file_local(
     now: dt.datetime | None = None,
     validate_only: bool = False,
     expected_hash: str | None = None,
+    include_stored_links: bool = False,
     originals_context: ExitStack,
     _fold: Placement | None = None,
 ) -> DeleteFileResult | DeleteFileValidation:
@@ -433,7 +437,7 @@ def _delete_file_local(
             inbound_all.extend(
                 match
                 for match in find_inbound_wikilinks(
-                    vault_root, filing_path, target_has_no_file=filing is not None and filing_path == binary_rel
+                    vault_root, filing_path, visible=visible, target_has_no_file=filing is not None and filing_path == binary_rel
                 )
                 if visible is None or visible(match.path)
             )
@@ -589,6 +593,10 @@ def _delete_file_local(
     )
     if store_writer is not None:
         assert stored_check is not None
+        stored_links = (
+            _stored_links_before_delete(vault_root, filing_paths, original=binary_rel if filing is None else None)
+            if include_stored_links else {}
+        )
         if not stored_page:
             from .media_store import local_originals
 
@@ -598,7 +606,7 @@ def _delete_file_local(
         if _fold is not None:
             # Immediately before the move: the retained copy must still hold identical bytes.
             _fold.verify()
-        return _trash_in_store(
+        result = _trash_in_store(
             store_writer, vault_root, rel_path=source_rel, trash_rel=moved_trash_rel, meta_rel=meta_rel,
             metadata_bytes=metadata_bytes, judged_hash=catalog_before_hash or source_hash,
             linked_from=stored_check.bound,
@@ -608,6 +616,8 @@ def _delete_file_local(
             filing=None if filing is None else _StoreFiling(
                 rel_path, binary_rel, trash_rel, stored_checks[binary_rel].bound),
         )
+        result.stored_links = stored_links
+        return result
     log_plan = plan_log_entry(
         vault_root,
         date_iso=today_iso,
@@ -904,6 +914,27 @@ def _delete_file_local(
         warnings=warnings,
         index=index_feedback,
     )
+
+
+def _stored_links_before_delete(
+    vault_root: Path, paths: tuple[str, ...], *, original: str | None,
+) -> dict:
+    from . import unit_edges
+    from .governance import egress
+
+    with store_read.request_snapshot(vault_root):
+        if original is not None and not original.lower().endswith(".md"):
+            try:
+                companion = originals.bound_companion(
+                    vault_root, original, visible=egress.visible_page_filter(vault_root),
+                )
+            except (OSError, ValueError, reserved_paths.ReservedPathLeafError):
+                return {"stored_links_unchecked": unit_edges.PAGE_LINKS_UNCHECKED}
+            if companion is not None:
+                paths = (*paths, companion[0])
+        return unit_edges.page_links(
+            vault_root, paths, outgoing=False, follow_corrections=False,
+        ).fields()
 
 
 def _removed_graph(vault_root: Path, rel_path: str, writes) -> Callable | None:

@@ -17,7 +17,7 @@ Two shapes are removed, and nothing else:
 
 A short human password, a PIN or a card security code has no shape that
 tells it apart from other text, so it stays the agent's judgement, which the
-guidance covers: never keep one, and ask for a covered copy.
+guidance covers: keep one only when the person asks for it.
 
 The egress scrubber's high-entropy heuristic is left out on purpose: evidence
 often quotes hashes, serial numbers and identifiers, which that heuristic

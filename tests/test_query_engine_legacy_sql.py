@@ -70,7 +70,8 @@ def test_every_legacy_operator_has_its_parity_case():
 
 
 @pytest.mark.parametrize("aggregate", ["count", "min:count", "max:count", "sum:count", "avg:count",
-                                      "latest:title", "distinct:count", "group:count", "profile"])
+                                      "sum:title", "avg:title", "latest:title", "distinct:count", "group:count",
+                                      "profile"])
 def test_sql_reductions_and_envelopes_match_file_oracle(store, legacy_rows, aggregate):
     """Reducers must preserve ordered Python numerics, first-occurrence and profile/card output."""
     args = {"aggregate": aggregate}

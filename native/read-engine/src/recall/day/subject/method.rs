@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use serde_json::Value;
+
 use rusqlite::OptionalExtension;
 
 use super::super::super::text::unlinked;
@@ -10,32 +12,42 @@ use super::super::records::reach::identity;
 use super::entry::Most;
 use crate::json::J;
 use crate::protocol::{Reason, Record};
-use crate::read::present;
+use crate::read::{present, py_strip};
+use crate::skill;
+use crate::yaml::Y;
 
-/// `vault_skills.SKILL_FILE`.
-const SKILL: &str = "SKILL.md";
+/// `vault_skills.DISABLE_MODEL_INVOCATION`.
+const DISABLE_MODEL: &str = "disable-model-invocation";
+
+/// `vault_skills.USER_INVOCABLE`.
+const USER_INVOCABLE: &str = "user-invocable";
 
 /// The method as an entry shows it, and none for a page without a title. A name that is neither a memory reference nor
 /// the path of a stored page is one that Python looks up among every title and every earlier path: it is refused.
 pub fn shown(recall: &Recall, most: &Most, named: &str) -> Result<Option<(J, Record)>, Reason> {
+    let named = py_strip(named);
     let inner = named.strip_prefix("[[").and_then(|inner| inner.strip_suffix("]]")).unwrap_or(named);
-    let page = inner.split(['|', '#']).next().unwrap_or_default().trim_matches(crate::fold::is_space);
+    let page = py_strip(inner.split(['|', '#']).next().unwrap_or_default());
     if page.is_empty() {
         return Ok(None);
     }
     let path = match identity(page)? {
-        Some(id) => at(recall, &id)?.ok_or(Reason::NotPorted)?,
+        Some(id) => {
+            // The store is the identity census in this lane. An ambiguous ref may still have one visible owner.
+            let (mut owners, named) = recall.reader.owners(&id)?;
+            match (owners.len(), named) {
+                (0, false) => return Ok(None),
+                (1, _) => owners.pop_first().ok_or(Reason::NotPorted)?,
+                _ => return Err(Reason::NotPorted),
+            }
+        }
         None => stored(recall, page)?.ok_or(Reason::NotPorted)?,
     };
     if !path.ends_with(".md") || !recall.pages.speaks(&path)? {
         return Err(Reason::NotPorted);
     }
-    if path.rsplit('/').next() == Some(SKILL) {
-        let front = recall.reader.stored_frontmatter(&path)?.ok_or(Reason::PageUnported)?;
-        // Python leaves out a skill that is switched off, and reads the vault's own statuses to say so.
-        if !recall.states().live(front.get("status"))? {
-            return Err(Reason::NotPorted);
-        }
+    if switched_off(recall, &path)? {
+        return Ok(None);
     }
     let written = recall.pages.written_title(&path)?;
     let title = recall.pages.page(&path)?.title.clone();
@@ -62,6 +74,30 @@ pub fn shown(recall: &Recall, most: &Most, named: &str) -> Result<Option<(J, Rec
         }
     };
     Ok(Some((J::obj([("title", J::str(title)), ("read_ref", J::str(reference))]), record)))
+}
+
+/// `skill_block.identify` omits a recognised skill if its invocation keys or lifecycle switch it off.
+fn switched_off(recall: &Recall, path: &str) -> Result<bool, Reason> {
+    if !skill::is_file(path) || !recall.reader.state.loose_rule().authored(path) {
+        return Ok(false);
+    }
+    recall.pages.lacks_refused_keys(path)?;
+    if recall.reader.superseded(path)? {
+        return Err(Reason::PageUnported);
+    }
+    let page = recall.reader.page(path)?.ok_or(Reason::PageUnported)?;
+    let front = &page.frontmatter;
+    if skill::name(front)?.is_none() {
+        return Ok(false);
+    }
+    if matches!(front.get(DISABLE_MODEL), Some(Y::Bool(true))) && matches!(front.get(USER_INVOCABLE), Some(Y::Bool(false))) {
+        return Ok(true);
+    }
+    let status = match front.get("status") {
+        Some(Y::Str(status)) => Some(Value::String(status.clone())),
+        _ => None,
+    };
+    Ok(!recall.states().live(status.as_ref())?)
 }
 
 /// The one page with this identity (`_LinkProjector.page_with_identity`).
