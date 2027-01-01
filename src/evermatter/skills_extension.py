@@ -125,7 +125,7 @@ class _Held:
     """
 
     walk: tuple[Any, ...]
-    files: skill_files.FolderFiles | None
+    files: skill_files.FolderFiles
     served: _Served | None
 
 
@@ -298,21 +298,38 @@ def _catalogue_offer(root: Path, who: principal.RequestPrincipal) -> tuple[_Offe
     return offer, view
 
 
-def _trailer(root: Path, offer: _Offer, skill: _Skill, body: str, files: tuple[skill_files.FolderFile, ...]) -> str:
+def _trailer(
+    skill: _Skill, block: dict[str, Any], linked: list[str], files: tuple[skill_files.FolderFile, ...],
+    left_out: list[skill_files.FolderFile], *, exact: bool,
+) -> str:
     """The `skill` block of a read, as the delimited text that ends a served `SKILL.md`.
 
     A client reads this file and never calls `read_page`, so the follow text and the linked skills arrive here. The
     follow text is the one `skill_block` gives a page read. A linked skill is named only when this extension lists it,
     because the client reaches no other, and as "from this server" because the client chooses the server's key. An app
-    without a resource tool reaches the skill's `files` by their addresses (`file_path`).
+    without a resource tool reaches the skill's `files` by their addresses (`file_path`). Files that did not fit the extension's
+    limits are named with the reason, and the same page read opens a text one of them.
     """
-    block = skill_block.live(root, skill.path, body, caller=offer.view)
-    linked = [item["name"] for item in block["skills"] if item["name"] in offer.skills and item["name"] != skill.name]
     lines = [TRAILER_BEGIN, block["follow"]]
     if linked:
         lines.append("Skills this skill links: " + "; ".join(f"the skill `{name}` from this server" for name in linked) + ".")
     if files:
         lines.append(f"Without a resource tool, `read_page` opens a supporting text file by `{SCHEME}{skill.name}/<path>`.")
+    if "links_unchecked" in block:
+        lines.append(block["links_unchecked"])
+    if left_out:
+        named = "; ".join(f"`{file.path}`" for file in left_out[:skill_files.BLOCK_FILES])
+        more = len(left_out) - skill_files.BLOCK_FILES
+        lines.append(
+            "Not handed over with this skill, because its folder is too large: " + named
+            + (f"; and {more} more" if more > 0 else "")
+            + f". `read_page` opens a text file of them by `{SCHEME}{skill.name}/<path>`."
+        )
+    if not exact:
+        lines.append(
+            f"The skill's folder holds more than the {skill_files.SCAN_MAX} entries that were looked at, so further "
+            "files are not named here. List the folder itself to see them."
+        )
     lines.append(TRAILER_END)
     return "\n\n" + "\n".join(lines) + "\n"
 
@@ -324,23 +341,34 @@ def _build(root: Path, offer: _Offer, skill: _Skill, listed: skill_files.FolderF
     page = served.page
     if page.frontmatter.get("name") != skill.name or not isinstance(page.frontmatter.get("description"), str):
         return None
-    data = (page.head + "\n" + page.body + _trailer(root, offer, skill, page.body, listed.files)).encode("utf-8")
+    block = skill_block.live(root, skill.path, page.body, caller=offer.view)
+    linked = [item["name"] for item in block["skills"] if item["name"] in offer.skills and item["name"] != skill.name]
+    kept = list(zip(listed.files, served.digests, strict=True))
+    left_out = list(listed.left_out)
+    while True:
+        trailer = _trailer(skill, block, linked, tuple(file for file, _ in kept), left_out, exact=listed.exact)
+        data = (page.head + "\n" + page.body + trailer).encode("utf-8")
+        if len(data) + sum(size for _file, (_digest, size) in kept) <= skill_files.SERVED_MAX_BYTES:
+            break
+        if not kept:
+            return None
+        # The page itself takes room too, and a file's served bytes can differ from its stored size.
+        largest = max(kept, key=lambda item: item[1][1])
+        kept.remove(largest)
+        left_out = sorted([*left_out, largest[0]], key=lambda file: (file.path.lower(), file.path))
     resources = [{"uri": uri(skill.name), "digest": skill_serving.resource_digest(data), "size": len(data)}]
     resources += [
-        {"uri": uri(skill.name, file.path), "digest": digest, "size": size}
-        for file, (digest, size) in zip(listed.files, served.digests, strict=True)
+        {"uri": uri(skill.name, file.path), "digest": digest, "size": size} for file, (digest, size) in kept
     ]
-    if sum(resource["size"] for resource in resources) > skill_files.SERVED_MAX_BYTES:
-        return None
     return _Served(
         (skill.signature, offer.skillset), data, page.frontmatter, tuple(resources),
-        {file.path: (file, digest) for file, (digest, _size) in zip(listed.files, served.digests, strict=True)},
+        {file.path: (file, digest) for file, (digest, _size) in kept},
     )
 
 
 def _serve(root: Path, offer: _Offer, skills: list[_Skill]) -> dict[str, _Served | None]:
-    """Each skill as served, by name, or None for one that cannot be served whole: a manifest must list every file, so a
-    skill past the limits is not offered.
+    """Each skill as served, by name, or None for one whose page or listed files cannot be served exactly. A folder past
+    the limits is served in part, and its `SKILL.md` names the files left out.
 
     The offer keeps each answer, so a list, a get and the reads after them walk a folder once per offer. The skills an
     offer has not served yet are walked together and released in one egress pass (`_manifests`). A skill that this pass
@@ -394,31 +422,30 @@ def _manifests(root: Path, offer: _Offer, skills: list[_Skill]) -> dict[str, _Se
             stamps[skill.name] = prior.walk
         files = released[skill.path] if skill.path in moved else prior.files
         served = None
-        if files is not None:
-            reusable = prior is not None and prior.served is not None and prior.files == files
-            if reusable and prior.served.stamp == (skill.signature, offer.skillset):
-                served = prior.served
-            else:
-                try:
-                    served = _build(root, offer, skill, files)
-                except reserved_paths.ReservedPathLeafError:
-                    # The file changed during the read. Refresh this skill's walk and release once.
-                    refreshed = skill_files.walk_folders(root, [skill.path])
-                    if refreshed[skill.path].listed:
-                        stamps[skill.name] = (governance, refreshed[skill.path])
-                        files = skill_files.release_folders(root, refreshed, downloadable=downloadable)[skill.path]
-                        try:
-                            served = _build(root, offer, skill, files) if files is not None else None
-                        except reserved_paths.ReservedPathLeafError:
-                            served = None
-                    elif lasts and prior.served is not None:
-                        stamps[skill.name], files, served = prior.walk, prior.files, prior.served
-                    else:
-                        continue
-            if served is not None:
-                # The manifest must not promise a page the read refuses; the listing consult leaves no receipt.
-                if not downloadable(skill.path, snapshot=served.skill_md):
-                    served = None
+        reusable = prior is not None and prior.served is not None and prior.files == files
+        if reusable and prior.served.stamp == (skill.signature, offer.skillset):
+            served = prior.served
+        else:
+            try:
+                served = _build(root, offer, skill, files)
+            except reserved_paths.ReservedPathLeafError:
+                # The file changed during the read. Refresh this skill's walk and release once.
+                refreshed = skill_files.walk_folders(root, [skill.path])
+                if refreshed[skill.path].listed:
+                    stamps[skill.name] = (governance, refreshed[skill.path])
+                    files = skill_files.release_folders(root, refreshed, downloadable=downloadable)[skill.path]
+                    try:
+                        served = _build(root, offer, skill, files)
+                    except reserved_paths.ReservedPathLeafError:
+                        served = None
+                elif lasts and prior.served is not None:
+                    stamps[skill.name], files, served = prior.walk, prior.files, prior.served
+                else:
+                    continue
+        if served is not None:
+            # The manifest must not promise a page the read refuses; the listing consult leaves no receipt.
+            if not downloadable(skill.path, snapshot=served.skill_md):
+                served = None
         built[skill.name] = served
         with _LOCK:
             if len(_HELD) >= _CACHE_MAX:
@@ -464,7 +491,7 @@ def list_skills(root: Path, who: principal.RequestPrincipal, cursor: str | None)
         offer = None if offered is None else offered[0]
         names = [name for name in sorted(offer.skills) if name > after] if offer is not None else []
         page = names[:PAGE_SIZE]
-        # A page holds fewer entries than its size when a skill on it cannot be served whole; the cursor still moves past it.
+        # A page holds fewer entries than its size when a skill on it cannot be served exactly; the cursor still moves past it.
         served = _serve(root, offer, [offer.skills[name] for name in page]) if offer is not None else {}
         entries = [_entry(offer.skills[name], served[name]) for name in page if served[name] is not None]
     return {**_RESULT, "skills": entries, **({"nextCursor": _cursor(page[-1])} if len(names) > PAGE_SIZE else {})}

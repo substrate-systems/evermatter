@@ -254,7 +254,7 @@ def _folder_limits(root: Path, live: list[tuple[str, str]], behind: set[str]) ->
     """Folder findings and the estimated per-server count of skills this server lists.
 
     The per-server count leaves out the live skills the extension never lists for a name outside the format, a name
-    two skills share, a folder past its limits, or a page or file it cannot serve exactly. It still counts a skill that
+    two skills share, or a page or file it cannot serve exactly. It still counts a skill that
     egress would withhold: that needs each skill's egress verdict, which the audit does not compute, so the count may
     run high.
 
@@ -283,20 +283,18 @@ def _folder_limits(root: Path, live: list[tuple[str, str]], behind: set[str]) ->
             # A chunk of large skills sniffs many files, so the deadline is checked per skill as well.
             request_budget.checkpoint()
             listed = released[path]
-            if listed is None:
-                unlisted.add(path)
-                # A skill the extension's own limits already keep unlisted has no client limits to break.
+            if listed.left_out or not listed.exact:
                 found[LARGE_FOLDER].append(AuditFinding(
                     category=CATEGORY, severity="warn", path=path,
                     detail=(
                         f"The skill's folder passes the skills extension's limits of {skill_files.SERVED_MAX_FILES} "
                         f"files, SKILL.md included, and {skill_files.SERVED_MAX_BYTES // (1024 * 1024)} MiB, so a "
-                        "client that lists skills over MCP does not show it. Recall and read_page still offer it."
+                        "client that lists skills over MCP gets its SKILL.md without the largest files. Recall and "
+                        "read_page still offer the whole skill."
                     ),
                     proposed_fix="Move the files the skill does not need out of its folder.",
                     meta={"class": LARGE_FOLDER},
                 ))
-                continue
             try:
                 frontmatter = skill_serving.check_page(root, path)
             except reserved_paths.ReservedPathLeafError:

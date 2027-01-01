@@ -38,6 +38,8 @@ class FolderFiles(NamedTuple):
     omitted: int
     #: False when the walk stopped at `SCAN_MAX` entries, so `omitted` counts only what the walk reached.
     exact: bool
+    #: The omitted files themselves, in path order, for the listing that the skills extension serves.
+    left_out: tuple[FolderFile, ...] = ()
 
 
 class Walk(NamedTuple):
@@ -106,8 +108,10 @@ def walk_folders(root: Path, skill_paths: Iterable[str]) -> dict[str, Walk]:
 
 def release_folders(
     root: Path, walks: dict[str, Walk], *, downloadable: Callable[..., bool] | None = None,
-) -> dict[str, FolderFiles | None]:
+) -> dict[str, FolderFiles]:
     """The served files of each walked folder, after one egress pass over all of them.
+
+    A folder past the extension's limits serves its smallest files and names the others in `left_out`.
 
     The manifest's read hands over a file's complete bytes, so a file the caller's release does not
     reach FULL for is left out as well: the listing floor alone would advertise a file the read refuses.
@@ -130,7 +134,7 @@ def release_folders(
     return {
         path: _served(_files(
             walk._replace(files=tuple(file for file in walk.files if file.ref in disclosed)),
-            SERVED_MAX_FILES - 1,
+            SCAN_MAX,
         ))
         for path, walk in walks.items()
     }
@@ -173,10 +177,19 @@ def _files(walk: Walk, limit: int) -> FolderFiles:
     return FolderFiles(tuple(found[:limit]), max(len(found) - limit, 0), walk.exact)
 
 
-def _served(listed: FolderFiles) -> FolderFiles | None:
-    if listed.omitted or not listed.exact or sum(file.size for file in listed.files) > SERVED_MAX_BYTES:
-        return None
-    return listed
+def _served(listed: FolderFiles) -> FolderFiles:
+    """`listed` within the extension's limits: the smallest files fit first, so one large file costs no other its place."""
+    kept: set[str] = set()
+    room = SERVED_MAX_BYTES
+    for file in sorted(listed.files, key=lambda file: (file.size, file.path)):
+        if len(kept) >= SERVED_MAX_FILES - 1 or file.size > room:
+            break
+        kept.add(file.ref)
+        room -= file.size
+    left_out = tuple(file for file in listed.files if file.ref not in kept)
+    return FolderFiles(
+        tuple(file for file in listed.files if file.ref in kept), listed.omitted + len(left_out), listed.exact, left_out,
+    )
 
 
 def is_text(root: Path, file: FolderFile) -> bool:

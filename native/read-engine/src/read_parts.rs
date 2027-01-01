@@ -12,6 +12,8 @@ use crate::{sha256, units};
 
 // The activity log is shared by every page. Bound its scan independently of vault size.
 const LOG_BYTES: i64 = 128 * 1024;
+// The summaries that Python serves in one part (`page_log.PAGE_CHARS`). It serves a longer history with a continuation.
+const PAGE_CHARS: usize = 24_000;
 
 pub struct History {
     pub entries: J,
@@ -91,12 +93,14 @@ fn read_log(text: &str, title: &str, path: &str, check: impl Fn() -> Result<(), 
         r"^## \[(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}Z)?)\] ([\S&&[^\x1c-\x1f]]+) \| (.+)$"
     ).expect("activity log header"));
     let mut entries = Vec::new();
+    let mut chars = 0;
     let mut pending: Option<(Captures<'_>, usize)> = None;
     let mut start = 0;
     for line in text.split_inclusive('\n') {
         check()?;
         if let Some(found) = header.captures(line.strip_suffix('\n').unwrap_or(line)) {
             if let Some((previous, end)) = pending.take() {
+                chars += py_strip(&text[end..start]).chars().count();
                 entries.push(log_entry(previous, &text[end..start], path, &check)?);
             }
             if py_strip(found.get(3).expect("title capture").as_str()) == title {
@@ -106,7 +110,11 @@ fn read_log(text: &str, title: &str, path: &str, check: impl Fn() -> Result<(), 
         start += line.len();
     }
     if let Some((previous, end)) = pending {
+        chars += py_strip(&text[end..]).chars().count();
         entries.push(log_entry(previous, &text[end..], path, &check)?);
+    }
+    if entries.len() > 1 && chars > PAGE_CHARS {
+        return Err(Reason::HistoryUnported);
     }
     Ok(entries)
 }

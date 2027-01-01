@@ -7,11 +7,13 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import (
+    capabilities,
     context_pack,
     epistemic_graph,
     get_page,
     memory_refs,
     note_types,
+    page_log,
     source_corrections,
     vault,
 )
@@ -19,6 +21,9 @@ from . import find as find_module
 from .find_types import Hit, ParsedPage
 from .governance import egress
 from .graph_released import governed_reads
+
+#: The newest changes of each page that a context shows; a read of the page gives the rest.
+HISTORY_PER_PAGE = 10
 
 
 def assemble_context(
@@ -120,6 +125,7 @@ def assemble_context(
     provenance: list[dict[str, Any]] = []
     supersession: list[dict[str, Any]] = []
     history: dict[str, list[dict[str, str]]] = {}
+    keep_entries = egress.answered_entries(vault_root)
     truncation = list(pack.get("truncation", []))
     # Imported here: the readings reader loads the media stack, which a bare import must not.
     from . import media_readings
@@ -170,9 +176,18 @@ def assemble_context(
                 "superseded_by": named(page, "superseded_by"),
             }
         )
-        page_history = vault.read_log_entries(vault_root, page.rel_path)[:10]
+        page_history = vault.read_log_entries(vault_root, page.rel_path)
+        if keep_entries is not None:
+            page_history = keep_entries(page_history)
         if page_history:
-            history[page.rel_path] = page_history
+            history[page.rel_path] = page_history[:HISTORY_PER_PAGE]
+        if len(page_history) > HISTORY_PER_PAGE:
+            call = capabilities.active_call_text("read_memory", {"path": page.rel_path, "include_history": True})
+            truncation.append(f"history capped at {HISTORY_PER_PAGE} changes; {call} gives all of them")
+    if documents and page_log.has_archives(vault_root):
+        truncation.append(
+            "history holds recent changes only; a read of one page with its history also gives the archived ones"
+        )
     if graph is None:
         graph = _merge_graph_contexts(
             vault_root,

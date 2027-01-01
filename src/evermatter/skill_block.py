@@ -104,8 +104,15 @@ MODE_CHANGE = (
     "Set a field back to undo it. Never write the mode into the description."
 )
 
-#: A skill links a few steps' worth of other skills; the cap keeps a long page from costing a lookup per link.
-MAX_LINKS = 20
+#: How many links of one page are looked up one by one. A link to a skill that the catalogue holds costs no such lookup
+#: and is never cut; each other link costs file checks, so a page that holds thousands of them stays quick to read.
+MAX_LOOKUPS = 200
+
+#: What the block says when a page holds more links than are looked up one by one.
+LINKS_UNCHECKED = (
+    "{count} more links on this page were not looked up, so this list can miss a skill that they name. "
+    "Open such a link with read_page."
+)
 
 
 def lifecycle_class(basis: lifecycle_statuses.Basis, path: str, frontmatter: dict[str, Any]) -> str | None:
@@ -246,30 +253,28 @@ def live(
 
     `caller` is the view a request already built; left out, the view of the current request under `purpose`.
     """
-    skills = linked(root, path, body, caller=caller, purpose=purpose, basis=basis)
+    unchecked: dict[str, int] = {}
+    batch = linked_batch(root, {path: body}, caller=caller, purpose=purpose, basis=basis, unchecked=unchecked)
+    skills = [item for _path, item in batch[path]]
     explicit = any(item.get("mode") == vault_skills.MODE_EXPLICIT_ONLY for item in skills)
-    return {"follow": f"{FOLLOW} {LINKED_EXPLICIT_ONLY}" if explicit else FOLLOW, "skills": skills}
-
-
-def linked(
-    root: Path, path: str, body: str, *, caller: context_views.CallerView | None = None, purpose: str | None = None,
-    basis: lifecycle_statuses.Basis | None = None,
-) -> list[dict[str, str]]:
-    """The live skills `body` links, by name and ref, for the caller; see `linked_batch` for the rules."""
-    batch = linked_batch(root, {path: body}, caller=caller, purpose=purpose, basis=basis)
-    return [item for _path, item in batch[path]]
+    block: dict[str, Any] = {"follow": f"{FOLLOW} {LINKED_EXPLICIT_ONLY}" if explicit else FOLLOW, "skills": skills}
+    if unchecked.get(path):
+        block["links_unchecked"] = LINKS_UNCHECKED.format(count=unchecked[path])
+    return block
 
 
 def linked_batch(
     root: Path, bodies: Mapping[str, str], *, caller: context_views.CallerView | None = None,
     purpose: str | None = None, basis: lifecycle_statuses.Basis | None = None,
+    unchecked: dict[str, int] | None = None,
 ) -> dict[str, list[tuple[str, dict[str, str]]]]:
     """For each page path and body of `bodies`, the live skills the body links as `(path, {name, ref})` pairs.
 
     An explicit-only skill's item also carries `mode`, so a skill offered on its own cannot pass it off as a step.
 
-    At most `MAX_LINKS` distinct links of a body are resolved; a path to a file that is not a skill page costs no
-    lookup. A link the caller may not read, a link that egress withholds as a unit, a page that is no skill and a
+    Every link that the catalogue answers is resolved, and at most `MAX_LOOKUPS` of the other distinct links of a
+    body; `unchecked` receives the number left, by page path. A path to a file that is not a skill page costs no
+    lookup and is not counted. A link the caller may not read, a link that egress withholds as a unit, a page that is no skill and a
     switched-off skill are all left out.
 
     A link that names a skill page by its exact path is read from the catalogue's current row, and the rows of every
@@ -288,9 +293,13 @@ def linked_batch(
     for path, pages in targets.items():
         seen = {path}
         found[path] = []
+        lookups = 0
         for target in pages:
             hit = known.get(target)
             if hit is None:
+                lookups += 1
+                if lookups > MAX_LOOKUPS:
+                    continue
                 basis = basis or lifecycle_statuses.Basis(root)
                 hit = _read(root, target, seen, view, basis)
             if hit is None:
@@ -304,6 +313,8 @@ def linked_batch(
                 if skill_mode == vault_skills.MODE_EXPLICIT_ONLY:
                     item["mode"] = skill_mode
                 found[path].append((resolved, item))
+        if unchecked is not None and lookups > MAX_LOOKUPS:
+            unchecked[path] = lookups - MAX_LOOKUPS
     if not view.restricted:
         # A caller that nothing can be withheld from (the owner with unrestricted content access) needs no unit decision.
         return found
@@ -322,11 +333,11 @@ def linked_batch(
 
 
 def _targets(body: str) -> list[str]:
-    """The links of `body` that may name a skill page, at most `MAX_LINKS` of them."""
+    """The links of `body` that may name a skill page."""
     if "[[" not in body:
         return []
     # A path to any other file is no skill, so it costs no lookup; a bare title may name a skill page, so it does.
-    return [page for page in vault_skills.linked_pages(body) if "/" not in page or vault_skills.names_skill_file(page)][:MAX_LINKS]
+    return [page for page in vault_skills.linked_pages(body) if "/" not in page or vault_skills.names_skill_file(page)]
 
 
 def _catalogued(root: Path, targets: list[str]) -> dict[str, tuple[str, str, str | None, str]]:

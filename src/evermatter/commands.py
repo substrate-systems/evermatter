@@ -160,6 +160,7 @@ from . import observe_memory as observe_memory_module
 from . import ocr_facts as ocr_facts_module
 from . import overview as overview_module
 from . import page_ids as page_ids_module
+from . import page_log as page_log_module
 from . import page_names as page_names_module
 from . import picture_pointers as picture_pointers_module
 from . import plan_memory as plan_memory_module
@@ -792,6 +793,8 @@ class GetResponse(_LifeDateRead):
     body_truncated: NotRequired[bool]
     body_chars: NotRequired[int]
     history: NotRequired[list[dict[str, Any]]]
+    history_note: NotRequired[str]
+    history_more: NotRequired[str]
     links: NotRequired[dict[str, Any]]
 
 
@@ -5351,6 +5354,22 @@ def _retired_item(vault_root: Path, path: str) -> dict | None:
     return aliases.read_named(vault_root, path)
 
 
+def _history_fields(path: str, changes: Any, shown: list, *, restricted: bool) -> dict[str, str]:
+    """What a read adds beside `history` when the page has older changes, or when a part of the log was unreadable."""
+    since = changes.since
+    if restricted:
+        # The date of a log file that names no page of this caller would tell of changes that it may not see.
+        since = shown[-1]["date"] if shown else None
+    call = None if changes.more is None else capabilities_module.active_call_text(
+        "read_memory", {"path": path, "include_history": True, "continuation": changes.more},
+    )
+    note = page_log_module.note(changes, call, since=since)
+    return {
+        **({"history_note": note} if note else {}),
+        **({"history_more": changes.more} if changes.more else {}),
+    }
+
+
 def op_get(
     vault_root: Path,
     path: str,
@@ -5428,6 +5447,17 @@ def op_get(
         NOT_FOUND (no such file); UNREADABLE (parse failure);
         SECRET_BLOCKED (opt-in raw content contains protected material).
     """
+    return _get_page(
+        vault_root, path, frontmatter_only=frontmatter_only, include_history=include_history, links=links,
+        include_raw=include_raw, max_body_chars=max_body_chars, follow_corrections=follow_corrections,
+    )
+
+
+def _get_page(
+    vault_root: Path, path: str, *, frontmatter_only: bool, include_history: bool, links: bool, include_raw: bool,
+    max_body_chars: int | None, follow_corrections: bool, history_more: str | None = None,
+) -> GetResponse:
+    """`op_get`'s body. `history_more` reads the next part of the page's history in place of the first."""
     with (
         call_spans_module.meter(
             "pending_custody_unknown", "pending_identity_unknown",
@@ -5487,11 +5517,19 @@ def op_get(
         include_history=include_history,
     )
     working_set_heat_module.note_selection(vault_root, [out["path"]], "read")
+    changes: page_log_module.Changes | None = None
+    stale: page_log_module.StaleToken | None = None
     if include_history:
         with call_spans_module.span("read.history", {}) as measured:
-            out["history"] = vault.read_log_entries(vault_root, out["path"])
+            try:
+                changes = page_log_module.read(
+                    vault_root, out["path"], more=history_more, keep=egress_module.answered_entries(vault_root),
+                )
+            except page_log_module.StaleToken as error:
+                stale = error  # the token can be that of the page that this one leads to below
+            out["history"] = [] if changes is None else changes.entries
             if measured is not None:
-                measured["entries"] = len(out["history"] or [])
+                measured["entries"] = len(out["history"])
     if links:
         with call_spans_module.span("read.links", {}) as measured:
             out["links"] = _link_summary(vault_root, out.get("path", ""), out.get("body", ""))
@@ -5531,6 +5569,8 @@ def op_get(
         # attaching one would reintroduce exactly the identifier the notice
         # withholds.
         return out
+    if changes is not None and isinstance(out.get("history"), list):
+        out.update(_history_fields(out["path"], changes, out["history"], restricted=restricted))
     if max_body_chars is not None and not frontmatter_only and "body" in out:
         max_body_chars = min(max_body_chars, 12000)
         body = str(out.get("body", ""))
@@ -5571,10 +5611,10 @@ def op_get(
         try:
             if source_corrections.has_correction(vault_root, result.frontmatter):
                 resolution = source_corrections.resolve_current(vault_root, result.path)
-                current = op_get(
+                current = _get_page(
                     vault_root, path=resolution.selected_path, frontmatter_only=frontmatter_only,
                     include_history=include_history, links=links, include_raw=include_raw,
-                    max_body_chars=max_body_chars, follow_corrections=False,
+                    max_body_chars=max_body_chars, follow_corrections=False, history_more=history_more,
                 )
                 current["source_resolution"] = resolution.as_dict()
                 return current
@@ -5590,10 +5630,10 @@ def op_get(
                 resolution = canonicity.true_original(view.connection, result.path)
             if resolution is not None:
                 try:
-                    current = op_get(
+                    current = _get_page(
                         vault_root, path=resolution.original_path, frontmatter_only=frontmatter_only,
                         include_history=include_history, links=links, include_raw=include_raw,
-                        max_body_chars=max_body_chars, follow_corrections=True,
+                        max_body_chars=max_body_chars, follow_corrections=True, history_more=history_more,
                     )
                 except ValueError as error:
                     if not str(error).startswith("NOT_FOUND:"):
@@ -5601,6 +5641,8 @@ def op_get(
                 else:
                     current["canonicity_resolution"] = resolution.as_dict()
                     return current
+    if stale is not None:
+        raise context_views_module.invalid_continuation() from stale
     out = _attach_memory_ref(vault_root, out, str(out["path"]), snapshot_ref=snapshot_ref)
     if "ref" in out and not frontmatter_only:
         out.update(get_page_module.approval_fields(
@@ -10892,6 +10934,11 @@ def read_memory_stored(
                 relationship_after=relationship_after,
                 expand_embeds=expand_embeds,
             )
+    if include_history and page_log_module.is_token(continuation):
+        if (unit_ref is not None or frontmatter_only or links or include_raw or offset is not None or units
+                or expand_embeds or history_continuation is not None):
+            raise context_views_module.invalid_continuation()
+        return _history_continuation(vault_root, path, continuation, follow_corrections=follow_corrections)
     if continuation is not None:
         return _cited_by_continuation(
             vault_root, path, continuation,
@@ -11220,6 +11267,19 @@ def _with_cited_by(vault_root: Path, result: dict, *, frontmatter_only: bool) ->
         log.debug("page citations: page read citations unavailable", exc_info=True)
         cited_by = {"state": "unavailable"}
     return {**result, "cited_by": cited_by}
+
+
+def _history_continuation(vault_root: Path, page: str, token: str, *, follow_corrections: bool) -> dict:
+    """The next part of a page's history, without the page. The page is found and released as a read of it is, so a
+    page that the caller may not read gives the same refusal here."""
+    read = _get_page(
+        vault_root, _source_of_part(vault_root, _resolve_read_page(vault_root, page)), frontmatter_only=True,
+        include_history=True, links=False, include_raw=False, max_body_chars=None,
+        follow_corrections=follow_corrections, history_more=token,
+    )
+    if "history" not in read:
+        raise context_views_module.invalid_continuation()
+    return {key: value for key, value in read.items() if key == "history" or key.startswith("history_")}
 
 
 def _cited_by_continuation(vault_root: Path, page: str, token: str, *, conflicting: bool) -> dict:

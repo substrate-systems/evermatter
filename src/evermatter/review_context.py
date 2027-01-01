@@ -10,12 +10,14 @@ from typing import Any
 from . import (
     access,
     attention,
+    capabilities,
     context_refs,
     epistemic_graph,
     evolution,
     get_page,
     memory_refs,
     originals,
+    page_log,
     reserved_paths,
     source_corrections,
     vault,
@@ -177,11 +179,10 @@ def assemble(
         page_result.path,
         limit=limits["max_history"],
     )
-    if history["truncated"]:
-        truncation.append(
-            f"history capped at {limits['max_history']} "
-            f"({history['truncated']} more not shown)"
-        )
+    if history["truncated"] or "note" in history:
+        whole = capabilities.active_call_text("read_memory", {"path": page_result.path, "include_history": True})
+        left = f"{history['truncated']} more not shown" if history["truncated"] else "older changes not searched"
+        truncation.append(f"history capped at {limits['max_history']} ({left}; {whole} reads it from the start)")
     evolution_section = _evolution_section(
         vault_root,
         parsed,
@@ -542,14 +543,20 @@ def _held(vault_root: Path, path: str) -> bool:
 
 
 def _history_section(vault_root: Path, path: str, *, limit: int) -> dict[str, Any]:
-    rows = vault.read_log_entries(vault_root, path)
+    # Entries that the caller may not see go before the count, so `total` and `truncated` tell of none.
+    changes = page_log.read(vault_root, path, keep=egress.answered_entries(vault_root))
+    rows = changes.entries
     shown = rows[:limit] if limit > 0 else []
+    note = "The total counts only the changes read so far; the page can have older ones." if changes.more else (
+        "A part of the change log could not be read, so some changes can be missing here." if changes.unread else None
+    )
     return {
         "available": True,
         "items": shown,
         "shown": len(shown),
         "total": len(rows),
         "truncated": len(rows) - len(shown),
+        **({"note": note} if note else {}),
     }
 
 

@@ -28,7 +28,7 @@ import os
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
-from . import access, context_pack, get_page, lifecycle_statuses, page_lineage, source_corrections
+from . import access, context_pack, get_page, lifecycle_statuses, page_lineage, page_log, source_corrections
 from . import find as find_module
 from . import vault as vault_module
 from .find import Hit, ParsedPage
@@ -201,6 +201,31 @@ def _transition_reason(
     return None, None
 
 
+#: How long one answer reads the archives of the log for reasons that the live log lacks.
+_ARCHIVE_SECONDS = 0.5
+
+
+class _Log:
+    """The change log of one answer, read once: the live log, and its archives only for a reason that it lacks."""
+
+    def __init__(self, vault_root: Path) -> None:
+        self._root = vault_root
+        self._live: list[dict[str, str]] | None = None
+        self._whole: list[dict[str, str]] | None = None
+
+    def reason(
+        self, new_page: ParsedPage, old_page: ParsedPage, stands: Callable[[str], bool]
+    ) -> tuple[str | None, str | None]:
+        if self._live is None:
+            self._live = vault_module.read_log(self._root)
+        found = _transition_reason(self._live, new_page, old_page, stands)
+        if found[0] is not None:
+            return found
+        if self._whole is None:
+            self._whole = page_log.everything(self._root, max_seconds=_ARCHIVE_SECONDS)
+        return _transition_reason(self._whole, new_page, old_page, stands) if len(self._whole) > len(self._live) else found
+
+
 def _build_timeline(
     vault_root: Path,
     ordered: list[ParsedPage],
@@ -208,6 +233,7 @@ def _build_timeline(
     anchor: str,
     max_versions: int,
     keep: Keep = None,
+    log: _Log,
 ) -> tuple[dict, int]:
     """Assemble one chain's timeline dict; returns (timeline, dropped_versions)."""
     dropped = 0
@@ -217,16 +243,13 @@ def _build_timeline(
         shown = ordered[-max_versions:]  # keep the most recent versions (head matters most)
 
     versions: list[dict] = []
-    log: list[dict[str, str]] | None = None  # read once, and only for a page that was replaced
     for page in shown:
         transition = None
         if page.superseded_by:
             succ = _load_link(vault_root, page.superseded_by[0], keep)
             if succ is not None:
-                if log is None:
-                    log = vault_module.read_log(vault_root)
-                reason, tdate = _transition_reason(
-                    log, succ, page, lambda path: bool(path) and _load_link(vault_root, f"[[{path}]]") is not None)
+                reason, tdate = log.reason(
+                    succ, page, lambda path: bool(path) and _load_link(vault_root, f"[[{path}]]") is not None)
                 transition = {
                     "reason": reason, "date": tdate, "replaced_by": {"path": succ.rel_path, "title": succ.title},
                 }
@@ -275,6 +298,7 @@ def build_timelines(
     max_versions = _int_env(max_versions, "EVERMATTER_EVOLUTION_MAX_VERSIONS", _DEFAULT_MAX_VERSIONS)
 
     seen_heads: set[str] = set()
+    log = _Log(vault_root)
     built: list[tuple[dict, int]] = []  # (timeline, dropped_versions)
     for hit in hits:
         if keep is not None and not keep(hit.path):
@@ -291,7 +315,7 @@ def build_timelines(
             continue  # nothing replaced, as far as this page tells; an older page may still link to it
         seen_heads.add(head)
         built.append(_build_timeline(
-            vault_root, ordered, anchor=page.rel_path, max_versions=max_versions, keep=keep
+            vault_root, ordered, anchor=page.rel_path, max_versions=max_versions, keep=keep, log=log,
         ))
 
     # Apply the chains cap FIRST, so per-timeline version-truncation notes below can only
@@ -418,6 +442,7 @@ def evolution_for_page(
         anchor=canonical_path,
         max_versions=resolved_max,
         keep=keep,
+        log=_Log(vault_root),
     )
     truncation = []
     if dropped:

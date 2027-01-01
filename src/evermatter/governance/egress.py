@@ -12969,6 +12969,23 @@ def _view_gate(vault_root: Path, *, principal: RequestPrincipal | None, purpose:
     return gate
 
 
+def answered_entries(vault_root: Path) -> Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None:
+    """The entries of a page's history that name no page withheld from the caller, or None when none can be.
+
+    A page read drops the same ones from the list it serves. A reader that serves a history in parts drops them first,
+    so the length of a part never tells of them.
+    """
+    gate = _view_gate(vault_root, principal=None, purpose=None)
+    if not gate.judges_view():
+        return None
+
+    def keep(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        gate.prepare_text(_artifact_texts(entries, True))
+        return [entry for entry in entries if not gate.names_unanswered(entry)]
+
+    return keep
+
+
 def page_lines_by_view(vault_root: Path, path: str, lines: list[str]) -> list[str]:
     """Lines of the stored page `path` as a restricted caller reads them in the page.
 

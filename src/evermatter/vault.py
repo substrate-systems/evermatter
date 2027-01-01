@@ -14582,19 +14582,31 @@ def read_log_entries(vault_root: Path, rel_path_no_ext: str) -> list[dict[str, s
 
 
 def read_log(vault_root: Path) -> list[dict[str, str]]:
-    """Return every change entry of `log.md`, newest first, each with the `title` that it stands under."""
+    """Return every change entry of `log.md`, newest first, each with the `title` that it stands under.
+
+    Older entries stand in the archives that rotation writes (`page_log` reads on into them).
+    """
+    text = log_text(vault_root)
+    return [] if text is None else log_entries(text)
+
+
+def log_text(vault_root: Path) -> str | None:
+    """The live `log.md` with universal newlines, or None when the vault has none."""
     from .vault_store import read as store_read
 
     log_file = kb_root(vault_root) / "log.md"
     if not store_read.page_exists(vault_root, relative_posix(log_file, vault_root)):
-        return []
+        return None
     raw = store_read.owned_bytes(vault_root, relative_posix(log_file, vault_root))
     # Preserve Path.read_text's universal-newline handling for stored log bytes.
-    text = (
+    return (
         io.StringIO(raw.decode("utf-8"), newline=None).read()
         if raw is not None else log_file.read_text(encoding="utf-8")
     )
 
+
+def log_entries(text: str) -> list[dict[str, str]]:
+    """Every change entry of one log file's text, in file order, which is newest first."""
     matches = list(_LOG_ENTRY_HEADER_RE.finditer(text))
     entries: list[dict[str, str]] = []
     for i, m in enumerate(matches):
