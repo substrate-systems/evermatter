@@ -51,7 +51,8 @@ def _names(value: Any, at: tuple[str, ...] = (), *, literal: bool = False) -> It
             if isinstance(child, str) and egress._matches_project_anchor_shape(child) and (  # noqa: SLF001
                     field in (("map", "items"), ("turn_slice", "items")) and key == "ref"
                     and value.get("kind") == context_views.KIND_ANCHOR and not value.get("path")
-                    or (*field, key) == ("relevant_due_refs", "anchor")):
+                    or (*field, key) == ("relevant_due_refs", "anchor")
+                    or (*field, key) == ("relevant_due_more", "items", "anchor")):
                 continue  # a project, which has no page of its own
             if key == "ref" and reply_judge.is_save_reference(
                 "$" + "".join(part if part == "[]" else f".{part}" for part in at), child,

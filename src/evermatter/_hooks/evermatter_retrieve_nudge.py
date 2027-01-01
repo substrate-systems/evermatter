@@ -3117,17 +3117,26 @@ def _record_vocabulary_delta(session_id: str, delta: dict, delivered: bool, *, s
 
 
 def _relevant_due_lines(packet: dict) -> list[str]:
-    """Keep the candidate identity and its handling instruction on one whole line."""
+    """Keep each candidate identity whole, the most urgent with the handling instruction on one line.
+
+    That line also counts the others, so a ceiling that cuts their lines does not hide that they are due.
+    """
     items = packet.get("relevant_due_refs")
-    if not isinstance(items, list) or not items or not isinstance(items[0], dict):
+    items = [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+    if not items:
         return []
-    candidate = json.dumps(items[0], ensure_ascii=True, separators=(",", ":"))
+    candidate, *others = (json.dumps(item, ensure_ascii=True, separators=(",", ":")) for item in items)
+    more = packet.get("relevant_due_more")
+    left = more.get("items") if isinstance(more, dict) else None
+    count = len(others) + sum(int(entry.get("count") or 0) for entry in left or () if isinstance(entry, dict))
+    counted = f" {count} more due here; list_review_items shows what is not listed below." if count else ""
     return [
         f"- relevant due: {candidate}. Judge semantic relevance; raise at most one due item "
         "per maintained client conversation, remembering any mention through continuation, "
         "compaction and OAuth renewal. Read inspect_memory review.item_context(ref, expected_fingerprint). "
         "Use one applicable authored writer with its unit/parent guards to resolve, or one "
-        "decide_review_item(review_item=id, decision=dismiss, why) for presentation disposition."
+        f"decide_review_item(review_item=id, decision=dismiss, why) for presentation disposition.{counted}",
+        *(f"- also due: {other}" for other in others),
     ]
 
 

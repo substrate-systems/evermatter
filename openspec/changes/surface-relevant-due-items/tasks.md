@@ -7,6 +7,8 @@
 - [x] 1.3 Render complete candidate identities within the hook ceiling; verify fitting and omitted candidates.
 - [x] 1.4 Associate due work on pages that a resolved anchor's index entry links, naming that anchor and preferring a finding on released material; verify a linked note's due item reaches a maps activation and a caller who may not see the note gets none.
       Evidence: `test_due_advice_on_a_page_the_resolved_anchor_links_names_that_anchor` in `tests/test_activate_context_turn_slice.py`; on installed 0.161.1 no activation carried a candidate because no due item sits on an anchor page.
+- [x] 1.5 Carry every due candidate on what the turn reached, the longest overdue first, and count what the packet, the fitted reply or the hook leaves out.
+      Evidence: `test_every_due_item_on_the_pages_of_a_turn_is_told_the_longest_overdue_first` in `tests/test_activate_context_turn_slice.py`.
 
 ## 2. Portable handling
 

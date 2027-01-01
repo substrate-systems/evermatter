@@ -71,7 +71,7 @@ The advisory SHALL be emitted only while the resolved delegation envelope permit
 
 ### Requirement: Only bootstrap carries the due-state block
 
-Only the bootstrap payload SHALL carry the `due_state` block: per-category open counts and a bounded list of top item references drawn from the maintained projection for the requesting audience. No search reply and no mutating response, at any `response_detail`, SHALL carry it, so a reply never tells the agent about review work unrelated to its call; the review queue serves the same items on request. The block SHALL follow the established advisory posture: bounded in size, never a key a client branches on, and absent — never null or empty — when there is nothing to report. A recall packet MAY name at most one due item that sits on material the packet returned, as `relevant_due_refs`. Tool input schemas SHALL NOT change.
+Only the bootstrap payload SHALL carry the `due_state` block: per-category open counts and a bounded list of top item references drawn from the maintained projection for the requesting audience. No search reply and no mutating response, at any `response_detail`, SHALL carry it, so a reply never tells the agent about review work unrelated to its call; the review queue serves the same items on request. The block SHALL follow the established advisory posture: bounded in size, never a key a client branches on, and absent — never null or empty — when there is nothing to report. A recall packet MAY name the due items that sit on material the packet returned, as `relevant_due_refs`, and count the ones it leaves out, as `relevant_due_more`. Tool input schemas SHALL NOT change.
 
 #### Scenario: A write reply never carries the block
 
@@ -168,7 +168,7 @@ The default `search_memory` reply SHALL be an object that leads with `user_summa
 
 **Reason**: Write and search replies carry no due-state block. The block described review work unrelated to the call, which the agent could neither act on nor pass to its next call. "Only bootstrap carries the due-state block" replaces it.
 
-**Migration**: Read the counts from `bootstrap` or `review_memory`. A recall packet names the one due item that fits its turn as `relevant_due_refs`.
+**Migration**: Read the counts from `bootstrap` or `review_memory`. A recall packet names the due items on what its turn reached as `relevant_due_refs`.
 
 ### Requirement: Operation leaves are due-state carriers
 

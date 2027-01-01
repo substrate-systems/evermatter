@@ -81,6 +81,7 @@ import copy
 import datetime as dt
 import functools
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -4707,13 +4708,41 @@ def _lead_neighbourhoods(vault_root: Path, leads: Iterable[tuple[str, str]]) -> 
     return associated
 
 
+#: The packet's due items, and what it says of the ones that it does not carry.
+RELEVANT_DUE, RELEVANT_DUE_MORE = "relevant_due_refs", "relevant_due_more"
+#: How many due items one packet carries. It only stops a runaway: the packet counts what is past it.
+RELEVANT_DUE_MAX = 12
+
+
+def more_due(*parts: Iterable[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """What a packet says of the due items that it does not carry, or None where it carries all.
+
+    Each part lists such items, or the `items` of an earlier block. A count stands beside the released
+    material that it belongs to, so that it can leave with that material (`filter_relevant_refs`).
+    """
+    counts: dict[tuple[str, str], int] = {}
+    for item in itertools.chain.from_iterable(parts):
+        key = (str(item["anchor"]), str(item["category"]))
+        counts[key] = counts.get(key, 0) + int(item.get("count", 1))
+    if not counts:
+        return None
+    total = sum(counts.values())
+    categories = json.dumps(sorted({category for _, category in counts}))
+    return {
+        "say": f"{total} more due item{'s' * (total > 1)} on what this message reached: "
+               f"list_review_items with categories {categories} shows {'them' if total > 1 else 'it'}.",
+        "items": [{"anchor": anchor, "category": category, "count": count}
+                  for (anchor, category), count in counts.items()],
+    }
+
+
 def for_activation(
     vault_root: Path, packet: dict[str, Any], *, purpose: str | None = None,
 ) -> None:
-    """Associate one existing due finding with current material, without recovery.
+    """Associate the existing due findings with current material, the longest overdue first, without recovery.
 
-    The finding may sit on released material or on a page a resolved anchor links;
-    the candidate names that anchor, and a finding on released material comes first.
+    A finding may sit on released material or on a page a resolved anchor links;
+    the candidate then names that anchor.
     """
     leads = _resolved_leads(packet)
     if not leads:
@@ -4738,35 +4767,38 @@ def for_activation(
     if budget is not None and budget.remaining() <= 0:
         budget.note_truncated("working_set.relevant_due")
         return
-    for material in (direct, associated):
-        for row in rows:
-            anchor = material.get(str(row.get("path") or ""))
-            if anchor:
-                # review_ids reaches the public tool table; keep this import local.
-                from . import review_ids
+    # review_ids reaches the public tool table; keep this import local.
+    from . import review_ids
 
-                packet["relevant_due_refs"] = [{
-                    "ref": row["ref"], "fingerprint": row["fingerprint"],
-                    "id": review_ids.item_id(row),
-                    "category": row["category"], "due_since": row["due_since"], "anchor": anchor,
-                }]
-                return
+    due = [
+        {
+            "ref": row["ref"], "fingerprint": row["fingerprint"],
+            "id": review_ids.item_id(row),
+            "category": row["category"], "due_since": row["due_since"], "anchor": associated[row["path"]],
+        }
+        for row in rows if row.get("path") in associated
+    ]
+    if due:
+        packet[RELEVANT_DUE] = due[:RELEVANT_DUE_MAX]
+    if more := more_due(due[RELEVANT_DUE_MAX:]):
+        packet[RELEVANT_DUE_MORE] = more
 
 
 def filter_relevant_refs(packet: dict[str, Any]) -> dict[str, Any]:
     """Withdraw advice whose exact released material disappeared at final egress."""
-    if "relevant_due_refs" not in packet:
+    if RELEVANT_DUE not in packet:
         return packet
     # A candidate names a released anchor or an already served parent.
     material = frozenset(relevant_material(packet).values()) | {ref for _, ref in _resolved_leads(packet)}
-    kept = [
-        item for item in packet["relevant_due_refs"]
-        if isinstance(item, Mapping) and item.get("anchor") in material
-    ][:1]
+    def released(items: Iterable[Any]) -> list[Mapping[str, Any]]:
+        return [item for item in items if isinstance(item, Mapping) and item.get("anchor") in material]
+
+    kept = released(packet.pop(RELEVANT_DUE))
+    more = more_due(released((packet.pop(RELEVANT_DUE_MORE, None) or {}).get("items") or ()))
     if kept:
-        packet["relevant_due_refs"] = kept
-    else:
-        packet.pop("relevant_due_refs", None)
+        packet[RELEVANT_DUE] = kept
+    if more:
+        packet[RELEVANT_DUE_MORE] = more
     return packet
 
 

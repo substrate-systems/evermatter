@@ -27,6 +27,7 @@ from . import (
     capabilities,
     context_catalogue,
     domain_profiles,
+    due_state,
     prominence,
     read_next_action,
     recall_summary,
@@ -301,7 +302,8 @@ class _Cutting:
         self.carry = carry
         self.own = _own_skills(packet, turn, own_chars) if "skills" in uncut else []
         # Only blocks that the reply carries: one that the projection already left out is not a cut.
-        self.named = [name for name in uncut if name in packet and name not in _STATUS]
+        # What is said of the due items that the packet lacks belongs to the block of those that it has.
+        self.named = [name for name in uncut if name in packet and name not in _STATUS and name != due_state.RELEVANT_DUE_MORE]
         #: The forms of each block that shortens by form, the shortest first: the policy's shortest is status.
         rest = _POLICY_REST if policy_in_full else ""
         self.forms = {name: forms for name in self.named if (forms := _forms(name, packet[name], rest))}
@@ -610,6 +612,12 @@ class _Cutting:
             kept = self._kept(name, value, levels, form)
             if kept is not None or value is None:
                 trimmed[name] = kept
+        if (shown := levels.get(due_state.RELEVANT_DUE)) is not None and shown < self.full[due_state.RELEVANT_DUE]:
+            # The due items that stay say how many more there are. Where none stays, `omitted` names the block.
+            told = trimmed.pop(due_state.RELEVANT_DUE_MORE, None) or {}
+            if shown:
+                trimmed[due_state.RELEVANT_DUE_MORE] = due_state.more_due(
+                    self.packet[due_state.RELEVANT_DUE][shown:], told.get("items") or ())
         if trimmed.get("agenda") is not self.packet.get("agenda"):
             cut.append("agenda")
         appended = {key: value for key, value in self.appended.items() if not (key == "update_notice" and form == _SHORT)}

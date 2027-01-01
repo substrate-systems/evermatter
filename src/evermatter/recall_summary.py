@@ -143,6 +143,8 @@ TOP_LEVEL_KEEP = frozenset(
         "domain_profiles",
         "domain_registers",
         "relevant_due_refs",
+        # How many due items the reply does not carry, and how to open them.
+        "relevant_due_more",
         "owner_page",
         "continuity",
         "served_context_id",

@@ -1,12 +1,22 @@
 ## ADDED Requirements
 
-### Requirement: Activation associates one relevant due candidate with current material
-Resolved activation SHALL carry at most one optional `relevant_due_refs` candidate from the maintained due projection, associated with released current material. Each candidate SHALL contain `ref`, `fingerprint`, `category`, `due_since`, and `anchor`. Empty advice SHALL be omitted. The association SHALL use resolved anchors, the pages that a resolved anchor's activation index entry is typed-linked to, served unit parents, or current-state sources. A candidate on a linked page SHALL name that resolved anchor as `anchor`. Only due items that the caller's audience may see SHALL be considered. Recent context, upkeep, ambiguity, and partial-only anchors SHALL NOT trigger advice.
+### Requirement: Activation associates relevant due candidates with current material
+Resolved activation SHALL carry in `relevant_due_refs` the due candidates from the maintained due projection that are associated with released current material, the longest overdue first. A bound of twelve candidates SHALL only stop a runaway. Each candidate SHALL contain `ref`, `fingerprint`, `category`, `due_since`, and `anchor`. Empty advice SHALL be omitted. The association SHALL use resolved anchors, the pages that a resolved anchor's activation index entry is typed-linked to, served unit parents, or current-state sources. A candidate on a linked page SHALL name that resolved anchor as `anchor`. Only due items that the caller's audience may see SHALL be considered. Recent context, upkeep, ambiguity, and partial-only anchors SHALL NOT trigger advice.
+
+A packet or reply that carries some of these candidates and not all SHALL carry `relevant_due_more`: how many more there are by `anchor` and `category`, and one sentence with their total and the call that lists them. A reply too small for any candidate SHALL name the block in `omitted`, as for every other block.
 
 #### Scenario: A relevant sixth item reaches activation
 - **WHEN** five older unrelated due items precede a due item on material that activation serves
 - **THEN** activation returns the relevant item's review ref and existing review fingerprint
 - **AND** the response contains no global counts, scores, or generated explanation
+
+#### Scenario: Several pages that the turn reached owe something
+- **WHEN** the resolved anchor's own page owes an item, and two pages linked to it owe items that are longer overdue
+- **THEN** activation returns all three, the longest overdue first
+
+#### Scenario: More is due than the reply carries
+- **WHEN** the bound or the size of the reply leaves due candidates out
+- **THEN** `relevant_due_more` counts them and names a call whose answer lists them
 
 #### Scenario: A due item on a page the resolved anchor links
 - **WHEN** the turn resolves an anchor whose own page owes nothing, and a page typed-linked to that anchor owes a due item
@@ -35,7 +45,11 @@ Relevant advice SHALL apply the existing due dates, family dispositions, review 
 - **AND** recall retains its existing recovery and emission behavior
 
 ### Requirement: Final filtering retains only associated advice
-Every public activation door SHALL keep a due candidate only while matching current material survives final filtering. Hidden rows SHALL NOT affect its selection, fingerprint, or order. L0 material SHALL behave as absent material; existing L1 notices SHALL remain without due-only markers. The bounded hook renderer SHALL retain complete candidate identities or omit the entire candidate.
+Every public activation door SHALL keep a due candidate only while matching current material survives final filtering. Hidden rows SHALL NOT affect its selection, fingerprint, or order. L0 material SHALL behave as absent material; existing L1 notices SHALL remain without due-only markers. The bounded hook renderer SHALL retain complete candidate identities or omit the entire candidate. It SHALL render each candidate on its own line, and the first line SHALL state how many more are due.
+
+#### Scenario: Final filtering removes material that a count belongs to
+- **WHEN** final filtering removes an anchor that `relevant_due_more` counts items for
+- **THEN** the count, its total and its sentence are those of a packet that never reached that anchor
 
 #### Scenario: Final filtering removes the matching material
 - **WHEN** final filtering removes the material that carried the candidate's association
