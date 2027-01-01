@@ -21,6 +21,7 @@
 - [x] 2.14 Write one log line, without a secret, when a Cloud request brings a page token without the gateway's proof.
 - [x] 2.15 Give the listed edition of the plugin the link as its way for a file that it cannot send.
 - [ ] 2.16 After `name-a-way-on-without-the-skill` is archived, modify its requirements "The way on is the Home page on Cloud" and "The way on is the ticket's page on a personal server" in this change.
+- [x] 2.17 Tell OpenAI's apps the three ways apart: an attached file goes in `files`, a file on a computer with a shell goes by its path, and a file that only the person has gets the link. Verify: `test_an_attached_file_whose_address_did_not_come_names_the_upload` passes, and the package build finds each passage that it replaces.
 
 ## 3. Personal page
 
