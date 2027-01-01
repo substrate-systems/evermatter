@@ -2,9 +2,12 @@
 
 import asyncio
 import datetime as dt
+import shutil
 from contextlib import AsyncExitStack
+from pathlib import Path
 
 import pytest
+from conftest import FIXTURE_VAULT
 from fastmcp import Client
 from test_agenda import HOUSEHOLD, NOW, VISITS_PATH, dated_plan, other_plan, plan, visit, visits
 from test_agenda import vault as vault  # noqa: F401 - the agenda's store fixture
@@ -59,6 +62,8 @@ async def mcp(client, tool, *, refused=False, **args):
 @pytest.fixture
 def studio(service, monkeypatch, tmp_path):  # noqa: F811
     """Two plans and a dated Records collection in a running service, and its MCP server."""
+    schema = Path("Knowledge Base/_Schema")
+    shutil.copytree(FIXTURE_VAULT / schema, service.root / schema, dirs_exist_ok=True)
     for cid, name in ((STUDIO, "Studio"), (GARDEN, "Garden")):
         text = sqlite_text(dated_plan()).replace(CID, cid).replace("title: Work", f"title: {name}")
         grouped(service.root, "plan_memory", action="create", why="Keep the jobs",
