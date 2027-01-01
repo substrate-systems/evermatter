@@ -24,8 +24,9 @@ from __future__ import annotations
 
 import logging
 import re
-import unicodedata
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
@@ -35,7 +36,7 @@ from typing import Any
 import yaml
 from slugify import slugify as _slugify
 
-from . import bounded_yaml, envelope
+from . import bounded_yaml, envelope, unicode_forms
 from .kbdir import Layout, managed_root
 from .project_keys import _closest_existing_key, _title_case_slug
 from .vault import (
@@ -368,7 +369,7 @@ def normalize(raw: object, *, axis: str = "value") -> str:
     """
     if not isinstance(raw, str):
         raise InvalidTaxonomyValue(axis, raw, "must be a string")
-    folded = unicodedata.normalize("NFKC", raw).strip()
+    folded = unicode_forms.normalize("NFKC", raw).strip()
     if not folded:
         raise InvalidTaxonomyValue(axis, raw, "is empty")
     # `word_boundary` is off here: truncating a canonical identifier at a word
@@ -407,7 +408,7 @@ def is_canonical_key(value: object) -> bool:
 
 def _validate_path_label(axis: str, key: str, label: str) -> str:
     """Accept a registry-declared path segment only if it is a safe directory name."""
-    cleaned = unicodedata.normalize("NFKC", str(label)).strip().strip(".")
+    cleaned = unicode_forms.normalize("NFKC", str(label)).strip().strip(".")
     if not cleaned:
         raise InvalidTaxonomyValue(axis, label, f"path_label for {key!r} is empty")
     if any(char in cleaned for char in '<>:"/\\|?*') or any(

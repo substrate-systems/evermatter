@@ -6,12 +6,11 @@ The store and the file form of a collection both ask here, so the two give one a
 from __future__ import annotations
 
 import json
-import unicodedata
 from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
-from . import context_refs, page_ids
+from . import context_refs, page_ids, unicode_forms
 from . import structured_collections as collections
 
 #: What a difference in the row's text is called, beside the names of the row's fields.
@@ -45,7 +44,7 @@ def _stored_form(value: Any) -> str:
 
 def _plain(value: Any) -> Any:
     if isinstance(value, str):
-        return unicodedata.normalize("NFC", value)
+        return unicode_forms.normalize("NFC", value)
     if isinstance(value, float) and value.is_integer():
         return int(value)
     if isinstance(value, Mapping):

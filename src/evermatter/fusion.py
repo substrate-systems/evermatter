@@ -9,6 +9,7 @@ k=60 is the conventional default (Cormack, Clarke, Buettcher 2009).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 
@@ -34,7 +35,8 @@ def reciprocal_rank_fusion(
 
 
 def reciprocal_rank_fusion_weighted(
-    result_lists: list[list[str]], weights: list[float], k: int = 60
+    result_lists: list[list[str]], weights: list[float], k: int = 60,
+    stand_ins: Mapping[str, int] | None = None,
 ) -> list[tuple[str, float]]:
     """Weighted RRF: each lane votes `weight_i * 1/(k+rank)` instead of `1/(k+rank)`.
 
@@ -43,6 +45,9 @@ def reciprocal_rank_fusion_weighted(
     given query class (e.g. graph for relationship queries, bm25/keyword for
     exact lookups) without disturbing the conceptual default. `weights` must be
     the same length as `result_lists`, aligned positionally.
+
+    `stand_ins` gives paths that the first list lacks a rank there: each gets the vote of that rank, and the votes of
+    the listed paths stay as they are.
     """
     if len(weights) != len(result_lists):
         raise ValueError(
@@ -57,6 +62,11 @@ def reciprocal_rank_fusion_weighted(
                 continue
             seen.add(path)
             fused[path] = fused.get(path, 0.0) + weight * (1.0 / (k + rank))
+        if stand_ins:
+            for path, rank in stand_ins.items():
+                if path not in seen:
+                    fused[path] = fused.get(path, 0.0) + weight * (1.0 / (k + rank))
+            stand_ins = None  # only the first list
     return sorted(fused.items(), key=lambda t: (-t[1], t[0]))
 
 

@@ -18,7 +18,6 @@ import os
 import posixpath
 import threading
 import time
-import unicodedata
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Set
 from dataclasses import dataclass
@@ -41,6 +40,7 @@ from . import (
     reserved_paths,
     source_taxonomy,
     title_occupancy,
+    unicode_forms,
 )
 from .governance import egress, raw_protection
 from .held_fs import vault_name_key
@@ -70,7 +70,7 @@ _UNRESOLVED_LATER_PAGE = "later-page"
 
 
 def nfc(value: str) -> str:
-    return unicodedata.normalize("NFC", value)
+    return unicode_forms.normalize("NFC", value)
 
 
 def _key(value: str) -> str:

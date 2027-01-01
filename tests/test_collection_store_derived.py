@@ -33,7 +33,7 @@ from test_collection_store_import_exports import (
     at,
     samples,
 )
-from test_collection_store_importer import manifest_text
+from test_collection_store_importer import clock_passes_while_a_batch_waits, manifest_text
 from test_collection_store_importer import run as run_jobs
 from test_collection_store_s1_gate import _until
 from test_collection_store_service import (  # noqa: F401 - the service fixture
@@ -945,6 +945,22 @@ def test_a_rebuild_leaves_the_vault_commit_generation_where_it_was(derived):
             outcomes = [derived_rows.step(root, restarted) for _ in range(8)]
         assert "done" in outcomes
         assert writer_lease.read_commit_generation(root) == generation
+
+
+def test_a_derived_batch_that_waits_past_the_hour_does_not_commit(derived, monkeypatch):
+    """Its rows go to the derived file first, so that commit needs the deadline as the store's does."""
+    writer, job = derived("late")
+    run_jobs(writer, max_batches=1)
+    rows = derived_rows.path(writer.handle.path)
+    before = _rows_file(rows)
+    with monkeypatch.context() as patched:
+        clock_passes_while_a_batch_waits(patched)
+        run_jobs(writer)
+        paused = agent(writer, mode="status", continuation=job["continuation"])
+    assert _rows_file(rows) == before
+    assert (paused["state"], paused["reason"]) == ("partial", "time_cap")
+    assert agent(writer, mode="start", continuation=job["continuation"])["state"] == "running"
+    assert finish(writer, job)["state"] == "complete"
 
 
 @pytest.mark.parametrize("replay", [False, True], ids=["import", "rebuild"])

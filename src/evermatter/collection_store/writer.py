@@ -2294,6 +2294,47 @@ class CollectionWriter:
             self._execute("UPDATE projection_state SET state='pending' WHERE kind='history' AND state!='pending'")
             return inputs
 
+    def stale_history_pages(self, after, *, limit, pause=None):
+        """One window of written history pages after ``after`` that no longer hold their current render.
+
+        Returns those pages, each with the digest it was published under, and the place to go on from, None
+        after the last page. It writes nothing. ``pause`` ends a walk over a long history at a kept place, and
+        the next call goes on there. The pages of a collection that cannot be read or may not publish count as
+        stale: they wait as pending, and one such collection never holds the others."""
+        from . import history
+
+        with self.read_snapshot():
+            rows = self.connection.execute(
+                "SELECT collection_id,path,published_sha256,state FROM projection_state "
+                "WHERE kind='history' AND state!='pending' AND (collection_id,path)>(?,?) "
+                "ORDER BY collection_id,path LIMIT ?", (*after, limit)).fetchall()
+            if not rows:
+                return {}, None
+            cid = rows[0][0]
+            pages = {path: digest if state == "current" else None for owner, path, digest, state in rows if owner == cid}
+            try:
+                context = history.PageContext(self.connection, self.root, self._projection_manifest(cid),
+                                              cache=self.handle.release_cache, pause=pause)
+                current = dict(context.digests([path for path, digest in pages.items() if digest is not None]))
+                stale = {path for path, digest in pages.items() if digest is None or digest != current[path]
+                         or not context.exists(path)}
+            except history.Paused:
+                return {}, after
+            except Exception:  # noqa: BLE001 - the publication meets the same fault and reports it for that collection
+                stale = set(pages)
+            return {path: digest for owner, path, digest, _state in rows if owner == cid and path in stale}, (cid, [*pages][-1])
+
+    def queue_history_pages(self, pages):
+        """Queue these history pages, unless they were published again since they were read."""
+        with self._mutation(reconcile=True):
+            for cid, in self.connection.execute(
+                    "SELECT DISTINCT collection_id FROM projection_state WHERE path IN (SELECT value FROM json_each(?))",
+                    (json.dumps(sorted(pages)),)).fetchall():
+                self.handle.release_cache.wrote_views(cid)
+            for path, digest in pages.items():
+                self._execute("UPDATE projection_state SET state='pending' WHERE path=? AND kind='history' "
+                              "AND state!='pending' AND published_sha256 IS ?", (path, digest))
+
     def apply_view_edit(self, observation, found):
         """Apply one settled, valid view edit as ONE governed update through the ordinary leaf.
 

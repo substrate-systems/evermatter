@@ -31,6 +31,7 @@ _BOUND: ContextVar[tuple[Path, CollectionWriter, bool] | None] = ContextVar(
     "collection_store_preview", default=None
 )
 _PHASE: ContextVar[_PreviewPhase | None] = ContextVar("collection_store_preview_phase", default=None)
+_QUEUE_PROJECTION_READS = ContextVar("collection_store_queue_projection_reads", default=True)
 
 
 class _WriterAccess:
@@ -194,6 +195,16 @@ def unbound() -> Iterator[None]:
         yield
     finally:
         _BOUND.reset(token)
+
+
+@contextmanager
+def beside_store_only() -> Iterator[None]:
+    """Keep canonical projection decisions from asking the store thread to open a reader."""
+    token = _QUEUE_PROJECTION_READS.set(False)
+    try:
+        yield
+    finally:
+        _QUEUE_PROJECTION_READS.reset(token)
 
 
 @contextmanager
@@ -593,7 +604,7 @@ def _request(server, decisions, work):
         work.deadline = budget.deadline
     try:
         try:
-            return server.read_beside(work, initial=None, progress=False)
+            return server.read_beside(work, initial=None, progress=False, queue=_QUEUE_PROJECTION_READS.get())
         except _DeadlinePassed as stop:
             # The pages decided before the deadline keep their answers. Every other page is withheld as one missed
             # read, and the command asks this store no more.
