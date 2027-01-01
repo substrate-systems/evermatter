@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -175,10 +176,15 @@ def validate_contract_projection(
         raise ValueError(f"{name} must link the semantic authoring contract at {AUTHORING_REFERENCE}")
 
 
-def bootstrap_entries() -> list[dict[str, Any]]:
-    """Return compact, public-safe workflow-skill metadata for bootstrap()."""
+def bootstrap_entries(unserved: Collection[str] = ()) -> list[dict[str, Any]]:
+    """Return compact, public-safe workflow-skill metadata for bootstrap().
+
+    A skill that rests on one of the ``unserved`` tools, by its ``needs`` in the index, is left out.
+    """
     entries: list[dict[str, Any]] = []
     for skill in list_skills():
+        if skill.get("needs") in unserved:
+            continue
         name = str(skill["name"])
         entries.append(
             {
