@@ -353,6 +353,8 @@ _KEY_VALUE = (
     rf"(?:\s?[=:]\s?[\"']?{_KEY_RUN}{{16,}}={{0,2}}(?!{_KEY_RUN}))*[\"'`*]{{0,3}}"
 )
 _KEY_SIGN = r"[=:|][\"'`*]{0,3}\s*"
+#: The gate's view of a value: a run of its signs, before which the quotes may stand.
+_KEY_GATE = r"[A-Za-z0-9._~+/\"'`*-]{16}"
 
 #: The credential shapes, one named alternative each. Adding a shape here is
 #: the ONLY way to add one to the scrubber, and the dataclass refuses an entry
@@ -441,6 +443,7 @@ CREDENTIAL_PATTERNS: tuple[CredentialPattern, ...] = (
         pattern=r"(?i:(?:\bbearer\s+[A-Za-z0-9._~+/-]{16,}={0,2}))",
         anchors=("bearer",),
         samples=("Authorization: Bearer " + "A" * 40,),
+        gate=r"bearer\s+[A-Za-z0-9._~+/-]{16}",
         turn=0,
     ),
     CredentialPattern(
@@ -462,6 +465,7 @@ CREDENTIAL_PATTERNS: tuple[CredentialPattern, ...] = (
         # the mandatory `[=:]`, so requiring an assignment operator to be
         # present anywhere in the text is a free, sound second gate.
         also_requires=("=", ":"),
+        gate=r"[=:]\s*[\"']?[A-Za-z0-9._~+/-]{16}",
         turn=0,
     ),
     CredentialPattern(
@@ -476,7 +480,7 @@ CREDENTIAL_PATTERNS: tuple[CredentialPattern, ...] = (
             "| Secret key | " + "Ab1" * 7 + " |",
         ),
         also_requires=("=", ":", "|"),
-        gate=_KEY_SIGN + _KEY_VALUE,
+        gate=_KEY_SIGN + _KEY_GATE,
         turn=2,
     ),
     CredentialPattern(
@@ -484,7 +488,7 @@ CREDENTIAL_PATTERNS: tuple[CredentialPattern, ...] = (
         pattern=rf"(?i:(?:(?<![A-Za-z0-9])(?:{_KEY_LABEL}) is:? {_KEY_VALUE}))",
         anchors=("key is", "token is", "secret is", "password is", "passwd is"),
         samples=("my API key is " + "Ab1" * 7,),
-        gate=" is:? " + _KEY_VALUE,
+        gate=" is:? " + _KEY_GATE,
         turn=2,
     ),
     # A key of these providers names its kind in its first letters, so it needs no label. Each form is the provider's own.
@@ -611,6 +615,8 @@ _ENTROPY_MIN_BITS = 3.6
 #: The characters of a token run.
 TOKEN_CHARACTER = "[A-Za-z0-9+]"
 _TOKEN_PATTERN = re.compile(rf"\b{TOKEN_CHARACTER}{{{_ENTROPY_MIN_LEN},}}={{0,2}}\b")
+_TOKEN_RUN = b"x" * _ENTROPY_MIN_LEN
+_AS_TOKEN = bytes(ord("x") if re.match(TOKEN_CHARACTER, chr(sign)) else ord(" ") for sign in range(256))
 _MIXED_CASE = re.compile(r"(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])")
 
 
@@ -783,6 +789,9 @@ def _scrub_plain_text(text: str) -> tuple[str, bool]:
         return text, False
     cleaned, replacements = _scrub_explicit(text)
     blocked = replacements > 0
+    # A text without so long a run holds no such token, and finding that out costs far less than the search.
+    if _TOKEN_RUN not in cleaned.encode("ascii", "replace").translate(_AS_TOKEN):
+        return cleaned, blocked
     # Second pass: bare, unlabelled high-entropy tokens. Applied after the
     # explicit patterns so an already-replaced credential is not rescanned.
     def _maybe_entropy(match: re.Match[str]) -> str:

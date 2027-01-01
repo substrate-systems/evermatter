@@ -895,8 +895,9 @@ def test_scrubber_throughput_on_an_anchor_hit_corpus() -> None:
         "quarterly and the api_key is scoped to one service. "
     )
     payload = (chunk * (100_000 // len(chunk) + 1))[:100_000]
-    assert scrubber_module._may_contain_credential(payload), (
-        "corpus must actually hit an anchor for this measurement to mean anything"
+    # The words of a label and no value behind them: this is what each form's gate settles before its search runs.
+    assert sum(anchor in payload for anchor in scrubber_module._WORD_ANCHORS) >= 5, (
+        "corpus must actually hit the anchors for this measurement to mean anything"
     )
     control_chunk = (
         "Retry with full jitter backoff avoids thundering herds when a "
@@ -950,6 +951,9 @@ def test_per_alternative_gating_is_what_keeps_the_anchor_hit_path_cheap() -> Non
     }
     # No assignment operator -> the expensive labelled-secret shape is skipped.
     assert "labelled_secret_assignment" not in names
+    # Nor does a label with an operator and no value behind it bring one of them in.
+    without_value = scrubber_module._active_alternatives("token: ask the harbour office; a bearer credential; api_key is long")
+    assert not without_value
     # …but the moment one appears, it comes back.
     with_operator = scrubber_module._active_alternatives(
         f"{prose} api_key=Zm9vYmFyYmF6cXV4MTIzNDU2".lower()
@@ -987,7 +991,7 @@ def test_the_ratio_gate_catches_the_all_or_nothing_regression(
     monkeypatch.setattr(
         scrubber_module,
         "_active_alternatives",
-        lambda lowered: every if any(a in lowered for a in scrubber_module._ANCHORS) else (),
+        lambda lowered, text=None: every if any(a in lowered for a in scrubber_module._ANCHORS) else (),
     )
 
     ratio = _best_ms(lambda: scrubber_module.scrub_text(hit), samples=5) / _best_ms(
@@ -1028,7 +1032,7 @@ def test_the_entropy_pass_ratio_gate_catches_the_full_union_regression(
     payload = (chunk * (100_000 // len(chunk) + 1))[:100_000]
 
     every = tuple(range(len(scrubber_module.CREDENTIAL_PATTERNS)))
-    monkeypatch.setattr(scrubber_module, "_active_alternatives", lambda lowered: every)
+    monkeypatch.setattr(scrubber_module, "_active_alternatives", lambda lowered, text=None: every)
 
     best_ms = _best_ms(lambda: scrubber_module.scrub_text(payload), samples=5)
     control_ms = _best_ms(
