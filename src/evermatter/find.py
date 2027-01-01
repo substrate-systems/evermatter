@@ -8930,8 +8930,9 @@ def _find_semantic(
     # two-word queries, partially-matched exact-marker compounds, and
     # function-word-only overlap against long prose; interrogative phrasing
     # ("How many…", "What is…") whose question words never appear in stored
-    # text no longer hides the page BM25 ranked first. A page whose whole title
-    # stands in the query is retained too, however many other words the query has.
+    # text no longer hides the page BM25 ranked first. When the vector lane ranked
+    # nothing, a page whose whole title stands in the query is retained too,
+    # however many other words the query has.
     # Loop-invariant: tokenize/classify the query's words once per query,
     # not once per candidate page.
     coverage_query_words = _query_word_stem_groups(query_norm)
@@ -8973,8 +8974,8 @@ def _find_semantic(
         present, total, content_present = find_policy.stem_word_coverage(
             page.stem_set, coverage_query_words
         )
-        return (2 * present > total and content_present > 0) or find_policy.title_in_query(
-            page.title_norm, query_stems
+        return (2 * present > total and content_present > 0) or (
+            not vector_paths and find_policy.title_in_query(page.title_norm, query_stems)
         )
 
     def _needs_corroboration(path: str) -> bool:
@@ -9110,8 +9111,8 @@ def _find_semantic(
                 # the keyword scan. Try stem match before dropping — recovers
                 # morphology ("regulation" matching a "regulator" page). The
                 # per-candidate gate above requires a strict majority of the
-                # query's words anchored by at least one content word, or the
-                # page's whole title in the query, so
+                # query's words anchored by at least one content word, or,
+                # without vector hits, the page's whole title in the query, so
                 # BM25's own top-ranked evidence survives interrogative
                 # phrasing without function-word overlap alone retaining junk.
                 if not _supported_stems(page):

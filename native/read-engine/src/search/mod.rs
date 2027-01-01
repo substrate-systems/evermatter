@@ -1391,7 +1391,7 @@ impl Run<'_> {
             let page = pages.page(path)?;
             Ok(query.literal_in(&page.title_norm, &page.body_norm)
                 || query.supported(&page.stems, &search.function_stems)
-                || query.names(&page.title_norm, &search.function_stems)?)
+                || (lane.ranking.is_empty() && query.names(&page.title_norm, &search.function_stems)?))
         };
         let hit = |path: &str, rows: Option<&[i64]>| {
             let bare = clip.best.contains_key(path) || graphed.contains(path) || field.joined.contains_key(path);

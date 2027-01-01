@@ -805,6 +805,9 @@ def test_a_whole_title_in_a_longer_query_keeps_a_projected_page() -> None:
     )
 
     assert [hit.item_identity for hit in retained] == [named.item_identity]
+    # Hits by meaning bring their own evidence, so the title alone does not keep a page beside them.
+    lanes = {"bm25": (_lexical_hit(named),), "vector": (_lexical_hit(half),)}
+    assert projection_runtime._retain_projected_bm25_hits(lanes, query) == ()
 
 
 def test_hybrid_retention_reads_cjk_runs_and_accent_folded_words(tmp_path):

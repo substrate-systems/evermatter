@@ -373,10 +373,11 @@ When no semantic, graph or keyword lane corroborates a find candidate, the
 candidate SHALL be retained only when a strict majority of the query's
 whitespace words is present in the page — a word counting as present when
 every one of its required stems occurs — and at least one present word is
-a content word, or when the page's whole title, with at least one content
-word, stands in the query word after word. This gate SHALL apply whether or not the semantic lanes
+a content word. This gate SHALL apply whether or not the semantic lanes
 produce other candidates; the absence of a semantic hit for one candidate
-SHALL not by itself impose a stricter gate on that candidate.
+SHALL not by itself impose a stricter gate on that candidate. When the vector
+lane produces no candidate, a page whose whole title, with at least one content
+word, stands in the query word after word SHALL be retained as well.
 
 #### Scenario: A natural question keeps its page while lanes are live
 
@@ -394,8 +395,9 @@ SHALL not by itself impose a stricter gate on that candidate.
 
 #### Scenario: A query that holds a page's whole title keeps the page
 
-- **WHEN** a query holds the whole title of a page that only BM25 ranks, and
-  most of the query's words are not in the page
+- **WHEN** the vector lane produces no candidate, a query holds the whole title
+  of a page that only BM25 ranks, and most of the query's words are not in the
+  page
 - **THEN** the page is retained
 
 #### Scenario: A function-word majority still vetoes under live lanes
