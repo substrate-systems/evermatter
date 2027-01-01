@@ -35,6 +35,7 @@ from evermatter import (
     compiled_history,
     memory_refs,
     relayout_record,
+    source_corrections,
 )
 from evermatter.cell_remove_carry import Folders, Place
 from evermatter.cell_remove_goes import Also, Settled
@@ -321,6 +322,27 @@ def test_the_receipt_of_a_correction_follows_the_source_that_it_silences(folders
     assert each.pages == (replaced,) and each.cited_by == (cites,)
     assert {place.path for place in found.item_state} == {about}
     assert silences in {mention.place.path for mention in found.mentions}
+
+
+@pytest.mark.parametrize("order", [(1, 6), (6, 1)], ids=["the successor first", "the replaced Source first"])
+def test_a_corrected_source_and_its_successor_go_in_both_orders(folders, tmp_path, order):
+    """Defect: between the two removals the replaced text is in replies again, or a receipt stays after both."""
+    page_of = {1: ITEM, 6: put(folders, "Sources/First Letter.md", 6, "", "The first wording.")}
+    receipt = put_file(folders, f"_Sources/corrections/{number(6)}.json", json.dumps({
+        "version": 1, "old_ref": memory_refs.memory_ref(number(6)), "new_ref": REFERENCE, "new_path": ITEM,
+        "expected_hash": "0" * 64, "reason": "A better copy.", "timestamp": "2026-01-03T00:00:00+00:00"}))
+    left = {1, 6}
+    for identity in order:
+        found = cell_remove_places.find(folders, number(identity), code=CODE)
+        assert not found.blockers
+        (place := tmp_path / f"run-{identity}").mkdir()
+        folders, _settled = run(folders, found, place, [])
+        left -= {identity}
+        new = files(folders.vault)
+        assert {each for each, path in page_of.items() if path in new} == left
+        # The receipt is what silences the replaced page, so it stays as long as that page does.
+        assert (receipt in new) == (6 in left)
+        assert source_corrections.replaced_identities(folders.vault) == ({number(6)} if 6 in left else set())
 
 
 def test_an_undo_bundle_with_the_item_in_it_goes_unasked(folders, tmp_path):
