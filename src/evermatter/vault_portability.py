@@ -168,6 +168,8 @@ def _is_temporary_or_lock(path: str, parts: tuple[str, ...]) -> bool:
               or basename in {"lock", "mutation.guard"}))
         or basename.startswith(".~")
         or basename in {".ds_store", "thumbs.db"}
+        # Unfinished uploads. At the root of the vault no other rule names this folder.
+        or (bool(parts) and parts[0].casefold() == reserved_paths.UPLOAD_STAGE_DIRNAME.casefold())
     )
 
 

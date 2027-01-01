@@ -185,6 +185,8 @@ def _raw_zip(
         ("Evidence/credentials/passport.pdf", "canonical"),
         ("Evidence/boats/files/kitchen.lock", "canonical"),
         ("credentials/token.json", "disposable-runtime"),
+        ("_UploadStage/0123456789abcdef0123456789abcdef.part", "disposable-runtime"),
+        ("_UploadStage/0123456789abcdef0123456789abcdef.lock", "disposable-runtime"),
         ("Knowledge Base/Entities/Models/Ship.md", "canonical"),
         ("Knowledge Base/Notes/secrets/Bread.md", "canonical"),
         ("Knowledge Base/Evidence/credentials/passport.pdf", "canonical"),
