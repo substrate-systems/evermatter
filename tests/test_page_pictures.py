@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import time
+import tracemalloc
 
 import pytest
 
@@ -125,6 +127,41 @@ def test_an_address_is_absolute_and_can_be_sent_as_it_stands(source, head, serve
 ], ids=["empty", "fragment", "own-address", "data", "broken", "http-with-words", "http-without", "too-long", "login", "credential"])
 def test_an_address_that_no_save_takes_leaves_the_words_alone(source, alt, named):
     assert _named(_in_article(f'<img src="{source}" alt="{alt}">')) == named
+
+
+@needs_parser
+def test_a_long_number_in_a_picture_list_is_read_in_step_with_its_length():
+    """Defect: a pattern that can match one number in many ways, so one page holds the service for minutes."""
+    begun = time.process_time()
+
+    assert _named(_in_article(f'<img src="/chart.png" srcset="/other.png {"9" * 100_000}y" alt="Chart">')) == [CHART]
+    assert time.process_time() - begun < 2
+
+
+@needs_parser
+@pytest.mark.parametrize(("head", "content"), [
+    (f'<base href="/{"media/" * 20_000}">', "".join(f'<img src="{index}.png">' for index in range(4_000))),
+    (f'<base href="/{"ü" * 2_000}/">', "".join(f'<img src="{index}.png">' for index in range(4_000))),
+    ("", f'<picture><source srcset="/{"c" * 100_000}.png">{"<img>" * 4_000}</picture>'),
+], ids=["a-long-base", "a-base-that-grows-when-it-is-encoded", "a-long-address-that-many-images-share"])
+def test_a_long_address_and_many_images_take_room_in_step_with_the_page(head, content):
+    """Defect: every image is joined to the long address and kept, so a page of two megabytes ends the service."""
+    tracemalloc.start()
+    try:
+        found = _read(_in_article(content), head=head)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert peak < 20_000_000 and found.more
+    assert all(picture.address.startswith("https://shore.example/notes/") for picture in found.pictures)
+
+
+@needs_parser
+def test_a_page_with_more_images_than_are_read_says_that_it_holds_more():
+    found = _read(_in_article('<img src="/chart.png">' * 2_001 + '<img src="/late.png" alt="Late">'))
+
+    assert found == Found((Picture("", CHART[1]),), more=True)
 
 
 @needs_parser

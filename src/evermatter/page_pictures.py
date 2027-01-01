@@ -25,6 +25,10 @@ MAX_WORDS_CHARS = 300
 MIN_SIDE = 100
 #: A wider file is passed over when a smaller one is offered, so that the named file stays one that can be kept.
 MAX_WIDTH = 4096
+#: The longest address that a save takes (`link_acquisition.MAX_URL_CHARS`). A longer one is never read against another.
+_MAX_ADDRESS_CHARS = 2048
+#: How many addresses are read against the page's. Each costs as much as the page's own address is long.
+_MAX_READ = 2_000
 #: A longer host is no host name: DNS allows 253 characters, and a port follows.
 _MAX_HOST_CHARS = 260
 
@@ -125,7 +129,9 @@ def read(html: bytes, *, pages: Sequence[str], can_be_saved: Callable[[str], boo
     body = root.find("body")
     walk = _walk(root if body is None else body)
     named = next((element.get("href") for element in root.iter("base") if element.get("href")), None)
-    base = (named and _address(named, pages[0])) or pages[0]
+    base = (named and len(named) <= _MAX_ADDRESS_CHARS and _address(named, pages[0])) or pages[0]
+    if len(base) > _MAX_ADDRESS_CHARS:  # encoded, it can be longer than it was written
+        base = pages[0]
     own = {_address(page, page) for page in pages}
     return _chosen(_main_images(walk), base, own, can_be_saved)
 
@@ -159,7 +165,7 @@ def _walk(body: Any) -> _Walk:
 
     for event, element in etree.iterwalk(body, events=("start", "end")):
         tag = element.tag
-        # nosemgrep: ep-lexical-intent, ep-word-membership -- element names and a role that the HTML standard fixes.
+        # nosemgrep: ep-lexical-intent, ep-word-membership -- element names and a role that HTML and ARIA fix.
         main = tag in ("article", "main") or "main" in element.get("role", "").lower().split()
         # nosemgrep: ep-word-membership -- element names that the HTML standard fixes.
         silent = tag in ("script", "style", "noscript", "template")
@@ -282,13 +288,22 @@ def _chosen(
     """The pictures to name: each address once, first those with words, at most `MAX_PICTURES`."""
     words_of: dict[str, str] = {}
     left_out: set[str] = set()
-    with_words = without = 0
+    with_words = without = read_so_far = 0
+
+    def saved(address: str) -> bool:
+        return len(address) <= _MAX_ADDRESS_CHARS and can_be_saved(address)
+
     for image in images:
         words = image.figure.caption if image.figure is not None else ""
         if image.small and not words:
             continue
         words = words or _plain(image.alt)
-        address = _address(image.address, base)
+        if read_so_far == _MAX_READ:
+            left_out.add(image.address)
+            break
+        read_so_far += 1
+        # Several images of one `picture` can share one long address, so such an address stays as it is written.
+        address = image.address if len(image.address) > _MAX_ADDRESS_CHARS else _address(image.address, base)
         if address is None or address in own:
             continue
         if address in words_of:
@@ -301,13 +316,13 @@ def _chosen(
                 break
             words_of[address] = words
             with_words += 1
-        elif without >= MAX_PICTURES or not can_be_saved(address):
+        elif without >= MAX_PICTURES or not saved(address):
             left_out.add(address)  # without words and without an address to save, a line would say nothing
         else:
             words_of[address] = ""
             without += 1
     ordered = sorted(words_of.items(), key=lambda item: not item[1])  # stable: each group keeps the page's order
-    pictures = tuple(Picture(words, address if can_be_saved(address) else None) for address, words in ordered[:MAX_PICTURES])
+    pictures = tuple(Picture(words, address if saved(address) else None) for address, words in ordered[:MAX_PICTURES])
     return Found(pictures, len(ordered) > MAX_PICTURES or bool(left_out - words_of.keys()))
 
 
