@@ -57,6 +57,12 @@ _BARE_COMMAND = re.compile(r"\A\s*(?:<USER_REQUEST>\s*)?/\S+\s*(?:</USER_REQUEST
 # --- The log ---
 
 
+def _cache_dir(home: Path, kind: str) -> Path:
+    """The `.cache` folder an earlier release made while it exists, else the Evermatter one (design D6)."""
+    old = Path(home) / ".cache" / f"exomem-{kind}"
+    return old if os.path.lexists(old) else Path(home) / ".cache" / f"evermatter-{kind}"
+
+
 def gained(path: object, at: int) -> tuple[list[dict], int, bool]:
     """The rows that the log gained behind byte `at`, the byte behind the last, and whether that is a new start.
 
@@ -256,7 +262,7 @@ def _own_lanes(retrieve, home: Path):  # noqa: ANN001, ANN202
 def state_path(home: Path, kind: str, conversation: str) -> Path:
     """`conversation` is digested, so that no two of them meet in one file."""
     digest = hashlib.sha256(conversation.encode("utf-8", "surrogatepass")).hexdigest()[:32]
-    return home / ".cache" / "exomem-nudge" / f"antigravity_{kind}_{digest}"
+    return _cache_dir(home, "nudge") / f"antigravity_{kind}_{digest}"
 
 
 def _read(core, path: Path) -> dict:  # noqa: ANN001
@@ -281,7 +287,7 @@ def forget_old(core, home: Path) -> None:  # noqa: ANN001
     if home.parent == Path.home() / ".gemini" / "evermatter-hooks":  # held the state of earlier releases, and no other client's
         homes.append(home.parent)
     for own in homes:
-        for folder in (own / ".cache" / "exomem-nudge", core.activation_token_path(own, "antigravity", "").parent):
+        for folder in (_cache_dir(own, "nudge"), core.activation_token_path(own, "antigravity", "").parent):
             with suppress(Exception), core._open_secure_directory(folder, create=False) as directory:
                 core._require_trusted_directory(directory)
                 for name in core._list_directory(directory):
@@ -301,7 +307,7 @@ _OWN_UPDATE = "evermatter install-hook --client antigravity"
 
 
 def _release_path(home: Path) -> Path:
-    return home / ".cache" / "exomem-nudge" / "antigravity_release"
+    return _cache_dir(home, "nudge") / "antigravity_release"
 
 
 def note_release(core, home: Path, reply: dict) -> None:  # noqa: ANN001

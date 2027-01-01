@@ -267,6 +267,12 @@ _ENV_ALIASES = (
 _PLACEMENT_SETTINGS = frozenset({"VAULT_PATH", "STATE_ROOT", "HOSTED_STATE_ROOT", "HOOK_HOME"})
 
 
+def _cache_dir(home: Path, kind: str) -> Path:
+    """The `.cache` folder an earlier release made while it exists, else the Evermatter one (design D6)."""
+    old = Path(home) / ".cache" / f"exomem-{kind}"
+    return old if os.path.lexists(old) else Path(home) / ".cache" / f"evermatter-{kind}"
+
+
 def _is_placement(alias: str) -> bool:
     """Whether the conflicting EXOMEM_ name sets a placement setting, which skips the turn."""
     return alias[len("EXOMEM_") :] in _PLACEMENT_SETTINGS
@@ -1255,7 +1261,7 @@ def _workflow_episode(tools: list[dict]) -> str | None:
 def _episode_state_path(session_id: str) -> Path:
     key = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)[:120]
     # Keeps the pre-rename name; a separate change renames the state directories with migration.
-    return _hook_home() / ".cache" / "exomem-nudge" / f"episode_{key}"
+    return _cache_dir(_hook_home(), "nudge") / f"episode_{key}"
 
 
 _EPISODE_STATE_DEFAULT = {
@@ -1615,7 +1621,7 @@ def _take_marks(session_id: str) -> list[str]:
 
 def _pending_restart_marker() -> Path:
     # Keeps the pre-rename name; a separate change renames the state directories with migration.
-    return _hook_home() / ".cache" / "exomem-nudge" / PENDING_RESTART_MARKER
+    return _cache_dir(_hook_home(), "nudge") / PENDING_RESTART_MARKER
 
 
 def _evermatter_tool_seen(tools: list[dict]) -> bool:
@@ -1651,7 +1657,7 @@ def _restart_pending(tools: list[dict]) -> bool:
 def _cooldown_ok(session_id: str, cooldown: int) -> tuple[bool, Path]:
     """Per-session timestamp file (mtime-based, so we never parse content)."""
     # Keeps the pre-rename name; a separate change renames the state directories with migration.
-    state_dir = _hook_home() / ".cache" / "exomem-nudge"
+    state_dir = _cache_dir(_hook_home(), "nudge")
     key = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "default")[:128]
     stamp = state_dir / key
     try:
@@ -1692,7 +1698,7 @@ def _pending_reminder_path(session_id: str) -> Path:
         f"{_hook_client()}\0{session_id}".encode("utf-8", "surrogatepass")
     ).hexdigest()[:32]
     # Keeps the pre-rename name; a separate change renames the state directories with migration.
-    return _hook_home() / ".cache" / "exomem-nudge" / f"pending_{digest}"
+    return _cache_dir(_hook_home(), "nudge") / f"pending_{digest}"
 
 
 def _defer_reminder(session_id: str, reason: str) -> bool:
