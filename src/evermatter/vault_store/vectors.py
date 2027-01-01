@@ -80,7 +80,8 @@ PAGES_PER_TURN = 32
 PAGES_PER_PUBLICATION = 8
 OWED_RETRIES_PER_TURN = 4
 #: A failed page rests this many times as long as its attempt took, so that one page that fails for good
-#: takes a small share of a core. A rest shorter than the idle poll is none: a quick failure is tried again at the next poll.
+#: takes a small share of a core. It rests only once it has failed so often on the same bytes that no reader waits for it
+#: (``vector_coverage.FAILED_ATTEMPTS``), so a passing cause costs no rest. A rest shorter than the idle poll is none.
 FAILED_PAGE_REST_FACTOR = 20.0
 FAILED_PAGE_REST_MAX_SECONDS = 60 * 60.0
 PURGES_PER_CALL = 512
@@ -356,9 +357,14 @@ def _resting(index: EmbeddingIndex) -> dict[str, float]:
 
 def _rest_failed(index: EmbeddingIndex, rel: str, took: float) -> None:
     from .. import semantic_drain
+    from . import vector_coverage
 
     rest = min(FAILED_PAGE_REST_FACTOR * took, FAILED_PAGE_REST_MAX_SECONDS)
-    if rest > semantic_drain.IDLE_POLL_SECONDS:
+    if rest <= semantic_drain.IDLE_POLL_SECONDS:
+        return
+    with index.store_record() as record:
+        lasting = rel in record.failed_bytes(vector_coverage.FAILED_ATTEMPTS)
+    if lasting:
         _RESTS.setdefault(index, {})[rel] = time.monotonic() + rest
 
 

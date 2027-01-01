@@ -67,7 +67,7 @@ from evermatter.embedding_index import (
 )
 from evermatter.governance.principal import library_scope
 from evermatter.ranking_config import DEFAULT_RANKING
-from evermatter.vault_store import mode, read, rederive, vectors, write
+from evermatter.vault_store import mode, read, rederive, vector_coverage, vectors, write
 
 # The store-mode vault and its writer are that suite's fixtures; a name here is how pytest finds
 # them.
@@ -1389,8 +1389,10 @@ def test_a_page_that_fails_after_a_long_attempt_rests_in_proportion(stored, writ
             vectors.drain(stored, publication=1)
         return tried
 
-    assert set(polls(1200.0)) == {quick}, "a resting page neither runs nor keeps the page behind it waiting"
-    assert tried.count(quick) == 40
+    polls(900.0)
+    assert all(tried.count(rel) == vector_coverage.FAILED_ATTEMPTS - 1 for rel in slow), "a passing cause costs no rest"
+    assert set(polls(900.0)) == {quick}, "a resting page neither runs nor keeps the page behind it waiting"
+    assert tried.count(quick) == 30
     assert set(polls(1200.0)) == {*slow, quick}
     assert all(tried.count(rel) == 1 for rel in slow)
 
