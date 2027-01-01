@@ -121,6 +121,8 @@ def _one(given: Mapping[str, Any], spellings: tuple[str, str], where: str) -> st
 
 def _query_to_send(groups: list[str], metrics: list[Metric], call: Mapping[str, Any]) -> str:
     """How to get what no single string gives: the typed query when it can, and the strings that work everywhere."""
+    if call.get("query") is not None:
+        return "the call also holds `query`, which does its own totals. Leave `aggregate` out."
     what = "several functions" if not groups else "several group columns" if len(groups) > 1 else "a function per group"
     lacking = [_text(metric) for metric in metrics if metric[0] not in _PER_GROUP]
     steps = _steps(groups, metrics)

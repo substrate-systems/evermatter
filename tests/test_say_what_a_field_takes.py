@@ -217,6 +217,13 @@ def test_an_object_that_means_no_one_form_is_refused_with_what_to_send(build, ag
     assert all(part in message for part in says), message
 
 
+def test_an_object_beside_a_query_is_refused_without_a_second_query_to_send(build) -> None:  # noqa: F811
+    options = {"query": {"sql": 'SELECT count(*) AS n FROM "Loans"'},
+               "aggregate": {"group_by": ["kind", "status"], "op": "count"}}
+    message = _message(_session(build(), _ask("query_records", {"options": options})))
+    assert "Leave `aggregate` out" in message and "Call query_records" not in message
+
+
 def test_a_value_that_is_no_object_keeps_its_refusal_and_a_string_with_no_function_lists_group(files) -> None:
     async def scenario(client):
         ask = {"collection": LOANS}
