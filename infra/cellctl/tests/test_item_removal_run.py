@@ -114,8 +114,8 @@ def world(tmp_path, monkeypatch):
     return cluster, run, statements
 
 
-CASE = {"case_id": "c", "tenant_id": "t", "requester_id": "r", "item_id": "i", "requested_at": "2027-01-01T00:00:00Z",
-        "approved_at": "2027-01-02T00:00:00Z", "request_digest": "4" * 64, "wait_ends_at": "2027-01-02T00:00:00Z"}
+CASE = {"case_id": "c", "tenant_id": "t", "requester_id": "r", "item_id": "i", "requested_at": "2026-12-01T00:00:00Z",
+        "approved_at": "2026-12-02T00:00:00Z", "request_digest": "4" * 64, "wait_ends_at": "2026-12-09T00:00:00Z"}
 EMPTY = {"versions": "{}", "uploads": "{}"}
 
 
