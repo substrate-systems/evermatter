@@ -16,11 +16,12 @@ _WHO = "No shell, no network or no Evermatter skill here?"
 _REFUSED = "A send that the client or the person refused is not this case."
 #: The same beside a send step that describes the request: an app with a shell or the web can send the file, so this
 #: step is not for it.
-_WHO_DESCRIBED = "Can this app send the file neither with the Evermatter skill nor with a request of its own to the web?"
+_WHO_DESCRIBED = ("Only for an app that can send a file neither with the Evermatter skill nor with a request of its own to the "
+                  "web.")
 
 
 def _cannot(described: bool) -> str:
-    return f"{_WHO_DESCRIBED if described else _WHO} Then do not look for a sender. {_REFUSED}"
+    return f"{f'{_WHO_DESCRIBED} Do' if described else f'{_WHO} Then do'} not look for a sender. {_REFUSED}"
 
 
 def status_read() -> str:
@@ -86,15 +87,10 @@ def page_step() -> dict:
         "`saved`.")}
 
 
-def batch_no_send_step(step: dict) -> dict:
-    """A single ticket's step for the whole batch, whose send step describes no request."""
-    return {**step, "text": step["text"].replace(_WHO_DESCRIBED, _WHO)}
-
-
-def batch_page_step() -> dict:
+def batch_page_step(*, described: bool) -> dict:
     """The page step for a batch, whose tickets hold one page each."""
     return {"step": "page", "text": (
-        f"{_WHO} Say that the files are not kept yet and give the person the `page` link of each ticket in `tickets`. "
+        f"{_WHO_DESCRIBED if described else _WHO} Say that the files are not kept yet and give the person the `page` link of each ticket in `tickets`. "
         f"{_ON_THE_PAGE} Each link works once. A ticket without a `page` is for a file that is too large for it. Each "
         f"file is kept as Evidence only when {status_read()}, with that ticket's `status`, "
         "reads `saved`.")}

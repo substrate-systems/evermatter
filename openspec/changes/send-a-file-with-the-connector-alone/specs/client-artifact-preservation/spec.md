@@ -21,13 +21,23 @@
 
 ### Requirement: The two steps of an upload address different apps
 
-Where a send step names the topic, the step right after it, which names a way on without the skill, SHALL address only an app that can send the file neither with the skill nor with a request of its own.
+Where a send step names a way to send for an app without the skill, the step right after it SHALL address only an app that can send the file neither with the skill nor with a request of its own.
 
 #### Scenario: An app with a shell and no skill
 
 - **WHEN** such an app reads the reply of an upload for one file in one request
 - **THEN** the send step leads it to the description of the request
 - **AND** the step after it does not say that this app cannot send the file
+
+### Requirement: Several files have the same way without the skill
+
+The send step of a batch SHALL tell an app that has no skill and a way to the web to open the upload of each file with a call of its own, whose reply names the topic. A batch with a file that goes in parts SHALL NOT say so.
+
+#### Scenario: Two pictures from an app with a shell and no skill
+
+- **WHEN** such an app opens an upload for two files in one call
+- **THEN** the send step sends it to one call for each file
+- **AND** no step says that this app cannot send the files
 
 ### Requirement: The description sends the person's words to the outcome
 

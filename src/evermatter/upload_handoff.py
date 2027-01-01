@@ -935,6 +935,10 @@ def send_request_help() -> dict:
 _DESCRIBED = (f"With no such skill but a way to the web, read_instructions(topic='{SEND_TOPIC}') describes the request "
               "that sends it. An app that can send neither way takes the next step instead.")
 
+#: The same for a batch: the described request takes one file of a call of its own.
+_DESCRIBED_ALONE = ("With no such skill but a way to the web, open the upload of each file with a call of its own: its reply "
+                    "says how to send it. An app that can send neither way takes the next step instead.")
+
 #: Where the packaged block lives, named for an agent that has not loaded the skill: a place to read, never a command.
 _BLOCK_PLACE = "the upload block in the Evermatter skill's upload-block reference; load the skill first if it is not loaded"
 
@@ -1695,8 +1699,10 @@ def _batch_reply(issued: list[dict], lane: str) -> dict:
     by_step = [{step["step"]: step for step in reply["next"]} for reply in issued]
     # One step for a client that cannot send: the pages of the tickets that have one, or what else keeps a file.
     paged = any("page" in reply for reply in issued)  # nosemgrep: ep-lexical-intent -- a reply dict key test, not text.
-    way_on = file_routes.batch_page_step() if paged else file_routes.batch_no_send_step(by_step[0]["no_send"])
     in_parts = any("resumable" in reply for reply in issued)  # nosemgrep: ep-lexical-intent -- a reply dict key test, not text.
+    way_on = (file_routes.batch_page_step(described=not in_parts) if paged
+              else next(step["no_send"] for step, reply in zip(by_step, issued, strict=True)
+                        if ("resumable" in reply) is in_parts))  # nosemgrep: ep-lexical-intent -- a reply dict key test, not text.
     tickets = []
     for reply in issued:
         shared = ("outcome", "if_transfer_fails") if in_parts else _SHARED_REPLY_PARTS
@@ -1710,7 +1716,7 @@ def _batch_reply(issued: list[dict], lane: str) -> dict:
                   f"lane and file name that you asked for in this call. A file above one request goes in parts, "
                   f"which the block does by itself. Each upload works on its own: a send that keeps nothing leaves its upload usable for "
                   f"up to {MAX_SENDS} sends; a send that fails after its file arrives uses up only that upload. "
-                  "With no shell or no such skill, take the next step instead.")},
+                  + ("With no shell or no such skill, take the next step instead." if in_parts else _DESCRIBED_ALONE))},
         way_on,
         *([by_step[0]["save"]] if not in_parts and "save" in by_step[0] else []),
     ]
