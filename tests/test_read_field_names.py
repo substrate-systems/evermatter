@@ -1,41 +1,120 @@
-"""A read takes its main field under another name; a write never does."""
+"""A read that cannot run without one field takes that field under a longer or shorter name, and says so."""
 
 from __future__ import annotations
 
+import asyncio
+from types import SimpleNamespace
+
 import pytest
+from fastmcp.tools import ToolResult
+from mcp.types import ImageContent, TextContent
+from test_agent_tool_surface import _call, _session
+from test_agent_tool_surface import build as build
 
-from evermatter import commands
+from evermatter import commands, public_surface
+from evermatter import server as server_module
+
+READ, WRITE = public_surface.DOORS["read"], public_surface.DOORS["write"]
 
 
-def _sent(rendering: str, command: str, kind: str, fields: dict) -> dict:
-    found = next(r for r in commands._renderings_for(command) if r.name == rendering)
-    return found.leaf_fields(kind, fields)
+def _read_as(operation: str, arguments: dict, *, door: str = READ, **more):
+    return public_surface.public_surface().read_by_its_one_field(
+        door, {"operation": operation, "arguments": arguments, **more}, commands.product_commands_for("mcp"),
+        strict=True, passthrough=frozenset())
 
 
-@pytest.mark.parametrize(("rendering", "command", "kind", "sent", "read"), [
-    ("read_review", "review_memory", "queued-write", {"receipt_id": "abc"}, {"ref": "abc"}),
-    ("read_review", "review_memory", "queued-write", {"write_id": "abc", "limit": 5}, {"ref": "abc", "limit": 5}),
-    ("read_review", "review_memory", "item", {"item_id": "abc"}, {"ref": "abc"}),
-    ("read_connections", "connect_memory", "suggest-relations", {"page": "Ladder"}, {"path": "Ladder"}),
-    ("read_records", "record_memory", "inspect", {"name": "Lent tools"}, {"collection": "Lent tools"}),
-    ("check_memory", "maintain_memory", "curation-preview", {"run": "abc"}, {"run_id": "abc"}),
+@pytest.mark.parametrize(("operation", "sent", "read", "note"), [
+    ("media.preview", {"file_path": "Plans/shed.png"}, {"path": "Plans/shed.png"}, "'file_path' was read as 'path'"),
+    ("media.audio", {"Audio Path": "tune.ogg"}, {"path": "tune.ogg"}, "'Audio Path' was read as 'path'"),
+    ("review.item", {"item_ref": "abc"}, {"ref": "abc"}, "'item_ref' was read as 'ref'"),
+    ("review.item", {"item_ref": "abc", "limit": 3}, {"ref": "abc", "limit": 3}, "'item_ref' was read as 'ref'"),
+    ("imports.work_item", {"run": "abc"}, {"run_id": "abc"}, "'run' was read as 'run_id'"),
 ])
-def test_a_read_takes_its_main_field_under_another_name(rendering, command, kind, sent, read) -> None:
-    """Defect: an agent asked for a saved row by `receipt_id` and was refused, though only one thing could be meant."""
-    assert _sent(rendering, command, kind, sent) == read
+def test_the_one_field_of_a_read_is_taken_under_a_longer_or_shorter_name(operation, sent, read, note) -> None:
+    _, flat, said = _read_as(operation, sent)
+    assert {name: value for name, value in flat.items() if name in read} == read and note in said
 
 
-@pytest.mark.parametrize(("rendering", "command", "kind", "sent"), [
-    # Another operation of the tool takes this name, so the agent can mean that one.
-    ("read_review", "review_memory", "queued-write", {"state": "open"}),
-    # Two names, a list and a second value leave open which one is meant.
-    ("read_review", "review_memory", "queued-write", {"receipt_id": "a", "write_id": "b"}),
-    ("read_review", "review_memory", "queued-write", {"refs": ["a"]}),
-    ("read_review", "review_memory", "queued-write", {"ref": "a", "receipt_id": "b"}),
-    # This read has no single field that it is about.
-    ("read_connections", "connect_memory", "graph-context", {"page": "Ladder"}),
-    # A write can change the wrong thing.
-    ("change_records", "record_memory", "create", {"text": "a"}),
+@pytest.mark.parametrize(("operation", "sent"), [
+    # Another spelling of a field of this operation is refused, and the refusal names the field.
+    ("media.preview", {"paths": "a.png"}), ("media.preview", {"Path": "a.png"}), ("media.preview", {"pth": "a.png"}),
+    ("imports.work_item", {"runid": "abc"}), ("imports.work_item", {"run-id": "abc"}), ("review.item", {"refs": "abc"}),
+    # A word that shares nothing with the field, or that another operation or tool takes.
+    ("media.preview", {"format": "png"}), ("media.preview", {"parent": "a"}), ("review.item", {"status": "open"}),
+    ("review.item", {"more": "abc"}), ("review.item", {"project": "Shed"}), ("review.item", {"audience": "owner"}),
+    ("review.item", {"item_id": "abc"}), ("media.preview", {"old_path": "a.png"}),
+    # Two names, no text, or the field itself beside it.
+    ("review.item", {"item_ref": "a", "review_ref": "b"}), ("review.item", {"item_ref": ["a"]}),
+    ("review.item", {"item_ref": " "}), ("review.item", {"ref": "a", "item_ref": "b"}), ("review.item", {}),
+    # A list read that works without the field, and a read that links or relations are suggested from.
+    ("records.inspect", {"collection_name": "Lent tools"}), ("review.queued_write", {"write_ref": "abc"}),
+    ("connections.suggest_links", {"page_path": "Ladder"}), ("connections.suggest_relations", {"page_path": "Ladder"}),
+    # A read that previews or checks a write.
+    ("files.reclassify", {"file_path": "a.md"}), ("files.create", {"file_path": "a.md"}),
+    ("schema.preview_binding", {"target_path": "a"}), ("plans.validate", {"text": "a"}),
+    ("records.import", {"request": "a"}), ("nothing.here", {"file_path": "a"}),
 ])
-def test_what_stays_open_is_sent_on_as_it_is(rendering, command, kind, sent) -> None:
-    assert _sent(rendering, command, kind, sent) == sent
+def test_every_other_call_keeps_its_refusal(operation, sent) -> None:
+    assert _read_as(operation, sent) is None
+
+
+def test_no_call_that_writes_is_read_this_way() -> None:
+    surface, served = public_surface.public_surface(), commands.product_commands_for("mcp")
+    for operation in surface.door_operations(WRITE, served):
+        for name in ("file_path", "item_ref", "run", "collection_name", "record_ref"):
+            assert _read_as(operation.name, {name: "abc"}, door=WRITE) is None
+    assert _read_as("media.preview", {"file_path": "a.png"}, door="save_note") is None
+
+
+def test_the_reads_that_are_taken_this_way_write_and_preview_nothing() -> None:
+    served = {command.name: command for command in commands.product_commands_for("mcp")}
+    for command, kind in public_surface._ONE_FIELD_READS:
+        selector = public_surface.operation_entries.register_operations(command)
+        flat = {} if selector is None or selector.selector is None else {selector.selector: kind}
+        assert commands.invocation_is_read_only(served[command], flat)
+        assert not commands.invocation_previews_write(served[command], flat)
+
+
+def test_a_client_is_told_the_reading_and_gets_the_ordinary_refusal_when_the_value_names_nothing(build, vault) -> None:
+    async def scenario(client):
+        queue = await _call(client, "list_review_items", {"queue": "activation", "limit": 1})
+        assert queue.get("items"), queue
+        item = queue["items"][0]
+
+        async def ask(**arguments):
+            return await _call(client, READ, {"operation": "review.item", "arguments": arguments})
+
+        return (await ask(ref=item["ref"]), await ask(item_ref=item["ref"]),
+                await ask(item_ref="evermatter://review/relation/nothing"), await ask(shelf="evermatter://review/a"))
+
+    exact, read, nothing, unread = _session(build(), scenario)
+    assert "error" not in exact, exact
+    assert read == {"argument_note": "Argument 'item_ref' was read as 'ref'.", **exact}
+    assert nothing["error"]["code"] == unread["error"]["code"] == "INVALID_OPERATION_ARGUMENTS"
+    assert "Unexpected for item: item_ref" in nothing["error"]["message"]
+    assert "requires ref" in nothing["error"]["message"] and "argument_note" not in nothing
+
+
+@pytest.mark.parametrize("failure", [ToolResult(content=[], is_error=True), RuntimeError("the read stopped")])
+def test_a_picture_carries_the_note_as_a_text_and_a_failed_read_carries_nothing(failure) -> None:
+    picture = ImageContent(type="image", data="aGk=", mimeType="image/png")
+    message = SimpleNamespace(model_copy=lambda update: update)
+
+    async def tool(_name):
+        return SimpleNamespace(output_schema=None)
+
+    context = SimpleNamespace(message=message, copy=lambda message: message,
+                              fastmcp_context=SimpleNamespace(fastmcp=SimpleNamespace(get_tool=tool)))
+    middleware = server_module.PublicCommandNameMiddleware([], None)
+
+    def answered(reply):
+        async def call_next(_message):
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        return asyncio.run(middleware._read_as(
+            context, call_next, READ, SimpleNamespace(name="read_media"), {"path": "a.png"}, "Read as path."))
+
+    assert answered(ToolResult(content=[picture])).content == [picture, TextContent(type="text", text="Read as path.")]
+    assert answered(failure) is None

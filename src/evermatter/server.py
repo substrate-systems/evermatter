@@ -207,6 +207,12 @@ class PublicCommandNameMiddleware(Middleware):
             )
             refusal = None
         except OpError as error:
+            read = surface.read_by_its_one_field(
+                name, arguments, self.commands, passthrough=passthrough,
+                strict=context.fastmcp_context.fastmcp.strict_input_validation,
+            )
+            if read is not None and (reply := await self._read_as(context, call_next, name, *read)) is not None:
+                return reply
             command = getattr(error, "command", None)
             if command is None:
                 # A call that no operation owns has no authorization route or egress projector.
@@ -234,6 +240,41 @@ class PublicCommandNameMiddleware(Middleware):
                 body = {key: value for key, value in arguments.items() if key not in passthrough}
                 scopes.enter_context(write_intake_kept.wire_call(name, command.name, body))
             return await call_next(context.copy(message=message))
+
+
+    async def _read_as(self, context, call_next, name, command, flat, note):
+        """The reply of a read whose one field came under another name, with `note`; None when that read gives none.
+
+        A value that names nothing, and any other failure, leave the call to the refusal that it would have had, which
+        names the right field: the caller learns more from it than from a value that was not found.
+        """
+        from fastmcp.tools import ToolResult
+        from mcp.types import TextContent
+
+        from .command_surface import rendering_scope
+        from .governance.authorization_transport import _rewrite_payload
+
+        message = context.message.model_copy(update={"name": command.name, "arguments": flat})
+        try:
+            with rendering_scope(name, None, writes=False):
+                result = await call_next(context.copy(message=message))
+        except Exception as error:  # noqa: BLE001 -- the call's own refusal follows, whatever stopped this read.
+            log.info("read by its one field failed: tool=%s error=%s", name, type(error).__name__)
+            return None
+        payload = result.structured_content
+        if isinstance(payload, dict) and (result.meta or {}).get("fastmcp", {}).get("wrap_result"):
+            payload = payload.get("result")
+        if result.is_error or isinstance(payload, dict) and payload.get("error"):
+            return None
+        tool = await context.fastmcp_context.fastmcp.get_tool(name)
+        if _takes_another_key(tool.output_schema):
+            noted = _rewrite_payload(
+                result, lambda payload: {"argument_note": note, **payload} if isinstance(payload, dict) else payload)
+            if noted is not result:
+                return noted
+        # A picture or another reply without one JSON body carries the sentence as a text of its own.
+        return ToolResult(content=[*result.content, TextContent(type="text", text=note)],
+                          structured_content=result.structured_content, meta=result.meta)
 
 
 class ReadViewEchoMiddleware(Middleware):
