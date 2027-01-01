@@ -24,6 +24,8 @@ A person who wants to remove or rename one of these pages through an app gets on
 
 When the shipped `SKILL.md` and a list that `save_source` needs were both removed by hand, `save_source` is refused until a start has put the shipped files back, for which one other list has to be there. The refusal names the restart.
 
+When all three lists were removed by hand, nothing proves that the vault is there. `save_source` is refused until one of them is put back; notes are saved without an entry.
+
 A sync that has brought `SKILL.md` and one list, but not yet the others, looks like a vault that lost a page. A save then builds the missing list, and the sync meets two versions of it. A sync that keeps the newest file can then replace the real page, and its older entries are lost there; on `log.md` these include the records that an undo reads. The reply says that the list was built again; nothing on the disk tells the two cases apart.
 
 A new list of projects names each new project's folder after its key. Notes that are saved before the owner puts the old list back can land in a folder with another name than before.

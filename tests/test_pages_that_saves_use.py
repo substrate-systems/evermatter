@@ -401,7 +401,7 @@ def test_a_missing_page_starts_from_its_copy_in_the_trash(new_vault, monkeypatch
 
 def test_two_saves_that_find_the_same_page_missing_build_one_page_and_both_are_kept(new_vault, monkeypatch):
     mcp = _mcp(monkeypatch)
-    for page in ("index.md", "log.md", "Sources/index.md"):
+    for page in ("index.md", "log.md"):
         (new_vault / KB / page).unlink()
     start, replies = threading.Barrier(2), {}
 
