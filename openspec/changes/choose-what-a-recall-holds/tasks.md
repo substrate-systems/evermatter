@@ -8,6 +8,6 @@
 ## 2. The choice
 
 - [x] 2.1 Take upkeep proposals out of the recall, and let the native engine answer the first recall
-- [ ] 2.2 Choose the general lists by the message
-- [ ] 2.3 Fold by reason at the ceiling, and retire the fixed order
+- [x] 2.2 Choose the general lists by the message
+- [x] 2.3 Fold by reason at the ceiling, and retire the fixed order
 - [ ] 2.4 Prove the choice on an invented vault

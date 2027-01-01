@@ -277,7 +277,7 @@ def own_skills(packet: Mapping[str, Any], message: str, own_chars: int) -> list[
     """The skills and collections of the catalogue that are about this message, the surest first.
 
     First those that the engine named for it. Then, within `own_chars`, those whose page the message reached, and those
-    that share its words, the most shared first.
+    that share its words, the most shared first. The first of all comes at any length.
     """
     from .recall_fit import text_chars
 
@@ -297,7 +297,8 @@ def own_skills(packet: Mapping[str, Any], message: str, own_chars: int) -> list[
     room = own_chars - sum(map(text_chars, own))
     for is_reached, count, item in ranked:
         size = text_chars(item)
-        if not (is_reached or count) or size > room or (item.get("kind"), item.get("name")) in taken:
+        # One skill comes with its whole summary, however long that is.
+        if not (is_reached or count) or (size > room and own) or (item.get("kind"), item.get("name")) in taken:
             continue
         taken.add((item.get("kind"), item.get("name")))
         own.append(dict(item))

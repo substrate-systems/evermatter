@@ -74,16 +74,29 @@ class RecallNotices:
         """
         return self._counted(WHOLE) is not None or "coverage" not in (self.block or {})
 
+    def _unread(self) -> bool:
+        return bool(self.counts and self.counts.unknown) or (self.block or {}).get("state") == "unknown"
+
+    def _only_past(self) -> bool:
+        """Whether every save that the notices count failed longer ago than its window."""
+        if self.counts is not None:
+            return write_intake_notice.only_past(self.counts)
+        block = self.block or {}
+        facts = block.get(write_intake._FACTS)  # noqa: SLF001
+        return facts is not None and not block.get("saves") and 0 < block.get("failed", 0) <= facts.past
+
     def told(self) -> str | None:
         """What the notices tell of saves that are not settled, as a digest for the caller's token; None for nothing.
 
         A save that fails or settles makes another one, so the next reply of the conversation tells of it.
         """
-        counts, queued = self.counts, (self.block or {}).get("queued", 0)
-        if counts is None or counts.unknown or not (counts.failed or counts.unconfirmed or queued):
+        counts, block = self.counts, self.block or {}
+        if self._unread():
             return None
-        said = [counts.failed, counts.unconfirmed, queued, sorted(str(save.ref) for save in counts.named)]
-        return hashlib.sha256(json.dumps(said).encode()).hexdigest()[:16]
+        refs = {str(save.ref) for save in counts.named} if counts is not None else set()
+        said = [counts.failed if counts is not None else block.get("failed", 0), counts.unconfirmed if counts is not None else 0,
+                block.get("queued", 0), sorted(refs | {str(save.get("ref")) for save in block.get("saves") or ()})]
+        return hashlib.sha256(json.dumps(said).encode()).hexdigest()[:16] if any(said) else None
 
     def whole(self, *, reached: bool, held: str | None) -> int:
         """The form for a reply with room. `held` is the digest that the caller's token carries.
@@ -92,9 +105,9 @@ class RecallNotices:
         they come once in a conversation, and failures that are past their window not at all. Saves that could not be read,
         and a full cap, which refuses new saves, are told every time; so is a wrong save, in every form.
         """
-        if not reached or self.counts is None or self.counts.unknown or self.counts.full:
+        if not reached or self._unread() or (self.counts is not None and self.counts.full):
             return WHOLE
-        return GONE if write_intake_notice.only_past(self.counts) or self.told() in (None, held) else WHOLE
+        return GONE if self._only_past() or self.told() in (None, held) else WHOLE
 
     def _named(self, level: int) -> frozenset[str]:
         """The saves that the notice gives with their references in this form."""

@@ -322,9 +322,11 @@ a `learning` advisory on that packet is handled in [engagement](references/engag
 
 What comes back is bounded working memory, or an abstention with its reason; an
 `ambiguous` packet names the competing senses and runs no lane, so choosing one
-is yours and guessing is not. At a session start the packet may carry one
-`upkeep` item: act through its route or dismiss it with a reason; nothing is
-applied for you. Use the packet and current conversation first.
+is yours and guessing is not. A recall holds what bears on the message:
+`not_shown` names the lists that it left out and the call that opens them.
+Open proposals on upkeep are in `list_review_items` under `upkeep`: act through
+the item's route or dismiss it with a reason; nothing is applied for you. Use
+the packet and current conversation first.
 Separate a missing subject from a missing fact about a known subject. When neither
 the turn nor relevant held context identifies the subject, ask for clarification
 before giving subject-specific advice. Do not use unrelated search hits to choose it.
