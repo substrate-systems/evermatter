@@ -82,6 +82,17 @@ def _ask(name: str, arguments: dict):
     return scenario
 
 
+async def _when_free(ask) -> dict:
+    """The reply once it asks for no retry: on a slow machine the store or the search index can still be busy."""
+    for _ in range(20):
+        reply = await ask()
+        retry = (reply.get("result", reply).get("error") or {}).get("retry")
+        if not retry:
+            break
+        await asyncio.sleep(retry["after_s"])
+    return reply
+
+
 def _found(reply: dict) -> list:
     """The hits of an answered search."""
     assert "hits" in reply["result"], json.dumps(reply["result"])
@@ -127,7 +138,7 @@ def store(served, service):  # noqa: F811
 
     async def run(calls):
         async with Client(server_module.build_server(require_auth=False)) as client:
-            return [await _tool(client, name, arguments) for name, arguments in calls]
+            return [await _when_free(lambda each=each: _tool(client, *each)) for each in calls]
 
     return lambda *calls: asyncio.run(run(calls))
 
@@ -314,13 +325,8 @@ def test_a_scope_that_names_a_folder_or_a_sort_of_content_names_the_field_for_it
 
     async def scenario(client):
         refused = await _call(client, "search_memory", {"query": "harbour", "options": {"scope": scope}})
-        for _ in range(20):
-            answered = await _call(client, "search_memory", {
-                "query": "harbour", **send, "options": {"mode": "keyword", **send.get("options", {})}})
-            if "retry" not in answered["result"].get("error", {}):
-                break
-            await asyncio.sleep(answered["result"]["error"]["retry"]["after_s"])  # The index is still coming.
-        return refused, answered
+        return refused, await _when_free(lambda: _call(client, "search_memory", {
+            "query": "harbour", **send, "options": {"mode": "keyword", **send.get("options", {})}}))
 
     refused, answered = _session(build(), scenario)
     message = refused["result"]["error"]["message"]
