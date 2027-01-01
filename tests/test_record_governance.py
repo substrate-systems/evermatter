@@ -2291,7 +2291,7 @@ def test_a_selection_on_no_link_field_while_the_link_index_is_coming_answers_wit
 ) -> None:
     """Only link values are left out while the index is coming. In a collection whose child table carries a
     link, a sort on the item id and a date bound on the absent default date column select on no link, so
-    they answer at once, and a misspelt column gets its own error, which a retry cannot fix."""
+    they answer at once, and an unknown column gets its own error, which a retry cannot fix."""
     manifest = setup_collection(tmp_path)
     item = observation(child_count=1)
     item["measurements"][0]["source"] = "[[Observed Source]]"
@@ -2309,7 +2309,7 @@ def test_a_selection_on_no_link_field_while_the_link_index_is_coming_answers_wit
         outcomes = [
             ask(sort_by="record_id"),
             ask(date_from="2026-01-01"),
-            ask(filters=[{"column": "subjcet", "op": "eq", "value": "Sample <A>"}]),
+            ask(filters=[{"column": "no_such_column", "op": "eq", "value": "Sample <A>"}]),
         ]
 
     assert outcomes == ["answered", "answered", "INVALID_RECORD_QUERY_FIELD"]
