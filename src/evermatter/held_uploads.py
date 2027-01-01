@@ -8,8 +8,9 @@ handle of the same four-field shape a chat client's attachment has. Its
 `preserve_artifacts` or `capture_source` redeems without a network request.
 
 A hold is private machine-local state, never vault content. It is bound to the
-local client session that sent it and to one lane, redeemable once, and gone
-after `HOLD_TTL_SECONDS`. A service job that stages bytes for the caller who
+client login that sent it and to one lane, redeemable once, and gone
+after `HOLD_TTL_SECONDS`. A renewed access token is the same login
+(`login_binding`). A service job that stages bytes for the caller who
 asked binds its hold to the job's own identity instead (`job_binding`): a stdio
 or cell principal carries no verified client session at all. Every reason a
 handle cannot be redeemed by the
@@ -17,7 +18,7 @@ caller presenting it -- unknown, malformed, another session's, expired, spent
 -- gets one answer, so a handle leaks nothing about holds its presenter does
 not own. Checks run before the claim, so a refused redemption consumes nothing,
 and a command that claims a hold but stores nothing puts it back with `restore`.
-Each local session may keep at most `HOLD_MAX_COUNT` holds at once, holding
+Each login may keep at most `HOLD_MAX_COUNT` holds at once, holding
 together no more bytes than the largest single hold accepts, so one hold of that
 size always fits. A hold that would not fit in free disk is refused before a
 byte is copied.
@@ -38,7 +39,7 @@ import shutil
 import stat
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
@@ -65,7 +66,7 @@ LANE_COMMANDS = {
     "evidence": "preserve_artifacts", "source": "capture_source", IMPORT_LANE: "manage_memory imports.file",
 }
 STORE_DIRNAME = "held-uploads"
-#: Live holds one local session may keep: two full file-handle batches.
+#: Live holds one login may keep: two full file-handle batches.
 HOLD_MAX_COUNT = 16
 #: The files one `upload_files` call takes tickets for.
 UPLOAD_BATCH_MAX = 8
@@ -84,6 +85,9 @@ _CANCELLING_SUFFIX = ".cancelling.json"
 #: no cancellation. The sweep drops one a month old, and a refusal drops one whose pin is gone.
 _KEPT_SUFFIX = ".kept"
 _KEPT_MARKER_SECONDS = 30 * 24 * 3600
+#: The field that names the login beside a record's `binding`, which names one access session. A record of an earlier
+#: version has none and answers only its access session.
+LOGIN_FIELD = "login_binding"
 
 
 class HeldUploadError(Exception):
@@ -129,8 +133,63 @@ def principal_binding(who: principal.RequestPrincipal) -> str | None:
     # These fields define authority across MCP and its delegated byte transport.
     fields = ("audience_id", "issuer_family", "client_binding", "origin_session",
               "session_id", "authorization_session_id", "verified_authorization_session")
-    encoded = json.dumps({field: values[field] for field in fields}, sort_keys=True, separators=(",", ":"))
-    return "mcp-session:" + hashlib.sha256(encoded.encode()).hexdigest()
+    return "mcp-session:" + _digest({field: values[field] for field in fields})
+
+
+def _digest(values: dict) -> str:
+    return hashlib.sha256(json.dumps(values, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def login_binding(who: principal.RequestPrincipal) -> str | None:
+    """Bind an upload to the login that outlives its access tokens, or None when no request proves one.
+
+    Every refresh gives the login a new access session, so `principal_binding` changes with it. This value puts the
+    refresh family of the token that verified this very request in place of the access session and keeps every other
+    field. A principal rebuilt from a record proves no login: that work carries the value of its record instead.
+    """
+    from . import auth_sessions
+
+    if principal_binding(who) is None or (family := auth_sessions.current_receipt_family(who)) is None:
+        return None
+    values = asdict(who)
+    origin = values["origin_session"]
+    fields = ("audience_id", "issuer_family", "client_binding",
+              "session_id", "authorization_session_id", "verified_authorization_session")
+    return "mcp-login:" + _digest({
+        **{field: values[field] for field in fields},
+        "generation": origin["generation"], "audience": origin["audience"], "family": family,
+    })
+
+
+def caller_fields(who: principal.RequestPrincipal) -> dict[str, str]:
+    """The ownership fields of an upload record that `who` makes now; empty when `who` can own none."""
+    return owner_fields({"binding": principal_binding(who), LOGIN_FIELD: login_binding(who)})
+
+
+def caller_bindings(who: principal.RequestPrincipal) -> tuple[str, ...]:
+    """What `who` owns uploads by: its access session, then its login when this request proves it."""
+    return owners(caller_fields(who))
+
+
+def owner_fields(record: Mapping) -> dict[str, str]:
+    """The ownership fields of one upload record, for the next record that the same upload writes."""
+    return {field: record[field] for field in ("binding", LOGIN_FIELD) if isinstance(record.get(field), str)}
+
+
+def owners(record: Mapping) -> tuple[str, ...]:
+    """The values that own one upload record, to count or match the other records of the same owner."""
+    return tuple(owner_fields(record).values())
+
+
+def owned_by(record: object, bindings: Iterable[str]) -> bool:
+    """Whether a stored upload record belongs to one of `bindings`, by its access session or by its login.
+
+    The two kinds of value never equal each other, so one record field cannot stand in for the other.
+    """
+    if not isinstance(record, Mapping):
+        return False
+    return any(hmac.compare_digest(owner.encode("utf-8"), binding.encode("utf-8"))
+               for binding in bindings for owner in owners(record))
 
 
 _JOB_BINDING: ContextVar[str | None] = ContextVar("exomem_held_uploads_job", default=None)
@@ -152,27 +211,41 @@ def job_binding(identity: str) -> Iterator[None]:
         _JOB_BINDING.reset(token)
 
 
-def _bindings() -> tuple[str, ...]:
-    """A service job's own binding when one is scoped, then the verified session, plus its older local-grant binding."""
-    bindings = []
-    job = _JOB_BINDING.get()
-    if job is not None:
-        bindings.append(job)
-    bound = principal_binding(principal.effective_principal())
-    if bound is not None:
-        bindings.append(bound)
+def _local_bindings() -> tuple[str, ...]:
+    """What a local client's own grant owns holds by: its access session, then its login when it has one.
+
+    The local `/upload` binds no principal, so the grant names both. Their own prefix keeps these holds apart from
+    the ones that the same client's tickets make, as the quota always counted them.
+    """
     # Imported here: the tool schema reads this module's limits, and CLI prompt hooks must not load the MCP stack.
     from . import local_ingress
 
     grant = local_ingress.current_grant()
-    if grant is not None and grant.session_id:
-        bindings.append(f"mcp-local:{grant.session_id}")
-    return tuple(bindings)
+    if grant is None or not grant.session_id:
+        return ()
+    login = login_binding(principal.local_owner_principal(surface="mcp"))
+    return (f"mcp-local:{grant.session_id}", *((f"mcp-local:{login}",) if login is not None else ()))
 
 
-def _binding() -> str | None:
-    bindings = _bindings()
-    return bindings[0] if bindings else None
+def _bindings() -> tuple[str, ...]:
+    """A service job's own binding when one is scoped, then the verified caller's, then its local grant's."""
+    job = _JOB_BINDING.get()
+    return (*((job,) if job is not None else ()),
+            *caller_bindings(principal.effective_principal()), *_local_bindings())
+
+
+def _new_owner(login: str | None) -> dict[str, str]:
+    """The ownership fields of a hold that the caller makes now; empty when nothing verified the caller.
+
+    `login` is the value that the upload's own ticket recorded, for an arrival with no live token. A job's hold
+    belongs to the job alone, so it takes no login of its own accord.
+    """
+    job = _JOB_BINDING.get()
+    bound = (job,) if job is not None else caller_bindings(principal.effective_principal()) or _local_bindings()
+    if not bound:
+        return {}
+    login = login or (bound[1] if len(bound) > 1 else None)
+    return {"binding": bound[0], **({LOGIN_FIELD: login} if login is not None else {})}
 
 
 def _store(vault_root: Path) -> Path:
@@ -187,8 +260,10 @@ def _unavailable() -> HeldUploadError:
     return HeldUploadError("HELD_UPLOAD_UNAVAILABLE", UNAVAILABLE_REASON)
 
 
-def note_kept(vault_root: Path, reference: str, *, binding: str, pin: str, ref: str) -> None:
+def note_kept(vault_root: Path, reference: str, *, owner: Mapping[str, str], pin: str, ref: str) -> None:
     """Record that the queued save `ref` keeps the file of the hold `reference` names, as the pinned copy `pin`.
+
+    `owner` holds the hold's own `owner_fields`.
 
     A later redeem of the handle, after the hold has expired, then names that save. It only improves a refusal's
     words, so a store that cannot take the marker leaves the save as it is.
@@ -199,7 +274,7 @@ def note_kept(vault_root: Path, reference: str, *, binding: str, pin: str, ref: 
         store = _store(vault_root)
         key = _key(_reference_secret(reference))
         with FileLock(store / ".lock"), private_state.stage_record(
-            store, key, {"binding": binding, "pin": pin, "kept_as": ref}, temp_suffix=".part",
+            store, key, {**owner, "pin": pin, "kept_as": ref}, temp_suffix=".part",
         ) as marker:
             os.replace(marker, store / f"{key}{_KEPT_SUFFIX}")
     except (OSError, ValueError):
@@ -207,19 +282,19 @@ def note_kept(vault_root: Path, reference: str, *, binding: str, pin: str, ref: 
 
 
 def _kept_refusal(vault_root: Path, store: Path, key: str, bindings: tuple[str, ...]) -> HeldUploadError | None:
-    """The refusal that names the queued save that keeps this hold's file, for the session that held it; else None."""
+    """The refusal that names the queued save that keeps this hold's file, for the login that held it; else None."""
     from . import write_intake_pins
 
     marker = store / f"{key}{_KEPT_SUFFIX}"
     try:
         record = json.loads(marker.read_text(encoding="utf-8"))
-        bound, pin, ref = str(record["binding"]), str(record["pin"]), str(record["kept_as"])
+        pin, ref = str(record["pin"]), str(record["kept_as"])
     except (OSError, ValueError, KeyError, TypeError):
         return None
     if not write_intake_pins.keeps(vault_root, pin):
         _remove(marker)  # the save landed or was dismissed: nothing keeps the file any more
         return None
-    if not any(hmac.compare_digest(bound.encode("utf-8"), each.encode("utf-8")) for each in bindings):
+    if not owned_by(record, bindings):
         return None
     return HeldUploadError(
         "HELD_UPLOAD_KEPT",
@@ -283,17 +358,18 @@ def _sweep(store: Path, now: float) -> None:
             _remove(leftover)
 
 
-def _usage_state(store: Path, binding: str) -> tuple[int, int, bool]:
-    """Live holds and held bytes of one binding after a sweep, and whether one came in parts."""
+def _usage_state(store: Path, bindings: tuple[str, ...]) -> tuple[int, int, bool]:
+    """Live holds and held bytes of one owner after a sweep, and whether one came in parts.
+
+    `bindings` are the values of one owner, and a hold that matches several of them counts once.
+    """
     count = 0
     size = 0
     part_sent = False
     for meta_path in store.glob("*.json"):
         try:
             record = json.loads(meta_path.read_text(encoding="utf-8"))
-            if not hmac.compare_digest(
-                str(record["binding"]).encode("utf-8"), binding.encode("utf-8")
-            ):
+            if not owned_by(record, bindings):
                 continue
             size += int(record.get("size") or 0)
             part_sent = part_sent or record.get("part_sent") is True
@@ -303,26 +379,26 @@ def _usage_state(store: Path, binding: str) -> tuple[int, int, bool]:
     return count, size, part_sent
 
 
-def _usage(store: Path, binding: str) -> tuple[int, int]:
-    """Live holds and held bytes of one binding, after a sweep."""
-    count, size, _part_sent = _usage_state(store, binding)
+def _usage(store: Path, bindings: tuple[str, ...]) -> tuple[int, int]:
+    """Live holds and held bytes of one owner, after a sweep."""
+    count, size, _part_sent = _usage_state(store, bindings)
     return count, size
 
 
-def _pending_state(store: Path, binding: str) -> tuple[int, int, bool]:
+def _pending_state(store: Path, bindings: tuple[str, ...]) -> tuple[int, int, bool]:
     with FileLock(store / ".lock"):
         _sweep(store, _now())
-        return _usage_state(store, binding)
+        return _usage_state(store, bindings)
 
 
-def pending_count(store: Path, binding: str) -> tuple[int, int]:
-    """One binding's live holds and held bytes, swept under the store lock.
+def pending_count(store: Path, bindings: tuple[str, ...]) -> tuple[int, int]:
+    """One owner's live holds and held bytes, swept under the store lock.
 
     The count every reader should take: `_usage` alone reports expired holds as
     waiting until the next writer sweeps them, and reads can race a mid-write
     record — so this takes the FileLock and sweeps first, as `hold`/`redeem` do.
     """
-    count, size, _part_sent = _pending_state(store, binding)
+    count, size, _part_sent = _pending_state(store, bindings)
     return count, size
 
 
@@ -362,15 +438,17 @@ def _quota_refusal(
 
 
 def quota_refusal(
-    vault_root: Path, binding: str, size: int, limit: int, *, count: int = 1, part_sent: bool = False,
+    vault_root: Path, bindings: tuple[str, ...], size: int, limit: int, *, count: int = 1, part_sent: bool = False,
 ) -> HeldUploadError | None:
     """The refusal that `hold` would give ``count`` files of ``size`` bytes together, or None when they fit.
+
+    ``bindings`` are the owner's: the issuing caller's at issue, and the ticket's own ones when its file arrives.
 
     A ticket checks it at issue and before its claim, so that a send the hold would refuse leaves the ticket usable.
     ``limit`` is the `hold_limit` of the ticket's kind. Once the binding holds or is issued a part-sent file, the
     held bytes share the session cap; otherwise they share that ticket limit. Files held together meet the cap as a whole.
     """
-    held_count, held_bytes, held_part_sent = _pending_state(_store(vault_root), binding)
+    held_count, held_bytes, held_part_sent = _pending_state(_store(vault_root), bindings)
     return _quota_refusal(
         held_count, held_bytes, held_part_sent, size, limit, count=count, part_sent=part_sent)
 
@@ -434,17 +512,18 @@ def hold(
     import_key: str | None = None,
     status: str | None = None,
     part_sent: bool = False,
+    login: str | None = None,
 ) -> dict:
     """Hold one upload for the verified session and return its file handle.
 
     ``max_bytes`` is the hold's limit and the cap on the session's held total: a ticket's or a session's `hold_limit`.
     A caller that can name the hold again without the reply passes its own `secret`; otherwise one is drawn.
     `status` names the upload status record of the ticket that sent the bytes, which a kept save
-    updates.
+    updates, and `login` is the login that the ticket recorded: the send itself proves none.
     """
     return _hold(vault_root, stream, None, lane=lane, filename=filename, content_type=content_type,
                  max_bytes=max_bytes, expected_sha256=expected_sha256, secret=secret, import_key=import_key,
-                 status=status, part_sent=part_sent)
+                 status=status, part_sent=part_sent, login=login)
 
 
 def hold_verified_file(
@@ -460,6 +539,7 @@ def hold_verified_file(
     import_key: str | None = None,
     status: str | None = None,
     part_sent: bool = False,
+    login: str | None = None,
 ) -> dict:
     """Hold a file that the caller verified against `sha256` and writes no more, without a second copy.
 
@@ -470,7 +550,7 @@ def hold_verified_file(
     """
     return _hold(vault_root, None, path, lane=lane, filename=filename, content_type=content_type,
                  max_bytes=max_bytes, expected_sha256=sha256, secret=secret, import_key=import_key,
-                 status=status, part_sent=part_sent)
+                 status=status, part_sent=part_sent, login=login)
 
 
 def _linked(source: Path, target: Path) -> bool:
@@ -496,9 +576,10 @@ def _hold(
     import_key: str | None,
     status: str | None,
     part_sent: bool,
+    login: str | None,
 ) -> dict:
-    binding = _binding()
-    if binding is None:
+    owner = _new_owner(login)
+    if not owner:
         raise HeldUploadError(
             "HELD_UPLOAD_LOCAL_ONLY", "uploads need a verified client session"
         )
@@ -512,7 +593,7 @@ def _hold(
           media_capacity.upload_room(vault_root, device=store.stat().st_dev) as room):
         now = _now()
         _sweep(store, now)
-        held_count, held_bytes, held_part_sent = _usage_state(store, binding)
+        held_count, held_bytes, held_part_sent = _usage_state(store, owners(owner))
         if verified is not None:
             length = verified.stat().st_size
         else:
@@ -565,7 +646,7 @@ def _hold(
                     raise HeldUploadError("SOURCE_HASH_MISMATCH", "upload bytes do not match expected_sha256")
             os.replace(part, store / f"{key}.bin")
             record = {
-                "binding": binding,
+                **owner,
                 "lane": lane,
                 "sha256": sha256,
                 "size": size,
@@ -648,16 +729,15 @@ def existing(vault_root: Path, secret: str) -> dict | None:
 
     A commit that a stop interrupted runs again, and its hold must not count against the session's quota twice.
     """
-    binding = _binding()
+    bindings = _bindings()
     store = _store(vault_root)
     key = _key(secret)
     with FileLock(store / ".lock"):
         _sweep(store, _now())
         try:
             record = json.loads((store / f"{key}.json").read_text(encoding="utf-8"))
-            owned = binding is not None and hmac.compare_digest(
-                str(record["binding"]).encode("utf-8"), binding.encode("utf-8"))
-            if not owned or float(record["expires"]) <= _now() or not (store / f"{key}.bin").is_file():
+            if (not owned_by(record, bindings) or float(record["expires"]) <= _now()
+                    or not (store / f"{key}.bin").is_file()):
                 return None
             return _handle(record, secret, key)
         except (OSError, ValueError, KeyError, TypeError):
@@ -677,9 +757,8 @@ def live(vault_root: Path, reference: object) -> dict | None:
     key = _key(secret)
     try:
         record = json.loads((store / f"{key}.json").read_text(encoding="utf-8"))
-        owned = any(hmac.compare_digest(str(record["binding"]).encode("utf-8"), binding.encode("utf-8"))
-                    for binding in bindings)
-        if not owned or float(record["expires"]) <= _now() or not (store / f"{key}.bin").is_file():
+        if (not owned_by(record, bindings) or float(record["expires"]) <= _now()
+                or not (store / f"{key}.bin").is_file()):
             return None
         return _handle(record, secret, key)
     except (OSError, ValueError, KeyError, TypeError):
@@ -695,8 +774,8 @@ def pin_source(vault_root: Path, reference: str, *, strict: bool = False) -> Red
     try:
         store, key = _store(vault_root), _key(secret)
         record = json.loads((store / f"{key}.json").read_text(encoding="utf-8"))
-        bound, size = record["binding"].encode("utf-8"), record["size"]
-        if (not any(hmac.compare_digest(bound, binding.encode("utf-8")) for binding in bindings)
+        size = record["size"]
+        if (not owned_by(record, bindings)
                 or not (_now() < float(record["expires"]) < math.inf) or type(size) is not int or size < 0):
             return None
         _require_available(store, record)
@@ -776,12 +855,11 @@ def _owned(store: Path, key: str, bindings: tuple[str, ...]) -> tuple[Path, Path
     metadata = marker if marker.exists() else active
     try:
         record = json.loads(metadata.read_text(encoding="utf-8"))
-        bound = str(record["binding"]).encode("utf-8")
         size = record["size"]
         expires = float(record["expires"])
     except (OSError, ValueError, KeyError, TypeError):
         raise _unavailable() from None
-    if not any(hmac.compare_digest(bound, binding.encode("utf-8")) for binding in bindings):
+    if not owned_by(record, bindings):
         raise _unavailable()
     if type(size) is not int or size < 0 or not math.isfinite(expires) or expires <= 0:
         raise _unavailable()
@@ -845,11 +923,10 @@ def redeem(
         _sweep(store, _now())
         try:
             record = json.loads(meta_path.read_text(encoding="utf-8"))
-            bound = str(record["binding"])
             expires = float(record["expires"])
         except (OSError, ValueError, KeyError, TypeError):
             raise (_kept_refusal(vault_root, store, key, bindings) or _unavailable()) from None
-        if not any(hmac.compare_digest(bound.encode("utf-8"), binding.encode("utf-8")) for binding in bindings):
+        if not owned_by(record, bindings):
             raise _unavailable()
         if expires <= _now():
             _remove(meta_path, payload)

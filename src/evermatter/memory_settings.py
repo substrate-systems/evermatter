@@ -629,10 +629,10 @@ def _state(vault_root: Path, lineage: dict[str, Any] | None | Exception) -> tupl
         from . import held_uploads
         from .governance.principal import effective_principal
 
-        binding = held_uploads.principal_binding(effective_principal())
+        bindings = held_uploads.caller_bindings(effective_principal())
         uploads = 0
-        if binding is not None:
-            uploads, _ = held_uploads.pending_count(held_uploads._store(vault_root), binding)
+        if bindings:
+            uploads, _ = held_uploads.pending_count(held_uploads._store(vault_root), bindings)
         if uploads:
             call = capabilities.active_call_text("transfer_artifact", {"operation": "upload"})
             sentences.append(

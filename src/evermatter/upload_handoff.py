@@ -262,7 +262,7 @@ def _change_status(vault_root: Path, name: str, change: Callable[[dict], dict | 
                 # A later redemption can still settle the session after the original ticket expired.
                 if not (session := upload_sessions.arrival_record(vault_root, name)):
                     return None
-                record = {"binding": session["binding"], "expires": session["expires"], "save_bound": True}
+                record = {**held_uploads.owner_fields(session), "expires": session["expires"], "save_bound": True}
             if not isinstance(record, dict):
                 return None
             changed = change(record)
@@ -454,7 +454,8 @@ def release_remedy(root: Path, session: dict, part: Path, *, expired: bool) -> b
                     handle = held_uploads.hold_verified_file(
                         root, part, sha256=session["sha256"], lane=target["lane"], filename=target["filename"],
                         content_type=target["content_type"], max_bytes=held_uploads.hold_limit(session=True),
-                        secret=target["hold_secret"], status=name, part_sent=True)
+                        secret=target["hold_secret"], status=name, part_sent=True,
+                        login=session.get(held_uploads.LOGIN_FIELD))
             except (OSError, held_uploads.HeldUploadError) as error:
                 raise UnprovenRemedy("the session still owns the file") from error
         if handle is None:
@@ -668,16 +669,14 @@ def _status_record(vault_root: Path, name: object) -> dict:
             if (record.get("save_bound") or isinstance(error, upload_sessions.SessionError)) and record.get(
                     "state") in ("held", _REDEEMING, "unknown", "arriving"):
                 unreadable = True
-                record = {"binding": record["binding"], "expires": record["expires"],
+                record = {**held_uploads.owner_fields(record), "expires": record["expires"],
                           "state": "unknown", "next": _READ_AGAIN}
         if session:
             record = _arrival_status(session, record if record.get("binding") == session["binding"] else {})
         if float(record.get("expires", 0)) <= _now():
             # The serving sweep checks expiry under the status lock before it removes a record.
             return answer
-        if record.get("binding") and record["binding"] == held_uploads.principal_binding(
-            principal.effective_principal()
-        ):
+        if held_uploads.owned_by(record, held_uploads.caller_bindings(principal.effective_principal())):
             # An unused ticket past its expiry can no longer be sent: say so, not "not yet".
             if record.get("state") == "not_received" and float(record.get("ticket_expires", 0)) <= _now():
                 return {"status": name, "state": "expired"}
@@ -690,7 +689,8 @@ def _status_record(vault_root: Path, name: object) -> dict:
             record = {**record, **settled}
             if record.get("state") == "kept" and isinstance(record.get("expired_custody"), Mapping):
                 record = _expired_pin_status(vault_root, record)
-            hidden = ("binding", "expires", "ticket_expires", "hold_expires", "replay", "save_bound", "expired_custody")
+            hidden = ("binding", held_uploads.LOGIN_FIELD, "expires", "ticket_expires", "hold_expires", "replay",
+                      "save_bound", "expired_custody")
             if record.get("state") == "waiting":
                 hidden += ("kept_as",)
             answer = {"status": name, **{key: value for key, value in record.items() if key not in hidden}}
@@ -708,7 +708,7 @@ def _arrival_status(session: dict, ticket: dict) -> dict:
     """The session owns the outcome. A later redemption can advance its remedy."""
     state = session["state"]
     receipt = session.get("receipt", {}).get("diagnostics", {}).get("receipt")
-    base = {"binding": session["binding"], "expires": session["expires"]}
+    base = {**held_uploads.owner_fields(session), "expires": session["expires"]}
     if receipt is not None:
         return {**base, "state": "saved", "receipt": receipt, "replay": ticket.get("replay", [])}
     if ticket.get("state") == "saved":
@@ -1392,9 +1392,11 @@ def prepare_upload(
             if not base:
                 raise _no_web_session(bound_save["command"] if bound_save else None)
             endpoint = upload_endpoint(base + "/upload")
-        binding = held_uploads.principal_binding(who)
-        if binding is None:
+        # The file arrives with no token, so the ticket carries the login that only this request proves.
+        owner = held_uploads.caller_fields(who)
+        if not owner:
             raise _unavailable()
+        bindings = held_uploads.owners(owner)
         if size_bytes is not None:
             from . import media_allowance, media_store
 
@@ -1417,7 +1419,7 @@ def prepare_upload(
                 **({"destination": saved_to} if saved_to is not None else {}),
             }
             # An older send of this file that the open will supersede counts as free room, or its retry never gets a ticket.
-            replaces = upload_sessions.supersedes(binding, expected, check_target, forecast=True)
+            replaces = upload_sessions.supersedes(bindings, expected, check_target, forecast=True)
             try:
                 await asyncio.to_thread(
                     upload_sessions.require_commit_room, vault_root, size_bytes, check_target, replaces=replaces)
@@ -1425,7 +1427,7 @@ def prepare_upload(
                 raise ValueError(f"{error.code}: {error.reason}") from None
         # A ticket the send would be refused for gets no ticket: the disk floor, then the hold quota.
         await asyncio.to_thread(
-            _admit_issue, vault_root, binding, size_bytes, limit, others,
+            _admit_issue, vault_root, bindings, size_bytes, limit, others,
             held=resumable_hold or not resumable, session=resumable_hold, saves_on_arrival=saved_to is not None,
             part_sent=resumable or batch_in_parts)
         # Lowercase hex survives the terminal scrubber without reducing the ticket's 256-bit entropy.
@@ -1485,7 +1487,7 @@ def prepare_upload(
                     record = json.loads(stored.read_text(encoding="utf-8"))
                     if float(record["expires"]) <= now:
                         private_state.remove(stored)
-                    elif record.get("binding") == binding:
+                    elif held_uploads.owned_by(record, bindings):
                         count += 1
                 except (OSError, ValueError, KeyError, TypeError):
                     private_state.remove(stored)
@@ -1498,7 +1500,7 @@ def prepare_upload(
                     raise _unavailable()
             expires = now + ttl
             private_state.write_record(store, key, {
-                "principal": asdict(who), "binding": binding,
+                "principal": asdict(who), **owner,
                 "deployment": artifact_recovery.deployment(vault_root),
                 "expires": expires, "lane": lane,
                 "expected_sha256": expected, "max_bytes": limit,
@@ -1516,7 +1518,7 @@ def prepare_upload(
         # A bound ticket records a status wherever it was issued.
         if name is not None:
             _write_status(vault_root, name, {
-                "binding": binding, "expires": expires + held_uploads.HOLD_TTL_SECONDS,
+                **owner, "expires": expires + held_uploads.HOLD_TTL_SECONDS,
                 "ticket_expires": expires, "state": "not_received", "save_bound": bound_save is not None,
             })
         if bound_save is not None:
@@ -1700,7 +1702,7 @@ def ticket_limit(max_bytes: int | None = None) -> int:
 
 
 def _admit_issue(
-    vault_root: Path, binding: str, size_bytes: int | None, limit: int, others: tuple[int, ...] = (), *,
+    vault_root: Path, bindings: tuple[str, ...], size_bytes: int | None, limit: int, others: tuple[int, ...] = (), *,
     held: bool, session: bool = False, saves_on_arrival: bool = False, part_sent: bool = False,
 ) -> None:
     """Refuse at issue a ticket whose send the disk floor or the hold quota would refuse.
@@ -1719,7 +1721,7 @@ def _admit_issue(
     if held and size_bytes is not None:
         held_together = () if saves_on_arrival else others
         refusal = held_uploads.quota_refusal(
-            vault_root, binding, size_bytes + sum(held_together),
+            vault_root, bindings, size_bytes + sum(held_together),
             held_uploads.hold_limit(session=session, ticket_max_bytes=limit),
             count=1 + len(held_together), part_sent=part_sent)
         if refusal is not None:
@@ -1864,7 +1866,7 @@ async def claim_upload(
                 raise SourceTicketSpent(TICKET_UNUSABLE_REASON) from None
             raise _unavailable() from None
     return {**record, "principal": who, "nonce": secret, "issued": record, "ticket_store": store_name,
-            **({"source_handoff": {"principal": record["principal"], "binding": record["binding"],
+            **({"source_handoff": {"principal": record["principal"], **held_uploads.owner_fields(record),
                                   "deployment": record["deployment"], "ticket_sha256": key,
                                   "status": status_name_of(key)}} if resumable or session or "save" in record else {})}
 

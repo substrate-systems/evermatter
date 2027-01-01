@@ -137,7 +137,7 @@ def test_an_upload_ticket_with_a_destination_saves_the_file_on_arrival_and_leave
     assert receipt["cite"].startswith("[[") and receipt["cite"].endswith("|label.png]]")
     assert (vault / receipt["stored_path"]).read_bytes() == LABEL
     with principal.request_scope(who):
-        assert held_uploads._usage(held_uploads._store(vault), held_uploads._binding())[0] == 0
+        assert held_uploads._usage(held_uploads._store(vault), held_uploads._bindings())[0] == 0
 
     # Failure caught: a spent ticket accepted a second file.
     assert _send(app, ticket["token"]).status_code == 401

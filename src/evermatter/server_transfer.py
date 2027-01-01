@@ -169,7 +169,7 @@ async def _quota_refused(vault_root: Path, ticket: Mapping[str, Any], file_bytes
     from . import held_uploads
 
     refusal = await run_in_threadpool(
-        held_uploads.quota_refusal, vault_root, ticket["binding"], file_bytes,
+        held_uploads.quota_refusal, vault_root, held_uploads.owners(ticket), file_bytes,
         held_uploads.hold_limit(session=False, ticket_max_bytes=ticket["max_bytes"]),
         part_sent=ticket.get("part_sent") is True)
     if refusal is None:
@@ -871,6 +871,7 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
                 vault_root, part, sha256=record["sha256"], lane=target["lane"], filename=target["filename"],
                 content_type=target.get("content_type"), max_bytes=held_uploads.hold_limit(session=True),
                 secret=secret, import_key=target.get("import_key"), status=status, part_sent=True,
+                login=record.get(held_uploads.LOGIN_FIELD),
             )
     except held_uploads.HeldUploadError as exc:
         # A quota or space refusal passes when the person's other holds are redeemed or expire; a mismatch does not.
@@ -1975,6 +1976,7 @@ async def _hold_ticket_upload(
                     expected_sha256=bound_sha256 or digest_field or None,
                     part_sent=ticket.get("part_sent") is True,
                     import_key=ticket.get("import_key"),
+                    login=ticket.get(held_uploads.LOGIN_FIELD),
                     # A kept save of the held file says so on the ticket's status record.
                     status=(
                         upload_handoff.status_name_of(
@@ -2873,7 +2875,7 @@ async def _serve_session_create(
             # A save-bound ticket was issued with no size, so the hold quota its commit meets is checked
             # here, before the spend, and its refusal leaves the ticket usable.
             quota = await run_in_threadpool(
-                held_uploads.quota_refusal, vault_root, ticket_record["binding"], declared,
+                held_uploads.quota_refusal, vault_root, held_uploads.owners(ticket_record), declared,
                 held_uploads.hold_limit(session=True), part_sent=True)
             if quota is not None:
                 raise upload_sessions.SessionError(
@@ -2884,7 +2886,7 @@ async def _serve_session_create(
         if precheck_commit_room:
             await run_in_threadpool(
                 upload_sessions.require_commit_room, vault_root, declared, target,
-                replaces=upload_sessions.supersedes(ticket_record["binding"], sha256, target))
+                replaces=upload_sessions.supersedes(held_uploads.owners(ticket_record), sha256, target))
 
     async def refused(code: str, reason: str, status: int, *, before_record: bool = False,
                       **headers: str) -> JSONResponse:

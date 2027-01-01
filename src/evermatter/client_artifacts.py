@@ -590,11 +590,12 @@ def _release_staged(
         release()
 
 
-def _hold_of(artifact: StagedArtifact) -> str | None:
-    """The binding of the hold that an artifact was claimed from, if it was claimed from one."""
+def _hold_of(artifact: StagedArtifact) -> Mapping[str, str] | None:
+    """The ownership fields of the hold that an artifact was claimed from, if it was claimed from one."""
+    from . import held_uploads
+
     record = artifact.held.record if artifact.held is not None else None
-    binding = record.get("binding") if isinstance(record, Mapping) else None
-    return binding if isinstance(binding, str) else None
+    return (held_uploads.owner_fields(record) or None) if isinstance(record, Mapping) else None
 
 
 def _release_one(vault_root: Path, artifact: StagedArtifact, receipt: dict[str, object] | None) -> None:
