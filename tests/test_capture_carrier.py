@@ -25,7 +25,9 @@ from evermatter import (
     working_set_runtime,
     writer_lease,
 )
+from evermatter.governance import principal
 from evermatter.governance.principal import RequestPrincipal, request_scope
+from evermatter.session_oauth import EvermatterSessionAccessToken
 
 TURN = "what do we know about the tidal ledger?"
 CALLER = RequestPrincipal("principal:person-a", surface="mcp")
@@ -148,6 +150,21 @@ def test_the_block_is_sent_once_and_sent_again_after_the_token_is_dropped(served
     assert "capture_policy" in first
     assert "capture_policy" not in held
     assert compacted["capture_policy"] == first["capture_policy"]
+
+
+@pytest.mark.parametrize("may_write", [True, False])
+def test_a_sign_in_that_may_only_read_is_sent_no_rule_for_saving(served, monkeypatch, may_write) -> None:
+    write_domains(served, **HEALTH_ADVISORY)
+    token = EvermatterSessionAccessToken(token="synthetic", client_id="client-a", scopes=[])
+    token._may_write = may_write
+    monkeypatch.setattr(principal, "_verified_access_token", lambda: token)
+    with request_scope(CALLER):
+        packet = _activate(served)
+        whole = capture_carrier.with_owed(packet, served, None, purpose=None)
+
+    for reply in (packet, whole):
+        assert ("capture_policy" in reply) is may_write
+        assert ("capture_scopes" in reply) is may_write
 
 
 def test_a_saved_preference_reaches_the_next_turn_that_holds_a_token(served) -> None:

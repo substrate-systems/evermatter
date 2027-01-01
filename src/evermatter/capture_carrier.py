@@ -102,8 +102,15 @@ def owed(served: dict[str, str], continuity: str | None, key: str, *, room: int)
 
 
 def current(continuity: str | None, *, room: int) -> Policy | None:
-    """The policy this request is under, or None. Never raises: the policy is advice to a read."""
+    """The policy this request is under, or None. Never raises: the policy is advice to a read.
+
+    A sign-in that may only read can save nothing, so how to save takes none of its room.
+    """
     try:
+        from .governance import principal
+
+        if not principal.sign_in_allows_writes():
+            return None
         return owed(block(), continuity, PACKET_KEY, room=room)
     except Exception:  # noqa: BLE001 - optional guidance never breaks an activation
         log.debug("capture policy unavailable (non-fatal)", exc_info=True)
@@ -118,7 +125,10 @@ def scopes_current(vault_root: Any, continuity: str | None, *, purpose: str | No
     """
     try:
         from . import capture_scopes, context_views, working_set_runtime
+        from .governance import principal
 
+        if not principal.sign_in_allows_writes():
+            return None
         if not context_views.domains_admitted(vault_root, purpose=purpose):
             return None
         served = capture_scopes.block(vault_root)
