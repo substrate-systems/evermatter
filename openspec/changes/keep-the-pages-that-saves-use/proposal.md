@@ -38,5 +38,5 @@ A new list of projects names each new project's folder after its key. Notes that
 
 - `needed_pages.py` is new. The delete and move writers call it, and a later removal path can call it too.
 - The writers that read a list (`add.py`, `note.py`, `edit.py`, `link.py`, `preserve.py`, `create_file.py`, `records.py`, `episode_memory.py`, the log writer in `vault.py`) read it through one helper.
-- Audited operations go on with a fresh log when `log.md` is missing, and their replies say so: `workflow_contracts.py`, `path_variants.py`, `tag_variants.py` and `observe_memory.py`.
+- Audited operations go on with a fresh log when `log.md` is missing, and their replies say so: `workflow_contracts.py`, `registry_history.py`, `path_variants.py`, `tag_variants.py` and `observe_memory.py`.
 - `project_keys.py`, `cli_ops.py`, `init.py`, `server_runtime.py`, `write_intake_kept.py` and `writer_lease.py`.
