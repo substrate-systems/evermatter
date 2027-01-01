@@ -95,13 +95,13 @@ it never removes one.
 ## Downstream pages
 
 After a supersession, the pages that cited the old answer may need attention. List them with
-`inspect_memory(operation="connections.inbound_links", arguments={"target": "<old page>"})`.
+`find_linked_pages(show="linking_here", page="<old page>")`.
 Propose updates to the ones whose claims depend on the old answer, and let the user decide whether
 to supersede them too. Never cascade a supersession on your own.
 
 ## Archive a page
 
-1. Move the page into an `_archive` folder beside it with `files.move` ([tools](tools.md)).
+1. Move the page into an `_archive` folder beside it with `move_page` ([tools](tools.md)).
 2. Set its status to archived with `edit_note(note="<page>", action="set_fields", fields={"status": "archived"}, why="<why>")`.
 
 An archived page carries no `superseded_by`. Search and audit checks such as orphan detection

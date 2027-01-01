@@ -29,7 +29,9 @@ nothing wrong, and retesting them would only fail again. While any member is hel
 pull request that changes a failing test's module, or one carrying the
 `merge-queue: fixes main` label, and every other queued pull request waits
 pending. A hold releases once a queue run passed the same tree or main's own
-CI ran the core shards green again.
+CI ran the core shards green again. One unstable test on top of main's own
+failures prevents a hold, so the label also puts its pull request first, alone,
+while main is not proven green.
 
 A pass that has not landed within MERGE_WAIT goes back into the queue, so it
 never lands later on a tree that no run tested. A release reconcile
@@ -432,14 +434,15 @@ def marked_batch(description: str) -> tuple[int, str]:
     return (int(size), base) if size.isdecimal() and base else (0, "")
 
 
-def plan(pulls: list[PullRequest], now: datetime, red: frozenset[tuple[str, str]] | None = None, *, main: str = "") -> Plan:
+def plan(pulls: list[PullRequest], now: datetime, red: frozenset[tuple[str, str]] | None = None, *, main: str = "", green: bool = True) -> Plan:
     """What the queue does next, from the pull requests' state alone.
 
     Main moves only between batches, so a queue run always tests the tree main
     gets. Enabling auto-merge again after a failure asks for a fresh test. When
     `red` holds the test ids main itself fails, only a pull request that
     plausibly fixes main is tested; every other waiting pull request is held
-    back so it cannot fail a run on main's own failure.
+    back so it cannot fail a run on main's own failure. While main is not proven
+    `green`, a labelled fix for it is tested first and alone, before any retest.
     """
     reason = busy(pulls, now)
     if reason:
@@ -469,6 +472,9 @@ def plan(pulls: list[PullRequest], now: datetime, red: frozenset[tuple[str, str]
         if not members:
             return Plan(wait="main is red and no queued pull request fixes it", held_back=held_back)
         return Plan(kind="batch", members=members, held_back=held_back)
+    labelled = [pull for pull in queued if FIX_LABEL in pull.labels]
+    if labelled and not green:
+        return Plan(kind="batch", members=(labelled[0],))
     retests = [pull for pull in queued if _is(pull.queue, "pending", RETEST)]
     if retests:
         first = retests[0]
@@ -824,6 +830,7 @@ def advance() -> int:
 
     try:
         resolved, red = main_state(pulls, main, now)
+        green = not any(FIX_LABEL in pull.labels for pull in pulls) or released(main)
     except (subprocess.CalledProcessError, KeyError, TypeError, ValueError, zipfile.BadZipFile, ElementTree.ParseError) as error:
         # Nothing changes this round; the next wake-up reads main's state again.
         print(f"Could not read whether main is red: {getattr(error, 'stderr', None) or error}", file=sys.stderr)
@@ -838,7 +845,7 @@ def advance() -> int:
             print(f"Could not fetch the queued pull requests: {error.stderr}", file=sys.stderr)
             return 0
 
-    decision = plan(pulls, now, red, main=main)
+    decision = plan(pulls, now, red, main=main, green=green)
     for pull in decision.held_back:
         if pull.queue is None or pull.queue.state in ("failure", "error"):
             set_status(pull.head, "pending", f"{WAITING}; a fix goes first. A fix that changes no test file: label it {FIX_LABEL}")

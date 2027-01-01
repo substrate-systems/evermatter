@@ -84,6 +84,7 @@ EVENT_CATALOG: dict[str, EventSpec] = {
     "cell_read_withdrawn": EventSpec(),
     "cell_read_comparison_failed": EventSpec(),
     "release_notes_unreadable": EventSpec(),
+    "unlisted_tool_named": EventSpec(),
     "app_update_state_unwritable": EventSpec(),
     "cell_store_create_unfinished": EventSpec(),
     "cell_store_creation_withdrawn": EventSpec(),

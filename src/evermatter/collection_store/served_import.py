@@ -74,6 +74,13 @@ FINISHING = (f"{FINISHING_LEAD}; retry shortly. "
 IMPORT_UNAVAILABLE = "COLLECTION_IMPORT_UNAVAILABLE"
 
 
+def finishing_wait():
+    """``FINISHING`` for the app that called: an app without the two general doors hears only that the wait ends."""
+    from .. import capabilities
+
+    return FINISHING if capabilities.has_doors() else f"{FINISHING_LEAD}; retry shortly"
+
+
 def _now():
     return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -96,7 +103,7 @@ def finishing_refusal():
     """A request for a collection whose served import is finishing: it exists, so never NOT_FOUND, and it is retryable."""
     from ..cli_ops import OpError
 
-    return OpError(PENDING_IMPORT, FINISHING, "Retry shortly.")
+    return OpError(PENDING_IMPORT, finishing_wait(), "Retry shortly.")
 
 
 def pending_intent(root):

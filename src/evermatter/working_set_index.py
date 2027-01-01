@@ -54,6 +54,7 @@ from . import (
     request_budget,
     sidecar_store,
     source_corrections,
+    unicode_forms,
     vault,
 )
 from .collection_store.preview import (
@@ -391,7 +392,7 @@ def normalize(value: object) -> str:
     the correct behaviour for a vault with no locale of its own to assume.
     """
     return (
-        unicodedata.normalize("NFKC", str(value))
+        unicode_forms.normalize("NFKC", str(value))
         .strip()
         .casefold()
         .replace(_TYPOGRAPHIC_APOSTROPHE, "'")

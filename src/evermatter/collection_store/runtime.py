@@ -236,11 +236,14 @@ class _Publisher:
                 wait = WATCH_SECONDS if due is None else min(WATCH_SECONDS, due - now)
                 if wait > 0:
                     self.condition.wait(wait)
-            if manager._stop.is_set() or manager._store_closed:
+            if manager._stop.is_set() or manager._store_closed or manager.store_copies_ended:
                 return
             try:
                 self.tick()
             except Exception as error:  # noqa: BLE001 - transient errors leave the replica work pending
+                if manager.store_copies_ended:
+                    logger.info("the background copy of the collection store ended with the service")
+                    return
                 failure = (type(error), getattr(error, "code", None))
                 with self.condition:
                     if not self.foreign:
@@ -904,7 +907,7 @@ class CollectionStoreRuntime:
 
             # The served import's own finish readmits writes; a takeover recorded meanwhile is not the cause.
             # Busy keeps a caller's retry; the text names the finish, which a tick or the operation ends.
-            error = connection.CollectionStoreError("COLLECTION_STORE_BUSY", served_import.FINISHING)
+            error = connection.CollectionStoreError("COLLECTION_STORE_BUSY", served_import.finishing_wait())
             error.lead = served_import.FINISHING_LEAD  # an agent reads it first, not the generic busy sentence
             return error
         if self._takeover is not None:
@@ -1244,7 +1247,7 @@ class CollectionStoreRuntime:
             result = replica.publish_replica_concurrently(
                 self.root, step=step, deadline=deadline, patience=manager._mutation_timeout_seconds,
                 cancelled=lambda: (manager._fencing_token != token or manager._store_closed
-                                   or manager._store_release_waiting > 0),
+                                   or manager.store_copies_ended or manager._store_release_waiting > 0),
                 # Asks the coordinator, so this copy never removes its stage after the lease is lost.
                 lease=lambda: manager.validate_fencing_token(token),
                 stage_new=stage_new,
@@ -2676,6 +2679,9 @@ class StoreServer:
         self._edit_handle = None
         # The store, instance, release inputs and head whose history pages the drain has queued.
         self._history_policy = None
+        # The first pass of a process over the published history pages (`_compare_history`): what it compares them
+        # under, where it goes on, and the head it began at.
+        self._history_compared: tuple | None = None
         # A views tick after an idle release looks for edited view files without the lease: where its
         # sweep continues (None between sweeps), when the next sweep is due, the changes it found that
         # a leased pass has not yet run on, and the ones a leased pass ran on (path to what the sweep
@@ -5219,10 +5225,14 @@ class StoreServer:
 
     def _import_tick(self):
         """Advance running import jobs for one step budget; returns the seconds until the next tick."""
+        from .. import serving_vault
         from . import capability, derived_rows, importer
         from .preview import preview_store
 
         if self.runtime is None or self._idle_released() or not capability.records_summary_enabled(self.root):
+            return IMPORT_IDLE_SECONDS
+        if serving_vault.read_only(self.root):
+            # A batch is new vault content, so a running job waits for a process that serves writes.
             return IMPORT_IDLE_SECONDS
         try:
             # A plain read first: an idle store takes no lease and no checkout.
@@ -5882,7 +5892,14 @@ class StoreServer:
             inputs = history.release_inputs(self.root)
             with connection.store_reader(self.runtime.path, self.runtime.reader_pool()) as reader:
                 queued = self._history_queued(reader, inputs)
-            if not queued:
+            if not queued and views and self._history_policy is None:
+                # A start: nothing says that the release inputs moved, so compare before writing a page again.
+                if not self._compare_history(inputs, starved=starved):
+                    # A tick that gave way keeps its age, so a run of requests cannot hold the pass at one place.
+                    self._views_owed = True
+                    wait = self._ticks["views"] - time.monotonic() if not starved and self._aside() else 0.0
+            elif not queued:
+                self._history_compared = None
                 with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
                     inputs = self._write(writer.invalidate_history_pages)
                     self._history_policy = (*self._store_ids(writer.connection), inputs,
@@ -5983,6 +6000,39 @@ class StoreServer:
             return False
         # nosemgrep: ep-word-membership -- chain.head_relation returns these closed relation tokens.
         return chain.head_relation(reader, *head) in ("same", "ancestor")
+
+    def _compare_history(self, inputs, *, starved):
+        """Queue the history pages that a start finds outdated, a window at a time; whether every page was compared.
+
+        A new process cannot know whether the release inputs, or the code that renders a page, changed while no
+        process ran. A page that still holds its render needs no write. Each write takes the mutation boundary
+        and makes every kept read stale, so writing all pages again slows every request for as long as it takes.
+        Edit-back finds a page file that somebody changed, so without it a start queues every page."""
+        from ..governance import principal
+        from . import chain
+        from .preview import preview_store
+
+        started = time.monotonic()
+        with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
+            basis = (*self._store_ids(writer.connection), inputs)
+            if self._history_compared is None or self._history_compared[0] != basis:
+                self._history_compared = basis, ("", ""), chain.recorded_head(writer.connection)
+            _, after, head = self._history_compared
+            while after is not None:
+                if not starved and (self._aside() or self._stopping() or time.monotonic() - started >= VIEW_SLICE_SECONDS):
+                    return False
+                stale, after = writer.stale_history_pages(after, limit=VIEW_BATCH_PATHS, pause=self._window_stop(
+                    STARVED_WALK_SECONDS if starved else None))
+                if stale:
+                    self._write(writer.queue_history_pages, stale)
+                    self._views_look_at = 0.0  # these pages are due, whatever the last idle look found
+                self._history_compared = basis, after, head
+                if starved:
+                    break
+        if after is not None:
+            return False
+        self._history_policy, self._history_compared = (*basis, *head), None
+        return True
 
     def _view_work_needs_lease(self, views, owed):
         """Whether a views tick after an idle release has work that needs the lease, proven without it.

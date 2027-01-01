@@ -17,7 +17,7 @@ from uuid import UUID
 import yaml
 from yaml.constructor import ConstructorError
 
-from . import bounded_yaml
+from . import bounded_yaml, unicode_forms
 from .kbdir import managed_root
 from .vault import (
     PathGuard,
@@ -1220,7 +1220,7 @@ def _uuid(value: Any) -> None:
 def _text(value: Any, field: str) -> None:
     if not isinstance(value, str) or not value or len(value.encode("utf-8")) > 128:
         raise WorkflowContractError("WORKFLOW_CONTRACT_INVALID", field)
-    if value != unicodedata.normalize("NFKC", value).strip() or any(
+    if value != unicode_forms.normalize("NFKC", value).strip() or any(
         unicodedata.category(char).startswith("C") for char in value
     ):
         raise WorkflowContractError("WORKFLOW_CONTRACT_INVALID", field)

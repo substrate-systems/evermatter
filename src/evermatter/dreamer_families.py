@@ -2274,7 +2274,8 @@ _CURATION_PROFILES_SQL = (
 #: the profile's day, with their dates. The labels only propose candidates; the page's own interpretation decides each unit.
 _CURATION_UNIT_PAGES_SQL = (
     "SELECT f.path, f.updated_date, f.origin_date, f.lifecycle_status FROM {nodes} f "
-    "WHERE f.node_key IN ({keys}) AND f.kind = 'file' "
+    # `+kind`: by its own index the kind reads every page of the vault, where the keys name a few.
+    "WHERE f.node_key IN ({keys}) AND +f.kind = 'file' "
     # From the day before the profile's: `_not_before` then decides each page before any read.
     "AND substr(COALESCE(NULLIF(f.updated_date, ''), NULLIF(f.origin_date, ''), ''), 1, 10) >= ? "
     "AND EXISTS (SELECT 1 FROM {nodes} u WHERE u.path = f.path AND u.kind = ? AND {labels})"

@@ -148,7 +148,12 @@ def test_the_server_freezes_its_startup_heap_before_it_serves(
 
     monkeypatch.setattr(fake_mcp, "run", serve)
 
-    server.run(transport="stdio")
+    # A collection that another thread of the test worker has just begun would let the one of the start return at once.
+    gc.disable()
+    try:
+        server.run(transport="stdio")
+    finally:
+        gc.enable()
 
     [(frozen, added)] = frozen_when_serving
     assert frozen and added, "what the start freezes is also added up"

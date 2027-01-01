@@ -1171,7 +1171,7 @@ def migration_pending(intent=None):
     from . import served_import
 
     if served_import.is_served(intent):
-        return CollectionStoreError(served_import.PENDING_IMPORT, served_import.FINISHING)
+        return CollectionStoreError(served_import.PENDING_IMPORT, served_import.finishing_wait())
     return CollectionStoreError(
         "COLLECTION_STORE_LEASE_REQUIRED",
         "an unfinished migration owns this store; "

@@ -95,6 +95,7 @@ most likely to break.
 
 8. If the status is "held" or "waiting: main is red", do nothing; the queue resumes once main is green.
 9. Does the fix for main change no failing test's module? Add the label: `gh pr edit <n> --add-label "merge-queue: fixes main"`.
+   The queue then tests it first and alone, unless main is proven green.
 
 A pull request from a fork cannot join the queue, because its code would run
 with this repository's write token before it lands. Push its branch to this

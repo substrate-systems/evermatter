@@ -74,6 +74,7 @@ from evermatter import (
     reserved_paths,
     save_answer,
     semantic_contract,
+    serving_vault,
     state_migration,
     vault,
     write_intake,
@@ -2793,6 +2794,32 @@ def test_an_import_started_before_a_restart_completes_on_the_restarted_service(s
     restarted = functools.partial(_finish_after_restart, continuation=job["continuation"])
     assert run_host(tmp_path, tmp_path / "state", "restart", restarted, root=root,
                     database=tmp_path / "coordinator.sqlite") == ("complete", 60)
+
+
+def test_a_running_import_writes_nothing_while_the_vault_serves_read_only(service, monkeypatch):
+    """Defect: the mode refuses new calls only, so a job that began before it kept adding rows to the vault."""
+    root = service.root
+    monkeypatch.setattr(capability, "RELEASED", ON)
+    write_source(root, ndjson({"title": f"Imported {i}", "count": i} for i in range(60)), SOURCE)
+    advance, ticked = runtime.StoreServer._import_tick, threading.Event()
+    monkeypatch.setattr(runtime.StoreServer, "_import_tick", lambda self: runtime.IMPORT_IDLE_SECONDS)
+    job = imported(root, mode="start", source_ref=SOURCE, format="ndjson", mapping=MAPPING)
+
+    def observed(self):
+        due = advance(self)
+        ticked.set()
+        return due
+
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+    monkeypatch.setattr(runtime.StoreServer, "_import_tick", observed)
+    assert ticked.wait(30)
+    held = imported(root, mode="status", continuation=job["continuation"])
+    counted = serving_vault.refresh_drain_counts(root)[1]["running_imports"]
+    monkeypatch.delenv("EVERMATTER_VAULT_READ_ONLY")
+    _until(lambda: imported(root, mode="status", continuation=job["continuation"])["state"] == "complete")
+    assert (held["state"], held["rows"]["imported"]) == ("running", 0)
+    # Zero would tell the operator that the vault is drained and the copy holds every row.
+    assert (counted, serving_vault.refresh_drain_counts(root)[1]["running_imports"]) == (1, 0)
 
 
 def test_import_status_polling_does_not_restart_blocked_summary_publication(service, monkeypatch):
@@ -7349,6 +7376,45 @@ def test_a_clean_service_stop_hands_the_writer_lease_back_with_the_unmoved_head(
     assert meta[schema.META_COMMIT_SEQ] == committed
     assert str(published["commit_seq"]) == committed and schema.META_PENDING_REPLICA_PUBLICATION not in meta
     assert handed_back.collection_store_head.commit_seq == int(committed)
+
+
+def test_a_beginning_service_stop_ends_the_running_copy_and_starts_no_other(service, monkeypatch):
+    """Defect: the copy heard only the end of the stop. While another worker held the stop open, the copy went on,
+    a new one could start, and the supervisor's kill left it half written in the vault."""
+    from evermatter import server_runtime
+
+    monkeypatch.setenv("EVERMATTER_DISABLE_WARMUP", "1")
+    monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 0.1)
+    monkeypatch.setattr(runtime, "WATCH_SECONDS", 0.1)
+    root, copies = service.root, HeldCopies(monkeypatch)
+    collections = replica.replica_path(root).parent
+    activation = server_runtime.LocalRuntimeActivation(root, fallback_seconds=60.0)
+    stop_workers, seen = activation._stop_background_workers, []
+
+    def a_worker_holds_the_stop_open():
+        if not seen:
+            _until(lambda: copies.stopped == 1 and copies.held() == 0, seconds=5)
+            _until(lambda: not list(collections.glob(f"{replica.WORKSPACE_PREFIX}*/*")), seconds=5)
+            assert append(root, CID, "Saved while the service stops")["outcome"] == "committed"
+            time.sleep(1.0)
+            seen.append((copies.started, copies.held()))
+            copies.release()
+        return stop_workers()
+
+    monkeypatch.setattr(activation, "_stop_background_workers", a_worker_holds_the_stop_open)
+
+    async def serve_then_stop():
+        async with activation.lifespan()(SimpleNamespace()):
+            assert append(root, CID, "Saved before the stop")["outcome"] == "committed"
+            await asyncio.to_thread(_until, lambda: copies.held() == 1)
+
+    asyncio.run(serve_then_stop())
+
+    assert seen == [(1, 0)]
+    meta = store_meta(root)
+    published = json.loads(meta[schema.META_PUBLISHED_REPLICA_HEAD])
+    assert str(published["commit_seq"]) == meta[schema.META_COMMIT_SEQ], "the orderly end still publishes the last save"
+    assert not list(collections.glob(f"{replica.WORKSPACE_PREFIX}*"))
 
 
 @pytest.mark.parametrize("alias_kind", [
