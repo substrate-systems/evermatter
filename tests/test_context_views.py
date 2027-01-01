@@ -26,7 +26,7 @@ from test_context_catalogue import INSIGHTS, KB, _built, _page, _seed, _write
 from test_governance_egress import _external, _reset_caches, write_rule
 from test_working_set_withheld_twins import _withhold
 
-from evermatter import commands, reserved_paths, working_set_runtime
+from evermatter import commands, lexstore, reserved_paths, working_set_runtime
 from evermatter import context_catalogue as cc
 from evermatter import context_views as cv
 from evermatter.activation_result import INDEX_WARMING
@@ -837,6 +837,7 @@ def test_a_project_without_pages_opens_by_the_ref_that_the_map_lists(vault: Path
     )
     _cold()
     _built(vault)
+    lexstore.ensure_fresh(vault)
     listed = {
         item["ref"]: item for page in _pages(vault, cv.MAP_REF) for item in page["items"]
         if item["ref"].startswith("project:")
@@ -857,6 +858,7 @@ def test_a_project_ref_tells_a_caller_without_the_registry_nothing(vault: Path) 
     _withhold(vault, f"{KB}/_Schema/project-keys.yaml", ceiling=0)
     _cold()
     _built(vault)
+    lexstore.ensure_fresh(vault)
     assert _ask(vault, "project:harbour-ops")["state"] == "ready"  # the control: the owner opens it
 
     refusals = []
