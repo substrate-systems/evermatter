@@ -2938,11 +2938,14 @@ class TitleListing(NamedTuple):
     """What one bounded title query answered: `window`, its ranked rows with
     raw material and navigation already excluded, and `named`, the current
     pages among them whose title the turn names. `state` is the readiness
-    status; `window` and `named` are empty unless it is `available`."""
+    status; `window` and `named` are empty unless it is `available`. `more` is
+    whether the row limit cut the query at a row that the turn names, so that
+    later rows may be named too."""
 
     window: tuple[tuple[str, float], ...]
     named: tuple[tuple[str, float], ...]
     state: str
+    more: bool = False
 
 
 def title_named_pages(
@@ -3021,11 +3024,17 @@ def title_listing(
         units = bm25_module.token_units(turn, query=True)
         if len({unit for unit in units}) < 2:
             return TitleListing((), (), "available")
+        limits = [0]
+
+        def sized(pages: int) -> int:
+            # Sized on the pages the request admits, counted in the ranking's own snapshot.
+            limits.append(working_set.carry_fetch_size(pages))
+            return limits[-1]
+
         result = _carry_search(
             vault_root,
             turn,
-            # Sized on the pages the request admits, counted in the ranking's own snapshot.
-            working_set.carry_fetch_size,
+            sized,
             scope="kb",
             freshness=freshness,
             allow_delta=False,
@@ -3047,18 +3056,16 @@ def title_listing(
             for path, score in (result.value or ())
             if not _is_raw_material(str(path)) and not _is_navigation_page(str(path))
         )
-        return TitleListing(
-            window,
-            tuple(
-                (path, score)
-                for path, score in window
-                # Naming first: each test reads the page, and most rows are
-                # not named, so the lifecycle read is paid only by those that are.
-                if _names_title(sentences, working_set._page_title(vault_root, path))
-                and working_set._is_current_page(vault_root, path, status_basis=status_basis)
-            ),
-            "available",
+        named = tuple(
+            (path, score)
+            for path, score in window
+            # Naming first: each test reads the page, and most rows are
+            # not named, so the lifecycle read is paid only by those that are.
+            if _names_title(sentences, working_set._page_title(vault_root, path))
+            and working_set._is_current_page(vault_root, path, status_basis=status_basis)
         )
+        full = 0 < limits[-1] <= len(result.value or ())
+        return TitleListing(window, named, "available", full and named[-1:] == window[-1:])
     except lifecycle_statuses.ClassificationUnavailable as error:
         raise egress.ReaderViewUnavailable("status classification is unavailable") from error
     except working_set.BudgetExhausted:

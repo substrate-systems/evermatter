@@ -4312,7 +4312,7 @@ def _title_named_anchors(
             for entry in _named_anchors(vault_root, named[:RETRIEVAL_NAMED_MAX], index=index)
         ),
         listing.window,
-        len(named) > RETRIEVAL_NAMED_MAX,
+        len(named) > RETRIEVAL_NAMED_MAX or listing.more,
     )
 
 

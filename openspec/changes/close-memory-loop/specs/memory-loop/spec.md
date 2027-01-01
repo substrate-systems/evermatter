@@ -836,7 +836,8 @@ later turn reached. The carried page SHALL cross the same release plane
 guard as any other packet reference, and a carried page the current audience may
 not see SHALL abstain `withheld` rather than substitute another candidate.
 
-Any list of named pages that its bound cut SHALL add
+Any list of named pages that its bound cut, or whose query reached its row limit
+at a page that the turn names, SHALL add
 `{"role": "anchors", "reason": "not_listed"}` to `missing`, and the turn slice
 built from it SHALL carry `more_named`. The gap SHALL name no page and no number.
 The reply's `limits` SHALL then say that more pages match and how to search for them.

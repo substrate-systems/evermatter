@@ -29,6 +29,7 @@ from evermatter import (
     capture_carrier,
     commands,
     lexstore,
+    working_set,
     working_set_heat,
     working_set_index,
     working_set_runtime,
@@ -391,9 +392,10 @@ def test_a_withheld_page_whose_title_the_turn_names_answers_as_an_absent_one(
 ) -> None:
     """Thirty ride logs answer to "ride log"; a withheld handbook answers to
     it best of all. The guest must get exactly the packet of a vault without
-    the handbook: the same three logs, in the same order. A listing ranked
+    the handbook: the same logs, in the same order. A listing ranked
     over pages the guest may not see, and capped before they are removed,
-    shows two logs, which says a page it may not see outranked the third."""
+    shows one log fewer, which says a page it may not see outranked the last.
+    The query reads fewer rows than there are logs, and the packet says so."""
     _write(
         workshop_vault,
         WITHHELD,
@@ -411,5 +413,7 @@ def test_a_withheld_page_whose_title_the_turn_names_answers_as_an_absent_one(
     named = [
         anchor["path"] for anchor in absent["anchors"] if anchor["status"] == "retrieval_named"
     ]
-    assert len(named) == 3 and all(path.startswith(f"{WORKSHOP}/ride-log-") for path in named)
+    assert len(named) == working_set.RETRIEVAL_CARRY_FETCH
+    assert all(path.startswith(f"{WORKSHOP}/ride-log-") for path in named)
+    assert working_set.ANCHORS_UNLISTED_GAP in absent["missing"]
     assert restricted == absent
