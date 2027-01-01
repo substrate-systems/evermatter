@@ -286,6 +286,22 @@ def test_an_earlier_note_takes_its_group_from_the_list_and_a_notes_own_group_win
     assert {note["title"]: note["group"] for note in release["notes"]} == {"Old": "find", "Both": "speed", "None": None}
 
 
+def test_a_missing_list_or_a_group_that_is_gone_costs_no_note(notes, repo, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(notes, "EARLIER_GROUPS", tmp_path / "gone.json")
+    repo.commit(
+        "2026-01-10",
+        {
+            "user-notes/old.md": note_file("Old", "Old change."),
+            "user-notes/renamed.md": "---\ntitle: Renamed\ngroup: search\n---\nA change.\n",
+        },
+    )
+
+    [release] = notes.generate(repo.path, "1.2.0")["releases"]
+
+    assert {note["title"]: note["group"] for note in release["notes"]} == {"Old": None, "Renamed": None}
+    assert "ship without a group" in capsys.readouterr().out
+
+
 def test_the_list_of_earlier_notes_names_only_groups_that_exist(notes):
     assert set(notes._earlier_groups().values()) <= set(release_notes_format.GROUPS)
 

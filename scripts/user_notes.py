@@ -231,7 +231,8 @@ def note_problems(text: str, *, require_title: bool = True) -> tuple[list[str], 
     """`(problems, title, body, group)` for a note file, the problems in the words an author reads.
 
     The check requires the title. `generate` passes `require_title=False`, so a note from an older
-    file that was merged without the check, and so has no front matter, still ships with a null title.
+    file that was merged without the check, and so has no front matter, still ships with a null title,
+    and one whose group no longer exists ships with a null group.
     """
     parsed = parse_note(text)
     problems = list(parsed.problems)
@@ -249,7 +250,8 @@ def note_problems(text: str, *, require_title: bool = True) -> tuple[list[str], 
             problems.append("the front matter has no title; add `title: Your title`")
         if "group" in parsed.fields:
             wrong = group_problems(parsed.fields["group"])
-            problems.extend(wrong)
+            if require_title:
+                problems.extend(wrong)
             group = None if wrong else parsed.fields["group"]
     elif require_title and not parsed.problems:
         problems.append(f"the note has no title; start the file with `{FRONT_MATTER_FENCE}`, `title: Your title`, `{FRONT_MATTER_FENCE}`")
@@ -368,11 +370,15 @@ class _Tag:
 
 
 def _earlier_groups() -> dict[str, str]:
-    """The group of each note that was written before notes named one, by its file name without `.md`."""
+    """The group of each note that was written before notes named one, by its file name without `.md`.
+
+    Without the list those notes ship with no group: that is better than a release without notes.
+    """
     try:
         return json.loads(EARLIER_GROUPS.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
-        raise SystemExit(f"generate: cannot read the earlier notes' groups in {EARLIER_GROUPS}: {error}") from error
+        _warning("scripts/" + EARLIER_GROUPS.name, f"the earlier notes ship without a group: {error}")
+        return {}
 
 
 def _release_tags(repo: Path) -> dict[Version, _Tag]:
