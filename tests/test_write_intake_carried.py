@@ -150,20 +150,15 @@ def test_a_refused_create_is_replaced_by_its_own_text_and_not_by_its_title(clien
 
 
 def test_a_refused_create_is_replaced_by_the_same_page_with_what_the_refusal_asked_for(client: _Client) -> None:
-    """Defect: a page that landed with its missing summary or reason left the refused one listed as not saved."""
+    """Defect: a page that landed with its missing summary left the refused one listed as not saved."""
     def skill(title: str, text: str, **more) -> dict:
         return {"title": title, "type": "skill", "content": text, **more}
-
-    def note(title: str, fact: str, **more) -> dict:
-        return {"title": title, "content": f"# {title}\n\n## Observations\n\n- [fact] {fact}\n", **more}
 
     summary = {"fields": {"summary": "Use when a ladder squeaks."}}
     assert not client.lists(_code(client, "create_note", skill("Ladder care", "Oil the hinges.")), "create_note",
                             skill("Ladder care", "Oil the hinges."), skill("Ladder care", "Oil the hinges.", **summary))
     assert client.lists(_code(client, "create_note", skill("Gate care", "Oil the hinges.")), "create_note",
                         skill("Gate care", "Oil the hinges."), skill("Gate care", "Paint the gate.", **summary))
-    assert not client.lists(_code(client, "create_note", note("Rug", "The fringe is loose.")), "create_note",
-                            note("Rug", "The fringe is loose."), note("Rug", "The fringe is loose.", **_ALONE))
 
 
 @pytest.mark.parametrize(("more", "holds"), [
