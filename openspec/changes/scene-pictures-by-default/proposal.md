@@ -4,16 +4,16 @@ A person who saves a video or a recording at home wants to find what was on the 
 
 ## What Changes
 
-- **Scene pictures.** A personal server keeps one picture for each scene of a newly saved video, with the text on it, up to the limit of 40. Above the limit, the weakest changes of scene merge, so a long presentation can lose slides. The open change `keep-every-slide-change` covers that. Its text still calls scene pictures off by default; on that point, this change replaces it.
-- **Recordings by topic.** A personal server writes the transcript of a new recording with times and cuts it by topic, so that a search leads to the part that speaks about it.
-- **Cloud.** A Cloud cell still needs each setting. Its memory is bounded, and a cell that runs out of memory stops for its owner. Task 2.2 measures both parts in a cell and switches them on if the cell keeps its reserve.
+- **Scene pictures.** A personal server keeps one picture for each scene of a newly saved video, with the text on it, up to the limit of 40. Above the limit, the weakest changes of scene merge, so a long presentation can lose slides. The open change `keep-every-slide-change` covers that. Its proposal still calls scene pictures off by default; its spec follows this change.
+- **Recordings by topic.** A personal server cuts a timed transcript by topic, so that a search leads to the part that speaks about it. The media worker writes times already, whatever the setting, so no recording has to be transcribed again for that.
+- **Cells.** A Cloud or hosted cell still needs each setting. Its memory is bounded, and a cell that runs out of memory stops for its owner. Task 2.2 measures both parts in a cell and switches them on if the cell keeps its reserve.
 
 What was saved earlier:
 
 - **A video in the picture index** stays as it is. A video that never got there is read at the next start, as today, and now gets scene pictures.
 - **A recovery from Trash** does not wait for scene pictures. The recovered video is read again, and can get them then.
-- **A recording whose transcript has times** keeps its stored parts. It is cut by topic when its page is embedded again, for example after an edit.
-- **A recording whose transcript has no times** stays as it is until it is transcribed again.
+- **A recording whose transcript has times** keeps its stored parts, also when the server builds its search index again with the same search model. It is cut by topic when its page changes, or when another search model embeds everything again.
+- **A recording whose transcript has no times** comes from an old release or from text that somebody supplied. It stays as it is until it is transcribed again.
 - **The commands.** In a vault of files, `evermatter backfill-media` makes the missing scene pictures, and `--retime` adds the times. A vault in the store refuses that command, and has no other way to both yet (task 2.3).
 
 The owner can switch each part off. The keys `video_scene_frames` and `semantic_segments` in the config file hold for the server and for the command line. An environment variable holds only for the process that has it: the command line does not read the service's `.env` file. While the config file cannot be read, both parts are off, because the file may say so.

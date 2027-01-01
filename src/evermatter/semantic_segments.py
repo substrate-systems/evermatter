@@ -36,12 +36,12 @@ log = logging.getLogger(__name__)
 def semantic_segments_enabled() -> bool:
     """`EVERMATTER_SEMANTIC_SEGMENTS` gates timed rendering AND segment chunking.
 
-    On by default on a personal server. A Cloud cell needs the setting: a cell that runs out of memory stops for its
+    On by default on a personal server. A Cloud or hosted cell needs the setting: a cell that runs out of memory stops for its
     owner. A stored recording keeps its cut until its page is embedded again.
     """
     from . import cloud_cell, mode
 
-    return mode.flag_setting("semantic_segments", default=not cloud_cell.cloud_mode_enabled())
+    return mode.flag_setting("semantic_segments", default=cloud_cell.personal_server())
 
 
 # --- Timestamp codec ----------------------------------------------------------

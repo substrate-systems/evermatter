@@ -2,14 +2,14 @@
 
 ### Requirement: Named-Speaker Attribution via Voice Profiles
 
-When diarization runs and a profile is enrolled, the system SHALL embed a recording's clusters and turns in one model load and score each profile by its best centroid's cosine. A cluster SHALL take a name only when it clears the speaker policy's floor, margin and standout rules. A turn of a cluster left anonymous SHALL be matched by the turn rules only while the policy holds their values. Rendering SHALL follow `EVERMATTER_SEMANTIC_SEGMENTS`; `speakers` SHALL keep the merged-turn shape.
+When diarization runs and a profile is enrolled, the system SHALL embed a recording's clusters and turns in one model load and score each profile by its best centroid's cosine. A cluster SHALL take a name only when it clears the speaker policy's floor, margin and standout rules. A turn of a cluster left anonymous SHALL be matched by the turn rules only while the policy holds their values. Rendering SHALL follow the semantic-segments setting; `speakers` SHALL keep the merged-turn shape.
 
 #### Scenario: Enrolled speaker is named in the transcript
 
 - **WHEN** a media file is diarized for a vault with an enrolled profile "Fixture Speaker" and a cluster's
   ECAPA centroid matches one of the profile's centroids above threshold and margin
 - **THEN** that cluster's turns are rendered as `[Fixture Speaker]: …` in the transcript text (prefixed
-  `[m:ss]` per segment when `EVERMATTER_SEMANTIC_SEGMENTS` is set)
+  `[m:ss]` per segment when semantic segments are on)
 - **AND** the structured `speakers` field carries `speaker: "Fixture Speaker"` for those turns
 
 #### Scenario: Unknown voice stays anonymous
@@ -28,7 +28,7 @@ When diarization runs and a profile is enrolled, the system SHALL embed a record
 
 #### Scenario: Timed rendering keeps merged-turn structure
 
-- **WHEN** a diarized transcript is rendered with `EVERMATTER_SEMANTIC_SEGMENTS` set
+- **WHEN** a diarized transcript is rendered with semantic segments on
 - **THEN** the text is per-segment timed lines while the structured `speakers` list remains
   the merged-turn shape, so the `speakers:` frontmatter and speaker filters are unaffected
 

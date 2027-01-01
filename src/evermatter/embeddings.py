@@ -827,13 +827,13 @@ SCENE_MIN_SECS = 4.0  # `video_scene_min_secs`: boundaries closer than this merg
 def scene_frames_enabled() -> bool:
     """`video_scene_frames` gates scene detection + persisted scene frames.
 
-    On by default on a personal server. A Cloud cell needs the setting, because its memory
-    limit has not been measured with the scene pass. Off, keyframe selection is the uniform
+    On by default on a personal server. A Cloud or hosted cell needs the setting, because a cell
+    that runs out of memory stops for its owner. Off, keyframe selection is the uniform
     sampler and no frame files are written.
     """
     from . import cloud_cell
 
-    return mode.flag_setting("video_scene_frames", default=not cloud_cell.cloud_mode_enabled())
+    return mode.flag_setting("video_scene_frames", default=cloud_cell.personal_server())
 
 
 def _scene_hash_threshold() -> int:

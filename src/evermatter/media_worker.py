@@ -4242,6 +4242,8 @@ class MediaWorker:
                     n += 1
                 elif existing.state == FAILED and self._store.rearm_stale_result(existing):
                     n += 1  # a stale result failed it and left this page waiting, as earlier releases did
+                elif existing.state in (BLOCKED, FAILED):
+                    continue  # no text comes from it at this start that its parent would have to be cut again for
                 if parents := _named_files(text, "parent_media"):
                     pending_parents[tuple(parents)] = True
         # Deduped parent re-embeds AFTER the pending frame children above, so

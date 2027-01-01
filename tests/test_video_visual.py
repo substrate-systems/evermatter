@@ -2,12 +2,24 @@
 
 from __future__ import annotations
 
+import hashlib
+import sqlite3
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from evermatter import backfill, embeddings, extract, media_worker, mode, preserve, scene_frames
+from evermatter import (
+    backfill,
+    embeddings,
+    extract,
+    media_jobs,
+    media_worker,
+    mode,
+    preserve,
+    scene_frames,
+    semantic_segments,
+)
 from evermatter.embeddings import Scene
 from evermatter.vault import yaml_text
 
@@ -52,6 +64,18 @@ def test_scene_pictures_are_on_at_home_and_need_the_setting_on_cloud(
     assert embeddings.scene_frames_enabled() is expected
 
 
+@pytest.mark.parametrize("cell", ["EVERMATTER_CLOUD_CELL", "EVERMATTER_HOSTED_CELL"])
+def test_neither_part_is_on_by_default_in_a_cell(monkeypatch: pytest.MonkeyPatch, cell: str) -> None:
+    """Defect: a hosted cell counted as a server at home and got work that nobody granted it."""
+    for name in ("EVERMATTER_VIDEO_SCENE_FRAMES", "EVERMATTER_SEMANTIC_SEGMENTS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(mode, "read_config", lambda: {})
+    assert embeddings.scene_frames_enabled() and semantic_segments.semantic_segments_enabled()
+
+    monkeypatch.setenv(cell, "1")
+    assert not embeddings.scene_frames_enabled() and not semantic_segments.semantic_segments_enabled()
+
+
 def test_an_unreadable_config_file_switches_nothing_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Defect: one wrong comma in the file that says "off" turned the part back on."""
     config = tmp_path / "config.json"
@@ -63,6 +87,37 @@ def test_an_unreadable_config_file_switches_nothing_on(tmp_path: Path, monkeypat
     assert mode.flag_setting("video_scene_frames", default=True) is False
     monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "1")
     assert mode.flag_setting("video_scene_frames", default=True) is True
+
+
+@pytest.mark.parametrize(("state", "cut_again"), [(None, 1), ("pending", 1), ("blocked", 0), ("failed", 0)])
+def test_a_start_cuts_a_video_again_only_when_text_of_its_pictures_can_still_arrive(
+    vault, monkeypatch: pytest.MonkeyPatch, state: str | None, cut_again: int
+) -> None:
+    """Defect: without text recognition, each start sent each video with scene pictures through the topic cut."""
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    video = vault / "Knowledge Base/Evidence/Test/clips/demo.mp4"
+    picture = video.with_name(video.name + ".frames") / "scene-000-t1500ms.jpg"
+    picture.parent.mkdir(parents=True)
+    for path, rest in (
+        (video, {"media_type": "video", "text": "Words.", "extracted_by": "test"}),
+        (picture, {"media_type": "image", "extracted_by": "pending", "parent_media": video.relative_to(vault).as_posix(), "frame_ts": 1.5}),
+    ):
+        path.write_bytes(path.name.encode())
+        path.with_name(path.name + ".md").write_text(preserve._render_sidecar(
+            artifact_name=path.name, scope="Test", category="clips", date_iso="2026-12-01",
+            evidence_file=path.relative_to(vault).as_posix(), binary_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+            binary_size=path.stat().st_size, **rest), encoding="utf-8")
+    store = media_jobs.MediaJobStore(vault)
+    worker = media_worker.MediaWorker(vault, execution_mode="process")
+    if state is not None:
+        worker.enqueue(binary_path=picture, sidecar_path=picture.with_name(picture.name + ".md"), media_type="image")
+        with sqlite3.connect(store.path) as jobs:
+            jobs.execute("UPDATE jobs SET state = ?, last_error = 'no text recognition'", (state,))
+
+    worker.scan_pending()
+
+    job = store.get_by_binary(video)
+    assert int(job is not None and job.do_reembed) == cut_again
 
 
 def test_scene_frame_gate_accepts_falsey_values(monkeypatch: pytest.MonkeyPatch) -> None:

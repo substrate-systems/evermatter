@@ -494,14 +494,19 @@ def _pass(
                 unit_size += max(1, len(unit_state.occurrences))
                 if unit_size >= BATCH_CHUNKS and not write_units():
                     return False, encoded_paths
-        chunks = embeddings._chunks_for_page(vault_root, page)
-        if not chunks:
+        # None: a recording that is cut by topic, which runs the model. Only one that is written below is cut.
+        chunks = embeddings._chunks_for_page(vault_root, page, allow_encode=False)
+        if chunks is not None and not chunks:
             continue
         total += 1
         seen.add(page.rel_path)
         if stored.get(page.rel_path) == page.mtime:
             settled += 1
             continue
+        if chunks is None:
+            held_chunks, held_mtime = donor.stored_chunks_for(page.rel_path) if donor is not None else ([], None)
+            # An unchanged recording keeps the parts that are stored, whose vectors are then copied as well.
+            chunks = held_chunks if held_chunks and held_mtime == page.mtime else embeddings._chunks_for_page(vault_root, page)
         chunk_batch.append((page.rel_path, md, chunks, page.mtime))
         chunk_size += len(chunks)
         if chunk_size >= BATCH_CHUNKS and not write_chunks():

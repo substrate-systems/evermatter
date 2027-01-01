@@ -6,8 +6,9 @@
 - [x] 1.4 Add `scripts/measure_video_scene_pictures.py`, which reports time, memory, pictures and bytes for one video.
 - [x] 1.5 Cut recordings by topic at home by default. Test the default and its way back.
 
-- [x] 1.6 Run no model in an index run or a freshness check for a recording whose stored parts are current.
+- [x] 1.6 Run no model in an index run, a background build or a freshness check for a recording whose stored parts are current.
 - [x] 1.7 Switch nothing on by default while the config file cannot be read.
+- [x] 1.8 Keep both parts off in a hosted cell, and read no video again at each start because text recognition is missing.
 
 ## 2. Release
 

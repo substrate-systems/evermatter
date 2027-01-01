@@ -175,6 +175,11 @@ def cloud_mode_enabled(env: Mapping[str, str] | None = None) -> bool:
     return raw in _TRUE
 
 
+def personal_server(env: Mapping[str, str] | None = None) -> bool:
+    """Whether the owner runs this server, so that no operator grants or bounds its background work."""
+    return not (cloud_mode_enabled(env) or hosted_mode_enabled(env))
+
+
 def hosted_mode_enabled(env: Mapping[str, str] | None = None) -> bool:
     """Whether `EVERMATTER_HOSTED_CELL` selects the hosted cell (truthy-set parse, like the cloud flag)."""
     values = os.environ if env is None else env

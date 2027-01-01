@@ -96,13 +96,13 @@ With scene frames enabled, `backfill-media` SHALL regenerate scene frames and sc
 - **WHEN** a video's frame commit stopped after its first batch, a detection setting then changed, and `backfill-media` runs with scene frames enabled
 - **THEN** the frames from the first batch stay with their names and pages, each other stored picture-vector time gains a frame, the vectors stay as stored, and a second run makes no changes
 
-### Requirement: Default-Off and Byte-Identical When Unset
+### Requirement: On at Home, Off in a Cell Unless Set
 
-Scene detection and frame persistence SHALL change no behavior unless `EVERMATTER_VIDEO_SCENE_FRAMES` is set. With the flag unset, video CLIP indexing SHALL use the uniform sampler, whose keyframes name the time of the frame they decoded. No files SHALL be written, and no `find` hit SHALL carry a scene frame.
+Scene detection and frame persistence SHALL run on a personal server unless `EVERMATTER_VIDEO_SCENE_FRAMES`, or the config key `video_scene_frames`, turns them off. A Cloud or hosted cell SHALL run them only when the setting is on. The environment SHALL win over the config file, and an empty variable SHALL count as not set. When they are off, video CLIP indexing SHALL use the uniform sampler, whose keyframes name the time of the frame they decoded, no files SHALL be written, and no `find` hit SHALL carry a scene frame.
 
 #### Scenario: Flag unset leaves the video path unchanged
 
-- **WHEN** a video is processed with `EVERMATTER_VIDEO_SCENE_FRAMES` unset
+- **WHEN** a Cloud cell processes a video with `EVERMATTER_VIDEO_SCENE_FRAMES` unset
 - **THEN** the uniform sampler selects the keyframes, its ClipIndex rows hold their decoded times, and no
   `.frames/` directory is created
 

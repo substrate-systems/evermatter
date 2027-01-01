@@ -702,6 +702,41 @@ def test_a_query_finds_the_loaded_encoder_while_a_build_passage_holds_the_model_
         builder.join(5)
 
 
+def test_a_build_for_one_stale_page_does_not_cut_an_unchanged_recording_again(
+    preseeded_world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: one page edited while the service was down sent every stored recording through the model, several times."""
+    from evermatter import semantic_segments
+
+    vault, _log, _loads = preseeded_world
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    cuts: list[str] = []
+    cut = semantic_segments.segment_transcript
+    monkeypatch.setattr(
+        semantic_segments, "segment_transcript", lambda text, **rest: cuts.append(text) or cut(text, **rest))
+    recording = vault / kb_dirname() / "Evidence" / "talk.mp4.md"
+    recording.parent.mkdir(parents=True, exist_ok=True)
+    lines = "\n".join(f"[0:{second:02}] {'tides' if second < 30 else 'lenses'} line {second}" for second in range(0, 60, 3))
+    recording.write_text(
+        "---\ntype: evidence\nmedia_type: video\nevidence_file: Evidence/talk.mp4\n---\n\n# Talk\n\n"
+        f"## Extracted text\n\n{lines}\n", encoding="utf-8")
+    find_module.clear_cache()
+    embeddings.index_incremental(vault, log_fn=lambda _message: None)
+    rel = recording.relative_to(vault).as_posix()
+    before = embeddings.get_embedding_index(vault).stored_chunks_for(rel)
+    assert len(cuts) == 1 and before[0]
+    edited = vault / kb_dirname() / list(_PAGES)[-1]
+    edited.write_text(edited.read_text(encoding="utf-8") + "\nAn offline edit.\n", encoding="utf-8")
+    mtime = edited.stat().st_mtime + 5
+    os.utime(edited, (mtime, mtime))
+    find_module.clear_cache()
+    cuts.clear()
+
+    assert recall_migration.run(vault, threading.Event()) == "current"
+
+    assert cuts == [] and embeddings.get_embedding_index(vault).stored_chunks_for(rel) == before
+
+
 def test_a_legacy_sidecar_with_one_stale_page_encodes_only_that_page(preseeded_world) -> None:
     # The sidecar covers the vault in the recall encoder's space, but one page
     # changed while the service was down: new text, and its one observation

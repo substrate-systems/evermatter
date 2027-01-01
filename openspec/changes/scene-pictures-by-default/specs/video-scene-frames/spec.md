@@ -1,13 +1,13 @@
 ## RENAMED Requirements
 
 - FROM: `### Requirement: Default-Off and Byte-Identical When Unset`
-- TO: `### Requirement: On at Home, Off on Cloud Unless Set`
+- TO: `### Requirement: On at Home, Off in a Cell Unless Set`
 
 ## MODIFIED Requirements
 
-### Requirement: On at Home, Off on Cloud Unless Set
+### Requirement: On at Home, Off in a Cell Unless Set
 
-Scene detection and frame persistence SHALL run on a personal server unless `EVERMATTER_VIDEO_SCENE_FRAMES`, or the config key `video_scene_frames`, turns them off. A Cloud cell SHALL run them only when the setting is on. The environment SHALL win over the config file, and an empty variable SHALL count as not set. When they are off, video CLIP indexing SHALL be the uniform sampling, no files SHALL be written, and `find` output SHALL be unchanged.
+Scene detection and frame persistence SHALL run on a personal server unless `EVERMATTER_VIDEO_SCENE_FRAMES`, or the config key `video_scene_frames`, turns them off. A Cloud or hosted cell SHALL run them only when the setting is on. The environment SHALL win over the config file, and an empty variable SHALL count as not set. When they are off, video CLIP indexing SHALL be the uniform sampling, no files SHALL be written, and `find` output SHALL be unchanged.
 
 #### Scenario: Flag unset leaves the video path unchanged
 

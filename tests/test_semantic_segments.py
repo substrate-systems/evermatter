@@ -11,6 +11,7 @@ import gc
 import os
 import tracemalloc
 import zlib
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -412,10 +413,8 @@ def test_seam_timed_video_gets_segment_chunks(vault, monkeypatch) -> None:
     assert "[1:20]" in seg_chunks[1] and "beta" in seg_chunks[1]
 
 
-def test_an_index_run_cuts_a_recording_once_and_then_only_when_its_page_changes(
-    vault, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Defect: each run of `evermatter index`, a dry run too, sent every stored recording through the model again."""
+def _stored_recording(vault, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, list[str]]:
+    """A page with a timed transcript, and the list that each topic cut adds its transcript to."""
     monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
     monkeypatch.setattr(embeddings, "embed_texts", lambda texts, is_query=False: _topic_embed(texts))
@@ -428,6 +427,14 @@ def test_an_index_run_cuts_a_recording_once_and_then_only_when_its_page_changes(
     page.write_text(
         "---\ntype: evidence\nmedia_type: video\nevidence_file: Evidence/demo.mp4\n---\n\n# Evidence: demo.mp4\n\n"
         f"## Extracted text\n\n{transcript}\n", encoding="utf-8")
+    return page, cuts
+
+
+def test_an_index_run_cuts_a_recording_once_and_then_only_when_its_page_changes(
+    vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: each run of `evermatter index`, a dry run too, sent every stored recording through the model again."""
+    page, cuts = _stored_recording(vault, monkeypatch)
 
     def run(**options) -> dict:
         cuts.clear()
