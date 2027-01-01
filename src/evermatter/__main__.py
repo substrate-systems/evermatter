@@ -4829,7 +4829,7 @@ def _pack_main(argv: list[str]) -> int:
 
 
 def _faces_on_main(argv: list[str]) -> int:
-    from . import face_operations, face_scan, face_search, face_store
+    from . import face_operations, face_scan, face_store
     from .cli_ops import OpError
     from .vault import resolve_vault
 
@@ -4846,8 +4846,7 @@ def _faces_on_main(argv: list[str]) -> int:
     root = Path(args.vault).expanduser().resolve() if args.vault else resolve_vault()
     refusal = face_store.deployment_refusal()
     if refusal is not None:
-        error = face_search.faces_unavailable(refusal)
-        print(f"Error [{error.code}]: {error.message} {error.remediation}", file=sys.stderr)
+        print(f"Error [FACES_UNAVAILABLE]: Faces cannot be turned on here ({refusal}).", file=sys.stderr)
         return 1
     if face_store.enabled(root):
         print("Faces are already on.")

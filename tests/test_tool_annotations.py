@@ -87,15 +87,16 @@ def test_read_only_hint_matches_the_effect_each_public_tool_declares(
 def test_destructive_hint_marks_the_tools_that_can_overwrite_or_revert(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """An edit replaces content, a cancel deletes a waiting file, and `manage_memory` carries the reverts, repairs and
-    schema changes.
+    """An edit replaces content, a cancel deletes a waiting file, `memory_settings` can replace a setting, and
+    `manage_memory` carries the reverts, repairs and schema changes.
 
     This pins the set so a registry edit cannot quietly drop the hint from one of them, or add it to the
     tools that only create, dismiss or connect.
     """
     ann = _live_annotations(_build_server(monkeypatch, tmp_path))
     assert {name for name, a in ann.items() if a["destructiveHint"]} == {
-        "edit_note", "supersede_note", "edit_record", "edit_plan_item", "cancel_uploads", "manage_memory",
+        "edit_note", "supersede_note", "edit_record", "edit_plan_item", "cancel_uploads", "memory_settings",
+        "manage_memory",
     }
 
 

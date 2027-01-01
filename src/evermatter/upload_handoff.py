@@ -594,11 +594,16 @@ def read_status(vault_root: Path, name: object) -> dict:
     The answer leads with `outcome`, one sentence the agent can repeat to the person as it stands; the fields after
     it are for the agent: `state` to branch on, and the step that `next` or `retry` names.
     """
+    from . import capabilities, write_intake_kept
+
     status = _status_record(vault_root, name)
     title = None
     if status.get("state") == "saved" and "receipt" in status:
         status["receipt"], title = visible_saved_receipt(vault_root, status["receipt"], record=False,
                                                          include_title=True)
+    if "redeem" in status and isinstance(status.get("kept_as"), str) and not capabilities.has_doors():
+        # The record holds the redeem as the arrival wrote it, for a list with the doors.
+        status["redeem"] = write_intake_kept.redeem_call(status["kept_as"])
     return {"outcome": outcome_sentence(_status_outcome(status, title)), **status}
 
 
@@ -1129,8 +1134,12 @@ _STATUS_ENDINGS = (
 
 def _status_step(name: str) -> dict:
     """The read that reports a page ticket's state; its name cannot redeem the ticket."""
-    return {"step": "status", "tool": "inspect_memory",
-            "arguments": {"operation": "uploads.status", "arguments": {"status": name}},
+    call = {"tool": "inspect_memory", "arguments": {"operation": "uploads.status", "arguments": {"status": name}}}
+    from . import capabilities
+
+    if not capabilities.has_doors():
+        call = {"tool": "check_progress", "arguments": {"of": "upload", "id": name}}
+    return {"step": "status", **call,
             "text": ("Read this upload's state at any time, for example after the person opens the link. "
                      + _STATUS_ENDINGS)}
 

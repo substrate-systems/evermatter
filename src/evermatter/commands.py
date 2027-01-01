@@ -1573,9 +1573,9 @@ def op_bootstrap(
         ),
     }
     if listed("record_memory"):
-        contract_tool, contract_arguments = operation_entries.spell_call(
-            "record_memory", {"action": "describe"}, tool_shape
-        )
+        contract_route = operation_entries.call_route("record_memory", {"action": "describe"}, tool_shape)
+        if "args" in contract_route:
+            contract_route["arguments"] = contract_route.pop("args")
         records_contract = {
             "available": True,
             "route": operation_entries.route(
@@ -1598,7 +1598,7 @@ def op_bootstrap(
                 "collection_versions": [1],
                 "semantic_profiles": ["planning", "records"],
             },
-            "contract_route": {"tool": contract_tool, "arguments": contract_arguments},
+            "contract_route": contract_route,
             "agent_workflow": ["describe", "validate", "create", "inspect", "append"],
             "maintenance_workflow": ["validate", "revise"],
             "recovery_workflow": ["inspect", "rebaseline"],
@@ -1639,7 +1639,7 @@ def op_bootstrap(
                 "Resolve one compatible collection before append or update; if none fits and the "
                 "identity, type and scope are clear, call add_record with new_collection under "
                 "silent capture to create the minimal collection from the row; under advisory "
-                "capture propose it, then records.create once confirmed. "
+                "capture propose it, then create it once confirmed. "
                 "A passing mention gets no collection. "
                 "A recorded outcome never closes Planning automatically; propose or perform "
                 "a guarded transition only with explicit user intent."
@@ -22386,6 +22386,14 @@ CLOUD_SURFACE_EXCLUSIONS = MappingProxyType(
                 lifted_when="the cell selects the frame or image-view engine",
             ),
             SurfaceExclusion(
+                command="manage_faces",
+                reason=(
+                    "Evermatter Cloud recognises people in pictures only on a server that its operator enables, and "
+                    "the list is the same on all."
+                ),
+                lifted_when="every Cloud server recognises people in pictures",
+            ),
+            SurfaceExclusion(
                 command="approve_procedure",
                 reason=(
                     "An approval is checked with a key that the owner keeps and backs up "
@@ -22784,9 +22792,12 @@ def _unavailable_route_reason(tool: str) -> str:
     return reasons.get(tool, "No route for this action is exported by the active surface.")
 
 
-def _spelled_route(route: dict, tool_shape: str) -> dict:
-    """A stored route call, spelled as the surface of this shape lists it."""
-    tool, args = operation_entries.spell_call(route["tool"], route.get("args", {}), tool_shape)
+def _spelled_route(route: dict, tool_shape: str) -> dict | None:
+    """A stored route call, spelled as the surface of this shape lists it. None when the caller's list leaves it out."""
+    try:
+        tool, args = operation_entries.spell_call(route["tool"], route.get("args", {}), tool_shape)
+    except operation_entries.LeftOutOperation:
+        return None
     return {**route, "tool": tool, "args": args} if "args" in route else {**route, "tool": tool}
 
 
@@ -22826,7 +22837,10 @@ def simple_action_catalog(
             ],
         }
         primary_route = _spelled_route(definition["route"], tool_shape)
-        if available_tools is None or primary_route["tool"] in available_tools:
+        if primary_route is None:
+            out[action]["available"] = False
+            out[action]["unavailable_reason"] = f"This needs {operation_entries.ANOTHER_APP}."
+        elif available_tools is None or primary_route["tool"] in available_tools:
             out[action]["route"] = primary_route
         else:
             out[action]["available"] = False
@@ -22842,7 +22856,7 @@ def simple_action_catalog(
         ):
             if key in definition:
                 spelled = _spelled_route(definition[key], tool_shape)
-                if available_tools is None or spelled["tool"] in available_tools:
+                if spelled is not None and (available_tools is None or spelled["tool"] in available_tools):
                     out[action][key] = spelled
 
     packs = (selected_packs or {}).get("packs") or []
