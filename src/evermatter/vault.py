@@ -14010,6 +14010,11 @@ class LogWritePlan:
     warning: str | None = None
     rotation_note: str | None = None
 
+    @property
+    def entry_left_out(self) -> bool:
+        """Whether the log is missing and is not built, so an operation that needs its entry has to refuse."""
+        return self.warning is not None and not self.writes
+
 
 def _log_rotate_bytes() -> int:
     raw = os.environ.get("EVERMATTER_LOG_ROTATE_BYTES")

@@ -33,6 +33,7 @@ A new list of projects names each new project's folder after its key. Notes that
 - **The `Notes` and `Entities` listings are not built again by a save.** No save needs them. A delete or move of the page itself is refused; a delete of the whole folder takes the listing along, and a recovery brings it back.
 - **A missing `_collection.md` is not built again.** It holds the owner's own fields, which nothing else records.
 - **Operations that need a collection's whole history still refuse without `log.md`**: a revision or a new baseline of a collection, and a filing of structured files. A new log would not hold that history.
+- **An operation whose log entry is its undo record** (a merge of tags or of folder spellings, a filing of structured files, a workflow contract) still refuses where the log is missing and cannot be built.
 - **A change of the vocabulary in `_Schema/` still goes on in a folder without any page.** It builds no `log.md` there, the reply says that the change has no entry in it, and the next save is still refused. A workflow contract is still refused there, because it needs its entry.
 - **The single store keeps its present answer to a page that is removed by hand**: the store holds the page, so saves go on. When its whole folder lost its content, it keeps its own refusal and the text.
 

@@ -944,6 +944,11 @@ def apply(
             operation_token=f"structured-files:{plan_id}",
             machine_generated=True,
         )
+        if log_plan.warning is not None:
+            raise collections.CollectionError(
+                "STRUCTURED_FILE_AUDIT_UNAVAILABLE", f"{managed_join('log.md')} is required"
+            )
+
         planned_paths = {
             plan.manifest.path,
             receipt_rel,

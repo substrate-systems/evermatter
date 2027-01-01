@@ -688,8 +688,12 @@ def _remove_emptied(
                     trees.append(_tree(root, folder))
             if not trees:
                 return None
-            # The log entry is the record of what was removed: a log that cannot be planned stops the removal first.
-            _removal_log(root, plan_id, [tree[-1] for tree in trees], why)
+            if _removal_log(root, plan_id, [tree[-1] for tree in trees], why).entry_left_out:
+                # The log entry is the record of what was removed; without it nothing is removed.
+                return {
+                    "code": "PATH_VARIANT_AUDIT_UNAVAILABLE",
+                    "reason": "the vault log is required to record the removal; no folder was removed",
+                }
             for tree in trees:
                 done = _remove_tree(root, tree)
                 removed.extend(done)

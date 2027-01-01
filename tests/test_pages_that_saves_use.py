@@ -639,6 +639,29 @@ def test_a_merge_of_folder_spellings_says_that_the_log_was_missing(new_vault):
     assert rebuilt.startswith(said)
 
 
+def test_an_operation_that_needs_its_log_entry_refuses_where_no_log_is_built(new_vault):
+    """Its entry is the record of what it changed. The folder holds pages, but not the file that marks a vault."""
+    from test_workflow_contracts import _proposal
+
+    from evermatter import path_variants, workflow_contracts
+
+    folder = KB + "Notes/Insights/tide-works"
+    (new_vault / folder).mkdir(parents=True)
+    beside = new_vault / KB / "Notes/Insights/Tide Works/Harbour.md"
+    beside.parent.mkdir()
+    shutil.copy(new_vault / NOTE, beside)
+    (new_vault / KB / "log.md").unlink()
+    shutil.rmtree(new_vault / ".exomem")
+
+    removed, _kept, stopped, _rebuilt = path_variants._remove_emptied(new_vault, [folder], "p" * 8, "merge")
+    with pytest.raises(workflow_contracts.WorkflowContractError, match="WORKFLOW_CONTRACT_AUDIT_UNAVAILABLE"):
+        workflow_contracts.save_contract(new_vault, workflow_contracts.parse_proposal(_proposal()), why="reviewed")
+
+    assert (removed, stopped["code"]) == ([], "PATH_VARIANT_AUDIT_UNAVAILABLE")
+    assert (new_vault / folder).is_dir()
+    assert not (new_vault / KB / "log.md").exists()
+
+
 def test_an_added_observation_says_that_the_log_was_missing(new_vault):
     from evermatter import commands
     from evermatter.governance.principal import owner_principal, request_scope
