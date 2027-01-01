@@ -36,8 +36,7 @@ The account holder SHALL name the item, the recipients and the answers in a note
 #### Scenario: Two pages have the item's reference
 
 - **WHEN** the reference of the request opens two pages
-- **THEN** the plan stops and names both, and it goes on when the request note says which one is the item
-- **AND** the other page stays with its reference
+- **THEN** the plan refuses, names both and says that nothing ends this yet
 
 #### Scenario: A group gains a place
 
@@ -51,7 +50,7 @@ The account holder SHALL name the item, the recipients and the answers in a note
 
 ### Requirement: An approval waits before the item goes
 
-Apply SHALL wait after an approval: 24 hours with a second factor that is at least seven days older than the request, and otherwise seven days. The wait SHALL cover everything that goes. When a later plan removes anything that the approved list lacks, the wait SHALL run again from the approval of that plan. The account's address SHALL hear of each approval.
+Apply SHALL wait after an approval: 24 hours with a second factor that is at least seven days older than the request, and otherwise seven days. The wait SHALL cover everything that goes, except the request note, the saved replies and served context, and state that is built again. When a later plan removes anything that the approved list lacks, the wait SHALL run again from the approval of that plan. The account's address SHALL hear of each approval.
 
 #### Scenario: Somebody who holds the mailbox signs in too
 
@@ -168,7 +167,7 @@ The Job SHALL support one live note, Source or evidence file in either storage m
 
 ### Requirement: One definition decides what copied text is
 
-A searched phrase SHALL be a run of eight words of the item's text after normalisation, or of 24 characters where a script writes no spaces. In a text that mixes both, a word SHALL count as three such characters. A shorter text of four words or more SHALL be one phrase. The plan and the last message SHALL say what this search does not find.
+A searched phrase SHALL be a run of eight words of the item's text after normalisation, or of 24 characters where a script writes no spaces. In a text that mixes both, a word SHALL count as three such characters. An item that is shorter than a phrase SHALL be one phrase when it has at least four words, or twelve characters where a script writes no spaces. The plan and the last message SHALL say what this search does not find.
 
 #### Scenario: A page repeats the thought in other words
 
@@ -179,6 +178,15 @@ A searched phrase SHALL be a run of eight words of the item's text after normali
 
 - **WHEN** the item is a note of six words and another page holds the same six words
 - **THEN** the plan lists that page
+
+### Requirement: A group of places goes only place by place
+
+Places of one kind MAY form a group that one answer lets stay. The answer that a place goes SHALL count only for a single place, which the plan SHALL show with its title, its own matching words and how much other text it holds.
+
+#### Scenario: A Trash copy shares only a signature
+
+- **WHEN** the owner answers that a group of Trash copies goes
+- **THEN** the plan removes none of them on that answer, and it names the copies to answer one by one
 
 ### Requirement: The owner answers for every place that shares text with the item
 
@@ -192,7 +200,7 @@ The plan SHALL list every place outside the item that holds a searched phrase, w
 #### Scenario: Many messages of a thread quote parts of the item
 
 - **WHEN** one place holds all the phrases that another place of its kind holds
-- **THEN** both are one group with one answer, and the line shows every word that matches in either
+- **THEN** both are one group that one answer lets stay, and the line shows every word that matches in either
 
 #### Scenario: The owner pasted a quote into an older page
 
