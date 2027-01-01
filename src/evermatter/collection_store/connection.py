@@ -597,6 +597,9 @@ class WriterConnection:
         try:
             self.core.begin()
         except DBAPIError as error:
+            if (getattr(error.orig, "sqlite_errorcode", 0) & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                # A refusal with a code: a save that it ends keeps its text, and the caller hears that it may retry.
+                raise busy("another program holds the store") from None
             raise error.orig from None  # its wrapper names it as its cause: `from error` would close a circle
         cache.begin(collection_free=collection_free, lineage_only=lineage_only, owner=owner)
         self._owns_transaction = True
