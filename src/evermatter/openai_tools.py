@@ -271,7 +271,7 @@ _TYPED: tuple[WireTool, ...] = (
     _shorter(
         "create_note",
         f"Save a conclusion as a note, or a method to follow as type skill. {_NOT_KEPT} Tracked items go to add_record "
-        "and originals to save_source. Link a related page, or say in unlinked_reason why none fits. "
+        "and originals to save_source. Link a related page when one fits. "
         f"{_WHICH_MEMORY}",
         {"content": f"Markdown with a `## Observations` section of `- [category] text` lines. {_IDENTITIES}",
          "project": None, "projects": "Project keys; a new one registers itself.",

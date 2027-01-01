@@ -4135,12 +4135,9 @@ def _attempt(
             draft_token_hash,
         )
     if exact_destination:
-        expected_kind = (
-            "qualifying"
-            if result.relation_disposition.kind == "qualifying_relation"
-            else result.relation_disposition.kind
-        )
-        expected_artifact = expected_kind in _KINDS
+        expected_kind = _undecided_receipt_kind(result.relation_disposition.kind)
+        if result.relation_disposition.kind == "reviewed_none":
+            expected_kind = "reviewed_none"
         receipt_expected_kind = expected_kind
         if (
             commit_disposition == "reviewed_none"
@@ -4151,7 +4148,7 @@ def _attempt(
             # none dropped them and stored another kind, so its own kind decides.
             receipt_expected_kind = "reviewed_none"
         elif (
-            expected_kind not in {"bootstrap", "qualifying"}
+            result.relation_disposition.kind not in {"bootstrap", "qualifying_relation"}
             and artifact is not None
             and artifact.kind == "bootstrap"
         ):
@@ -4167,7 +4164,6 @@ def _attempt(
                 (
                     artifact.schema_version == 1
                     and artifact.kind == expected_kind
-                    and expected_artifact
                 )
                 or (
                     artifact.schema_version == 2
@@ -4180,7 +4176,7 @@ def _attempt(
             )
         )
         exact_replay = artifact_matches or (
-            result.relation_disposition.kind == "qualifying_relation" and artifact is None
+            expected_kind == "qualifying" and artifact is None
         )
         if (
             exact_replay
@@ -4378,15 +4374,17 @@ def revalidate_prepared_creation_attempt(
         if record is None:
             return attempt
         validation = attempt.validation
-        expected_kind = "bootstrap" if validation.relation_disposition == "bootstrap" else "qualifying"
+        # An incomplete decision is dropped, so the receipt of a page that came with one can claim none. Which decision
+        # this call makes is settled at its commit, which compares the whole receipt (`_commit_plan`).
+        expected_kinds = {_undecided_receipt_kind(validation.relation_disposition)}
         if requested_disposition == "reviewed_none":
-            expected_kind = "reviewed_none"
+            expected_kinds.add("reviewed_none")
         matches = bool(
             record.page_identity == validation.draft_id
             and record.page_path_at_review == validation.destination
             and record.content_fingerprint == validation.content_fingerprint
             and record.draft_hash == validation.draft_hash
-            and record.kind == expected_kind
+            and record.kind in expected_kinds
             and (
                 record.schema_version == 1
                 or (
@@ -4561,6 +4559,15 @@ def _all_auxiliaries_match(writes: tuple[vault.PlannedWrite, ...], root: Path) -
     return True
 
 
+def _undecided_receipt_kind(disposition_kind: str) -> Literal["bootstrap", "qualifying"]:
+    """The kind of the receipt that a commit without a recorded decision writes.
+
+    The commit, a repeat of it and a retry after a stop all ask here. `qualifying` is transaction state only: it
+    claims no decision for a page that links to nothing.
+    """
+    return "bootstrap" if disposition_kind == "bootstrap" else "qualifying"
+
+
 def _commit_plan(
     attempt: _Attempt,
     *,
@@ -4640,8 +4647,7 @@ def _commit_plan(
     else:
         record = RelationReviewRecord(
             2,
-            # `qualifying` is transaction state only: it claims no decision for a page that links to nothing.
-            "bootstrap" if result.relation_disposition.kind == "bootstrap" else "qualifying",
+            _undecided_receipt_kind(result.relation_disposition.kind),
             validation.draft_id,
             validation.destination,
             validation.content_fingerprint,

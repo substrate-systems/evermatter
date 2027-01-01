@@ -6,6 +6,8 @@ whose page `Anchor` is the existing page that a note can link.
 
 from __future__ import annotations
 
+import multiprocessing
+import os
 import re
 from dataclasses import replace
 from pathlib import Path
@@ -18,6 +20,7 @@ from test_relation_endpoints import _page_path, _served
 from evermatter import (
     commands,
     memory_schema,
+    relation_review,
     semantic_contract,
     write_intake,
 )
@@ -387,3 +390,43 @@ def test_a_receipt_of_an_unlinked_page_holds_no_decision(served) -> None:
 
     assert '"reviewed_none"' not in _stored_reviews(vault)
     assert '"qualifying"' in _stored_reviews(vault)
+
+
+def _saved_until_the_page(root: str, arguments: dict) -> None:
+    """Save in this process and stop it hard once the receipt is written and before the page is."""
+    vault = Path(root)
+    receipt = relation_review.review_artifact_path(vault, arguments["draft_id"])
+
+    def stop(_destination) -> None:
+        if receipt.exists() and not (vault / "Knowledge Base/Notes/Insights/Crane.md").exists():
+            os._exit(91)
+
+    vault_module._after_batch_destination_published = stop
+    commands.op_remember(vault, **arguments)
+    os._exit(7)
+
+
+@pytest.mark.parametrize("stopped", [False, True], ids=["repeat", "after-a-stop"])
+@pytest.mark.parametrize("decision", [{}, {"relation_disposition": "reviewed_none", "relation_review_reason": "No page fits"}],
+                         ids=["no-decision", "incomplete-decision"])
+def test_the_same_save_again_finishes_or_says_that_it_is_saved(served, stopped: bool, decision: dict) -> None:
+    """Defect: the receipt of an unlinked page was not recognised, so a repeat was refused as another draft's identity,
+    and a save that a stop had interrupted could never be finished."""
+    vault, _call, _anchor, source = served
+    arguments = {"content": _body("Crane"), "title": "Crane", "sources": [source], "suggestions": False}
+    preview = commands.op_remember(vault, **arguments, validate_only=True)
+    arguments |= {name: preview[name] for name in ("draft_id", "draft_hash", "draft_token")} | decision
+    page = vault / preview["destination"]
+    if stopped:
+        process = multiprocessing.get_context("spawn").Process(
+            target=_saved_until_the_page, args=(str(vault), arguments))
+        process.start()
+        process.join(300)
+        assert process.exitcode == 91 and not page.exists()
+
+    commands.op_remember(vault, **arguments)
+    assert page.exists()
+    saved = page.read_bytes()
+    with pytest.raises(ValueError, match="DRAFT_ALREADY_COMMITTED"):
+        commands.op_remember(vault, **arguments)
+    assert page.read_bytes() == saved
