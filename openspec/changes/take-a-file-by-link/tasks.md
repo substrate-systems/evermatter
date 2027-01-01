@@ -1,7 +1,7 @@
 ## 1. Contract
 
-- [ ] 1.1 Pass the strict gate and an independent critic.
-- [ ] 1.2 Add `infra/contracts/upload-page-v1.json` with the tables, the routes, the header, the token's form, the pass, the proof of each route and every sentence that a page shows.
+- [x] 1.1 Pass the strict gate and an independent critic.
+- [x] 1.2 Add `infra/contracts/upload-page-v1.json` with the tables, the routes, the header, the token's form, the pass, the proof of each route and every sentence that a page shows.
 
 ## 2. Server
 
