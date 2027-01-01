@@ -39,7 +39,7 @@ from evermatter.collection_store import connection, preview
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance import store as governance_store
 from evermatter.governance.principal import request_scope
-from evermatter.vault_store import derivation, projector, write
+from evermatter.vault_store import derivation, projector, rederive, scope_pass, write
 
 KEY = bytes(range(32))
 
@@ -83,6 +83,9 @@ def settled(root: Path, bound: CollectionWriter) -> None:
     derivation.drain(root, bound)
     settle_to_the_end(root, bound)
     settle_lineage(root, bound)
+    retry = scope_pass.Retry()
+    while scope_pass.settle(root, bound, retry) == rederive.ADVANCED:
+        pass
     derivation.drain(root, bound)
 
 

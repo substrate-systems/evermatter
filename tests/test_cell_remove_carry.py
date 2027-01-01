@@ -71,6 +71,7 @@ from evermatter import (
     unicode_forms,
     write_intake,
 )
+from evermatter import vault as vault_module
 from evermatter.cell_remove_carry import CarryRefused, Code, Folders, Place, Removal
 from evermatter.collection_store import connection, schema
 from evermatter.governance.principal import request_scope
@@ -78,6 +79,7 @@ from evermatter.record_memory import record_memory
 from evermatter.state_families import Tree
 from evermatter.vault_store import (
     derivation,
+    migrate,
     mode,
     projector,
     read,
@@ -118,7 +120,8 @@ def carried(cell: Cell, tmp_path: Path, removal: Removal = ITEM) -> tuple[Folder
 def rows_of(path: Path) -> dict[str, set[tuple]]:
     """Every row of every table that no owner derives, each with its row id where the table has one.
 
-    A carry builds the schema in a fresh file, so only what an object is counts there, not its place in the file.
+    A carry builds the schema in a fresh file, so only what an object is counts there, not its place in the file. The
+    owner pass makes the tables of inbound links itself, so a carried store starts without them.
     """
     with closing(raw(path)) as conn:
         kinds = {name: without for name, without in conn.execute(
@@ -127,7 +130,9 @@ def rows_of(path: Path) -> dict[str, set[tuple]]:
             name: set(conn.execute(f'SELECT {"" if kinds[name] else "rowid, "}* FROM "{name}"'))
             for name, entry in store_guard.REGISTRY.items() if name in kinds and not entry.derived
         }
-        found["sqlite_schema"] = set(conn.execute("SELECT type, name, tbl_name, sql FROM sqlite_schema"))
+        made_by_the_pass = migrate._tables_created_by(vault_module.create_inbound_schema)
+        found["sqlite_schema"] = {row for row in conn.execute("SELECT type, name, tbl_name, sql FROM sqlite_schema")
+                                  if row[2] not in made_by_the_pass}
         return found
 
 
@@ -217,9 +222,11 @@ def test_what_refers_to_the_item_keeps_the_class_that_it_had_through_it(cell, tm
         reads_as_fresh(root)
     removed = {text for table in ("sensitivity_retired", "sensitivity_removals", "sensitivity_retired_unknown")
                for row in stored(root, f"SELECT * FROM {table}") for text in map(str, row)}
-    # The record still cites the item by its path, so that one name stays with the class. No other word of it does.
+    # Only a name that something which stays still cites keeps the class. No other word of the item does.
     cited_as = {name for (name,) in stored(root, "SELECT lookup_key FROM sensitivity_retired") if SCAN in name}
-    assert len(cited_as) == 1 and SCAN in str(stored(root, "SELECT * FROM items WHERE row_id = ?", row))
+    assert cited_as <= {name for (name,) in stored(
+        root, "SELECT c.lookup_key FROM sensitivity_claims c JOIN sensitivity_items i ON i.item_id = c.stater "
+              "WHERE c.reverse = 0 AND i.retired = 0")}
     assert {text for text in removed if SCAN in text or FIRST_SCAN in text or PHRASE in text} == cited_as
     assert stored(root, "SELECT count(*) FROM sensitivity_removals WHERE inputs IS NOT NULL") == [(0,)]
 
