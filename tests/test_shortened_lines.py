@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from evermatter import records_rows
+from evermatter import records_rows, working_set
 from evermatter.working_set_state import bounded_statement
 
 INSTRUCTION = (
@@ -31,5 +31,9 @@ def test_a_cut_never_leaves_part_of_a_link() -> None:
     assert line == "The spare collar is kept beside the …"
 
 
-def test_a_row_value_of_a_few_sentences_is_served_whole() -> None:
-    assert records_rows._value(INSTRUCTION) == INSTRUCTION
+def test_a_row_value_of_a_few_sentences_is_whole_in_a_reply_that_is_cut_later_and_goes_on_in_another() -> None:
+    row = {"id": "a", "use": INSTRUCTION}
+    with working_set.named_size(None):
+        assert dict(records_rows._row("c", row, (), ("use",), False).values) == {"use": INSTRUCTION}
+    [(_, value)] = records_rows._row("c", row, (), ("use",), False).values
+    assert value == bounded_statement(INSTRUCTION, records_rows.UNCUT_VALUE_CHARS) != INSTRUCTION
