@@ -1213,7 +1213,9 @@ def test_exact_v2_reviewed_none_retry_ignores_later_inbound_relation(
 def test_exact_v2_primary_rejects_otherwise_valid_wrong_kind_receipt(
     tmp_path: Path,
 ) -> None:
-    source = _source(_ID_A, title="Kind-bound")
+    """A page without a link has the receipt kind `qualifying` too, so the page here links: `bootstrap` is never its kind."""
+    _write(tmp_path, _PAGE_B, _source(_ID_B, title="Anchor"))
+    source = _source(_ID_A, title="Kind-bound", body=f"{_DEFAULT_BODY}- depends_on [[Anchor]]\n")
     token = "kind-bound-v2-token"
     relation_review.commit_creation_draft(
         tmp_path,
@@ -1225,8 +1227,8 @@ def test_exact_v2_primary_rejects_otherwise_valid_wrong_kind_receipt(
     )
     artifact = relation_review.review_artifact_path(tmp_path, _ID_A)
     payload = json.loads(artifact.read_text(encoding="utf-8"))
-    assert payload["kind"] == "bootstrap"
-    payload["kind"] = "qualifying"
+    assert payload["kind"] == "qualifying"
+    payload["kind"] = "bootstrap"
     artifact.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
