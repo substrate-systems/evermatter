@@ -90,6 +90,31 @@ For a one-request Source or Evidence ticket that a verified login asked for and 
 - **AND** no session, part or automatic retry remains
 - **AND** arrived files take no open upload slots, even when five files arrive together
 
+### Requirement: The way on is the ticket's page on a personal server
+
+On a personal server, except a local install that serves no page for the file, the step SHALL give the reply's `page` link when the reply has one, and SHALL say that the file is kept only when the `status` step reads `saved`. A reply without a page SHALL say that this app cannot send the file, and SHALL name what keeps it: a file handle, or the text in the call. It SHALL also name the call that returns a page, unless the file goes in parts and is too large for that page. For a Source upload it SHALL say that this page keeps the file as proof.
+
+#### Scenario: An Evidence ticket with a destination
+
+- **WHEN** an app calls `upload_files` with the lane `evidence`, a scope and a category
+- **THEN** the step after the send step gives the reply's `page` link
+
+#### Scenario: A Source upload has no page
+
+- **WHEN** an app calls `save_source` with `upload` on a personal server
+- **THEN** the step says that this app cannot send the file, and names the file handle, the text and the call that returns a page
+- **AND** it says that the page keeps the file as proof, not as a Source
+
+#### Scenario: One file of a batch is too large for the page
+
+- **WHEN** a batch with a destination holds a file that goes in parts
+- **THEN** the step says that a ticket without a `page` is for a file that is too large for it
+
+#### Scenario: A local install has no page
+
+- **WHEN** an app calls `save_source` or `save_evidence` with `upload` on a local install that serves no page for the file
+- **THEN** the step names no page and no call that returns one, and says that the file is not kept
+
 ## ADDED Requirements
 
 ### Requirement: A local owner can save a file by its path without a sign-in
@@ -126,7 +151,7 @@ A save with `upload` SHALL issue the upload where the call is a proven stdio req
 
 ### Requirement: A stdio server takes bytes at a loopback address while an upload is open
 
-While an upload of a stdio server is open, the server SHALL listen on `127.0.0.1` at a port that the system picks, and the upload SHALL name that address. An upload is open until its send has its answer or it has ended unused, and one whose file came from its page also until that page has read the outcome, at most ten minutes after the send. Without an open upload, a stdio server SHALL listen on no port.
+While an upload of a stdio server is open, the server SHALL listen on `127.0.0.1` at a port that the system picks, and the upload SHALL name that address. An upload is open until its send has used the ticket and has its answer, or the ticket has ended, and one whose file came from its page also until that page has read the outcome, at most ten minutes after the send. Without an open upload, a stdio server SHALL listen on no port.
 
 #### Scenario: A PDF over stdio
 
@@ -161,7 +186,7 @@ A stdio server SHALL answer a send when the save has an outcome, and SHALL NOT p
 
 ### Requirement: An outcome that is not known is told as such
 
-When a stdio server cannot prove whether a save was written, its answer SHALL say so and point to the status of the upload. The ticket SHALL stay used, and the file SHALL be held until the outcome is known, at most one hour.
+When a stdio server cannot prove whether a save was written, its answer SHALL say so and point to the status of the upload. The ticket SHALL stay used, and the file SHALL be held until it is saved, at most one hour.
 
 #### Scenario: The outcome of the save is not known
 

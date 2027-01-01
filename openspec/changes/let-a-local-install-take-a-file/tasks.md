@@ -10,7 +10,7 @@
 - [ ] 2.1 Issue and claim an upload of the service key, for the saves with `upload`.
 - [ ] 2.2 Name the server's own loopback address in the upload.
 - [ ] 2.3 Test a REST, a library and a command-line caller, a changed key, a restart before the send, and a held file that is saved by its handle before and after a restart.
-- [ ] 2.0 After `name-a-way-on-without-the-skill` is archived, modify its requirement "The way on is the ticket's page on a personal server" here: a local install names no page and no call for one until part 3.
+- [x] 2.0 Carry the requirement of `name-a-way-on-without-the-skill` "The way on is the ticket's page on a personal server" whole in this change, with one exception: a local install names no page and no call for one until part 3.
 - [ ] 2.3a Refuse a file above one request and a session for parts. The refusal and `max_bytes` name the limit of one request. Leave `upload_files` out of the step for a client without a shell, in the reply and in the file guide.
 - [ ] 2.4 Save a picture through the real server and a real shell, and compare the stored bytes with the original.
 

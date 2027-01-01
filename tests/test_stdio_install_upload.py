@@ -316,7 +316,9 @@ def test_a_busy_store_keeps_nothing_and_the_upload_works_again(pipe, source_sche
     again = _post(reply)
     assert again.status_code == 201, again.text
     assert len(kept_bytes(pipe, PDF)) == 1
-    assert _status(pipe, reply)["state"] == "saved"
+    saved = _status(pipe, reply)
+    assert saved["state"] == "saved"
+    assert hashlib.sha256(PDF).hexdigest() in json.dumps(saved["receipt"]), "a sender can compare its file"
 
 
 def test_the_sends_of_an_upload_end(pipe, source_schema, managers):  # noqa: F811
@@ -345,6 +347,7 @@ def test_an_outcome_that_is_not_known_holds_the_file_and_settles_later(pipe, sou
     second = _post(reply)
     assert second.status_code == 401 and second.json()["outcome"] == upload_handoff.SENT_SPENT
     status = _status(pipe, reply)
+    assert hashlib.sha256(PDF).hexdigest() in json.dumps(status["file"])
     assert status["state"] == "held" and status["next"] == upload_handoff.redeem_step("source"), status
     saved = _save(pipe, source_schema, files=[status["file"]])
     assert "error" not in saved and len(kept_bytes(pipe, PDF)) == 1, saved

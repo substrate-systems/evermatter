@@ -39,7 +39,7 @@ A session for parts outlives its ticket, keeps its bytes until it expires, and i
 
 ### D3. The stdio server listens while an upload is open
 
-The first upload starts a listener in the serving process, on `127.0.0.1` and a port that the system picks. An upload is open until its send has its answer or its ticket has ended. With part 3, a file that came from the page keeps its upload open until that page has read the outcome, at most ten minutes after the send. A file that came with the ticket does not, because then no page waits. When none is open, the port is closed. Without an upload, a stdio server opens no port.
+The first upload starts a listener in the serving process, on `127.0.0.1` and a port that the system picks. An upload is open until its send has used the ticket and has its answer, or until the ticket has ended. With part 3, a file that came from the page keeps its upload open until that page has read the outcome, at most ten minutes after the send. A file that came with the ticket does not, because then no page waits. When none is open, the port is closed. Without an upload, a stdio server opens no port.
 
 The listener binds its socket itself and serves it on its own thread with its own event loop. So it neither waits for the loop that answers the tools nor slows it. It writes nothing to standard output, which carries the protocol, and installs no signal handler.
 
@@ -51,7 +51,7 @@ It serves `POST /upload`. Part 3 adds the page and its status read. Every other 
 - no `Origin`, as from a shell, or exactly `http://127.0.0.1:<port>`, as from the upload's own page;
 - a ticket or a page token that this process issued. The page itself needs none: it is the same bytes for every upload. The general upload key is refused.
 
-At most eight connections are open at a time. A body that is not complete ends after 60 seconds without a byte. A complete one may wait for its save.
+At most eight sends are answered at a time. One more is asked to send again in a moment, and its upload still works. At most sixteen connections are open, and one above that is closed unread. A body that is not complete ends after 60 seconds without a byte, with the code `UPLOAD_BROKEN_OFF` and not with HTTP 408, because a browser may send again by itself after a 408. A complete one may wait for its save.
 
 ### D4. Over stdio, no file is kept for later
 
@@ -61,7 +61,7 @@ A stdio server can end with its client at any moment, and nobody would retry a w
 | --- | --- | --- | --- |
 | Saved | the page | stored | used |
 | Nothing was written, such as a busy store | not saved, send it again | deleted | usable until its time or its five sends end |
-| Not known | not known yet; read `uploads.status` before another send | held for the hour that a hold lasts | used |
+| Not known | not known yet; read `uploads.status` before another send | held until the file is saved, at most one hour | used |
 
 Once the outcome is known, the status says that the file is saved, or that it is not and that the save is called again with the handle. "Not known" is never told as a failure: a second send of a file that was stored would make a second copy. The promise to keep trying never appears over stdio. Two places keep a file for later today, the admission of an arrived file (`admit_arrival`) and the exit that keeps a refused save (`write_intake_kept.keep_exit`). Neither may run for such an upload.
 
@@ -92,4 +92,4 @@ A ticket keeps its 15 minutes and a page link its 60, and the port is open no lo
 
 ## Order and undo
 
-Part 1, then part 2, then part 3 once `take-a-file-by-link` serves its personal page. Part 1 is released after `name-a-way-on-without-the-skill` is archived: that change makes each personal server name the page of an upload, and this one adds the exception for a local install. The server cannot see whether a client has a shell. So from part 1 on, the step for a client without one leaves out `upload_files` in a local reply, because that call is refused there. It says that the file is not kept and that the person can add it on a server with a sign-in. Part 3 puts the page's link in its place. Undo of each part is a revert. No stored data changes form, and an open ticket ends within its time.
+Part 1, then part 2, then part 3 once `take-a-file-by-link` serves its personal page. `name-a-way-on-without-the-skill` makes each personal server name the page of an upload, and this change adds the exception for a local install. No part waits for that archive: this change carries the requirement whole, with the exception. This change is archived after that one, because it modifies a requirement that the other one adds. The server cannot see whether a client has a shell. So from part 1 on, the step for a client without one leaves out `upload_files` in a local reply, because that call is refused there. It says that the file is not kept and that the person can add it on a server with a sign-in. Part 3 puts the page's link in its place. Undo of each part is a revert. No stored data changes form, and an open ticket ends within its time.

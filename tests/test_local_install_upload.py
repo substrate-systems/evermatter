@@ -100,7 +100,7 @@ def test_a_real_local_server_keeps_files_from_a_real_shell(vault, tmp_path):
 
     def kept(base, reply):
         status = asyncio.run(issue(base, "inspect_memory", {
-            "operation": "uploads.status", "options": {"status": reply["diagnostics"]["status"]}}))
+            "operation": "uploads.status", "arguments": {"status": reply["diagnostics"]["status"]}}))
         assert not status["is_error"], status["text"]
         return status["text"]
 
@@ -196,7 +196,7 @@ def test_another_key_reads_neither_the_status_nor_the_held_file(local_http, sour
     stranger = _key_holder("another-long-synthetic-service-key")
     assert _status(local_http, reply, stranger)["state"] == "not_found"
     refused = _save(local_http, source_schema, stranger, files=[held])
-    assert {row.get("outcome") or row.get("state") for row in refused["files"]} == {"refused"}, refused
+    assert {row.get("outcome") or row.get("state") for row in refused["files"]} == {"failed"}, refused
     assert not kept_bytes(local_http[0], PDF)
 
 
