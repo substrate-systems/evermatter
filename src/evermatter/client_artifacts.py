@@ -691,10 +691,11 @@ def _stage_pinned(
     )
 
 
+#: A refused file's reason is cut at 300 characters (`_failed`), so this one fits.
 _NO_ADDRESS = (
     "the app sent no web address for this file, so its bytes did not arrive. If you run shell commands on the computer that "
-    "holds it, send the save again with upload={path} in place of files. Else send it again with upload={} in place of "
-    "files. In the same answer, say that the file is not kept yet and give the person the link in the reply"
+    "holds it, save again with upload={path} in place of files. Else save again with upload={}, and in the same answer say "
+    "that the file is not kept yet and give the person the link"
 )
 _KEPT_FILE_UNAVAILABLE = "this kept file is no longer kept: attach the file again"
 

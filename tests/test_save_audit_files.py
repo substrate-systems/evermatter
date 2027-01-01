@@ -96,7 +96,7 @@ class Upload(NamedTuple):
 
 @pytest.fixture(autouse=True)
 def _uploads_are_the_callers(monkeypatch):
-    monkeypatch.setattr(held_uploads, "_bindings", lambda: ("invented owner",))
+    monkeypatch.setattr(held_uploads, "caller_bindings", lambda who: ("invented owner",))
 
 
 def asked_of(root: Path, command: str, wire: Mapping[str, Any], *uploads: Upload) -> dict[str, Any]:
