@@ -421,8 +421,9 @@ _TYPED: tuple[WireTool, ...] = (
     ),
     _shorter(
         "query_plan_items",
-        "Read the person's plans: tasks, goals and intentions. With no collection it lists the plans.",
-        {"collection": None, "filters[].column": None, "more": "From the last reply.", "options": "Rare settings."},
+        "Read the person's plans: tasks, goals and intentions. With no collection it lists the plans. "
+        "due reads across all of them.",
+        {"due": "What is due in every plan. Only limit and more go with it.", "collection": None, "filters[].column": None, "more": "From the last reply.", "options": "Rare settings."},
         options=_PlanOptions,
     ),
     _shorter(

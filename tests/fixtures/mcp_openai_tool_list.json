@@ -2075,9 +2075,23 @@
     },
     "query_plan_items": {
       "title": "Query plan items",
-      "description": "Read the person's plans: tasks, goals and intentions. With no collection it lists the plans.",
+      "description": "Read the person's plans: tasks, goals and intentions. With no collection it lists the plans. due reads across all of them.",
       "inputSchema": {
         "properties": {
+          "due": {
+            "enum": [
+              "all",
+              "today",
+              "waiting",
+              "overdue",
+              "next_days",
+              "ended_open",
+              "agreed_undated",
+              "open"
+            ],
+            "type": "string",
+            "description": "What is due in every plan. Only limit and more go with it."
+          },
           "collection": {
             "type": "string"
           },

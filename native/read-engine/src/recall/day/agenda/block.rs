@@ -33,6 +33,8 @@ pub struct Texts {
     /// has `{collection}` for its collection, and that text alone for its filters.
     pub read_plan: String,
     pub read_records: String,
+    /// The call that serves every row of the agenda, page by page.
+    pub read_all: String,
 }
 
 /// A row as the block shows it.
@@ -171,6 +173,8 @@ struct Fit<'a> {
     cut_names: bool,
     /// The marks and their rule, which are added when the dated rows fit.
     marks: bool,
+    /// The call for the rows that the block does not show, which is added with the marks.
+    rest: bool,
     /// The same for the part `agreed_undated`, which is added last.
     part: bool,
     part_names: bool,
@@ -197,6 +201,7 @@ pub fn fitted(reading: &Reading, texts: &Texts, cap: i64) -> Result<J, Reason> {
         plans: true,
         cut_names: true,
         marks: false,
+        rest: false,
         part: false,
         part_names: true,
         read: true,
@@ -234,8 +239,9 @@ pub fn fitted(reading: &Reading, texts: &Texts, cap: i64) -> Result<J, Reason> {
     // The part takes the room that the dated rows leave, and at least its own share.
     let unmarked = size(&block);
     let limit = cap.max(unmarked + cap * texts.follow_up_tenths / 10);
-    // The marks and their rule add their own size to the limit, so they take none of the part's room.
+    // The marks, their rule and `read_all` add their own size to the limit, so they take none of the part's room.
     fit.marks = true;
+    fit.rest = true;
     let limit = limit + size(&builder.block(&fit)?) - unmarked;
     fit.part = true;
     block = builder.block(&fit)?;
@@ -321,6 +327,9 @@ impl Builder<'_> {
         }
         if let Some(cut) = self.cut(live, fit) {
             block.push(("cut", cut));
+        }
+        if fit.rest && reading.counts.iter().sum::<i64>() > (live.len() + fit.agreed) as i64 {
+            block.push(("read_all", template(&self.texts.read_all)?));
         }
         Ok(J::obj(block))
     }

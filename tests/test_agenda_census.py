@@ -441,13 +441,17 @@ def test_a_store_the_census_cannot_count_is_a_reply_with_null_counts_and_coverag
 # --- who may read ---------------------------------------------------------------------------------------------
 
 
-def test_the_census_is_served_on_rest_only_and_listed_for_no_agent():
+def test_the_census_is_listed_for_no_agent_and_an_agent_call_asks_for_a_page():
     """An agent tool that served the whole agenda would put every plan in a model's context on each call."""
+    from evermatter.public_surface import public_surface
+
     command = next(command for command in commands.PRODUCT_COMMANDS if command.name == "read_agenda")
     assert command in commands.product_commands_for("rest")
-    assert command.name not in {found.name for found in commands.product_commands_for("mcp")}
     assert command.name not in {found.name for found in commands.product_commands_for("cli")}
-    assert command.agent_listed is False and command.params == ()
+    assert command.agent_listed is False
+    assert command.name not in public_surface().listed_names(commands.product_commands_for("mcp"))
+    with pytest.raises(ValueError, match="no public tool carries"):
+        public_surface().spell(command.name, {})
 
 
 @pytest.mark.parametrize("caller", ["guest", "ceiling", "unreadable"])
