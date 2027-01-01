@@ -142,7 +142,7 @@ _PLAN_RECEIPT_FIELDS = (
     "put_off_field",
     # The write made the plan's `follow_up` name a field for the day of a put-off, one that it added or had already.
     "put_off_declared",
-    # The item's last day, where the write put the item off to a later one.
+    # The item's own dates, where the write put the item off to a later day, and that day.
     "put_off_past",
     "put_off_to",
 )

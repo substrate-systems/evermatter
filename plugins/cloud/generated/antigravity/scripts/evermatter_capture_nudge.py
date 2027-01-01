@@ -212,7 +212,7 @@ _KB_WRITES = (
 REMINDER_SHORT = (
     "[Evermatter capture check] saving_without_asking in memory_settings governs saves. "
     "Rules from past save mistakes: "
-    "no chat transcripts; replace at once (add_observation) what the user corrects or says failed; "
+    "no chat transcripts; user corrects a saved line: replace it (add_observation); failed: assess it; "
     "supersede replaced decisions/rules; "
     "intent->Planning, outcome->Records; no transient code/test/CI. Nothing durable: stay silent. "
     "See read_instructions."

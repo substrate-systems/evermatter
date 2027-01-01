@@ -2,7 +2,7 @@
 
 ### Requirement: A correction that the person states is its own confirmation
 
-The person's statement that a saved claim, decision or rule no longer holds, together with what holds now, SHALL count as the in-conversation confirmation that `restructure_execution` requires for superseding it. The served texts SHALL then tell the agent to replace it without asking again, and to say so, when the effective `proactive_capture` disposition is `silent`; to offer it in one line at `advisory`; and to wait for a request at `off`. The ceiling of the class SHALL stay confirm-required at every level. The envelope, the skill and its references, and the capture check SHALL say this in the same sense.
+The person's statement that a saved claim, decision or rule is wrong or no longer holds, together with what holds now, SHALL count as the in-conversation confirmation that `restructure_execution` requires for superseding it. The served texts SHALL then tell the agent to replace it without asking again, and to say so, when the effective `proactive_capture` disposition is `silent`; to offer it in one line at `advisory`; and to wait for a request at `off`.
 
 #### Scenario: The person corrects a saved claim
 
@@ -10,6 +10,15 @@ The person's statement that a saved claim, decision or rule no longer holds, tog
 - **WHEN** the person says "no, the studio opens at ten now"
 - **THEN** the agent replaces the line without asking for a second yes
 - **AND** its reply says in one line what was replaced
+
+### Requirement: The served texts agree on a stated correction
+
+The envelope, the skill and its references SHALL say in the same sense when a stated correction replaces a line, and the capture check SHALL name it for a saved line. The ceiling of the class SHALL stay confirm-required at every level.
+
+#### Scenario: Two texts are read side by side
+
+- **WHEN** an agent reads the envelope and a reference on corrections
+- **THEN** neither asks for a second yes where the other asks for none
 
 ### Requirement: A stated correction covers only the claim that it names
 

@@ -4,7 +4,7 @@ A person can tell an assistant once how they like something done. In a client wi
 
 ## What Changes
 
-- The server's instructions also ask for recall before the agent does a job for the person, because the person may have said how they want it.
+- The server's instructions also ask for recall before the agent does a job for the person, because the person may have said how they want it. The recall text of `balanced` and `maximal` and the hook's reminder say the same.
 - General questions still need no recall.
 
 ## Capabilities

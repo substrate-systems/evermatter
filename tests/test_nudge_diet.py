@@ -148,7 +148,7 @@ def test_the_short_capture_check_keeps_the_incident_rules_by_name():
         memory_settings.DOMAIN_SETTING,
         "memory_settings",
         "no chat transcripts",
-        "replace at once (add_observation) what the user corrects or says failed",
+        "user corrects a saved line: replace it (add_observation); failed: assess it",
         "intent->Planning",
         "outcome->Records",
         "transient code/test/CI",
@@ -195,7 +195,7 @@ def test_the_retrieval_reminder_keeps_the_two_rules_the_diet_once_dropped():
     search every time a recurring reminder appears, and reading a KB miss as absence."""
     text = retrieve.REMINDER
     assert "source of truth for prior conclusions" in text
-    assert "reuse fresh KB context" in text
+    assert "reuse fresh context" in text
     assert "when reminded" in text and "repeat" in text
 
 

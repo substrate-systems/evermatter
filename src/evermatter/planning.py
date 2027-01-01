@@ -198,7 +198,7 @@ def unread_put_off(manifest: collections.CollectionManifest, supplied: Mapping[s
     named = follow_up.deferred_until if follow_up is not None else None
     if not named or named == DEFERRED_UNTIL or DEFERRED_UNTIL not in manifest.schema.fields:
         return None
-    return named if supplied.get(DEFERRED_UNTIL) is not None and named not in supplied else None
+    return named if supplied.get(DEFERRED_UNTIL) is not None and supplied.get(named) is None else None
 
 
 def sets_a_day(supplied: Mapping[str, Any]) -> bool:

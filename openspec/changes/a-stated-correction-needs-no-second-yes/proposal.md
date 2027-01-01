@@ -8,7 +8,7 @@ Four texts also still send a correction of one claim to `edit_note`, which overw
 
 ## What Changes
 
-- When the person says that a saved claim, decision or rule no longer holds, and says what holds now, that statement is the confirmation for replacing it. The agent replaces it at once and says so in one line.
+- When the person says that a saved claim, decision or rule no longer holds, and says what holds now, that statement is the confirmation for replacing it. Where the person lets the agent save without asking, it replaces the line at once and says so in one line. At the level that asks first it offers the replacement, and with saving off it waits for a request.
 - Everything that the agent concludes by itself still needs a yes: a replacement that follows from a source, a choice between two notes, the merge of two pages or two entities, and a deletion.
 - When it is not clear which saved line the person means, the agent asks. It never picks the nearest one.
 - The served envelope, the skill, the writing guide, the guide on prominence and the capture check say this in the same way.

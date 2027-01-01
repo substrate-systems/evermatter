@@ -2067,7 +2067,7 @@ def op_bootstrap(
                 "new_durable_conclusion": "create_note",
                 "conclusion_drawn_from_captured_material": "create_note(sources=[...]) links provenance; one live citing derivative clears the citation backlog, not semantic compilation",
                 "typo_or_wording": "edit_note",
-                "line_that_the_user_corrects_or_that_failed": tools_text("observe_memory", "write"),
+                "saved_line_that_the_user_corrects": tools_text("observe_memory", "write"),
                 "semantic_unit_mutation": tools_text("observe_memory", "write"),
                 "substantial_rewrite": "supersede_note",
                 "stable_named_entity": call_text("connect_memory", {"operation": "create-entity"}),
