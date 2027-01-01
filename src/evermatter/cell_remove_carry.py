@@ -104,6 +104,8 @@ class Removal:
     stays: frozenset[Place] = frozenset()
     #: The exact new bytes of a file that stays without the item's entries.
     changed: Mapping[Place, bytes] = field(default_factory=lambda: MappingProxyType({}))
+    #: The new values of a row that stays, by column, such as the sum of a group that loses a face.
+    rows: Mapping[Place, Mapping[str, object]] = field(default_factory=lambda: MappingProxyType({}))
 
 
 class Code(StrEnum):
@@ -273,6 +275,9 @@ class _Source:
         self.listed = {each for each in removal.going if (each.tree, each.path) == (place.tree, place.path) and each.table}
         conn.executemany("INSERT INTO temp.gone_row VALUES (?, ?)", [(each.table, each.row) for each in self.listed])
         kinds = conn.execute("SELECT name, type FROM pragma_table_list WHERE schema = 'live'").fetchall()
+        #: The rows that stay with new values.
+        self.renewed = {each: values for each, values in removal.rows.items()
+                        if (each.tree, each.path) == (place.tree, place.path)}
         self.virtual = {name for name, kind in kinds if kind == "virtual"}
         shadows = {name for name, kind in kinds if kind == "shadow"}
         #: Every table with its DDL, in the order in which it was made.
@@ -331,6 +336,29 @@ class _Source:
         return [self.place(table, row) for (row,) in self._conn.execute(
             f"SELECT {self.row_key(table)} FROM live.{_quoted(table)} WHERE {self.dropped(table)}"
         )]
+
+    def absent(self) -> list[Place]:
+        """The rows that should get new values and that are not among the rows that stay."""
+        return [each for each in self.renewed if each.table not in self.tables or self._conn.execute(
+            f"SELECT 1 FROM live.{_quoted(each.table)} WHERE {self.row_key(each.table)} = ? "
+            f"AND NOT {self.dropped(each.table)}", (each.row,)).fetchone() is None]
+
+    def new_values(self) -> dict[str, dict[str, str]]:
+        """The SQL of each column of `renewed`. The values stand in temporary tables, which are in memory, so the copy
+        takes them in its one insert, and the old value never reaches the new disk."""
+        found: dict[str, dict[str, str]] = {}
+        for at, (table, column) in enumerate(sorted({
+                (place.table, column) for place, values in self.renewed.items() for column in values})):
+            held = f"temp.renewed_{at}"
+            self._conn.execute(f"CREATE TEMP TABLE renewed_{at}(renewed_key TEXT PRIMARY KEY, renewed_value) WITHOUT ROWID")
+            self._conn.executemany(f"INSERT INTO {held} VALUES (?, ?)", [
+                (place.row, values[column]) for place, values in self.renewed.items()
+                if place.table == table and column in values])
+            row = f"{self.row_key(table)}"
+            found.setdefault(table, {})[column] = (
+                f"CASE WHEN {row} IN (SELECT renewed_key FROM {held}) THEN "
+                f"(SELECT renewed_value FROM {held} WHERE renewed_key = {row}) ELSE {_quoted(column)} END")
+        return found
 
     def tied(self, table: str) -> list[Place]:
         """The rows that stay and whose foreign key names a row that goes."""
@@ -613,7 +641,7 @@ def _examine_database(
             examined.block(Code.TIED_ROW, *source.tied(table))
             naming.extend(source.naming(table, names, survey.redacted if file.store else {}))
         examined.gone.extend(gone)
-        examined.block(Code.NOT_FOUND, *(source.listed - set(gone)))
+        examined.block(Code.NOT_FOUND, *(source.listed - set(gone)), *source.absent())
     return naming
 
 
@@ -883,7 +911,7 @@ def _carry_database(file: _File, new: Path, removal: Removal) -> None:
     with closing(_open_beside(_fresh(file, new), file.path)) as conn:
         source = _Source(conn, file.place, removal, store=False)
         conn.execute("BEGIN")
-        _fill(conn, source, source.tables)
+        _fill(conn, source, source.tables, source.new_values())
         conn.execute("COMMIT")
         _finish_database(conn, file)
     _keep_file_facts(file, new)
@@ -915,7 +943,7 @@ def _carry_store(
         # The store's own schema keeps its derived tables, empty. The owners of store mode make theirs again below.
         copied = set(source.copied())
         tables = [name for name in source.tables if name in schema.TABLES or name in copied]
-        values = _new_values(conn, target.vault, removal, survey.redacted)
+        values = {**source.new_values(), **_new_values(conn, target.vault, removal, survey.redacted)}
         conn.execute("BEGIN")
         owned = _fill(conn, source, tables, values)
         row = conn.execute("SELECT revision FROM main.store_mode WHERE id = 1 AND mode = ?", (mode.STORE_MODE,)).fetchone()

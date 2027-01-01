@@ -249,6 +249,8 @@ class Findings:
     cut: Mapping[str, tuple[Entry, ...]]
     #: The new bytes of each page or record that stays with less in it: copied words, and the item's layout lines.
     changed: Mapping[Place, bytes]
+    #: The new values of each row that stays with less in it, such as the sum of a group that loses a face.
+    rows: Mapping[Place, Mapping[str, object]]
     #: The earlier paths of the item where no other page is now.
     earlier_names: frozenset[str]
     #: The phrases of the item, which the carry searches for as well.
@@ -304,11 +306,13 @@ def find_in(
     index: Index, item: str, *, code: bytes, note: str | None = None, given_up: frozenset[str] = frozenset(),
 ) -> Findings:
     """`find` for an account that is open already."""
-    from . import cell_remove_goes
+    from . import cell_remove_goes, cell_remove_rebuilt
 
     folders = index.cell.folders
     item_set = set_of(index, item, note=note, given_up=given_up)
     findings = _Search(index, item_set, LineIds(code, item_set.digest), note).read()
+    groups, rows = cell_remove_rebuilt.face_groups(folders, findings.item_state)
+    findings = replace(findings, item_state=findings.item_state | groups, rows=MappingProxyType(rows))
     examined = cell_remove_carry.examine(folders, cell_remove_goes.removal(folders, findings))
     # The carry names each place that it will not take unanswered. What the search read there says which words stay.
     named = {mention.place: mention for mention in findings.mentions}
@@ -491,6 +495,7 @@ class _Search:
             bundles=MappingProxyType(self.bundles), item_state=frozenset(self.item_state), answers=frozenset(self.answers),
             imported=frozenset(self.imported),
             cut=MappingProxyType(self.cut), changed=MappingProxyType(self.changed), earlier_names=self.earlier, phrases=self.phrases,
+            rows=MappingProxyType({}),
         )
 
     def _look(self, texts: Iterable[str]) -> _Hit:

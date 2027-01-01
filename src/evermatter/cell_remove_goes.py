@@ -18,7 +18,13 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from types import MappingProxyType
 
-from . import cell_remove_carry, cell_remove_listing, state_families, voice_profiles
+from . import (
+    cell_remove_carry,
+    cell_remove_listing,
+    cell_remove_rebuilt,
+    state_families,
+    voice_profiles,
+)
 from .cell_remove_carry import Code, Examined, Folders, Place, Removal
 from .cell_remove_places import (
     EarlierRestore,
@@ -104,7 +110,11 @@ def removal(folders: Folders, findings: Findings, goes: Collection[str] = ()) ->
             restores += [each.restores] if each.restores else []
             for entry in each.entries:
                 cut[entry.file] = (*cut.get(entry.file, ()), entry)
-    places.update(_rows_of(folders, [each for each in chosen if isinstance(each, ImportedCollection)]))
+    empty = [each for each in chosen if isinstance(each, ImportedCollection)]
+    places.update(_rows_of(folders, empty))
+    rows = dict(findings.rows)
+    if empty:
+        rows |= cell_remove_rebuilt.emptied(folders, {each.collection_id for each in empty})[1]
     pages = findings.item.paths() | {place.path for place in places if place.tree is Tree.VAULT}
     changed = dict(findings.changed)
     with cell_remove_carry.layout_of(folders.vault), Cell(folders) as cell:
@@ -119,6 +129,9 @@ def removal(folders: Folders, findings: Findings, goes: Collection[str] = ()) ->
         kept = {name: profile for name, profile in voice_profiles.load_store(folders.state / _VOICES.path).items()
                 if name not in voices}
         changed[_VOICES] = voice_profiles.encoded(kept)
+    counted, counts = cell_remove_rebuilt.save_counts(folders, places)
+    places |= counted
+    rows |= counts
     going = frozenset(place for place in places if place.tree is not Tree.VAULT)
     stays = {mention.place for mention in findings.mentions} | findings.imported
     stays |= {place for each in findings.occurrences() for place in each.places}
@@ -130,6 +143,7 @@ def removal(folders: Folders, findings: Findings, goes: Collection[str] = ()) ->
                         for place in stays) - going,
         changed=MappingProxyType({place: body for place, body in changed.items()
                                   if place.tree is not Tree.VAULT or place.path not in pages}),
+        rows=MappingProxyType({place: values for place, values in rows.items() if place not in going}),
     )
 
 
@@ -149,11 +163,12 @@ def _chosen(findings: Findings, goes: Collection[str]) -> list[Occurrence | Impo
 
 
 def _rows_of(folders: Folders, collections: Iterable[ImportedCollection]) -> Iterator[Place]:
-    """Every row that an emptied collection loses: its rows, and what the store and the file of derived rows hold about
-    its imports and totals."""
+    """Every row and page that an emptied collection loses: its rows, what the store and the file of derived rows hold
+    about its imports and totals, and what the service makes again from the rest."""
     ids = {each.collection_id for each in collections}
     if not ids:
         return
+    yield from sorted(cell_remove_rebuilt.emptied(folders, ids)[0])
     nothing = Removal(pages=frozenset())
     with cell_remove_carry.layout_of(folders.vault), closing(Cell(folders)) as cell:
         jobs = {job for job, collection in cell.query("import_jobs", "SELECT job_id, collection_id FROM import_jobs")
@@ -201,6 +216,8 @@ def _restore(tree: EarlierRestore) -> Going:
 def _check_listed(findings: Findings, wanted: Removal, examined: Examined, goes: Iterable[Going]) -> None:
     """Refuse when the carry drops or clears something that nobody listed."""
     listed = {*findings.item_state, *findings.answers, *(place for each in goes for place in each.places)}
+    # A count that reaches zero goes with the saves that it counted.
+    listed |= {place for place in wanted.going if place.table in cell_remove_rebuilt.COUNTS}
     # A row of the store that no answer named goes because its page does, and that page is listed.
     missing = [place for place in examined.gone if place not in listed and not (
         place.table and Place(place.tree, place.path) == _STORE and place not in wanted.going)]
