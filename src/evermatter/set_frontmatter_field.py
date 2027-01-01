@@ -764,7 +764,7 @@ def _plan_project_keys(
 def plan_field_project_keys(
     vault_root: Path, changes: Mapping[str, Any], *, folders: Mapping[str, str] | None = None
 ) -> tuple[PlannedWrite, ...]:
-    """The registrations that a patch of a field carrying project keys needs, for the keys as `_meant_projects` reads them.
+    """If the patched field carries project keys (page-field registry), validate via the registry.
 
     Mirrors note.py's behaviour: slug-shaped new keys auto-register. Other fields are unaffected.
     """
