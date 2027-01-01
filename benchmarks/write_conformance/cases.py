@@ -960,6 +960,10 @@ from .cases_full_log import CASES as _FULL_LOG  # noqa: E402 - as above
 
 CASES += _FULL_LOG
 
+from .cases_hand_written import CASES as _HAND_WRITTEN  # noqa: E402 - as above
+
+CASES += _HAND_WRITTEN
+
 from .cases_claimed import CASES as _CLAIMED  # noqa: E402 - as above
 
 CASES += _CLAIMED

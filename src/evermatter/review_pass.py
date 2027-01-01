@@ -10,7 +10,7 @@ The held pass holds findings and their coverage only. Everything that decides wh
 (release decisions, review state, ranking) runs on copies, in the caller's own request.
 
 - Only the refresh worker runs a pass. A request never runs one: it reads the held pass, or it
-  runs its own audit of its own categories, as before. So no request does more work than before.
+  runs its own audit of its own categories, as before.
 - A pass is held only for a caller from whom nothing can be withheld, and only such a caller
   reads it. Any other caller, a bound collection writer and a call with no principal bound keep
   the request path, so what they learn and what their request records do not change. A release
@@ -26,15 +26,24 @@ The held pass holds findings and their coverage only. Everything that decides wh
 - The worker runs a pass when a read asks for one. It also runs the first pass of the process
   once the vault has been quiet. Nothing else starts a pass: a pass that nobody reads is not
   renewed, and a failed pass is not tried again until a read asks.
-- A pass runs every review category in one audit, so one failing check fails the pass. A failed
+- A pass runs every review category, so one failing check fails the pass. A failed
   pass replaces nothing. The gap before the next pass doubles with each failure in a row.
+- The audit of a pass stops at the pass's limit, and a check may use all of that time. The pass is then
+  held with the checks that finished, and it names the unfinished ones. A read of those alone keeps
+  the request path; any other read answers without them and says so. A look-up that misses its item
+  runs them itself before it calls the item missing. Such a pass is no failure, but
+  it is never current: each read asks for the next one, which starts after the ordinary gap. A pass in
+  which no check finished is abandoned. The activation scan is one walk with no such part to keep.
+- A check that a pass stopped runs after all others, until a pass finishes it (`_order`). So a check that
+  never fits costs the lists only itself.
 - A pass runs in the serving process beside requests, so it waits for a request in flight at the
   units of its work (`foreground_priority.bulk`). It only waits: the findings are those of a pass
   that no request met.
 - A process with no refresh worker (a stdio server, the CLI, a standby) and a vault with no live
   change generation hold nothing.
 - `status` says where the pass stands, for a lookup that no held pass answered: none yet, running,
-  failed, abandoned at its limit, or not kept in this process, and when the worker may try next.
+  failed, abandoned at its limit, held in part, or not kept in this process, and when the worker may
+  try next.
 """
 
 from __future__ import annotations
@@ -82,6 +91,9 @@ _HELD_CAP = 16
 _FAILED_PASS_SECONDS = 1.0
 #: The gap stops doubling after this many failures in a row.
 _GAP_DOUBLINGS = 6
+#: How far a review pass may run over its limit, as a share of it. The audit stops its checks at the limit; the rest
+#: is for a check that sees that deadline late, and for reading the pages of what was found.
+_AUDIT_OVERRUN = 0.25
 
 
 def _setting(name: str, default: float) -> float:
@@ -114,7 +126,7 @@ def gap_factor() -> float:
 
 
 def limit_seconds() -> float:
-    """How long a background pass may run before it is abandoned.
+    """How long a background pass may run before it is abandoned, or before its audit stops its checks.
 
     A background pass yields to each foreground call, so under load it runs several times longer
     than a pass in a request.
@@ -134,6 +146,8 @@ class _Pass:
     pages: dict[str, str]
     #: `(category, path)` of each due finding that the due-state projection held after the pass.
     projected: frozenset[tuple[str, str]]
+    #: The checks that the audit's deadline cut or left out.
+    unfinished: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -148,6 +162,10 @@ class View:
     as_of: str
     #: Whether a background refresh of this pass is due or running.
     refreshing: bool
+    #: The checks that the caller asked for and the pass did not finish.
+    unfinished: frozenset[str] = frozenset()
+    #: Whether nothing since the pass can have changed what its finished checks found.
+    fresh: bool = False
 
 
 @dataclass
@@ -163,6 +181,10 @@ class _Worker:
     running_since: float | None = None
     cancel: threading.Event | None = None
     pending_counts: audit_counts.Measurement | None = None
+    #: The quick checks that the last review audit had no time to start.
+    behind: frozenset[str] = frozenset()
+    #: The checks that a pass stopped and none has finished since, the one tried longest ago first.
+    slow: tuple[str, ...] = ()
 
     def serving(self) -> bool:
         return self.thread is not None and self.thread.is_alive() and not self.stop.is_set()
@@ -198,7 +220,8 @@ def view(
     """The findings of the held `part` pass for this caller, or None to keep the request path.
 
     `categories` keeps the findings of those categories only. This never runs a pass: with no
-    pass held it asks the worker for one, and the request runs its own audit as before.
+    pass held it asks the worker for one, and the request runs its own audit as before. So it does
+    when the held pass finished none of `categories`.
     """
     if not _unrestricted(vault_root):
         return None
@@ -218,16 +241,20 @@ def view(
         return None
     if not _current(held, generation):
         _ask(worker, key)
-        if last is not None and last.failures:
+        if last is not None and last.failures and not _fresh(held, generation):
             # The last pass failed, so this one would stay stale: answer as before.
             return None
     wanted = None if categories is None else frozenset(categories)
+    if wanted and wanted <= held.unfinished:
+        return None
     return _view(vault_root, key, held, wanted, generation)
 
 
 #: Where a pass stands (`Status.state`). `FAILED` and `ABANDONED` are also how a pass ended.
 HELD = "held"
 STALE = "stale"
+#: The held pass has checks that it did not finish.
+PARTIAL = "partial"
 NONE_YET = "none"
 RUNNING = "running"
 #: This process keeps no pass for the vault: no worker serves it, or the vault has no change generation.
@@ -246,7 +273,7 @@ class Status:
     next_pass_in: float | None
     #: Seconds the running pass has run, when one runs.
     running_for: float | None
-    #: Seconds after which the worker abandons a pass.
+    #: Seconds after which the worker abandons a pass, or its audit stops its checks.
     limit: float
 
 
@@ -327,7 +354,7 @@ def _part_status(
     if last is not None and last.failures:
         state = last.outcome
     elif held is not None:
-        state = HELD if _current(held, generation) else STALE
+        state = HELD if _current(held, generation) else PARTIAL if held.unfinished else STALE
     else:
         state = NONE_YET
     return Status(state, serves, wait, None, limit)
@@ -362,6 +389,11 @@ def _canonical(vault_root: Path) -> str:
 
 
 def _current(held: _Pass, generation: int) -> bool:
+    return not held.unfinished and _fresh(held, generation)
+
+
+def _fresh(held: _Pass, generation: int) -> bool:
+    """Whether nothing since the pass can have changed what its finished checks found."""
     return (
         held.generation == generation
         and held.day == dt.datetime.now(dt.UTC).date()
@@ -369,25 +401,57 @@ def _current(held: _Pass, generation: int) -> bool:
     )
 
 
-def _compute(vault_root: Path, key: tuple, generation: int) -> _Pass:
+def _order(worker: _Worker, checks: frozenset[str]) -> list[frozenset[str]]:
+    """The audits of one pass, in turn: the quick checks that the last pass did not start, the other quick
+    ones, and then each slow check alone, the one tried longest ago first."""
+    quick = checks - set(worker.slow)
+    turns = [quick & worker.behind, quick - worker.behind, *(frozenset({name}) for name in worker.slow)]
+    return [turn for turn in turns if turn]
+
+
+def _run_audits(worker: _Worker, now: dt.datetime) -> tuple[list[AuditFinding], Any, frozenset[str]]:
+    """The findings and the coverage of a review pass, and the checks that did not finish within the limit."""
+    from . import attention, audit
+
+    checks = frozenset(attention._TRIAGEABLE_CATEGORIES)
+    # The audit holds the delivery reserve back from its budget.
+    budget = request_budget.RequestBudget(seconds=limit_seconds() + request_budget.DELIVERY_RESERVE_SECONDS)
+    reports = [
+        audit.audit(
+            worker.vault_root, categories=sorted(turn), today=now.date(), now=now, budget=budget,
+            collect_counts=False,  # a pass that nothing cut reads like an audit without a budget
+            share_time=False,
+        )
+        for turn in _order(worker, checks)
+    ]
+    stopped = frozenset().union(*(report.interrupted for report in reports))
+    not_started = frozenset().union(*(report.skipped for report in reports))
+    worker.behind = not_started - set(worker.slow)
+    worker.slow = (*(name for name in worker.slow if name in not_started), *sorted(stopped))
+    unfinished = stopped | not_started
+    if unfinished == checks:
+        raise request_budget.ReadBudgetExhausted()
+    if unfinished:
+        log.warning(
+            "review pass ended at its limit; %d of %d checks did not finish: %s",
+            len(unfinished), len(checks), ", ".join(sorted(unfinished)),
+        )
+    coverage = {k: v for report in reports for k, v in ((report.metadata or {}).get("coverage") or {}).items()}
+    return [finding for report in reports for finding in report.findings], coverage or None, unfinished
+
+
+def _compute(worker: _Worker, key: tuple, generation: int) -> _Pass:
     """Run one pass under the worker's principal, and record what a stale read compares with it."""
-    part = key[1]
+    part, vault_root = key[1], worker.vault_root
     started = time.monotonic()
     now = dt.datetime.now(dt.UTC)
     live = dreamer_delta.all_signatures(vault_root) or {}
     fields: dict[str, Any] = {"part": part}
+    unfinished: frozenset[str] = frozenset()
     # The span's time counts the waits for requests; `waited_ms` lets a later comparison take them apart.
     with call_spans.span("review_pass.compute", fields), foreground_priority.recording_waits(fields):
         if part == AUDIT:
-            from . import attention, audit
-
-            report = audit.audit(
-                vault_root,
-                categories=sorted(attention._TRIAGEABLE_CATEGORIES),
-                today=now.date(),
-                now=now,
-            )
-            findings, coverage = report.findings, (report.metadata or {}).get("coverage")
+            findings, coverage, unfinished = _run_audits(worker, now)
         else:
             from . import activation
 
@@ -408,6 +472,7 @@ def _compute(vault_root: Path, key: tuple, generation: int) -> _Pass:
         started=started,
         pages=pages,
         projected=_projected(vault_root, findings),
+        unfinished=unfinished,
     )
 
 
@@ -452,6 +517,8 @@ def _view(
         changed=frozenset(changed),
         as_of=held.as_of,
         refreshing=refreshing,
+        unfinished=held.unfinished if wanted is None else held.unfinished & wanted,
+        fresh=generation is not None and _fresh(held, generation),
     )
 
 
@@ -659,7 +726,8 @@ def _refresh(worker: _Worker, key: tuple) -> None:
     # A `StopEvent`, so the limit or a stop ends a pass that waits at a yield now, not at the wait's cap.
     cancel = foreground_priority.StopEvent()
     limit = limit_seconds()
-    timer = threading.Timer(limit, cancel.set)
+    ends = min(limit * (1 + _AUDIT_OVERRUN), threading.TIMEOUT_MAX) if key[1] == AUDIT else limit
+    timer = threading.Timer(ends, cancel.set)
     timer.daemon = True
     started = time.monotonic()
     with _LOCK:
@@ -698,17 +766,17 @@ def _refresh(worker: _Worker, key: tuple) -> None:
                 # The worker's own caller must be the caller that a pass is held for.
                 if generation is not None and _unrestricted(worker.vault_root):
                     timer.start()
-                    fresh = _compute(worker.vault_root, key, generation)
+                    fresh = _compute(worker, key, generation)
         if cancel.is_set():
             log.warning("review pass took longer than %.0f s; abandoned", limit_seconds())
             fresh, outcome = None, ABANDONED
-    except foreground_priority.BulkCancelled:
+    except (foreground_priority.BulkCancelled, request_budget.ReadBudgetExhausted):
+        # The limit, a stop, or an audit deadline that came before any check finished.
         outcome = ABANDONED
-        # The pass now sees the limit at its next unit, so the limit ends it here as often as a stop does.
         if worker.stop.is_set():
             log.info("review pass abandoned")
         else:
-            log.warning("review pass took longer than %.0f s; abandoned", limit_seconds())
+            log.warning("review pass ran out of time (limit %.0f s); abandoned", limit_seconds())
     except Exception:  # noqa: BLE001 - a failed pass keeps the held one; a read asks for the next
         log.warning("review pass failed; the held pass stays", exc_info=True)
     finally:

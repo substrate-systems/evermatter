@@ -222,7 +222,7 @@ def _named(error: Exception) -> str:
 def _kept_out(error: Exception) -> bool:
     if isinstance(error, sqlite3.Error):
         return getattr(error, "sqlite_errorcode", 0) & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
-    return getattr(error, "code", None) == "MUTATION_BUSY"
+    return getattr(error, "code", None) == "MUTATION_BUSY" or getattr(error, "store_held", False)
 
 
 def _decide(root: Path, token: str, made: Sequence[Any]) -> Settled:

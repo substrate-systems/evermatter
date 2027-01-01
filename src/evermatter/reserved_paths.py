@@ -4554,13 +4554,40 @@ _SCHEDULED_IDENTITY_WARMS: set[str] = set()
 _PROMOTION_IDENTITY_PROOFS: dict[str, object] = {}
 #: A standby's inventory that serves after promotion until the promoted worker's own proof replaces it.
 _CARRIED_IDENTITY_CATALOGUES: dict[str, IdentityCatalogue] = {}
-_SKIP_IDENTITY_CATALOGUE_WAIT: ContextVar[bool] = ContextVar("skip_identity_catalogue_wait", default=False)
+
+
+@dataclass(slots=True)
+class IdentityWaitSkipped:
+    """What a read without a wait met. One inside another shares it, so the outer read hears of each refusal."""
+
+    refused: bool = False
+
+
+_SKIP_IDENTITY_CATALOGUE_WAIT: ContextVar[IdentityWaitSkipped | None] = ContextVar(
+    "skip_identity_catalogue_wait", default=None)
+
+
+def identity_wait_refused() -> bool:
+    """Whether the running read had to leave out a file that the private path check has not cleared yet."""
+    skipped = _SKIP_IDENTITY_CATALOGUE_WAIT.get()
+    return skipped is not None and skipped.refused
 
 
 @contextmanager
-def without_identity_catalogue_wait() -> Iterator[None]:
+def without_identity_catalogue_wait() -> Iterator[IdentityWaitSkipped]:
     """Keep the typed warming outcome when a read can serve other evidence."""
-    token = _SKIP_IDENTITY_CATALOGUE_WAIT.set(True)
+    skipped = _SKIP_IDENTITY_CATALOGUE_WAIT.get() or IdentityWaitSkipped()
+    token = _SKIP_IDENTITY_CATALOGUE_WAIT.set(skipped)
+    try:
+        yield skipped
+    finally:
+        _SKIP_IDENTITY_CATALOGUE_WAIT.reset(token)
+
+
+@contextmanager
+def with_identity_catalogue_wait() -> Iterator[None]:
+    """Wait for the check again, inside a read that skipped the wait and lost more than single files by it."""
+    token = _SKIP_IDENTITY_CATALOGUE_WAIT.set(None)
     try:
         yield
     finally:
@@ -5192,11 +5219,14 @@ def _baseline_identity_catalogue(vault_root: Path, *, background: bool = False) 
         schedule_identity_catalogue_warm(vault_root)
         # A caller holding either boundary would delay the background build by waiting. One with no
         # request budget, such as a REST route or a reconcile, waits up to the follower ceiling.
-        if (not _SKIP_IDENTITY_CATALOGUE_WAIT.get() and not foreground_priority._holds_a_boundary()
+        skipped = _SKIP_IDENTITY_CATALOGUE_WAIT.get()
+        if (skipped is None and not foreground_priority._holds_a_boundary()
                 and not _identity_coordination_active(vault_root)):
             if await_identity_catalogue_warm(vault_root, _flight_wait_seconds()):
                 cached = _warm_baseline_identity_catalogue(vault_root)
         if cached is None:
+            if skipped is not None:
+                skipped.refused = True
             raise OpError(
                 "MUTATION_WARMING", IDENTITY_WARMING_MESSAGE,
                 "Retry the same request after the private path check finishes.",

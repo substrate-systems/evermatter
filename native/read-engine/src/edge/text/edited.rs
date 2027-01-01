@@ -19,6 +19,11 @@ pub fn body(stored: &str) -> &str {
 /// None also where another field would change with the tags: an old tag that stands below an empty line stays behind, and
 /// the field above takes it.
 pub fn edited(stored: &str, body: &str, at: &str, tags: Option<&[String]>) -> Option<Body> {
+    rendered(stored, &format!("{}\n", body.trim_end_matches(is_space)), at, tags)
+}
+
+/// `edited` for a body that keeps its own end, as an edit of one section leaves it (`edit._render_raw_frontmatter`).
+pub fn rendered(stored: &str, body: &str, at: &str, tags: Option<&[String]>) -> Option<Body> {
     if stored.contains('\r') || !stored.starts_with("---\n") {
         return None;
     }
@@ -26,7 +31,7 @@ pub fn edited(stored: &str, body: &str, at: &str, tags: Option<&[String]>) -> Op
     if let Some(tags) = tags {
         header = format!("{}\n{}", without(&header, "tags:").trim_end_matches(is_space), list("tags", tags)?);
     }
-    let page = format!("---\n{header}\n---\n{}\n", body.trim_end_matches(is_space));
+    let page = format!("---\n{header}\n---\n{body}");
     // A header that no strict reader takes has no fields to compare, and no save changes such a page (`page::check`).
     if let (Some(_), Some((before, _))) = (tags, parse::strict_fields(stored).ok()?) {
         let (after, _) = parse::strict_fields(&page).ok()??;
@@ -63,6 +68,19 @@ mod tests {
         for stored in ["---\nupdated: now\n---\n\nWords.\n", "---\nupdated: now\n---\nWords.\n"] {
             let page = edited(stored, body(stored), "now", None).unwrap();
             assert_eq!(std::str::from_utf8(page.bytes()).unwrap(), stored);
+        }
+    }
+
+    /// Catches an edit of one section that takes the empty lines at the end of the page away, or its missing last line end.
+    #[test]
+    fn an_edit_of_a_section_keeps_the_end_of_the_page() {
+        for (end, edited_end) in [("", "\n"), ("\n", "\n"), (" \n\n\n", "\n")] {
+            let stored = format!("---\nupdated: now\n---\n\nWords.{end}");
+            let page = rendered(&stored, body(&stored), "now", None).unwrap();
+            assert_eq!(std::str::from_utf8(page.bytes()).unwrap(), stored);
+            let page = edited(&stored, body(&stored), "now", None).unwrap();
+            let ended = format!("---\nupdated: now\n---\n\nWords.{edited_end}");
+            assert_eq!(std::str::from_utf8(page.bytes()).unwrap(), ended);
         }
     }
 

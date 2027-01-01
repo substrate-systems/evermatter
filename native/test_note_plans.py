@@ -621,10 +621,10 @@ CALLS[CREATE] = {
         page("Suggested pier", suggest_links=True, back="args_unported"),
         page("Unknown project", project="lighthouse", type="failure", back="args_unported"),
     ],
-    # A title of two lines leaves half a row in the index of recent notes, which Python puts right on the next save.
+    # A title of two lines leaves half a row in the index of recent notes. The next save keeps it, as a line of its owner.
     "half_row": [
         page("Two\nlines", back="args_unported"),
-        page("Quiet pier", back="edge_check"),
+        page("Quiet pier"),
         page("Quieter pier"),
     ],
 }
@@ -716,6 +716,17 @@ CALLS[EDIT] = {
                create_missing=True),
         change("Parted pier", "replace_section", heading="Relations",
                new_text=f"- supports [[{TIDE}]]", create_missing=True),
+    ],
+    # Empty lines stay where a person left them. Of two headings that a reader takes for one, the exact one is meant.
+    "parted_by_hand": [
+        note("Hand parted pier", "Intro.\n\n## Open items\nFirst.\n\n\n## open_items\nSecond.\n\nUnderlined\n----------\nThird.\n\n\n\n"
+             "## Twice\nOne.\n\n## Twice\nTwo."),
+        change("Hand parted pier", "replace_section", heading="Open items", new_text="More."),
+        change("Hand parted pier", "replace_section", heading="open_items", new_text="Before.", position="prepend"),
+        change("Hand parted pier", "replace_section", heading="underlined", new_text="Only this.", position="replace"),
+        change("Hand parted pier", "replace_section", "args_unported", heading="Twice", new_text="Lost."),
+        change("Hand parted pier", "replace_section", "args_unported", heading="OPEN ITEMS", new_text="Lost."),
+        change("Hand parted pier", "replace_section", "args_unported", heading="open_items", new_text="```\nLeft open"),
     ],
     # Several changes in one save, each on the text that the one before it left.
     "batch": [

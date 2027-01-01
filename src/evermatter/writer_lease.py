@@ -5507,6 +5507,31 @@ class IdempotencyStore:
         claims = [(item[0], tuple(item[1:9]), item[9]) for item in found]
         return [claim for claim in claims if self._owner_dead(claim[1], now)]
 
+    def mark_landed(self, receipt_root: str, digest: str, scopes: tuple[str, str], landed_at: float) -> None:
+        """Note on each open claim of the same call that a save of it landed after the claim's try began.
+
+        The note stands in the claim's input, so it goes with it, and a retry that takes the claim brings a new input.
+        ``scopes`` is a key range. Only the sweep reads the note (`write_intake_kept.close_answered`).
+        """
+        if not self.path.exists():
+            return
+        open_claims = ("receipt_root = ? AND arguments IS NOT NULL AND updated_at <= ? AND digest = ? "
+                       "AND state = 'executing' AND json_extract(arguments, '$.scope') >= ? "
+                       "AND json_extract(arguments, '$.scope') < ?")
+        values = (receipt_root, landed_at, digest, *scopes)
+        if not self._foreground_rows(f"SELECT key FROM mutations INDEXED BY mutations_open_input WHERE {open_claims}",
+                                     values, subject="the open saves of this call"):
+            return  # nearly each save: it takes no write
+        with self._connect() as conn:
+            conn.execute("UPDATE mutations INDEXED BY mutations_open_input "
+                         f"SET arguments = json_set(arguments, '$.landed_at', ?) WHERE {open_claims}", (landed_at, *values))
+
+    def marked_landed(self, key: str) -> float | None:
+        """When a save of the call of the open claim `key` landed, as `mark_landed` noted it."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT json_extract(arguments, '$.landed_at') FROM mutations WHERE key = ?", (key,)).fetchone()
+        return None if row is None else row[0]
+
     def claim_committed(self, row: tuple[Any, ...], commit_evidence: Any) -> bool:
         """Whether verified commit evidence proves that the attempt `row` names committed."""
         attempt = _ExecutionAttempt(
@@ -12161,7 +12186,8 @@ def _busy_write_intake(
                                                      result if isinstance(result, Mapping) else None,
                                                      already_stored=None if committed else proof.already_stored,
                                                      landed_at=proof.landed_at,
-                                                     receipt=queued.get("ref") if isinstance(queued, Mapping) else None)
+                                                     receipt=queued.get("ref") if isinstance(queued, Mapping) else None,
+                                                     claim=proof.claim)
             if proof.second_copy is None:
                 proof.second_copy = closed
         if committed and proof.second_copy is not None and isinstance(result, Mapping):

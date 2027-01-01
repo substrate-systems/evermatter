@@ -124,7 +124,7 @@ def test_a_committed_save_is_answered_from_the_store_and_not_made_again(service,
     old = running.ask("rows", "SELECT CAST(body AS TEXT) FROM store_pages WHERE path = ?", path)
     token = save_protocol.new_token()
     said = running.ask("core", step, token, {"path": path, "mutated": True}, *call)
-    assert "revision" in said if step == "none" else said == {"died": KILLED}
+    assert ("revision" in said if step == "none" else said == {"died": KILLED}), said
     assert copies(running, call) == 1
     assert running.ask(
         "rows", "SELECT path FROM pages JOIN tri ON tri.rowid = pages.rowid WHERE tri MATCH ?", '"kelp was counted"',

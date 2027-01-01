@@ -518,7 +518,8 @@ def test_a_save_that_rolled_back_and_is_not_sent_again_is_told_once(service: Ser
         raise
     service.listed.add(died.mark)
     assert [(each["state"], each["error"]["message"]) for each in told] == [("failed", "Nothing was saved.")], told
-    assert set(kind.held(died.mark).values()) <= {0} or kind.held(died.mark) == {"pages": []}, told
+    held = kind.held(died.mark)  # a count for a row, and for a page the count in each page that has it
+    assert not any(held.values()), (held, told)
     _is_sound(service, command)
 
 

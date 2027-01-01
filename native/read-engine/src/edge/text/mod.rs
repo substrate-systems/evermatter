@@ -21,6 +21,7 @@ pub mod sensitivity;
 pub mod shared;
 pub mod superseded;
 pub mod take;
+mod top_index;
 pub mod typed;
 
 /// A page's exact bytes. Only this folder makes one, and `pointer` for a change that it proved, so no other module can
@@ -54,10 +55,11 @@ pub enum SharedEdit {
     /// One entry of `log.md`: a heading line, a blank line and the text. With `names_trim` the entry also names the
     /// lines that `Recent` dropped in this save.
     Log { heading: String, text: String, names_trim: bool },
-    /// One line at the top of the capped list below `section`, as `- <date> — <what>`.
+    /// One line at the top of the capped list below `section`, as `- <date> — <what>`. The cap counts and drops only lines
+    /// that a save wrote and nobody added to (`top_index`).
     Recent { section: String, line: String },
-    /// One more page in the row `- <row>: <number>` below `section`.
-    Count { section: String, row: String },
+    /// One more page in the only row `- <row>: <number>`.
+    Count { row: String },
     /// One more page in the count that ends the line `<heading> (<pages>)`, and in the row `- <row> (<pages>)` between it
     /// and the next heading where there is one.
     Heading { heading: String, row: Option<String> },
@@ -66,7 +68,7 @@ pub enum SharedEdit {
     Capture { section: String, line: String, asked: String },
     /// All rows of a section that holds only rows `- <name> — <what> (<pages>)`, as counted from the store.
     Folders { section: String, rows: Vec<String> },
-    /// What the first row `- <row>: <value>` of the page says.
+    /// What the row `- <row>: <number> (<parts>)` says, the one in the section of the counts first.
     Counted { row: String, value: String },
     /// The oldest entries of a log that passes its bound go, last of its edits. The page `into`, which the same plan
     /// creates, holds exactly those entries (`rotated`).

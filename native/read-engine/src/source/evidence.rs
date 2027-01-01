@@ -540,7 +540,8 @@ fn activity(
         Ok::<_, Refusal>(shared::apply(&[edit], text.as_bytes(), &mut None)?.bytes() == text.as_bytes())
     };
     let is_in_step = if counts.is_empty() {
-        shared::value_of(&index, SOURCES).is_some_and(|at| &index[at] == "0") && !sources.contains("\n- ")
+        let none = SharedEdit::Counted { row: SOURCES.to_owned(), value: "0".to_owned() };
+        is_same(&index, none)? && !sources.contains("\n- ")
     } else {
         let (folders, counted) = listed(rules, &counts)?;
         is_same(&sources, folders)? && is_same(&index, counted)?

@@ -1277,7 +1277,7 @@ jobs:
           planned: native/test_note_fields.py -k 'not nested'
           planned: native/test_shadowed_relation.py native/test_observation_page_kinds.py
           planned: native/test_note_edit_shapes.py
-          linked: native/test_note_links.py native/test_note_supersede.py native/test_note_routing.py native/test_save_sensitivity.py
+          linked: native/test_note_links.py native/test_hand_written_text.py native/test_note_supersede.py native/test_note_routing.py native/test_save_sensitivity.py
           linked: native/test_note_own_relations.py -k nested
           linked: native/test_note_own_relations.py -k 'not nested'
           linked: native/test_note_entity_links.py -k nested

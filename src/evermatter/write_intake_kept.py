@@ -415,6 +415,22 @@ _HELD_CALL_INDEX = "intake_kept_held_call"
 _HELD_CALL = "kept_custody = 1 AND superseded_at IS NULL AND resend_digest <> argument_digest"
 
 
+#: The open tries that did not land, by the claim of their call. Its digest leads, which each key and each login of the
+#: same call share (`answer_not_landed`).
+_NOT_LANDED_INDEX = "intake_not_landed_call"
+
+
+def _not_landed_sql() -> str:
+    from .write_intake_settle import NOT_LANDED_CODE
+
+    return (f"error_code = '{NOT_LANDED_CODE}' AND kept_custody = 1 AND superseded_at IS NULL "
+            "AND resend_claim IS NOT NULL AND file_states IS NULL")
+
+
+def _index_not_landed(conn: sqlite3.Connection) -> None:
+    conn.execute(f"CREATE INDEX IF NOT EXISTS {_NOT_LANDED_INDEX} ON intake(resend_claim) WHERE {_not_landed_sql()}")
+
+
 def _index_held_calls(conn: sqlite3.Connection) -> None:
     conn.execute(f"CREATE INDEX IF NOT EXISTS {_HELD_CALL_INDEX} ON intake(scope, command, resend_digest) "
                  f"WHERE {_HELD_CALL}")
@@ -436,6 +452,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         _install_unknown_redeems(conn)
         _add_late_columns(conn)
         _index_held_calls(conn)
+        _index_not_landed(conn)
         return
     present = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
     for name, declaration in _COLUMNS:
@@ -472,6 +489,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     _install_unknown_redeems(conn)
     _add_late_columns(conn)
     _index_held_calls(conn)
+    _index_not_landed(conn)
     _install_unclassified(conn)
     if "replay_key" in present:
         conn.execute(REPLAY_KEY_INDEX)
@@ -545,6 +563,9 @@ class Attempt:
     #: A crash or outcome-unknown row: it records how its save ended even past a cap, without its
     #: input.
     ending: bool = False
+    #: When the try began, where its row is written later: a save that landed in between answers it
+    #: (`answer_not_landed`). None for a row that is written as its try ends.
+    began: float | None = None
     #: The call that identifies the attempt, where the stored one names pinned files
     #: (`write_intake_pins.Pinning.identity`).
     identity: Mapping[str, Any] | None = None
@@ -821,11 +842,12 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
             # records its own classification and claim, from its own outcome time.
             conn.execute(
                 "UPDATE intake SET attempt_count = attempt_count + 1, error_code = ?, error = ?, updated_at = ?, "
-                "told_at = ?, write_attempt = ?, claim_key = COALESCE(?, claim_key), "
+                "told_at = ?, accepted_at = COALESCE(?, accepted_at), write_attempt = ?, "
+                "claim_key = COALESCE(?, claim_key), "
                 "resend_claim = COALESCE(?, resend_claim), refused_arguments = ?, "
                 "read_first = COALESCE(?, read_first), read_first_at = CASE WHEN ? THEN ? ELSE read_first_at END "
                 "WHERE id = ?",
-                (attempt.error_code, error, now, told_at, attempt.write_attempt, attempt.claim_key,
+                (attempt.error_code, error, now, told_at, attempt.began, attempt.write_attempt, attempt.claim_key,
                  attempt.resend_claim, _refused_text(attempt, existing["refused_arguments"]),
                  _flag(attempt.read_first), attempt.read_first is True, now, existing["id"]),
             )
@@ -886,7 +908,7 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
             (
                 intake_id, attempt.command, encoded, write_intake._json(dict(attempt.principal)),  # noqa: SLF001
                 write_intake._json(dict(attempt.surface)) if attempt.surface else None,  # noqa: SLF001
-                attempt.state, now, now, now, attempt.error_code, error,
+                attempt.state, now if attempt.began is None else attempt.began, now, now, attempt.error_code, error,
                 now if attempt.state in (write_intake.FAILED, write_intake.APPLIED) else None,
                 attempt.form, argument_digest, attempt.scope,
                 _key_text(collection), _key_text(item), attempt.claim_key, told_at, attempt.write_attempt,
@@ -1304,6 +1326,12 @@ class Capture:
             write_attempt=self.attempt, state=state, outcome=outcome, fill=self.fill,
             refused=None if error is None else write_intake_refused.arguments(error, self.tool),
         )
+
+
+def _read_only(vault_root: Any) -> bool:
+    from . import serving_vault
+
+    return serving_vault.read_only(vault_root)
 
 
 def _leaf_of(
@@ -1777,9 +1805,74 @@ def forget_later_save(conn: sqlite3.Connection, seq: int) -> None:
         conn.execute("UPDATE intake SET later_save_at = NULL WHERE seq = ?", (seq,))
 
 
+def answer_not_landed(vault_root: Path, claim: str, landed_at: float, idempotency: Any) -> int:
+    """A save landed under ``claim``: close the tries of the same call that did not; returns how many rows it closed.
+
+    The invariant: a try that did not land is listed only as long as no later save of the same call (registration,
+    command and arguments) has landed, whichever of the sweep and the landing comes first. "Later" means landed after
+    the try began, so an equal save that was meant as a second one stays listed when it fails.
+
+    The sweep writes the row of a dead try some time after it (`write_intake_sweep`), so the landing can come before
+    the row. It therefore marks the open claims of the call first and closes their rows after that, and the sweep
+    writes its row first and reads the mark after that (`close_answered`): at least one of the two sees the other.
+    The same call is the claim's digest, so a key, a login and a turn of the queue make no difference. A row with files
+    is left to `_settle_resend`, which knows them by their bytes. Raises where a store cannot be read.
+    """
+    from . import write_intake, write_intake_access
+    from .governance import principal as principal_module
+
+    who = principal_module.current_principal()
+    record = write_intake.principal_record(who)
+    if record is None or not write_intake_access.scopes(record):
+        return 0
+    scope, call = write_intake_access.recorded_scope(record), claim.partition(":")[0]
+    registration = write_intake_access.registration_range(scope)
+    if registration is not None and not write_intake._stored_details_admitted(vault_root, who, record=False):  # noqa: SLF001
+        registration = None  # another login's failure is the caller's to clear only where the caller may read it
+    low, high = registration or (scope, scope + "\0")
+    idempotency.mark_landed(str(vault_root.resolve(strict=False)), call, (low, high), landed_at)
+    where = (f"{_not_landed_sql()} AND state IN ('{KEPT}', '{write_intake.FAILED}') "
+             "AND resend_claim >= ? AND resend_claim < ? AND scope >= ? AND scope < ? AND accepted_at <= ?")
+    return _close_replaced(vault_root, where, (f"{call}:", f"{call};", low, high, landed_at))
+
+
+def close_answered(vault_root: Path, claim_key: str, idempotency: Any) -> None:
+    """Close the row that the sweep just wrote for the dead claim, where a save of the same call landed before it
+    (`answer_not_landed`). Raises where a store cannot be read or written, so that the claim stays for the next pass."""
+    landed_at = idempotency.marked_landed(claim_key)
+    if landed_at is not None:
+        _close_replaced(vault_root, f"{_not_landed_sql()} AND claim_key = ? AND accepted_at <= ?", (claim_key, landed_at))
+
+
+def _close_replaced(vault_root: Path, where: str, values: tuple[Any, ...]) -> int:
+    """Close the open rows of `where`, whose own call landed in another try, as replaced ones. Their input stays."""
+    from . import write_intake
+
+    deadline = time.monotonic() + write_intake._STORE_TIMEOUT_SECONDS  # noqa: SLF001
+    try:
+        with write_intake._store(vault_root, mode="read", deadline=deadline) as conn:  # noqa: SLF001
+            if not _indexes_not_landed(conn):
+                return 0  # the store is from an earlier release, which named no claim on such a row
+            if conn.execute(f"SELECT 1 FROM intake WHERE {where} LIMIT 1", values).fetchone() is None:
+                return 0
+    except FileNotFoundError:
+        return 0  # no store: nothing was ever kept here
+    now = time.time()
+    with write_intake._write(vault_root, deadline=deadline) as conn:  # noqa: SLF001
+        return conn.execute(
+            "UPDATE intake SET superseded_at = ?, state = ?, updated_at = ?, "
+            "outcome = json_set(COALESCE(outcome, '{}'), '$.settled_by_resend', json('true')) "
+            f"WHERE {where}", (now, KEPT, now, *values)).rowcount
+
+
+def _indexes_not_landed(conn: sqlite3.Connection) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?",
+                        (_NOT_LANDED_INDEX,)).fetchone() is not None
+
+
 def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any],
                   result: Mapping[str, Any] | None = None, *, already_stored: int | None = None,
-                  landed_at: float | None = None, receipt: str | None = None) -> str | None:
+                  landed_at: float | None = None, receipt: str | None = None, claim: str | None = None) -> str | None:
     """A covered save committed: settle the open kept rows it answers (decision 15).
 
     The open `kept` row of the same call, scope and command closes as applied, and its arguments go,
@@ -1800,8 +1893,20 @@ def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any],
     `landed_at` is when the save landed, or `receipt` names the queued save that knows it. A row that was refused
     later is about another save, so it stays. An unknown outcome of the same call is answered whenever it was kept:
     the landing itself can have lost its reply.
+
+    `claim` is the one that the save landed under: the tries of the same call that did not land are closed by it
+    (`answer_not_landed`).
     """
     context: dict[str, Any] = {}
+    # A receipt whose save has no time here was settled in its own turn of the queue, which knows when it landed.
+    if claim is not None and (landed_at is not None or receipt is None) and not _read_only(vault_root):
+        from . import writer_lease
+
+        try:
+            at = landed_at if landed_at is not None else time.time()
+            answer_not_landed(Path(vault_root), claim, at, writer_lease.get_manager().idempotency)
+        except Exception:  # noqa: BLE001 - settling never changes the save that committed
+            log.warning("the earlier tries of a landed save could not be closed", exc_info=True)
     try:
         return _settle_resend(Path(vault_root), command, leaf, result, context, already_stored, landed_at, receipt)
     except Exception:  # noqa: BLE001 - settling never changes the save that committed
@@ -1960,6 +2065,11 @@ def settle_landed(vault_root: Path, idempotency: Any) -> int:
                 return 0
             claims = {row["id"]: row["resend_claim"] for row in conn.execute(
                 f"SELECT id, resend_claim FROM intake INDEXED BY intake_kept_grace WHERE {where}")}
+            # Also the tries that did not land (`answer_not_landed`).
+            if _indexes_not_landed(conn):
+                claims |= {row["id"]: row["resend_claim"] for row in conn.execute(
+                    f"SELECT id, resend_claim FROM intake INDEXED BY {_NOT_LANDED_INDEX} "
+                    f"WHERE {_not_landed_sql()} AND state = '{write_intake.FAILED}'")}
     except FileNotFoundError:
         return 0  # no store: nothing was ever kept here
     landed = idempotency.landed(list(claims.values())) if claims else {}
@@ -1967,13 +2077,16 @@ def settle_landed(vault_root: Path, idempotency: Any) -> int:
     if not closing:
         return 0
     deadline = time.monotonic() + write_intake._STORE_TIMEOUT_SECONDS  # noqa: SLF001
+    closed, answered = 0, []
     with write_intake._write(vault_root, deadline=deadline) as conn:  # noqa: SLF001
-        closed = 0
         for intake_id, landed_at, answer in closing:
             sent, custody = landing_requirements(conn, intake_id)
             if whole_landing(custody, answer, committed=True, files=sent, full_reply=True):
                 closed += _close_as_landed(conn, intake_id, f"{where} AND updated_at <= ?", (landed_at,)) is not None
-        return closed
+                answered.append((intake_id, landed_at))
+    return closed + sum(_close_replaced(
+        vault_root, f"{_not_landed_sql()} AND state = '{write_intake.FAILED}' AND id = ? AND accepted_at <= ?", each)
+        for each in answered)
 
 
 def resent(conn: sqlite3.Connection, intake_id: str, idempotency: Any) -> str | None:

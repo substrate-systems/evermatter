@@ -65,6 +65,8 @@ def _steps(case: str, *numbers: int) -> set[str]:
 
 #: Every step that Python keeps, by the engine's reason. Each other save of a case is the engine's.
 PYTHON_KEEPS = {
+    # A remark below one line of the newest sources parts their list, and Python writes that list together again.
+    "edge_check": _steps("hand_written_rows", 1),
     "args_unported": _steps("original", 0) | _steps("names", 2) | _steps("new_words", *range(6), 7) | _steps("refused", 1, 2, 3)
     | _steps("same_text", 1) | _steps("same_address", 1) | _steps("other_answers", *range(5), 6, 7, 8),
     "governance": _steps("governed", 0),
