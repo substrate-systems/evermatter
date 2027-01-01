@@ -72,7 +72,7 @@ A save that needs `index.md`, `log.md` or `Sources/index.md` and finds it missin
 
 ### Requirement: Nothing is built in a folder that lost its content
 
-On file storage, a save SHALL build a missing page only while the folder holds the shipped file that marks a vault and one of its listings. Otherwise, a save that needs the page, and any save of a page in a folder without pages, SHALL be refused with `VAULT_NOT_CONNECTED`, write nothing there and keep its input. Settings files, the list of projects and a system's own files SHALL NOT count as pages.
+On file storage, a save SHALL build a missing page only while the folder holds the shipped file that marks a vault and one of `index.md`, `log.md` and `Sources/index.md`. Otherwise, a save that needs the page, and any save of a page in a folder without pages, SHALL be refused with `VAULT_NOT_CONNECTED`, write nothing there and keep its input. Settings files, the list of projects and a system's own files SHALL NOT count as pages.
 
 #### Scenario: The drive goes away while the service runs
 
