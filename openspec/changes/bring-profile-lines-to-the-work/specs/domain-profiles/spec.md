@@ -2,7 +2,7 @@
 
 ### Requirement: Maps responses serve the profiles that a turn touches
 
-Unless `EXOMEM_ACTIVATION_PROFILES=off`, each maps response SHALL carry `domain_profiles` with `state`, `profiles`, `omitted` and `selection`.
+Unless `EXOMEM_ACTIVATION_PROFILES=off`, each maps response SHALL carry `domain_profiles` with `state`, `profiles`, `omitted` and `selection`, and once per conversation `others`, the names of the profiles that it does not send.
 Each profile entry SHALL carry `domain`, `label`, `generation`, `state`, `lines`, `omitted`, `expired` and `basis`. Each line SHALL be an admitted `{ref, text}` with `review_due` when applicable. The compact reply SHALL name each page once, as `{ref, lines}`.
 Each profile that a turn may concern SHALL be served; the agent decides which apply.
 
