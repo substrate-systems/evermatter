@@ -178,16 +178,21 @@ def test_a_curation_step_stays_refused(file_vault):
                                              "why": WHY, "expected_container_hash": None})
 
 
-def test_a_plan_without_window_fields_gains_them_once_and_a_resend_adds_nothing(file_vault):
+def test_a_plan_without_window_fields_gains_them_with_the_item(file_vault):
     create_plan(file_vault)
-    sent = {"collection": PLAN, "plan_id": key(7), "item": {"title": TITLE, "status": "planned", **DAY}, "why": WHY}
+    written = add(file_vault, status="planned", **DAY)
+    assert written["added_fields"] == ["window_start", "window_end"] and declared(file_vault).count("window_end") == 1
+    assert written["planning_left_out"] and rows(file_vault)[0]["window_end"] == "2027-01-04"
 
-    first = plan_memory(file_vault, "add", **sent)
-    again = plan_memory(file_vault, "add", **sent)
 
-    assert first["added_fields"] == ["window_start", "window_end"] and declared(file_vault).count("window_end") == 1
+def test_a_resend_in_a_store_plan_adds_nothing(store_vault):  # noqa: F811
+    """A client that lost the answer sends the same item again, and gets the same answer."""
+    root, writer = store_vault
+    sent = {"collection": CID, "plan_id": key(7), "item": {"title": TITLE, "status": "planned", **DAY}, "why": WHY}
+    with preview_store(root, writer.handle):
+        first, again = (plan_memory(root, "add", **sent) for _ in range(2))
+        assert len(rows(root, CID)) == 1
     assert (again["outcome"], again["planning_left_out"]) == ("replayed", first["planning_left_out"])
-    assert len(rows(file_vault)) == 1
 
 
 def test_the_busy_check_and_the_writer_agree_on_every_combination(store_vault):  # noqa: F811
@@ -197,9 +202,9 @@ def test_the_busy_check_and_the_writer_agree_on_every_combination(store_vault): 
         (None, "candidate", "planned", "active", "waiting", "completed", "done"),
         (None, "considering", "committed", "promised"), (None, "inbox", "week", "now"), ({}, DAY))
     with preview_store(root, writer.handle):
-        for status, commitment, horizon, day in choices:
+        for number, (status, commitment, horizon, day) in enumerate(choices):
             sent = {"status": status, "commitment": commitment, "horizon": horizon}
-            item = {"title": TITLE, **day, **{name: value for name, value in sent.items() if value is not None}}
+            item = {"title": f"{TITLE} {number}", **day, **{name: value for name, value in sent.items() if value is not None}}
             checked = plans.value_refusal(
                 root, {"action": "add", "collection": CID, "item": item, "why": WHY}, request_budget.RequestBudget(seconds=30))
             try:
