@@ -55,10 +55,12 @@ with library_scope():
 """
 
 
-# A cell opens a command after this many comparisons of its own. Most tests here begin with an open one.
-FLOOR = """
-from evermatter import cell_read_compare
+# A cell opens a command after this many comparisons of its own. Most tests here begin with an open one. A cell's container
+# always has a limit of memory. The machine of a test may have none, and then the brakes would rest every comparison.
+AS_IN_A_CELL = """
+from evermatter import cell_read_compare, media_brakes
 cell_read_compare.PROOF_READS = {floor}
+media_brakes.read_cell = lambda **_: media_brakes.CellMemory(anon=0, max=4 << 30, high=None, pressure_avg10=0.0)
 """
 
 
@@ -86,7 +88,7 @@ class Cell:
                 record_fixtures.ledger_item()]
         subprocess.run([self.python, "-c", PREPARE, str(pages), json.dumps(seed)], env=self.env, check=True)
         self.meddled = root / "sitecustomize.py"
-        self.meddled.write_text(FLOOR.format(floor=floor))
+        self.meddled.write_text(AS_IN_A_CELL.format(floor=floor))
         self.env["PYTHONPATH"] = str(root)
 
     def meddle(self, code: str) -> None:
@@ -148,7 +150,11 @@ class Cell:
             except (OSError, httpx.HTTPError):
                 pass
             time.sleep(0.04)
-        raise AssertionError(self.tail())
+        try:
+            said = self.said()
+        except (KeyError, OSError, AssertionError, httpx.HTTPError) as error:
+            said = repr(error)
+        raise AssertionError(f"{said}\n{self.tail()}")
 
     def child(self):
         for children in Path(f"/proc/{self.worker.pid}/task").glob("*/children"):
