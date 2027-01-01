@@ -43,7 +43,7 @@ import threading
 import time
 import weakref
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -338,6 +338,9 @@ class _Walk:
 #: One walk per open sidecar, so a process that starts, or that opens another sidecar, walks once.
 _WALKS: weakref.WeakKeyDictionary[EmbeddingIndex, _Walk] = weakref.WeakKeyDictionary()
 
+#: The sidecars whose last turn went to a rebuild (`save_rebuild_vectors`), so their next one follows the saves.
+_REBUILT: weakref.WeakSet[EmbeddingIndex] = weakref.WeakSet()
+
 
 @dataclass(slots=True)
 class _Renewal:
@@ -371,6 +374,8 @@ class _Plan:
     retry_full: bool = False
     #: The renewal of rows of another parser version, when this turn goes on with it.
     renewal: _Renewal | None = None
+    #: A withdrawal must encode again even if the old vector has the right text.
+    reuse_current: bool = True
 
 
 def owe(vault_root: Path, paths: Sequence[str]) -> None:
@@ -416,7 +421,7 @@ def drain(
     whose rows carry the stamp of the store's bytes is skipped, and a batch's rows commit with their
     stamps. Nothing here reads the projected Markdown: each page's bytes come from a store snapshot.
     """
-    from .. import embeddings, foreground_priority
+    from .. import embeddings, foreground_priority, save_rebuild_vectors
 
     with (
         foreground_priority.bulk(stop=stop),
@@ -426,13 +431,21 @@ def drain(
         if blocked is not None:
             return Drained(blocked=blocked)
         index = embeddings.get_embedding_index(vault_root)
+        follows_saves = index in _REBUILT
+        _REBUILT.discard(index)
+        if not follows_saves:
+            repair = save_rebuild_vectors.turn(vault_root, index, stop, pages, publication)
+            if repair is not None:
+                _REBUILT.add(index)
+                return repair
         plan = _plan(vault_root, index, audit_rows)
         # The model loads only for pages to embed: an idle poll must not reload one that the reaper unloaded.
         blocked = embeddings.backend_unavailable() if plan.work else None
         if blocked is not None:
             return Drained(blocked=blocked)
         with runtime_resources.parser_preparation(0) as waiting:
-            return _carry_out(vault_root, index, plan, stop, pages, publication, waiting)
+            report = _carry_out(vault_root, index, plan, stop, pages, publication, waiting)
+        return replace(report, more=True) if follows_saves else report
 
 
 def _plan(vault_root: Path, index: EmbeddingIndex, audit_rows: int) -> _Plan:
@@ -616,7 +629,8 @@ def _carry_out(
             long_page = False
             # The pages prepared before a transcript, a save among them, do not wait for its topics.
             result = _prepare(
-                vault_root, index, rel, plan.reuse.get(rel, ()), renewing.get(rel), waiting=waiting, before_topics=flush
+                vault_root, index, rel, plan.reuse.get(rel, ()), renewing.get(rel), reuse_current=plan.reuse_current,
+                waiting=waiting, before_topics=flush,
             )
             if result is None:
                 gone.append(rel)
@@ -704,6 +718,7 @@ def _prepare(
     reuse_from: Sequence[str],
     stamped: str | None = None,
     *,
+    reuse_current: bool = True,
     waiting: runtime_resources.SemanticPreparation,
     before_topics: Callable[[], None],
 ) -> tuple[StoreStamp, ParentRows | None] | None:
@@ -747,6 +762,7 @@ def _prepare(
                 preparation=preparation,
                 reuse_from=reuse_from,
                 statements_only=stamp.sha256 == stamped,
+                reuse_current=reuse_current,
                 before_topics=before_topics,
             )
             preparation.hand_over(waiting, _rows_bytes(rows))

@@ -648,6 +648,41 @@ def test_detector_overrun_invalidates_actual_delta_and_served_coverage(tmp_path,
     assert state.served(tmp_path, lambda _p: True) == ([], dict.fromkeys(FAMILIES, "unknown"))
 
 
+def test_role_delta_overrun_does_not_remove_only_half_of_the_old_support(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    from evermatter import artifact_role_state as state
+
+    write(tmp_path, method())
+    write(tmp_path, extracted(), DEST, "pattern")
+    due_state.reconcile(tmp_path)
+
+    def support():
+        with closing(sqlite3.connect(state.store_path(tmp_path))) as conn:
+            return (
+                conn.execute("SELECT * FROM aliases ORDER BY name, path").fetchall(),
+                conn.execute("SELECT * FROM edges ORDER BY target, source").fetchall(),
+                conn.execute("SELECT * FROM rows ORDER BY section, key").fetchall(),
+            )
+
+    before = support()
+    write(tmp_path, extracted("The new method has no old support.", refs=False), DEST, "pattern")
+    parsed = find._CACHE.get(tmp_path / DEST, tmp_path)
+    with monkeypatch.context() as patch:
+        def overrun(_index):
+            raise TimeoutError("role delta ran out of time")
+
+        patch.setattr(state, "_checkpoint", overrun)
+        state.apply_delta(tmp_path, DEST, parsed, families=set(FAMILIES))
+
+    assert support() == before
+    assert state.served(tmp_path, lambda _path: True) == ([], dict.fromkeys(FAMILIES, "unknown"))
+    state.apply_delta(tmp_path, DEST, parsed, families=set(FAMILIES))
+    findings, _coverage = state.served(tmp_path, lambda _path: True)
+    assert [finding.category for finding in findings] == ["artifact_role_promotion"]
+
+
 @pytest.mark.parametrize("status", ["superseded", "archived"])
 def test_inactive_cross_page_superseder_cannot_settle(tmp_path, status):
     write(tmp_path, pending())
