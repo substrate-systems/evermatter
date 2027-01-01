@@ -10,7 +10,7 @@ SKILL.md and references ship verbatim; the maintainer's real `project-keys.yaml`
 overlaid when a vault is given, so the personal upload advertises real project scopes.
 SKILL.md lands at the archive root, mirroring the layout claude.ai expects.
 
-Prefer `evermatter package-skills` directly: it builds ALL ten skills, not just the core
+Prefer `evermatter package-skills` directly: it builds ALL eleven skills, not just the core
 one. This wrapper remains for the documented maintainer flow and single-file --out.
 
 Usage: python scripts/rebuild-schema-zip.py [--vault <root>] [--out <path>]

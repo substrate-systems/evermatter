@@ -16,10 +16,9 @@ from functools import cache
 from pathlib import Path
 
 import pytest
-
 from markdown_it import MarkdownIt
 
-from evermatter import commands
+from evermatter import commands, workflow_skills
 from evermatter.public_surface import DOORS, PASSTHROUGH_COMMANDS, help_for, public_surface
 
 SCHEMA = Path(__file__).resolve().parents[1] / "src" / "evermatter" / "_scaffold" / "_Schema"
@@ -54,7 +53,13 @@ def _spans(path: Path) -> Iterator[tuple[int, str]]:
 @cache
 def _tool_fields() -> dict[str, frozenset[str]]:
     tools = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    return {name: frozenset(tool["inputSchema"].get("properties", {})) for name, tool in tools.items()}
+    published = {name: frozenset(tool["inputSchema"].get("properties", {})) for name, tool in tools.items()}
+    # A tool that a skill needs is listed only where the service can serve it, so the fixture lacks it.
+    needed = {skill["needs"] for skill in workflow_skills.list_skills() if "needs" in skill}
+    served = {command.name: command for command in commands.PRODUCT_COMMANDS if command.name in needed}
+    return published | {
+        name: frozenset(param.name for param in command.params) for name, command in served.items()
+    }
 
 
 @cache
