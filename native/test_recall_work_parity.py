@@ -480,7 +480,7 @@ def test_the_reasons_of_the_parts_are_python_s(vault_root, engine, tmp_path, pac
     served = same_parts(vault_root, engine, tmp_path, packets, POTTERY, (
         "What does the pottery firing schedule need before the blue glaze?",
         "Which rest times does the blue glaze need?",
-        "Is the clay shed's kiln warm?",
+        "Does the clay shed's pottery fire on weekdays?",
         "how long does the blue glaze need to dry?",
         "When does the cafe serve soup?",
         {"turn": "What rests first?", "conversation": {"focus": "blue glaze in the pottery firing schedule"}},
