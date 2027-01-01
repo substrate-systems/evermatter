@@ -195,7 +195,7 @@ pub struct Heading {
 }
 
 /// The headings outside code, quotes and lists. Python's reader of them for an edit knows `tables`
-/// (`BlockStructure.headings`), and its reader of observations does not (`block_headings`).
+/// (`markdown_regions.BlockStructure.headings`), and its reader of observations does not (`block_headings`).
 pub fn outline(text: &str, tables: bool) -> Vec<Heading> {
     headings(&parsed(text, tables))
 }
@@ -239,7 +239,7 @@ fn keeps_blocks(above: &str, below: &str) -> bool {
     !joined.iter().any(goes_on) && read(&joined, first) == read(&parsed(below, true), 0)
 }
 
-/// `edit.place_in_section`: the body with `content` in the section below `heading`. A page without the section gets
+/// `edit.apply_section_edit`: the body with `content` in the section below `heading`. A page without the section gets
 /// one when `is_made` holds. What Python refuses goes back to it: it names the headings that fit, or says that the new
 /// text would take in the text below it.
 pub fn sectioned(

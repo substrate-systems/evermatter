@@ -7,6 +7,7 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use super::edited::{sectioned, Position};
 use super::links::written;
 use super::page::stored;
 use super::routing::Routing;
@@ -17,6 +18,7 @@ use crate::derive::pyjson::{dumps, UNICODE_COMPACT};
 use crate::derive::resolve::Names;
 use crate::derive::unicode::Version;
 use crate::edge::text::shared::{anchored, apply};
+use crate::edge::text::SharedEdit;
 use crate::json::J;
 use crate::model::{End, Unit};
 use crate::save::plan::{Base, Committed, Plan, Turn, Write};
@@ -223,6 +225,41 @@ fn route_the_pages() {
         J::Arr(given.map(|each| made(each).unwrap_or_else(|refusal| J::str(refusal.as_str()))).collect())
     };
     let made = J::obj([("texts", all("texts", &read)), ("pages", all("pages", &route))]);
+    std::fs::write(file.with_extension("made"), dumps(&made, UNICODE_COMPACT)).expect("the answer");
+}
+
+/// The file of pages in which people write too, and what goes into each.
+const HAND_WRITTEN: &str = "EVERMATTER_HAND_WRITTEN";
+
+#[test]
+#[ignore = "native/test_hand_written_text.py gives the pages and runs it"]
+fn write_into_the_pages() {
+    let file = PathBuf::from(std::env::var_os(HAND_WRITTEN).expect("the file of pages"));
+    let given: Value = serde_json::from_slice(&std::fs::read(&file).expect("the pages")).expect("the pages are JSON");
+    let text = |value: &Value| value.as_str().expect("a text").to_owned();
+    let section = |case: &Value| {
+        let position = Position::deserialize(&case["position"]).expect("a position");
+        let is_made = case["is_made"] == true;
+        sectioned(&text(&case["body"]), &text(&case["heading"]), position, is_made, &text(&case["content"])).map(J::Str)
+    };
+    let index = |case: &Value| {
+        let mut edits = vec![SharedEdit::Recent { section: text(&given["recent"]), line: text(&case["line"]) }];
+        edits.extend(match case["kind"].as_str() {
+            Some("note") => ["Notes", "Notes (insight)"].map(|row| SharedEdit::Count { row: row.into() }).into(),
+            Some(_) => vec![SharedEdit::Counted { row: "Sources".into(), value: "4 (letter: 3, web: 1)".into() }],
+            None => Vec::new(),
+        });
+        let mut trim = None;
+        let made = apply(&edits, text(&case["text"]).as_bytes(), &mut trim)?;
+        let made = std::str::from_utf8(made.bytes()).expect("a page is text").to_owned();
+        Ok(J::obj([("text", J::Str(made)), ("trim", trim.map_or(J::Null, J::Str))]))
+    };
+    let all = |name: &str, made: &dyn Fn(&Value) -> Result<J, Refusal>| {
+        let cases = given[name].as_array().map_or(&[][..], Vec::as_slice).iter();
+        let refused = |refusal: Refusal| J::obj([("refused", J::str(refusal.as_str()))]);
+        J::Arr(cases.map(|case| made(case).unwrap_or_else(refused)).collect())
+    };
+    let made = J::obj([("sections", all("sections", &section)), ("indexes", all("indexes", &index))]);
     std::fs::write(file.with_extension("made"), dumps(&made, UNICODE_COMPACT)).expect("the answer");
 }
 
