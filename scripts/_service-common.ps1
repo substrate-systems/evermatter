@@ -972,7 +972,13 @@ function Get-EvermatterManagedManifestPath {
     } else {
         Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Exomem"
     }
-    return Join-Path $root "managed-install.json"
+    $legacy = Join-Path $root "managed-install.json"
+    if (Test-Path -LiteralPath $legacy) { return $legacy }
+    # Release boundary: a later release writes the record in the state home, so it is found there;
+    # with no record yet, this release still writes the old folder.
+    $found = Join-Path (Get-EvermatterStateHome) "managed-install.json"
+    if (Test-Path -LiteralPath $found) { return $found }
+    return $legacy
 }
 
 function Write-EvermatterManagedManifest {
