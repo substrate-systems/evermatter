@@ -260,7 +260,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         if not same_row:
             raise
         # An error without a code that ended before the commit wrote nothing, as at the first save.
-        error = write_intake_kept._unexpected(error)  # noqa: SLF001 - one rule for both doors
+        raised, error = error, write_intake_kept._unexpected(error)  # noqa: SLF001 - one rule for both doors
         if _uncommitted(error):
             if held is not None and custody is not None and kept is not None:
                 try:
@@ -273,7 +273,10 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                     raise changed from None
             _finish(vault_root, intake_id, claim, _refused(error, taken, overrides),
                     restore=taken.state, committed=False)
-            raise _kept(error, intake_id, taken, overrides) from None
+            refused = _kept(error, intake_id, taken, overrides)
+            if error is not raised:
+                write_intake_kept.say_where_the_text_is(refused, write_intake_kept.Keeping(intake_id), taken.title)
+            raise refused from None
         if write_intake_kept.commit_answer(error) is True:
             # The save committed and only its reply was lost: it is applied, and a resend of this redeem reads it.
             reply = {**write_intake.saved_without_reply(), "redeemed": {"ref": ref, "state": write_intake.APPLIED},

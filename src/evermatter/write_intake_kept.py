@@ -1549,12 +1549,12 @@ def _unexpected(error: Exception) -> Exception:
         return error
     log.error("a save ended in an unexpected error before its commit", exc_info=error)
     refusal = cli_ops.OpError(
-        "SAVE_FAILED", "Not saved: Evermatter met an unexpected error.", details={"committed": False})
+        "SAVE_FAILED", "Evermatter met an unexpected error, so nothing was saved.", details={"committed": False})
     refusal.__cause__ = error
     return refusal
 
 
-def _say_where_the_text_is(error: Any, keeping: Keeping, title: str | None) -> None:
+def say_where_the_text_is(error: Any, keeping: Keeping, title: str | None) -> None:
     """Tell the person, in one sentence, what became of a save that failed through no fault of its input, and the
     agent how to read the kept text again."""
     from . import capabilities, write_intake
@@ -1613,7 +1613,7 @@ def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: Ba
         mark(error, kept, fill=captured.fill, places=place_slots(
             captured.arguments, captured.tool, attempt.refused, write_intake_refused.missing(error)))
         if error is not raised or isinstance(error, PathGuardError):
-            _say_where_the_text_is(error, kept, captured.title)
+            say_where_the_text_is(error, kept, captured.title)
         if error is not raised:
             error.remediation = "Report the problem." if kept.intake_id is None else (
                 "Redeem the kept save once. If it fails again, report the problem and do not send the save again.")

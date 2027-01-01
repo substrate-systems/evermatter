@@ -13,7 +13,7 @@ import pytest
 import yaml
 
 from evermatter import adopt as adopt_module
-from evermatter import commands, knowledge_packs, semantic_census
+from evermatter import commands, init, knowledge_packs, semantic_census
 from evermatter.__main__ import main
 
 
@@ -946,6 +946,27 @@ def test_adopt_copy_as_sources_preserves_original_and_records_provenance(tmp_pat
     assert "imported_from: Warranty Case/laptop-receipt.md" in source_text
     assert f"original_sha256: {expected_hash}" in source_text
     assert "# Laptop receipt" in source_text
+
+
+@pytest.mark.parametrize(("mode", "gone"), [
+    ("copy-as-sources", "Sources/index.md"), ("copy-as-sources", "index.md"),
+    ("save-manifest", "index.md"), ("save-manifest", "log.md"),
+])
+def test_adopt_builds_a_missing_list_page_again_and_says_so(tmp_path: Path, mode: str, gone: str) -> None:
+    """Defect: an import went on without its entry when a list page was missing, and left the page missing."""
+    vault = tmp_path / "vault"
+    init.init_vault(vault)
+    (vault / "Legacy").mkdir()
+    (vault / "Legacy/receipt.md").write_text("# Receipt\n\nPaid 12.\n", encoding="utf-8")
+    page = vault / "Knowledge Base" / gone
+    page.unlink()
+
+    report = adopt_module.adopt(
+        vault, mode=mode, today=dt.date(2026, 7, 7),
+        **({"selected_paths": ["Legacy/receipt.md"]} if mode == "copy-as-sources" else {}))
+
+    assert page.is_file()
+    assert "was missing, so Evermatter built it again" in json.dumps(report)
 
 
 def test_adopt_quotes_yaml_significant_imported_path(tmp_path: Path) -> None:

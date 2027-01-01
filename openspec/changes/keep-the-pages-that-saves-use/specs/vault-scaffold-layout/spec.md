@@ -8,13 +8,13 @@ Before a service start checks its folder, it SHALL put back the missing shipped 
 
 - **WHEN** `.exomem/schema/` is missing from a file-storage vault that still has its lists and that this machine has a completed state record for, and the service starts
 - **THEN** the shipped files are written again and the service starts
+- **AND** the log names the files
 
 #### Scenario: The single store
 
 - **WHEN** `.exomem/schema/` is missing from a vault in the single store, and the service starts
 - **THEN** the start writes nothing and is refused as before
 - **AND** its log names `evermatter init --force`, which writes the files again
-- **AND** the log names the files
 
 #### Scenario: A folder that lost its content
 

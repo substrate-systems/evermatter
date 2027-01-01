@@ -585,6 +585,9 @@ def test_a_project_named_where_no_list_can_be_built_is_saved_and_the_reply_says_
     # A move files pages under the project's folder, which only the list ties to it.
     with pytest.raises(relocate.curation.CurationError, match="VAULT_NOT_CONNECTED"):
         relocate._destination_registry(new_vault, "tide-works", None)
+    with pytest.raises(set_frontmatter_field.SetFrontmatterError) as refused:
+        set_frontmatter_field.pointer_patch_writes(new_vault, {"project": "tide-works"})
+    assert refused.value.code == "VAULT_NOT_CONNECTED"
 
 
 @pytest.mark.parametrize("left", [(), ("Notes",)])
@@ -901,10 +904,11 @@ def test_an_unexpected_error_before_the_commit_keeps_the_text(new_vault, monkeyp
 
     assert (_code(refused), _code(again)) == ("SAVE_FAILED", "SAVE_FAILED")
     assert "no such thing" not in json.dumps(again) and str(new_vault) not in json.dumps(again)
-    if tool == "save_source":
-        _the_reply_leads_to_the_text(mcp, refused, called="Harbour first", text=whole)
-    else:
-        _the_reply_leads_to_the_text(mcp, refused, called="Tides", text=arguments["summary"])
+    for answer in (refused, again):
+        if tool == "save_source":
+            _the_reply_leads_to_the_text(mcp, answer, called="Harbour first", text=whole)
+        else:
+            _the_reply_leads_to_the_text(mcp, answer, called="Tides", text=arguments["summary"])
     redeemed = _mcp_call(mcp, "manage_memory", {
         "operation": "review.redeem_save", "arguments": {"ref": refused["error"]["kept"]["ref"]}})
     assert _code(redeemed) == "done"
