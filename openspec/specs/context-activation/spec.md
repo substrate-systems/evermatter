@@ -1592,7 +1592,7 @@ and an abstained packet that carries no `map` SHALL keep their shape.
 - **THEN** the packet carries the anchors arrays as before, empty or not
 
 ### Requirement: Activation carries the owner's lowered domains
-When a domain carries a `proactive_capture` value below the vault-wide one, `activate_context` SHALL attach a `capture_scopes` block beside `capture_policy`, when the caller's view admits the domain registry: one plain sentence for each value, which names every domain that carries it, the lowest value first. It SHALL name each domain by its key, never its label, and say it outranks the capture policy and every keep-unasked rule. It SHALL NOT depend on the turn, SHALL stay within 600 characters, and SHALL follow the policy's digest delivery.
+When a domain carries a `proactive_capture` value below the vault-wide one, `activate_context` SHALL attach a `capture_scopes` block beside `capture_policy`, when the caller's view admits the domain registry: one plain sentence for each value, the lowest first, with its domains by key, never by label. It SHALL say it outranks the capture policy and every keep-unasked rule. It SHALL NOT depend on the turn, SHALL stay within 600 characters, and SHALL follow the policy's digest delivery.
 
 #### Scenario: A lowered domain is listed
 - **WHEN** the vault-wide value is silent and the domain `health` carries advisory

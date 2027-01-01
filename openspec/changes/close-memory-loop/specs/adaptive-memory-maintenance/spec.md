@@ -141,9 +141,9 @@ The background worker SHALL write only its own disposable sidecar. It SHALL NOT 
 - **THEN** online capture and recall continue under their normal contracts and optional work remains resumable
 - **AND** quieting proposals cannot hide non-quietable integrity failures
 
-#### Scenario: The dreamer is off by default
+#### Scenario: The dreamer is switched off
 
-- **WHEN** no operator setting enables it
+- **WHEN** the operator setting is `off`
 - **THEN** no worker thread starts, no sidecar is created, and activation, recall and capture are byte-identical to a build without it
 
 #### Scenario: Background work never creates write churn
