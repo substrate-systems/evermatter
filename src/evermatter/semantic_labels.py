@@ -296,6 +296,13 @@ def _label_problem(language: object, text: object) -> str | None:
 
 
 @cache
+def no_verdict_yet() -> tuple[str, ...]:
+    """The shipped words that say that a claim has no verdict yet, such as `untested`."""
+    data = bounded_yaml.safe_load(vocabulary_registry.pack_text(VERDICTS.pack_file))
+    return tuple(str(word) for words in data["no_verdict_yet"].values() for word in words)
+
+
+@cache
 def pack(registry: LabelRegistry) -> dict[str, LabelDefinition]:
     """The shipped entries of `registry` in pack order. A malformed pack is a build defect."""
     return _from_pack(registry, vocabulary_registry.pack_text(registry.pack_file))

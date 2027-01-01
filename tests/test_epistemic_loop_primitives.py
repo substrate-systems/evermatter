@@ -859,14 +859,25 @@ def test_governed_metadata_without_a_rich_kind_is_refused(tmp_path: Path) -> Non
     assert "COMPACT_METADATA_REQUIRES_RICH_KIND" in str(caught.value)
 
 
-def test_a_word_that_is_no_verdict_leaves_a_new_line_open(tmp_path: Path) -> None:
+@pytest.mark.parametrize("verdict", ["0.7", "disproved", "proven", "confimed"])
+def test_an_invalid_verdict_argument_is_refused(tmp_path: Path, verdict: str) -> None:
+    _write_page(tmp_path, "# Loop primitives\n\nExisting prose.\n")
+
+    with pytest.raises(Exception) as caught:
+        _add_prediction(tmp_path, verdict=verdict)
+
+    assert "INVALID_SEMANTIC_VERDICT" in str(caught.value)
+
+
+@pytest.mark.parametrize("word", ["untested", "Not yet", "unconfirmed"])
+def test_a_word_for_no_verdict_yet_leaves_a_new_line_open(tmp_path: Path, word: str) -> None:
     _write_page(tmp_path, "# Loop primitives\n\nExisting prose.\n")
 
     with word_match.notes() as said:
-        _add_prediction(tmp_path, verdict="0.7")
+        _add_prediction(tmp_path, verdict=word)
 
     assert "verdict:" not in (tmp_path / PAGE).read_text(encoding="utf-8")
-    assert "no verdict yet, because '0.7'" in said[0]
+    assert f"no verdict yet, because {word!r}" in said[0]
 
 
 def test_a_vault_added_verdict_is_written_by_its_key(tmp_path: Path) -> None:
@@ -1333,11 +1344,12 @@ def test_a_concluded_experiment_is_accepted(vault: Path) -> None:
     assert "status: concluded" in validation.source
 
 
-def test_an_unknown_experiment_status_saves_and_the_reply_names_the_known_ones(vault: Path) -> None:
-    with word_match.notes() as said:
+def test_an_unknown_experiment_status_is_still_refused(vault: Path) -> None:
+    with pytest.raises(note.NoteError) as caught:
         _experiment_note(vault, status="finished", title="Batching review two")
 
-    assert "no status 'finished'" in said[0] and "concluded" in said[0] and "set the status on the page" in said[0]
+    assert "status" in caught.value.missing
+    assert "concluded" in caught.value.reason
 
 
 _EXPERIMENT_ID = "00000000-0000-4000-8000-0000000000f2"

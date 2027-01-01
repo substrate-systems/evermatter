@@ -669,7 +669,8 @@ def observe_memory(
         assert content is not None
         page_projects = project_membership.page_projects(frontmatter)
         page_type = _page_type(frontmatter)
-        kind = _kind_of_new_text(language, kind, category, projects=page_projects, page_type=page_type)
+        kind = _kind_of_new_text(language, kind, category, projects=page_projects, page_type=page_type,
+                                 needs_kind=_needs_kind(verdict, check_by))
         selected_kind = _select_kind(
             language,
             kind=kind,
@@ -2292,12 +2293,13 @@ def _labels_the_line(
 
 def _kind_of_new_text(
     language: semantic_language_registry.SemanticLanguageRegistry, kind: str | None,
-    category: str | list[str] | None, *, projects: tuple[str, ...], page_type: str | None,
+    category: str | list[str] | None, *, projects: tuple[str, ...], page_type: str | None, needs_kind: bool,
 ) -> str | None:
     """The kind that a caller gives new text, or None where the word it sent only labels the line's category.
 
     Another spelling or a slip of an admitted kind is that kind. A word that names no kind and no category, such as
     `view`, does not stop the save of a line that has its category: the line gets no kind from it, and the reply says so.
+    With `needs_kind` the line has a field that no line without a kind can hold, so the word stays and is refused.
     """
     if kind is None or _names_compact_kind(kind):
         return kind
@@ -2314,10 +2316,15 @@ def _kind_of_new_text(
     if (near := word_match.typed_slip(kind, spellings, semantic_language_registry.core_registry().core_kinds)) is not None:
         word_match.note(f"The line's kind is {near}, read from {kind!r}")
         return near
-    if _omitted(category):
+    if _omitted(category) or needs_kind:
         return kind
     word_match.note(f"{kind!r} is no kind of claim, so the line keeps its category and no kind from that word")
     return None
+
+
+def _needs_kind(verdict: object, check_by: object) -> bool:
+    """Whether a new line has a field that only a line of a named kind can hold. A date alone takes the default kind."""
+    return bool(str(check_by or "").strip()) or bool(str(verdict or "").strip() and not _says_no_verdict_yet(verdict))
 
 
 def _select_kind(
@@ -2963,7 +2970,7 @@ def _page_kinds_remediation(
 
 def new_unit_kind_refusal(
     vault_root: Path, rel_path: str, frontmatter: dict[Any, Any], *,
-    kind: str | None, category: str | list[str] | None,
+    kind: str | None, category: str | list[str] | None, verdict: object = None, check_by: object = None,
 ) -> ObserveMemoryError | None:
     """The refusal that an add to the page `rel_path`, which has this `frontmatter`, gets for its `kind`, or None.
 
@@ -2983,7 +2990,8 @@ def new_unit_kind_refusal(
     projects, page_type = project_membership.page_projects(frontmatter), _page_type(frontmatter)
     try:
         _select_kind(
-            language, kind=_kind_of_new_text(language, kind, category, projects=projects, page_type=page_type),
+            language, kind=_kind_of_new_text(
+                language, kind, category, projects=projects, page_type=page_type, needs_kind=_needs_kind(verdict, check_by)),
             current_unit=None, projects=projects, page_type=page_type,
         )
     except ObserveMemoryError as refusal:
@@ -3306,15 +3314,21 @@ def _resolve_governed_value(
 def _verdict_of_new_text(
     supplied: str | None, language: semantic_language_registry.SemanticLanguageRegistry,
 ) -> str | None:
-    """The verdict of a new line. A word that is no verdict, such as `untested`, leaves the line open, and the reply says so."""
+    """The verdict of a new line. A word such as `untested` says that there is none yet, and the reply says so.
+
+    Any other word that is no verdict is refused: `disproved` states a result, and the line must not be kept without it.
+    """
     if supplied is None or not str(supplied).strip():
         return None
-    try:
-        return _canonical_verdict(str(supplied), language)
-    except ObserveMemoryError:
+    if language.resolve_label(semantic_labels.VERDICTS, str(supplied)) is None and _says_no_verdict_yet(supplied):
         keys = ", ".join(language.label_keys(semantic_labels.VERDICTS))
-        word_match.note(f"The line has no verdict yet, because {supplied!r} is none of {keys}")
+        word_match.note(f"The line has no verdict yet, because {supplied!r} says so; the verdicts are {keys}")
         return None
+    return _canonical_verdict(str(supplied), language)
+
+
+def _says_no_verdict_yet(supplied: object) -> bool:
+    return word_match.same_word(str(supplied), word_match.known(semantic_labels.no_verdict_yet())) is not None
 
 
 def _canonical_verdict(

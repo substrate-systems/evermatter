@@ -187,6 +187,41 @@ def test_a_new_kind_near_one_with_a_privacy_label_keeps_that_label(vault, monkey
     assert "close to the known payslip" in first["user_summary"] and "financial" in first["user_summary"]
 
 
+@pytest.mark.parametrize("sent", ["medcal-letter", "emdical-letter", "edical-letter", "medical-recort", "medical-repord"])
+def test_every_near_private_kind_gives_its_label(vault, sent: str) -> None:
+    """Defect: a slip in the first letter, or between two private kinds, filed private material as open."""
+    (vault / KB / "_Schema/source-taxonomy.yaml").write_text(
+        "schema_version: 1\nsource_kinds:\n" + "".join(
+            f"  {key}:\n    label: {key}\n    path_label: {key}\n    sensitivity: [health]\n"
+            for key in ("medical-letter", "medical-report", "medical-record")) + "domains: {}\n", encoding="utf-8")
+
+    resolution = source_taxonomy.load_taxonomy(vault).resolve_kind(sent)
+    assert resolution.sensitivity == ("health",) and resolution.key == sent
+    assert "close to the known medical-" in source_taxonomy.read_as(resolution)
+
+
+def test_a_plural_of_a_persons_own_privacy_label_is_not_that_label(vault) -> None:
+    (vault / KB / "_Schema/sensitivity-classes.yaml").write_text(
+        "schema_version: 1\nentries:\n  partner:\n    label: Partner\n    description: About a partner.\n", encoding="utf-8")
+
+    assert sensitivity_classes.validated(vault, ["Partner"]) == ("partner",)
+    with pytest.raises(sensitivity_classes.SensitivityError):
+        sensitivity_classes.validated(vault, ["partners"])
+
+
+@pytest.mark.parametrize("fields, refused", [
+    ({"check_by": "2026-03-01"}, True), ({"verdict": "refuted"}, True), ({"verdict": "untested"}, False), ({}, False)])
+def test_an_unknown_kind_beside_a_field_that_needs_one_is_refused_before_it_waits(vault, fields, refused) -> None:
+    """Defect: the save waited in the queue and then failed, because a line without a kind holds no such field."""
+    page = vault / KB / "Notes/Insights/harbour-gate.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("---\ntype: insight\n---\n\n# Harbour gate\n", encoding="utf-8")
+
+    refusal = observe_memory.new_unit_kind_refusal(
+        vault, page.relative_to(vault).as_posix(), {"type": "insight"}, kind="panorama", category="fact", **fields)
+    assert (getattr(refusal, "code", None) == "UNSUPPORTED_SEMANTIC_KIND") is refused
+
+
 def test_a_near_word_of_a_privacy_label_is_named_and_not_taken(vault) -> None:
     """Another class has other readers: `personal` beside `personnel` is no slip that a save may decide."""
     with pytest.raises(sensitivity_classes.SensitivityError, match="health"):
@@ -217,14 +252,14 @@ def test_a_word_that_is_no_kind_of_claim_does_not_stop_a_line_that_has_its_categ
     assert "'panorama' is no kind of claim" in reply["user_summary"]
 
 
-def test_a_status_that_the_type_does_not_list_does_not_stop_a_new_note(vault, monkeypatch) -> None:
+def test_a_status_that_the_type_does_not_list_is_refused_with_the_list(vault, monkeypatch) -> None:
+    """`finished` must not become `active`: the page would say the opposite of what was said."""
     (reply,) = _call(_server(vault, monkeypatch), ("create_note", {
         "title": "Harbour slip", "type": "insight", "fields": {"status": "finished"},
         "content": "The tide rises.\n\n## Observations\n\n- [fact] The tide rises.",
-        "unlinked_reason": "The first note about tides."}))
+        "unlinked_reason": "The first note about tides."}), refused=0)
 
-    assert _fields(vault, "Harbour slip")["status"] == "active"
-    assert "Its status is active, because a note of this type has no status 'finished'" in reply["user_summary"]
+    assert "'archived'" in str(reply) and "'finished'" in str(reply)
 
 
 @pytest.mark.parametrize("sent, entry", [
@@ -251,7 +286,7 @@ def test_a_slip_is_read_only_as_an_entry_that_evermatter_ships() -> None:
 @pytest.mark.parametrize("sent, options", [
     ("<10", ["5-10", ">10"]), (">18", ["<18", "18-65"]), ("B-", ["A+", "A-", "B+"]), ("O-", ["O+"]), ("-5", ["0", "5"]),
     ("1.5", ["1", "15"]), ("€100", ["$100"]), ("re-signed", ["resigned"]), ("C#", ["C"]), ("Ms", ["M", "F"]), ("uses", ["US"]),
-    ("williams", ["william"]), ("atlas-1-2", ["atlas-12"]), ("release-11", ["release-1-1"]), ("canvas", ["canva"]),
+    ("level -1", ["level 1"]), ("10²", ["102"]), ("mW", ["MW"]), ("Mb", ["MB"]), ("williams", ["william"]), ("atlas-1-2", ["atlas-12"]), ("release-11", ["release-1-1"]), ("canvas", ["canva"]),
 ])
 def test_two_entries_of_a_person_are_never_one_word(sent: str, options: list[str]) -> None:
     """Defect: signs, decimal points and a final `s` were dropped, so a row stored the opposite of what was said."""
@@ -279,7 +314,7 @@ def test_a_verdict_that_nobody_gave_leaves_a_new_line_open(vault, monkeypatch) -
 
     text = _page(vault, "Harbour gate")
     assert "The gate sticks at low tide." in text and "verdict:" not in text
-    assert "The line has no verdict yet, because 'unconfirmed' is none of" in reply["user_summary"]
+    assert "The line has no verdict yet, because 'unconfirmed' says so" in reply["user_summary"]
 
 
 @pytest.mark.parametrize("source_kind, domain", [("invioce", None), ("research-report", "helath")])

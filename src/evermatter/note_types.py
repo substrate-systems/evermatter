@@ -1019,18 +1019,10 @@ def meant_status(definition: NoteType, status: str) -> str:
 def new_note_status(definition: NoteType, status: str | None) -> str:
     """The status a new note of `definition` gets: the one sent, else the first that the type lists.
 
-    A word that is no status of the type does not stop the save: the note gets the first one, as if none was sent, and
-    the reply says so.
+    A word that is no status of the type comes back as it was sent, and the writer refuses it with the list: `finished`
+    must not become `active`.
     """
-    if status is None:
-        return definition.statuses[0]
-    meant = meant_status(definition, status)
-    if meant in definition.statuses:
-        return meant
-    word_match.note(
-        f"Its status is {definition.statuses[0]}, because a note of this type has no status {status!r}, only "
-        f"{', '.join(definition.statuses)}. If another one is meant, set the status on the page")
-    return definition.statuses[0]
+    return definition.statuses[0] if status is None else meant_status(definition, status)
 
 
 def write_refusal(basis: Basis, value: object, definition: NoteType | None) -> str | None:

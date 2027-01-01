@@ -13,12 +13,15 @@ space. The agent then sent the same material twice, or lost it.
 - In a person's own lists, which are projects and the options of a record field, only case and the kind of separator are
   another spelling. `Ms` and `M`, `<10` and `>10`, or `william` and `williams` are two entries there.
 - What can only be a slip of a word that Evermatter ships is read as that word, and the first line of the reply says so.
-  An entry that a person added is never read from a slip.
+  An entry that a person added is never read from a slip. A slip counts only in a long part of a word: six letters for
+  two that are swapped or one typed twice, nine for one too few or too many. A shorter one matches nothing.
 - Any other near word of an open list is a new word. The first line names the near one, and for a source kind also the
   call that changes it.
-- A word that no list entry explains does not stop a line that has its category or a new note that has its type: the
-  line gets no kind, the note gets the first status of its type, and the reply says so. A new line sent with a word that
-  is no verdict, such as `untested`, is saved as open.
+- A kind that names no kind of claim does not stop a line that has its category: the line gets no kind, and the reply
+  says so. When the line also has a verdict or a day to check it, which only a line of a named kind can hold, it is
+  refused at once.
+- A new line sent with a word that says that nobody knows yet, such as `untested`, is saved without a verdict. The
+  shipped verdict vocabulary lists these words.
 - A save that waited in the queue says the same in its receipt.
 - **BREAKING** for callers that waited for the near-miss refusal: `SOURCE_KIND_NEAR_MISS` and the near-miss
   refusal of a source kind are gone, and a save no longer answers `PROJECT_KEY_TYPO`.
@@ -31,12 +34,16 @@ space. The agent then sent the same material twice, or lost it.
   near word.
 - A move of pages to a project that is nearly another one still asks, because one wrong word moves every page.
 - A topic near a subject that has a folder of its own still asks for the vocabulary decision.
-- A note type or an option of a record field that matches no entry is refused with the list: the type decides where
-  the note goes, and the option is the fact that the row states.
+- A note type, a status or an option of a record field that matches no entry is refused with the list: the type decides
+  where the note goes, and the status and the option are facts. A note sent as `finished` must not be kept as `active`.
+- A word that states a result and is no verdict, such as `disproved`, is refused with the list. Kept without it, the
+  claim would read as open although the person said that it failed.
 - A privacy label that names no known class is refused, also a near one, because another class has other readers. A new
-  source kind near one that carries a privacy label takes that label, so a slip never files private material as open.
+  source kind takes the label of every private kind near it, also with another first letter or near two of them, so a
+  slip never files private material as open.
+- The plural of a privacy label that a person added is refused: `partner` and `partners` can be two labels.
 - A rule that files a whole folder of an import still refuses a near word, because one wrong word moves every file.
-- An edit of an existing line with a word that is no verdict is refused: the line is already kept.
+- An edit of an existing line with any word that is no verdict is refused: the line is already kept.
 - A date, a horizon or a verdict that the caller did not send is never filled in.
 
 ## Impact

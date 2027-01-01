@@ -32,7 +32,7 @@ A registered alias SHALL resolve to its canonical key. A new key SHALL enter the
 
 A kind that can only be a slip of one shipped kind SHALL be filed as that kind. Any other kind close to a known one SHALL be filed as the new kind it names. The reply's summary SHALL say which kind the source got and name the call that changes it.
 
-A new kind close to a known kind with a default sensitivity SHALL take that sensitivity, for the capture and in the registry.
+A new kind SHALL take the default sensitivity of every known kind close to it, for the capture and in the registry. This holds also when the first letter differs and when several known kinds are close.
 
 #### Scenario: A slip of a known kind is filed as that kind
 
@@ -51,11 +51,15 @@ A new kind close to a known kind with a default sensitivity SHALL take that sens
 - **WHEN** a source is captured with a kind that misses a known kind by one letter, and the known kind carries a default sensitivity
 - **THEN** the source and the new kind carry that sensitivity, unless the capture names its own
 
+#### Scenario: A new kind between two private ones stays private
+
+- **WHEN** a source is captured with the kind `medical-recort` and the vault has `medical-report` and `medical-record`, both with a default sensitivity
+- **THEN** the source and the new kind carry that sensitivity
+- **AND** the reply's summary names a known kind and the label
+
 ### Requirement: A label in another spelling is the same label
 
 A word that differs from one entry of its vocabulary only in case, spaces, hyphens, underscores or a regular plural SHALL be read as that entry, without a remark. This covers source kind, subject, document form, sensitivity class, note type, status, and the kind, relation and verdict of a line.
-
-In a project key and an option of a record field, only case and the kind of separator SHALL be read so. No sign and no digit SHALL be dropped or changed in any list.
 
 #### Scenario: A plural in every label saves at the first call
 
@@ -63,10 +67,19 @@ In a project key and an option of a record field, only case and the kind of sepa
 - **THEN** it is saved as `research-report`, `abstract` and `financial`
 - **AND** the reply makes no remark on these words
 
+### Requirement: An entry of a person's own list is matched more strictly
+
+In a project key, an option of a record field and a sensitivity class that the vault added, only case and the kind of separator SHALL be read so. Two words of up to three letters that both have a capital and differ in case SHALL stay two entries there. No sign and no digit SHALL be dropped or changed in any list.
+
 #### Scenario: Two options that differ in a sign
 
 - **WHEN** a row is saved with `<10` for a field whose options are `5-10` and `>10`
 - **THEN** the row is refused with the list of options, and no option is stored for it
+
+#### Scenario: A minus sign after a space
+
+- **WHEN** a row is saved with `level -1` for a field whose options are `level 1` and `level 2`
+- **THEN** the row is refused with the list of options
 
 #### Scenario: Two projects that differ in a last letter
 
@@ -106,7 +119,7 @@ A word SHALL NOT be read as an entry that the vault added, as an entry with anot
 
 ### Requirement: A label that matches nothing does not lose the save
 
-An observation with a category and a kind that matches no kind of claim SHALL be saved without a kind. A new note with a status that its type does not list SHALL be saved with the first status of its type. A new line with a word that is no verdict SHALL be saved without a verdict. In each case the reply's summary, and the receipt of a save that waited, SHALL say so.
+An observation with a category and a kind that matches no kind of claim SHALL be saved without a kind, unless it also has a verdict or a check date. A new line whose verdict is a word that the shipped vocabulary lists as no verdict yet SHALL be saved without a verdict. In each case the reply's summary, and the receipt of a save that waited, SHALL say so.
 
 #### Scenario: An unknown kind of claim
 
@@ -120,11 +133,19 @@ An observation with a category and a kind that matches no kind of claim SHALL be
 - **THEN** it is saved without a verdict
 - **AND** the reply's summary names the word and the verdicts
 
+### Requirement: A label that states a fact is not replaced by a default
+
+A status that the note's type does not list, and a word that states a result and is no verdict, SHALL be refused with the list, and nothing SHALL be saved under a default instead.
+
 #### Scenario: An unknown status of a new note
 
 - **WHEN** a new insight is saved with the status `finished`
-- **THEN** it is saved as `active`
-- **AND** the reply's summary names the statuses that an insight has
+- **THEN** it is refused with the statuses that an insight has
+
+#### Scenario: A result in another word
+
+- **WHEN** a hypothesis is added with the verdict `disproved`
+- **THEN** it is refused with the verdicts, and no open line is kept
 
 ### Requirement: A word that chooses an action is never guessed
 

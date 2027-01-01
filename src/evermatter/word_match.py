@@ -26,13 +26,16 @@ from . import unicode_forms
 
 _APART = re.compile(r"[\W_]+")
 _DIGITS = re.compile(r"\d+")
-#: What stands between two parts of a word. Before the first part or after the last one it is a sign: `-5` and `B-`.
-_BETWEEN = re.compile(r"(?<=[^\W_])[\s_-]+(?=[^\W_])")
+#: What stands between two parts of a word. Before the first part, after the last one, or after a space and before a
+#: digit it is a sign: `-5`, `B-` and `level -1`.
+_BETWEEN = re.compile(r"(?<=[^\W_])(?![\s_]+-+\d)[\s_-]+(?=[^\W_])")
 _JOINED = re.compile(r"(?<=[^\W\d])-(?=\w)|(?<=\d)-(?=[^\W\d])")
 #: A plural is read as its singular from this many letters of the singular on, so `as` and `a` stay two words.
 STEM_CHARS = 3
 #: A shorter part with two letters swapped or one doubled is often another word, such as `form` and `from`.
 SLIP_CHARS = 6
+#: Up to this length, two words that both have a capital letter are one only when they agree in case.
+CASE_CHARS = 3
 #: A part this long rarely becomes another word by one letter more or less, as `contacts` becomes `contracts`.
 LETTER_CHARS = 9
 
@@ -47,7 +50,12 @@ def _parts(word: str) -> tuple[str, ...]:
 @functools.lru_cache(maxsize=4096)
 def _spelled(word: str) -> str:
     """`word` with one case and one kind of separator, and every sign and digit in its place."""
-    return _BETWEEN.sub("-", unicode_forms.normalize("NFKC", word).casefold().strip())
+    return _BETWEEN.sub("-", unicode_forms.normalize("NFC", word).casefold().strip())  # NFKC reads `10²` as `102`
+
+
+def _two_capitals(word: str, spelling: str) -> bool:
+    """Whether the case of two short words tells them apart, as it does for the units `mW` and `MW`."""
+    return len(word) <= CASE_CHARS and word != spelling and word != word.lower() and spelling != spelling.lower()
 
 
 @functools.lru_cache(maxsize=4096)
@@ -77,7 +85,8 @@ def same_spelling(word: object, spellings: Mapping[str, str]) -> str | None:
         return None
     if word in spellings:
         return spellings[word]
-    found = {entry for spelling, entry in spellings.items() if _spelled(word) == _spelled(spelling)}
+    found = {entry for spelling, entry in spellings.items() if _spelled(word) == _spelled(spelling)
+             and not _two_capitals(word.strip(), spelling)}
     return found.pop() if len(found) == 1 else None
 
 
@@ -93,7 +102,13 @@ def same_word(word: object, spellings: Mapping[str, str]) -> str | None:
 
 
 def near_word(word: object, spellings: Mapping[str, str], *, any_start: bool = False) -> str | None:
-    """The one entry that `word` is close to, else None. Two entries within reach are no answer.
+    """The one entry that `word` is close to, else None. Two entries within reach are no answer."""
+    found = near_words(word, spellings, any_start=any_start)
+    return found[0] if len(found) == 1 else None
+
+
+def near_words(word: object, spellings: Mapping[str, str], *, any_start: bool = False) -> tuple[str, ...]:
+    """Each entry that `word` is close to, in order.
 
     `report` is as close to `record` as a slip is, so a caller names the entry and does not take it.
 
@@ -103,7 +118,7 @@ def near_word(word: object, spellings: Mapping[str, str], *, any_start: bool = F
     from .project_keys import _levenshtein, _neighbours_swapped
 
     if not isinstance(word, str) or not (sent := "".join(_parts(word))):
-        return None
+        return ()
     found = set()
     for spelling, entry in spellings.items():
         held = "".join(_parts(spelling))
@@ -112,7 +127,7 @@ def near_word(word: object, spellings: Mapping[str, str], *, any_start: bool = F
         allowed = allowed_edits(sent, held)
         if _neighbours_swapped(sent, held) or _levenshtein(sent, held, max_dist=allowed) <= allowed:
             found.add(entry)
-    return found.pop() if len(found) == 1 else None
+    return tuple(sorted(found))
 
 
 def typed_slip(word: object, spellings: Mapping[str, str], shipped: Container[str]) -> str | None:

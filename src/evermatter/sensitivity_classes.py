@@ -131,8 +131,14 @@ def validated(
 
 
 def _meant(raw: str, permitted: Iterable[str]) -> str | None:
-    """The class that `raw` names in another spelling. A near word is refused: another class has other readers."""
-    return word_match.same_word(raw, word_match.known(permitted))
+    """The class that `raw` names in another spelling. A near word is refused: another class has other readers.
+
+    A plural names a shipped class only, because `partner` and `partners` can be two classes of a person.
+    """
+    permitted = tuple(permitted)
+    same = word_match.same_spelling(raw, word_match.known(permitted))
+    plural = None if same else word_match.same_word(raw, word_match.known(permitted))
+    return plural if plural in active_keys(None) else same
 
 
 def takes_list(field: Any) -> bool:

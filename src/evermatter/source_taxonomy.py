@@ -461,8 +461,13 @@ class SourceTaxonomy:
         if (slip := word_match.typed_slip(resolution.key, spellings, core_taxonomy().kinds)) is not None:
             read = self._resolve("source_kind", slip, self.kinds, self.kind_aliases)
             return replace(read, raw=resolution.raw, slip_from=resolution.key)
-        if (close := word_match.near_word(resolution.key, spellings)) is not None:
-            return replace(resolution, close_match=close, close_sensitivity=self.kinds[close].sensitivity)
+        # Every near kind counts here, also two at once: the privacy label of each is kept, so no slip files it as open.
+        near = word_match.near_words(resolution.key, spellings, any_start=True)
+        private = [key for key in near if self.kinds[key].sensitivity]
+        close = private[0] if private else word_match.near_word(resolution.key, spellings)
+        if close is not None:
+            labels = tuple(dict.fromkeys(label for key in private for label in self.kinds[key].sensitivity))
+            return replace(resolution, close_match=close, close_sensitivity=labels)
         return resolution
 
     def resolve_domain(self, raw: object) -> Resolution:
