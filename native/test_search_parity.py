@@ -451,7 +451,7 @@ def kept_pages() -> dict[str, str]:
         "Brickwork " + "check the clay. " * 5 + "Check [[Harbor album before firing.",
     )) + "\n"
     # The file name of the first page leads to it, but two pages have the title, so a reader sees the link as it is stored.
-    pages |= {f"{FOLDER}/{name}.md": f"---\ntype: insight\ntitle: Groyne\n---\n\n# Groyne\n\nPlain.\n"
+    pages |= {f"{FOLDER}/{name}.md": "---\ntype: insight\ntitle: Groyne\n---\n\n# Groyne\n\nPlain.\n"
               for name in ("groyne", "second-groyne")}
     pages[f"{FOLDER}/Sand watch.md"] = "# Sand watch\n\nSandwork starts at [[groyne]] before firing.\n"
     # A list without words shows the start of a page, so its cut falls in a link here whatever stands before it.
