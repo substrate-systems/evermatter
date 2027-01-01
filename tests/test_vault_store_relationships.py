@@ -4473,7 +4473,7 @@ def _live_links(root):
     """)
 
 
-_HARBOUR = "Knowledge Base/Notes/Observations/Harbour.md"
+_LINKED_HARBOUR = "Knowledge Base/Notes/Observations/Harbour.md"
 
 
 def test_link_observation_keeps_a_plain_line_plain_where_the_store_keeps_links(tide):
@@ -4487,14 +4487,14 @@ def test_link_observation_keeps_a_plain_line_plain_where_the_store_keeps_links(t
         return
     assert "error" not in reply and reply["user_summary"].startswith("Updated"), reply
     assert stored_body(root, _TIDE) == _TIDE_PAGES[_TIDE].encode()
-    assert _live_links(root) == [("supports", _HARBOUR, None)]
+    assert _live_links(root) == [("supports", _LINKED_HARBOUR, None)]
     held = state()
     # The same target again, by its title or by its path, is one link.
     _assert_already_linked(edit("link_observation", unit="log", links=[_PAGE_LINK]))
     _assert_already_linked(edit("link_observation", unit="log", links=[
         {"relation": "supports", "page": "Knowledge Base/Notes/Observations/Harbour"}, _PAGE_LINK,
     ]), "The links are already recorded; nothing changed.")
-    assert state() == held and _live_links(root) == [("supports", _HARBOUR, None)]
+    assert state() == held and _live_links(root) == [("supports", _LINKED_HARBOUR, None)]
 
 
 @pytest.mark.parametrize("tide", ["store"], indirect=True)
@@ -4517,7 +4517,7 @@ def _record_gauge(writer, claim):  # noqa: F811
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "Record the pages.", puts=(
             write.PagePut(_GAUGE, (head.format("Gauge", 105) + claim).encode()),
-            write.PagePut(_HARBOUR, (head.format("Harbour", 106) + "The pier floods.\n").encode()),
+            write.PagePut(_LINKED_HARBOUR, (head.format("Harbour", 106) + "The pier floods.\n").encode()),
             write.PagePut(_PIER, (head.format("Old pier", 107) + "- [rule] Close it. ^close\n").encode()),
         ),
     ))
@@ -4554,7 +4554,7 @@ def test_a_rich_unit_made_a_plain_line_keeps_its_written_link_as_a_stored_link(s
     assert saved["mutated"] and "loses" not in str(saved), saved
     text = stored_body(served, _GAUGE).decode()
     assert "- [rule] Read the gauge. ^gauge" in text and "relations" not in text, text
-    assert _live_links(served) == [(relation, _HARBOUR, None)]
+    assert _live_links(served) == [(relation, _LINKED_HARBOUR, None)]
 
 
 def test_a_rich_unit_made_a_plain_line_keeps_a_replacement_and_names_the_link_it_drops(served, writer):  # noqa: F811
@@ -4569,7 +4569,7 @@ def test_a_rich_unit_made_a_plain_line_keeps_a_replacement_and_names_the_link_it
             kind="observation", reason="Shorten it.",
         )
     assert f"loses 1 relation (supports: {pier})" in str(saved), saved
-    assert _live_links(served) == [("supersedes", _HARBOUR, None)]
+    assert _live_links(served) == [("supersedes", _LINKED_HARBOUR, None)]
 
 
 @pytest.mark.parametrize("sent, lost", [
@@ -4604,7 +4604,7 @@ def test_linking_a_plain_line_without_an_id_adds_the_id_and_changes_no_text(serv
     after = stored_body(served, _GAUGE).decode()
     assert after.partition("# Gauge")[2] == before.partition("# Gauge")[2].replace(
         "(at dawn)", f"(at dawn) ^{anchor}"), after
-    assert _live_links(served) == [("supports", _HARBOUR, None)]
+    assert _live_links(served) == [("supports", _LINKED_HARBOUR, None)]
 
 
 def test_linking_a_plain_line_to_a_source_cites_it_on_the_page(served, writer):  # noqa: F811
