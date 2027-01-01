@@ -22,7 +22,7 @@ from test_vault_store_read_write import stored, writer  # noqa: F401
 from test_vault_store_served import QUOKKA, call, store_thread, worker_writes
 from test_vault_store_write_path import revision, served, store_rows  # noqa: F401
 
-from evermatter import lexstore, write_intake, writer_lease
+from evermatter import lexstore, save_route, write_intake, writer_lease
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection, preview
 from evermatter.collection_store.writer import CollectionWriter
@@ -488,3 +488,9 @@ def test_a_save_that_waits_in_the_queue_since_before_the_removal_is_refused(stor
             assert store_rows(stored, "SELECT path FROM store_pages WHERE path = ?", page.rel) == [(page.rel,)]
         finally:
             write_intake.stop(stored)
+
+
+def test_the_save_core_takes_no_command_that_files_a_source():
+    """Defect: a save that was accepted before the removal brings the Source back, because only `write.apply` asks the
+    record of removals (`removal.admit`). A release that opens one of these in the core brings that question there first."""
+    assert not {name for name in save_route._OPEN if "source" in name or "evidence" in name or "upload" in name}
