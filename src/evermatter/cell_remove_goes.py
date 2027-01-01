@@ -182,7 +182,8 @@ def _list(folders: Folders, findings: Findings, ids: LineIds, goes: Collection[s
         yield Going(ids.of(PlaceKind.UNDO_BUNDLE, [run], json.dumps(sums)), PlaceKind.UNDO_BUNDLE, places)
     for each in _chosen(findings, goes):
         if isinstance(each, Occurrence):
-            yield Going(each.id, each.kind, each.goes or each.places)
+            page = (Place(Tree.VAULT, each.restores),) if each.restores else ()
+            yield Going(each.id, each.kind, tuple(dict.fromkeys((*(each.goes or each.places), *page))))
         elif isinstance(each, ImportedCollection):
             yield Going(each.id, Also.COLLECTION, tuple(_rows_of(folders, [each])))
         else:

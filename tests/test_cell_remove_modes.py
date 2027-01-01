@@ -48,7 +48,7 @@ from evermatter import (
 from evermatter.cell_remove_carry import Folders, Place
 from evermatter.cell_remove_places import CitationForm, Findings, PlaceKind
 from evermatter.cell_remove_set import Kind
-from evermatter.collection_store import connection
+from evermatter.collection_store import connection, derived_rows
 from evermatter.governance.principal import request_scope
 from evermatter.state_families import Tree
 from evermatter.vault_store import store_guard
@@ -193,3 +193,56 @@ def test_the_item_goes_from_a_store_cell_by_what_the_plan_found(cell, tmp_path):
     assert Place(Tree.VAULT, SCAN) in did.gone
     assert holds(target.vault, PHRASE) == [] and holds(target.state, PHRASE) == []
     assert {each.kind for each in done.goes} == {Kind.ITEM}
+
+
+def _import_of_the_item(root: Path, collection: str, job: str) -> None:
+    """The rows by which the store says that `collection` imported the item: one job with one member."""
+    with closing(sqlite3.connect(connection.store_path(root))) as conn, conn:
+        conn.execute(
+            "INSERT INTO import_jobs(job_id, identity, collection_id, binding_json, state, checkpoint_json, "
+            "progress_json, window_started, window_expires, created_at, updated_at) VALUES (?, ?, ?, ?, 'complete', "
+            "'{}', '{}', 1, 2, '2026-01-02', '2026-01-02')",
+            (job, job, collection, json.dumps({"source": {"ref": memory_refs.memory_ref(SCAN_ID), "sha256": "0" * 64}})))
+        conn.execute(
+            "INSERT INTO import_members(collection_id, seq, txn_id, job_id, member_index, member_sha256, "
+            "manifest_sha256, mapping_sha256, accepted, rejected, rows_digest, row_count_after, importer_version) "
+            "SELECT ?, 1, min(txn_id), ?, 0, 'a', 'b', 'c', 1, 0, 'd', 1, '1' FROM txns", (collection, job))
+
+
+def test_a_collection_that_imported_the_item_is_one_line_and_gets_empty(cell, tmp_path):
+    """Defect: the rows of an imported file ask one question each, or the answer leaves some of them behind, or the
+    rows of another collection go too."""
+    derived, other = "88888888-8888-4888-8888-888888888888", "99999999-9999-4999-8999-999999999999"
+    with closing(sqlite3.connect(connection.store_path(cell.root))) as conn, conn:
+        names = [name for _at, name, *_ in conn.execute("PRAGMA table_info(collections)")]
+        made = {"collection_id": derived, "manifest_path": "Knowledge Base/Records/Samples/collection.md",
+                "source_path": "Knowledge Base/Records/Samples/items", "derived": 1}
+        row = dict(zip(names, conn.execute("SELECT * FROM collections WHERE collection_id = ?", (CID,)).fetchone(), strict=True))
+        conn.execute(f"INSERT INTO collections({', '.join(names)}) VALUES ({', '.join('?' * len(names))})",
+                     [{**row, **made}[name] for name in names])
+    _import_of_the_item(cell.root, derived, "job-1")
+    _import_of_the_item(cell.root, CID, "job-2")
+    tables = {each: f"{derived_rows.tables_prefix(each)}rows" for each in (derived, other)}
+    with closing(sqlite3.connect(cell.folders.state / derived_rows.FILENAME)) as conn, conn:
+        for table in tables.values():
+            conn.execute(f"CREATE TABLE {table}(row_id INTEGER PRIMARY KEY, title TEXT)")
+            conn.execute(f"INSERT INTO {table}(title) VALUES (?), ('another row')", (f"{PHRASE} It heals. See it.",))
+
+    folders = at_rest(cell.root)
+    found = find(folders, SCAN_ID)
+    lines = {each.collection_id: each for each in found.collections}
+    assert {name: (each.can_empty, each.imports) for name, each in lines.items()} == {derived: (True, 1), CID: (False, 1)}
+    assert {place.table for each in found.occurrences() for place in each.places} == {tables[other]}
+    with pytest.raises(ValueError, match="cannot go"):
+        cell_remove_goes.settle(folders, found, CODE, [lines[CID].id])
+
+    target = fresh(tmp_path)
+    done = cell_remove_goes.settle(folders, found, CODE, [lines[derived].id])
+    assert not done.blockers and lines[derived].id in {each.id for each in done.goes}
+    cell_remove_carry.carry(folders, target, done.removal, KEY)
+    with closing(sqlite3.connect(target.state / derived_rows.FILENAME)) as conn:
+        assert [conn.execute(f"SELECT count(*) FROM {tables[each]}").fetchone() for each in (derived, other)] == [(0,), (2,)]
+    with closing(sqlite3.connect(target.state / connection.STORE_FILENAME)) as conn:
+        assert conn.execute("SELECT job_id FROM import_jobs").fetchall() == [("job-2",)]
+        assert conn.execute("SELECT job_id FROM import_members").fetchall() == [("job-2",)]
+        assert conn.execute("SELECT count(*) FROM collections WHERE collection_id = ?", (derived,)).fetchone() == (1,)

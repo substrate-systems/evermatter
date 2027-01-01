@@ -255,6 +255,16 @@ def test_a_short_transcript_behind_a_long_page_is_found(folders):
     assert set(places_of(find(folders))) == {copy}
 
 
+@pytest.mark.parametrize("before", range(0, 90, 7))
+def test_words_across_the_pieces_of_a_large_file_are_found(folders, monkeypatch, before):
+    """Defect: a large file is read in pieces, and a phrase that runs over the end of one is in neither."""
+    monkeypatch.setattr(cell_remove_places, "_WHOLE", 64)
+    monkeypatch.setattr(cell_remove_places, "_PIECE", 80)
+    monkeypatch.setattr(cell_remove_places, "_SHARED", 70)
+    large = put_file(folders, "Notes/large.txt", f"{'.' * before} {QUOTE} {'.' * 90}")
+    assert set(places_of(find(folders))) == {large}
+
+
 # ------------------------------------------------------------------------------------------------- what only refers to it
 
 
@@ -324,6 +334,22 @@ def test_an_undo_bundle_with_the_item_in_it_goes_unasked(folders, tmp_path):
     target, settled = run(folders, found, tmp_path, [])
     assert {place.path for each in settled.goes if each.kind is PlaceKind.UNDO_BUNDLE for place in each.places} == {held, plan}
     assert other in files(target.vault) and not {held, plan} & set(files(target.vault))
+
+
+def test_served_context_with_the_item_goes_unasked_and_is_not_on_the_list(folders, tmp_path):
+    """Defect: a kept reply still gives the removed text, or the list changes each time that an agent asks something."""
+    served = ".served-context.sqlite"
+    with closing(sqlite3.connect(folders.state / served)) as conn, conn:
+        conn.execute("CREATE TABLE served_context(id TEXT PRIMARY KEY, slice_refs TEXT NOT NULL, task_context TEXT NOT NULL)")
+        conn.executemany("INSERT INTO served_context VALUES (?, ?, ?)", [
+            ("one", json.dumps([REFERENCE]), "{}"), ("two", "[]", json.dumps({"text": QUOTE})),
+            ("three", json.dumps([memory_refs.memory_ref(number(2))]), "{}")])
+    found = find(folders)
+    assert not found.lines and not found.mentions and len(found.answers) == 2
+    target, settled = run(folders, found, tmp_path, [])
+    with closing(sqlite3.connect(target.state / served)) as conn:
+        assert conn.execute("SELECT id FROM served_context").fetchall() == [("three",)]
+    assert {each.kind for each in settled.goes} == {Kind.ITEM}
 
 
 # --------------------------------------------------------------------------------------------------------- listing pages
