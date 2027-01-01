@@ -18,6 +18,7 @@ from typing import Any
 
 from . import time_zone_setting
 from .collection_store import import_time
+from .governance import principal
 
 #: The one field type a note reads: a calendar date, which the item schema fixes.
 DATE_TYPE = "date"
@@ -41,10 +42,11 @@ WITHHELD = "withheld"
 
 @dataclass(frozen=True, slots=True)
 class Day:
-    """The owner's local today and the zone it is read in (UTC when no zone is set)."""
+    """The owner's local today and the zone it is read in: UTC when no usable zone is set, and `known` is then false."""
 
     today: dt.date
     zone: dt.tzinfo
+    known: bool = True
 
 
 def returned_rows(reply: Any) -> list[Any]:
@@ -64,9 +66,11 @@ def _now() -> dt.datetime:
 
 def owner_day(vault_root: Path) -> Day:
     """Today in the owner's zone, read as the agenda reads it; the UTC date when no usable zone is set."""
-    found = time_zone_setting.current(Path(vault_root))
-    zone = (import_time.zone(found.name) if found.name else None) or dt.UTC
-    return Day(_now().astimezone(zone).date(), zone)
+    # Only the owner's clock setting is read as the owner. Every other check keeps the caller's principal.
+    with principal.request_scope(principal.owner_principal()):
+        found = time_zone_setting.current(Path(vault_root))
+    zone = import_time.zone(found.name) if found.name else None
+    return Day(_now().astimezone(zone or dt.UTC).date(), zone or dt.UTC, zone is not None)
 
 
 def date_fields(fields: Mapping[str, Any]) -> frozenset[str]:

@@ -861,3 +861,65 @@ def test_a_later_lane_unit_replaces_nothing_yet_and_publishes_no_extra_date():
     begun = working_set_currency.annotate((current, later), today=today + timedelta(days=2))
     assert [item.lifecycle for item in begun] == [working_set_currency.SUPERSEDED, "active"]
     assert begun[1].text == "Three passes on canvas"
+
+
+def _chain(today, *dates):
+    """Lines that each replace the one before, with their start and end as days from today."""
+    ref = f"evermatter://vault/{PAGE.replace(' ', '%20')}"
+    return tuple(
+        _item(f"{ref}#line{at}", f"Line {at}", provenance={
+            **({"supersedes_targets": [f"[[#line{at - 1}]]"]} if at else {}),
+            **{f"unit_{row}": (today + timedelta(days=day)).isoformat()
+               for row, day in zip(("as_of", "until"), days, strict=True) if day is not None},
+        })
+        for at, days in enumerate(dates)
+    )
+
+
+@pytest.mark.parametrize(("dates", "served"), [
+    # A plan for day 5, replaced from day 3 by a plan that was itself replaced from yesterday: no day decides any more.
+    (((None, None), (5, None), (3, None), (-1, None)), {0: {0: "dropped", 3: ""}, 4: {0: "dropped", 3: ""}, 6: {0: "dropped", 3: ""}}),
+    # What called the plan off has ended since. Neither the plan nor the first line is taken as settled.
+    (((None, None), (5, None), (-3, -1)), {0: {0: "dropped", 1: "later"}, 6: {0: "dropped", 1: "ended"}}),
+    # A planned line behind the plan that was called off never holds either.
+    (((None, None), (9, None), (5, None), (-1, None)), {0: {0: "dropped", 3: ""}, 6: {0: "dropped", 3: ""}, 10: {0: "dropped", 3: ""}}),
+    # A change that held, and one that corrects it from the same day, leave the first line replaced.
+    (((None, None), (-5, None), (-1, None)), {0: {2: ""}}),
+    (((None, None), (2, None), (2, None)), {0: {0: "", 2: "later"}, 2: {2: ""}}),
+])
+def test_the_day_of_a_change_that_never_held_decides_nothing(dates, served):
+    """The first line stayed in force beside what replaced its change, and went on the day that the change had named."""
+    today = date(2026, 11, 20)
+    marks = {
+        "": "Line", "later": "[Not in force before ", "ended": "[Not confirmed in force: a change to this ran from ",
+        "dropped": "[Not confirmed in force: a change to this from ",
+    }
+
+    for day, lines in served.items():
+        now = today + timedelta(days=day)
+        found = {
+            at: item.text for at, item in enumerate(working_set_currency.annotate(_chain(today, *dates), today=now))
+            if item.lifecycle != working_set_currency.SUPERSEDED and not working_set_currency.state(item, today=now)[0]
+        }
+        assert found.keys() == lines.keys(), (day, found)
+        for at, mark in lines.items():
+            assert found[at].startswith(marks[mark]), (day, found)
+            assert ("was itself replaced" in found[at]) == (mark == "dropped"), (day, found)
+
+
+def test_a_packet_reads_the_owners_day_once(tmp_path, monkeypatch):
+    """Each unit that was ranked or served read the time zone setting from disk again."""
+    from evermatter import lifecycle_statuses, time_zone_setting
+
+    read, current = [], time_zone_setting.current
+    monkeypatch.setattr(time_zone_setting, "current", lambda root: read.append(root) or current(root))
+    items = tuple(
+        _item(f"{PAGE}#{number}", f"Dated fact {number}", provenance={"unit_until": "2999-01-01"}) for number in range(6)
+    )
+
+    packet = working_set.build_packet(
+        items=items, anchors=(), roles=(), current_state=(), ambiguity=(), missing=(), max_chars=4000, generation={},
+        status="resolved", status_basis=lifecycle_statuses.Basis(tmp_path), visible=lambda _page: True,
+    )
+
+    assert packet["units"] and len(read) == 1

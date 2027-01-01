@@ -93,7 +93,7 @@ def admit(
     units: Callable[[Any], bool] | None = None,
     *, release_groups: Mapping[str, str] | None = None, keep_unproven: bool = False, with_pairs: bool = False,
     text_of: Callable[[semantic_units.SemanticUnit], str] | None = None, replacement_seconds: float | None = None,
-    today: date | None = None,
+    today: date | None = None, marked: bool = True,
 ) -> tuple[tuple[working_set.LaneItem, ...], lifecycle_statuses.Basis] | Admitted:
     """The units that pass unit admission, from the pages `accepts` takes and, when given, the units `units` takes.
 
@@ -111,7 +111,8 @@ def admit(
     An item's text is the unit as its author wrote it (`authored_text`), so that a rule keeps the exception in its
     brackets. A context that is only the unit's date stays out: the item carries that date as `updated`. `text_of`
     replaces that text. Release is decided on the text an item carries, so what a caller adds is decided too. An
-    item's `sentence` is the unit's content alone, for a caller that compares the unit's own words.
+    item's `sentence` is the unit's content alone, for a caller that compares the unit's own words. The text of a unit
+    that does not hold yet, or whose change has run, says so in front of these words, unless `marked` is false.
     """
     candidates: dict[str, list[working_set.LaneItem]] = {}
     guards = {}
@@ -152,14 +153,17 @@ def admit(
         ]
         asked = {unit.unit_ref for unit, _provenance in readable if units is None or units(unit)}
         wanted.update((path, reference) for reference in asked)
-        # Only an edge that touches an asked unit brings in its other end, so a page's other corrections stay out.
+        # Only an edge that touches an asked unit brings in its other end, so a page's other corrections stay out. The
+        # changes to such a change come too, because they decide whether it still holds.
         asked_stored = {context_refs.stored(reference) for reference in asked}
         edge_ends: set[str] = set()
         if units is not None:
             edges = _authored_edges(readable) | {
                 (context_refs.stored(source), context_refs.stored(target)) for source, target in stored_edges.get(path, ())
             }
-            edge_ends.update(source for source, target in edges if target in asked_stored)
+            changes = asked_stored
+            while changes := {source for source, target in edges if target in changes} - edge_ends:
+                edge_ends |= changes
             if with_pairs:
                 edge_ends.update(target for source, target in edges if source in asked_stored)
         for unit, provenance in readable:
@@ -190,7 +194,7 @@ def admit(
     vault.recheck_path_guards(root, (guards[path] for path in {item.path for item in admitted}))
     basis = lifecycle_statuses.Basis(root)
     annotated, pairs = working_set_currency.annotate(
-        admitted, status_basis=basis, visible=caller.visible, pairs=True, today=today,
+        admitted, status_basis=basis, visible=caller.visible, pairs=True, today=today, marked=marked,
     )
     current = tuple(item for item in annotated if (item.path, item.ref) in wanted)
     detailed = keep_unproven or with_pairs

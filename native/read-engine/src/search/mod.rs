@@ -290,11 +290,6 @@ impl State {
         encoded(resident, self.vectors.as_ref().map(|vectors| &vectors.encoder), text, Reason::VectorLane)
     }
 
-    /// The day of the request.
-    pub fn day(&self) -> Result<(u32, u32, u32), Reason> {
-        calendar_day(&self.today).ok_or(Reason::BadFrame)
-    }
-
     pub fn pages<'a>(&'a self, reader: &'a Reader<'a>) -> Pages<'a> {
         Pages::new(reader, &self.pages, &self.passages)
     }

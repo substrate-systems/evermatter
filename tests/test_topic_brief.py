@@ -17,6 +17,7 @@ import threading
 import time
 import uuid
 from contextlib import closing
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,7 @@ from evermatter import (
     recall_space,
     request_budget,
     topic_brief,
+    working_set_currency,
 )
 from evermatter import find as find_module
 from evermatter.embedding_index import EmbeddingIndex
@@ -694,6 +696,39 @@ def test_a_unit_dated_to_the_last_day_of_the_calendar_still_serves_its_brief(tmp
     brief = _read(vault, f"{NOTES}/hub.md")
 
     assert {"The quay has a harbour master.", "The quay lights are on a timer."} <= {item.get("text") for item in brief["items"]}
+
+
+@pytest.mark.parametrize("behind", [0, 1])
+def test_a_brief_follows_a_planned_change_on_the_owners_day(tmp_path, monkeypatch, behind: int) -> None:
+    """The brief marked a planned line by the owner's day and kept it by the server's, so a brief read in the hours
+    between the two served the earlier line past its last day."""
+    server = {"today": date(2026, 11, 20)}
+
+    class Clock(date):
+        @classmethod
+        def today(cls) -> date:
+            return server["today"]
+
+    monkeypatch.setattr(topic_brief, "date", Clock)
+    monkeypatch.setattr(working_set_currency, "date", Clock)
+    monkeypatch.setattr(working_set_currency, "owner_day", lambda _root: server["today"] - timedelta(days=behind))
+    vault = _vault(tmp_path, monkeypatch)
+    _note(vault, "hub", (
+        "## Claim\n- id: now\n\nBerths close at dusk.\n\n"
+        "## Claim\n- id: planned\n- as_of: 2026-11-21\n- relations: supersedes: [[#now]]\n\nBerths close at nightfall.\n"
+    ))
+    _index(vault)
+
+    def conclusions() -> list[str]:
+        items = _read(vault, f"{NOTES}/hub.md")["items"]
+        return [item["text"] for item in items if item["section"] == "conclusions" and item["text"]]
+
+    for day in (20, 21, 22):
+        server["today"] = date(2026, 11, day)
+        begun = day - behind >= 21
+        assert conclusions() == (["Berths close at nightfall."] if begun else [
+            "Berths close at dusk.", "[Not in force before 2026-11-21] Berths close at nightfall.",
+        ]), day
 
 
 def test_a_cut_brief_counts_what_it_left_out(tmp_path, monkeypatch) -> None:

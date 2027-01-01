@@ -788,16 +788,27 @@ def test_a_rule_that_ended_itself_does_not_come_back_when_its_temporary_change_e
     # A change that ran and was then replaced keeps the first rule replaced, although it has an end date.
     ("- as_of: 2026-01-01\n- until: 2026-02-01\n", "- as_of: 2026-02-02\n", ["third"]),
     # Two planned changes: the first rule holds today, and each change says from when.
-    ("- as_of: {2}\n", "- as_of: {9}\n", ["first", "[{2}] second", "[{9}] third"]),
-    # A planned change that is changed again before its day never holds.
-    ("- as_of: {9}\n", "- as_of: {9}\n", ["first", "[{9}] third"]),
-    # A planned change that is called off today.
-    ("- as_of: {9}\n", "", ["first", "third"]),
+    ("- as_of: {2}\n", "- as_of: {9}\n", ["first", "later {2} second", "later {9} third"]),
+    # A planned change that is changed again before its day never holds. Nothing changes until the new one starts.
+    ("- as_of: {9}\n", "- as_of: {9}\n", ["first", "later {9} third"]),
+    ("- as_of: {9}\n", "- as_of: {2}\n", ["first", "later {2} third"]),
+    # A planned change that is called off: only the words of what replaced it say whether the first rule holds.
+    ("- as_of: {9}\n", "", ["dropped {9} first", "third"]),
+    ("- as_of: {9}\n", "- as_of: {-5}\n", ["dropped {9} first", "third"]),
+    # The day of the change that was called off comes, and decides nothing.
+    ("- as_of: {-1}\n", "- as_of: {-5}\n", ["dropped {-1} first", "third"]),
+    # A change that is corrected from the same day takes its place, so the first rule is replaced.
+    ("- as_of: {-5}\n", "- as_of: {-5}\n", ["third"]),
 ])
 def test_a_chain_of_changes_serves_what_holds_today(
     vault: Path, maps: pytest.MonkeyPatch, first: str, second: str, served: list[str]
 ) -> None:
-    days = {number: (date.today() + timedelta(days=number)).isoformat() for number in (2, 9)}
+    days = {number: (date.today() + timedelta(days=number)).isoformat() for number in (-5, -1, 2, 9)}
+    marks = {
+        "later": "[Not in force before {day}]",
+        "dropped": "[Not confirmed in force: a change to this from {day} was itself replaced from an earlier day; "
+                   "first read what replaced it]",
+    }
 
     def dated(text: str) -> str:
         for number, day in days.items():
@@ -815,6 +826,22 @@ def test_a_chain_of_changes_serves_what_holds_today(
 
     expected = []
     for entry in served:
-        mark, _, name = entry.rpartition(" ")
-        expected.append(f"[Not in force before {dated(mark[1:-1])}] {words[name]}" if mark else words[name])
+        *mark, name = dated(entry).split()
+        expected.append(f"{marks[mark[0]].format(day=mark[1])} {words[name]}" if mark else words[name])
     assert sorted(_lines(vault, maps)) == sorted(expected)
+
+
+def test_a_rule_replaced_through_a_change_that_ended_stays_replaced(vault: Path, maps: pytest.MonkeyPatch) -> None:
+    """Only the direct replacement of a rule was read, so the claim behind a claim that had ended was not seen."""
+    ended = (date.today() - timedelta(days=2)).isoformat()
+    _schedule(vault, (
+        "Glaze firing schedule for the kiln.\n\n"
+        f"- [decision] {UNDATED}\n"
+        f"- [constraint] {EARLIER} ^weekdays\n\n"
+        f"## Claim\n- id: trial\n- as_of: 2026-01-01\n- until: {ended}\n- relations: supersedes: [[#weekdays]]\n\n"
+        "Any day was tried.\n\n"
+        f"## Claim\n- id: kept\n- as_of: {ended}\n- relations: supersedes: [[#trial]]\n\nAny day works.\n"
+    ))
+    _ready(vault)
+
+    assert list(_lines(vault, maps)) == [UNDATED]

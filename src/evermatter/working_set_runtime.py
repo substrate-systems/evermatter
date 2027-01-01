@@ -73,7 +73,6 @@ from . import (
     view_lag,
     working_set,
     working_set_conversation,
-    working_set_currency,
     working_set_heat,
     working_set_index,
     working_set_kinship,
@@ -3756,7 +3755,7 @@ def serve(
         heat_digest=heat_digest,
         conventions_turn_hash=conventions_registry.turn_hash,
         kinship_digest=working_set_kinship.digest(root),
-        day=working_set_currency.owner_day(root).isoformat(),
+        day=status_basis.today().isoformat(),
     )
     # A reader other than the owner resolves anchors over its own view
     # (`working_set_resolve.audience_view`), so its packet is neither served

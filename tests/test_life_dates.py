@@ -15,7 +15,7 @@ from evermatter import (
     life_dates,
     page_fields,
     read_engine_client,
-    temporal,
+    record_currency,
     time_zone_setting,
 )
 from evermatter import vault as vault_module
@@ -245,7 +245,7 @@ def test_unrelated_edits_keep_old_entity_values_and_ordinary_note_keys(vault: Pa
 
 
 def test_writes_check_the_owner_day_and_which_dates_can_overlap(vault: Path, monkeypatch) -> None:
-    monkeypatch.setattr(life_dates, "owner_day", lambda root: date(2026, 3, 1))
+    monkeypatch.setattr(record_currency, "owner_day", lambda root: record_currency.Day(date(2026, 3, 1), UTC))
     person = _page(vault, _PERSON, {**_FRONT, "birth_date": "2015"})
     _edit_field(vault, _PERSON, "death_date", "2015-03-01")
     with pytest.raises(ValueError, match="death_date ends before the earliest day of birth_date"):
@@ -320,9 +320,9 @@ def test_readers_change_age_at_the_owners_midnight_without_a_write(
     before_bytes = page.read_bytes()
     with principal.request_scope(principal.owner_principal()):
         time_zone_setting.set_zone(vault, "Pacific/Auckland")
-    monkeypatch.setattr(temporal, "now", lambda: datetime(2026, 6, 14, 11, 59, tzinfo=UTC))
+    monkeypatch.setattr(record_currency, "_now", lambda: datetime(2026, 6, 14, 11, 59, tzinfo=UTC))
     before = _read_entity(vault, reader)
-    monkeypatch.setattr(temporal, "now", lambda: datetime(2026, 6, 14, 12, 0, tzinfo=UTC))
+    monkeypatch.setattr(record_currency, "_now", lambda: datetime(2026, 6, 14, 12, 0, tzinfo=UTC))
     after = _read_entity(vault, reader)
     assert before["age"] == "35"
     assert after["age"] == "36"

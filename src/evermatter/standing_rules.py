@@ -211,7 +211,7 @@ def _compile(
     admission = session_units.admit(
         root, caller, set(page_dates), lambda page: not positions.framed_elsewhere(page, types),
         units=lambda unit: is_rule(registry, unit),
-        keep_unproven=True, with_pairs=True,
+        keep_unproven=True, with_pairs=True, today=today,
     )
     supersession = CHECKED if admission.replacements == CHECKED else UNCHECKED
     order = {item.ref: index for index, item in enumerate(admission.items)}

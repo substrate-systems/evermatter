@@ -163,7 +163,7 @@ def _target_fragment(
 
 def annotate(
     items: Sequence[LaneItem], *, status_basis: lifecycle_statuses.Basis | None = None,
-    visible: Callable[[str], bool] | None = None, pairs: bool = False, today: date | None = None,
+    visible: Callable[[str], bool] | None = None, pairs: bool = False, today: date | None = None, marked: bool = True,
 ) -> tuple[LaneItem, ...] | tuple[tuple[LaneItem, ...], tuple[tuple[str, str, str], ...]]:
     """Mark as superseded each unit that a same-page `supersedes` relation names and that holds today (`_effective`).
 
@@ -171,6 +171,7 @@ def annotate(
     anchors use selected units; qualified names require current resident evidence.
     With `pairs`, it returns the annotated items and, beside them, each resolved
     `(path, successor ref, predecessor ref)` among `items`, in the order found.
+    A caller that compares texts passes `marked=False` and gets each text as its page has it.
     """
     from . import find, freshness, unit_edges
     from .vault_store import mode, read
@@ -254,16 +255,19 @@ def annotate(
                     pairs_here = [(index, old) for old in unit_indices[target]]
                     edges.update(pairs_here)
                     found.setdefault((path, items[index].ref, target), []).extend(pairs_here)
-    today = today or (owner_day(status_basis.root) if any(_dated(item) for item in items) else date.today())
-    effective = _effective(items, edges, today)
+    today = today or status_basis.today()
+    called_off = _called_off(items, edges, today)
+    off = {old for _new, old in called_off}
+    effective = _effective(items, edges, called_off, today)
     superseded = {old for _new, old in effective}
     annotated = tuple(
         replace(item, lifecycle=SUPERSEDED)
         if index in superseded
         and (ordering := status_basis.ordering(item.lifecycle, path=item.path or None)) is not None
         and ordering.live
+        else item if not marked
         else _marked(item, today, [] if index in superseded or state(item, today=today, status_basis=status_basis)[0] else [
-            items[new] for new, old in edges if old == index and new != index
+            (items[new], new in off) for new, old in edges if old == index and new != index
         ])
         for index, item in enumerate(items)
     )
@@ -280,18 +284,17 @@ def _stated(item: LaneItem, row: str) -> Any:
     return item.provenance.get(row) or item.provenance.get(f"unit_{row}")
 
 
-def _dated(item: LaneItem) -> bool:
-    return bool(_stated(item, "as_of") or _stated(item, "until"))
-
-
 def owner_day(root: Path | None) -> date:
-    """Today where the owner is, or the server's day where no zone is set: the day on which a dated unit starts or ends."""
+    """Today where the owner is, or the server's day where no zone is set: the day on which a dated unit starts or ends.
+
+    The blocks of one recall share one reading. Inside a block, `lifecycle_statuses.Basis.today` keeps it for each unit.
+    """
     if root is None:
         return date.today()
-    from . import agenda
+    from . import recall_request, record_currency
 
-    day = agenda.local_day(root, agenda._now())  # noqa: SLF001 - the one clock that the owner's day is read from
-    return day.today if day.zone_name else date.today()
+    day = recall_request.memo(("owner_day", str(root)), lambda: record_currency.owner_day(root))
+    return day.today if day.known else date.today()
 
 
 def _start(item: LaneItem) -> date | None:
@@ -311,16 +314,43 @@ def _ended(item: LaneItem, today: date) -> bool:
     return date_precision.is_history(_stated(item, "until"), _stated(item, "until_precision"), today)
 
 
-def _effective(items: Sequence[LaneItem], edges: set[tuple[int, int]], today: date) -> set[tuple[int, int]]:
+def _called_off(items: Sequence[LaneItem], edges: set[tuple[int, int]], today: date) -> set[tuple[int, int]]:
+    """The replacements that began before the start of the unit that they replace.
+
+    Such a unit never holds, so the day that it names decides nothing. What it was to replace is neither replaced nor
+    confirmed: only the words of the replacement say which. One with the same start takes its place instead. A
+    replacement that was itself called off still says that the plan had moved.
+    """
+    def early(new: int, old: int, off: set[int]) -> bool:
+        planned, start = _start(items[old]), _start(items[new])
+        if planned is None:
+            return False
+        if start is None:  # It holds since it was saved, a day that no row gives once the planned day is past.
+            return planned > today
+        return start <= planned if new in off else start < planned and start <= today
+
+    found: set[tuple[int, int]] = set()
+    while True:
+        off = {old for _new, old in found}
+        more = {(new, old) for new, old in edges - found if early(new, old, off)}
+        if not more:
+            return found
+        found |= more
+
+
+def _effective(
+    items: Sequence[LaneItem], edges: set[tuple[int, int]], called_off: set[tuple[int, int]], today: date,
+) -> set[tuple[int, int]]:
     """The replacements that hold on `today`.
 
-    A unit that has not started replaces nothing that holds: it replaces only a planned unit that it starts no later
-    than, which then never holds. One that has ended replaces nothing either, unless a later unit replaced it in turn:
-    it held until then, so what it replaced stays replaced.
+    A unit that has not started, or that was called off before its start, replaces nothing that holds: it replaces only
+    a planned unit that it starts no later than, which then never holds. One that has ended replaces nothing either,
+    unless a later unit replaced it in turn: it held until then, so what it replaced stays replaced.
     """
-    started = {
+    off = {old for _new, old in called_off}
+    started = called_off | {
         (new, old) for new, old in edges
-        if not starts_later(items[new], today)
+        if (not starts_later(items[new], today) and new not in off)
         or (starts_later(items[old], today) and _start(items[new]) <= _start(items[old]))
     }
     effective = {(new, old) for new, old in started if not _ended(items[new], today)}
@@ -332,8 +362,9 @@ def _effective(items: Sequence[LaneItem], edges: set[tuple[int, int]], today: da
         effective |= more
 
 
-def _marked(item: LaneItem, today: date, successors: Sequence[LaneItem]) -> LaneItem:
-    """Say in front of the text, where no cut reaches it, that a unit does not hold yet, or that a change to it has run.
+def _marked(item: LaneItem, today: date, successors: Sequence[tuple[LaneItem, bool]]) -> LaneItem:
+    """Say in front of the text, where no cut reaches it, that a unit does not hold yet, or that a change to it has run
+    or was called off. `successors` gives each change to the unit, and whether it was called off.
 
     A change that has ended may have paused the unit or retired it for good, and its words say which, not a field.
     So the mark gives the change's days and claims nothing about the unit.
@@ -343,10 +374,13 @@ def _marked(item: LaneItem, today: date, successors: Sequence[LaneItem]) -> Lane
         return item
     if starts_later(item, today):
         mark = f"{_MARKS[0]}{_stated(item, 'as_of')}]"
+    elif planned := [str(_stated(new, "as_of")) for new, off in successors if off]:
+        mark = (f"{_MARKS[1]}a change to this from {max(planned)} was itself replaced from an earlier day; "
+                "first read what replaced it]")
     else:
         lapsed = [
             (str(_stated(new, "until")), str(_stated(new, "as_of") or ""))
-            for new in successors if not starts_later(new, today) and _ended(new, today)
+            for new, _off in successors if not starts_later(new, today) and _ended(new, today)
         ]
         if not lapsed:
             return item
@@ -362,7 +396,7 @@ def state(item: LaneItem, *, today: date | None = None, status_basis: lifecycle_
     ordering = basis.ordering(item.lifecycle, path=item.path or None)
     if ordering is not None and ordering.historical:
         return True, None
-    today = today or owner_day(basis.root)
+    today = today or basis.today()
     if _ended(item, today):
         return True, None
     check_by = item.provenance.get("check_by")

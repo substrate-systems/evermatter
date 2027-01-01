@@ -203,13 +203,45 @@ impl Candidate {
     }
 }
 
+/// `working_set_currency._called_off`: the replacements, each `(replaced, successor)`, that began before the start of
+/// the unit that they replace. Such a unit never holds, and the day that it names decides nothing.
+fn called_off(units: &[Candidate], edges: &BTreeSet<(usize, usize)>, today: (u32, u32, u32)) -> BTreeSet<(usize, usize)> {
+    let mut found: BTreeSet<(usize, usize)> = BTreeSet::new();
+    loop {
+        let off: HashSet<usize> = found.iter().map(|&(to, _)| to).collect();
+        let more: Vec<(usize, usize)> = edges
+            .difference(&found)
+            .copied()
+            .filter(|&(to, from)| match (units[from].start(), units[to].start()) {
+                (_, None) => false,
+                // A replacement without a start holds since it was saved.
+                (None, Some(planned)) => planned > today,
+                (Some(start), Some(planned)) if off.contains(&from) => start <= planned,
+                (Some(start), Some(planned)) => start <= today && start < planned,
+            })
+            .collect();
+        if more.is_empty() {
+            return found;
+        }
+        found.extend(more);
+    }
+}
+
 /// `working_set_currency._effective`: the replacements that hold on `today`, each `(replaced, successor)`.
-fn effective(units: &[Candidate], edges: &BTreeSet<(usize, usize)>, today: (u32, u32, u32)) -> BTreeSet<(usize, usize)> {
+fn effective(
+    units: &[Candidate],
+    edges: &BTreeSet<(usize, usize)>,
+    called_off: &BTreeSet<(usize, usize)>,
+    today: (u32, u32, u32),
+) -> BTreeSet<(usize, usize)> {
+    let off: HashSet<usize> = called_off.iter().map(|&(to, _)| to).collect();
     let started: BTreeSet<(usize, usize)> = edges
         .iter()
         .copied()
         .filter(|&(to, from)| {
-            !units[from].starts_later(today) || (units[to].starts_later(today) && units[from].start() <= units[to].start())
+            called_off.contains(&(to, from))
+                || (!units[from].starts_later(today) && !off.contains(&from))
+                || (units[to].starts_later(today) && units[from].start() <= units[to].start())
         })
         .collect();
     let mut holds: BTreeSet<(usize, usize)> =
@@ -225,25 +257,42 @@ fn effective(units: &[Candidate], edges: &BTreeSet<(usize, usize)>, today: (u32,
     }
 }
 
-/// `working_set_currency._marked`: say in front of the text that a unit does not hold yet or holds again.
-fn mark(units: &mut [Candidate], edges: &BTreeSet<(usize, usize)>, today: (u32, u32, u32)) {
+/// `working_set_currency._marked`: say in front of the text that a unit does not hold yet, or that a change to it ran
+/// or was called off. A unit that was replaced says neither, whatever its days are.
+fn mark(
+    units: &mut [Candidate],
+    edges: &BTreeSet<(usize, usize)>,
+    called_off: &BTreeSet<(usize, usize)>,
+    today: (u32, u32, u32),
+) {
+    let off: HashSet<usize> = called_off.iter().map(|&(to, _)| to).collect();
     for at in 0..units.len() {
         let unit = &units[at];
-        let mark = match unit.from.as_deref() {
-            Some(from) if unit.starts_later(today) => Some(format!("[Not in force before {from}]")),
-            // A unit that was replaced, or that ended itself, does not come back when a change to it ends.
-            _ if !unit.line.live || unit.line.ended => None,
-            _ => edges
-                .iter()
-                .filter(|&&(to, from)| to == at && from != at)
-                .map(|&(_, from)| &units[from])
-                .filter(|successor| !successor.starts_later(today) && successor.line.ended)
-                .filter_map(|successor| successor.until.as_deref().map(|until| (until, successor.from.as_deref().unwrap_or(""))))
+        let changes = || edges.iter().filter(move |&&(to, from)| to == at && from != at).map(|&(_, from)| from);
+        let mark = if !unit.line.live {
+            None
+        } else if unit.starts_later(today) {
+            unit.from.as_deref().map(|from| format!("[Not in force before {from}]"))
+        } else if unit.line.ended {
+            // A unit that ended itself does not come back when a change to it ends.
+            None
+        } else if let Some(planned) =
+            changes().filter(|from| off.contains(from)).filter_map(|from| units[from].from.as_deref()).max()
+        {
+            Some(format!(
+                "[Not confirmed in force: a change to this from {planned} was itself replaced from an earlier day; \
+                 first read what replaced it]"
+            ))
+        } else {
+            changes()
+                .map(|from| &units[from])
+                .filter(|change| !change.starts_later(today) && change.line.ended)
+                .filter_map(|change| change.until.as_deref().map(|until| (until, change.from.as_deref().unwrap_or(""))))
                 .max()
                 .map(|(until, since)| {
                     let ran = if since.is_empty() { format!("ended {until}") } else { format!("ran from {since} to {until}") };
                     format!("[Not confirmed in force: a change to this {ran}; read that change first]")
-                }),
+                })
         };
         if let Some(mark) = mark.filter(|_| !units[at].line.text.is_empty()) {
             units[at].line.text = format!("{mark} {}", units[at].line.text);
@@ -561,11 +610,12 @@ impl<'a> Session<'a> {
                 edges.extend(to.map(|to| (to, at)));
             }
         }
-        let holds = effective(units, &edges, self.today);
+        let called_off = called_off(units, &edges, self.today);
+        let holds = effective(units, &edges, &called_off, self.today);
         for (to, _) in &holds {
             units[*to].line.live = false;
         }
-        mark(units, &edges, self.today);
+        mark(units, &edges, &called_off, self.today);
         Ok(holds.into_iter().map(|(to, from)| (from, to)).collect())
     }
 
@@ -870,6 +920,64 @@ mod tests {
         let read: Vec<_> = served.lines.iter().map(|(line, due)| (line.text.as_str(), due.as_deref())).collect();
         assert_eq!(read, [("four", Some("2026-01-01")), ("five", None)]);
         assert_eq!((served.omitted, served.expired), (1, 1));
+    }
+
+    /// What a chain of units, each of which replaces the one before, serves on the 20th. A unit is its start and its
+    /// end as days of the month, 0 for none.
+    fn chain(units: &[(u32, u32)]) -> Vec<String> {
+        let today = (2026, 11, 20);
+        let day = |day: u32| (day > 0).then(|| format!("2026-11-{day:02}"));
+        let mut units: Vec<Candidate> = units
+            .iter()
+            .enumerate()
+            .map(|(at, &(from, until))| Candidate {
+                line: line(&format!("line {at}"), None, true, until > 0 && until < today.2),
+                anchor: format!("line{at}"),
+                targets: Vec::new(),
+                from: day(from),
+                until: day(until),
+            })
+            .collect();
+        let edges: BTreeSet<(usize, usize)> = (1..units.len()).map(|at| (at - 1, at)).collect();
+        let called_off = called_off(&units, &edges, today);
+        for (to, _) in effective(&units, &edges, &called_off, today) {
+            units[to].line.live = false;
+        }
+        mark(&mut units, &edges, &called_off, today);
+        units.into_iter().filter(|unit| unit.line.live && !unit.line.ended).map(|unit| unit.line.text).collect()
+    }
+
+    /// Catches a change that is served before its day, and a line that is claimed to hold after its change was replaced
+    /// early or has ended. `tests/test_standing_rules.py` asks Python the same.
+    #[test]
+    fn a_chain_of_changes_serves_what_holds_today() {
+        let dropped = |day: u32| format!(
+            "[Not confirmed in force: a change to this from 2026-11-{day:02} was itself replaced from an earlier day; \
+             first read what replaced it] line 0"
+        );
+        let later = |day: u32, at: usize| format!("[Not in force before 2026-11-{day:02}] line {at}");
+        let plain = |at: usize| format!("line {at}");
+        for (units, served) in [
+            (vec![(0, 0), (22, 0)], vec![plain(0), later(22, 1)]),
+            (vec![(0, 0), (1, 0)], vec![plain(1)]),
+            (vec![(0, 0), (22, 0), (29, 0)], vec![plain(0), later(22, 1), later(29, 2)]),
+            (vec![(0, 0), (29, 0), (22, 0)], vec![plain(0), later(22, 2)]),
+            (vec![(0, 0), (29, 0), (0, 0)], vec![dropped(29), plain(2)]),
+            (vec![(0, 0), (29, 0), (15, 0)], vec![dropped(29), plain(2)]),
+            (vec![(0, 0), (19, 0), (15, 0)], vec![dropped(19), plain(2)]),
+            (vec![(0, 0), (15, 0), (15, 0)], vec![plain(2)]),
+            (vec![(0, 0), (25, 0), (23, 0), (19, 0)], vec![dropped(25), plain(3)]),
+            (vec![(0, 0), (29, 0), (25, 0), (19, 0)], vec![dropped(29), plain(3)]),
+            // What replaced the planned change has ended since.
+            (vec![(0, 0), (29, 0), (15, 18)], vec![dropped(29), later(29, 1)]),
+            (vec![(0, 0), (1, 10)], vec![
+                "[Not confirmed in force: a change to this ran from 2026-11-01 to 2026-11-10; read that change first] line 0"
+                    .to_owned(),
+            ]),
+            (vec![(0, 0), (1, 10), (11, 0)], vec![plain(2)]),
+        ] {
+            assert_eq!(chain(&units), served, "{units:?}");
+        }
     }
 
     #[test]

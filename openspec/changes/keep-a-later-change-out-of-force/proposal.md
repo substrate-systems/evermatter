@@ -6,7 +6,8 @@ A change saved ahead of its day was served as the rule in force, and today's rul
 
 - A unit with a later `as_of` replaces nothing that holds, and is served marked as not yet in force, beside the rule it will replace.
 - A change whose `until` has passed no longer keeps the earlier unit replaced, unless a later unit replaced the change in turn.
-- `as_of` and `until` are read on the owner's day, the server's where no time zone is set.
+- A planned change that was itself replaced from an earlier day never holds, and the rule that it was to replace is served marked as not confirmed in force.
+- `as_of` and `until` are read on the owner's day, the server's where no time zone is set, and once for a request.
 
 ## Capabilities
 

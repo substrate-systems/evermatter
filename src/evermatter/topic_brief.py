@@ -827,7 +827,7 @@ def _compile(
     kept = [entry for entry, verdict in zip(candidates, verdicts, strict=True) if verdict == egress.UNIT_KEPT]
     vault.recheck_path_guards(root, guards.values())
     annotated = working_set_currency.annotate(
-        tuple(entry.item for entry in kept), status_basis=status_basis, visible=caller.visible,
+        tuple(entry.item for entry in kept), status_basis=status_basis, visible=caller.visible, today=today,
     )
     items: list[dict[str, Any]] = []
     unit_wires: list[dict[str, Any] | None] = []
@@ -883,7 +883,7 @@ def _compiled(
     seen: Callable[[str], bool],
 ) -> _Compiled:
     """The compiled brief for these members: from the cache when its key still holds, else compiled and kept."""
-    today = date.today()
+    today = working_set_currency.owner_day(root)
     names = _Names(root, caller, seen)
     members = [(node.id, node.content_hash, node.lifecycle, node.path, distance) for node, distance in walk.notes]
     sources = [(node.id, node.content_hash, node.lifecycle, node.path) for node in walk.sources]

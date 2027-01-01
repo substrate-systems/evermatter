@@ -4118,7 +4118,7 @@ def _frontmatter_metadata(path: str, frontmatter: dict[str, Any]) -> dict[str, s
 def _released_life_dates(
     vault_root: Path, path: str, released: Mapping[str, Any], original: Mapping[str, Any],
 ) -> _LifeDateRead:
-    from . import life_dates, page_fields
+    from . import life_dates, page_fields, record_currency
     from .vocabulary.registry import RegistryError
 
     if page_fields.SHIPPED_LIFE_DATE_FIELDS.isdisjoint(released) or not (
@@ -4128,7 +4128,7 @@ def _released_life_dates(
     fields = page_fields.life_date_fields(vault_root)
     if not any(field in released for field in fields.values()):
         return {}
-    today = life_dates.owner_day(vault_root)
+    today = record_currency.owner_day(vault_root).today
     try:
         dates = life_dates.check_page(vault_root, path, released, fields, today)
     except life_dates.LifeDateError as error:

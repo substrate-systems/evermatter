@@ -45,6 +45,7 @@ from . import (
     obsidian_links,
     page_fields,
     project_membership,
+    record_currency,
     relation_endpoints,
     relation_options,
     relation_registry,
@@ -9299,7 +9300,7 @@ def _life_date_findings(
     ):
         return []
     try:
-        life_dates.check_page(root, page.path, page.frontmatter, fields, life_dates.owner_day(root))
+        life_dates.check_page(root, page.path, page.frontmatter, fields, record_currency.owner_day(root).today)
     except life_dates.LifeDateError as error:
         return [ContractFinding(
             code=life_dates.INVALID_LIFE_DATE, severity="error", path=page.path, span=None,

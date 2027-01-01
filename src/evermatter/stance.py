@@ -85,6 +85,7 @@ def compile_block(
     types = note_types.Basis(root)
     admitted, basis = session_units.admit(
         root, caller, paths, lambda page: page.frontmatter.get("stance") is True or _is_global_profile(page, types),
+        today=today,
     )
     configured = activation_conventions.load_conventions(root).conventions.budget("stance_max_chars")
     bounds = [value for value in (configured, max_chars) if value is not None]
