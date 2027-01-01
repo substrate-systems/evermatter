@@ -26,7 +26,7 @@ A query SHALL answer when a column name in it leads to exactly one column that t
 
 ### Requirement: A typing slip in a column name has a narrow definition
 
-Two neighbouring letters exchanged SHALL count as a slip. One letter added or left out SHALL count as a slip only in a word of at least nine letters. A changed letter, another first letter and any difference in a digit MUST NOT count as a slip.
+Two neighbouring letters exchanged SHALL count as a slip only in a word of at least six letters. One letter added or left out SHALL count as a slip only in a word of at least nine letters. A changed letter, another first letter and any difference in a digit MUST NOT count as a slip.
 
 #### Scenario: A letter is missing in a long word
 
