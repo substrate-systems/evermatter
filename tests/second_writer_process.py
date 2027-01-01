@@ -450,7 +450,7 @@ def _become_the_engine(
             unread = write.StoreChange(write.Origin.GOVERNED, "governed write: a row", puts=(write.PagePut("Insights/Unread.md", b"Unread.\n"),))
             become(conn, unread, row=row, again=True)
 
-    if "record" in save_route._PORTED[call[0]]:
+    if "record" in save_route._PORTED.get(call[0], ()):
         return commit_row
     write.commit = lambda writer, change, **_options: become(writer.connection, change)
     return None

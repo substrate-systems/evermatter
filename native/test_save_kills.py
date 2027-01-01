@@ -15,6 +15,7 @@ import asyncio
 import json
 import os
 import random
+import re
 import sqlite3
 import time
 from collections.abc import Callable, Iterator
@@ -127,9 +128,15 @@ from evermatter import save_check, write_intake
 from evermatter.governance.principal import library_scope
 vault = Path(os.environ["EVERMATTER_VAULT_PATH"])
 with library_scope():
-    with closing(sqlite3.connect(write_intake.store_path(vault))) as intake:
-        kept = dict(intake.execute("SELECT id, arguments FROM intake"))
-    failed = [{**item, "text": str(kept[item["ref"].rpartition("/")[2]])} for item in write_intake.read(vault)["items"]]
+    failed = [item for item in write_intake.read(vault)["items"] if not item.get("superseded")]  # a later save closed those
+    if failed:  # the service makes the list with its first entry
+        with closing(sqlite3.connect(f"file:{write_intake.store_path(vault)}?mode=ro", uri=True)) as intake:
+            intake.row_factory = sqlite3.Row
+            kept = {row["id"]: dict(row) for row in intake.execute("SELECT * FROM intake")}
+        said = ("scope", "updated_at", "kept_custody", "target_collection", "target_item", "argument_digest", "resend_digest")
+        for item in failed:
+            row = kept[item["ref"].rpartition("/")[2]]
+            item.update(text=str(row["arguments"]), row={name: row.get(name) for name in said})
     print(json.dumps({"checks": save_check.status(vault), "failed": failed}, default=str))
 """
 #: The due list that the service left behind, by the kind of what is due and by page. With ``rebuilt`` it is made anew first.
@@ -317,10 +324,15 @@ class Kind:
         _until_none_waits(self.service)
         said = (self.command, self.keyed, mark, answer)
         assert self.held(mark) == self.once, (said, self.service.tail())
-        if (code := (answer.get("error") or {}).get("code")) is not None:
+        code = (answer.get("error") or {}).get("code")
+        if code is None and answer.get("state") == "failed" and answer.get("committed"):
+            code = LOST_REPLY  # the queue sent the save again, and says the same of it
+        if code is not None:
             # The answer of a save by Python can be lost with it. The core keeps the answer in the save's own commit.
             assert code == LOST_REPLY and not of_the_core, (said, self.service.tail())
             self.service.listed.add(mark)
+        elif (answer.get("queued_write") or {}).get("state") == "applied":
+            assert answer["committed"], said  # the receipt of a save that the queue had sent again, which names no row or page
         elif self.rows_of is not None:
             (row,) = [row for row in _rows(self.service, *self.rows_of) if self.shown(mark) in row.values()]
             assert answer["id"] == row["id"], (said, row)
@@ -381,7 +393,7 @@ def _die_in(kind: Kind, chance: random.Random) -> bool:
     answer = _answered(service, kind.command, died.arguments, died.key)
     print(f"  then {len(service.refused)} refusals and {str(answer)[:80]}")
     if died.stood:  # a caller that is told to wait must not take the save for lost
-        denied = [each for each in service.refused if any(words in str(each) for words in ("Nothing was saved", "Not saved"))]
+        denied = [each for each in service.refused if any(words in str(each.get("error")) for words in ("Nothing was saved", "Not saved"))]
         assert not denied, denied
     kind.is_true(died.mark, answer, of_the_core=died.stood)
     return died.inside
@@ -444,6 +456,7 @@ def _is_sound(service: Service, command: str) -> None:
     assert (checks["differences"], checks["withdrawn"], checks["given_up"]) == ([], {}, []), checks
     assert checks["judged_by_request"][command]["judged"], checks
     wrongly = [each for each in found["failed"] if not any(mark in each["text"] for mark in service.listed)]
+    service.listed.update(mark for each in wrongly for mark in re.findall(r"zq\d+z", each["text"]))  # fails one test, and no later one
     assert not wrongly, json.dumps(wrongly)
 
 
@@ -504,7 +517,7 @@ def test_a_save_that_rolled_back_and_is_not_sent_again_is_told_once(service: Ser
         error.add_note(f"The store holds {kind.held(died.mark)} of the save, and the list of failed saves does not name it.")
         raise
     service.listed.add(died.mark)
-    assert [(each["state"], (each.get("error") or {}).get("committed")) for each in told] == [("failed", False)], told
+    assert [(each["state"], each["error"]["message"]) for each in told] == [("failed", "Nothing was saved.")], told
     assert set(kind.held(died.mark).values()) <= {0} or kind.held(died.mark) == {"pages": []}, told
     _is_sound(service, command)
 
