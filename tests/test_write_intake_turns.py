@@ -14,11 +14,17 @@ from pathlib import Path
 
 import pytest
 from test_write_intake import _command
-from test_write_intake import _short_intake_wait as _short_intake_wait  # noqa: F401 - the autouse fixture
+from test_write_intake import (
+    _short_intake_wait as _short_intake_wait,  # noqa: F401 - the autouse fixture
+)
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
 
 from evermatter import auth_sessions, write_intake, write_intake_access
-from evermatter.governance.principal import ClientBinding, OriginSessionBinding, local_owner_principal
+from evermatter.governance.principal import (
+    ClientBinding,
+    OriginSessionBinding,
+    local_owner_principal,
+)
 
 _NOTE = "Knowledge Base/Notes/Shared plan.md"
 #: One call of each declared effect, as an agent sends it.
