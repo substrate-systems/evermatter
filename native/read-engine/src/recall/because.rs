@@ -128,7 +128,8 @@ impl<'a> Message<'a> {
         for text in texts {
             stems_of(text, &mut held)?;
         }
-        let present = |unit: &Unit| words::present(unit, &held) || stems.is_some_and(|stems| words::present(unit, stems));
+        let present =
+            |unit: &Unit| words::present(unit, &held) || stems.is_some_and(|stems| words::present(unit, stems));
         let shared: Vec<J> = self
             .words
             .iter()
@@ -180,7 +181,8 @@ struct Reasons<'a> {
 impl<'a> Reasons<'a> {
     fn new(recall: &'a Recall, draft: &Draft) -> Result<Reasons<'a>, Reason> {
         let message = Message::new(&recall.language, &[&recall.asked.turn, &recall.frame.conversation.focus])?;
-        let leads: Vec<(&J, String, &str)> = leads(draft).map(|(_, item, path)| (item, emitted(text(item, "ref")), path)).collect();
+        let leads: Vec<(&J, String, &str)> =
+            leads(draft).map(|(_, item, path)| (item, emitted(text(item, "ref")), path)).collect();
         let paths: HashSet<&str> = leads.iter().map(|(.., path)| *path).filter(|path| !path.is_empty()).collect();
         let mut names: HashMap<&str, Vec<String>> = HashMap::new();
         for path in &paths {

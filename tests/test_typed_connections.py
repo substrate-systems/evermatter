@@ -226,6 +226,16 @@ def test_the_reason_follows_the_statement_that_each_row_names(vault: Path, monke
     assert "[p73\u2192m47] The oak bench" in link["why"] and "[p06\u2192m12] The old advice" in link["why"], link
 
 
+def test_a_page_that_carries_an_origin_still_quotes_its_unit(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The carrier is no prose, so the rows of the page stand on other lines than the ones the graph counted."""
+    carrier = "<!-- exomem-origin withheld-input-reference\nsecond line -->\n\n"
+    target = _linked(vault, "site-notes")
+    lead = _page(vault, "alignment-visit", body=f"{carrier}{LEAD_BODY}\n{_unit('supports', target, 'Agreed on site.')}")
+    _warm_resolver(monkeypatch)
+    [link] = _lead(_discover(vault, monkeypatch), lead)["links"]
+    assert link["why"] == "supports (outbound): Agreed on site."
+
+
 def test_one_statement_keeps_the_whole_reason_and_needs_no_mark(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     [link] = _press_links(vault, monkeypatch, ("p73", "m12", BENCH))
     assert link["why"] == f"refines (inbound): {BENCH}"

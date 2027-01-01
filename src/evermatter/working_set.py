@@ -2473,7 +2473,14 @@ def read_connections(
         page = find_corpus.CACHE.get(Path(vault_root) / rel, Path(vault_root))
         if page is None:
             return None
-        return egress.prose_for_caller(Path(vault_root), str(page.body or ""), owner_path=rel)
+        body = str(page.body or "")
+        prose = egress.prose_for_caller(Path(vault_root), body, owner_path=rel)
+        if prose != body:
+            unnumbered.add(rel)
+        return prose
+
+    #: The pages whose prose lacks a carrier: the line of a unit's row is counted in the whole body, so it finds none there.
+    unnumbered: set[str] = set()
 
     def _reason(seed: str, connection: Connection) -> str:
         bare = f"{connection.relation} ({connection.direction})"
@@ -2489,12 +2496,14 @@ def read_connections(
         try:
             authoring_body = _body(authoring_rel)
             lede_body = authoring_body if authoring_rel == connection.target_path else _body(connection.target_path)
+            more = [(*edge, *ends(edge[1]), _body(ends(edge[1])[0])) for edge in connection.more]
             return _connection_why(
                 Path(vault_root), relation=connection.relation, direction=connection.direction,
                 authoring_rel=authoring_rel, target_rel=target_rel,
                 authoring_body=authoring_body, lede_body=lede_body,
-                resolver=resolver, seen=_seen, sees_all=visible is None, row=connection.row,
-                more=[(*edge, *ends(edge[1]), _body(ends(edge[1])[0])) for edge in connection.more],
+                resolver=resolver, seen=_seen, sees_all=visible is None,
+                row=None if authoring_rel in unnumbered else connection.row,
+                more=[edge for edge in more if edge[3] not in unnumbered],
             )
         except egress.ReaderViewUnavailable:
             raise
