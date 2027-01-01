@@ -398,6 +398,36 @@ def test_a_vault_without_a_fence_of_its_own_embeds_nothing(clean):
     assert not embedded_lease.shares_lease()
 
 
+def test_a_lease_database_that_serves_several_vaults_answers_for_the_right_one(clean, monkeypatch):
+    """Defect: an owner who ran one coordinator over this database for a second vault, as the deployment guide
+    allows, could open neither: every process refused a database with more than one fence."""
+    own = _new_vault(clean)
+    database = embedded_lease.database_path(clean)
+    with closing(sqlite3.connect(database)) as store, store:
+        columns = [row[1] for row in store.execute("PRAGMA table_info(lease_collection_store_fences)")]
+        others = ", ".join(name for name in columns if name != "vault_id")
+        store.execute(f"INSERT INTO lease_collection_store_fences (vault_id, {others}) "
+                      f"SELECT 'the-second', {others} FROM lease_collection_store_fences")
+    assert embedded_lease.fenced_vaults(database) == sorted([own, "the-second"])
+
+    # The vault's own process needs no setting, and no setting makes it answer for the other vault.
+    assert embedded_lease.fenced_vault(database) == own
+    assert embedded_lease.fenced_vault(database, configured="the-second") == own
+    assert embedded_lease.embed_local(clean)
+    assert os.environ["EVERMATTER_WRITER_LEASE_VAULT_ID"] == own
+    embedded_lease.reset_local_for_tests()
+
+    # A database that does not say whose it is, as a shared coordinator's own: the settings decide.
+    monkeypatch.setattr(embedded_lease, "own_vault", lambda _database: None)
+    assert embedded_lease.fenced_vault(database, configured="the-second") == "the-second"
+    for configured in ("a-third", None):
+        with pytest.raises(CollectionStoreError) as refused:
+            embedded_lease.fenced_vault(database, configured=configured)
+        assert refused.value.code == embedded_lease.OTHER_AUTHORITY
+        assert own in str(refused.value) and "the-second" in str(refused.value)
+        assert configured is None or configured in str(refused.value)
+
+
 @pytest.mark.parametrize("ambiguous", [False, True])
 def test_an_unreadable_or_ambiguous_fence_cannot_start_a_second_authority(clean, monkeypatch, ambiguous):
     clean.mkdir()
