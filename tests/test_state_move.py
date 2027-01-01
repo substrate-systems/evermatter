@@ -13,6 +13,7 @@ import importlib.util
 import os
 import plistlib
 import pwd
+import re
 import shutil
 import signal
 import stat
@@ -2279,3 +2280,110 @@ exit 0
     assert actions == ["bootout", "bootstrap", "kickstart"]
     payload = plistlib.loads(plist.read_bytes())
     assert payload["EnvironmentVariables"]["EVERMATTER_STATE_ROOT"] == str(machine.new()["state"])
+
+
+def _helper_folder(machine: Machine) -> dict[str, str]:
+    """What the Cloud upload and download helper keeps under the new name, before any move."""
+    folder = machine.home / ".evermatter"
+    (folder / "originals").mkdir(parents=True, mode=0o700)
+    files = {"upload-block-a1b2.sh": "#!/bin/sh\n", "originals/0f": "downloaded bytes"}
+    for name, text in files.items():
+        (folder / name).write_text(text, encoding="utf-8")
+    return files
+
+
+def _kept(folder: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        assert (folder / name).read_text(encoding="utf-8") == text
+
+
+def test_the_helpers_own_folder_under_the_new_name_does_not_block_the_move(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The Cloud upload helper makes `~/.evermatter` on a machine that still runs from `~/.exomem`."""
+    _install_old_layout(machine)
+    files = _helper_folder(machine)
+
+    assert cli.main(["move-state"]) == 0
+    capsys.readouterr()
+    assert _readers() == machine.new()
+    assert mode.config_path().read_text(encoding="utf-8") == '{"mode": "quiet"}'
+    _kept(machine.home / ".evermatter", files)
+    assert machine_paths.links_to(machine.home / ".exomem", machine.home / ".evermatter")
+
+
+def test_undo_and_a_second_move_keep_the_helpers_files(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A helper may add its files after a move; that stops neither the way back nor the next move."""
+    _install_old_layout(machine)
+    assert cli.main(["move-state"]) == 0
+    files = _helper_folder(machine)
+
+    assert cli.main(["move-state", "--undo"]) == 0
+    assert _readers() == machine.old()
+    _kept(machine.home / ".evermatter", files)
+    assert cli.main(["move-state"]) == 0
+    capsys.readouterr()
+    assert _readers() == machine.new()
+    _kept(machine.home / ".evermatter", files)
+
+
+@pytest.mark.parametrize("name", ["config.json", "notes.txt"])
+def test_anything_but_the_helpers_files_under_the_new_name_still_conflicts(
+    machine: Machine, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    _install_old_layout(machine)
+    files = _helper_folder(machine)
+    (machine.home / ".evermatter" / name).write_text('{"mode": "normal"}', encoding="utf-8")
+
+    assert cli.main(["move-state"]) == 2
+    assert "Keep the one you need" in capsys.readouterr().err
+    assert _readers() == machine.old()
+    _kept(machine.home / ".evermatter", files)
+    assert not (machine.home / ".exomem" / "originals").exists()
+
+
+def test_a_helper_file_name_in_both_folders_still_conflicts(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _install_old_layout(machine)
+    files = _helper_folder(machine)
+    (machine.home / ".exomem" / "originals").mkdir()
+
+    assert cli.main(["move-state"]) == 2
+    assert "Keep the one you need" in capsys.readouterr().err
+    assert _readers() == machine.old()
+    _kept(machine.home / ".evermatter", files)
+
+
+def test_a_move_that_is_put_back_returns_the_helpers_files_to_the_new_name(machine: Machine) -> None:
+    _install_old_layout(machine)
+    files = _helper_folder(machine)
+    moves = state_move.plan()
+    statuses = {move.key: state_move.classify(move) for move in moves}
+
+    assert statuses["mode-config"] == state_move.MOVE
+
+    outcome = state_move._transact(moves, statuses, lambda: "the service setting could not be changed")
+
+    assert not outcome.left_moved and outcome.failure
+    assert _readers() == machine.old()
+    _kept(machine.home / ".evermatter", files)
+    assert sorted(os.listdir(machine.home / ".exomem")) == ["config.json"]
+
+
+def test_every_file_the_upload_helper_keeps_in_its_folder_is_known_to_the_move(tmp_path: Path) -> None:
+    """A name the helper adds and the move does not know would block the move again."""
+    block = (
+        Path(state_move.__file__).parent / "_scaffold" / "_Schema" / "references" / "upload-block.md"
+    ).read_text(encoding="utf-8")
+    files = {name.replace("@@UPLOAD_BLOCK_NAME@@", "a1b2") for name in re.findall(r'\$HOME/\.evermatter/([\w@.-]+)', block)}
+    folders = set(re.findall(r'enter "\$HOME/\.evermatter" ([\w.-]+)', block))
+    assert files and folders
+    for name in folders:
+        (tmp_path / name).mkdir()
+    for name in files - folders:
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    with os.scandir(tmp_path) as entries:
+        assert [entry.name for entry in entries if not state_move._is_helper_file(entry)] == []
