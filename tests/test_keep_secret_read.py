@@ -278,6 +278,26 @@ def test_a_search_leads_to_the_page_and_shows_no_text_of_it(vault, mcp):
         assert tool != "search_memory" or page_ref(vault, rel_path) in json.dumps(reply)
 
 
+@pytest.mark.parametrize("before, after", [
+    ("title: Harbour locker\n", "title: Harbour locker: north pier\n"),
+    ("title: Harbour locker\n", "title: Harbour locker\nupdated: 2027-02-31\n"),
+    ("\n---\n", "\n"),
+])
+def test_a_typing_error_in_the_front_matter_does_not_open_the_text(vault, mcp, before, after):
+    # Failure caught: a reader took front matter that it could not read as empty, and the page lost its mark.
+    rel_path = saved_path(vault, call(mcp, "save_source", SAVE))
+    page = vault / rel_path
+    text = page.read_text(encoding="utf-8")
+    assert before in text
+    page.write_text(text.replace(before, after, 1), encoding="utf-8")
+
+    for app in ("Claude", "ChatGPT"):
+        reply, _text = read_page(mcp, {"page": rel_path}, app=app)
+        assert app == "Claude" or not shows(reply)
+    for tool, arguments in (("search_memory", {"query": "oystercatcher door word"}), ("recall_context", {"turn": TEXT[:40]})):
+        assert not shows(call(mcp, tool, arguments)), tool
+
+
 @pytest.mark.parametrize("app", ["ChatGPT", "openai-mcp"])
 def test_chatgpt_reads_the_title_and_no_text(vault, mcp, app):
     rel_path = saved_path(vault, call(mcp, "save_source", SAVE))
