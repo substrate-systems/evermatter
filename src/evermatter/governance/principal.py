@@ -424,7 +424,13 @@ def remote_owner_binding(
 
 
 def _verified_access_token() -> object | None:
-    """The live request's verified access token, or None. Never reads headers."""
+    """The live request's verified access token, or None. Never reads headers.
+
+    A process that imported neither FastMCP nor the MCP SDK, such as a CLI command, serves no request, so it
+    does not import them to find that out.
+    """
+    if "fastmcp" not in sys.modules and "mcp" not in sys.modules:
+        return None
     try:
         from fastmcp.server.dependencies import get_access_token
     except ImportError:  # pragma: no cover - fastmcp is a hard dependency
