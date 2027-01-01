@@ -17,7 +17,7 @@ import pytest
 import record_fixtures
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from read_door_service import HEADERS, free_port, make_release, result_of
+from read_door_service import HEADERS, free_ports, make_release, result_of
 from test_cloud_upload_bridge import CELL_ID, LOGIN_A, TOKEN, _mcp_origin
 from test_read_engine import built_engine  # noqa: F401
 
@@ -80,9 +80,7 @@ class Cell:
 
     @contextmanager
     def serving(self, setting: str | None, *, pages="on", records="on", expect_child=True):
-        port, health = free_port(), free_port()
-        while port == health:
-            health = free_port()
+        port, health = free_ports()
         self.url = f"http://127.0.0.1:{port}"
         self.health = f"http://127.0.0.1:{health}/health/ready"
         env = {**self.env, cloud_cell.CLOUD_HEALTH_PORT_ENV: str(health)}
