@@ -670,7 +670,9 @@ CALLS[EDIT] = {
         reworded("Linked pier", "tide log", "log", "args_unported"),
         reworded("Linked pier", f"Stands beside `[[{TIDE}]]`", f"Stands beside [[{TIDE}]]"),
         reworded("Linked pier", f"See [[{TIDE}]], [[Dockside memo]] and [[No such page]] and [[Lost bell]].", "See nothing."),
+        # Python saves it and says that the page links to nothing now.
         reworded("Linked pier", f"Stands beside [[{TIDE}]].", "Stands alone.", "page_unported", unlinked_reason=None),
+        reworded("Linked pier", "Stands alone.", f"Stands beside [[{TIDE}]]."),
         reworded("Linked pier", "Stands beside", "Stood beside", unlinked_reason=None),
     ],
     # No caller reads the title of a source that a correction replaced, so a link to it reads as it is stored.
@@ -699,6 +701,7 @@ CALLS[EDIT] = {
         reworded("Left pier", "Seen", "Heard", unlinked_reason=None),
         reworded("Left pier", "the pier", f"the pier near [[{TIDE}]]"),
         reworded("Left pier", f" near [[{TIDE}]]", "", "page_unported", unlinked_reason=None),
+        reworded("Left pier", "the pier", f"the pier near [[{TIDE}]]"),
         reworded("Left pier", f" near [[{TIDE}]]", ""),
         reworded("Left pier", "Heard", "Seen", unlinked_reason=None),
         reworded("Left pier", "the pier", f"the pier near [[{TIDE}]]"),
