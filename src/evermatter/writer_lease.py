@@ -14337,6 +14337,7 @@ def serve_vault_collection_store(manager: LeaseManager) -> None:
         from .vault_store import folder_side
 
         root = resolve_vault()
+        embedded_lease.require_one_authority(root)
         store_runtime.serve(root, manager)
         if embedded_lease.shares_lease():
             manager._folder_side = folder_side.of(root, service=True)

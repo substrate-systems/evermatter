@@ -26,7 +26,7 @@ from pathlib import Path
 
 from .. import embedded_lease
 from ..cli_ops import OpError
-from ..collection_store import admission, connection
+from ..collection_store import admission, connection, custody
 from . import marker, mode
 
 log = logging.getLogger(__name__)
@@ -182,7 +182,9 @@ def apply_route(vault_root: Path, *, claim: str, why: str) -> dict:
     if embedded_lease.local_install() and not connection.store_path(root).is_file():
         # No process guards a store of this root yet, so the vault gets a coordinator of its own, as from `init`. A
         # root that has a store and no such coordinator belongs to a configured one: the route below asks for it.
-        embedded_lease.embed_local(root, operator=True, create=True)
+        seen = marker.view(root)
+        _require_releasable(seen.here, seen.replica, claim.strip())
+        _create_lease_database(root)
     result = admission.store_mode_route(
         root,
         "store-mode release",
@@ -211,10 +213,22 @@ def apply_route(vault_root: Path, *, claim: str, why: str) -> dict:
     }
 
 
+def _create_lease_database(root: Path) -> None:
+    """Make the vault's own lease database and serve it, unless its state directory is on a drive that computers share."""
+    mount = custody.network_state(root)
+    if mount is not None:
+        raise OpError(
+            "VAULT_STORE_RELEASE_NETWORK_DRIVE",
+            f"the saved state of this vault is on the network drive {mount}, where two computers can open one store",
+            "Set EVERMATTER_STATE_ROOT to a directory on a local drive and run this command again. Nothing was changed.",
+        )
+    embedded_lease.embed_local(root, operator=True, create=True)
+
+
 def _make_coordinator(root: Path, *, claim: str, why: str) -> dict:
     """Give a vault that has none its own coordinator, and continue its store under it."""
     _refuse_if_open(root)
-    embedded_lease.embed_local(root, operator=True, create=True)
+    _create_lease_database(root)
     if connection.store_path(root).is_file():
         preview = admission.adopt_local_route(root)
         admission.adopt_local_route(root, why=why, preview_id=preview["preview_id"])

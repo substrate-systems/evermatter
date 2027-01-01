@@ -3719,6 +3719,7 @@ def _lease_main(argv: list[str]) -> int:
 
     from . import embedded_lease, writer_lease
 
+    embedded_lease.drop_inherited()  # a shell that an open Evermatter started carries that process's lease
     try:
         config = writer_lease.LeaseConfig.from_env()
     except ValueError as exc:

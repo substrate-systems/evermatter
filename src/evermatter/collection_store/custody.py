@@ -28,7 +28,8 @@ SYNC_ROOTS_ENV = "EVERMATTER_COLLECTION_STORE_SYNC_ROOTS"
 # configuration (for example a home-directory ``.dropbox`` directory) is not a root.
 _WINDOWS_FILESYSTEMS = frozenset({"9p", "drvfs"})
 # Another computer can mount these too. SQLite's write-ahead log is shared memory, so two computers must not open one store.
-_NETWORK_FILESYSTEMS = frozenset({"nfs", "nfs4", "cifs", "smb3", "fuse.sshfs", "ceph", "fuse.ceph", "fuse.glusterfs", "afs"})
+_NETWORK_FILESYSTEMS = frozenset({"nfs", "nfs4", "cifs", "smb3", "fuse.sshfs", "ceph", "fuse.ceph", "fuse.glusterfs", "afs",
+                                  "lustre", "virtiofs", "vboxsf", "fuse.vmhgfs-fuse"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +106,11 @@ def _network_mount(path: Path) -> Path | None:
     # The last of the deepest mounts is the one that the path is on: a later mount hides an earlier one.
     mount, kind = max(reversed(holding), key=lambda entry: len(entry[0].parts), default=(None, ""))
     return mount if kind in _NETWORK_FILESYSTEMS else None  # nosemgrep: ep-lexical-intent -- /proc/self/mounts fstype tokens are kernel names.
+
+
+def network_state(vault_root) -> Path | None:
+    """The network mount that holds the vault's state directory, or None."""
+    return _network_mount(_resolved(state_paths.vault_state_dir(Path(vault_root))))
 
 
 def _windows_sync_folder(path: Path, mounts: list[Path] | None, evidence) -> str | None:

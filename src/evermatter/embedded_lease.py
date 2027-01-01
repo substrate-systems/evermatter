@@ -296,7 +296,7 @@ def local_install() -> bool:
         return True
     if not _may_embed_local():
         return False
-    _drop_inherited()
+    drop_inherited()
     return not _names_a_coordinator()
 
 
@@ -308,7 +308,7 @@ def _may_embed_local() -> bool:
                 or capability.vault_store_migration_platform_refusal() is not None)
 
 
-def _drop_inherited() -> None:
+def drop_inherited() -> None:
     if (owner := os.environ.get(_EMBEDDED_BY)) is not None and owner != str(os.getpid()):
         _forget_lease_authority()
 
@@ -342,7 +342,7 @@ def embed_local(vault_root: Path, *, operator: bool = False, create: bool = Fals
                     or os.environ.get("EVERMATTER_WRITER_LEASE_REPLICA_ID") != _LOCAL.replica_id):
                 raise _refusal(OTHER_AUTHORITY, "The lease settings changed while the vault was open. Restart Evermatter.")
             return True
-        _drop_inherited()
+        drop_inherited()
         if _names_a_coordinator():
             _require_same_authority(database)
             return False
@@ -420,8 +420,17 @@ def require_free_for_new_vault(vault_root: Path) -> None:
         raise OpError(
             OTHER_VAULT, "This Evermatter process already has another vault open, so it cannot create one.",
             "Restart Evermatter, then create the new vault.")
-    if fenced_vault(database) is not None and (
-            fenced_vaults(database) or connection.store_path(vault_root).exists()):
+    left = connection.store_path(vault_root).exists()
+    if fenced_vault(database) is None:
+        if not left:
+            return
+        # A configured coordinator guards that store. A database made here would be a second one over it.
+        raise OpError(
+            LEFTOVER_STORE, "An earlier vault in this folder left its saved records in Evermatter's store, and this "
+            "terminal does not have that vault's lease settings.",
+            "To open that vault again, bring its folder back and use its lease settings. Otherwise choose another "
+            f"folder for the new vault, or first stop its service and move {database.parent} away, which holds those records.")
+    if left or fenced_vaults(database):
         raise OpError(
             LEFTOVER_STORE, "An earlier vault in this folder left its saved pages in Evermatter's store.",
             "If you moved or renamed that vault's folder, open it in its new place first with "
@@ -484,6 +493,15 @@ def _refusal(code: str, reason: str) -> Exception:
     from .collection_store.connection import CollectionStoreError
 
     return CollectionStoreError(code, reason)
+
+
+def require_one_authority(vault_root: Path) -> None:
+    """Ask again, when a service is about to serve the store, whether its configured coordinator is the vault's only one.
+
+    The service asked when it started. An owner's `store-mode release` may have made the vault's own lease database since.
+    """
+    if _LOCAL is None and _names_a_coordinator():
+        _require_same_authority(database_path(vault_root))
 
 
 def _require_same_authority(database: Path) -> None:

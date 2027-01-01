@@ -29,12 +29,13 @@ from test_setup_wizard import Recorder, _setup
 from evermatter import __main__ as cli
 from evermatter import adoption_run, embedded_lease, server_runtime, state_paths, writer_lease
 from evermatter.cli_ops import OpError
-from evermatter.collection_store import capability
+from evermatter.collection_store import capability, custody
+from evermatter.collection_store import runtime as store_runtime
 from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.governance.principal import library_scope
 from evermatter.init import init_vault
 from evermatter.lease_coordinator import start_embedded
-from evermatter.vault_store import availability, default_migration, mode
+from evermatter.vault_store import availability, default_migration, mode, release, rollback
 
 OPERATOR = "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN"
 # Creating a store vault commits its schema step by step, which a busy disk makes slow.
@@ -605,6 +606,74 @@ def test_init_refuses_a_folder_whose_earlier_vault_left_its_store(clean, tmp_pat
     state.rename(state.with_name("kept-by-the-owner"))
     assert cli._init_main(["--vault", str(clean)]) == 0
     assert mode.store_mode_active(clean)
+
+
+def test_init_makes_no_second_coordinator_over_a_store_that_a_configured_one_guards(clean, tmp_path, capsys):
+    """Defect: with no lease database beside that store, init made one. The configured coordinator and the new one
+    then each granted the lease of one store, and the new vault answered with the records of the deleted one."""
+    _new_vault(clean)
+    with library_scope():  # on files again, so the store holds only its records
+        rollback.apply_route(clean, export_to=tmp_path / "export", why="back to files")
+    embedded_lease.reset_local_for_tests()
+    database = embedded_lease.database_path(clean)
+    for file in database.parent.glob(f"{database.name}*"):
+        file.unlink()
+    shutil.rmtree(clean)
+    capsys.readouterr()
+
+    assert cli._init_main(["--vault", str(clean)]) == 1
+
+    said = capsys.readouterr().err
+    assert "lease settings" in said and str(database.parent) in said
+    assert not database.exists() and not clean.exists()
+
+
+def test_a_refused_release_leaves_no_lease_database(clean, monkeypatch):
+    """Defect: a wrong claim id was refused after the database was made, and the vault's configured coordinator was
+    refused from then on."""
+    monkeypatch.setenv("EVERMATTER_KEEP_VAULT_IN_FILES", "1")
+    assert cli._init_main(["--vault", str(clean)]) == 0
+
+    with library_scope(), pytest.raises(OpError) as caught:
+        release.apply_route(clean, claim="no-such-claim", why="a typing mistake")
+
+    assert caught.value.code == "VAULT_STORE_RELEASE_NOTHING_HELD"
+    assert not embedded_lease.database_path(clean).exists()
+
+
+def test_a_release_makes_no_lease_database_on_a_network_drive(clean, monkeypatch):
+    """Prevents: two computers that mount one home and each get the lease of one store."""
+    monkeypatch.setattr(custody, "_network_mount", lambda path: Path("/home"))
+
+    with pytest.raises(OpError) as caught:
+        release._create_lease_database(clean)
+
+    assert caught.value.code == "VAULT_STORE_RELEASE_NETWORK_DRIVE"
+    assert not embedded_lease.database_path(clean).exists()
+
+
+def test_a_service_asks_for_its_authority_again_before_it_serves_the_store(clean, monkeypatch):
+    """Prevents: a release, in the seconds of a service's start, that gives the store a second coordinator."""
+    _new_vault(clean)
+    embedded_lease.reset_local_for_tests()
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(clean))
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:9")
+    served = []
+    monkeypatch.setattr(store_runtime, "serve", lambda *args: served.append(args))
+
+    writer_lease.serve_vault_collection_store(None)
+
+    assert served == []
+
+
+def test_the_lease_command_drops_the_lease_of_the_process_that_started_its_shell(clean, monkeypatch, capsys):
+    """Prevents: `lease release` in such a shell that gives up the lease of an open chat."""
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_EMBEDDED_BY", "1")
+
+    cli._lease_main(["status"])
+
+    assert "EVERMATTER_WRITER_LEASE_URL" not in os.environ
 
 
 #: Each ends `init` as a power cut does, at the named step.

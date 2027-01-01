@@ -190,7 +190,7 @@ On Linux, the commands that create a vault for a person SHALL create it in store
 
 - **WHEN** a creating command cannot put the new vault in store mode, or runs on another platform than Linux without a configured coordinator
 - **THEN** it creates the vault on files and says so in one sentence with the reason
-- **AND** where a deleted vault left its store behind for that folder, it creates nothing and says so
+- **AND** where a deleted vault left its store behind for that folder, it creates nothing and says so, whichever coordinator guards that store
 
 #### Scenario: Another coordinator is configured later
 
@@ -242,7 +242,7 @@ The coordinator database SHALL record the folder that the vault was last opened 
 
 ### Requirement: A new vault that stays on files gets no coordinator
 
-`init` SHALL ask every reason to keep a new vault on files before it makes a lease database: the owner's setting, a sync tool on the folder, and saved state on a network drive. The container images other than the Cloud image SHALL set the owner's setting, because their home goes away with the container.
+`init` SHALL ask every reason to keep a new vault on files before it makes a lease database: the owner's setting, a sync tool on the folder, and saved state on a network drive. The container images other than the Cloud image SHALL set the owner's setting, because their home goes away with the container. `store-mode release` SHALL make a lease database only after it has found the named claim, and never where the saved state is on a network drive.
 
 #### Scenario: The owner configures a coordinator later
 
