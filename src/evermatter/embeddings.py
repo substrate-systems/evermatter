@@ -2737,6 +2737,7 @@ def parent_rows_from_source(
     preparation: Any,
     reuse_from: Sequence[str] = (),
     statements_only: bool = False,
+    reuse_current: bool = True,
     before_topics: Callable[[], None] | None = None,
 ) -> ParentRows:
     """The chunk and unit vectors of a parent whose exact bytes the caller already holds.
@@ -2771,7 +2772,7 @@ def parent_rows_from_source(
     # Only the vectors that `check_projections` has just reserved are read, so no length of page is left out.
     stored_chunks: dict[str, np.ndarray] = {}
     stored_units: dict[str, np.ndarray] = {}
-    for path in (rel_path, *reuse_from):
+    for path in ((rel_path, *reuse_from) if reuse_current else reuse_from):
         # A text has one vector, so which path it came from does not matter, and a found text is not read again.
         found_chunks, found_units = _stored_text_vectors(
             index, path,

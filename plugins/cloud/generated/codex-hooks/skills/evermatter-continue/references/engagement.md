@@ -242,10 +242,10 @@ already persist there and need no adoption.
    or proof-bearing output is Evidence.
 2. Give each hand-over its own key, such as the file name plus a version. A later revision takes a
    new key. Reuse a key only to retry the same bytes.
-3. With a file handle, call `save_source(..., files=[file], options={"adoption": {...}})` or
+3. For a file attached to the chat, call `save_source(..., files=[file], options={"adoption": {...}})` or
    `save_evidence(..., files=[file], options={"adoption": {...}})`. Name the handle you hand over as
    the selected file.
-4. With no handle, follow [tools](tools.md#keep-a-file-that-has-no-file-handle). A prepared handoff is
+4. For another file, follow [tools](tools.md#keep-a-file-that-has-no-file-handle). A prepared handoff is
    non-committing: a token or a description is not a saved artifact.
 
 The service stores the same bytes once and tells you when it already holds them.
