@@ -2,14 +2,14 @@
 
 ### Requirement: A Record Key Is Refused Before The Write Is Admitted
 
-edit_record and edit_plan_item SHALL refuse a `record` or `plan_item` value shaped like a record key or another memory id, any UUID-form value, before the write is queued. The refusal SHALL say that nothing was saved. Where the caller may read a row with that key, and the read ends in time, it SHALL name the row's current id. Otherwise it SHALL say that the value looks like a key and that the row `id` is needed, and not whether a row has it. It SHALL refuse no other string.
+edit_record and edit_plan_item SHALL refuse a `record` or `plan_item` in the form of a UUID, as a record key and a memory id have, before the write is queued, unless the Records rule for an edit by key applies it. The refusal SHALL say that nothing was saved. Where the caller may read that row in time, it SHALL name the row's current id. Otherwise it SHALL say that the value looks like a key and ask for the row `id`, without saying whether a row has it. It SHALL refuse no other string.
 
 #### Scenario: The record key is refused at once while the store is busy
-- **WHEN** a client calls edit_record with a row's record key while writes are being queued
+- **WHEN** a client calls edit_record with a row's record key and a field that changed since the row was added, while writes are being queued
 - **THEN** the call is refused before queueing, the refusal names the row's current id, and no save is queued
 
 #### Scenario: A key and another mistake in one call
-- **WHEN** a client calls edit_record with a record key and a value of the wrong type
+- **WHEN** a client calls edit_plan_item with a plan item's key and a value of the wrong type
 - **THEN** the call is refused for the key, and the wrong value may be refused only on the next try
 
 #### Scenario: The key check does not refuse a well-formed row id

@@ -219,7 +219,9 @@ def test_a_cut_value_is_read_before_the_edit_is_sent_again(served, service, monk
 def test_an_empty_field_is_shown_as_empty_and_needs_no_read(served, service, monkeypatch) -> None:  # noqa: F811
     async def run(client):
         first = await _tool(client, "add_record", {**EDIT, "item": {"title": "Panel shipment"}})
-        moved = await _tool(client, "edit_record", {**EDIT, "record": first["id"], "changes": {"title": "Panels"}})
+        filled = await _tool(client, "edit_record", {**EDIT, "record": first["id"], "changes": {"title": "Panels", "count": 1}})
+        moved = await _tool(client, "edit_record", {
+            **EDIT, "record": filled["id"], "changes": {}, "options": {"delete_fields": ["count"]}})
         key = (await _row(client, "Panels"))["record_id"]
         by_key = await _tool(client, "edit_record", {**EDIT, "record": key, "changes": {"count": 2}})
         error = _refused(by_key, "ITEM_ID_IS_KEY", {"count": None}, moved["id"])
@@ -276,7 +278,7 @@ def test_a_key_that_no_row_of_the_collection_has_names_no_id_and_no_value(served
                 for key in (NOBODY, CID)]
 
     for error in _serve(run, monkeypatch, service):
-        assert error["code"] == "ITEM_ID_IS_KEY" and "current_values" not in error, error
+        assert error["code"] == "ITEM_NOT_FOUND" and "current_values" not in error, error
         assert "Nothing was saved" in error["message"] or error["message"].startswith("Not saved:"), error
 
 
@@ -307,6 +309,14 @@ def test_a_refused_edit_does_not_wait_behind_an_open_save(served, service, monke
     _serve(run, monkeypatch, service)
 
 
+def _change(store, key, body=None, **changes) -> None:  # noqa: F811
+    """Write the fields once more since the row was added, so that an edit of them by key is refused."""
+    _, version = store.current_guards(CID, key)
+    fields_admission.tool(store, "record_memory", action="update", collection=CID,
+                          item_id=page_ids.part_id(key, version), changes=changes, why="move it",
+                          **({} if body is None else {"body": body}))
+
+
 def _refusal(store, who, item_id, changes) -> OpError:  # noqa: F811
     with pytest.raises(OpError) as refused:
         fields_admission.tool(store, "record_memory", who=who, action="update", collection=CID, item_id=item_id,
@@ -329,7 +339,7 @@ def test_a_hidden_row_reads_as_no_row(store, tmp_path, monkeypatch) -> None:  # 
         client_binding=ClientBinding("urn:fixture:issuer", "configured-client"),
         origin_session=OriginSessionBinding("fixture-session", "fixture-generation", "fixture-audience"))
 
-    assert _refusal(store, limited, KEY, {"title": "x"}).details["current_values"] == {"title": "Allowed"}
+    assert _refusal(store, limited, KEY, {"title": "x"}).code == "COLLECTION_CONNECTOR_LIMITED"
     for hidden, absent in ((OTHER, NOBODY), (page_ids.part_id(OTHER, "x"), page_ids.part_id(NOBODY, "x"))):
         seen, unseen = (_refusal(store, limited, item_id, {"title": "x"}) for item_id in (hidden, absent))
         assert "current_values" not in seen.details and "Protected" not in str(seen)
@@ -340,6 +350,8 @@ def test_a_hidden_row_reads_as_no_row(store, tmp_path, monkeypatch) -> None:  # 
 def test_a_hidden_field_reads_like_a_field_that_no_row_has(store) -> None:  # noqa: F811
     """A field the caller may not see reads like a field that no row has."""
     fields_admission.create(store)
+    _change(store, KEY, count=7, label="first-place")
+    _change(store, KEY, count=1, label="invented-place")
     owner = _refusal(store, fields_admission.OWNER, KEY, {"count": 5, "label": "elsewhere"})
     assert owner.details["current_values"] == {"count": 1, "label": "invented-place"}
 
@@ -362,7 +374,8 @@ def test_a_hidden_field_reads_like_a_field_that_no_row_has(store) -> None:  # no
 
 def test_a_long_value_is_cut_with_a_mark_that_says_so(store) -> None:  # noqa: F811
     create(store)
-    store.append_record(CID, item={"title": "long " * 200, "count": 1}, item_key=KEY, why="capture")
+    store.append_record(CID, item={"title": "First", "count": 1}, item_key=KEY, why="capture")
+    _change(store, KEY, title="long " * 200)
     values = _refusal(store, fields_admission.OWNER, KEY, {"title": "Short", "count": 2}).details["current_values"]
     assert values["count"] == 1
     assert values["title"].startswith("long long") and "[cut: 300 of 1000 characters]" in values["title"]
@@ -374,6 +387,7 @@ def test_a_store_that_is_busy_for_a_moment_is_asked_again(store, monkeypatch) ->
     create(store)
     fields_admission.tool(store, "record_memory", action="append", collection=CID, item={"title": "One", "count": 1},
                           item_key=KEY, why="add it")
+    _change(store, KEY, count=5)
     reads, read = [], write_intake_guard.current_row
 
     def busy_at_first(*arguments):
@@ -384,12 +398,13 @@ def test_a_store_that_is_busy_for_a_moment_is_asked_again(store, monkeypatch) ->
 
     monkeypatch.setattr(write_intake_guard, "current_row", busy_at_first)
     refused = _refusal(store, fields_admission.OWNER, KEY, {"count": 2})
-    assert refused.details["current_values"] == {"count": 1}
+    assert refused.details["current_values"] == {"count": 5}
 
 
 def test_a_row_that_cannot_be_read_leaves_the_refusal_as_it_was(store, monkeypatch) -> None:  # noqa: F811
     create(store)
-    store.append_record(CID, item={"title": "Allowed"}, item_key=KEY, why="capture")
+    store.append_record(CID, item={"title": "First"}, item_key=KEY, why="capture")
+    _change(store, KEY, title="Allowed", body="Theirs.\n")
 
     def unreadable(*_args, **_kwargs):
         raise OSError("the row cannot be read")
@@ -401,7 +416,7 @@ def test_a_row_that_cannot_be_read_leaves_the_refusal_as_it_was(store, monkeypat
         fields_admission.tool(store, "record_memory", action="update", collection=CID, item_id=KEY, body="Mine.\n",
                               why="try")
     assert "Read the row's text too" in text.value.remediation and "send it again" not in str(text.value)
-    assert "row_id" in refused.message
+    assert refused.details["current_id"] in refused.message and "wrote title" in refused.message
 
 
 @pytest.mark.parametrize("form", ["store", "files"])

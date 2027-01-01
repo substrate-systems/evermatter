@@ -117,8 +117,8 @@ def test_a_withheld_row_id_is_refused_like_an_absent_one(store, tmp_path, monkey
                      "expected_container_hash": query["snapshot"]}
 
 
-def test_a_record_id_is_refused_as_one_only_for_a_row_the_caller_may_read(store, tmp_path, monkeypatch):
-    """`record_id` names a row but no version of it: a reader is told which id edits, anyone else hears no row."""
+def test_a_record_id_finds_only_a_row_that_the_caller_may_read(store, tmp_path, monkeypatch):
+    """`record_id` names a row: a key of a hidden row answers as a key that no row has."""
     create(store)
     store.append_record(CID, item={"title": "Allowed"}, item_key=KEY, why="capture")
     store.append_record(CID, item={"title": "Protected"}, item_key=OTHER, why="capture")
@@ -139,9 +139,7 @@ def test_a_record_id_is_refused_as_one_only_for_a_row_the_caller_may_read(store,
             record_memory(store.root, "update", collection=CID, item_id=record_id, changes={"title": "x"}, why="try")
         return error.value.code, error.value.details, str(error.value).replace(record_id, "<id>")
 
-    code, _details, message = refusal(KEY)
-    assert code == "ITEM_ID_IS_KEY"
-    assert "record_id" in message and "`id`" in message
+    assert refusal(KEY)[0] == "COLLECTION_CONNECTOR_LIMITED", "the row is found, and this connection edits no rows"
     assert refusal(OTHER) == refusal(nobody)
     assert refusal(OTHER)[0] == "ITEM_NOT_FOUND"
 
@@ -171,13 +169,33 @@ def test_a_row_named_as_json_text_of_its_key_and_version_is_edited_under_the_sta
     assert stale.value.code == "STALE_ITEM"
 
 
-def test_json_text_with_the_row_key_alone_gets_the_answer_of_the_bare_key(store):
-    """Text with no version names no version to guard an edit by, so it meets the key refusal."""
+@pytest.mark.parametrize("named", [KEY, json.dumps({"record_id": KEY})], ids=["key", "json"])
+def test_an_edit_by_key_applies_until_a_change_wrote_the_same_field(store, named):
+    """Defect (2027-01-01): an edit that named its row by key was refused also where no change could be lost. A key
+    stands for the version that added the row, so a field that moved since then still refuses."""
+    create(store)
+    store.append_record(CID, item={"title": "Allowed", "count": 1}, item_key=KEY, why="capture")
+    with request_scope(owner_principal()), preview_store(store.root, store.handle):
+        first = _update(store, named, changes={"count": 2})
+        second = _update(store, named, changes={"title": "Renamed"})
+        for arguments in ({"changes": {"count": 3}}, {"delete_fields": ["count"]}):
+            with pytest.raises(OpError) as refused:
+                _update(store, named, **arguments)
+            assert refused.value.code == "ITEM_ID_IS_KEY" and "count" in refused.value.details["moved_fields"]
+        after, current = _seen(store)
+
+    assert (after["title"], after["count"]) == ("Renamed", 2)
+    assert "applied_to_current" not in first, "the row still had the version that added it"
+    assert second["applied_to_current"]["applied_id"] == page_ids.part_id(KEY, first["after_item_hash"])
+    assert refused.value.details["current_id"] == current and current in refused.value.message
+
+
+def test_a_retract_by_key_is_still_refused(store):
     create(store)
     store.append_record(CID, item={"title": "Allowed"}, item_key=KEY, why="capture")
     with request_scope(owner_principal()), preview_store(store.root, store.handle):
         with pytest.raises(OpError) as refused:
-            _edit(store, json.dumps({"record_id": KEY}), "Renamed")
+            record_memory(store.root, "retract", collection=CID, item_id=KEY, why="a mistake")
     assert refused.value.code == "ITEM_ID_IS_KEY"
 
 

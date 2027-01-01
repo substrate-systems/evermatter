@@ -385,6 +385,22 @@ def test_imported_kept_content_and_missing_content_survive_a_native_correction(t
     assert store.inspect_collection(CID)["audit"] == assessment
 
 
+def test_a_key_edits_no_row_that_came_from_files(tmp_path, store):
+    """The store never saw such a row added, so it cannot tell what changed before it held the row."""
+    from evermatter.cli_ops import OpError
+    from evermatter.record_memory import record_memory
+
+    def edit():
+        with preview_store(store.root, store.handle), pytest.raises(OpError) as refused:
+            record_memory(store.root, "update", collection=CID, item_id=KEY, changes={"title": "Mine"}, why="rename")
+        return refused.value
+
+    _import_history(tmp_path, store)
+    assert edit().code == "ITEM_ID_IS_KEY"
+    _correct(store, 4)
+    assert edit().code == "ITEM_ID_IS_KEY"
+
+
 def test_rebaseline_acknowledges_only_an_imported_positive_gap_and_survives_later_writes(tmp_path, store):
     from evermatter.collection_store import connection
     from evermatter.collection_store.writer import CollectionWriter

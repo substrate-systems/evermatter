@@ -1,6 +1,7 @@
 """What a refused row save says about the row, so that the caller decides from what the row holds now.
 
-An edit is refused for the id it was given: a stale id, or the row's permanent key, which names no version. An add is
+An edit is refused for the id it was given: a stale id, or the row's permanent key, which names no version, where the
+edit writes what changed since the row was added. An add is
 refused when its key's row holds other data. The refusal then shows the row's values now in the fields concerned, and
 names the row's id now. It says "send it again" only when it shows whole everything that the edit would replace; for a
 part that it does not show, it gives the call that reads the row first. Nothing is written here.
@@ -79,8 +80,8 @@ def _add_to_edit(entries, error: OpError, vault_root: Path, arguments: Mapping[s
         reason, details = collection_refs.stale_row(item_id, row.id, moved, reread=False)
     else:
         label = collection_profiles.profile_for(custody.profile or "").item_id_property
-        reason, details = collection_refs.key_reason(item_id, label), {"current_id": row.id}
-        reason += f" The row now has id {row.id}."
+        reason, details = collection_refs.moved_since_added(
+            item_id, label, row.id, error.details.get("moved_fields") or ())
     if names:
         reason = _with(reason, "`current_values` holds what the row has now in the fields that you sent.")
         details["current_values"] = shown

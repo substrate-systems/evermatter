@@ -291,10 +291,11 @@ def record_memory(
 
         item_id = collection_refs.row_reference(item_id, profile="records")
         # A reader guards no write, so the id names its row at any version. The store holds an update to the version
-        # that a stale id names (`record_inputs.named_row`).
+        # that a stale id names, or that added the row whose key it is (`record_inputs.named_row`).
         try:
             bound = preview.bind_row(
-                vault_root, str(collection), item_id, stale_ok=reads_history or action == "update")
+                vault_root, str(collection), item_id, stale_ok=reads_history or action == "update",
+                key_ok=action == "update")
         except CollectionError as error:
             raise OpError(error.code, error.reason, collection_remediation(error),
                           details=_json_safe_details(error.details)) from error
@@ -2135,6 +2136,9 @@ def value_refusal(
         file_call = given
         if item_id is not None:
             if not served:
+                # A file collection keeps no versions, so no row's key can edit there, whatever the rows hold.
+                if (by_key := collection_refs.unbindable_row_refusal(item_id, profile="records")) is not None:
+                    return collection_refs.DeclaredValueError(by_key.code, by_key.message, by_key.remediation)
                 # The binder's own refusals, and every other refusal of the row's values, stay the replay's.
                 bound = collection_refs.file_row_binding(root, manifest, item_id, profile="records")
                 if bound is None:
@@ -2143,7 +2147,7 @@ def value_refusal(
                 del file_call["item_id"]
             else:
                 refused, bound = collection_refs.snapshot_row_refusal(
-                    root, selector, item_id, profile="records", stale_ok=True)
+                    root, selector, item_id, profile="records", stale_ok=True, key_ok=action == "update")
                 if refused is not None or bound is None:
                     return refused
                 call.update(bound)
@@ -2168,6 +2172,9 @@ def value_refusal(
             with named_row, record_inputs.declaring(declared) if declared is not None else nullcontext():
                 first = preview.row_save_refusal(root, "records", action, call, released_manifest=manifest)
         if first is None or first.code == collection_refs.ROW_STALE:
+            return first
+        if first.code == collection_refs.KEY_NAMED:
+            by_declaration = True  # What changed since the add stays changed, whatever an open save does.
             return first
         if declared is not None and first.code == sensitivity_classes.UNKNOWN_CODE:
             return _with_column_advice(first)  # As `_refuse_row_save` refuses it, before the field is declared.
@@ -2275,8 +2282,8 @@ def reference_refusal(arguments: Mapping[str, Any]) -> OpError | None:
     # A well-formed row id returns no refusal, and the held id below must still be checked.
     if arguments.get("item_id") is not None and (
         refusal := collection_refs.unbindable_row_refusal(arguments["item_id"], profile="records")
-    ) is not None:
-        return refusal
+    ) is not None and not (refusal.code == collection_refs.KEY_NAMED and arguments.get("action") == "update"):
+        return refusal  # Whether an update may name its row by key is the rows' to decide.
     if (held := arguments.get("held")) is not None:
         # The leaf's own check of the id, so a busy save refuses a short id now and not at its replay.
         try:

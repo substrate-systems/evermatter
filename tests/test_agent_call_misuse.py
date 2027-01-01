@@ -169,6 +169,9 @@ def test_a_record_key_is_refused_before_queueing_while_the_store_is_busy(served,
 
     async def run():
         async with Client(server_module.build_server(require_auth=False)) as client:
+            # The count changes after the row was added, so that its key cannot guard another edit of it.
+            first = await _tool(client, "edit_record", {**edit_record, "record": ROW, "changes": {"count": 2}})
+            assert first["outcome"] == "committed", first
             with _store_thread_held_with_intake_on(service, monkeypatch):
                 return {
                     "record key": await _tool(client, "edit_record", {**edit_record, "record": ROW}),

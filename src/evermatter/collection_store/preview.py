@@ -888,7 +888,7 @@ def _prover(vault_root: Path, writer, binding):
 
 
 def bind_row(
-    vault_root: Path, collection: str, item_id: str, *, stale_ok: bool = False,
+    vault_root: Path, collection: str, item_id: str, *, stale_ok: bool = False, key_ok: bool = False,
     profile: str = "records",
 ) -> dict[str, str] | None:
     """The `item_key` and guards a row id of `profile` stands for, bound by one key-and-version
@@ -897,7 +897,8 @@ def bind_row(
     It enters as a query of the collection would, so an absent or withheld collection or row
     refuses alike. None where the generic scan of the leaf's own query must answer: no served
     store, a collection the store does not own, or one the binder cannot read by key. `stale_ok`
-    binds an id whose version has moved on, for a reader that guards no write. A request that runs
+    binds an id whose version has moved on, for a reader that guards no write, and `key_ok` binds the row's own key,
+    for an update that the store holds to the version that added the row (`row_binding.named_version`). A request that runs
     beside the store thread binds in a unit of that thread, as its `dispatch` does.
     """
     from . import source_dependencies
@@ -907,7 +908,8 @@ def bind_row(
     if (binding is None or not _bound_to(binding, vault_root)) and (
             server is not None and server.root == Path(vault_root).resolve()):
         return source_dependencies.store_unit(
-            server, lambda: bind_row(vault_root, collection, item_id, stale_ok=stale_ok, profile=profile),
+            server, lambda: bind_row(
+                vault_root, collection, item_id, stale_ok=stale_ok, key_ok=key_ok, profile=profile),
             wake_maintenance=False)
     writer = _row_reader(vault_root, collection)
     if writer is None:
@@ -921,7 +923,7 @@ def bind_row(
         found = readable_matches(writer, manifest, collection_refs.id_head(item_id))
     if found is None:
         return None
-    return collection_refs.bound_row(item_id, *found, profile=profile, stale_ok=stale_ok)
+    return collection_refs.bound_row(item_id, *found, profile=profile, stale_ok=stale_ok, key_ok=key_ok)
 
 
 def _row_reader(vault_root: Path, collection: str):

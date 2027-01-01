@@ -33,6 +33,8 @@ from evermatter.cli_ops import OpError
 from evermatter.governance.principal import request_scope
 
 service = test_collection_store_service.service
+#: The key of a row that the test itself adds, so its store keeps the version that added it.
+ADDED = "55555555-5555-4555-8555-555555555555"
 
 
 def _command(name: str):
@@ -304,6 +306,30 @@ def test_a_stale_id_whose_row_moved_only_in_other_fields_queues_behind_a_busy_st
         write_intake.stop(root)
 
     assert receipt["state"] == "queued"
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["unchanged", "moved"])
+def test_a_busy_edit_by_key_takes_the_same_check_as_the_commit(service, monkeypatch, moved):
+    """A busy edit that names its row by key queues while nothing that it writes changed since the row was added."""
+    root = service.root
+    call(root, "record_memory", action="append", collection=CID, item={"title": "Panels", "count": 1},
+         item_key=ADDED, why="record the delivery")
+    arguments = {"action": "update", "collection": CID, "item_id": ADDED, "changes": {"count": 3}, "why": "count it"}
+    if moved:
+        call(root, "record_memory", **{**arguments, "changes": {"count": 2}})
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch), _save_in_flight(
+                "record_memory", action="append", collection=CID, item={"title": "Another row"},
+                item_key=OTHER, why="record another row"):
+            if moved:
+                with pytest.raises(OpError) as busy:
+                    _busy_save(root, "record_memory", **arguments)
+                assert busy.value.code == "ITEM_ID_IS_KEY" and busy.value.details["moved_fields"] == ["count"]
+                assert _queued(root) == []
+            else:
+                assert _busy_save(root, "record_memory", **arguments)["state"] == "queued"
+    finally:
+        write_intake.stop(root)
 
 
 @pytest.mark.parametrize("resumed", [False, True], ids=["plain", "held"])
