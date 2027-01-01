@@ -33,7 +33,8 @@ _SPACE = " \t\n\f\r"
 _CANDIDATE = re.compile(rf"[{_SPACE},]*([^{_SPACE}]+)")
 _DESCRIPTORS = re.compile(r"[^,(]*(?:\([^)]*\)?[^,(]*)*")
 _WIDTH = re.compile(r"([0-9]+)w")
-_DENSITY = re.compile(r"([0-9]*\.?[0-9]+)x")
+# One way to match each number, so that a long run of digits ends at once and is not tried at every split.
+_DENSITY = re.compile(r"([0-9]+(?:\.[0-9]+)?|\.[0-9]+)x")
 _HEIGHT = re.compile(r"[0-9]+h")
 _SIDE = re.compile(rf"[{_SPACE}]*([0-9]+(?:\.[0-9]+)?)(?:px)?[{_SPACE}]*")
 #: The characters that stay as they are in a path or a query. `%` stays, so an address that is encoded is not encoded twice.

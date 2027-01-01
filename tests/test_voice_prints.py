@@ -517,9 +517,12 @@ def test_an_unread_print_store_leaves_the_rest_of_the_audit(prints_on: Path, pol
     assert report.metadata["coverage"]["recurring_unknown_voice"] == "unknown"
 
 
-def test_release_rules_that_cannot_be_read_leave_the_rest_of_the_audit(prints_on: Path, monkeypatch) -> None:
+def test_release_rules_that_cannot_be_read_leave_the_rest_of_the_audit(prints_on: Path, policy, monkeypatch) -> None:
     """Defect: release rules that cannot be decided fail the whole audit, and with it the attention list."""
     from evermatter.governance import egress
+
+    for index, day in enumerate(("monday", "tuesday", "friday")):
+        _heard(prints_on, _recording(prints_on, day), axis=3, seed=1 + 50 * index, policy=policy)
 
     def unavailable(*_args, **_kwargs):
         raise RuntimeError("release rules unavailable")

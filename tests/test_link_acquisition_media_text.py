@@ -1862,7 +1862,8 @@ def test_a_link_that_names_no_video_is_saved_and_the_reply_says_that_no_comments
 def test_another_value_is_refused_before_any_read_and_names_the_one_that_counts(saves, video, value):
     reply = saves.save(options={"comments": value})
 
-    assert reply["is_error"] and "INVALID_COMMENTS" in reply["text"] and "all" in reply["text"]
+    told = json.dumps(reply)
+    assert reply["outcome"] == "refused" and "INVALID_COMMENTS" in told and "takes only" in told
     assert video.all_starts() == [] and not saves.sources()
 
 
@@ -1875,7 +1876,7 @@ def test_another_value_is_refused_before_any_read_and_names_the_one_that_counts(
 def test_the_option_beside_anything_to_keep_is_refused(saves, video, beside):
     reply = saves.save(**{"options": EVERY, **beside})
 
-    assert reply["is_error"] and "comments" in reply["text"]
+    assert reply["outcome"] == "refused" and "comments" in json.dumps(reply)
     assert video.all_starts() == [] and not saves.sources()
 
 
