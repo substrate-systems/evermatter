@@ -2985,7 +2985,8 @@ To restore an export:
 1. Stop the Evermatter service that will serve the restored archive.
 2. Choose a new restore folder whose path does not exist yet.
 3. In the service's environment, run the script below with the Python interpreter of the Evermatter installation.
-4. If the script prints `published`, point the service at the restore folder, then start it.
+4. If the script prints `published`, point the service at the restore folder, then start it. If the start refuses and
+   names a migration command, run that command, then start the service again.
 5. If the script prints a code, run step 3 again with a new staging folder and a new restore folder.
 
 ```python

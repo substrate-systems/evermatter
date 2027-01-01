@@ -69,7 +69,7 @@ A completed export SHALL preserve the exact bytes and vault-relative paths of ca
 - **AND** their exclusion does not remove canonical Markdown or binary content
 
 #### Scenario: A file of the owner has a name that the runtime also uses
-- **WHEN** the owner keeps a page in a folder called `Models`, or a file such as `talk.key` or `yarn.lock` in a folder of a managed area
+- **WHEN** the owner keeps a page or file in a folder called `Models`, or a file such as `talk.key` or `yarn.lock` in a folder other than the log folders at the root
 - **THEN** the export contains it, in every folder layout of the vault
 
 #### Scenario: Knowledge Base activity history exists

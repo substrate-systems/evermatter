@@ -93,17 +93,16 @@ class _ClassificationRule:
     matcher: Callable[[str, tuple[str, ...]], bool]
 
 
-def _in_either_layout(relative: str) -> tuple[str, str]:
-    """The path of a managed file in a vault of each folder layout.
+def _state_member(state_relative: str) -> str:
+    """The archive path of a file from the external state folder: under the wrapper folder, in every layout.
 
-    An archive does not say which layout this process must bind, so a rule that reads the bound one could refuse
-    or drop a file that the export had kept.
+    `state_migration.scan_vault_state` takes the state out of the vault after a restore, and it reads no other place.
     """
-    return managed_join(relative, layout=Layout.NESTED), relative
+    return managed_join(state_relative, layout=Layout.NESTED)
 
 
 def _is_review_state(path: str, _parts: tuple[str, ...]) -> bool:
-    return path in _in_either_layout(".review-state.json")
+    return path == _state_member(".review-state.json")
 
 
 def _is_graph_commit_receipt(path: str, _parts: tuple[str, ...]) -> bool:
@@ -112,26 +111,24 @@ def _is_graph_commit_receipt(path: str, _parts: tuple[str, ...]) -> bool:
     Anchoring avoids allowing a similarly named directory to override the
     normal secret and unregistered-hidden-state fail-closed rules.
     """
-    return any(re.fullmatch(re.escape(folder) + r"[0-9a-f]{24}\.json", path)
-               for folder in _in_either_layout(".graph-commit-receipts/"))
+    return re.fullmatch(re.escape(_state_member(".graph-commit-receipts/")) + r"[0-9a-f]{24}\.json", path) is not None
 
 
+# A setting can point the service's log folder into a vault. An export keeps these two names at the root out.
 _LOG_FOLDERS = frozenset({"logs", "runtime-logs"})
-# nosemgrep: ep-word-set -- the program's own folders at the root of a vault: fixed file locations, not words that a person wrote.
-_PROGRAM_FOLDERS = _LOG_FOLDERS | {"models", "secrets", "credentials"}
 
 
 def _is_owned_content(path: str, parts: tuple[str, ...]) -> bool:
-    """A page anywhere, or a file in a folder that is not the program's, with no hidden name on its path.
+    """A page anywhere, or a file in a folder other than the log folders at the root, with no hidden name on its path.
 
-    The program keeps its keys, models and logs at the root, in its own folders there or under a hidden name.
-    Its upload stage has rules of its own. So a folder inside Evidence that the owner calls Models, or a
-    presentation that ends in `.key`, is theirs. Only the path decides, because a later check of the archive may run in a process
-    that has bound no layout or another one.
+    The name rules for keys, models, logs and unfinished files hold for files at the root of a vault and for hidden
+    names. So a folder that the owner calls Models, or a presentation that ends in `.key` in a folder, is theirs.
+    Only the path decides, because a later check of the archive may run in a process that has bound no layout or
+    another one.
     """
     if any(part.startswith(".") for part in parts):
         return False
-    return path.casefold().endswith(".md") or (len(parts) > 1 and parts[0].casefold() not in _PROGRAM_FOLDERS)
+    return path.casefold().endswith(".md") or (len(parts) > 1 and parts[0].casefold() not in _LOG_FOLDERS)
 
 
 def _is_provider_log(path: str, parts: tuple[str, ...]) -> bool:
@@ -814,9 +811,7 @@ def _iter_live_members(vault_root: Path) -> Iterator[ArchiveMember]:
             for name in file_names:
                 source = current_path / name
                 state_relative = source.relative_to(state_dir).as_posix()
-                # The wrapper folder in every layout: there `state_migration.scan_vault_state` finds the state after
-                # a restore, and it reads no other place.
-                logical = _normalized_relative_path(managed_join(state_relative, layout=Layout.NESTED))
+                logical = _normalized_relative_path(_state_member(state_relative))
                 classification = classify_artifact(logical)
                 if classification.artifact_class is not ArtifactClass.PORTABLE_DERIVED:
                     source_stat = _safe_lstat(source)
@@ -1887,7 +1882,7 @@ def _verify_required_scaffold(records: Iterable[Mapping[str, Any]]) -> None:
     # A vault whose root is the managed root holds the record of that layout.
     managed = f"_Schema/{reserved_paths.LAYOUT_RECORD_NAME}" in paths or any(
         managed_split(path) is not None for path in paths)
-    if not managed or not any(path.startswith((*_in_either_layout("_Schema/"), ".exomem/schema/")) for path in paths):
+    if not managed or not any(path.startswith((managed_join("_Schema/", layout=Layout.NESTED), "_Schema/", ".exomem/schema/")) for path in paths):
         _fail("INVALID_VAULT_STRUCTURE", "archive does not contain the required vault scaffold")
 
 
