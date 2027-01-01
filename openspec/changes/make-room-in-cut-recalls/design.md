@@ -20,6 +20,8 @@ Non-goals: new words for a state that asks the person or the agent to do somethi
 
 ### 1. One sentence for old failures, and only for them
 
+Widened on 1 January 2027: every cut reply takes one sentence, also beside newer failures and unconfirmed saves. The longer notices took the room of rows that the turn had found. The sentence keeps the failed and unconfirmed numbers apart, says that no unconfirmed save is called saved or sent again before a look, and names the review, which holds each reason. A full cap still keeps both notices, because new saves are refused then. The text below is the reasoning for old failures, which still holds for them.
+
 ```json
 {"save_notice": "4 saves failed in 7 days, maybe in another chat. Tell only beside a save or if asked: inspect_memory review.queued_write",
  "unsettled_writes": {"failed": 1, "diagnostics": {"other_logins_failed": 3}}}
@@ -76,7 +78,7 @@ The comparison reads each notice back into facts. The short sentence gets a read
 
 | Requirement | This change |
 |---|---|
-| "Save notices give way to a recall's answer" (`settle-saves-in-the-sending-conversation`) | Modified: a wish counts, and the settle step stands once. "Titles SHALL yield" for a find stays. The short sentence on old failures is an exception to the words on how to clear saves: it names the review alone, and the review gives them. |
+| "Save notices give way to a recall's answer" (`settle-saves-in-the-sending-conversation`) | Modified: a wish counts, and the settle step stands once. "Titles SHALL yield" for a find stays. The one short sentence of a cut reply is an exception to the words on how to clear saves: it names the review alone, and the review gives them. |
 | "A failure stops being announced a week after it failed" (`land-every-valid-save`) | Modified: the short sentence says "in 7 days" for "in the last 7 days". What it counts stays. |
 | "A reply with leads holds the first one before the owner's approaches" (`keep-owed-lines-longer-than-later-leads`) | Modified: the first lead can give way to a row found by its name, also in a larger reply. `find-rows-by-their-name` keeps the collection and the call of that row before any lead that shares only words with the turn. |
 | "Every owner reply carries a save notice" (`land-every-valid-save`) | Modified: its scenario "Failed rows from an earlier release count" gives the words "3 saves failed; see review." for each reply, and now excepts a cut recall's short sentence, which gives the same number in other words. The short sentence is the notice, with the notice's own count. |

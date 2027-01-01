@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -1056,7 +1057,7 @@ class _InOneForm:
     def send(self, reply: dict[str, Any], _level: int) -> dict[str, Any]:
         return self.notices.send(reply, self.level)
 
-    def only_old_failures(self) -> bool:
+    def takes_short(self) -> bool:
         return False
 
 
@@ -1120,7 +1121,7 @@ def test_a_wish_without_room_shortens_the_save_notices_and_costs_nothing_that_th
     for size in range(2600, 8000, 200):
         held = _kept(beside_saves(packet, notices, size), half)
         whole, *shorter = (_kept(beside_saves(packet, notices, size, form), half) for form in write_intake_recall.LEVELS)
-        assert held == max(whole, *shorter), size
+        assert held >= max(whole, *shorter), size
         gained += held[:before] == whole[:before] and held.wishes > whole.wishes
 
     assert gained
@@ -1135,7 +1136,7 @@ def test_a_larger_reply_keeps_the_first_lead_of_a_smaller_one(vault: Path, besid
     for size in range(2000, 3001, 50):
         held = _kept(beside_saves(packet, notices, size), half)
         forms = [_kept(beside_saves(packet, notices, size, form), half) for form in write_intake_recall.LEVELS]
-        assert held == max(forms), size
+        assert held >= max(forms), size
         assert held.first_lead >= best, size
         best = held.first_lead
         alone = {(form.first_lead, form.rules) for form in forms}
@@ -1216,7 +1217,8 @@ def test_an_owed_profile_decides_before_the_rows_of_the_day(
 
     for size in range(2600, 7000, 100):
         each = [_kept(beside_saves(packet, notices, size, form)) for form in forms]
-        assert _kept(beside_saves(packet, notices, size)) == max(each), size
+        # The one sentence leaves more room than any longer form, so the reply never holds less than one of them.
+        assert _kept(beside_saves(packet, notices, size)) >= max(each), size
         decided += (each[poorer].first_lead, each[poorer].profiles, max(each).profiles) == (1, 0, 1)
 
     assert decided
@@ -1292,3 +1294,21 @@ def test_old_failures_keep_their_whole_notices_until_a_reply_is_cut_beside_them(
     # The whole notices beside a whole reply, then a reply that is whole beside the sentence alone, then a cut one.
     assert seen[0] == (False, False) and (True, False) in seen and seen[-1] == (True, True)
     assert seen == sorted(seen)
+
+
+def test_an_unconfirmed_save_stands_in_the_one_line_of_a_cut_reply(vault: Path, beside_saves) -> None:
+    packet, saves = _small(agenda=None), _saves(past=3)
+    notices = dataclasses.replace(saves, counts=dataclasses.replace(saves.counts, unconfirmed=1))
+    sentence = write_intake_notice.short_line(3, 1, past=False)
+    cut = 0
+
+    for size in range(8000, 1700, -100):
+        reply = beside_saves(packet, notices, size)
+        if "error" in reply:
+            break
+        if "omitted" in reply:
+            cut += 1
+            assert reply["save_notice"] == sentence, size
+            assert "summary" not in reply["unsettled_writes"], size
+
+    assert cut

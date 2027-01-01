@@ -2197,10 +2197,15 @@ def fitted_recall(
     form = write_intake_recall.WHOLE
     room = notices.room(form)
     fitted = fit(size_left - room)
-    if room and (fitted is None or fitted.cut) and notices.only_old_failures():
+    if room and (fitted is None or fitted.cut) and notices.takes_short():
+        # One sentence in a cut reply: the notices take no room from what the turn reached.
         form = write_intake_recall.SHORT
-        # More room can keep long rows and so cost a lead: then the reply that the whole notices left is the better one.
-        fitted = min(fit(size_left - notices.room(form)), fitted, key=_lacks)
+        choices = [fit(size_left - notices.room(form))]
+        if _lacks(choices[0]):
+            # More room can keep long rows and so cost a lead. Then what a longer form of the notices left room for is
+            # the better reply, and it fits beside the sentence too.
+            choices += [fit(size_left - notices.room(level)) for level in write_intake_recall.LEVELS[1:]] + [fitted]
+        fitted = min(choices, key=_lacks)
     elif room and _lacks(fitted):
         # The notices give way to each find or standing line without room, and only as far as that lets the reply hold more.
         forms = {level: fit(size_left - notices.room(level)) for level in write_intake_recall.LEVELS[1:]}

@@ -456,11 +456,24 @@ def lines(counts: Counts) -> list[str]:
 _CLEARS = " and tells how to clear a save"
 
 
-def short_line(count: int) -> str:
-    """The one sentence of a recall that was cut and has only failures past their naming window to tell of. It says in
-    fewer words what the count line and `PAST_IS_NOT_NEWS` say."""
-    return (f"{count} {'save' if count == 1 else 'saves'} failed in 7 days, maybe in another chat. "
-            f"Tell only beside a save or if asked: {_review_route()}")
+def short_line(failed: int, unconfirmed: int = 0, queued: int = 0, *, past: bool = True) -> str:
+    """The one sentence on earlier saves in a recall that was cut.
+
+    With `past`, every save that it counts is past its naming window, and it says in fewer words what the count line and
+    `PAST_IS_NOT_NEWS` say. Otherwise it counts the unconfirmed and the queued ones apart, says of the failed ones alone
+    that they failed in seven days, and says that no unconfirmed one is to be called saved or sent again before a look.
+    """
+    if past and not (unconfirmed or queued):
+        return (f"{failed} {'save' if failed == 1 else 'saves'} failed in 7 days, maybe in another chat. "
+                f"Tell only beside a save or if asked: {_review_route()}")
+    counted: list[str] = []
+    for number, what in ((unconfirmed, "not confirmed"), (failed, "failed in 7 days"), (queued, "still queued")):
+        if number:
+            saves = "" if counted else f"{'save' if number == 1 else 'saves'} "
+            counted.append(f"{number} {saves}{what}")
+    then = ("Look before you call one saved or send it again" if unconfirmed
+            else "Say so; details" if failed else "Details")
+    return f"{', '.join(counted)}. {then}: {_review_route()}"
 
 
 _SHORT_LINE = re.compile(

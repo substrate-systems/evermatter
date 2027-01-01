@@ -1,7 +1,7 @@
 """What a cut recall says of saves that failed days ago, at the text that the server sends.
 
-One short sentence stands for both save notices there, and every other state of saves keeps its words (OpenSpec
-make-room-in-cut-recalls, "Old failures take one short sentence in a cut recall"). The rig is that of
+One short sentence stands for both save notices there, and a full cap alone keeps the longer words (OpenSpec
+make-room-in-cut-recalls, "A cut recall tells of saves in one sentence"). The rig is that of
 `test_dismissal_guidance_places`: the server's own middleware, with released packets of invented content.
 """
 
@@ -26,6 +26,7 @@ from test_dismissal_guidance_places import (  # noqa: F401 - fixtures among them
     _roomy,
     _saved,
     drainer,
+    long_forms,
     managers,
     server,
 )
@@ -241,23 +242,48 @@ def _both_unread(vault: Path, who, monkeypatch) -> None:
     _notice_unread(vault, who, monkeypatch)
 
 
-#: How the notice begins and what the block's state is, beside three old failures and then alone. None stands for a reply
-#: without the field.
+#: The one line of the notice and what the block's state is, beside three old failures and then alone. None stands for a
+#: reply without the field.
 _UNREAD_LINE = write_intake_notice.UNKNOWN_LINE
+_SAY = f"Say so; details: {ROUTE}"
+_LOOK = f"Look before you call one saved or send it again: {ROUTE}"
+_FOUR = (f"4 saves failed in 7 days. {_SAY}", "ready")
+_ONE = (f"1 save failed in 7 days. {_SAY}", "ready")
 STATES = {
-    "a failure inside its window": (_fresh, ("4 saves failed; ", "ready"), ("1 save failed; ", "ready")),
-    "a new failure of another sign-in": (_fresh_elsewhere, ("4 saves failed; ", "ready"), ("1 save failed; ", "ready")),
-    "the same for a restricted login": (
-        _fresh_elsewhere_restricted, ("4 saves failed; ", "ready"), ("1 save failed; ", "ready")),
+    "a failure inside its window": (_fresh, _FOUR, _ONE),
+    "a new failure of another sign-in": (_fresh_elsewhere, _FOUR, _ONE),
+    "the same for a restricted login": (_fresh_elsewhere_restricted, _FOUR, _ONE),
     "an unconfirmed save past the window": (
-        _unconfirmed, ("3 saves failed, 1 save not confirmed; ", "ready"), ("1 save not confirmed; ", "ready")),
-    "a landed save whose follow-up failed": (_landed, ("4 saves failed; ", "ready"), ("1 save failed; ", "ready")),
-    "a queued save that waits": (_waiting, ("3 saves failed; ", "ready"), (None, "ready")),
-    "a full kept cap": (_full, ("3 saves failed; ", "ready"), (write_intake_notice.FULL_LINE, None)),
-    "the block unread": (_block_unread, ("3 saves failed; ", "unknown"), (None, "unknown")),
+        _unconfirmed, (f"1 save not confirmed, 3 failed in 7 days. {_LOOK}", "ready"),
+        (f"1 save not confirmed. {_LOOK}", "ready")),
+    "a landed save whose follow-up failed": (_landed, _FOUR, _ONE),
+    "a queued save that waits": (
+        _waiting, (f"3 saves failed in 7 days, 1 still queued. {_SAY}", "ready"), (None, "ready")),
+    "the block unread": (_block_unread, (_sentence(3), "unknown"), (None, "unknown")),
     "the notice unread": (_notice_unread, (_UNREAD_LINE, "ready"), (_UNREAD_LINE, None)),
     "both unread": (_both_unread, (_UNREAD_LINE, "unknown"), (_UNREAD_LINE, "unknown")),
 }
+
+
+@pytest.mark.parametrize("beside", (True, False), ids=("beside old failures", "alone"))
+@pytest.mark.parametrize("state", STATES)
+def test_every_state_of_saves_takes_one_line_in_a_cut_recall(
+    server, vault: Path, managers, drainer, signed_logins, monkeypatch, state: str, beside: bool,  # noqa: F811
+) -> None:
+    """Catches long notices that take the room of what the recall found, and a sentence that drops a state."""
+    who = _login("login-a")
+    arrange, with_old, alone = STATES[state]
+    # Without an old failure too: the first save that the intake accepts makes the table of the titles.
+    _old_failures(vault, who, 3 if beside else 0)
+    arrange(vault, who, monkeypatch)
+
+    reply = _recall(server, vault, who, fits._packet())  # noqa: SLF001
+
+    line, block = with_old if beside else alone
+    assert "omitted" in reply
+    assert reply.get("save_notice") == line
+    # The block of numbers beside the sentence has no state of its own; only an unread block still says that.
+    assert (reply.get("unsettled_writes", {}).get("state") == "unknown") == (block == "unknown")
 
 
 def _in_one_of_the_whole_forms(server, vault: Path, who, monkeypatch) -> dict[str, Any]:  # noqa: F811
@@ -280,32 +306,23 @@ def _in_one_of_the_whole_forms(server, vault: Path, who, monkeypatch) -> dict[st
 
 
 @pytest.mark.parametrize("beside", (True, False), ids=("beside old failures", "alone"))
-@pytest.mark.parametrize("state", STATES)
-def test_another_state_of_saves_keeps_both_notices(
-    server, vault: Path, managers, drainer, signed_logins, monkeypatch, state: str, beside: bool,  # noqa: F811
+def test_a_full_cap_keeps_both_notices(
+    server, vault: Path, managers, drainer, signed_logins, monkeypatch, beside: bool,  # noqa: F811
 ) -> None:
-    """Catches a short sentence that hides a save which the person must hear of, or a read that did not end."""
+    """New saves are refused then, so the reply keeps the longer words."""
     who = _login("login-a")
-    arrange, with_old, alone = STATES[state]
-    # Without an old failure too: the first save that the intake accepts makes the table of the titles.
     _old_failures(vault, who, 3 if beside else 0)
-    arrange(vault, who, monkeypatch)
+    _full(vault, who, monkeypatch)
 
     reply = _in_one_of_the_whole_forms(server, vault, who, monkeypatch)
 
-    begins, block = with_old if beside else alone
-    if begins is None:
-        assert "save_notice" not in reply
-    else:
-        assert reply["save_notice"].startswith(begins)
-    assert reply.get("unsettled_writes", {}).get("state") == block
+    assert reply["save_notice"].startswith("3 saves failed; " if beside else write_intake_notice.FULL_LINE)
 
 
 @pytest.mark.parametrize("beside", (True, False), ids=("beside old failures", "alone"))
-def test_a_failure_that_no_login_owns_yet_keeps_both_notices(
+def test_a_failure_that_no_login_owns_yet_keeps_its_number(
     server, vault: Path, managers, drainer, signed_logins, monkeypatch, beside: bool,  # noqa: F811
 ) -> None:
-    """Both notices count only failures past their window here, so nothing but the mark in the block keeps them whole."""
     who = _refreshed(vault, managers[1], monkeypatch, failed=True, matched=False)
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
         ((receipt,),) = conn.execute("SELECT id FROM intake WHERE state = 'failed'").fetchall()
@@ -313,7 +330,7 @@ def test_a_failure_that_no_login_owns_yet_keeps_both_notices(
     if beside:
         _old_failures(vault, who, 3)
 
-    reply = _in_one_of_the_whole_forms(server, vault, who, monkeypatch)
+    reply = _recall(server, vault, who, fits._packet())  # noqa: SLF001
 
     assert reply["unsettled_writes"]["diagnostics"]["unmatched_failed"] == 1
 
@@ -321,6 +338,7 @@ def test_a_failure_that_no_login_owns_yet_keeps_both_notices(
 # -- the settle step, and what a cut recall leaves as it was ---------------------------------------------------------
 
 
+@pytest.mark.usefixtures("long_forms")
 def test_a_recall_gives_the_settle_step_of_three_unconfirmed_saves_once(
     server, vault: Path, managers, drainer, signed_logins,  # noqa: F811
 ) -> None:
@@ -342,6 +360,7 @@ def test_a_recall_gives_the_settle_step_of_three_unconfirmed_saves_once(
         assert "It may have landed." in line and ref in line
 
 
+@pytest.mark.usefixtures("long_forms")
 def test_a_block_gives_the_step_of_its_unconfirmed_saves_once_beside_other_saves(
     server, vault: Path, managers, drainer, monkeypatch,  # noqa: F811
 ) -> None:

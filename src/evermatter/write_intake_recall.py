@@ -14,9 +14,9 @@ tells how to clear a save.
 then the names. The counts, the review route, the sentence to check a save that is not confirmed, the one that keeps old
 failures out of other answers and the unknown state are in every form.
 
-`SHORT` is no step of that order. A recall that was cut, and whose caller has only failures past their naming window,
-takes it at once: one sentence stands for both notices, and the block keeps its numbers (OpenSpec
-make-room-in-cut-recalls). It has no name, reference or refusal to lose, because those failures have none in any form.
+`SHORT` is no step of that order. A recall that was cut takes it at once: one sentence stands for both notices, and the
+block keeps its numbers, so that the notices do not take the room of what the recall found. The review that the sentence
+names has each save with its reason. Only a full cap, which refuses new saves, keeps the longer forms.
 """
 
 from __future__ import annotations
@@ -58,22 +58,15 @@ class RecallNotices:
     #: The transport's last login check decides whether the block and the names leave.
     checked: bool
 
-    def only_old_failures(self) -> bool:
-        """Whether `SHORT` says all that there is: both notices were read, and they hold only failures past their window.
+    def takes_short(self) -> bool:
+        """Whether a reply that is cut takes `SHORT`.
 
         Without a notice the sentence has the block's number. That one is true for seven days only where the block leaves
         out what is older, so a login with a save under an older access identifier keeps the whole block then.
         """
-        if self.counts is not None and (self.counts.unknown or self.counts.full):
+        if self.counts is not None and self.counts.full:
             return False
-        facts = None
-        if self.block is not None:
-            facts = self.block.get(write_intake._FACTS)  # noqa: SLF001
-            if facts is None or facts.current or "unmatched_failed" in self.block.get("diagnostics", ()):
-                return False
-        if self._notice(WHOLE) is not None:
-            return write_intake_notice.only_past(self.counts)
-        return facts is not None and facts.past > 0 and "coverage" not in self.block
+        return self._notice(WHOLE) is not None or "coverage" not in (self.block or {})
 
     def _named(self, level: int) -> frozenset[str]:
         """The saves that the notice gives with their references in this form."""
@@ -84,7 +77,13 @@ class RecallNotices:
         if self.counts is None:
             return None
         if level == SHORT:
-            return write_intake_notice.short_line(self.counts.failed) if self.counts.failed else None
+            if self.counts.unknown:
+                return write_intake_notice.UNKNOWN_LINE
+            if not (self.counts.failed or self.counts.unconfirmed):
+                return None
+            return write_intake_notice.short_line(
+                self.counts.failed, self.counts.unconfirmed, (self.block or {}).get("queued", 0),
+                past=write_intake_notice.only_past(self.counts))
         # A withheld block titles nothing, and a queued save is none that the notice counts.
         titled = self.block["saves"] if released and level < NO_NAMES and self.block and "saves" in self.block else ()
         found = write_intake_notice.recall_lines(
@@ -429,13 +428,26 @@ def _without(released: dict[str, Any], block: Mapping[str, Any] | None) -> dict[
 
 def _numbers(block: Mapping[str, Any], *, alone: bool) -> dict[str, Any]:
     """The `unsettled_writes` block in `SHORT`: its numbers that are not zero, and the sentence when the reply has no
-    `save_notice`. They are for the operator and for the comparison of two processes."""
-    others = block.get("diagnostics", {}).get("other_logins_failed")
+    `save_notice`. They are for the operator and for the comparison of two processes. An unknown block stays as it is."""
+    facts = block.get(write_intake._FACTS)  # noqa: SLF001
+    if facts is None:
+        return block
+    others = {name: number for name, number in block.get("diagnostics", {}).items()
+              if name in ("other_logins_failed", "unmatched_failed")}
+    said = None
+    if alone:
+        unconfirmed = sum("committed" in save and save["committed"] is None for save in block.get("saves", ()))
+        failed = block.get("failed", 0) + block.get("kept", 0) - unconfirmed
+        queued = block.get("queued", 0)
+        if not (block.get("saves") or queued):
+            said = write_intake_notice.short_line(facts.past) if facts.past else None
+        elif failed > 0 or unconfirmed or queued:
+            said = write_intake_notice.short_line(max(failed, 0), unconfirmed, queued, past=False)
     return {
-        **({"summary": write_intake_notice.short_line(block[write_intake._FACTS].past)} if alone else {}),  # noqa: SLF001
+        **({"summary": said} if said else {}),
         write_intake._SPOKEN: "",  # noqa: SLF001
-        **{number: block[number] for number in ("failed", "kept") if block.get(number)},
-        **({"diagnostics": {"other_logins_failed": others}} if others else {}),
+        **{number: block[number] for number in ("failed", "queued", "kept") if block.get(number)},
+        **({"diagnostics": others} if others else {}),
         **{mark: block[mark] for mark in ("coverage", "older_saves") if mark in block},
     }
 

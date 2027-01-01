@@ -10,6 +10,7 @@ import pytest
 from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item, setup_ledger_collection
 from test_cloud_upload_bridge import LOGIN_A, LOGIN_B, _mcp_origin, _run, _tool
 from test_cloud_upload_bridge import cell as cell  # noqa: F401 - the fixture, by name
+from test_dismissal_guidance_places import long_forms  # noqa: F401
 from test_write_intake_redeem import _redeem
 
 from evermatter import write_intake, write_intake_kept, write_intake_settle, writer_lease
@@ -102,6 +103,7 @@ def test_cloud_caps_count_the_login_and_cell_and_do_not_expire_kept_inputs(cell,
     _run(app, scenario)
 
 
+@pytest.mark.usefixtures("long_forms")
 def test_cloud_outcome_unknown_asks_for_one_check_and_refuses_owner_decisions(cell, monkeypatch):
     """The agent can check an uncertain save while the cell still blocks decisions that need the owner."""
     key, app, vault = cell
@@ -164,6 +166,7 @@ def test_cloud_outcome_unknown_asks_for_one_check_and_refuses_owner_decisions(ce
     _run(app, scenario)
 
 
+@pytest.mark.usefixtures("long_forms")
 def test_cloud_names_a_kept_save_for_its_window_then_counts_it_with_the_route_that_lists_it(cell):
     """Defect: a refused save stayed named in every later reply of the login, so a recall hours later carried the
     first conversation's titles instead of a count and the way to the full list."""
