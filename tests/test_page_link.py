@@ -33,10 +33,12 @@ from evermatter import (
     held_uploads,
     lexstore,
     private_state,
+    server_transfer,
     serving_vault,
     upload_handoff,
     upload_page,
 )
+from evermatter.cli_ops import OpError
 from evermatter.governance import principal
 
 PHOTO = b"\xff\xd8\xff\xe0 an invented photo"
@@ -386,6 +388,26 @@ def test_an_error_after_the_claim_never_denies_the_file(upload_env, open_link, m
 
     assert _page_send(upload_env, token) == _row("unknown")
     assert _read(upload_env, token) == _row("unknown", on="read")
+
+
+@pytest.mark.parametrize(("error", "state"), [
+    (OpError("PRESERVE_REFUSED", "the save refused this invented photo"), "held"),
+    (OpError("MUTATION_OUTCOME_UNKNOWN", "the outcome was not recorded",
+             details={"status": "uncertain", "committed": None}), "unknown"),
+], ids=["refused", "unsettled"])
+def test_a_save_that_refuses_or_loses_its_outcome_keeps_its_words_from_the_page(
+    upload_env, open_link, monkeypatch, error, state,  # noqa: F811
+):
+    _, token = open_link()
+
+    def arrival(*_args, **_kwargs):
+        raise error
+    monkeypatch.setattr(server_transfer, "_arrival_invoke", arrival)
+
+    assert _page_send(upload_env, token) == _row(state)
+    assert _read(upload_env, token) == _row(state, on="read")
+    # A second send takes no file and hears what became of the first one.
+    assert _page_send(upload_env, token, b"another picture") == _row(state)
 
 
 def test_a_page_record_that_cannot_be_read_denies_nothing(upload_env):  # noqa: F811
