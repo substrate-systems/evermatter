@@ -335,6 +335,19 @@ def test_a_hit_far_down_the_search_is_read_when_its_title_names_the_topic(vault,
     assert [video["link"][-11:] for video in reply["videos"]] == [_id(n) for n in (*range(1, 9), 18, 9)]
 
 
+def test_a_call_that_reads_fewer_videos_than_asked_says_so(vault, site, monkeypatch):
+    """Defect: a call that asked for 40 videos read 16 and did not say that the number was cut."""
+    site.listings["videos"] = ({}, [{"id": _id(n), "title": f"Talk {n}"} for n in range(1, 21)])
+    monkeypatch.setattr(media_text, "read_text", lambda row, address, **_: media_text.TextRead(
+        media_text.Details(title="A talk", published="2026-11-04"),
+        media_text.Captions("automatic", "en", "video-language", _speech((60, "The kettle lid fell off.")))))
+
+    note = _find(vault, topic="kettle lid", limit=40, read=True)["note"]
+
+    assert "limit was 40" in note and "read=false" in note
+    assert "limit was" not in _find(vault, topic="kettle lid", limit=3, read=True).get("note", "")
+
+
 def test_the_reply_names_the_newest_statement_of_a_maker(vault, site, monkeypatch):
     """An answer from an older video, though the maker said something else since, in words that rank lower."""
     _maker_site(site, _channel(MAKER, "Big Maker", "@BigMaker", 5))

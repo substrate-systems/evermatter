@@ -952,6 +952,9 @@ def _search(call: _Call, topic: str, maker: str | None, read: bool, limit: int |
             reply["maker"] = {**channel.shown(), **choice}
         else:
             videos, notes = call.of_anyone(topic, wanted)
+    if read and (limit or 0) > wanted:
+        notes.append(f"limit was {limit}, and one call reads at most {wanted} videos; with read=false it lists more, "
+                     "and a narrower topic or a maker reaches others")
     if not videos:
         raise _NoAnswer("; ".join(notes), "try broader terms, or fewer words")
     if read:
