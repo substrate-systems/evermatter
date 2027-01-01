@@ -657,7 +657,7 @@ def evaluate_rows(
 ) -> QueryDataResult:
     """Apply the dataset query contract to already-loaded adapter rows.
 
-    `string_columns` names the columns a manifest declares strings; their filters compare as strings.
+    `string_columns` is the manifest's `query_compat.text_columns`; their filters compare as strings.
     `project_values` is a trusted field-independent projector. Its caller proves selection is invariant.
     `bound_response` is False only for a caller that bounds the page itself, by the bytes of its final reply.
     """

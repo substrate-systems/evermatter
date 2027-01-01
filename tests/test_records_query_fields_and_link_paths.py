@@ -153,3 +153,30 @@ def test_a_plain_query_through_a_link_is_refused_with_the_typed_call_that_follow
         call(root, "record_memory", action="query", collection=DIARY, timeline={"field": "title"}, **name)
     assert "Read the linked row in its own collection" in refusal.value.message
     assert "typed query" not in refusal.value.message
+
+
+DISTANCE_FIELDS = ('    distance: {type: enum, enum: ["5 km", "5 miles", "10 km"]}\n'
+                   '    score: {type: enum, enum: ["9", "10", "n/a"]}\n')
+#: The typed query filters only on a field with a declared index.
+DISTANCE_INDEX = "indexes:\n  by_distance:\n    keys: [{field: distance}]\n"
+
+
+def test_a_plain_filter_on_fixed_words_compares_whole_words_as_the_typed_query_does(service):
+    """Defect: both sides were read by their leading number, so "5 km" also selected "5 miles"."""
+    root = service.root
+    create(root, "Diary", diary_text(DISTANCE_FIELDS, extra=DISTANCE_INDEX))
+    for title, distance, score in (("park", "5 km", "9"), ("coast", "5 miles", "10"), ("town", "10 km", "n/a")):
+        append(root, DIARY, {"title": title, "distance": distance, "score": score})
+
+    def plain(*filters):
+        return titles(call(root, "record_memory", action="query", collection=DIARY, columns=["title"],
+                           filters=[{"column": column, "op": op, "value": value} for column, op, value in filters]))
+
+    typed = call(root, "record_memory", action="query", collection=DIARY, query={
+        "version": 1, "page": {"limit": 20}, "select": ["title"],
+        "where": {"all": [{"field": "distance", "op": "eq", "value": "5 km"}]}})
+    assert plain(("distance", "eq", "5 km")) == titles(typed) == ["park"]
+    assert plain(("distance", "ne", "5 km")) == ["coast", "town"]
+    # A scale keeps its order by number: as text, "10" would stand before "9" and "n/a" after it.
+    assert plain(("score", "gt", "9")) == ["coast"]
+    assert plain(("score", "gte", "9"), ("score", "ne", "n/a")) == ["coast", "park"]

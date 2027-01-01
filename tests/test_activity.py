@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from test_call_ledger import version_1_row
 
-from evermatter import call_ledger, commands
+from evermatter import activity, call_ledger, command_surface, commands
 from evermatter.cli_ops import OpError
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
@@ -436,3 +436,35 @@ def test_an_intact_row_with_a_malformed_actor_stays_unattributed(vault, ledger, 
             "at": _iso(_at(0)),
         },
     ]
+
+
+def test_the_asking_apps_own_reads_take_no_place_in_the_list(vault, ledger, monkeypatch):
+    """The owner's settings page reads the memory while the owner looks at it; that is no other app's recall."""
+    settings_page, other_app = "0b9f5a10-3c1e-4f0a-9d53-6a3f1f2c7d11", "4f0c6f6e-0d5b-4a7b-8a39-2b8f2f4f9c22"
+    ledger("ask_memory", _at(0), access="read", released=3, app_id=other_app)
+    ledger("remember", _at(5), access="write", app_id=settings_page)
+    for minute in range(10, 10 + 2 * activity.EVENT_LIMIT, 2):
+        ledger("ask_memory", _at(minute), access="read", released=1, app_id=settings_page)
+    monkeypatch.setattr(command_surface, "gateway_app_id", lambda: settings_page)
+
+    answer = _activity(vault)
+
+    assert [(event["app_id"], event["action"]) for event in answer["events"]] == [
+        (settings_page, "saved"), (other_app, "recalled")]
+    assert answer["since"] == _iso(_at(0))
+    assert answer["own_reads_left_out"] is True
+
+
+@pytest.mark.parametrize("asking", [None, "4f0c6f6e-0d5b-4a7b-8a39-2b8f2f4f9c22"])
+def test_no_client_name_hides_a_read_from_the_owner(vault, ledger, monkeypatch, asking):
+    """A caller chooses its client name, so only the login that the gateway names can leave a read out."""
+    reader = "0b9f5a10-3c1e-4f0a-9d53-6a3f1f2c7d11"
+    ledger("ask_memory", _at(0), access="read", released=3, client="exomem-cloud-home", app_id=reader)
+    ledger("ask_memory", _at(5), access="read", released=3, client="exomem-cloud-home")
+    monkeypatch.setattr(command_surface, "gateway_app_id", lambda: asking)
+
+    answer = _activity(vault)
+
+    assert [(event["app_id"], event["action"]) for event in answer["events"]] == [
+        (None, "recalled"), (reader, "recalled")]
+    assert "own_reads_left_out" not in answer

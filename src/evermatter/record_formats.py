@@ -32,7 +32,7 @@ from . import (
 from . import structured_collections as collections
 from .collection_profiles import PROFILES, profile_for
 from .governance import egress, scrubber
-from .query_compat import DEFAULT_DATE_COLUMN
+from .query_compat import DEFAULT_DATE_COLUMN, text_columns
 
 _MARKER = re.compile(rb"<!--\s*exomem-record-id:\s*([0-9a-fA-F-]{36})\s*-->")
 # A title is words with spaces between them, or one space character when the line has nothing else.
@@ -3464,7 +3464,7 @@ def query_collection(
         flat = _FlatPlan.create(manifest, query, page, continuation, limit)
         cursor_query = flat_cursor_query(flat.fingerprint)
         limit = flat.limit
-    string_columns = frozenset(name for name, spec in manifest.schema.fields.items() if spec.type == "string")
+    string_columns = text_columns(manifest.schema.fields, filters or ())
     effective_columns = columns
     if columns:
         identity_columns = ["collection_id", profile.item_id_property, "inferred", "ambiguous"]

@@ -6,6 +6,12 @@ times) and the count of saved pages. Unknown is a visible state: an event's `ite
 `note_count` are null when not known, never zero, and `since` is the moment
 from which the event list accounts for every call. It never covers a row the
 reader could not read or the list could not show.
+
+The list shows what the owner's other apps did. So it leaves out what the app
+that asks has read itself, as the owner's settings page does while the owner
+looks at their own memory; `own_reads_left_out` then says that it did. The
+Cloud gateway's authenticated grant names that app, never the client name,
+which a caller chooses and could use to hide its reads from the owner.
 """
 
 from __future__ import annotations
@@ -43,6 +49,7 @@ def _unavailable(reason: str) -> Exception:
 def payload(vault_root: Path) -> dict[str, Any]:
     """`{since, as_of, note_count, events}` for the calling owner."""
     from .cli_ops import OpError
+    from .command_surface import gateway_app_id
     from .governance.principal import OWNER_AUDIENCE, effective_principal
 
     who = effective_principal()
@@ -54,7 +61,8 @@ def payload(vault_root: Path) -> dict[str, Any]:
     if not call_ledger.enabled():
         raise _unavailable("the call ledger is disabled on this server")
     try:
-        since, events = _events(lines_newest_first(call_ledger.ledger_path()), _known_from())
+        since, events, left_out = _events(
+            lines_newest_first(call_ledger.ledger_path()), _known_from(), gateway_app_id())
     except (OSError, ValueError) as error:  # ValueError: a tampered row the reader cannot use
         raise _unavailable("the call ledger could not be read") from error
     return {
@@ -62,6 +70,7 @@ def payload(vault_root: Path) -> dict[str, Any]:
         "as_of": _iso(dt.datetime.now(dt.UTC)),
         "note_count": note_count(vault_root),
         "events": events,
+        **({"own_reads_left_out": True} if left_out else {}),
     }
 
 
@@ -86,9 +95,10 @@ def _known_from() -> dt.datetime | None:
 
 
 def _events(
-    lines: Iterator[bytes], known_from: dt.datetime | None = None
-) -> tuple[dt.datetime, list[dict[str, Any]]]:
-    """The newest merged events, and the moment from which they are complete.
+    lines: Iterator[bytes], known_from: dt.datetime | None = None, asking_app: str | None = None
+) -> tuple[dt.datetime, list[dict[str, Any]], bool]:
+    """The newest merged events, the moment from which they are complete, and
+    whether the interval holds reads of `asking_app`, which are no event.
 
     The scan reads intact rows, newest first, and stops at the first row the
     list cannot represent: a damaged row, a row that cannot say whether it read
@@ -104,6 +114,7 @@ def _events(
     registry = {command.name: command for command in commands.PRODUCT_COMMANDS}
     listing = _Listing()
     read: list[tuple[dt.datetime, tuple[str | None, str | None, str] | None, int | None]] = []
+    own_reads: list[dt.datetime] = []
     boundary: dt.datetime | None = None
     newer: dict[str, Any] | None = None
     for line in lines:
@@ -121,6 +132,9 @@ def _events(
             boundary = at
             break
         key, items = _event_key(row, registry, client_family)
+        if key is not None and asking_app is not None and key[0] == asking_app and key[2] == "recalled":
+            key = None
+            own_reads.append(at)
         if key is not None and not listing.add(at, key, items):
             boundary = at
             break
@@ -133,7 +147,8 @@ def _events(
     if known_from is not None:
         known_from = _floor_ms(known_from)
         boundary = known_from if boundary is None else max(boundary, known_from)
-    return _interval(read, boundary)
+    since, events = _interval(read, boundary)
+    return since, events, any(at >= since for at in own_reads)
 
 
 def _interval(

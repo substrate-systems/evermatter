@@ -27,11 +27,14 @@ Both headers MUST tune eagerness only, never authority.
 Only successful calls SHALL become events. `action` SHALL be `recalled` or `saved`, derived from the command registry's product actions and the row's `access`.
 Rows of one validated app ID, client family and action SHALL join the newest event of that key when they are at most 60 seconds older than its newest row.
 `items` SHALL be null when any joined row's count is unknown.
+A `recalled` row whose validated app ID is the one that the gateway names for the request that asks SHALL be no event and take no place in the list. Its saves SHALL stay events.
+The answer SHALL then hold `own_reads_left_out: true` when such a row lies at or after `since`, and no such key otherwise.
+A client name MUST NOT decide this, because a caller chooses it and could hide its reads from the owner.
 `note_count` SHALL count every page saved in the Knowledge Base, sources, records and compiled notes alike, without navigation pages or collection manifests.
 `note_count` SHALL be null when any part of the Knowledge Base cannot be read, and MUST NOT be older than a committed write.
 The list SHALL stop at the first row it cannot represent: a row that does not match its `row_hash`, a broken link to the newer row, a version 1 row or a call the full list has no room for.
 `since` SHALL be the oldest ledger row the list accounts for, or the ledger writer's start when there is none.
-`since` MUST be strictly later, at millisecond precision, than every row the list omits and every call whose row the ledger failed to append. The counts SHALL include only the rows the list accounts for.
+`since` MUST be strictly later, at millisecond precision, than every row the list omits, other than those own reads, and every call whose row the ledger failed to append. The counts SHALL include only the rows the list accounts for.
 On a cloud cell, `since` MUST NOT be earlier than the start of the ledger writer that answers, because a restarted container cannot see a call that its predecessor failed to record.
 A disabled or unreadable ledger, or a history with no intact row later than where the list stops, SHALL be refused with `ACTIVITY_UNAVAILABLE`.
 The cell MUST NOT register a route for these facts.
@@ -46,6 +49,16 @@ The cell MUST NOT register a route for these facts.
 
 - **WHEN** twenty newer events fill the list and an older save has no room
 - **THEN** `since` is newer than that save
+
+#### Scenario: The owner reads their own memory on the settings page
+
+- **WHEN** the app that asks for the activity has read the memory many times since another app recalled a note
+- **THEN** the other app's recall is listed, none of the asking app's reads is, and `own_reads_left_out` is true
+
+#### Scenario: An app gives itself the settings page's name
+
+- **WHEN** another app reads the memory under the client name of the settings page
+- **THEN** its reads are listed
 
 #### Scenario: A damaged row
 

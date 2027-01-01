@@ -22,7 +22,7 @@ class LegacyQuery:
     date_column: str | None
     warnings: tuple[str, ...]
     compatibility_version: int = VERSION
-    #: Columns the manifest declares strings; their filters compare as strings (`query_compat.match`).
+    #: The manifest's `query_compat.text_columns`; their filters compare as strings (`query_compat.match`).
     string_columns: frozenset[str] = frozenset()
 
 

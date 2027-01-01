@@ -25,7 +25,7 @@ from .. import (
 )
 from .. import structured_collections as collections
 from ..governance import egress
-from ..query_compat import DEFAULT_OP, OPS, match
+from ..query_compat import DEFAULT_OP, OPS, match, text_columns
 from ..query_engine import ir, legacy, runtime, scalars, validation
 from ..vault_store import mode as store_mode
 from ..vault_store import read as store_read
@@ -235,11 +235,6 @@ def _check_literal(request: Request, kind: str) -> None:
                           "Use op exists or missing to test for an absent value.")
 
 
-def _string_fields(manifest) -> frozenset[str]:
-    """The fields whose filters compare their values as the strings they are (`query_compat.match`)."""
-    return frozenset(name for name, spec in manifest.schema.fields.items() if spec.type == "string")
-
-
 def _decider(request: Request, readable, shown) -> Callable[[int, str], bool]:
     """Whether a span value, by its (tag, key), answers the value predicate.
 
@@ -251,7 +246,7 @@ def _decider(request: Request, readable, shown) -> Callable[[int, str], bool]:
     # A link value reads in the current scheme, so a literal in either scheme names the same page.
     literal = request.literal if shown.links is None else context_refs.emitted_values(request.literal)
     test = {"column": "value", "op": request.op, "value": literal}
-    as_string = request.field in _string_fields(readable)
+    as_string = request.field in text_columns(readable.schema.fields, [{"column": request.field, "op": request.op}])
     decided: dict[tuple[int, str], bool] = {}
 
     def decide(tag: int, key: str) -> bool:
@@ -490,7 +485,7 @@ def _selection(writer, manifest, filters, released: Callable[[int, str], bool], 
     if links is not None:
         # The rows' link values read in the current scheme, so a filter in either scheme names the same page.
         filters = record_formats._emitted_link_filters(manifest, filters)
-    strings = _string_fields(manifest)
+    strings = text_columns(manifest.schema.fields, filters)
     scanned, remediation = _scanned(writer, manifest, filters, strings)
     if scanned is not None:
         return readable("row_id IN (SELECT value FROM json_each(?))", json.dumps(scanned))[0], False
