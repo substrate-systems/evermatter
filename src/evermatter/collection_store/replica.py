@@ -21,7 +21,7 @@ from pathlib import Path
 from .. import call_spans, held_fs, reserved_paths, state_paths
 from ..cli_ops import OpError
 from ..kbdir import Layout, managed_root, managed_root_rel
-from . import authority, connection, legacy_originals, schema, snapshot, tokens
+from . import authority, chain, connection, legacy_originals, schema, snapshot, tokens
 
 logger = logging.getLogger(__name__)
 
@@ -1576,8 +1576,9 @@ class _Publisher:
     def earlier_output(self):
         """Whether the installed replica is a damaged or an older one of this store, as a backup or a sync tool leaves.
 
-        Another root that holds the vault's claim wrote a later decision into its replica. That one is no older output.
-        If it is damaged on its way, that root writes it again when the replica of this store arrives there.
+        One with commits that this store does not have is newer: a backup put an older store back. Another root that
+        holds the vault's claim wrote a later decision into its replica, so that one is no older output either. If it
+        is damaged on its way, that root writes it again when the replica of this store arrives there.
         """
         if not self.sole():
             return False
@@ -1587,9 +1588,17 @@ class _Publisher:
         if found.state == marker.UNREADABLE:
             return True
         lineage = {entry["instance_id"] for entry in json.loads(self.metadata[schema.META_LINEAGE])}
-        return (found.readable and found.store_id == self.identity["store_id"] and found.instance_id in lineage
+        if not (found.readable and found.store_id == self.identity["store_id"] and found.instance_id in lineage
                 and found.order.known and here.known
-                and (found.order.n < here.n or found.order.decision == here.decision))
+                and (found.order.n < here.n or found.order.decision == here.decision)):
+            return False
+        try:
+            head = read_copy_meta(self.root, (schema.META_COMMIT_SEQ, schema.META_STORE_HEAD_HASH))
+        except (sqlite3.Error, OSError):
+            return False
+        relation = chain.head_relation(self.writer.connection, int(head.get(schema.META_COMMIT_SEQ, "0")),
+                                       head.get(schema.META_STORE_HEAD_HASH))
+        return relation in {"same", "ancestor"}
 
     def forget_published(self):
         """Record that no replica is published, so the next step publishes one as for a new store."""

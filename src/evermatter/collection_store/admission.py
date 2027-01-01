@@ -93,15 +93,14 @@ class _ProducerSession:
     def __init__(self, root, stack, *, production, custody_layout=None):
         self.root = Path(root).resolve()
         self.production = production
+        self._stack, self._custody_layout = stack, custody_layout
         parent = self.root.parent
         self.fs = stack.enter_context(held_fs.acquire(parent).require())
         self.directory = stack.enter_context(self.fs.parent(self.root.name).require())
         self.kb_directory = stack.enter_context(self.fs.parent(
             managed_root(self.root, layout=custody_layout).relative_to(parent).as_posix(),
         ).require())
-        self.namespace = stack.enter_context(self.fs.parent(
-            authority.marker_path(self.root, layout=custody_layout).parent.relative_to(parent).as_posix(), create=True, access="mutate",
-        ).require())
+        self.namespace = self._open_namespace()
         self.alive = stack.enter_context(mmap.mmap(-1, 1))
         self.alive[0] = 1
         self.owner = os.getpid()
@@ -128,6 +127,22 @@ class _ProducerSession:
             finally:
                 session.alive[0] = 0
 
+    def _open_namespace(self):
+        folder = authority.marker_path(self.root, layout=self._custody_layout).parent
+        return self._stack.enter_context(self.fs.parent(
+            folder.relative_to(self.root.parent).as_posix(), create=True, access="mutate").require())
+
+    def _hold_namespace(self):
+        """Check the folder that the store writes its replica to. A person may delete it while a process holds it:
+        where that folder is only this store's output, hold the one at its name again."""
+        from .. import embedded_lease
+
+        held = self.fs.validate_directory(self.namespace)
+        if held.error is not None and embedded_lease.sole_store(self.root):
+            self.namespace = self._open_namespace()
+        else:
+            held.require()
+
     def check(self):
         try:
             if (self.alive[0] != 1 or (os.getpid() != self.owner and os.getppid() != self.owner)
@@ -135,7 +150,7 @@ class _ProducerSession:
                 return False
             self.fs.validate_directory(self.directory).require()
             self.fs.validate_directory(self.kb_directory).require()
-            self.fs.validate_directory(self.namespace).require()
+            self._hold_namespace()
             self.state_fs.validate_directory(self.state_directory).require()
             return self.custody
         except (OSError, ValueError, held_fs.HeldFsError):

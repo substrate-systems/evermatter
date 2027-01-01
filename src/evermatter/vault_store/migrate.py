@@ -37,7 +37,7 @@ from .. import (
     vault,
 )
 from ..cli_ops import OpError
-from ..collection_store import admission, authority, capability, connection
+from ..collection_store import admission, authority, capability, connection, custody
 from ..governance import page_admission, scope_sets
 from . import (
     alias_portability,
@@ -887,6 +887,8 @@ def apply_route(
         raise ValueError("a store-mode migration needs a reason")
     root = Path(vault_root).resolve()
     notice = preflight(root, cell_admitted=cell_admitted).get("file_collections")
+    if embedded_lease.sole_store(root) and not (entering := custody.verify(root, entering=True)).verified:
+        raise connection.CollectionStoreError("COLLECTION_STORE_CUSTODY_UNVERIFIED", entering.reason)
     result = admission.store_mode_route(
         root,
         "store-mode migrate",

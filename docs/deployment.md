@@ -773,6 +773,10 @@ root, so the shipped pack does not treat that bit as root evidence. The
 single-host adapter still checks configured roots, root metadata, platform
 paths, and separation between the vault and live state. An overlay that
 explicitly declares core-plugin evidence retains its conservative refusal.
+
+A vault that `evermatter init` put in the store without a configured coordinator
+is different: a sync tool on its folder stops no save, because the store on that
+computer is the only original. Its state directory must still not be synced.
 No plugin toggle or declaration grants custody.
 If your sync client is not in the shipped pack, add it with
 `schema_memory(subject="sync-providers", operation="save")` or in

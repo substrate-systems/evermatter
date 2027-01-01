@@ -135,17 +135,17 @@ def _custody_evidence(vault: Path) -> dict[str, tuple[str, ...]]:
         return sync_providers.evidence(vault)
 
 
-def verify(vault_root) -> Custody:
+def verify(vault_root, *, entering=False) -> Custody:
     """Verify single-host/no-sync custody of the vault, its marker and the live store.
 
     On a Cloud cell, in-vault evidence is inert: no sync client runs in the cell, and a vault that an owner
     synced elsewhere carries its plugin settings, client markers and conflict copies in. Evidence under the
     state directory, the overlap checks and the host environment still count.
 
-    Nor does a sync tool that a person puts on the folder of a vault whose only original is the store on this computer
-    (`embedded_lease.sole_store`) stop it: the files there are this store's output, an edit that the tool brings is an
-    outside edit, and another computer refuses the vault by the claim in the replica. The live store itself still must
-    not be synced, and a vault does not move into the store in such a folder.
+    Nor does a sync tool on the folder of a vault that brought its own coordinator (`embedded_lease.sole_store`) stop
+    its store: the files there are this store's output, an edit that the tool brings is an outside edit, and another
+    computer refuses the vault by the claim in the replica. The live store itself still must not be synced. With
+    ``entering``, the step that moves the pages into the store, the folder counts as in any other vault.
     """
     from .. import cloud_cell, embedded_lease
 
@@ -157,7 +157,7 @@ def verify(vault_root) -> Custody:
         if _overlap(vault, state_root) or _overlap(vault, store_directory):
             return Custody(False, "the live store and the vault overlap")
         evidence = _custody_evidence(vault)
-        sole = embedded_lease.sole_store(vault)
+        sole = not entering and embedded_lease.sole_store(vault)
         for root in _configured_roots(evidence):
             if (not sole and _overlap(root, vault)) or _overlap(root, store_directory):
                 return Custody(False, f"configured sync root {root} overlaps the vault or live store")

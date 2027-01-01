@@ -242,7 +242,7 @@ The coordinator database SHALL record the folder that the vault was last opened 
 
 ### Requirement: The vault's folder and its store agree without a server
 
-Each process that saves to such a vault SHALL write the committed pages into the vault's folder soon after each save. A command and the terminal UI SHALL write what is left before they end. Before a process reads or saves, it SHALL take in what a person edited by hand while no process ran. Pages that a killed process did not write SHALL be written by the next process of any kind.
+Each process SHALL write the pages that it saves into the folder soon after each save, and a command or the terminal UI before it ends. The next process SHALL write what a killed one left. Before a process reads or saves, it SHALL take in what a person edited by hand while no process ran; a server's first request waits at most ten seconds for that, and the server takes in the rest beside its requests.
 
 #### Scenario: A command saves and ends
 
@@ -262,17 +262,32 @@ Each process that saves to such a vault SHALL write the committed pages into the
 
 ### Requirement: The store of a vault with its own coordinator stays writable
 
-The store on this computer SHALL be the only original of a vault that brought its own coordinator. A sync tool on the vault's folder SHALL stop no save and no rollback. A published replica that is gone or damaged, or an older one of the same store, SHALL be written again. A readable replica with a later decision of another state root SHALL stop the writers.
+The store on this computer SHALL be the only original of a vault that brought its own coordinator. A sync tool on the vault's folder SHALL stop no save, no rollback and no release of the vault, in store mode and after a return to files. Moving the pages into the store SHALL still refuse in a synced folder, and a synced state directory SHALL still refuse each store write.
 
 #### Scenario: A sync tool is switched on
 
 - **WHEN** a person switches on a sync plugin in the vault, or moves the vault into a synced folder
 - **THEN** pages and Records still save
+- **AND** a rollback ends, and Records still answer and save after it
+
+#### Scenario: A synced folder opens on a second computer
+
+- **WHEN** a second computer opens the synced folder and runs the release that the refusal names
+- **THEN** the release succeeds while the sync tool is there, and the second computer saves
+
+### Requirement: A vault with its own coordinator writes its lost replica again
+
+In a vault that brought its own coordinator, a published replica that is gone or damaged, or an older one whose last commit this store has, SHALL be written again, also by a process that was open when it went. A replica of the same store with a commit that this store does not have, and a readable replica with a later decision of another state root, SHALL stop the writers.
 
 #### Scenario: The generated folder is deleted
 
 - **WHEN** a person deletes the folder of the published replica, or restores an older one, or its file is damaged
-- **THEN** the next save succeeds and the replica is published again
+- **THEN** the next save succeeds and the replica is published again, also in a chat that was open
+
+#### Scenario: An older state directory is restored
+
+- **WHEN** a person restores an older state directory and the vault's replica holds a later record
+- **THEN** saves refuse, and the replica with that record stays
 
 ### Requirement: Processes that share a vault's own coordinator pass the lease on request
 

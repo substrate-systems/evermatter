@@ -187,6 +187,63 @@ def test_a_sync_tool_that_is_switched_on_later_stops_no_save(install, tool):  # 
     _done(install.command("store-mode", "rollback", "--vault", str(install.vault), "--apply", "--why", "a sync tool",
                           "--export-to", str(install.root / "export")))
     install.save_by_command("walnut chair")
+    _add_record(install, "herb bed")
+    shown = _records(install)
+    assert "tomato bed" in shown and "rose bed" in shown and "herb bed" in shown
+    refused = install.command("store-mode", "migrate", "--vault", str(install.vault), "--apply", "--why", "back again")
+    assert refused.returncode == 1 and "COLLECTION_STORE_CUSTODY_UNVERIFIED" in refused.stderr, refused.stderr
+
+
+def test_a_synced_folder_opens_on_a_second_computer_by_the_step_that_is_named(install):  # noqa: F811
+    """Defect: the release that the refusal names was itself refused because of the sync tool."""
+    _start(install)
+    (install.vault / ".stfolder").mkdir()
+    install.save_by_command("green lamp")
+    (install.root / "second").mkdir()
+    second = Install(install.root / "second")
+    shutil.copytree(install.vault, second.vault, dirs_exist_ok=True)
+
+    refused = second.command("search_memory", "Where is the green lamp?")
+    said = refused.stdout + refused.stderr
+    assert refused.returncode != 0 and "--claim " in said, said
+    _done(second.command("store-mode", "release", "--vault", str(second.vault), "--apply", "--why", "use it here",
+                         "--claim", said.split("--claim ")[1].split()[0].strip("`'\".,")))
+    second.save_by_command("walnut chair")
+    _page(second, "copper kettle")
+
+
+def test_a_replica_with_a_later_record_is_kept_when_an_older_store_is_restored(install):  # noqa: F811
+    """Defect: the older store wrote over it, and the later record left the answers without a word."""
+    _start(install)
+    state = next(install.home.rglob("collections.sqlite")).parent
+    yesterday = Path(shutil.copytree(state, install.root / "yesterday"))
+    _add_record(install, "herb bed")
+    replica = next(install.vault.rglob("collections.sqlite"))
+    shutil.rmtree(state)
+    shutil.copytree(yesterday, state)
+
+    refused = install.command("record_memory", "--action", "append", "--collection", COLLECTION,
+                              "--item", json.dumps({"title": "rose bed"}), "--why", "a row")
+
+    assert refused.returncode != 0 and "COLLECTION_STORE_DIVERGED" in refused.stdout + refused.stderr
+    kept = [path for path in replica.parent.rglob("*") if path.is_file() and b"herb bed" in path.read_bytes()]
+    assert kept
+
+
+def test_a_chat_goes_on_when_a_person_deletes_the_generated_folder(install):  # noqa: F811
+    """Defect: every later save of an open chat was refused, because it held the folder that was gone."""
+    _start(install)
+    replica = next(install.vault.rglob("collections.sqlite"))
+
+    async def exercise() -> None:
+        async with install.chat("owner") as chat:
+            await chat.save("walnut chair")
+            shutil.rmtree(replica.parent)
+            await chat.save("green lamp")
+
+    asyncio.run(exercise())
+    _add_record(install, "rose bed")
+    assert replica.is_file() and "tomato bed" in _records(install)
 
 
 @pytest.mark.parametrize("lost", ["the folder", "the file", "an older file", "a damaged file"])
