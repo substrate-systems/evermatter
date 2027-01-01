@@ -354,6 +354,8 @@ def test_captions_over_the_size_of_one_request_leave_the_video_to_be_saved_witho
     site, service, capsys, monkeypatch
 ):
     """A script of three bytes a letter meets the limit of one request before the limit in characters."""
+    # The command counts the bytes of the captions against the limit for the file too, which the fixture keeps small.
+    monkeypatch.setenv(upload_sessions.MAX_BYTES_ENV, str(16 * 1024**2))
     monkeypatch.setitem(globals(), "CAPTIONS", _captions(1_000, 1_500, "\u6797"))
 
     code, out, err = _save(site, service, capsys)
