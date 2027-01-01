@@ -435,6 +435,18 @@ def test_a_step_of_a_procedure_that_nobody_approved_says_so(vault: Path, monkeyp
     assert packet["task_context"]["methods"]["items"] == []
 
 
+def test_a_line_that_turned_out_wrong_says_so(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _library(vault, monkeypatch, {
+        "clay-firing": "Firing.\n\n## Prediction\n- verdict: refuted\n\nClay from Harbour Ceramics survives a fast firing.\n",
+    }, {"Harbour Ceramics": 0.9})
+
+    packet = _activate(vault, turn=TURN, max_chars=8000)
+
+    [item] = packet["fitting_lines"]["items"]
+    assert item["verdict"] == "refuted"
+    assert ", refuted (" in fitting_lines.item_line(item)
+
+
 # --------------------------------------------------------------------------- #
 # Who gets it, and what it may change
 # --------------------------------------------------------------------------- #

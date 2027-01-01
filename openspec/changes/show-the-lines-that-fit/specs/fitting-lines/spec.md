@@ -5,12 +5,17 @@
 ### Requirement: Recall shows the saved lines that fit the message
 For a caller with full source access, recall SHALL serve in `fitting_lines` the current typed lines, of any category, that
 fit the message best by words and by meaning, from the pages that its turn slice and its task leads hold. Each line SHALL
-carry its category, its full text, its page's title, a reference and, where it has one, its date.
+carry its category, its full text, its page's title, a reference and, where it has one, its date and its recorded verdict.
 
 #### Scenario: A useful line on a page about something broader
 - **GIVEN** a long page on suppliers with one line that says how to get clay without a wasted trip
 - **WHEN** the message "I need clay" makes that page a lead
 - **THEN** `fitting_lines` holds that line with its category, its date and its page
+
+#### Scenario: A line that turned out wrong
+- **GIVEN** a line that fits the message and whose recorded verdict is `refuted`
+- **WHEN** recall serves it
+- **THEN** the line carries that verdict, in the reply and in the hook's text
 
 #### Scenario: A category that the owner made up
 - **GIVEN** the same line under a category that no shipped registry knows
