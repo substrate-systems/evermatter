@@ -179,6 +179,26 @@ def test_an_older_copy_never_replaces_newer_pages(install):  # noqa: F811
     assert "tomato bed" in _records(install)
 
 
+@pytest.mark.parametrize("lacks", ["the first page", "a record"])
+def test_a_copy_that_lacks_one_save_is_refused(install, lacks):  # noqa: F811
+    """Defect: a copy made before the first save, or older by a record only, took the store over."""
+    if lacks == "a record":
+        _start(install)
+    else:
+        _done(install.command("init", "--vault", str(install.vault)))
+    older = Path(shutil.copytree(install.vault, install.root / "older"))
+    if lacks == "a record":
+        _add_record(install, "rose bed")
+    else:
+        install.save_by_command("copper kettle")
+    shutil.rmtree(install.vault)
+    install.vault = older
+
+    refused = install.command("search_memory", "Where is the copper kettle?")
+
+    assert refused.returncode != 0 and "older copy" in refused.stderr, refused.stderr
+
+
 def test_an_older_copy_goes_on_by_itself_after_the_command_that_the_refusal_names(install):  # noqa: F811
     """Defect: a refusal that names a command which then refuses too."""
     _start(install)

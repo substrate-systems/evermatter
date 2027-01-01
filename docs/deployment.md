@@ -898,7 +898,8 @@ process has the vault, and it can be sent again.
 
 You can rename or move the vault's folder on the same computer. A copy of it is refused, and the refusal names the
 command that makes it a vault of its own. When the folder that you used last is gone and you open an older copy,
-Evermatter refuses it too, so that old files never replace newer pages. Bring the last folder back, and open that.
+Evermatter refuses it too, because its old files would replace newer pages. Bring the last folder back, and open that.
+Do not put an older copy in the place of the last folder: Evermatter would take its pages as your own edits.
 
 One managed service can use the included coordinator locally for collection
 store admission. Set the explicit single-host topology in that service's

@@ -211,7 +211,7 @@ On Linux, the commands that create a vault for a person SHALL create it in store
 
 ### Requirement: A vault with its own coordinator follows its folder
 
-The coordinator database SHALL record the folder that the vault was last opened in. A process whose folder has its store claim in another state directory of the same computer SHALL take that state over only when no other has the claim, its recorded folder no longer holds this vault, no process holds its lease, its store is whole, and the found folder holds no earlier page version. Otherwise it SHALL refuse and name the owner's command that releases the claim.
+The coordinator database SHALL record the folder that the vault was last opened in. A process whose folder has its store claim in another state directory of the same computer SHALL take that state over only when no other has the claim, its recorded folder no longer holds this vault, no process holds its lease, its store is whole, and the found folder holds the store's last saves. Otherwise it SHALL refuse and name the owner's command that releases the claim.
 
 #### Scenario: The vault's folder is renamed
 
@@ -228,15 +228,17 @@ The coordinator database SHALL record the folder that the vault was last opened 
 
 #### Scenario: An older copy is opened after the last folder is gone
 
-- **WHEN** the folder that the vault was last opened in no longer holds it, and a person opens a copy that holds earlier versions of pages
+- **WHEN** the folder that the vault was last opened in no longer holds it, and a person opens a copy that lacks a later save of a page or a record
 - **THEN** the copy is refused, and no page of the store and no file of the copy changes
 - **AND** the refusal names the last folder, the place of the saved pages, and the command that goes on with the copy
+- **AND** it warns against putting another copy in the last folder's place
 - **AND** the vault opens with its newest pages once the last folder is back
 
 #### Scenario: A renamed folder holds a person's edits
 
 - **WHEN** a person renames the folder and edits a page or adds one before opening the vault
 - **THEN** it opens, and it takes the edits in as any edit by hand
+- **AND** a page put back to an earlier saved version is refused as an older copy is, and the refusal says how to open the folder
 
 ### Requirement: The vault's folder and its store agree without a server
 
