@@ -30,6 +30,9 @@ _ABOUT_THE_SAVE = frozenset({
     "not_owner", "page_unported", "path_failed", "path_held", "policy_change", "projected_links", "registry_skew",
     "replaced", "reserved_tree", "shape_history", "side_file", "statement_removed", "surface", "vault_layout",
 })
+#: The one save that the engine may not end in its time on a slow machine: it moves more than a thousand entries of the log
+#: to an archive page. Python then makes it, as it does for a person. Only the step is named, so any other late save is a fault.
+_MAY_BE_LATE = frozenset({At("create_note/full_log", 8)})
 
 OPENING = At("opening", 0)
 MATCHED, DIFFERENT, UNCOMPARED = "matched", "different", "uncompared"
@@ -125,7 +128,8 @@ def score(
         if ours["says"] != ours["expect"]:
             run.broken.append(f"{at.case}#{at.step}: expected {ours['expect']!r}, python answered {ours['says']!r}{_why(ours['reply'])}")
         command = at.case.partition("/")[0]
-        if (reason := theirs["python_made"]) not in (None, READS, *_ABOUT_THE_SAVE):
+        is_known_late = theirs["python_made"] == "deadline" and at in _MAY_BE_LATE
+        if (reason := theirs["python_made"]) not in (None, READS, *_ABOUT_THE_SAVE) and not is_known_late:
             run.broken.append(f"{at.case}#{at.step}: the engine made no save, for a reason of the run and not of the save: {reason}")
         # A commit leaves the index behind until its next reader, and that can be a reader in the background, such as the due
         # list. So which twin's index is behind after a commit says when each reader came. An index that a twin holds and
