@@ -204,9 +204,9 @@ struct Recall<'a> {
 }
 
 impl Recall<'_> {
-    /// The characters that the packet's own parts may take, beside what is held back for the others.
+    /// The characters that the packet's own parts are chosen for, beside what is held back for the others.
     fn room(&self, draft: &Draft) -> i64 {
-        draft.limit - self.frame.room.next_action - draft.reserved
+        self.asked.choice - self.frame.room.next_action - draft.reserved
     }
 
     /// The current state of an anchor or a collection.

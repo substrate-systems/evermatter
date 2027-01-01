@@ -25,7 +25,7 @@ envelope of `ask_memory`/`find`, and SHALL run no model other than the retrieval
 
 #### Scenario: No size named
 - **WHEN** a command or API caller names no `max_chars`
-- **THEN** the packet is compiled for 20000 characters, and a compact connector reply is bounded as
+- **THEN** the packet may hold 20000 characters, and a compact connector reply is bounded as
   "A recall reply keeps what the turn needs" says
 
 ## ADDED Requirements
@@ -54,6 +54,21 @@ it left out.
 #### Scenario: A named size
 - **WHEN** the caller names a `max_chars` that an answer fits
 - **THEN** the reply is no longer than that
+
+### Requirement: A larger reply brings no weaker pages
+The map, the turn slice and the leads SHALL be chosen for at most 8000 characters, and for 6000 where the command line,
+the API or a full reply names no `max_chars`. The room above that size SHALL keep what was chosen and SHALL bring one
+more lead only for a page that the turn names: the turn routes to it, or it is a current compiled page and one sentence of
+the turn holds two of the title's words. Such a lead SHALL stand in the order in which the leads were ranked.
+
+#### Scenario: Pages that share only a word
+- **WHEN** a turn shares one word with many pages and names none of them
+- **THEN** a packet of 20000 characters holds the leads that a packet of 8000 holds
+
+#### Scenario: Two things are named in one question
+- **WHEN** a turn asks about one kind of event for two things, and the notes of both do not fit the size that leads are
+  chosen for
+- **THEN** a packet with room above that size leads to the notes of both
 
 ### Requirement: A packet that nobody cuts keeps the smaller bounds
 The shipped bounds of the rules in force and of the record rows, 8000 characters each, SHALL hold only in a compact

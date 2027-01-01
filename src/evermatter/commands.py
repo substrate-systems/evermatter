@@ -9051,6 +9051,7 @@ def op_activate_context(
         repository = repository or found_repository
 
     requested_chars = working_set_module.clamp_budget(max_chars)
+    choice_chars = working_set_module.choice_size(max_chars)
     find_module.await_compared_titles(vault_root)
     started = time.perf_counter()
     bounded = None
@@ -9155,7 +9156,7 @@ def op_activate_context(
                         with principal_module.declared_purpose_scope(purpose), activation_span("activation.agenda"):
                             agenda_block = agenda_module.prepare(vault_root, requested_chars)
                         agenda_reserve = agenda_module.reserve(agenda_block)
-                        carrier_room = requested_chars - read_next_action.MAX_CHARS - later_turns - agenda_reserve
+                        carrier_room = choice_chars - read_next_action.MAX_CHARS - later_turns - agenda_reserve
                         capture_policy = capture_carrier_module.current(continuity, room=carrier_room)
                         policy_reserve = capture_policy.reserve if capture_policy else 0
                         # Beside the policy, under its own digest: the domains the owner has quieted.
@@ -9198,6 +9199,7 @@ def op_activate_context(
                                 observation_timings=observation_timings,
                                 trigger=trigger,
                                 intent_resolution=intent_resolution,
+                                choice_chars=choice_chars,
                                 reserved_chars=agenda_reserve + carried_reserve + ledger_reserve + later_turns,
                                 native_skills=vault_skills_module.bounded_native_names(native_skills),
                             )
@@ -9826,6 +9828,7 @@ def _op_activate_context_body(
     trigger: str = "user_turn",
     intent_resolution: working_set_module.IntentResolution | None = None,
     reserved_chars: int = 0,
+    choice_chars: int | None = None,
     native_skills: frozenset[str] = frozenset(),
 ) -> dict:
     """`op_activate_context`'s implementation, called with a budget already
@@ -9834,11 +9837,15 @@ def _op_activate_context_body(
     has to wrap this function's many early returns.
 
     `reserved_chars` is room the wrapper spends after this returns, beyond the
-    next-action move: it comes out of the packet's own budget."""
+    next-action move: it comes out of the packet's own budget. `choice_chars` is the size that the map, the slice and
+    the leads are chosen for (`working_set.choice_size`), where the wrapper knows it."""
     timings = observation_timings or (find_types.FindTimings() if include_timings else None)
     from . import read_next_action
 
-    budget = working_set_module.clamp_budget(max_chars) - read_next_action.MAX_CHARS - reserved_chars
+    if choice_chars is None:
+        choice_chars = working_set_module.choice_size(max_chars)
+    spare_chars = working_set_module.clamp_budget(max_chars) - choice_chars
+    budget = choice_chars - read_next_action.MAX_CHARS - reserved_chars
     turn = str(turn or "")
     anchor = str(anchor or "").strip() or None
 
@@ -10196,6 +10203,7 @@ def _op_activate_context_body(
                 conversation=task_conversation,
                 snapshot=snapshot,
                 held=(held_map or {}).get("method_versions", ()), max_chars=allowance, timings=timings,
+                spare_chars=spare_chars,
                 index_token=evidence_token,
                 prepare_slice=prepare_slice,
                 reach=reach,

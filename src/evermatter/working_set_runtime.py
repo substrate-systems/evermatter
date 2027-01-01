@@ -3052,8 +3052,9 @@ def title_listing(
 def prefer_named_task_notes(
     root: Path, turn: str, candidates: list[dict[str, Any]], routed: set[str], current: set[str],
     turn_terms: Set[str],
-) -> None:
-    """Use released titles to move current named notes ahead of incidental leads.
+) -> set[str]:
+    """Use released titles to move current named notes ahead of incidental leads. Returns the pages that the turn names,
+    also those whose words stand apart in one sentence, as in "the service of the boat and the van".
 
     `turn_terms` are the stems the turn's keyword reading kept (`working_set.task_candidates`). Only
     they can name a title, so none is named when that reading did not complete.
@@ -3071,7 +3072,12 @@ def prefer_named_task_notes(
             return 1
         return 2
 
+    def named(item: dict[str, Any]) -> bool:
+        return (item["source_ref"] in current and basis.selects(item.get("carrier"), note_types.compiled)
+                and _names_title(sentences, item.get("title", ""), counted=turn_terms, window=None))
+
     candidates.sort(key=precedence)
+    return {item["source_ref"] for item in candidates if item["source_ref"] in routed or named(item)}
 
 
 def _title_units(title: str):
@@ -3097,8 +3103,9 @@ def _names_title(
     title: str,
     *,
     counted: Set[str] | None = None,
+    window: int | None = working_set.RETRIEVAL_CARRY_RARE_WINDOW,
 ) -> bool:
-    """Two distinct title units contact distinct turn units in one window.
+    """Two distinct title units contact distinct turn units in one window, or in one sentence where that is None.
 
     With `counted`, a turn unit contacts a title only through those stems; without it, every stem counts.
     """
@@ -3129,7 +3136,7 @@ def _names_title(
                 placed.append((index, unit, matches))
         for position, (left_at, left, left_matches) in enumerate(placed):
             for right_at, right, right_matches in placed[position + 1:]:
-                if right_at - left_at > working_set.RETRIEVAL_CARRY_RARE_WINDOW:
+                if window is not None and right_at - left_at > window:
                     break
                 if left != right and any(a != b for a in left_matches for b in right_matches):
                     return True

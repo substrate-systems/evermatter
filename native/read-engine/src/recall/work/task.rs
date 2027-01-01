@@ -145,6 +145,8 @@ struct Named {
     /// The line that the packet serves of it, without its links.
     line: String,
     item: Item,
+    /// The turn names the page.
+    asked: bool,
 }
 
 struct NoTurn;
@@ -269,10 +271,11 @@ impl Part for Task {
                             }
                         }));
                     }
-                    Lead { item, covered: covered(&lead.path), line: length(&lead.line), links }
+                    Lead { item, covered: covered(&lead.path), named: lead.asked, line: length(&lead.line), links }
                 })
                 .collect(),
             allowance,
+            recall.asked.limit - recall.asked.choice,
             length(&rules.links_advice),
         )?;
         let Packed { items, served, cut, chars } = packed;
@@ -515,17 +518,18 @@ impl Task {
         }
         let sentences = placed(&language.subject(&asked.turn))?;
         let mut places = Vec::new();
-        for lead in leads {
+        for mut lead in leads {
+            let named = |window| names(&sentences, &lead.title, window, Some(&found.said));
             let place = if found.routed.contains(&lead.path) {
                 0
-            } else if lead.current
-                && self.rules.notes.compiled(lead.carrier.as_deref())?
-                && names(&sentences, &lead.title, rules.window(), Some(&found.said))?
-            {
-                1
+            } else if lead.current && self.rules.notes.compiled(lead.carrier.as_deref())? && named(usize::MAX)? {
+                // Its words may stand anywhere in one sentence. Only those that stand near one another bring it forward.
+                if named(rules.window())? { 1 } else { 2 }
             } else {
-                2
+                3
             };
+            lead.asked = place < 3;
+            let place = place.min(2);
             places.push((place, lead));
         }
         places.sort_by_key(|(place, _)| *place);
@@ -609,6 +613,7 @@ impl Task {
             successor,
             line: format!("{label}: {advice}"),
             item,
+            asked: false,
         }))
     }
 

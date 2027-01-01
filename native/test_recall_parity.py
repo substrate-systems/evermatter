@@ -414,7 +414,7 @@ def recall_frame(root: Path, args: dict) -> dict:
     return frame
 
 
-def compiled_at(turn: str, chars: int) -> dict[str, Any]:
+def compiled_at(turn: str, chars: int | None) -> dict[str, Any]:
     """A recall whose packet has no more room than this. The packet of a compact recall is compiled at the ceiling and cut
     later, so no part of it meets a small size."""
     return {"turn": turn, "max_chars": chars, "response_detail": "full"}

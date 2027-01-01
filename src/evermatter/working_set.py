@@ -81,6 +81,9 @@ MIN_BUDGET_CHARS = 500
 MAX_BUDGET_CHARS = 20_000
 #: Where a recall that names no size stops carrying what its turn can do without: general lists give way above it.
 LISTS_BUDGET_CHARS = 6000
+#: The most characters that the map, the slice and the leads of a turn are chosen for. The room above it keeps what was
+#: chosen whole. It never brings more pages, but for one that the turn names.
+CHOICE_BUDGET_CHARS = 8000
 #: The size of the packet that a session profile view is built in.
 PROFILE_BUDGET_CHARS = 8000
 #: The size a unit is designed to fit, and the ceiling past which it is not
@@ -479,6 +482,11 @@ def lists_size() -> int:
     one, else the size that they give way at."""
     cut = _CUT_LATER.get()
     return LISTS_BUDGET_CHARS if cut is None or cut.named is None else cut.named
+
+
+def choice_size(value: object) -> int:
+    """The characters that a packet's map, slice and leads are chosen for, where its caller asked for `value`."""
+    return LISTS_BUDGET_CHARS if value is None else min(clamp_budget(value), CHOICE_BUDGET_CHARS)
 
 
 def clamp_budget(value: object, *, minimum: int = MIN_BUDGET_CHARS) -> int:
