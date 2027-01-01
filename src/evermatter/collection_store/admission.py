@@ -20,7 +20,15 @@ from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
-from .. import call_spans, held_fs, save_door, state_migration, state_paths, writer_lease
+from .. import (
+    call_spans,
+    capabilities,
+    held_fs,
+    save_door,
+    state_migration,
+    state_paths,
+    writer_lease,
+)
 from .. import structured_collections as collections
 from ..cli_ops import OpError
 from ..kbdir import managed_root
@@ -788,7 +796,7 @@ def _require_no_service(config, operation):
             raise CollectionStoreError(
                 "COLLECTION_STORE_SERVICE_ACTIVE",
                 f"{holder} holds this vault's writer lease; retry once it finishes or its lease expires")
-        served = ("apply through its maintain_memory(mode=\"collections-store-adopt-local\") or "
+        served = (f"apply through its {capabilities.active_call_text('maintain_memory', {'mode': 'collections-store-adopt-local'})} or "
                   if operation == "adopt-local" else "")
         raise CollectionStoreError(
             "COLLECTION_STORE_SERVICE_ACTIVE",

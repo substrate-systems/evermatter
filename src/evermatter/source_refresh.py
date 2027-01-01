@@ -33,6 +33,7 @@ from typing import Any
 
 from . import (
     automatic_collection,
+    capabilities,
     cloud_address,
     cloud_source_transport,
     connected_sources,
@@ -2130,7 +2131,7 @@ def _contract() -> dict[str, Any]:
                     "from a caller who cannot see every row",
         "more_available": "true when the call stopped before the newest items: refresh again",
         "export": "a provider with export_mapping fills older history from its export file: preserve the zip with "
-                  "preserve_artifacts archive=members, then start records.import on the connected collection with "
+                  f"{capabilities.active_call_text('preserve_artifacts', {'archive': 'members'})}, then start records.import on the connected collection with "
                   "that source_ref and mapping set to export_mapping. Items already stored are not added again. When "
                   "the import completes, refresh once before counting plays: that refresh adds its skipped rows to "
                   "coverage and starts marking the plays that two apps both reported, and coverage shows "

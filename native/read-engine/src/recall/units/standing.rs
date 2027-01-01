@@ -69,7 +69,7 @@ impl Part for Rules {
         }
         let session = Session::new(recall, &self.session)?;
         let page_dates = session.holding(&self.standing, &leads.keys().copied().collect::<BTreeSet<_>>())?;
-        let Admitted { lines, pairs } =
+        let Admitted { lines, pairs, .. } =
             session.admit(page_dates.keys(), |page| Ok(!self.session.framed_elsewhere(page)?))?;
         let asked = |line: &Line| self.standing.holds(line) && !self.position.holds(line);
         let mut units: Vec<ranked::Asked> = Vec::new();

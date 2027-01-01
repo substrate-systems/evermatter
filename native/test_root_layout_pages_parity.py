@@ -103,9 +103,8 @@ def test_a_page_is_read_by_each_of_its_names(root_vault, engine):  # noqa: F811
             same_reply(*await both(path, part="units"), "the units of a page")
             # This vault never had such a folder, so the name of the other layout leads nowhere.
             for name in (f"{INSIGHTS}/No such page.md", f"Knowledge Base/Notes/{path}"):
-                oracle, served = await both(name)
+                oracle = await refused(name, "name_unresolved")
                 assert oracle["error"]["code"] == "NOT_FOUND", oracle
-                same_reply(oracle, served, name)
 
             # A file outside the store shares the title of a page, and Python counts it, so the engine must see it too.
             # One in a folder of notes is the store's to hold, and neither counts it.

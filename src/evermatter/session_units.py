@@ -62,6 +62,11 @@ class Current:
 REPLACEMENTS_CHECKED = "checked"
 REPLACEMENTS_UNCHECKED = "unchecked"
 REPLACEMENTS_UNPROVEN = "unproven"
+#: What a block of standing lines says as `unchecked` when the lookup could not finish, as right after a save.
+UNCHECKED_LINES = (
+    "Evermatter could not check yet whether a newer line on another page replaces one of these, "
+    "so a later change may not be shown."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,16 +296,16 @@ def line_of(item: working_set.LaneItem, review_due: str | None) -> dict[str, Any
 
 def serve(
     admitted: Iterable[working_set.LaneItem], basis: lifecycle_statuses.Basis, *,
-    cost: Callable[[dict[str, Any]], int], limit: int, today: date,
+    cost: Callable[[dict[str, Any]], int] = len, limit: int | None = None, today: date,
 ) -> Served:
-    """Whole lines within `limit`, in the order given. `cost` is what one line occupies where it is rendered."""
+    """Whole lines within `limit`, in the order given, or all of them. `cost` is what one line occupies where it is rendered."""
     now = current(admitted, basis, today=today)
     served = Served(expired=now.expired, boundaries=now.boundaries)
     used = 0
     for item, review_due in now.items:
         line = line_of(item, review_due)
         line_cost = cost(line) + 1
-        if not item.text or used + line_cost > limit:
+        if not item.text or (limit is not None and used + line_cost > limit):
             served.omitted += 1
             continue
         served.lines.append(line)

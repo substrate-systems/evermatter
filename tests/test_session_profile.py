@@ -163,21 +163,25 @@ def test_a_second_product_and_a_parent_follow_whole_inside_the_ceiling(bound) ->
     assert _texts(_entry(reply, "games")) == [RULE["games"]] and _texts(_entry(reply, "media")) == [RULE["media"]]
 
 
-def test_a_second_product_that_does_not_fit_is_named_and_a_parent_that_still_fits_is_whole(bound) -> None:
-    _profile(bound, "cooking", ["cooking"], _lines([f"{at} " + "slow " * 95 for at in range(12)]))
+def test_profiles_that_do_not_fit_whole_all_come_with_their_long_lines_cut(bound) -> None:
+    cooking = [f"{at} " + "slow " * 95 for at in range(12)]
+    _profile(bound, "cooking", ["cooking"], _lines(cooking))
     _profile(bound, "games", ["games"], _lines([f"{at} " + "table " * 90 for at in range(6)]))
     _refresh(bound)
 
     reply = _ask(bound, ATLAS, HARBOR)
 
-    assert _entry(reply, "cooking")["omitted"] == 0
-    named = _entry(reply, "games")
-    assert _is_named_only(named) and named["label"] == "Games"
+    # The first product needs no cut: the later ones fit at a shorter length.
+    assert _texts(_entry(reply, "cooking")) == [text.strip() for text in cooking]
+    games = _entry(reply, "games")
+    assert (games["live"], games["omitted"], games["shortened"]) == (6, 0, 6)
+    assert all(text.endswith("table …") for text in _texts(games))
     assert _texts(_entry(reply, "media")) == [RULE["media"]]
+    assert sum(_printed(entry) for entry in reply["profiles"]) <= domain_profiles.SESSION_PROFILE_MAX_CHARS
 
 
-def test_a_parent_over_the_ceiling_is_named_with_its_page(bound) -> None:
-    _profile(bound, "media", ["media"], _lines([f"{at} " + "finished " * 60 for at in range(20)]))
+def test_a_parent_that_does_not_fit_at_its_shortest_is_named_with_its_page(bound) -> None:
+    _profile(bound, "media", ["media"], _lines([f"{at} " + "finished " * 60 for at in range(60)]))
     _refresh(bound)
 
     reply = _ask(bound, HARBOR)
@@ -406,7 +410,7 @@ def _close(root: Path) -> None:
 def test_a_closed_page_beside_an_open_one_is_not_named(bound, monkeypatch, who, state) -> None:
     """A profile that is named only lists its pages unread, so no read of a page can leave the closed one out."""
     _profile(bound, "cooking", ["cooking"], _lines([f"{at} " + "slow " * 95 for at in range(12)]))
-    _profile(bound, "games", ["games"], _lines([f"{at} " + "table " * 90 for at in range(6)]))
+    _profile(bound, "games", ["games"], _lines([f"{at} " + "table " * 90 for at in range(60)]))
     _close(bound)
     _refresh(bound)
     absent = _ask(bound, ATLAS, HARBOR, who=who)
@@ -491,15 +495,40 @@ def test_a_withheld_page_named_in_a_lines_context_withholds_the_line(bound) -> N
 # --- the counts -----------------------------------------------------------------------------------------
 
 
-def test_the_first_line_that_does_not_fit_ends_the_profile_and_the_rest_are_counted(bound) -> None:
-    texts = ["Short first goal.", "b" * 7000, "c" * 2000, "Short last goal."]
+def test_the_newest_line_of_a_long_profile_comes_and_only_the_longest_are_cut(bound) -> None:
+    long = "Braise it slowly. " + "Keep the lid on the pot. " * 200
+    texts = ["Short first goal.", long, "Salt first. " + long, "Short last goal."]
     _profile(bound, "cooking", ["cooking"], _lines(texts))
     _refresh(bound)
 
     entry = _entry(_ask(bound, ATLAS), "cooking")
 
-    assert _texts(entry) == texts[:2], "a later line that would fit is not served past a gap"
-    assert (entry["live"], entry["omitted"]) == (4, 2)
+    first, second, third, last = _texts(entry)
+    assert (first, last) == (texts[0], texts[3])
+    assert all(text.endswith("Keep the lid on the pot. …") for text in (second, third))
+    assert (entry["live"], entry["omitted"], entry["shortened"]) == (4, 0, 2)
+    assert [bool(line.get("shortened")) for line in entry["lines"]] == [False, True, True, False]
+
+
+def test_a_line_that_is_cut_short_keeps_the_exception_at_its_end(bound) -> None:
+    rule = "Never ship on a Friday. " + "The week needs a quiet end. " * 200
+    _profile(bound, "cooking", ["cooking"], _lines([rule + "(except a security fix)", rule + "#weekday"]))
+    _refresh(bound)
+
+    first, second = _texts(_entry(_ask(bound, ATLAS), "cooking"))
+
+    assert first.startswith("Never ship on a Friday.") and first.endswith("quiet end. … (except a security fix)")
+    assert second.startswith("Never ship on a Friday.") and second.endswith("quiet end. … #weekday")
+
+
+def test_a_profile_of_too_many_lines_loses_its_end_and_counts_it(bound) -> None:
+    _profile(bound, "cooking", ["cooking"], _lines([f"{at} " + "slow " * 60 for at in range(70)]))
+    _refresh(bound)
+
+    entry = _entry(_ask(bound, ATLAS), "cooking")
+
+    assert entry["live"] == 70 and 0 < entry["omitted"] < 70
+    assert entry["lines"][0]["text"].startswith("0 slow") and len(entry["lines"]) == 70 - entry["omitted"]
 
 
 def test_the_ceiling_counts_printed_lines_without_their_references(bound) -> None:
@@ -508,11 +537,17 @@ def test_the_ceiling_counts_printed_lines_without_their_references(bound) -> Non
         _refresh(bound)
         return _entry(_ask(bound, ATLAS), "cooking")
 
-    fits = domain_profiles.SESSION_PROFILE_MAX_CHARS - len("- profile Cooking: [goal] ")
+    about = len(_ask(bound, ATLAS)["about"])
+    ceiling = min(
+        domain_profiles.SESSION_PROFILE_MAX_CHARS,
+        domain_profiles.SESSION_TEXT_MAX_CHARS - domain_profiles.SESSION_TEXT_REST_CHARS - about,
+    )
+    fits = ceiling - len("- profile Cooking: [goal] ")
 
     at_the_ceiling = one_line(fits)
-    assert at_the_ceiling["omitted"] == 0 and _printed(at_the_ceiling) == 8000
-    assert (one_line(fits + 1)["live"], one_line(fits + 1)["omitted"]) == (1, 1)
+    assert at_the_ceiling["shortened"] == 0 and _printed(at_the_ceiling) == ceiling
+    over = one_line(fits + 1)
+    assert (over["live"], over["omitted"], over["shortened"]) == (1, 0, 1) and _printed(over) <= ceiling
 
 
 BROKEN = "- [goal: warm] A bracket that no category can have.\n"

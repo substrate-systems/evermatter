@@ -371,9 +371,11 @@ def require_kept(
     )
     move = _move_keeps_links("it")
     if found is None or not found[1]:
+        from . import capabilities
+
         raise OpError(
             "REFERENCED_UNIT_CHANGED", f"This edit would drop a reference to {reference}.",
-            f"Update it with observe_memory to keep the reference. {move} "
+            f"Update it with {capabilities.active_named_call('observe_memory', {'operation': 'update'})} to keep the reference. {move} "
             "To delete it anyway, name it in retire_units.",
         )
     pages, total = found

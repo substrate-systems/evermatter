@@ -2254,6 +2254,7 @@ def _activation_packet(
                                         subject_domains=tuple(dict.fromkeys(
                                             topic for subject in subjects for topic in subject.topics
                                         )),
+                                        projects=[subject.project for subject in subjects],
                                     )
                                     request_budget.checkpoint()
                                     profiles = domain_profiles.compile_block(

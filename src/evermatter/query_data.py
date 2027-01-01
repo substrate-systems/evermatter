@@ -317,6 +317,10 @@ def load_rows_bytes(
     return fmt, rows, cols, warnings
 
 
+#: The functions of `func:column`, in the order that a refusal lists them.
+AGGREGATE_FUNCTIONS = ("min", "max", "sum", "avg", "latest", "distinct", "group")  # nosemgrep: ep-word-set -- the functions that `_aggregate` implements.
+
+
 def _aggregate(matched: list[dict], spec: str, date_col: str | None) -> dict:
     spec = spec.strip()
     if spec == "count":
@@ -324,7 +328,7 @@ def _aggregate(matched: list[dict], spec: str, date_col: str | None) -> dict:
     if ":" not in spec:
         raise QueryDataError(
             "BAD_AGGREGATE",
-            "aggregate must be 'count' or 'func:column' (func in min,max,sum,avg,latest,distinct)",
+            f"aggregate must be 'count' or 'func:column' (func in {','.join(AGGREGATE_FUNCTIONS)})",
         )
     func, col = (p.strip() for p in spec.split(":", 1))
     if func == "distinct":
@@ -356,7 +360,7 @@ def _aggregate(matched: list[dict], spec: str, date_col: str | None) -> dict:
         return latest_aggregate(matched, date_col or col)
     if func in ("min", "max", "sum", "avg"):
         return numeric_aggregate(matched, func, col)
-    raise QueryDataError("BAD_AGGREGATE", f"unknown aggregate func {func!r}")
+    raise QueryDataError("BAD_AGGREGATE", f"unknown aggregate func {func!r}; it is one of {', '.join(AGGREGATE_FUNCTIONS)}")
 
 
 # ---------------- profile (the dataset-card "what it holds" engine) ----------------

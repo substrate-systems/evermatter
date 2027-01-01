@@ -14,16 +14,15 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, NamedTuple
+from typing import Any
 
 import pytest
+from agent_surface import read_by_an_agent  # noqa: F401 - binds the surface for each test here
 from fastmcp.tools.base import default_serializer
 from test_capture_carrier import DURABLE_SENTENCE
 from test_context_catalogue import _built, _page
 
 from evermatter import (
-    agenda,
-    capabilities,
     capture_carrier,
     command_surface,
     commands,
@@ -31,7 +30,6 @@ from evermatter import (
     lexstore,
     prominence,
     read_door,
-    read_next_action,
     recall_fit,
     recall_summary,
     release_notes,

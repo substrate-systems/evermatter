@@ -64,6 +64,7 @@ from .. import (
     __version__,
     archive_members,
     auth_sessions,
+    capabilities,
     cloud_cell,
     item_keys,
     mutation_lock,
@@ -168,7 +169,8 @@ def contract() -> dict[str, Any]:
             "mode": "preview, start, status or cancel",
             "source_ref": (
                 "vault path of a preserved Sources or Evidence file, or of an export manifest, "
-                "which preserve_artifacts returns for a held zip with archive=members; preview and start. "
+                f"which {capabilities.active_call_text('preserve_artifacts', {'archive': 'members'})} returns for a held zip; "
+                "preview and start. "
                 "Pasted text, a URL and a note page are not sources: preserve the file's own bytes with "
                 "save_evidence (an original with save_source) and pass the path that returns. A Source page "
                 "that adoption filed with the original between fence lines reads as that original, in every "
@@ -266,7 +268,8 @@ def contract() -> dict[str, Any]:
         "saved": (
             "preview and start may pass mapping as a name: imports.<name> in the manifest holds "
             "{format, mapping, members?, connection?}, checked at every revise; connection {provider, account} "
-            "names the connected source that record_memory refresh_source fetches for this import; preview's mapping.absent counts "
+            f"names the connected source that {capabilities.active_call_text('record_memory', {'action': 'refresh_source'})} "
+            "fetches for this import; preview's mapping.absent counts "
             "the sampled rows without each mapped path. A refresh through it rewrites every field the mapping "
             "names, even one a person edited, and keeps the rest"
         ),

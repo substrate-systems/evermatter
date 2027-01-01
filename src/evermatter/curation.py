@@ -7611,7 +7611,7 @@ def _compensation_supersession_args(
     if not note_types.Basis(vault_root).selects(note_type, note_types.compiled) or not title:
         raise _error(
             "CURATION_COMPENSATION_UNAVAILABLE",
-            "sealed preimage cannot be restored through replace_memory",
+            "sealed preimage cannot be restored by superseding the page",
         )
     args: dict[str, Any] = {
         "old_path": current_path,

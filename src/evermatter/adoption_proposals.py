@@ -1375,7 +1375,7 @@ def _route_apply(
             # no distinct decision, so it refuses rather than guessing.
             raise ValueError(
                 "IDENTITY_DECISION_REQUIRED: the name already denotes other active "
-                "entities; create it through connect_memory with an explicit "
+                f"entities; create it through {capabilities.active_named_call('connect_memory', {'operation': 'create-entity'})} with an explicit "
                 "identity_decision (candidate_fingerprint: "
                 f"{result['identity_preparation']['candidate_fingerprint']})"
             )

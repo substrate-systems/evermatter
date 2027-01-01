@@ -619,6 +619,8 @@ def fetches(service, continuity: str) -> dict:
     return {
         "a session": hook(service, max_chars=3000),
         "a session with all that it knows": hook(service, **whole),
+        # The folder key as a hook derives it, with which the reply names the tools of its agent.
+        "a session in a folder that the hook names": hook(service, **{**whole, "workspace": "7c" * 12}),
         "a session that goes on": hook(service, **whole, continuity=continuity),
         "the command's own path": hook(service, path="activate_context", max_chars=3000),
         "a prompt": hook(service, "What is our retry policy?", unnamed=True, conversation={
@@ -658,6 +660,8 @@ def test_a_hook_gets_the_workers_reply_in_the_shadow_and_through_the_door(servic
     assert by_the_worker[None, "a session"]["data"]["hook_cadence"] == {"source": "none"}
     assert by_the_worker["maximal", "a session"]["data"]["hook_cadence"]["level"] == "maximal"
     assert "hook_cadence" not in by_the_worker["maximal", "a person"]["data"]
+    derived = by_the_worker[None, "a session in a folder that the hook names"]["data"]
+    assert "read_page(" in derived["map"]["description"], derived["map"]
     assert by_the_worker[None, "a prompt"]["data"].get("turn_slice", {}).get("items"), "control: the vault has an answer"
     found = service.shadow(OVER_REST)
     print("== shadow", json.dumps(found))

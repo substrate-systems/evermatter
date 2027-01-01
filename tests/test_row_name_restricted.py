@@ -1,6 +1,7 @@
 from dataclasses import replace
 
 import pytest
+from agent_surface import read_by_an_agent  # noqa: F401 - binds the surface for each test here
 from test_collection_store_writer import CID  # noqa: F401
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, _gov_dir, write_rule, write_scope

@@ -450,20 +450,20 @@ def test_an_invalid_budget_keeps_the_shipped_value(vault: Path, bad_value: objec
 
 def test_the_shipped_profile_budgets_hold_and_an_over_range_value_keeps_them(vault: Path) -> None:
     shipped = ac.load_conventions(None)
-    assert (shipped.conventions.budget("domain_profile_max_chars"), shipped.conventions.budget("profiles_max_chars")) == (1200, 2400)
+    assert (shipped.conventions.budget("domain_profile_max_chars"), shipped.conventions.budget("profiles_max_chars")) == (15000, 15000)
 
-    _override(vault, {"schema_version": 1, "budgets": {"domain_profile_max_chars": 8001, "profiles_max_chars": 8000}})
+    _override(vault, {"schema_version": 1, "budgets": {"domain_profile_max_chars": 20_001, "profiles_max_chars": 20_000}})
     registry = ac.load_conventions(vault)
 
-    assert registry.conventions.budget("domain_profile_max_chars") == 1200
-    assert registry.conventions.budget("profiles_max_chars") == 8000
+    assert registry.conventions.budget("domain_profile_max_chars") == 15000
+    assert registry.conventions.budget("profiles_max_chars") == 20_000
     assert [finding["field"] for finding in registry.findings] == ["budgets.domain_profile_max_chars"]
 
 
 def test_the_shipped_selection_limits_hold_and_a_vault_sets_a_float_floor_within_range(vault: Path) -> None:
     shipped = ac.load_conventions(None).conventions
-    assert (shipped.budget("profile_semantic_floor"), shipped.budget("profile_lexical_floor"), shipped.budget("profile_domains_max")) == (0.5, 8.5, 2)
-    assert shipped.budget("profile_subject_domains_max") == 2
+    assert (shipped.budget("profile_semantic_floor"), shipped.budget("profile_lexical_floor"), shipped.budget("profile_domains_max")) == (None, 8.5, None)
+    assert shipped.budget("profile_subject_domains_max") == 2 and ac.load_conventions(None).findings == ()
 
     _override(vault, {"schema_version": 1, "budgets": {"profile_semantic_floor": 0.65, "profile_lexical_floor": 12, "profile_domains_max": 3, "profile_subject_domains_max": 0}})
     registry = ac.load_conventions(vault)

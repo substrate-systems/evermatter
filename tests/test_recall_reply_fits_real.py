@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from agent_surface import read_by_an_agent  # noqa: F401 - binds the surface for each test here
 from fastmcp.tools.base import default_serializer
 from test_agenda import AGREED, CID, follow_work, item
 from test_agenda import (

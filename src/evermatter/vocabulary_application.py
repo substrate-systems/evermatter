@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from . import capabilities
 from .vocabulary_state import VocabularyState, currency
 from .vocabulary_workflow import Evidence, WorkItem, _hash, make_item
 
@@ -475,7 +476,7 @@ def refuse_identity_preparation(leaf_result: object) -> None:
         return
     raise ValueError(
         "IDENTITY_DECISION_REQUIRED: the name already denotes other active "
-        "entities; create it through connect_memory with an explicit "
+        f"entities; create it through {capabilities.active_named_call('connect_memory', {'operation': 'create-entity'})} with an explicit "
         "identity_decision (candidate_fingerprint: "
         f"{preparation.get('candidate_fingerprint')})"
     )

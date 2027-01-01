@@ -1,12 +1,16 @@
-"""Which domain profiles a turn touches: retrieval restricted to the caller's profile pages.
+"""Which profiles may be related to a turn: retrieval restricted to the caller's profile pages.
 
-Two readings score a profile page against the turn, and one of them selects it. A page that the semantic reading
-scored is selected by that score alone; a page it did not score (not yet embedded, or no encoder is resident) is
-selected by the lexical reading. The semantic reading searches the recall embedding index with the turn vector the
-activation pass already holds; it encodes nothing. The lexical reading is one BM25 query over the same pages, read
-from the lexical catalogue at the checkpoint the activation request already holds, so it walks no vault, and it runs
-only when some page has no semantic score. The floors and the number of domains kept belong to the vault's
-activation conventions, never to this module.
+`select` is the whole decision, for every client and door: the turn and the profile pages go in, and the pages that
+may be related come out, each with the reading that says why. What a reply does with them is not decided here.
+
+A turn that is a profile's name and nothing else selects it. Otherwise two readings score a profile page against the
+turn, and one of them selects it. A page that the semantic reading scored is selected by that score alone; a page it
+did not score (not yet embedded, or no encoder is resident) is selected by the lexical reading. The semantic reading
+searches the recall embedding index with the turn vector the activation pass already holds; it encodes nothing. The
+lexical reading is one BM25 query over the same pages, read from the lexical catalogue at the checkpoint the activation
+request already holds, so it walks no vault, and it runs only when some page has no semantic score. The semantic floor
+belongs to the encoder, and the vault's activation conventions may set another; the lexical floor belongs to the
+conventions.
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import statistics
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,9 +30,12 @@ log = logging.getLogger(__name__)
 
 SEMANTIC = "semantic"
 LEXICAL = "lexical"
+NAMED = "named"
 NONE = "none"
 #: The stage the request budget names when this selection stops at the deadline: the activation's own profiles stage.
 BUDGET_STAGE = "working_set.profiles"
+#: The fewest scored pages whose middle one says how near a turn lies to profiles in general.
+STANDOUT_MIN_PAGES = 6
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,7 +52,7 @@ class LexicalBasis:
 
 @dataclass(frozen=True, slots=True)
 class PageReading:
-    """The reading that selected one page: `semantic` or `lexical`, the score it gave and the floor it reached."""
+    """The reading that scored one page: `named`, `semantic` or `lexical`, its score and the floor it is held against."""
 
     route: str
     score: float
@@ -65,7 +73,7 @@ class Selection:
     """The profile pages the turn selected, strongest first, and the evidence that was read to select them.
 
     `evidence` is `semantic` when the vector reading scored any profile, `lexical` when only the keyword reading
-    ran, and `none` when neither ran. `readings` holds, for each selected page, the reading that selected it.
+    or the names alone were read, and `none` when neither ran. `readings` holds the reading of each page in `pages`.
     """
 
     pages: tuple[str, ...]
@@ -73,14 +81,34 @@ class Selection:
     readings: Mapping[str, PageReading] = field(default_factory=dict)
 
 
+def spoken(text: str) -> str:
+    """The words of `text` in one plain form, for a comparison of names."""
+    return " ".join("".join(letter if letter.isalnum() else " " for letter in text.casefold()).split())
+
+
+def _points_somewhere(scores: Collection[float], margin: float | None) -> bool:
+    """Whether the best page lies at least `margin` above the middle one.
+
+    A turn that points to no subject, such as a request to go on, lies about equally near to every profile, so none of
+    its scores says more than the others.
+    """
+    if margin is None or len(scores) < STANDOUT_MIN_PAGES:
+        return True
+    return max(scores) - statistics.median(scores) >= margin
+
+
 def select(
     root: Path, paths: Collection[str], turn: str, turn_vector: Any, *,
     semantic_floor: float, lexical_floor: float, restricted: bool, lexical: LexicalBasis | None = None,
+    semantic_margin: float | None = None, names: Mapping[str, Collection[str]] | None = None,
 ) -> Selection:
-    """The pages among `paths` that clear their floor for `turn`: those selected by meaning first, each group ranked by
-    score against its floor.
+    """The pages among `paths` that `turn` names or that clear their floor for it: the named ones first, then those
+    selected by meaning, each group ranked by score against its floor.
 
-    A page the vector reading scored is selected only when that score reaches `semantic_floor`, and its keyword score
+    `names` holds the names of each page's profile. A page is named when the turn is one of them and nothing else.
+
+    A page the vector reading scored is selected only when that score reaches `semantic_floor`, and no such page is
+    selected unless the best one lies `semantic_margin` above the middle one (`_points_somewhere`). Its keyword score
     neither selects nor ranks it: BM25 grows with the size of the vault, so one incidental shared word can reach
     `lexical_floor` on a large vault, where a cosine means the same on every vault. A page the vector reading did not
     score is selected when its keyword score reaches `lexical_floor`.
@@ -104,12 +132,19 @@ def select(
             budget.note_truncated(BUDGET_STAGE)
         else:
             keywords = _lexical_scores(root, pages, turn, restricted=restricted, basis=lexical)
-    if semantic is None and keywords is None:
+    said = spoken(turn)
+    named = {path for path, known in (names or {}).items() if path in pages and said in map(spoken, known)} if said else set()
+    if semantic is None and keywords is None and not named:
         return Selection((), NONE)
     by_words = keywords or {}
+    somewhere = _points_somewhere(by_meaning.values(), semantic_margin)
     chosen: dict[str, PageReading] = {}
     for path in pages:
-        if path in by_meaning:
+        if path in named:
+            reading = PageReading(NAMED, 1.0, 1.0)
+        elif path in by_meaning:
+            if not somewhere:
+                continue
             reading = PageReading(SEMANTIC, by_meaning[path], semantic_floor)
         elif path in by_words:
             reading = PageReading(LEXICAL, by_words[path], lexical_floor)
@@ -117,10 +152,14 @@ def select(
             continue
         if reading.score >= reading.floor:
             chosen[path] = reading
+
     # A page selected by meaning ranks before one selected by words: cosine over its floor is bounded and BM25 over its
     # floor is not, so one scale would let an unembedded page's keyword score push a page the turn is about out of the cap.
-    ranked = sorted(chosen, key=lambda path: (chosen[path].route != SEMANTIC, -chosen[path].strength, -chosen[path].score, path))
-    return Selection(tuple(ranked), LEXICAL if semantic is None else SEMANTIC, {path: chosen[path] for path in ranked})
+    order = (NAMED, SEMANTIC, LEXICAL)
+    strongest_first = sorted(chosen, key=lambda path: (
+        order.index(chosen[path].route), -chosen[path].strength, -chosen[path].score, path,
+    ))
+    return Selection(tuple(strongest_first), LEXICAL if semantic is None else SEMANTIC, chosen)
 
 
 def _semantic_scores(root: Path, pages: set[str], turn_vector: Any) -> dict[str, float] | None:

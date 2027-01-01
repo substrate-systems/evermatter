@@ -381,6 +381,24 @@ def plan_snapshot(
     return version, write
 
 
+def keeps(write: vault_module.PlannedWrite, stem: str, vault_root: Path) -> bool:
+    """Whether `write` is the kept version that `plan_snapshot` planned for the registry `stem`."""
+    return Path(write.path).parent == history_dir(Path(vault_root), stem) and _is_snapshot_name(Path(write.path).name)
+
+
+def with_result(content: str, rendered: str) -> str:
+    """A planned kept version whose header names `rendered` as the registry its batch leaves."""
+    from .vocabulary.registry import content_hash
+
+    head, _, kept = content.partition("\n")
+    header = json.loads(head.removeprefix(_HEADER_PREFIX))
+    header["after"] = content_hash(rendered)[:8]
+    if "after_source_hash" in header:
+        header["after_source_hash"] = vault_module.content_hash(rendered)
+    line = json.dumps(header, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return f"{_HEADER_PREFIX}{line}\n{kept}"
+
+
 def _is_snapshot_name(name: str, suffix: str = ".yaml") -> bool:
     """Whether ``name`` is a snapshot file's name: a version stamp, then ``suffix``."""
     return name.endswith(suffix) and VERSION_RE.match(name[: -len(suffix)]) is not None

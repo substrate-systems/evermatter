@@ -566,8 +566,8 @@ def test_a_page_that_moved_or_was_deleted_is_read_where_it_is_now(vault_root, en
             assert (after_move, after_deletion) == ({
                 "path": ["name_unresolved"] * 3, **{shape: [now, "served", now] for shape in known}, "index": [index, "served", index],
             }, {
-                "path": ["served"] * 3, "ref": ["served"] * 3, "id": ["name_unresolved"] * 3,
-                "title": ["served"] * 3, "index": [index, "served", index],
+                "path": ["name_unresolved"] * 3, "ref": ["served"] * 3, "id": ["name_unresolved"] * 3,
+                "title": ["name_unresolved"] * 3, "index": [index, "served", index],
             })
             assert (await python_read(client, {"page": index}, current=vault_root))["body"] != before
             assert await linking() == [], "a deleted page links nothing"

@@ -1070,6 +1070,63 @@ schema_version: {SCHEMA_VERSION}
 """
 
 
+@dataclass(frozen=True, slots=True)
+class OpenRegistry:
+    """The registry file as one plan read it. Every write of the plan is guarded by that reading."""
+
+    root: Path
+    spec: vocabulary_registry.RegistrySpec
+    text: str
+    guard: PathGuard
+    exists: bool
+
+    def writes(
+        self, updated: str, *, operation: str, added: Mapping[str, list[str]] | None = None
+    ) -> tuple[str, tuple[PlannedWrite, ...]]:
+        """The kept version's id, and the writes that replace the registry and keep the version before it.
+
+        The caller's batch also keeps the replaced registry, so bootstrap can mark new keys as new
+        and the owner can restore the version before them.
+        """
+        from . import registry_history
+
+        path = self.spec.overlay(self.root)
+        version, kept = registry_history.plan_snapshot(
+            self.root,
+            path=path,
+            stem=self.spec.stem,
+            previous=self.text if self.exists else None,
+            operation=operation,
+            before_hash=(
+                vocabulary_registry.content_hash(self.text)
+                if self.exists
+                else vocabulary_registry.NO_OVERLAY_HASH
+            ),
+            after_hash=vocabulary_registry.content_hash(updated),
+            rendered=updated,
+            added=added,
+        )
+        write = PlannedWrite(path, updated, create_only=not self.exists, guard=self.guard)
+        return version, (write, kept)
+
+
+def open_registry(root: Path, spec: vocabulary_registry.RegistrySpec) -> OpenRegistry:
+    """Read the registry under a guard; one that does not exist reads as the bootstrap text."""
+    path = spec.overlay(root)
+    try:
+        text, guard = read_guarded_text(root, path)
+        vocabulary_registry.require_readable(path.name, text)
+    except FileNotFoundError:
+        guard = PathGuard.capture(root, path.relative_to(root).as_posix(), leaf_policy="absent")
+        return OpenRegistry(root, spec, _BOOTSTRAP_HEADER, guard, False)
+    return OpenRegistry(root, spec, text, guard, True)
+
+
+def taxonomy_of(spec: vocabulary_registry.RegistrySpec, text: str) -> SourceTaxonomy:
+    """The taxonomy that the registry `text` gives on top of the shipped entries."""
+    return replace(spec.adapter.parse(text, vocabulary_registry.content_hash(text)), selected_spec=spec)
+
+
 def plan_registrations(
     vault_root: Path,
     *,
@@ -1125,19 +1182,10 @@ def plan_registrations(
     instances.select(root, KIND_SPEC, selected.instance_id, authoring=True)
     spec = selected
     instances.recheck(root, spec)
-    path = spec.overlay(root)
-    try:
-        text, guard = read_guarded_text(root, path)
-        path_exists = True
-        vocabulary_registry.require_readable(path.name, text)
-    except FileNotFoundError:
-        text = _BOOTSTRAP_HEADER
-        guard = PathGuard.capture(
-            root, path.relative_to(root).as_posix(), leaf_policy="absent"
-        )
-        path_exists = False
+    opened = open_registry(root, spec)
+    text = opened.text
     # The guarded text decides what is new and is what the new entries join: one read for both.
-    taxonomy = replace(spec.adapter.parse(text, vocabulary_registry.content_hash(text)), selected_spec=spec)
+    taxonomy = taxonomy_of(spec, text)
 
     introductions: list[TaxonomyIntroduction] = []
     definitions = {"source_kind": dict(taxonomy.kinds), "domain": dict(taxonomy.domains)}
@@ -1165,32 +1213,8 @@ def plan_registrations(
         return TaxonomyPlan(taxonomy, selected_spec=spec)
 
     updated = _append_introductions(text, introductions)
-    write = PlannedWrite(
-        path,
-        updated,
-        create_only=not path_exists,
-        guard=guard,
-    )
-    # The capture's batch also keeps the replaced registry, so bootstrap can
-    # mark the keys new and the owner can restore the version before them.
-    from . import registry_history
-
     plan = TaxonomyPlan(taxonomy, introductions=tuple(introductions))
-    version, kept = registry_history.plan_snapshot(
-        root,
-        path=path,
-        stem=spec.stem,
-        previous=text if path_exists else None,
-        operation="auto-register",
-        before_hash=(
-            vocabulary_registry.content_hash(text)
-            if path_exists
-            else vocabulary_registry.NO_OVERLAY_HASH
-        ),
-        after_hash=vocabulary_registry.content_hash(updated),
-        rendered=updated,
-        added=plan.added(),
-    )
+    version, writes = opened.writes(updated, operation="auto-register", added=plan.added())
     return TaxonomyPlan(
         taxonomy=SourceTaxonomy(
             kinds=definitions["source_kind"],
@@ -1201,8 +1225,8 @@ def plan_registrations(
             selected_spec=spec,
         ),
         introductions=tuple(introductions),
-        writes=(write, kept),
-        source_text=text if path_exists else None,
+        writes=writes,
+        source_text=text if opened.exists else None,
         version=version,
         selected_spec=spec,
     )
@@ -1239,6 +1263,71 @@ def _append_introductions(
         )
         text = _insert_in_section(text, section, entry)
     return text
+
+
+def _domain_entry(text: str, key: str) -> yaml.Node | None:
+    """The node of `key`'s own entry in the registry `text`, the last one when a key repeats, as the loader reads it."""
+    root = bounded_yaml.compose(text)
+    if not isinstance(root, yaml.MappingNode):
+        return None
+    section = next((node for name, node in reversed(root.value) if name.value == _DOMAIN_SECTION), None)
+    if not isinstance(section, yaml.MappingNode):
+        return None
+    for name, node in reversed(section.value):
+        try:
+            if normalize(name.value, axis="domain") == key:
+                return node
+        except TaxonomyError:
+            continue
+    return None
+
+
+def _parent_node(entry: yaml.Node | None) -> yaml.Node | None:
+    if not isinstance(entry, yaml.MappingNode):
+        return None
+    return next((node for name, node in reversed(entry.value) if name.value == "parent"), None)
+
+
+def stated_parent(text: str, key: str) -> str | None:
+    """The parent that `key`'s entry states, also one that the loader ignores because it is not registered."""
+    node = _parent_node(_domain_entry(text, key))
+    return str(node.value) if node is not None and node.tag != _YAML_NULL_TAG and node.value else None
+
+
+def set_parent(text: str, key: str, parent: str) -> str:
+    """`text` with `parent` on the domain `key`, which states none. Comments and every other value stay.
+
+    The result is read back: an entry whose layout this edit does not fit refuses and nothing is written.
+    """
+    newline = "\r\n" if "\r\n" in text else "\n"
+    entry, stated = _domain_entry(text, key), yaml_scalar(parent)
+    empty = _parent_node(entry)
+    if entry is None:
+        updated = _insert_in_section(text, _DOMAIN_SECTION, (f"{yaml_scalar(key)}:", f"  parent: {stated}"))
+    else:
+        node = entry if empty is None else empty
+        start, end = node.start_mark.index, node.end_mark.index
+        if empty is not None:
+            updated = f"{text[:start]}{' ' if start == end else ''}{stated}{text[end:]}"
+        elif isinstance(entry, yaml.MappingNode) and entry.flow_style:
+            updated = f"{text[: start + 1]}parent: {stated}{', ' if entry.value else ''}{text[start + 1 :]}"
+        elif isinstance(entry, yaml.MappingNode):
+            updated = f"{text[:start]}parent: {stated}{newline}{' ' * node.start_mark.column}{text[start:]}"
+        else:  # `key:` alone, or the short form `key: Label`
+            label = "" if entry.tag == _YAML_NULL_TAG else f"label: {yaml_scalar(entry.value)}, "
+            updated = f"{text[:start]}{' ' if start == end else ''}{{{label}parent: {stated}}}{text[end:]}"
+    try:
+        was, now = taxonomy_from_data(bounded_yaml.safe_load(text)), taxonomy_from_data(bounded_yaml.safe_load(updated))
+    except yaml.YAMLError:
+        was = now = None
+    if was is None or now is None or now.kinds != was.kinds or now.domains != {
+        **was.domains, key: replace(was.domains[key], parent=parent)
+    }:
+        raise vocabulary_registry.RegistryError(
+            f"INVALID_REGISTRY_OVERLAY: the entry of `{key}` in {_REGISTRY_FILENAME} could not take a parent; "
+            f"add `parent: {parent}` to it by hand"
+        )
+    return updated
 
 
 def _insert_in_section(text: str, section: str, entry: Sequence[str]) -> str:

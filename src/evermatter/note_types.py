@@ -257,6 +257,17 @@ def entity_role(note_type: NoteType) -> bool:
     return note_type.role == "entity"
 
 
+def needed_fields(note_type: NoteType) -> tuple[str, ...]:
+    """The fields a new page of this type must name beyond title and content, by their writer names.
+
+    `note` checks the same attributes: what files the page, the type's own required fields and a start date for a
+    name that carries one.
+    """
+    filed_by = () if note_type.partition == "none" else (note_type.partition,)
+    dated_by = ("started",) if note_type.stem == "started" else ()
+    return tuple(dict.fromkeys((*filed_by, *note_type.required_fields, *dated_by)))
+
+
 def accepts_unit_writes(note_type: NoteType) -> bool:
     """Set J: pages `observe_memory` mutates at unit level: compiled pages and entity hubs."""
     return compiled(note_type) or note_type.role == "entity"

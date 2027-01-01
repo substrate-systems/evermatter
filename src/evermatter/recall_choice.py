@@ -14,7 +14,14 @@ from collections.abc import Collection, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
-from . import agenda, capabilities, context_catalogue, recall_summary, vault_skills, working_set_state
+from . import (
+    agenda,
+    capabilities,
+    context_catalogue,
+    recall_summary,
+    vault_skills,
+    working_set_state,
+)
 
 #: The one line that names the lists which the reply leaves out, with the call that opens them.
 NOT_SHOWN = "not_shown"

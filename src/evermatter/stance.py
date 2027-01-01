@@ -83,10 +83,12 @@ def compile_block(
         if own_catalogue:
             catalogue.close()
     types = note_types.Basis(root)
-    admitted, basis = session_units.admit(
+    admission = session_units.admit(
         root, caller, paths, lambda page: page.frontmatter.get("stance") is True or _is_global_profile(page, types),
-        today=today,
+        keep_unproven=True, today=today,
     )
+    admitted, basis = admission.items, admission.basis
+    unproven = admission.replacements == session_units.REPLACEMENTS_UNPROVEN
     configured = activation_conventions.load_conventions(root).conventions.budget("stance_max_chars")
     bounds = [value for value in (configured, max_chars) if value is not None]
     # The shipped conventions file always sets the budget; the range's top only caps a broken install.
@@ -96,7 +98,7 @@ def compile_block(
         cached = _CACHE.get(key)
         if cached is not None and (cached[0] is None or today < cached[0]):
             _CACHE.move_to_end(key)
-            block, served = _as_held(copy.deepcopy(cached[1]), copy.deepcopy(cached[2]), known_generation)
+            block, served = _as_held(copy.deepcopy(cached[1]), copy.deepcopy(cached[2]), known_generation, unproven)
             _pin(root, caller, block, served)
             return block
     block = _empty()
@@ -112,18 +114,23 @@ def compile_block(
         _CACHE.move_to_end(key)
         while len(_CACHE) > CACHE_SIZE:
             _CACHE.popitem(last=False)
-    block, served = _as_held(block, result.units, known_generation)
+    block, served = _as_held(block, result.units, known_generation, unproven)
     _pin(root, caller, block, served)
     return block
 
 
 def _as_held(
-    block: dict[str, Any], served: list[dict[str, Any]], known_generation: str | None,
+    block: dict[str, Any], served: list[dict[str, Any]], known_generation: str | None, unproven: bool,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """The block as this caller is owed it: a caller that holds exactly these lines is sent none of them again."""
+    """The block as this caller is owed it: a caller that holds exactly these lines is sent none of them again.
+
+    Lines whose replacements are `unproven` say so. That is no part of their generation, so it never sends them twice.
+    """
     if block["state"] == "ready" and known_generation and known_generation == block["generation"]:
         block.update(state="unchanged", items=[])
         return block, []
+    if unproven and block["items"]:
+        block["unchecked"] = session_units.UNCHECKED_LINES
     return block, served
 
 

@@ -1829,11 +1829,15 @@ def mutation_remediation(descriptor_id: str | None) -> str:
         None,
     )
     if descriptor is not None and descriptor.owning_command == "govern_memory":
-        return "Use govern_memory's reviewed governance lifecycle."
+        from .capabilities import active_tools_text
+
+        return f"Use the reviewed governance lifecycle of {active_tools_text('govern_memory')}."
     if descriptor is not None and descriptor.owning_command == "consolidate_memory":
         return "No public command owns consolidation state until consolidate_memory ships."
     if descriptor is not None and descriptor.owning_command == "approve_procedure":
-        return "Only the owner approves a procedure, through approve_procedure. No file route writes approvals."
+        from .capabilities import active_named_call
+
+        return f"Only the owner approves a procedure, through {active_named_call('approve_procedure', {'action': 'approve'})}. No file route writes approvals."
     return "Use the owning subsystem's bounded control operation."
 
 

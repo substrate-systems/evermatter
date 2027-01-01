@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import call_spans, page_ids, time_zone_setting
+from . import call_spans, capabilities, page_ids, time_zone_setting
 from .collection_store import connection, date_index, tokens
 from .governance.principal import RequestPrincipal
 from .query_engine import reductions, runtime, typed_rows
@@ -477,7 +477,7 @@ def read(session, vault_root: Path, day: _Day, *, census_cap: int | None = None,
             continue
         # Date index entries hold raw fields, so the collection proof must cover the whole row and schema.
         if not lookup.uniform or not lookup.plan.owner:
-            route = "query_plan_items" if is_plan else "query_records"
+            route = capabilities.active_named_call("plan_memory" if is_plan else "record_memory", {"action": "query"})
             reading.gaps.append(Gap(UNAVAILABLE, collection_id, title,
                                     f"the full collection could not be released; use {route}"))
         elif not ready:
@@ -908,7 +908,7 @@ def _agreed_body(row: _Row) -> dict[str, Any]:
 
 def _ready_read(reading: Reading, collection_id: str) -> dict[str, Any]:
     """A ready call that reads one plan's agreed items for the owner, open and awaiting no one."""
-    from . import capabilities, planning
+    from . import planning
 
     manifest = reading.sources[collection_id][0].manifest
     follow_up = manifest.follow_up
@@ -978,7 +978,6 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
         if reading.unknown_commitment:
             gaps["unknown_commitment"] = reading.unknown_commitment
         if reading.in_records:
-            from . import capabilities
 
             found = sorted(set(reading.in_records))
             gaps["follow_ups_in_records"] = {"collections": found if part_shown["names"] else len(found)}
