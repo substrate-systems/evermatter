@@ -250,3 +250,19 @@ def test_many_new_collections_in_a_row_keep_the_short_gap_between_builds(kept, i
     assert not gaps or min(gaps) >= 0.9 * 4 * SOON, gaps
     assert len(index_builds) <= len(made)
     assert _titles(_recall(kept.root, "", OWNER)) >= set(made)
+
+
+def test_a_recall_does_not_wait_while_the_watcher_looks_up_paths(tmp_path, monkeypatch):
+    """A recall takes the registry's lock to read freshness, so no filesystem lookup may run under it."""
+    (tmp_path / "Knowledge Base").mkdir()
+    declaration = tmp_path / "Knowledge Base" / "_collection.md"
+    declaration.write_text("invented\n", encoding="utf-8")
+    lookup, under_the_lock = freshness._canonicalize_event_path, []
+
+    def looked(*args):
+        under_the_lock.append(freshness._lock._is_owned())
+        return lookup(*args)
+
+    monkeypatch.setattr(freshness, "_canonicalize_event_path", looked)
+    assert freshness.unseen(tmp_path, [declaration]) == [declaration]
+    assert under_the_lock == [False]

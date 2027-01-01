@@ -1839,10 +1839,12 @@ def unseen(vault_root: Path, paths: Iterable[Path]) -> list[Path]:
         root = vault_root.resolve()
     except OSError:
         root = vault_root
+    # Every filesystem lookup is done before the lock: a recall takes it to read freshness.
+    named = [(path, str(_canonicalize_event_path(vault_root, root, Path(path)))) for path in paths]
+    key = _key(vault_root, "vault")
     with _lock:
-        key = _key(vault_root, "vault")
         held = _maps.get(key, {}) if key in _live else {}
-        return [path for path in paths if str(_canonicalize_event_path(vault_root, root, Path(path))) not in held]
+        return [path for path, name in named if name not in held]
 
 
 def triple(vault_root: Path, scope: str, *, bound_wait: bool = False) -> tuple[int, int, str] | None:
