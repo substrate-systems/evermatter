@@ -2992,7 +2992,7 @@ def _upkeep_lines(packet: dict) -> list[str]:
         why = str(item.get("why") or "").strip()
         item_id = " ".join(str(item.get("id") or "").split())
         text = (
-            f"{title} — {why}. Review with inspect_memory review.item_context, then act through the "
+            f"{title} — {why}. Review with read_review_item, then act through the "
             f"route it returns or decide_review_item dismiss|snooze{f' on review_item {item_id}' if item_id else ''}."
         )
         label = str(item.get("label") or "upkeep")
@@ -3125,7 +3125,7 @@ def _relevant_due_lines(packet: dict) -> list[str]:
     return [
         f"- relevant due: {candidate}. Judge semantic relevance; raise at most one due item "
         "per maintained client conversation, remembering any mention through continuation, "
-        "compaction and OAuth renewal. Read inspect_memory review.item_context(ref, expected_fingerprint). "
+        "compaction and OAuth renewal. Read read_review_item(review_item=ref). "
         "Use one applicable authored writer with its unit/parent guards to resolve, or one "
         "decide_review_item(review_item=id, decision=dismiss, why) for presentation disposition."
     ]
@@ -4425,9 +4425,7 @@ def _format_domain_profiles_block(block: object, *, count_gaps: bool = False) ->
         noun = "definition" if dropped == 1 else "definitions"
         left_out.append(
             f"- profile definitions: {dropped} category {noun} not shown. "
-            "Use inspect_memory with operation=schema.inspect. "
-            "In arguments, pass subject=categories and the page's registry_scope. "
-            "If the scope is unknown, leave the meaning unresolved."
+            "Leave the meaning unresolved where it matters."
         )
     omitted = block.get("omitted")
     for entry in omitted if isinstance(omitted, list) else ():
@@ -4507,10 +4505,9 @@ def _format_domain_registers_block(block: object) -> str:
     for entry in omitted if isinstance(omitted, list) else ():
         if isinstance(entry, dict) and entry.get("domain"):
             label = str(entry.get("label") or entry["domain"])
-            args = json.dumps({"subject": "vocabulary-topics", "context": {"domain": entry["domain"]}})
             if entry.get("stale") is True:
                 stale.append(_packet_line(f"register {entry['domain']}", "earlier keys are stale", ""))
-            route = f'not shown. Read it with inspect_memory(operation="schema.inspect", arguments={args})'
+            route = "not shown"
             left_out.append(_packet_line(f"register {label}", route, ""))
     # The service counts ready lines against this same cap. Optional notices cannot cut a
     # ready line that the continuity token will treat as delivered.

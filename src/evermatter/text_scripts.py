@@ -25,6 +25,8 @@ import re
 import unicodedata
 from functools import lru_cache
 
+from . import unicode_forms
+
 #: Blocks whose scripts are written without spaces between words: Han, kana,
 #: Hangul, Thai, Lao, Khmer and Myanmar. Planes 2 and 3 hold only CJK
 #: ideographs, so they are declared whole and future extensions land inside.
@@ -244,7 +246,7 @@ def comparison_words(text: str) -> list[str]:
     if text.isascii():
         return _ASCII_WORD_RE.findall(text.lower())
     table = character_tables()[1]
-    return vocabulary_words(unicodedata.normalize("NFKC", text.translate(table)).casefold())
+    return vocabulary_words(unicode_forms.normalize("NFKC", text.translate(table)).casefold())
 
 
 def continua_character_class() -> str:
@@ -344,7 +346,7 @@ def letter_counts(text: str) -> dict[str, int]:
     `OTHER_SCRIPT`. Punctuation, digits and marks do not count, so the punctuation of the
     CJK blocks never votes.
     """
-    normalized = unicodedata.normalize("NFKC", text or "")
+    normalized = unicode_forms.normalize("NFKC", text or "")
     counts: dict[str, int] = {}
     ascii_letters = len(_ASCII_LETTER.findall(normalized))
     if ascii_letters:

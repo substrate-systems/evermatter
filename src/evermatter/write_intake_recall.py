@@ -458,7 +458,7 @@ def _worded(block: dict[str, Any], level: int, *, named: frozenset[str], alone: 
     alike = [save["ref"] for save in saves if save.get("redeem") == write_intake_kept.redeem_call(save["ref"])]
     once = len(alike) > 1
     if once:
-        saves = [{**save, "redeem": write_intake_kept.REDEEM_OPERATION} if save["ref"] in alike else save for save in saves]
+        saves = [{**save, "redeem": write_intake_kept.redeem_name()} if save["ref"] in alike else save for save in saves]
     stepped = [save["ref"] for save in saves if save.get("committed", False) is None and "next_step" in save]
     # A save that the notice names counts too: the step would be read as its own.
     steps = {save["ref"] in facts.read_first for save in saves if save.get("committed", False) is None}

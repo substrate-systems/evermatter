@@ -19,7 +19,16 @@ from typing import Annotated, Any, TypeVar
 from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
 from typing_extensions import TypedDict
 
-from . import access, cli_ops, memory_refs, note_types, reserved_paths, source_capture, vault
+from . import (
+    access,
+    capabilities,
+    cli_ops,
+    memory_refs,
+    note_types,
+    reserved_paths,
+    source_capture,
+    vault,
+)
 
 RECEIPT_MAX_BYTES = 16 * 1024
 MAX_HOPS = 32
@@ -194,6 +203,15 @@ def correction_route(root: Path, rel_path: str) -> str | None:
         and media_engines.engine_for(media_type) == media_engines.SPEECH
         and media_processing.has_completed_transcript(text, media_type=media_type)
     )
+    if speech and not capabilities.has_doors():
+        again = capabilities.active_call_text(
+            "process_media", {"operation": "reprocess", "path": recording, "languages": ["<code>"]})
+        return (
+            f"To fix this recording's transcript, call {again} with the code of each language that is spoken in it. That "
+            "replaces the transcript and keeps the old one on a linked prior page. "
+            "To correct its title, kind or url instead, call save_source with no files, the corrected title, kind and "
+            f"url, and {correction}"
+        )
     if speech:
         return (
             "To fix this recording's transcript, call manage_memory(operation=\"media.reprocess\", "
@@ -219,7 +237,7 @@ def _named_path(root: Path, value: str) -> str:
     try:
         # A Source often shares its title with the note compiled from it; the Source is the one a correction means.
         named = page_names.resolve_page(
-            root, value, prefer=lambda path: vault.in_append_only_tree(path) is not None, field="supersedes",
+            root, value, prefer=page_names.prefer_source, field="supersedes",
         )
     except ValueError:
         # A name that matches several pages raises `AmbiguousTitle`, an OpError, and keeps its candidate list.
