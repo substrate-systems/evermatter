@@ -88,10 +88,10 @@ def test_each_note_goes_to_the_earliest_release_that_contains_it_and_a_new_note_
     assert notes.main(["generate", "--repo", str(repo.path), "--version", "1.4.0", "--output", str(output)]) == 0
 
     def entry(title, text):
-        return {"title": title, "text": text}
+        return {"title": title, "text": text, "group": None}
 
     assert json.loads(output.read_text("utf-8")) == {
-        "schema": 2,
+        "schema": 3,
         "releases": [
             {"version": "1.4.0", "released_on": "2026-03-01", "notes": [entry(None, "Not released yet.")]},
             {
@@ -247,6 +247,9 @@ def test_a_note_that_breaks_the_shape_rule_fails_whatever_the_pull_request_type(
         (note_file("Photos [keep](x) dates", SENTENCE), "the title uses Markdown syntax"),
         (f"---\ntitle: |\n  two\n  lines\n---\n{SENTENCE}\n", "write the title on one line"),
         (f"---\ntitle: Photos keep their date\nkind: fixed\n---\n{SENTENCE}\n", "unknown key(s) kind"),
+        (f"---\ntitle: Photos keep their date\ngroup: search\n---\n{SENTENCE}\n", "the group is 'search'; write one of find, save, lists, media, apps, privacy, speed, fix"),
+        (f"---\ntitle: Photos keep their date\ngroup:\n---\n{SENTENCE}\n", "the group is None; write one of"),
+        (f"---\ntitle: Photos keep their date\ngroup: [find, save]\n---\n{SENTENCE}\n", "write one of"),
         (f"---\ntitle: Photos: dates\n---\n{SENTENCE}\n", "the front matter is not valid YAML; put the title in double quotes"),
         (f"---\ntitle: Photos keep their date\n{SENTENCE}\n", "never closes"),
     ],
@@ -257,9 +260,39 @@ def test_a_note_whose_title_breaks_the_rules_fails_and_says_what_to_change(notes
     assert any(message in error for error in errors)
 
 
+def test_a_note_may_name_its_group_or_none(notes):
+    grouped = GOOD.replace("\n---\n", "\ngroup: media\n---\n")
+
+    assert verdict(notes, "feat: x", "", changed(notes, grouped)) == []
+    assert notes.note_problems(grouped)[3] == "media"
+    assert verdict(notes, "feat: x", "", changed(notes, GOOD)) == []
+
+
+def test_an_earlier_note_takes_its_group_from_the_list_and_a_notes_own_group_wins(notes, repo, tmp_path, monkeypatch):
+    earlier = tmp_path / "groups.json"
+    earlier.write_text(json.dumps({"old": "find", "both": "find"}), encoding="utf-8")
+    monkeypatch.setattr(notes, "EARLIER_GROUPS", earlier)
+    repo.commit(
+        "2026-01-10",
+        {
+            "user-notes/old.md": note_file("Old", "Old change."),
+            "user-notes/both.md": "---\ntitle: Both\ngroup: speed\n---\nBoth change.\n",
+            "user-notes/none.md": note_file("None", "No group."),
+        },
+    )
+
+    [release] = notes.generate(repo.path, "1.2.0")["releases"]
+
+    assert {note["title"]: note["group"] for note in release["notes"]} == {"Old": "find", "Both": "speed", "None": None}
+
+
+def test_the_list_of_earlier_notes_names_only_groups_that_exist(notes):
+    assert set(notes._earlier_groups().values()) <= set(release_notes_format.GROUPS)
+
+
 def test_a_note_that_starts_with_a_byte_order_mark_is_read_with_its_front_matter(notes):
     assert verdict(notes, "feat: x", "", changed(notes, "\ufeff" + GOOD)) == []
-    assert notes.note_problems("\ufeff" + GOOD, require_title=False)[1:] == ("Photos keep their date", SENTENCE)
+    assert notes.note_problems("\ufeff" + GOOD, require_title=False)[1:] == ("Photos keep their date", SENTENCE, None)
 
 
 def test_a_quoted_title_may_hold_a_colon_a_hash_or_a_word_yaml_would_read_as_a_boolean(notes):
@@ -323,7 +356,7 @@ def test_a_note_that_skipped_the_pull_request_check_is_left_out_with_a_warning_a
 
     document = notes.generate(repo.path, "1.1.0")
 
-    assert [release["notes"] for release in document["releases"]] == [[{"title": "Good", "text": "A good change."}]]
+    assert [release["notes"] for release in document["releases"]] == [[{"title": "Good", "text": "A good change.", "group": None}]]
     assert capsys.readouterr().out == (
         "::warning file=user-notes/bad.md::left out of the release notes: the note uses Markdown syntax; write plain words\n"
     )
@@ -359,7 +392,7 @@ def asset(monkeypatch):
 
 def notes_file_text(*notes: dict) -> str:
     entry = {"version": "1.3.0", "released_on": "2026-02-02", "notes": list(notes)}
-    return json.dumps({"schema": 2, "releases": [entry] if notes else []})
+    return json.dumps({"schema": 3, "releases": [entry] if notes else []})
 
 
 def test_a_releases_file_holds_the_notes_its_own_tag_has_and_no_other_release(asset, repo):
@@ -375,12 +408,12 @@ def test_a_releases_file_holds_the_notes_its_own_tag_has_and_no_other_release(as
     document = asset.release_document(repo.path, "v1.3.0")
 
     assert document == {
-        "schema": 2,
+        "schema": 3,
         "releases": [
             {
                 "version": "1.3.0",
                 "released_on": "2026-02-02",
-                "notes": [{"title": None, "text": "Second change."}, {"title": "First", "text": "First change."}],
+                "notes": [{"title": None, "text": "Second change.", "group": None}, {"title": "First", "text": "First change.", "group": None}],
             }
         ],
     }
@@ -396,7 +429,7 @@ def test_a_release_without_notes_gets_an_empty_list_that_the_cells_reader_accept
 
     document = asset.release_document(repo.path, "v1.2.1")
 
-    assert document == {"schema": 2, "releases": []}
+    assert document == {"schema": 3, "releases": []}
     assert release_notes_format.parse_document(json.dumps(document)) == ()
 
 
@@ -404,6 +437,7 @@ def test_a_release_without_notes_gets_an_empty_list_that_the_cells_reader_accept
 #: without a schema bump edits the entry of the current schema, which this table shows in review; a new schema adds an entry.
 KEYS_BY_SCHEMA = {
     2: {"file": ["releases", "schema"], "release": ["notes", "released_on", "version"], "note": ["text", "title"]},
+    3: {"file": ["releases", "schema"], "release": ["notes", "released_on", "version"], "note": ["group", "text", "title"]},
 }
 
 
@@ -418,8 +452,8 @@ def test_the_files_keys_are_the_ones_pinned_for_its_schema():
 
 def test_the_page_starts_with_whats_new_and_shows_a_note_without_a_title_by_its_sentence(asset):
     notes_file = notes_file_text(
-        {"title": "Photos keep their date", "text": "Imported photos keep the day they were taken."},
-        {"title": None, "text": "Searches find more."},
+        {"title": "Photos keep their date", "text": "Imported photos keep the day they were taken.", "group": "media"},
+        {"title": None, "text": "Searches find more.", "group": None},
     )
 
     body = asset.page_body("## 1.3.0\n\n* a technical change\n", notes_file)
@@ -437,7 +471,7 @@ def test_a_release_without_notes_leaves_its_page_alone(asset):
 
 
 def test_a_page_that_has_the_marker_is_left_as_it_is_and_a_page_without_it_gets_one_section(asset):
-    notes_file = notes_file_text({"title": "First", "text": "First change."})
+    notes_file = notes_file_text({"title": "First", "text": "First change.", "group": None})
     changelog = "## 1.3.0\r\n\r\n* a technical change\r\n"
 
     first = asset.page_body(changelog, notes_file)

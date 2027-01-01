@@ -19,7 +19,9 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-SCHEMA = 2
+SCHEMA = 3
+#: What a note is about. The Home page of Evermatter Cloud gives each one a heading (`fix` is its "Smaller fixes").
+GROUPS = ("find", "save", "lists", "media", "apps", "privacy", "speed", "fix")
 #: The shape of a version in the file and of a release tag after its `v`: `X.Y.Z`, a field format, not a reading of text.
 _VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
@@ -28,10 +30,14 @@ Version = tuple[int, int, int]
 
 @dataclass(frozen=True)
 class Note:
-    """One user note: the sentence, and the short title that opens it. `title` is None for a note written without one."""
+    """One user note: the sentence, the short title that opens it, and one of `GROUPS`.
+
+    `title` and `group` are None for a note written without one.
+    """
 
     title: str | None
     text: str
+    group: str | None = None
 
 
 @dataclass(frozen=True)
@@ -55,7 +61,7 @@ def version_text(version: Version) -> str:
 
 def note_object(note: Note) -> dict[str, str | None]:
     """A note as the file and the cell's `whats_new` answer carry it."""
-    return {"title": note.title, "text": note.text}
+    return {"title": note.title, "text": note.text, "group": note.group}
 
 
 def document(releases: Iterable[Release]) -> dict:
@@ -74,12 +80,14 @@ def document(releases: Iterable[Release]) -> dict:
 
 
 def _note(entry: object, version: object) -> Note:
-    if not isinstance(entry, dict) or set(entry) != {"title", "text"}:
-        raise ValueError(f"release {version} has a note that is not an object with a title and a text")
-    title, text = entry["title"], entry["text"]
+    if not isinstance(entry, dict) or set(entry) != {"title", "text", "group"}:
+        raise ValueError(f"release {version} has a note that is not an object with a title, a text and a group")
+    title, text, group = entry["title"], entry["text"], entry["group"]
     if not isinstance(text, str) or not text.strip() or not (title is None or isinstance(title, str) and title.strip()):
         raise ValueError(f"release {version} has a note whose text or title is not text")
-    return Note(title, text)
+    if group is not None and group not in GROUPS:
+        raise ValueError(f"release {version} has a note with the unknown group {group!r}")
+    return Note(title, text, group)
 
 
 def _release(entry: object) -> Release:

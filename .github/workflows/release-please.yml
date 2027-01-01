@@ -526,6 +526,7 @@ jobs:
           sparse-checkout: |
             infra/scripts
             scripts/release_notes_asset.py
+            scripts/released_note_groups.json
             scripts/user_notes.py
             src/evermatter/release_notes_format.py
 
@@ -933,6 +934,7 @@ jobs:
           sparse-checkout: |
             infra/scripts
             scripts/image-licences
+            scripts/released_note_groups.json
             scripts/user_notes.py
             src/evermatter/release_notes_format.py
 

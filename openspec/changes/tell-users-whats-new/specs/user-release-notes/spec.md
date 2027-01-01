@@ -11,12 +11,26 @@ A pull request whose change a user would notice SHALL add one file under `user-n
 
 ### Requirement: A note title is short and plain
 
-A note title SHALL be required, on one line, at most 48 characters, without a trailing full stop. The front matter SHALL hold no key other than `title`.
+A note title SHALL be required, on one line, at most 48 characters, without a trailing full stop. The front matter SHALL hold no key other than `title` and `group`.
 
 #### Scenario: A title that is too long
 
 - **WHEN** a pull request adds a note whose title has 49 characters
 - **THEN** the check fails and names the limit
+
+### Requirement: A note can name its group
+
+A note SHALL be able to name one group in its front matter: `find`, `save`, `lists`, `media`, `apps`, `privacy`, `speed` or `fix`. The check SHALL fail a note that names any other group and SHALL accept a note without one. It MUST NOT judge the choice. A note written before groups existed SHALL take its group from the repository's list of earlier notes, by file name.
+
+#### Scenario: A group that does not exist
+
+- **WHEN** a pull request adds a note with the group `search`
+- **THEN** the check fails and lists the groups to choose from
+
+#### Scenario: A note from before groups
+
+- **WHEN** the release build reads a released note without a group and the list of earlier notes names `find` for its file
+- **THEN** the notes file carries that note with the group `find`
 
 ### Requirement: Every feat, fix or perf pull request decides about a note
 
@@ -34,7 +48,7 @@ The pull request check SHALL fail a pull request whose title type is `feat`, `fi
 
 ### Requirement: Notes belong to the release that first contains them
 
-The release build SHALL assign each note to the earliest version tag whose history contains the commit that added the note's file, and a note in no tag to the version being built. It SHALL write the notes as JSON with `schema` 2 and `releases`, each with `version`, `released_on` and `notes`, a list of `{title, text}`, newest first, keeping the 20 newest releases that have notes.
+The release build SHALL assign each note to the earliest version tag whose history contains the commit that added the note's file, and a note in no tag to the version being built. It SHALL write the notes as JSON with `schema` 3 and `releases`, each with `version`, `released_on` and `notes`, a list of `{title, text, group}`, newest first, keeping the 20 newest releases that have notes.
 
 #### Scenario: Two releases with notes
 
@@ -44,7 +58,7 @@ The release build SHALL assign each note to the earliest version tag whose histo
 #### Scenario: A note without front matter
 
 - **WHEN** a note file merged without the check has no front matter
-- **THEN** the file lists it with a null `title` and its text
+- **THEN** the file lists it with a null `title`, a null `group` and its text
 
 #### Scenario: A note that skipped the check
 

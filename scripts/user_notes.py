@@ -19,11 +19,15 @@ A note file is front matter between two `---` lines, then the sentence:
 
     ---
     title: Batch moves and renames finish
+    group: save
     ---
     Asking your assistant to move or rename a batch of pages now finishes.
 
 PyYAML reads the front matter, so both jobs that run this script install it. `generate` accepts a file
 with no front matter (a note merged without the check) and gives it a null title.
+
+`group` says what the note is about, one of the format's `GROUPS`. The notes written before groups have
+theirs in `released_note_groups.json`, by file name; the file can go once `KEEP_RELEASES` newer releases have notes.
 
 Run `check` from the trusted base revision and read the pull request only as data.
 `generate` needs the full history and the version tags: a shallow clone would date every
@@ -47,13 +51,14 @@ NOTE_MAX_CHARS = 200
 TITLE_MAX_CHARS = 48
 FRONT_MATTER_FENCE = "---"
 QUOTE_ADVICE = 'put the title in double quotes: `title: "Your title"`'
-#: The front-matter keys a note may carry. A later key (a kind, new or fixed) joins this set.
-FRONT_MATTER_KEYS = frozenset({"title"})
+#: The front-matter keys a note may carry.
+FRONT_MATTER_KEYS = frozenset({"title", "group"})
 KEEP_RELEASES = 20
 NO_NOTE_LINE = "user note: none"
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE_CONFIG = ROOT / "release-please-config.json"
 FORMAT_MODULE = ROOT / "src" / "evermatter" / "release_notes_format.py"
+EARLIER_GROUPS = ROOT / "scripts" / "released_note_groups.json"
 
 Version = tuple[int, int, int]
 
@@ -216,15 +221,21 @@ def body_problems(text: str) -> list[str]:
     return problems
 
 
-def note_problems(text: str, *, require_title: bool = True) -> tuple[list[str], str | None, str]:
-    """`(problems, title, body)` for a note file, the problems in the words an author reads.
+def group_problems(group: object) -> list[str]:
+    """What is wrong with a note's group, in the words an author reads."""
+    groups = _notes_format().GROUPS
+    return [] if group in groups else [f"the group is {group!r}; write one of {', '.join(groups)}"]
+
+
+def note_problems(text: str, *, require_title: bool = True) -> tuple[list[str], str | None, str, str | None]:
+    """`(problems, title, body, group)` for a note file, the problems in the words an author reads.
 
     The check requires the title. `generate` passes `require_title=False`, so a note from an older
     file that was merged without the check, and so has no front matter, still ships with a null title.
     """
     parsed = parse_note(text)
     problems = list(parsed.problems)
-    title = None
+    title = group = None
     if parsed.fields is not None:
         unknown = sorted(str(key) for key in parsed.fields if key not in FRONT_MATTER_KEYS)
         if unknown:
@@ -236,11 +247,15 @@ def note_problems(text: str, *, require_title: bool = True) -> tuple[list[str], 
                 title = parsed.fields["title"].strip()
         elif require_title:
             problems.append("the front matter has no title; add `title: Your title`")
+        if "group" in parsed.fields:
+            wrong = group_problems(parsed.fields["group"])
+            problems.extend(wrong)
+            group = None if wrong else parsed.fields["group"]
     elif require_title and not parsed.problems:
         problems.append(f"the note has no title; start the file with `{FRONT_MATTER_FENCE}`, `title: Your title`, `{FRONT_MATTER_FENCE}`")
     if not parsed.problems:
         problems.extend(body_problems(parsed.body))
-    return problems, title, parsed.body
+    return problems, title, parsed.body, group
 
 
 # --------------------------------------------------------------------------
@@ -338,6 +353,7 @@ class _Note:
     title: str | None
     text: str
     added_at: int
+    group: str | None
 
 
 def _tag_version(name: str) -> Version | None:
@@ -349,6 +365,14 @@ def _tag_version(name: str) -> Version | None:
 class _Tag:
     name: str
     created: int  # the tag's creation time (the commit's for a lightweight tag)
+
+
+def _earlier_groups() -> dict[str, str]:
+    """The group of each note that was written before notes named one, by its file name without `.md`."""
+    try:
+        return json.loads(EARLIER_GROUPS.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"generate: cannot read the earlier notes' groups in {EARLIER_GROUPS}: {error}") from error
 
 
 def _release_tags(repo: Path) -> dict[Version, _Tag]:
@@ -492,6 +516,7 @@ def generate(repo: Path, version: str, head: str = "HEAD", keep: int | None = No
         raise SystemExit(f"generate: the version must read X.Y.Z, got {version!r}")
     if _git(repo, "rev-parse", "--is-shallow-repository").strip() == "true":
         raise SystemExit("generate: this clone is shallow; fetch the full history and the tags first")
+    earlier_groups = _earlier_groups()
     tags = _release_tags(repo)
     added = _add_commits(repo, head)
     older = sorted((release for release in tags if release < building), reverse=True)
@@ -538,11 +563,13 @@ def generate(repo: Path, version: str, head: str = "HEAD", keep: int | None = No
             if path not in added or text is None or not text.strip():
                 _warning(path, "left out of the release notes: no readable text, or no commit that added it")
                 continue
-            problems, title, body = note_problems(text, require_title=False)
+            problems, title, body, group = note_problems(text, require_title=False)
             if problems:
                 _warning(path, f"left out of the release notes: {'; '.join(problems)}")
                 continue
-            releases.setdefault(release_of(path), []).append(_Note(path, title, body, added[path][1]))
+            releases.setdefault(release_of(path), []).append(
+                _Note(path, title, body, added[path][1], group or earlier_groups.get(PurePosixPath(path).stem))
+            )
         if complete(releases, floor):
             break
     head_time = int(_git(repo, "log", "-1", "--format=%ct", head).strip())
@@ -553,7 +580,7 @@ def generate(repo: Path, version: str, head: str = "HEAD", keep: int | None = No
             release,
             _date(tags[release].created if release in tags else head_time),
             tuple(
-                fmt.Note(note.title, note.text)
+                fmt.Note(note.title, note.text, note.group)
                 for note in sorted(releases[release], key=lambda n: (-n.added_at, n.path))
             ),
         )
