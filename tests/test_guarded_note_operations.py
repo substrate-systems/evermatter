@@ -585,6 +585,8 @@ def test_a_restore_needs_no_relation_review(vault):
                                                    "status": "archived", "why": "The trial ended."})
         unreviewed = await call("notes.set_status", {"path": trial["path"], "expected_hash": archived["content_hash"],
                                                      "status": "active", "why": "Resume it."})
+        # Each stop needs bytes of its own, and the second in `updated` is all that tells this one from the first.
+        await asyncio.sleep(1.1)
         again = await call("notes.set_status", {"path": trial["path"], "expected_hash": unreviewed["content_hash"],
                                                 "status": "archived", "why": "The trial paused."})
         reviewed = await call("notes.set_status", {
@@ -594,12 +596,12 @@ def test_a_restore_needs_no_relation_review(vault):
         return related, archived, unreviewed, reviewed
 
     related, archived, unreviewed, reviewed = _serve(scenario)
-    assert related["status"] == "active", related
-    assert archived["status"] == "archived", archived
-    assert unreviewed["status"] == "active", unreviewed
+    assert related.get("status") == "active", related
+    assert archived.get("status") == "archived", archived
+    assert unreviewed.get("status") == "active", unreviewed
     assert semantic_contract.UNLINKED_DETAIL in unreviewed["warnings"], unreviewed
     assert semantic_contract.UNLINKED_DETAIL not in reviewed.get("warnings", []), reviewed
-    assert reviewed["status"] == "active", reviewed
+    assert reviewed.get("status") == "active", reviewed
 
 
 def test_a_text_over_the_bound_refuses_and_one_at_the_bound_previews(vault, monkeypatch):

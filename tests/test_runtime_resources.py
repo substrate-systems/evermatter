@@ -575,7 +575,7 @@ def test_media_child_defers_model_busy_without_publishing_a_failure(
         def speech_waits_for_subtitles(self) -> bool:
             return False
 
-        def claim_next(self, admit=None, *, skip_media_types=()):
+        def claim_next(self, admit=None, *, skip_media_types=(), skip_jobs=()):
             return job
 
         def defer(self, deferred: media_worker.media_jobs.MediaJob) -> None:

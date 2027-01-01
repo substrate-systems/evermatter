@@ -8,12 +8,12 @@ Run `uv run python scripts/generate-capabilities.py --check` to verify it is cur
 
 ## Summary
 
-- Product commands: 56
-- Tier 1 commands: 51
+- Product commands: 57
+- Tier 1 commands: 52
 - Tier 2 commands: 5
-- Public MCP tools: 40
-- REST commands: 51
-- CLI commands: 49
+- Public MCP tools: 41
+- REST commands: 52
+- CLI commands: 50
 - Hand-registered MCP tools: none
 
 ## Hosted Cell Capability Boundary
@@ -59,6 +59,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | manage_faces | Direct inputs | manage_faces |
 | manage_memory_file | Direct inputs | manage_memory_file |
 | manage_packs | Direct inputs | manage_packs |
+| manage_voice_prints | Direct inputs | manage_voice_prints |
 | memory_settings | Direct inputs | memory_settings |
 | observe_memory | Direct inputs | observe_memory |
 | plan_memory | Direct inputs | plan_memory |
@@ -131,6 +132,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | govern_memory | 2 | MCP, REST, CLI | write | yes | operation | - | operation*, session_action, documents, selector_paths, intent, ttl_seconds, target_ceiling, duration, proposal_id, scope, grant_id, scope_ids, audience, ceiling, token, authorization_session, purpose, duration_seconds, rule_ids, path, paths, backfill_action, companion_input, vocabulary_request_id, raw_release, response_detail | Manage opt-in confidential access policy. |
 | approve_procedure | 1 | MCP, REST, CLI | write | no | - | - | action*, ref, expected_version, response_detail | Approve, revoke or quarantine the owner's approval of a procedure page. |
 | manage_faces | 1 | MCP, REST, CLI | write | no | - | - | action*, state, thresholds, page, limit, cursor, group, person, face, name, clear, response_detail | Read or change the owner's face search: status, on or off, thresholds, names, delete. |
+| manage_voice_prints | 1 | MCP, REST, CLI | write | no | - | - | action*, voice, answer, name, response_detail | Relay the owner's answer about a recurring unknown voice: not now, ignore or forget. |
 | manage_packs | 1 | MCP, REST, CLI | write | no | - | - | action*, cursor, source, resolutions, plan_id, pack, selection, accept, to, response_detail | List, preview, install, upgrade, disable, enable or export a domain pack: collections, skills and vocabulary that the vault then owns. |
 | read_agenda | 1 | REST | read | no | - | read_agenda | - | Read the whole agenda of the owner's store collections in one reply, for a script. |
 | session_profile | 1 | REST | read | no | - | session_profile | repositories, repository, workspace | Read the whole profile of the product that a session's folder belongs to, for the session-start hook. |

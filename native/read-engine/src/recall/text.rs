@@ -42,7 +42,11 @@ fn without_links(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::moment::Moment;
+    use super::super::reach::placed;
+    use super::super::tokens;
     use super::*;
+    use crate::letters::{answered, end_no_reader};
 
     #[test]
     fn a_link_goes_whole_and_an_outer_one_after_its_inner() {
@@ -50,5 +54,22 @@ mod tests {
         assert_eq!(unlinked("[[a [[b]] c]] kept"), "kept");
         assert_eq!(unlinked("[[[b]] x"), "[ x");
         assert_eq!(unlinked("[[]] [[open"), "[[]] [[open");
+    }
+
+    /// A turn is read before anything else, so one letter would end the engine for each client.
+    #[test]
+    fn a_letter_of_several_bytes_ends_no_reader_of_a_turn() {
+        end_no_reader(&[
+            ("unlinked", &|text| answered(unlinked(text))),
+            ("bare", &|text| answered(bare(text))),
+            ("moment", &|text| answered(Moment::parse(text))),
+            ("normalize", &|text| answered(tokens::normalize(text))),
+            ("name", &|text| answered(tokens::name(text))),
+            ("script", &|text| answered(tokens::script(text))),
+            ("tokens_of", &|text| answered(tokens::tokens_of(text))),
+            ("singular", &|text| answered(tokens::singular(text))),
+            ("unpossessed", &|text| answered(tokens::unpossessed(text))),
+            ("placed", &|text| answered(placed(text))),
+        ]);
     }
 }
