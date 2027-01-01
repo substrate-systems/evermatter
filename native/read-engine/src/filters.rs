@@ -34,13 +34,25 @@ pub enum Op {
     Missing,
 }
 
+/// `query_compat.Reading`: how one filter compares a column's values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// By the number that a value holds or starts with, else as text.
+    Number,
+    /// As the strings they are.
+    Text,
+    /// As one of a fixed set. Python reads a choice so only for `eq` and `ne`.
+    Choice,
+}
+
 /// One predicate with its right side read once, however many rows it meets.
 #[derive(Debug)]
 pub struct Filter {
     pub column: String,
     op: Op,
-    /// The column is declared a string, so its values compare as text and never by a leading number.
-    as_string: bool,
+    reading: Reading,
+    /// The right side is text, which for a choice is another text only when they are the same.
+    worded: bool,
     number: Option<f64>,
     text: String,
     lowered: String,
@@ -48,11 +60,12 @@ pub struct Filter {
 }
 
 impl Filter {
-    pub fn new(column: String, op: Op, value: &J, as_string: bool) -> Decided<Filter> {
+    pub fn new(column: String, op: Op, value: &J, reading: Reading) -> Decided<Filter> {
         let mut filter = Filter {
             column,
             op,
-            as_string,
+            reading,
+            worded: matches!(value, J::Str(_)),
             number: None,
             text: String::new(),
             lowered: String::new(),
@@ -70,7 +83,11 @@ impl Filter {
             Op::Icontains | Op::Startswith => filter.lowered = lower(&shown(value)?)?,
             Op::Contains => filter.text = shown(value)?,
             _ => {
-                filter.number = if as_string { None } else { number(value)? };
+                filter.number = match reading {
+                    Reading::Number => number(value)?,
+                    Reading::Text => None,
+                    Reading::Choice => whole_number(value)?,
+                };
                 filter.text = shown(value)?;
             }
         }
@@ -93,7 +110,7 @@ impl Filter {
             // An empty field, by the meaning of `missing`, is neither before nor after anything.
             Op::Gt | Op::Gte | Op::Lt | Op::Lte if empty => false,
             Op::Gt | Op::Gte | Op::Lt | Op::Lte => {
-                let left = if self.as_string { None } else { number(actual)? };
+                let left = if self.reading == Reading::Number { number(actual)? } else { None };
                 let ordering = match (left, self.number) {
                     (Some(left), Some(right)) => left.partial_cmp(&right).ok_or(Undecided)?,
                     (None, None) => shown(actual)?.as_str().cmp(&self.text),
@@ -110,6 +127,16 @@ impl Filter {
     }
 
     fn equals(&self, actual: &J) -> Decided<bool> {
+        if self.reading == Reading::Choice {
+            // `query_compat._same_choice`.
+            if shown(actual)? == self.text {
+                return Ok(true);
+            }
+            if self.worded && matches!(actual, J::Str(_)) {
+                return Ok(false);
+            }
+            return Ok(self.number.is_some() && self.number == whole_number(actual)?);
+        }
         if let Some(right) = self.number {
             if let Some(left) = number(actual)? {
                 return Ok(left == right);
@@ -160,6 +187,11 @@ fn lower(text: &str) -> Decided<String> {
 /// `query_compat.coerce_num`: a number, or the one that text starts with after a comparison sign.
 pub fn number(value: &J) -> Decided<Option<f64>> {
     Ok(read_number(value)?.map(|(number, _, _)| number))
+}
+
+/// The number that is all of a value.
+fn whole_number(value: &J) -> Decided<Option<f64>> {
+    Ok(read_number(value)?.and_then(|(number, _, whole)| whole.then_some(number)))
 }
 
 /// `query_compat._read_number`: that number, the text that follows it, and whether it is all of the value.
@@ -264,7 +296,26 @@ mod tests {
     use super::*;
 
     fn matches(op: Op, value: J, actual: J) -> Decided<bool> {
-        Filter::new("c".into(), op, &value, false)?.matches(&actual)
+        Filter::new("c".into(), op, &value, Reading::Number)?.matches(&actual)
+    }
+
+    #[test]
+    fn a_choice_is_its_whole_words_or_its_number() {
+        let same = |value: J, actual: J| {
+            let filter = |op| Filter::new("c".into(), op, &value, Reading::Choice).unwrap();
+            let equal = filter(Op::Eq).matches(&actual).unwrap();
+            assert_eq!(filter(Op::Ne).matches(&actual), Ok(!equal));
+            equal
+        };
+        assert!(same(text("12 mm hex"), text("12 mm hex")));
+        assert!(!same(text("12 mm hex"), text("12 mm torx")));
+        assert!(!same(text("1.1"), text("1.10")));
+        assert!(same(J::Int(1), J::Float(1.0)));
+        assert!(same(text("1"), J::Float(1.0)));
+        assert!(same(J::Float(10.0), text("10")));
+        assert!(!same(J::Int(5), text("5 or more")));
+        assert!(!same(J::Int(5), J::Null));
+        assert!(same(text(""), J::Null));
     }
 
     #[test]
@@ -279,7 +330,7 @@ mod tests {
         assert_eq!(matches(Op::Lte, J::Int(5), text("oak")), Ok(false));
         assert_eq!(matches(Op::Gte, J::Int(5), text("oak")), Ok(false));
         assert_eq!(
-            Filter::new("c".into(), Op::Eq, &text("007"), true).unwrap().matches(&text("7")),
+            Filter::new("c".into(), Op::Eq, &text("007"), Reading::Text).unwrap().matches(&text("7")),
             Ok(false)
         );
     }

@@ -11,6 +11,7 @@ import json
 import re
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from enum import Enum, auto
 from typing import Any
 
 VERSION = 1
@@ -134,14 +135,25 @@ class Totalled:
                 "in part, as 5 from '<5', 45 from '45 min' or 1.234 from '1,234'")
 
 
+class Reading(Enum):
+    """How one filter compares a column's values."""
+
+    #: By the number that a value holds or starts with, else as text.
+    NUMBER = auto()
+    #: As the strings they are.
+    TEXT = auto()
+    #: As one of a fixed set: "5 km" is not "5 miles", and the number 1.0 is 1.
+    CHOICE = auto()
+
+
 @dataclass(frozen=True)
 class TextColumns:
-    """The declared columns whose values a filter compares as the strings they are, never by a leading number."""
+    """The declared columns whose values a filter does not compare by a leading number."""
 
     #: String fields: every comparison.
     strings: frozenset[str] = frozenset()
-    #: Enum fields: only whether a value is that word, since "5 km" is not "5 miles". Under a greater or a less an
-    #: enum keeps its order by number, so the "10" of a scale that also has "n/a" stays above its "9".
+    #: Enum fields: only whether a value is that choice. Under a greater or a less an enum keeps its order by
+    #: number, so the "10" of a scale that also has "n/a" stays above its "9".
     choices: frozenset[str] = frozenset()
 
     @classmethod
@@ -149,18 +161,30 @@ class TextColumns:
         return cls(*(frozenset(name for name, spec in fields.items() if spec.type == kind)
                      for kind in ("string", "enum")))
 
-    def compares(self, filt: Mapping[str, Any]) -> bool:
-        return filt["column"] in self.strings or (
-            filt["column"] in self.choices and filt.get("op", DEFAULT_OP) in ("eq", "ne"))
+    def reading(self, filt: Mapping[str, Any]) -> Reading:
+        if filt["column"] in self.strings:
+            return Reading.TEXT
+        if filt["column"] in self.choices and filt.get("op", DEFAULT_OP) in ("eq", "ne"):
+            return Reading.CHOICE
+        return Reading.NUMBER
 
 
 #: Columns without a declared type, such as those of a dataset file.
 UNDECLARED = TextColumns()
 
 
-def match(row: dict, filt: dict, *, as_string: bool = False) -> bool:
-    """Decide one legacy filter. `as_string` is `TextColumns.compares`: the values compare as the
-    strings they are, never by a leading number."""
+def _same_choice(actual: Any, value: Any) -> bool:
+    """Two texts are one choice only when they are the same. A number is also the text that is wholly that number."""
+    if ("" if actual is None else str(actual)) == ("" if value is None else str(value)):
+        return True
+    if isinstance(actual, str) and isinstance(value, str):
+        return False
+    left, right = _read_number(actual), _read_number(value)
+    return left is not None and right is not None and left[2] and right[2] and left[0] == right[0]
+
+
+def match(row: dict, filt: dict, *, reading: Reading = Reading.NUMBER) -> bool:
+    """Decide one legacy filter, with the values read as `TextColumns.reading` says."""
     column, op, value = filt["column"], filt.get("op", DEFAULT_OP), filt.get("value")
     actual = get_field(row, column)
     if op == "exists":
@@ -179,7 +203,10 @@ def match(row: dict, filt: dict, *, as_string: bool = False) -> bool:
         if op == "icontains":
             return right.lower() in left.lower()
         return left.lower().startswith(right.lower())
-    left_number, right_number = (None, None) if as_string else (coerce_num(actual), coerce_num(value))
+    if reading is Reading.CHOICE and op in ("eq", "ne"):
+        return _same_choice(actual, value) is (op == "eq")
+    left_number, right_number = (
+        (None, None) if reading is Reading.TEXT else (coerce_num(actual), coerce_num(value)))
     if op in ("eq", "ne"):
         if left_number is not None and right_number is not None:
             equal = left_number == right_number

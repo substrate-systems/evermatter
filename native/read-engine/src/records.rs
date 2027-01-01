@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::calendar::{self, Day};
 use crate::cells::{Fault, Memo};
-use crate::filters::{self, Filter, Op, SortKey};
+use crate::filters::{self, Filter, Op, Reading, SortKey};
 use crate::fold;
 use crate::json::J;
 use crate::links::{self, Links, Targets};
@@ -1517,15 +1517,19 @@ fn filters_of(collection: &Collection, raw: &[Value], max_bytes: usize) -> Optio
         .iter()
         .map(|raw| {
             let raw: RawFilter = serde_json::from_value(raw.clone()).ok()?;
-            let as_string = match collection.field(&raw.column) {
+            let reading = match collection.field(&raw.column) {
                 // Python respells a reference in a filter on a link, and repeats and fingerprints it respelled
                 // (`record_formats._emitted_link_filters`). The port compares and repeats what the caller wrote.
                 Some(spec) if spec.kind == Kind::Link && !as_shown(&raw.value) => return None,
-                Some(spec) => spec.orders().then_some(spec.kind == Kind::String)?,
+                Some(spec) => spec.orders().then_some(match (&spec.kind, raw.op) {
+                    (Kind::String, _) => Reading::Text,
+                    (Kind::Enum, Op::Eq | Op::Ne) => Reading::Choice,
+                    _ => Reading::Number,
+                })?,
                 // Python compares a row's key as it compares a field that is not declared a string.
-                None => (raw.column == RECORD_ID).then_some(false)?,
+                None => (raw.column == RECORD_ID).then_some(Reading::Number)?,
             };
-            Filter::new(raw.column, raw.op, &from_value(&raw.value)?, as_string).ok()
+            Filter::new(raw.column, raw.op, &from_value(&raw.value)?, reading).ok()
         })
         .collect::<Option<_>>()?;
     Some((filters, written))
@@ -1752,8 +1756,9 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
             Some(column) => column,
             None => query.dated(&collection)?,
         };
-        let as_string = collection.field(column).is_some_and(|spec| spec.kind == Kind::String);
-        let bound = Filter::new(column.to_owned(), op, &J::str(bound.as_str()), as_string);
+        let string = collection.field(column).is_some_and(|spec| spec.kind == Kind::String);
+        let reading = if string { Reading::Text } else { Reading::Number };
+        let bound = Filter::new(column.to_owned(), op, &J::str(bound.as_str()), reading);
         filters.push(bound.map_err(|_| Reason::ArgsUnported)?);
     }
 

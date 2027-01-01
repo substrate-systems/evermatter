@@ -186,3 +186,21 @@ def test_a_plain_filter_on_fixed_words_compares_whole_words_as_the_typed_query_d
     spans = call(root, "record_memory", action="query", collection=DIARY,
                  timeline={"field": "distance", "value": {"op": "eq", "value": "5 km"}, "at": "2099-01-01"})
     assert [span["value"] for span in spans["spans"]] == ["5 km"], spans
+
+
+def test_a_plain_filter_on_fixed_numbers_reads_one_number_however_it_is_written(service):
+    """Defect: a JavaScript client sends 1.0 as 1, and a choice compared by its text lost that row."""
+    root = service.root
+    create(root, "Diary", diary_text('    dose: {type: enum, enum: [0.5, 1.0, 5, "5 or more", "10"]}\n'))
+    for title, dose in (("half", 0.5), ("one", 1.0), ("five", 5), ("more", "5 or more"), ("ten", "10")):
+        append(root, DIARY, {"title": title, "dose": dose})
+
+    def plain(op, value):
+        return titles(call(root, "record_memory", action="query", collection=DIARY, columns=["title"],
+                           filters=[{"column": "dose", "op": op, "value": value}]))
+
+    assert plain("eq", 1) == plain("eq", 1.0) == plain("eq", "1") == ["one"]
+    assert plain("ne", 1) == ["five", "half", "more", "ten"]
+    assert plain("eq", 5) == plain("eq", 5.0) == ["five"]
+    assert plain("eq", "5 or more") == ["more"]
+    assert plain("eq", 10) == plain("eq", 10.0) == ["ten"]

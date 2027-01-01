@@ -72,7 +72,7 @@ def execute_legacy(admitted: AdmittedCollection, query: LegacyQuery, *, path: st
         roots.add(query.sort_by)
     fields = tuple(name for name in admitted.fields if name in {str(root).split(".", 1)[0] for root in roots})
 
-    tests = [(predicate, query.string_columns.compares(predicate)) for predicate in predicates]
+    tests = [(predicate, query.string_columns.reading(predicate)) for predicate in predicates]
     match, get_field, sort_key = compat.match, compat.get_field, compat.sort_key
     leading = _Smallest(lead)
     page = _Smallest(0 if spec else query.offset + query.limit)
@@ -85,8 +85,8 @@ def execute_legacy(admitted: AdmittedCollection, query: LegacyQuery, *, path: st
         if lead:
             key = _input_key(admitted, header)
             leading.push((key, row_id))
-        for predicate, as_string in tests:
-            if not match(values, predicate, as_string=as_string):
+        for predicate, reading in tests:
+            if not match(values, predicate, reading=reading):
                 break
         else:
             matched += 1
@@ -139,11 +139,11 @@ def selected_rows(admitted: AdmittedCollection, query: LegacyQuery) -> list[int]
     if not plan.owner and any(not plan.admits_path(predicate["column"]) for predicate in predicates):
         raise QueryError("QUERY_FIELD_UNAVAILABLE")
     roots = {str(predicate["column"]).split(".", 1)[0] for predicate in predicates}
-    tests = [(predicate, query.string_columns.compares(predicate)) for predicate in predicates]
+    tests = [(predicate, query.string_columns.reading(predicate)) for predicate in predicates]
     match, found = compat.match, []
     for count, (row_id, _, values) in enumerate(scan(admitted, tuple(name for name in admitted.fields
                                                                      if name in roots)), 1):
-        if all(match(values, predicate, as_string=as_string) for predicate, as_string in tests):
+        if all(match(values, predicate, reading=reading) for predicate, reading in tests):
             found.append(row_id)
         if count % 1024 == 0:
             session.check()

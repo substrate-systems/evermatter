@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from evermatter import query_data as qd
+from evermatter.query_compat import Reading
 
 CSV = (
     "date,analyte,value,unit,ref_range\n"
@@ -148,7 +149,7 @@ def test_an_order_filter_leaves_out_a_row_without_the_value(op: str, empty: dict
     for value, held in (("2026-12-28", "2026-12-28"), (3, 3), ("m", "m")):
         filt = {"column": "due", "op": op, "value": value}
         assert not qd._match(empty, filt)
-        assert not qd._match(empty, filt, as_string=True)
+        assert not qd._match(empty, filt, reading=Reading.TEXT)
         assert qd._match({"due": held}, filt) is op.endswith("e")
 
 

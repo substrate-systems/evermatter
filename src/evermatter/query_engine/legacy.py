@@ -30,7 +30,7 @@ class LegacyQuery:
     date_column: str | None
     warnings: tuple[str, ...]
     compatibility_version: int = VERSION
-    #: The manifest's `query_compat.TextColumns`; their filters compare as strings (`query_compat.match`).
+    #: The manifest's `query_compat.TextColumns`; it says how a filter reads each column.
     string_columns: TextColumns = UNDECLARED
 
 

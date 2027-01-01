@@ -1823,6 +1823,28 @@ def test_a_table_of_child_rows_is_seen_wherever_its_header_declares_it(ask, monk
     ask(scenario)
 
 
+def test_a_choice_is_its_whole_words_or_its_number_in_both(ask):
+    """A choice read by its leading number serves rows that were not asked for."""
+    registers = {
+        "Bolts": ('["12 mm hex", "12 mm torx", "8 mm hex"]', ["12 mm hex", "12 mm torx", "8 mm hex"]),
+        "Signatures": ('["3 flats", "3 sharps", "none"]', ["3 flats", "3 sharps", "none"]),
+        "Cones": ('[0.5, 1.0, 5, "5 or more", "10"]', [0.5, 1.0, 5, "5 or more", "10"]),
+    }
+
+    async def scenario(client, asker):
+        for number, (name, (choices, held)) in enumerate(registers.items(), 21):
+            identity = f"00000000-0000-4000-8000-{number:012}"
+            manifest = HARBOR.replace(CID, identity).replace("Harbor works", name).replace("[sloop, ketch]", choices)
+            await collection(client, f"Knowledge Base/Records/{name}/_collection.md", manifest, [
+                *({"vessel": f"Row {n}", "rig": choice} for n, choice in enumerate(held)), {"vessel": "Bare"}])
+            for value in [*held, 1, 5.0, 10, 10.0, "1", "12", "12 mm", "3", ""]:
+                for op in ("eq", "ne", "gt", "lte"):
+                    args = {"collection": identity, "filters": [{"column": "rig", "op": op, "value": value}]}
+                    await asker.compare(args, (name, op, value))
+
+    ask(scenario)
+
+
 def test_an_aggregate_is_pythons_value_over_the_same_rows(ask, monkeypatch):
     """A sum in another order or a distinct list that is cut without a word is a wrong answer that looks right."""
     monkeypatch.setattr(query_data, "PROFILE_MAX_DISTINCT", 3)

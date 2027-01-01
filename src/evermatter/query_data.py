@@ -659,7 +659,7 @@ def evaluate_rows(
 ) -> QueryDataResult:
     """Apply the dataset query contract to already-loaded adapter rows.
 
-    `string_columns` is the manifest's `query_compat.TextColumns`; their filters compare as strings.
+    `string_columns` is the manifest's `query_compat.TextColumns`; it says how a filter reads each column.
     `project_values` is a trusted field-independent projector. Its caller proves selection is invariant.
     `bound_response` is False only for a caller that bounds the page itself, by the bytes of its final reply.
     """
@@ -684,7 +684,7 @@ def evaluate_rows(
         flt.append({"column": date_col, "op": "lte", "value": date_to})
 
     matched = [(i, r) for i, r in enumerate(rows)
-               if all(_match(r, f, as_string=string_columns.compares(f)) for f in flt)]
+               if all(_match(r, f, reading=string_columns.reading(f)) for f in flt)]
     total_matched = len(matched)
     provenance = dict(provenance) if provenance else None
     if provenance is not None and not aggregate:

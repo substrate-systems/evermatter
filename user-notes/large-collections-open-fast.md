@@ -1,4 +1,4 @@
 ---
-title: Large collections open quickly
+title: Large collections open faster
 ---
-Opening the details of a collection with many thousands of rows now takes a fraction of a second, not several seconds.
+Opening the details of a large collection no longer checks its whole history each time, so it opens faster.
