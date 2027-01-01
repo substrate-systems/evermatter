@@ -27,7 +27,7 @@ from test_managed_collections_migration import OPERATOR_SECRET, coordinator_url 
 from test_setup_wizard import Recorder, _setup
 
 from evermatter import __main__ as cli
-from evermatter import adoption_run, embedded_lease, state_paths, writer_lease
+from evermatter import adoption_run, embedded_lease, server_runtime, state_paths, writer_lease
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import capability
 from evermatter.collection_store.connection import CollectionStoreError
@@ -723,6 +723,62 @@ def test_a_chat_that_closes_while_its_store_opens_hands_the_lease_back(clean, mo
 
     release.join()
     assert manager.client.status().holder is None
+
+
+def test_a_process_that_takes_the_store_over_again_owes_what_its_peer_left(clean, monkeypatch):
+    """Defect: a chat killed after its save left its pages underived until some process started."""
+    from evermatter.vault_store import derivation
+
+    _new_vault(clean)
+    availability.require_servable(clean)
+    manager = writer_lease.get_manager()
+    writer_lease.serve_own_store(clean)
+    monkeypatch.setattr(writer_lease, "_PEER_TENURE_SECONDS", 0)
+    with manager.peer_request():
+        token = manager.ensure_writer().fencing_token
+    peer = embedded_lease.LeasePeers(embedded_lease.database_path(clean), "local-peer")
+    ask = peer.new_ask()
+    peer.ask(ask)
+    deadline = time.monotonic() + 20
+    while manager.client.status().holder is not None:
+        manager._yield_to_peer(token)
+        assert time.monotonic() < deadline, "the lease never went to the peer"
+        time.sleep(0.05)
+    peer.withdraw(ask)
+    owed = []
+    monkeypatch.setattr(derivation, "owe", lambda root, at=None: owed.append(root))
+
+    with manager.peer_request():
+        assert manager.ensure_writer().fencing_token > token
+
+    assert clean.resolve() in owed
+
+
+def test_a_closing_chat_hands_its_lease_back_before_a_termination_signal_ends_it(clean, monkeypatch):
+    """Defect: a chat app closes the input and soon sends SIGTERM, which ended the process during its hand-back.
+    The next chat then waited for the lease to lapse."""
+    _new_vault(clean)
+    assert embedded_lease.embed_local(clean)
+    runtime = server_runtime.LocalRuntimeActivation(clean)
+    seen = []
+
+    async def finish(*, server):
+        seen.append(signal.getsignal(signal.SIGTERM))
+
+    monkeypatch.setattr(runtime, "_finish_shutdown", finish)
+
+    async def serve_and_close():
+        async with runtime.lifespan()(None):
+            seen.append(signal.getsignal(signal.SIGTERM))
+
+    monkeypatch.setattr(runtime, "start", lambda: None)
+    previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    try:
+        asyncio.run(serve_and_close())
+        assert seen == [signal.SIG_DFL, signal.SIG_IGN]
+        assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def test_a_command_that_exits_during_startup_cannot_acquire_a_late_lease(clean, monkeypatch):
