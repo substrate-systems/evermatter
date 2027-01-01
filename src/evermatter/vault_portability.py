@@ -764,7 +764,7 @@ def _iter_live_members(vault_root: Path) -> Iterator[ArchiveMember]:
             relative = source.relative_to(vault_root).as_posix()
             normalized = _normalized_relative_path(relative)
             if normalized != relative:
-                _fail("UNSAFE_SOURCE_PATH", "source paths must already be normalized")
+                _refuse_unnormalized_name(vault_root)
             classification = classify_artifact(normalized)
             if classification.artifact_class is ArtifactClass.DISPOSABLE_RUNTIME:
                 # Still reject links and unsupported entries in excluded locations.
@@ -810,6 +810,22 @@ def _iter_live_members(vault_root: Path) -> Iterator[ArchiveMember]:
                         _fail("UNSAFE_SOURCE_ENTRY", "external state entry is unsafe")
                     continue
                 yield ArchiveMember(logical, source, classification.artifact_class.value)
+
+
+def _refuse_unnormalized_name(vault_root: Path) -> None:
+    """Refuse a source name that is not in NFC, first as a collision when any two archive paths collide.
+
+    The names are listed again so that the refusal comes before the caller digests or copies a member.
+    """
+    paths = (
+        (Path(current) / name).relative_to(vault_root).as_posix()
+        for current, _directory_names, file_names in os.walk(vault_root)
+        for name in file_names
+    )
+    check_path_collisions(
+        path for path in paths if classify_artifact(path).artifact_class is not ArtifactClass.DISPOSABLE_RUNTIME
+    )
+    _fail("UNSAFE_SOURCE_PATH", "source paths must already be normalized")
 
 
 def check_member_limits(count: int, size: int, total_bytes: int, limits: PortabilityLimits) -> None:

@@ -712,14 +712,14 @@ def test_a_move_reports_a_block_that_is_out_of_date_and_a_copied_one_and_goes_on
     """The other end got another anchor after the block was written, and a sync tool left a copy of the page."""
     source = (vault / ALPHA).read_bytes()
     projected = relationship_files.splice_block(source, portable_relations(vault, ALPHA))
-    portable_relations(vault, ALPHA, anchor="another-watch")
+    current = portable_relations(vault, ALPHA, anchor="another-watch")
     copy = ALPHA.replace(".md", " (held).md")
-    for page in (ALPHA, copy):
-        (vault / page).write_bytes(projected)
+    (vault / ALPHA).write_bytes(projected)
+    (vault / copy).write_bytes(relationship_files.splice_block(source, current))
     build_indexes(vault)
     capsys.readouterr()
 
-    expected = {"count": 2, "pages": sorted([copy, ALPHA])}
+    expected = {"count": 2, "pages": sorted([copy, ALPHA]), "matched_paths": {copy: ALPHA, ALPHA: ALPHA}}
     assert store_mode(vault, "migrate", "--dry-run") == 0
     assert printed(capsys)["relations_blocks_out_of_date"] == expected
     assert migrate_apply(vault) == 0
