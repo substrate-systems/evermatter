@@ -11172,10 +11172,13 @@ def writer_resolver_is_resident(vault_root: Path) -> bool:
     return find_corpus.store_serves(root) or _RESOLVER_CACHE.get(root) is not None
 
 
-def borrow_preview_resolver(vault_root: Path, *, schedule_rebuild: bool = True):
-    """Borrow the current file-mode resolver without hashing or waiting for a build."""
+def borrow_preview_resolver(vault_root: Path, *, schedule_rebuild: bool = True, wait: float = 0.0):
+    """Borrow the current file-mode resolver without hashing or waiting for a build.
+
+    `wait` bounds the seconds spent at each of the two locks that another reader may hold for a moment.
+    """
     root = Path(vault_root)
-    live = freshness.preview_reference_generation(root)
+    live = freshness.preview_reference_generation(root, wait=wait)
     if live is not None and (live[1] is None or live[3] is not None):
         return None
     if live is None:
@@ -11185,7 +11188,7 @@ def borrow_preview_resolver(vault_root: Path, *, schedule_rebuild: bool = True):
         if schedule_rebuild and (_RESOLVER_CACHE.get(root) is None or _RESOLVER_CHECKPOINTS.get(root) is None):
             _schedule_query_resolver_rebuild(root, require_checkpoint=True)
         return None
-    if not _RESOLVER_LOCK.acquire(blocking=False):
+    if not _RESOLVER_LOCK.acquire(timeout=wait):
         return None
     try:
         cached = _RESOLVER_CACHE.get(root)

@@ -4554,6 +4554,7 @@ _SCHEDULED_IDENTITY_WARMS: set[str] = set()
 _PROMOTION_IDENTITY_PROOFS: dict[str, object] = {}
 #: A standby's inventory that serves after promotion until the promoted worker's own proof replaces it.
 _CARRIED_IDENTITY_CATALOGUES: dict[str, IdentityCatalogue] = {}
+_WHOLE_BUDGET_IDENTITY_WAIT: ContextVar[bool] = ContextVar("whole_budget_identity_wait", default=False)
 
 
 @dataclass(slots=True)
@@ -4592,6 +4593,16 @@ def with_identity_catalogue_wait() -> Iterator[None]:
         yield
     finally:
         _SKIP_IDENTITY_CATALOGUE_WAIT.reset(token)
+
+
+@contextmanager
+def whole_budget_identity_wait() -> Iterator[None]:
+    """Let a read on its own worker, which no write or reply follows, wait for a build with all of its budget."""
+    token = _WHOLE_BUDGET_IDENTITY_WAIT.set(True)
+    try:
+        yield
+    finally:
+        _WHOLE_BUDGET_IDENTITY_WAIT.reset(token)
 
 
 class _IdentityBuildDeferred(foreground_priority.BulkCancelled):
@@ -4641,6 +4652,8 @@ def _flight_wait_seconds() -> float:
     budget = request_budget.current()
     if budget is None:
         return _FLIGHT_WAIT_SECONDS
+    if _WHOLE_BUDGET_IDENTITY_WAIT.get():
+        return min(_FLIGHT_WAIT_SECONDS, max(0.0, budget.remaining()))
     return min(
         _FLIGHT_WAIT_SECONDS,
         max(
