@@ -759,7 +759,7 @@ class _Publisher:
                 self.check(allow_diverged=True, effect=False)
                 self.filesystem.flush_directory(directory).require()
 
-    def file(self, leaf, *, required=False, parent=None, access="mutate"):
+    def file(self, leaf, *, required=False, parent=None, access="mutate", preserve_ambiguous=False):
         result = self.filesystem.file(parent or self.parent, leaf, access=access)
         if result.error is not None:
             if result.error.code == "MISSING":
@@ -772,6 +772,8 @@ class _Publisher:
         file = result.require()
         if file.identity.link_count != 1:
             file.close()
+            if preserve_ambiguous:
+                raise _Retry(_AMBIGUOUS_REPLICA)
             self.diverge(_AMBIGUOUS_REPLICA)
         self.locations[id(file)] = (parent or self.parent, leaf)
         return file
@@ -800,6 +802,9 @@ class _Publisher:
                 raise _Retry("publication file changed while hashing")
             witness.digest = found
         return found
+
+    def matches_digest(self, file, expected):
+        return expected is not None and self.digest(file) == expected
 
     def _progress(self):
         if self.cancelled is not None and self.cancelled():
@@ -1123,14 +1128,14 @@ class _Publisher:
                 if stage is not None:
                     readers.enter_context(stage)
             target_digest = self.digest(target) if target is not None else None
-            if aside is not None and (predecessor is None or self.digest(aside) != predecessor):
+            if aside is not None and not self.matches_digest(aside, predecessor):
                 self.diverge(
                     "unexpected predecessor aside",
                     foreign=aside,
                     leaf=aside_leaf,
                     parent=self.workspace,
                 )
-            if stage is not None and self.digest(stage) != pending["sha256"]:
+            if stage is not None and not self.matches_digest(stage, pending["sha256"]):
                 self.diverge(
                     "unexpected publication stage",
                     foreign=stage,
@@ -1297,13 +1302,14 @@ class _Publisher:
             return None
         self.workspace = result.require()
         recorded = intent.get("workspace_identity")
-        if recorded is None or not held_fs._same_file_identity(
-            self.workspace.identity, held_fs.StableIdentity(**recorded)
-        ):
+        if recorded is None or self.workspace.identity.device != self.parent.identity.device:
             return "the abandoned workspace has a different identity; it was kept"
+        changed = not held_fs._same_file_identity(self.workspace.identity, held_fs.StableIdentity(**recorded))
         aside = f".exomem-collection-replica-aside-{intent['token']}"
         names = set(self.filesystem.iter_names(self.workspace))
         stage = f"{snapshot._PREFIX}{intent['token']}.sqlite"
+        if changed and (intent.get("phase") != "ready" or not names):
+            return "the abandoned workspace has a different identity; it was kept"
         if intent.get("phase") == "staging" and names:
             if names != {stage} or not self.retire_proven_stage(self.workspace, {**intent, "stage_leaf": stage}):
                 return "the abandoned stage has no verified content; its workspace was kept"
@@ -1314,12 +1320,17 @@ class _Publisher:
         with ExitStack() as owners:
             verified = {}
             for leaf in sorted(names):
-                file = owners.enter_context(self.file(leaf, required=True, parent=self.workspace))
+                file = owners.enter_context(self.file(
+                    leaf, required=True, parent=self.workspace, access="read" if changed else "mutate",
+                    preserve_ambiguous=changed,
+                ))
                 version = file.version()
                 expected = predecessor if leaf == aside else intent.get("sha256")
-                if expected is None or self.digest(file) != expected:
+                if not self.matches_digest(file, expected):
                     return "the abandoned workspace holds unverified replica bytes; it was kept"
                 verified[leaf] = (file, version)
+            if changed:
+                return "the abandoned workspace has a different identity and was kept. Its files match the recorded digests."
             for leaf, (file, version) in verified.items():
                 self.unlink_workspace_file(leaf, file, version)
                 file.close()

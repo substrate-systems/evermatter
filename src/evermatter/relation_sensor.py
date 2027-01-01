@@ -22,7 +22,6 @@ import hashlib
 import json
 import logging
 import sqlite3
-import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,6 +37,7 @@ from . import (
     sensed_model,
     sensing,
     sensing_llm,
+    unicode_forms,
 )
 from . import epistemic_graph as epistemic_graph_module
 from . import vault as vault_module
@@ -149,7 +149,7 @@ def _body_lines(vault_root: Path, page: _GraphPage) -> list[str] | None:
     if raw is None:
         return None
     _frontmatter, body, _span = vault_module.parse_frontmatter(raw)
-    return unicodedata.normalize("NFC", str(body)).splitlines()
+    return unicode_forms.normalize("NFC", str(body)).splitlines()
 
 
 def excerpt(vault_root: Path, page: _GraphPage, registry: relation_registry.RelationRegistry,

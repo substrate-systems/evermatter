@@ -13,7 +13,6 @@ import re
 import sqlite3
 import threading
 import time
-import unicodedata
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -34,6 +33,7 @@ from . import (
     originals,
     reserved_paths,
     trash_metadata,
+    unicode_forms,
 )
 from .collection_store import connection as store_connection
 from .media_version_counts import Figure
@@ -882,7 +882,7 @@ _TRASH_PREFIX = re.compile(r"(?=(\d{6}-|__))")
 
 def _name_key(path: str) -> str:
     """The file name of ``path``, compared as Trash writes it (NFKC) and without letter case."""
-    return unicodedata.normalize("NFKC", PurePosixPath(path).name).casefold()
+    return unicode_forms.normalize("NFKC", PurePosixPath(path).name).casefold()
 
 
 class Recorded:
@@ -1743,6 +1743,7 @@ def follow_until(vault: Path, *, lag: int = 0, rounds: int | None = None) -> Fol
         target = _head(view)
     count = 0
     while True:
+        foreground_priority.check_stopped()
         followed = follow(vault)
         count += 1
         if followed.state == RACED and rounds is not None and count < rounds:
@@ -2075,6 +2076,7 @@ def _rebuild_files(vault: Path, ledger, *, drain: DrainSnapshot | None = None) -
             displaced: list[tuple[originals.DisplacedReference, Binding]] = []
             recorded = Recorded(vault)
             for rel, data in _pages(vault):
+                foreground_priority.check_stopped()
                 try:
                     binding = from_page(vault, rel, data, selected=selected, placements=placements, include_retired=True)
                 except originals.DisplacedReference as error:
@@ -2590,6 +2592,7 @@ def _rebuild_store(vault: Path, ledger, *, drain: DrainSnapshot | None = None) -
                 f"SELECT path, body FROM {pages} WHERE path >= ? AND path < ? ORDER BY path",  # noqa: S608
                 (prefix, prefix + "\U0010ffff"))
             while batch := walk.fetchmany(_PRIOR_BATCH):
+                foreground_priority.check_stopped()
                 # A page that was bound before this census and no longer names its original stays unknown (D3): the
                 # prior binary is read for each batch of pages, never one query per page.
                 prior = _published_binaries(conn, (rel for rel, _data in batch))

@@ -178,14 +178,22 @@ pub fn borrowed(weight: f64, at: usize, config: &Config) -> f64 {
     weight / (config.rrf_k + at as i64 + 1) as f64
 }
 
-/// `reciprocal_rank_fusion_weighted` over the lanes that hold a page.
-pub fn fuse(lanes: &[&[String]], weights: &[f64], config: &Config) -> Scored {
+/// The places, from 0, that pages which the first lane cannot hold yet take there (`find_candidates._word_ranks`).
+pub type StandIns = HashMap<String, usize>;
+
+/// `reciprocal_rank_fusion_weighted` over the lanes that hold a page. No page of `stand_ins` is in the first lane.
+pub fn fuse(lanes: &[&[String]], weights: &[f64], stand_ins: &StandIns, config: &Config) -> Scored {
     let mut fused: HashMap<&str, f64> = HashMap::new();
-    for (lane, weight) in lanes.iter().zip(weights) {
+    for (index, (lane, weight)) in lanes.iter().zip(weights).enumerate() {
         let mut seen = HashSet::new();
         for (at, path) in lane.iter().enumerate() {
             if seen.insert(path.as_str()) {
                 *fused.entry(path).or_insert(0.0) += vote(*weight, at, config);
+            }
+        }
+        if index == 0 {
+            for (path, at) in stand_ins {
+                *fused.entry(path).or_insert(0.0) += vote(*weight, *at, config);
             }
         }
     }
@@ -356,12 +364,27 @@ pub mod tests {
         paths.iter().map(|path| (*path).to_owned()).collect()
     }
 
+    /// A page that waits for its vector would otherwise stand below every page that has one.
+    #[test]
+    fn a_place_from_the_words_votes_in_the_first_lane_and_changes_no_other_page() {
+        let (near, words) = (lane(&["a", "b", "c"]), lane(&["waits", "c"]));
+        let score = |stand_ins: &StandIns, path: &str| {
+            let fused = fuse(&[&near, &words], &[2.0, 1.0], stand_ins, &config());
+            fused.into_iter().find(|(held, _)| held == path).map(|(_, score)| score)
+        };
+        let stand_ins = StandIns::from([("waits".to_owned(), 0)]);
+        assert_eq!(score(&stand_ins, "waits"), Some(2.0 / 61.0 + 1.0 / 61.0));
+        for path in ["a", "b", "c"] {
+            assert_eq!(score(&stand_ins, path), score(&StandIns::new(), path));
+        }
+    }
+
     /// A bound that stops too early leaves a boosted page below the pages it beats.
     #[test]
     fn a_bounded_pass_gives_the_order_of_a_whole_one() {
         let paths: Vec<String> = (0..60).map(|at| format!("p{at:02}")).collect();
         let empty = Vec::new();
-        let fused = fuse(&[&empty, &paths, &empty, &empty, &empty, &empty], &[1.0; LANES.len()], &config());
+        let fused = fuse(&[&empty, &paths, &empty, &empty, &empty, &empty], &[1.0; LANES.len()], &StandIns::new(), &config());
         let facts = |path: &str| {
             let at: usize = path[1..].parse().unwrap();
             Ok(Rc::new(Facts {
@@ -382,7 +405,7 @@ pub mod tests {
     #[test]
     fn lanes_vote_by_rank_and_ties_go_by_path() {
         let (text, literal, empty) = (lane(&["b", "a", "c"]), lane(&["c", "a"]), Vec::new());
-        let fused = fuse(&[&empty, &text, &literal, &empty, &empty, &empty], &[1.0; LANES.len()], &config());
+        let fused = fuse(&[&empty, &text, &literal, &empty, &empty, &empty], &[1.0; LANES.len()], &StandIns::new(), &config());
         let order: Vec<&str> = fused.iter().map(|(path, _)| path.as_str()).collect();
         assert_eq!(order, ["c", "a", "b"]);
         assert_eq!(fused[1].1, 1.0 / 62.0 + 1.0 / 62.0);
