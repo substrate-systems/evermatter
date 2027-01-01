@@ -16,7 +16,7 @@ CARD = "4111 1111 1111 1111"
 @pytest.mark.parametrize("label", [
     "Access key: ", "API key: ", "API key = ", "Secret key: ", "Secret access key: ", "Private key: ", "access_token=",
     "client_secret=", "refresh_token: ", "STRIPE_SECRET_KEY=", "accessToken: ", '"apiKey": "', "**API key:** ", "| Secret key | ",
-    "my API key is ", "the token is: ",
+    "my API key is ", "the token is: ", '"SecretAccessKey": "', "SharedAccessKey=", "Consumer key: ",
 ])
 def test_a_key_after_its_label_is_removed(label):
     """Catches a label with a blank, with a word before it, or in a table or JSON, whose key stayed in the saved text."""
@@ -28,6 +28,7 @@ def test_a_key_after_its_label_is_removed(label):
 @pytest.mark.parametrize("before", [
     "API key: vault/kv2/harbour/api_key=", "Secret key: harbour-2031-office/token=", "| Token | harbour-2031-api-token: ",
     "client_secret: prod-stripe-v2.api_key = ", "Access key: gate7-office-north/access_token=", "API key is vault/kv2/harbour/secret: ",
+    "sk-estonia_2031-gate-password=", "glpat-harbour-north-office-2031-token: ", "dckr_pat_harbour-north-office-2031-token=",
 ])
 def test_a_label_inside_the_value_of_another_label_hides_no_key(before):
     """Catches a first label that takes the second one for its value and leaves the key behind it in the text."""

@@ -58,15 +58,68 @@ enum Part {
     AnyCase(&'static [&'static str]),
     /// At least and at most so many characters of a class.
     Run(fn(char) -> bool, usize, usize),
+    /// One of these rows of parts.
+    Either(&'static [&'static [Part]]),
+    /// What follows starts with these parts. They take nothing.
+    Ahead(&'static [Part]),
+    /// The next character is none of a class.
+    NotNext(fn(char) -> bool),
+    /// The character before is none of a class.
+    NotAfter(fn(char) -> bool),
 }
 
-use Part::{AnyCase, Edge, One, Run};
+use Part::{Ahead, AnyCase, Edge, Either, NotAfter, NotNext, One, Run};
 
 const MANY: usize = usize::MAX;
 
+/// What calls a value a key (`scrubber._KEY_LABEL`).
+const KEY_LABEL: Part = Either(&[
+    &[
+        AnyCase(&[
+            "access",
+            "account",
+            "api",
+            "app",
+            "auth",
+            "client",
+            "consumer",
+            "encryption",
+            "master",
+            "private",
+            "refresh",
+            "secret",
+            "secretaccess",
+            "secret access",
+            "secret_access",
+            "secret-access",
+            "service",
+            "session",
+            "sharedaccess",
+            "shared access",
+            "shared_access",
+            "shared-access",
+            "signing",
+        ]),
+        Run(|c| matches!(c, ' ' | '_' | '-'), 0, 1),
+        AnyCase(&["key", "token", "secret", "password"]),
+    ],
+    &[AnyCase(&["secret", "password", "passwd", "token"])],
+]);
+
+/// What such a label calls a key (`scrubber._KEY_VALUE`): a run that has a letter beside a digit.
+const KEY_VALUE: Part = Either(&[&[
+    Run(is_quote, 0, 3),
+    NotNext(|c| matches!(c, '~' | '.' | '/')),
+    Ahead(&[Run(is_value, 0, MANY), Either(&[&[LETTER, DIGIT], &[DIGIT, LETTER]])]),
+    Run(is_value, 16, MANY),
+]]);
+
+const LETTER: Part = Run(|c| any_case(c).is_ascii_lowercase(), 1, 1);
+const DIGIT: Part = Run(|c| c.is_ascii_digit(), 1, 1);
+
 /// The regexes that the engine matches itself, each with its parts. A part at the end that may match nothing is left
 /// out, because it cannot decide whether the regex matches.
-const SHAPES: [(&str, &[Part]); 10] = [
+const SHAPES: [(&str, &[Part]); 21] = [
     (
         r"\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b",
         &[Edge, One(&["AKIA", "ASIA", "ABIA", "ACCA"]), Run(is_capital_or_digit, 16, 16), Edge],
@@ -122,18 +175,126 @@ const SHAPES: [(&str, &[Part]); 10] = [
     (r"\bsk-[A-Za-z0-9-]{20,}\b", &[Edge, One(&["sk-"]), Run(is_alnum_or_hyphen, 20, MANY), Edge]),
     (
         r"\bxox[abposr]-[A-Za-z0-9-]{10,}\b",
+        &[Edge, One(&["xoxa-", "xoxb-", "xoxp-", "xoxo-", "xoxs-", "xoxr-"]), Run(is_alnum_or_hyphen, 10, MANY), Edge],
+    ),
+    (r"\bAIza[0-9A-Za-z_-]{35}\b", &[Edge, One(&["AIza"]), Run(is_url_safe, 35, 35), Edge]),
+    (
+        r#"(?i:(?:(?<![A-Za-z0-9])(?:(?:access|account|api|app|auth|client|consumer|encryption|master|private|refresh|secret|secret[ _-]?access|service|session|shared[ _-]?access|signing)[ _-]?(?:key|token|secret|password)|secret|password|passwd|token)[\"'`*]{0,3}\s*[=:|][\"'`*]{0,3}\s*[\"'`*]{0,3}(?![~./])(?=[A-Za-z0-9._~+/-]*(?:[A-Za-z][0-9]|[0-9][A-Za-z]))[A-Za-z0-9._~+/-]{16,}={0,2}(?![A-Za-z0-9._~+/-])(?:\s?[=:]\s?[\"']?[A-Za-z0-9._~+/-]{16,}={0,2}(?![A-Za-z0-9._~+/-]))*[\"'`*]{0,3}))"#,
+        &[
+            NotAfter(|c| any_case(c).is_ascii_alphanumeric()),
+            KEY_LABEL,
+            Run(is_quote, 0, 3),
+            Run(is_space, 0, MANY),
+            Run(|c| is_assignment(c) || c == '|', 1, 1),
+            Run(is_quote, 0, 3),
+            Run(is_space, 0, MANY),
+            KEY_VALUE,
+        ],
+    ),
+    (
+        r#"(?i:(?:(?<![A-Za-z0-9])(?:(?:access|account|api|app|auth|client|consumer|encryption|master|private|refresh|secret|secret[ _-]?access|service|session|shared[ _-]?access|signing)[ _-]?(?:key|token|secret|password)|secret|password|passwd|token) is:? [\"'`*]{0,3}(?![~./])(?=[A-Za-z0-9._~+/-]*(?:[A-Za-z][0-9]|[0-9][A-Za-z]))[A-Za-z0-9._~+/-]{16,}={0,2}(?![A-Za-z0-9._~+/-])(?:\s?[=:]\s?[\"']?[A-Za-z0-9._~+/-]{16,}={0,2}(?![A-Za-z0-9._~+/-]))*[\"'`*]{0,3}))"#,
+        &[NotAfter(|c| any_case(c).is_ascii_alphanumeric()), KEY_LABEL, AnyCase(&[" is ", " is: "]), KEY_VALUE],
+    ),
+    (
+        r"\b(?:(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b|whsec_[A-Za-z0-9+/]{16,}={0,2})",
         &[
             Edge,
-            One(&["xoxa-", "xoxb-", "xoxp-", "xoxo-", "xoxs-", "xoxr-"]),
-            Run(is_alnum_or_hyphen, 10, MANY),
+            Either(&[
+                &[
+                    One(&["sk_live_", "sk_test_", "rk_live_", "rk_test_"]),
+                    Run(|c| c.is_ascii_alphanumeric(), 16, MANY),
+                    Edge,
+                ],
+                &[One(&["whsec_"]), Run(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/'), 16, MANY)],
+            ]),
+        ],
+    ),
+    (
+        r"\bgl(?:pat|dt|rt|cbt|ptt|ft|soat|agent|oas|ffct|imt)-[A-Za-z0-9_-]{20,}",
+        &[
+            Edge,
+            One(&[
+                "glpat-", "gldt-", "glrt-", "glcbt-", "glptt-", "glft-", "glsoat-", "glagent-", "gloas-", "glffct-",
+                "glimt-",
+            ]),
+            Run(is_url_safe, 20, MANY),
+        ],
+    ),
+    (
+        r"\b(?:npm_[A-Za-z0-9]{36}\b|pypi-AgE[A-Za-z0-9_-]{47,}|dckr_pat_[A-Za-z0-9_-]{20,})",
+        &[
+            Edge,
+            Either(&[
+                &[One(&["npm_"]), Run(|c| c.is_ascii_alphanumeric(), 36, 36), Edge],
+                &[One(&["pypi-AgE"]), Run(is_url_safe, 47, MANY)],
+                &[One(&["dckr_pat_"]), Run(is_url_safe, 20, MANY)],
+            ]),
+        ],
+    ),
+    (
+        r"\b(?:hf_[A-Za-z0-9]{30,}\b|gsk_[A-Za-z0-9]{40,}\b|xai-[A-Za-z0-9]{40,}\b|r8_[A-Za-z0-9]{36,}\b)",
+        &[
+            Edge,
+            Either(&[
+                &[One(&["hf_"]), Run(|c| c.is_ascii_alphanumeric(), 30, MANY), Edge],
+                &[One(&["gsk_", "xai-"]), Run(|c| c.is_ascii_alphanumeric(), 40, MANY), Edge],
+                &[One(&["r8_"]), Run(|c| c.is_ascii_alphanumeric(), 36, MANY), Edge],
+            ]),
+        ],
+    ),
+    (
+        r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{32,}",
+        &[Edge, One(&["SG."]), Run(is_url_safe, 16, MANY), One(&["."]), Run(is_url_safe, 32, MANY)],
+    ),
+    (
+        r"\b(?:do[opr]_v1_[a-f0-9]{64}|shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}|dapi[a-f0-9]{32})\b",
+        &[
+            Edge,
+            Either(&[
+                &[One(&["doo_v1_", "dop_v1_", "dor_v1_"]), Run(is_low_hex, 64, 64)],
+                &[One(&["shpat_", "shpca_", "shppa_", "shpss_"]), Run(|c| c.is_ascii_hexdigit(), 32, 32)],
+                &[One(&["dapi"]), Run(is_low_hex, 32, 32)],
+            ]),
             Edge,
         ],
     ),
-    (r"\bAIza[0-9A-Za-z_-]{35}\b", &[Edge, One(&["AIza"]), Run(is_url_safe, 35, 35), Edge]),
+    (
+        r"\b(?:lin_api_[A-Za-z0-9]{32,}\b|ntn_[A-Za-z0-9]{40,}\b|PMAK-[a-f0-9]{24}-[a-f0-9]{34}\b)",
+        &[
+            Edge,
+            Either(&[
+                &[One(&["lin_api_"]), Run(|c| c.is_ascii_alphanumeric(), 32, MANY), Edge],
+                &[One(&["ntn_"]), Run(|c| c.is_ascii_alphanumeric(), 40, MANY), Edge],
+                &[One(&["PMAK-"]), Run(is_low_hex, 24, 24), One(&["-"]), Run(is_low_hex, 34, 34), Edge],
+            ]),
+        ],
+    ),
+    (
+        r"(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])",
+        &[
+            NotAfter(|c| c.is_ascii_digit()),
+            Run(|c| c.is_ascii_digit(), 8, 10),
+            One(&[":AA"]),
+            Run(is_url_safe, 33, 33),
+            NotNext(is_url_safe),
+        ],
+    ),
+    (
+        r"\bsk-(?=[A-Za-z0-9_-]{0,200}[0-9])[A-Za-z0-9_-]{20,}",
+        &[Edge, One(&["sk-"]), Ahead(&[Run(is_url_safe, 0, 200), DIGIT]), Run(is_url_safe, 20, MANY)],
+    ),
 ];
 
 fn is_capital_or_digit(c: char) -> bool {
     c.is_ascii_uppercase() || c.is_ascii_digit()
+}
+
+fn is_low_hex(c: char) -> bool {
+    matches!(c, '0'..='9' | 'a'..='f')
+}
+
+fn is_quote(c: char) -> bool {
+    matches!(c, '"' | '\'' | '`' | '*')
 }
 
 fn is_assignment(c: char) -> bool {
@@ -166,30 +327,35 @@ fn any_case(c: char) -> char {
 
 fn is_in(shape: &[Part], text: &str) -> bool {
     let text: Vec<char> = text.chars().collect();
-    (0..text.len()).any(|at| matches(shape, &text, at))
+    (0..text.len()).any(|at| matches(shape, &text, at, &|_| true))
 }
 
-/// Whether the parts match one after the other from `at`.
-fn matches(shape: &[Part], text: &[char], at: usize) -> bool {
+/// Whether the parts match one after the other from `at`, and `then` holds where they end.
+fn matches(shape: &[Part], text: &[char], at: usize, then: &dyn Fn(usize) -> bool) -> bool {
     let Some((part, rest)) = shape.split_first() else {
-        return true;
+        return then(at);
     };
+    let on = |at: usize| matches(rest, text, at, then);
     let from = |word: &str, read: fn(char) -> char| {
         let mut held = text[at..].iter().map(|c| read(*c));
-        word.chars().all(|c| held.next() == Some(c)) && matches(rest, text, at + word.chars().count())
+        word.chars().all(|c| held.next() == Some(c)) && on(at + word.chars().count())
     };
+    let before = at.checked_sub(1).and_then(|before| text.get(before));
     match part {
         Edge => {
             let is_word = |c: Option<&char>| c.is_some_and(|c| is_alnum(*c) || *c == '_');
-            is_word(at.checked_sub(1).and_then(|before| text.get(before))) != is_word(text.get(at))
-                && matches(rest, text, at)
+            is_word(before) != is_word(text.get(at)) && on(at)
         }
         One(words) => words.iter().any(|word| from(word, |c| c)),
         AnyCase(words) => words.iter().any(|word| from(word, any_case)),
         Run(is, least, most) => {
             let held = text[at..].iter().take(*most).take_while(|c| is(**c)).count();
-            (*least..=held).rev().any(|length| matches(rest, text, at + length))
+            (*least..=held).rev().any(|length| on(at + length))
         }
+        Either(rows) => rows.iter().any(|row| matches(row, text, at, &on)),
+        Ahead(parts) => matches(parts, text, at, &|_| true) && on(at),
+        NotNext(is) => !text.get(at).is_some_and(|c| is(*c)) && on(at),
+        NotAfter(is) => !before.is_some_and(|c| is(*c)) && on(at),
     }
 }
 
@@ -197,7 +363,7 @@ fn matches(shape: &[Part], text: &[char], at: usize) -> bool {
 mod tests {
     use std::path::PathBuf;
 
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     use super::*;
     use crate::source::recap::may_hold_a_secret;

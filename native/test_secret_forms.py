@@ -26,11 +26,10 @@ from evermatter.governance import capture_redaction, scrubber
 
 DRIVER = "save::secrets::tests::look_for_the_secrets"
 FORMS = {form.name: form for form in scrubber.CREDENTIAL_PATTERNS}
-#: The forms that the engine matches itself. A form that Python changes leaves this list, and the test says so.
-KNOWN = {
-    "aws_access_key_id", "aws_secret_access_key", "github_token", "github_fine_grained_pat", "compact_jwt",
-    "bearer_credential", "labelled_secret_assignment", "sk_provider_token", "slack_token", "google_api_key",
-}
+#: The forms that the engine does not match itself: it gives back every text with their words, which few texts hold. A
+#: form that Python adds or changes joins them until the engine knows it, and the test says so.
+UNKNOWN = {"authorization_bearer", "pem_private_key", "pgp_private_key"}
+KNOWN = set(FORMS) - UNKNOWN
 #: What stands in for a blank, a letter or a sign: line breaks, blanks and letters outside ASCII, and the letters that
 #: `re` takes for `i`, `k` and `s` when case does not count.
 SIGNS = ["\n", "\r\n", "\u2028", "\x1c", "\xa0", "\u200b", " ", "\t", "-", "_", ".", "/", "+", "=", ":", "'", '"', "a",
@@ -42,7 +41,7 @@ AROUND = ["", "The key: ", "https://pier.example/a?q=", "https://pier.example/",
 
 def _long_numbers(text: str) -> bool:
     """Whether the text may hold a card number: the engine gives back each run of so many digits."""
-    runs = re.split(r"[^\d\u00a0 \-\u00b2]", text)
+    runs = re.split(r"[^\d\u00a0\u202f .\-\u00b2]", text)
     return any(sum(sign.isnumeric() for sign in run) >= 14 for run in runs)
 
 

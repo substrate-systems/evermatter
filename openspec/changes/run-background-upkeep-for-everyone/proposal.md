@@ -15,4 +15,4 @@ The background worker that proposes upkeep (an alias, a missing link, two pages 
 
 ## Impact
 
-`dreamer_policy` and its texts. The worker's limits stay: it loads no model, writes no page, yields to every request, and spends at most one minute of processor time an hour after its first pass.
+`dreamer_policy` and its texts. The worker's limits stay: it loads no model, writes no page, yields to every request of its own server, and spends at most one minute of processor time an hour after its first pass. Each server of a memory runs its own worker.
