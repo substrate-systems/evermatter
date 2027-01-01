@@ -86,8 +86,9 @@ def settled(root: Path, bound: CollectionWriter) -> None:
     retry = scope_pass.Retry()
     while scope_pass.settle(root, bound, retry) == rederive.ADVANCED:
         pass
-    derivation.drain(root, bound)
     views.drain_pending(bound)
+    assert not (unsettled := projector.drain(root, bound)), unsettled
+    derivation.drain(root, bound)
 
 
 def scan_page(
