@@ -39,12 +39,13 @@ def _no_ticket(vault) -> bool:
 
 
 def _sentence(reply) -> str:
-    """The message of a refusal, which the agent repeats; it holds one sentence without a code or an id."""
+    """What a refusal says to change: one sentence without a code or an id, before the closing text of every refusal."""
     assert reply["is_error"], reply["text"]
     message = reply["error"]["message"]
-    assert message.startswith("upload_files: "), message
-    assert ". " not in message and not re.search(r"[A-Z]{3,}_|[0-9a-f]{8}", message), message
-    return message
+    what, closing, _ = message.partition(". Nothing was ")
+    assert closing and ". " not in what, message
+    assert not re.search(r"[A-Z]{3,}_|[0-9a-f]{8}|--help", message), message
+    return what
 
 
 @pytest.mark.parametrize("count", [3, 8])
@@ -142,7 +143,7 @@ def test_a_place_that_does_not_fit_names_what_to_change(
 def test_an_import_archive_takes_no_place(upload_env, monkeypatch, tmp_path):  # noqa: F811
     message = _sentence(_upload_files(upload_env, monkeypatch, tmp_path, {**PLACE, "lane": "import", **_ONE}))
 
-    assert "lane import takes no scope or category: leave `scope` and `category` out" in message
+    assert "import takes no scope or category: leave `scope` and `category` out" in message
 
 
 @pytest.mark.parametrize("field", ["title", "domain"])
