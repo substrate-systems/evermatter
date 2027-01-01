@@ -2310,6 +2310,19 @@ def _cut_at_word(text: str, limit: int) -> str:
     return (head[:space] if space > 0 else head[:limit]).rstrip()
 
 
+def _cut_to_ends(text: str, limit: int) -> str:
+    """The start of an earlier message and, in the larger share, its end, where the question often is. The server cuts
+    alike (`working_set_conversation._ends`)."""
+    if len(text) <= limit:
+        return text
+    gap = "\n\u2026\n"
+    head = _cut_at_word(text, limit // 3)
+    tail = text[-(limit - len(head) - len(gap)):]
+    at = next((i for i, ch in enumerate(tail) if ch.isspace() or not ch.isascii()), len(tail))
+    tail = tail[at:].strip()
+    return f"{head}{gap}{tail}" if tail else _cut_at_word(text, limit)
+
+
 def _conversation_from_transcript(
     path: str, prompt: str, directories: _Directories | None = None
 ) -> dict | None:
@@ -2353,7 +2366,7 @@ def _conversation_from_transcript(
             limit = (
                 _CONVERSATION_USER_CHARS if entry["role"] == "user" else _CONVERSATION_ASSISTANT_CHARS
             )
-            entry["text"] = _cut_at_word(entry["text"], limit)
+            entry["text"] = _cut_to_ends(entry["text"], limit)
         entries = entries[-_CONVERSATION_MAX_ENTRIES:]
         while entries and sum(len(e["text"]) for e in entries) > _CONVERSATION_TOTAL_CHARS:
             entries.pop(0)

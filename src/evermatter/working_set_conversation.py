@@ -7,7 +7,7 @@ in. Three optional fields, each capped by the SERVER, deterministically:
   `FOCUS_MAX_CHARS`. It is resolved as a second segment of the current turn.
 * `recent`: the tail of earlier turns, newest last. At most `RECENT_MAX_ENTRIES`
   entries, a user entry cut to `USER_ENTRY_MAX_CHARS` and an assistant entry to
-  `ASSISTANT_ENTRY_MAX_CHARS`, `RECENT_MAX_TOTAL_CHARS` in all. It yields the
+  `ASSISTANT_ENTRY_MAX_CHARS`, each to its two ends, `RECENT_MAX_TOTAL_CHARS` in all. It yields the
   subordinate `conversation` qualifier, never a candidate.
 * `refs`: canonical page refs the conversation already read, at most
   `REFS_MAX`. Also a qualifier.
@@ -41,6 +41,8 @@ RECENT_MAX_TOTAL_CHARS = 2400
 REFS_MAX = 12
 #: A ref longer than this names no page. Dropped like any other non-ref.
 REF_MAX_CHARS = 1024
+#: What stands for the left-out middle of an entry.
+_GAP = "\n\u2026\n"
 
 #: How many entries are read as evidence, newest first. Only these are ever
 #: matched, so a longer conversation cannot raise what an older subject
@@ -256,6 +258,19 @@ def _cut(text: str, limit: int) -> tuple[str, bool]:
     return (head[:space] if space > 0 else head[:limit]).rstrip(), True
 
 
+def _ends(text: str, limit: int) -> tuple[str, bool]:
+    """Keep the start and, in the larger share, the end: an earlier message often asks last, below what it tells or
+    pastes. The hook cuts alike (`_cut_to_ends`). The end starts after a space or at a letter of a script written
+    without spaces, so no word, and no part of a longer token, stands for itself."""
+    if len(text) <= limit:
+        return text, False
+    head = _cut(text, limit // 3)[0]
+    tail = text[-(limit - len(head) - len(_GAP)):]
+    at = next((i for i, ch in enumerate(tail) if ch.isspace() or not ch.isascii()), len(tail))
+    tail = tail[at:].strip()
+    return f"{head}{_GAP}{tail}" if tail else _cut(text, limit)[0], True
+
+
 def _scrubbed(text: str) -> tuple[str, bool]:
     """`text` with every credential the shared egress scrubber recognises
     removed, and whether it removed one. The scrubber's fixed notice is taken
@@ -304,7 +319,7 @@ def bound(raw: Any) -> Conversation:
                 cut = True
                 continue
             limit = USER_ENTRY_MAX_CHARS if role == "user" else ASSISTANT_ENTRY_MAX_CHARS
-            body, was_cut = _cut(text.strip(), limit)
+            body, was_cut = _ends(text.strip(), limit)
             body, was_scrubbed = _scrubbed(body)
             cut = cut or was_cut or was_scrubbed
             if not body:

@@ -49,15 +49,18 @@ def test_a_focus_is_cut_at_the_last_whitespace_within_its_bound() -> None:
     assert bound({"focus": "the Kestrel Hiring Plan"}).state == "applied"
 
 
-def test_a_recent_entry_keeps_its_head_within_its_role_bound() -> None:
+def test_a_recent_entry_keeps_both_its_ends_within_its_role_bound() -> None:
     long_text = _words(400)
     result = bound(
         {"recent": [{"role": "user", "text": long_text}, {"role": "assistant", "text": long_text}]}
     )
     user, assistant = result.recent
     assert (user.role, assistant.role) == ("user", "assistant")
-    assert len(user.text) <= 600 and long_text.startswith(user.text)
-    assert len(assistant.text) <= 300 and long_text.startswith(assistant.text)
+    for entry, limit in ((user, 600), (assistant, 300)):
+        head, tail = entry.text.split("\n\u2026\n")
+        assert len(entry.text) <= limit
+        assert long_text.startswith(f"{head} ") and long_text.endswith(f" {tail}")
+        assert len(tail) > len(head), "the question is more often at the end"
     assert user.text != assistant.text
     assert result.state == "truncated"
 
