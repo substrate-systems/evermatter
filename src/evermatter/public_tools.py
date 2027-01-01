@@ -1371,7 +1371,7 @@ class DownloadFiles(Wire):
 class CancelUploads(Wire):
     uploads: list[str] = Field(
         min_length=1, max_length=HOLD_MAX_COUNT,
-        description="The upload values that upload_files returned for files still waiting.",
+        description="Values that upload_files returned, or an upload's `status` name.",
     )
     detail: Detail | None = _DETAIL
 
@@ -1976,7 +1976,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("transfer_artifact", when={"operation": "download"}, reverse=_spell_download)],
           claims=(("transfer_artifact", "download"),)),
     _tool("cancel_uploads", "Cancel waiting uploads",
-          "Delete waiting files you sent in this session that were never saved. Saved files stay. The reply gives an outcome for each.",
+          "Delete waiting files you sent in this session, or end an unused upload and its link. Saved files stay. Each gets an outcome.",
           CancelUploads, "write", _cancel_uploads,
           [Route("transfer_artifact", when={"operation": "cancel"}, inverse={"response_detail": "detail"})],
           destructive=True,

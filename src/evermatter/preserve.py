@@ -54,6 +54,7 @@ from . import (
     header_links,
     indexes,
     media_capacity,
+    media_types,
     memory_refs,
     originals,
     privacy_log,
@@ -374,7 +375,8 @@ def _artifact_name(
 ) -> tuple[str, bool]:
     """The name `filename` is stored under in `Evidence/<scope>/<category>/`, and whether it is protected.
 
-    Empty when nothing is left of the name after sanitizing.
+    Empty when nothing is left of the name after sanitizing. A name whose page beside it would be too long for a file
+    system is cut: the write would end inside the commit, after the file was taken.
     """
     from .governance import raw_protection as raw_guard
 
@@ -385,6 +387,8 @@ def _artifact_name(
     )
     if protected and safe and not raw_guard.marked(safe):
         safe = raw_guard.PREFIX + safe
+    if len(_sidecar_name(safe, protected=protected).encode("utf-8", "replace")) > DESTINATION_SEGMENT_MAX_CHARS:
+        safe = media_types.cut_name(safe)
     return safe, protected
 
 

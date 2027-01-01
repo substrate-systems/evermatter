@@ -377,8 +377,8 @@ _TYPED: tuple[WireTool, ...] = (
     ),
     _shorter(
         "cancel_uploads",
-        "Drop files that you sent in this session and that were never saved.",
-        {"uploads": "Values that upload_files returned."},
+        "Drop files that you sent in this session and that were never saved, or end an unused upload and its link.",
+        {"uploads": "Values that upload_files returned, or an upload's status name."},
     ),
     _shorter(
         "query_records",

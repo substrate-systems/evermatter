@@ -6,6 +6,7 @@ it stays free of heavy imports.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -68,6 +69,23 @@ _KIND_BY_EXT: dict[str, str] = {
 KINDS = frozenset(_KIND_BY_EXT.values())
 #: The kinds the CLIP index embeds: an image whole, a video by its keyframes.
 VISUAL_KINDS = frozenset({"image", "video"})  # nosemgrep: ep-word-set -- a subset of the closed KINDS above, not a vocabulary
+
+
+#: The bytes of a file name that was too long, once it is cut: room stays for what a store adds to a name.
+CUT_NAME_BYTES = 200
+
+
+def cut_name(name: str) -> str:
+    """A shorter name that keeps the start and the extension of `name`, with part of the whole name's digest.
+
+    The digest keeps two long names apart that differ only after the cut.
+    """
+    extension = Path(name).suffix
+    if len(extension.encode("utf-8", "replace")) > 32:
+        extension = ""
+    ending = f"-{hashlib.sha256(name.encode('utf-8', 'replace')).hexdigest()[:12]}{extension}"
+    start = name.removesuffix(extension).encode("utf-8", "replace")[: CUT_NAME_BYTES - len(ending.encode("utf-8", "replace"))]
+    return start.decode("utf-8", "ignore").rstrip() + ending
 
 
 def media_type_for(path: str | Path) -> str | None:

@@ -13065,7 +13065,8 @@ def op_transfer_artifact(
 
     Upload: hold=true, expected_sha256; send the file with the skill's upload block.
     Capture its handle. Download: supply artifact or artifacts; use MCP or HTTPS delivery.
-    Cancel: supply uploads, with each held reference from the same authenticated session.
+    Cancel: supply uploads, with each held reference, or the upload- name of a file that has not come, from the same
+    authenticated session.
     Status: supply the upload- name a destination ticket's reply carried; only the session the
     ticket binds gets its state back.
 
@@ -13080,7 +13081,7 @@ def op_transfer_artifact(
         filename: Name of the file to upload with the declared size.
         lane: Upload target: source (raw) or evidence (proof); token-bound.
             Ignored for downloads.
-        uploads: Cancellation only: held-upload references owned by this authenticated session.
+        uploads: Cancellation only: held-upload references or `upload-` names owned by this authenticated session.
         scope: Evidence upload only: with category, the send saves the file there on arrival.
         category: Evidence upload only: with scope, the send saves the file there on arrival.
         description: One caption. Evidence with scope and category saves it with the file; other uploads keep none.
@@ -13162,7 +13163,7 @@ def op_transfer_artifact(
         return upload_handoff.prepare_batch(
             vault_root, batch, lane=lane, scope=scope, category=category, held_only=hold)
     if operation == "cancel":
-        from . import held_uploads
+        from . import held_uploads, upload_handoff
 
         if (artifact is not None or artifacts is not None or expected_sha256 is not None or hold
                 or not isinstance(uploads, list) or not 1 <= len(uploads) <= held_uploads.HOLD_MAX_COUNT
@@ -13179,8 +13180,13 @@ def op_transfer_artifact(
                 f"{held_uploads.HELD_SCHEME} reference that the held upload returned, not a URL or file id"
             )
         outcomes = []
+        ended = 0
         for index, reference in enumerate(uploads):
             try:
+                if not held_uploads.is_held_reference(reference) and upload_handoff.withdraw(vault_root, reference):
+                    ended += 1
+                    outcomes.append({"index": index, "state": "cancelled", "released_bytes": 0, "received": False})
+                    continue
                 released = held_uploads.cancel(vault_root, reference)
                 outcomes.append({"index": index, "state": "cancelled", "released_bytes": released})
             except held_uploads.HeldUploadError as error:
@@ -13192,8 +13198,15 @@ def op_transfer_artifact(
         cancelled = sum(outcome["state"] == "cancelled" for outcome in outcomes)
         unavailable = sum(outcome["state"] == "unavailable" for outcome in outcomes)
         failed = sum(outcome["state"] == "failed" for outcome in outcomes)
+        said = []
+        if ended:
+            # Nothing had arrived, so the person hears what ended, not about a deleted file.
+            said.append(("Ended 1 upload before a file arrived; it takes" if ended == 1 else
+                         f"Ended {ended} uploads before a file arrived; they take") + " no file now, by a link or otherwise.")
+        if ended < len(outcomes):
+            said.append(f"Cancelled {cancelled - ended} waiting uploads; {unavailable} unavailable and {failed} failed.")
         return {
-            "user_summary": f"Cancelled {cancelled} waiting uploads; {unavailable} unavailable and {failed} failed.",
+            "user_summary": " ".join(said),
             "cancelled": cancelled, "unavailable": unavailable, "failed": failed, "uploads": outcomes,
         }
     if uploads is not None:

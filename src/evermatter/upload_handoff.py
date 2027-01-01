@@ -260,14 +260,47 @@ def read_page(vault_root: Path, secret: str) -> dict | None:
         raise ValueError("the page record is unreadable") from None
 
 
-def _end_link(vault_root: Path, stored: Path, record: Mapping[str, Any]) -> None:
-    """End one link that received nothing. The caller holds the ticket store's lock, so no send can claim it meanwhile."""
+def _end_link(vault_root: Path, stored: Path, record: Mapping[str, Any], **fields: object) -> None:
+    """End one link that received nothing. The caller holds the ticket store's lock, so no send can claim it meanwhile.
+
+    `fields` go into the upload's status, for what its owner reads.
+    """
     private_state.remove(stored)
     with contextlib.suppress(OSError):
         private_state.remove(
             private_state.store(vault_root, STATUS_STORE_DIRNAME) / f"{_PAGE_RECORD}{record.get('page')}.json")
     _change_status(vault_root, status_name(stored.stem), lambda status: (
-        {**status, "ticket_expires": _now()} if status.get("state") == "not_received" else None))
+        {**status, "ticket_expires": _now(), **fields} if status.get("state") == "not_received" else None))
+
+
+def withdraw(vault_root: Path, name: str) -> bool:
+    """End an upload of this login that has received nothing, with its ticket and its link; False when there is none.
+
+    The ticket store's lock keeps every send from claiming the upload meanwhile. An upload whose send already runs is
+    busy, since its file may still be saved. An unknown upload and one of another login read alike.
+    """
+    bindings = held_uploads._bindings()
+    busy = held_uploads.HeldUploadError(
+        "HELD_UPLOAD_BUSY", "A file is arriving for this upload, so it cannot be ended now. Check its status shortly.")
+    try:
+        status = _read_ticket_status(vault_root, name)
+        if status["binding"] not in bindings or float(status["expires"]) <= _now():
+            return False
+        for folder in (STORE_DIRNAME, _SOURCE_TICKET_STORE):
+            store = private_state.store(vault_root, folder)
+            with FileLock(store / ".lock", timeout=_STATUS_LOCK_SECONDS):
+                for stored in store.glob(f"{name.removeprefix('upload-')}*.json"):
+                    record = json.loads(stored.read_text(encoding="utf-8"))
+                    if record["binding"] in bindings and float(record["expires"]) > _now():
+                        _end_link(vault_root, stored, record, withdrawn=True)
+                        return True
+        if status.get("state") == "arriving" and upload_sessions.arrival_record(vault_root, name) is None:
+            raise busy
+    except Timeout:
+        raise busy from None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, upload_sessions.SessionError):
+        pass
+    return False
 
 
 def note_page_refusal(vault_root: Path, token: str, code: str | None) -> None:
@@ -725,6 +758,9 @@ def read_status(vault_root: Path, name: object) -> dict:
     if "redeem" in status and isinstance(status.get("kept_as"), str) and not capabilities.has_doors():
         # The record holds the redeem as the arrival wrote it, for a list with the doors.
         status["redeem"] = write_intake_kept.redeem_call(status["kept_as"])
+    if record.get("by_link") and not record.get("titled"):
+        # Then the page's title is the name that the file had with whoever used the link, so no sentence repeats it.
+        title = None
     outcome = _status_outcome(status, title, arrived=record.get("arrived") is True)
     return {"outcome": outcome_sentence(outcome + (_BY_LINK if status.get("by_link") else "")), **status}
 
@@ -758,7 +794,7 @@ def _status_outcome(status: Mapping[str, Any], title: str | None, *, arrived: bo
     if state == "not_received":
         return "Not kept yet: no file has arrived."
     if state == "expired":
-        return "Not kept: this upload expired before a file arrived."
+        return f"Not kept: this upload {'was ended' if status.get('withdrawn') else 'expired'} before a file arrived."
     if state == "not_found":
         return "Not known: no upload with this status is readable here."
     if state == "unknown" and reason:
@@ -787,7 +823,7 @@ def picture_step(page: object) -> dict[str, str] | None:
 
 
 #: What a status record keeps for this module alone.
-_PRIVATE_FIELDS = ("binding", "expires", "ticket_expires", "hold_expires", "replay", "save_bound", "expired_custody",  # nosemgrep: ep-word-set -- the status-record fields this module hides.
+_PRIVATE_FIELDS = ("binding", "expires", "ticket_expires", "hold_expires", "replay", "save_bound", "titled", "expired_custody",  # nosemgrep: ep-word-set -- the status-record fields this module hides.
                    *_ARRIVAL_FIELDS)
 
 
@@ -832,7 +868,8 @@ def _current_status(vault_root: Path, name: object) -> dict:
                           "state": "unknown", "next": _READ_AGAIN}
         if session:
             ticket = record if record.get("binding") == session["binding"] else {}
-            record = {**_arrival_status(session, ticket), **({"by_link": True} if ticket.get("by_link") else {})}
+            record = {**_arrival_status(session, ticket),
+                      **{field: ticket[field] for field in ("by_link", "titled") if ticket.get(field)}}
         if float(record.get("expires", 0)) <= _now():
             # The serving sweep checks expiry under the status lock before it removes a record.
             return answer
@@ -841,7 +878,8 @@ def _current_status(vault_root: Path, name: object) -> dict:
         ):
             # An unused ticket past its expiry can no longer be sent: say so, not "not yet".
             if record.get("state") == "not_received" and float(record.get("ticket_expires", 0)) <= _now():
-                return {"status": name, "state": "expired"}
+                return {"status": name, "state": "expired",
+                        **({"withdrawn": True} if record.get("withdrawn") is True else {})}
             settled = {} if unreadable or (session and record["state"] == "unknown") else _settled(vault_root, record)
             if settled.get("state", record.get("state")) != record.get("state"):
                 # The record's code and reason described the state the settle replaced.
@@ -1798,6 +1836,7 @@ def prepare_upload(
                 _write_status(vault_root, name, {
                     "binding": binding, "expires": expires + held_uploads.HOLD_TTL_SECONDS,
                     "ticket_expires": expires, "state": "not_received", "save_bound": bound_save is not None,
+                    "titled": bound_save is not None and bool(bound_save["arguments"].get("title")),
                 }, required=page_secret is not None)
             private_state.write_record(store, key, {
                 **issuer, "expires": expires, "lane": lane,

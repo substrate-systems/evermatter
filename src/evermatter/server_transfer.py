@@ -2034,7 +2034,8 @@ async def _hold_ticket_upload(
                 # The cause alone: the refusal's remedy is the spent ticket's, which the caller adds.
                 return 401, {"code": "UPLOAD_HANDOFF_UNAVAILABLE",
                              "reason": upload_handoff.UNAVAILABLE_REASON}, True, {}
-            filename = held_uploads.upload_filename(str(form.get("filename") or upload.filename or ""))
+            sent_name = str(form.get("filename") or upload.filename or "")
+            filename = held_uploads.picked_filename(sent_name) if by_page else held_uploads.upload_filename(sent_name)
             if by_page:
                 # The person picks the file, so it keeps its own name and size, whatever the agent expected.
                 file = None

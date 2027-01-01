@@ -38,6 +38,7 @@ import shutil
 import stat
 import tempfile
 import time
+import unicodedata
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
@@ -417,8 +418,24 @@ def _refusals_as_held_errors():
 
 
 def upload_filename(filename: str) -> str:
-    """The file name a multipart hold records."""
-    return Path(filename.replace("\\", "/")).name.strip()[:255]
+    """The file name a multipart hold records: empty for a name of dots alone, which names a folder and no file."""
+    from . import media_types
+
+    name = Path(filename.replace("\\", "/")).name.strip()
+    if not name.strip("."):
+        return ""
+    return name if len(name) <= 255 else media_types.cut_name(name)
+
+
+def picked_filename(filename: str) -> str:
+    """The name of a file that a person picked on the page of a link: `upload_filename` of its visible characters.
+
+    The holder of a link may be anyone. A character that turns the writing direction or shows nothing makes a name
+    read as another one than it is.
+    """
+    return upload_filename("".join(
+        character for character in filename
+        if (kind := unicodedata.category(character))[0] != "C" and kind not in ("Zl", "Zp")))
 
 
 def hold(
