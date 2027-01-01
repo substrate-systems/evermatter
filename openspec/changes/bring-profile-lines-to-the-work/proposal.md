@@ -10,7 +10,10 @@ A profile page holds the lines a person wants all work on a subject to respect. 
 
 ## What Changes
 
-- Every profile that a turn may concern is served, and the agent decides which apply. The score floor is lower and the cap on selected domains is 8. A profile that came close is named with its page.
+- Every profile that a turn may concern is served, and the agent decides which apply. The score floor is lower, belongs to the encoder, and has no cap on selected domains beside it.
+- A turn that points to no subject, such as "make it shorter", selects none: the best page must stand out from the others.
+- Once per conversation, one line names every profile that was not sent and the call that opens one. The name alone as a turn opens its profile.
+- The profile of a project marked `tenant_scoped` is served and named only when the turn says its name or the request works on that project.
 - A served profile is whole. Its two budgets become safety ceilings of 15,000 characters. Over them the longest lines are cut and marked, and then the last profiles are named with their pages.
 - While the check for replaced lines has not caught up, profile and stance lines are served, and the reply says that a later change may not be shown.
 - The compact reply names each profile page once instead of once per line. Each line keeps its categories, so a goal, a limit and a preference stay apart.
@@ -39,4 +42,4 @@ None.
 
 ## Impact
 
-`domain_profile_selection.py`, `domain_profiles.py`, `domain_parents.py`, `session_units.py`, `stance.py`, `source_taxonomy.py`, `semantic_writes.py`, `recall_summary.py`, the native read engine, the retrieve hook with its generated copies, the shipped activation conventions and one behaviour in the relation registry. No tool or tool argument changes.
+`domain_profile_selection.py`, `domain_profiles.py`, `domain_parents.py`, `session_units.py`, `stance.py`, `source_taxonomy.py`, `semantic_writes.py`, `recall_summary.py`, `embedding_backend.py`, `working_set_runtime.py`, the native read engine, the retrieve hook with its generated copies, the shipped activation conventions and one behaviour in the relation registry. No tool or tool argument changes.

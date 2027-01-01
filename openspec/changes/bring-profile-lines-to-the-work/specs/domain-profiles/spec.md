@@ -12,13 +12,15 @@ Each profile that a turn may concern SHALL be served; the agent decides which ap
 - **AND** A semantic reading SHALL score each profile page's stored chunks against the turn's vector and take the page's best chunk score. The vector is the one the activation pass already encoded: the turn slice's, or the task-context dense lane's when the slice encodes nothing, as on a small catalogue. The response SHALL NOT encode the turn again.
 - **AND** The semantic reading SHALL cost in proportion to the number of profile pages, not the size of the vault.
 - **AND** A lexical reading SHALL run one bounded keyword query over the same pages. It SHALL read the catalogue at the lexical checkpoint the activation request already holds, and SHALL NOT take a new freshness snapshot or walk the vault. A catalogue that is not ready at that checkpoint leaves the reading unrun.
-- **AND** A page that the semantic reading scored SHALL be selected only when its semantic score reaches `budgets.profile_semantic_floor`; its keyword score SHALL neither select nor rank it. A page that the semantic reading did not score SHALL be selected when its keyword score reaches `budgets.profile_lexical_floor`. Both floors SHALL be set so that a profile too many is served rather than one that fits is kept out. The keyword query SHALL run only when at least one candidate page has no semantic score.
-- **AND** Pages selected by their semantic score SHALL rank before pages selected by their keyword score, and within each group by the selecting score divided by its floor, and the response SHALL keep at most `budgets.profile_domains_max` selected domains. A selected domain that this cap cuts SHALL be listed in `omitted` with its `domain`, `label`, `ref` and `basis`, after the same admission as a served one, unless it is already served as an ancestor of a kept domain. A page that reaches only `budgets.profile_near_share` of its floor SHALL be listed there in the same way, with that floor in its `basis`, as long as the selected domains leave room under the cap. Subject domains have their own cap, and ancestors follow after both caps, so they count against neither.
-- **AND** The four limits are vault-owned activation conventions with shipped defaults of 0.45, 8.5, 0.85 and 8. The floors accept a number in 0..1 and 0..100, the share a number in 0..1, where 1 names no such page, and the cap a whole number in 1..8.
+- **AND** A page that the semantic reading scored SHALL be selected only when its semantic score reaches the semantic floor. Where at least six pages have such a score, none SHALL be selected by it unless the best score lies above their median by the encoder's margin. Its keyword score SHALL neither select nor rank it. A page that the semantic reading did not score SHALL be selected when its keyword score reaches `budgets.profile_lexical_floor`. Both floors SHALL be set so that a profile too many is served rather than one that fits is kept out. The keyword query SHALL run only when at least one candidate page has no semantic score.
+- **AND** Pages selected by their semantic score SHALL rank before pages selected by their keyword score, and within each group by the selecting score divided by its floor, and the response SHALL keep at most `budgets.profile_domains_max` selected domains, where the vault sets that cap. A selected domain that this cap cuts SHALL be listed in `omitted` with its `domain`, `label`, `ref` and `basis`, after the same admission as a served one, unless it is already served as an ancestor of a kept domain. Subject domains have their own cap, and ancestors follow after both caps, so they count against neither.
+- **AND** The semantic floor and its margin SHALL be stored with the encoder that they were set on. An encoder without its own SHALL use a floor of 0.5 and no margin. `budgets.profile_semantic_floor`, a number in 0..1, SHALL replace the floor when the vault sets it.
+- **AND** `budgets.profile_lexical_floor` accepts a number in 0..100 and ships as 8.5. `budgets.profile_domains_max` accepts a whole number in 1..8, and SHALL NOT be set in the shipped file.
+- **AND** A turn that is the label or the key of a profile's domain and nothing else SHALL select that profile before all others, with `basis.route` `named`.
 - **AND** `selection` SHALL be `semantic` when the vector reading ran, `lexical` when it could not run and only the keyword reading did, and `none` when neither reading could run.
 - **AND** For a caller who sees only part of the vault, each reading SHALL score only the profile pages that caller can see, and the keyword reading SHALL take its statistics over those pages, so that no hidden page moves a score.
 - **AND** It SHALL make no model call.
-- **AND** It SHALL hold no list of domains or words, and no limit, in code.
+- **AND** It SHALL hold no list of domains or words in code.
 - **AND** A turn that touches no domain with a profile, by selection or as a working subject, SHALL receive no domain profile.
 
 #### Scenario: The profile block fits within its own budget
@@ -117,7 +119,7 @@ Each profile that a turn may concern SHALL be served; the agent decides which ap
 #### Scenario: Each profile says why it was chosen
 
 - **WHEN** a response serves or omits a profile
-- **THEN** its `basis` names the route: `semantic` or `lexical` with the score and the floor it reached for a turn-selected domain, `subject` for a working subject's domain, or `ancestor` with the touched domain it was added for
+- **THEN** its `basis` names the route: `named`, `semantic` or `lexical` with the score and the floor it reached for a turn-selected domain, `subject` for a working subject's domain, or `ancestor` with the touched domain it was added for
 - **AND** a caller from whom egress may withhold any line receives, for a turn-selected domain, the route and the floor but no score, because a page's score follows all of its words, withheld ones included
 - **AND** a domain reached by several routes names one, in this order: turn-selected, then subject, then ancestor
 - **AND** the compact reply keeps `basis`
@@ -126,7 +128,7 @@ Each profile that a turn may concern SHALL be served; the agent decides which ap
 #### Scenario: An incidental shared word does not select a profile when the vector reading ran
 
 - **WHEN** the turn vector is available, a turn about a sore back shares one ordinary word with a travel profile, and the travel page's semantic score is below `profile_semantic_floor` while its keyword score reaches `profile_lexical_floor`
-- **THEN** the travel profile is not served, and it is listed in `omitted` only when its semantic score reaches `profile_near_share` of the floor
+- **THEN** the travel profile is not served
 
 #### Scenario: A profile the turn is about is not pushed out by a keyword score
 
@@ -148,15 +150,32 @@ Each profile that a turn may concern SHALL be served; the agent decides which ap
 - **WHEN** a turn says that the person loves the soundtrack of a named game and asks what else to listen to, and the vault holds a games and a music profile
 - **THEN** both profiles are served whole
 
-#### Scenario: A profile that came close is named
+#### Scenario: A turn that points to no subject selects nothing
 
-- **WHEN** a profile page's semantic score lies below the floor and reaches `profile_near_share` of it
-- **THEN** `omitted` names it with its page, its score and its floor, and none of its lines is served
+- **WHEN** a turn such as "make it shorter" scores about the same against every one of eight profile pages, also above the floor
+- **THEN** no profile is selected, and the profiles that the client holds stay in its continuity token
+
+#### Scenario: The other profiles are named once
+
+- **WHEN** the first non-empty turn of a conversation serves some of the caller's profiles, or none
+- **THEN** `others` names in one line every admitted profile that the caller was not sent, with the call that opens one
+- **AND** a later turn with the returned continuity token carries no `others`
+
+#### Scenario: A name opens its profile
+
+- **WHEN** the turn is the label of a profile's domain and nothing else, and no reading would select that profile
+- **THEN** the profile is served whole with `basis.route` `named`
+
+#### Scenario: A client's profile stays with its project
+
+- **WHEN** a profile page belongs to a project that the project registry marks `tenant_scoped`, and the request neither works on that project nor says the profile's label or key
+- **THEN** no part of the reply serves or names that profile
+- **AND** a request that works on the project, or that says the name, treats it as any other
 
 ### Requirement: The start-of-turn hook renders the profiles
 
 The hook SHALL render served domain profiles outside its render ceiling, as it renders the stance and skills blocks.
-The hook's own cap SHALL equal the largest `profiles_max_chars` that a vault may set. It SHALL name each profile page once, and print the profiles of `omitted` with their pages.
+The hook's own cap SHALL equal the largest `profiles_max_chars` that a vault may set. It SHALL name each profile page once, and print the profiles of `omitted` with their pages and the line of `others`.
 The hook SHALL keep held profiles through the continuity token and SHALL keep no separate state file for them.
 
 #### Scenario: A real service packet renders whole profiles

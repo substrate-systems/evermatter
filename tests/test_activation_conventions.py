@@ -462,8 +462,8 @@ def test_the_shipped_profile_budgets_hold_and_an_over_range_value_keeps_them(vau
 
 def test_the_shipped_selection_limits_hold_and_a_vault_sets_a_float_floor_within_range(vault: Path) -> None:
     shipped = ac.load_conventions(None).conventions
-    assert (shipped.budget("profile_semantic_floor"), shipped.budget("profile_lexical_floor"), shipped.budget("profile_domains_max")) == (0.45, 8.5, 8)
-    assert (shipped.budget("profile_near_share"), shipped.budget("profile_subject_domains_max")) == (0.85, 2)
+    assert (shipped.budget("profile_semantic_floor"), shipped.budget("profile_lexical_floor"), shipped.budget("profile_domains_max")) == (None, 8.5, None)
+    assert shipped.budget("profile_subject_domains_max") == 2 and ac.load_conventions(None).findings == ()
 
     _override(vault, {"schema_version": 1, "budgets": {"profile_semantic_floor": 0.65, "profile_lexical_floor": 12, "profile_domains_max": 3, "profile_subject_domains_max": 0}})
     registry = ac.load_conventions(vault)
@@ -476,7 +476,7 @@ def test_the_shipped_selection_limits_hold_and_a_vault_sets_a_float_floor_within
 
 @pytest.mark.parametrize(
     ("key", "bad_value"),
-    [("profile_semantic_floor", 1.01), ("profile_semantic_floor", True), ("profile_semantic_floor", float("nan")), ("profile_near_share", 1.1),
+    [("profile_semantic_floor", 1.01), ("profile_semantic_floor", True), ("profile_semantic_floor", float("nan")),
      ("profile_lexical_floor", -0.5), ("profile_lexical_floor", "high"), ("profile_domains_max", 2.5), ("profile_domains_max", 0),
      ("profile_subject_domains_max", 9), ("profile_subject_domains_max", 2.5)],
 )

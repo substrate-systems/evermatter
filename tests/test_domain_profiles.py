@@ -45,6 +45,7 @@ from evermatter import (
     domain_profile_selection,
     domain_profiles,
     dreamer,
+    embedding_backend,
     embeddings,
     episode_nudge,
     epistemic_graph,
@@ -180,6 +181,10 @@ GENERAL_TURN = "What is the boiling point of water at altitude"
 PARAPHRASE_TURN = "Something fun for the table tonight with friends"
 # Five short pages score a matching word far below the shipped keyword floor, so a test vault sets its own.
 SMALL_VAULT_LIMITS = {"profile_lexical_floor": 1.0}
+#: How a reply names all of this vault's profiles that it did not send.
+OTHERS = f"{domain_profiles.OTHERS}Cooking, Games, Media, Music"
+#: The shipped encoder's own floor.
+FLOOR = embedding_backend.may_concern(embeddings.activation_model_name())[0]
 
 
 def _profile(root: Path, name: str, topics: list[str] | None, text: str, extra: str = "") -> str:
@@ -259,7 +264,7 @@ def _plant_profile_chunks(root: Path, near: dict[str, float] | None = None) -> i
     _reset_caches()
     near = {"games": 0.8} if near is None else near
     recall = embeddings.get_embedding_index(root)
-    for domain in ("global", "media", "games", "music", "cooking"):
+    for domain in dict.fromkeys(("global", "media", "games", "music", "cooking", *near)):
         rel = f"{PROFILES}/{domain}.md"
         chunk = _toward_turn(near[domain]) if domain in near else _random_unit(rel)
         recall.upsert_file(rel, ["profile chunk"], chunk[None, :], 1.0)
@@ -397,7 +402,9 @@ def test_replacement_query_count_stays_fixed_across_profile_ancestors(profiles_v
 def test_a_general_turn_touches_no_profile(profiles_vault) -> None:
     packet = _activate(profiles_vault, GENERAL_TURN)
 
-    assert packet["domain_profiles"] == {"state": "empty", "profiles": [], "omitted": [], "selection": "lexical"}
+    assert packet["domain_profiles"] == {
+        "state": "empty", "profiles": [], "omitted": [], "selection": "lexical", "others": OTHERS,
+    }
 
 
 def test_an_unresolved_topic_supplies_nothing_and_never_becomes_global(profiles_vault) -> None:
@@ -438,14 +445,14 @@ def _over_mcp(monkeypatch, **arguments) -> dict:
 
 
 def test_a_question_between_two_subjects_brings_both_profiles_whole_on_the_default_reply(semantic_vault, monkeypatch) -> None:
-    """Defects: the music profile lay under the floor and nothing named it, and a served profile was cut to a few lines
-    because each line spent much of a small budget on its own reference."""
+    """Defects: the music profile lay under the floor, and a served profile was cut to a few lines because each line spent
+    much of a small budget on its own reference."""
     aims = [f"Hear record {number} whole, on the good speakers, before you judge what it does with silence" for number in range(40)]
     _profile(semantic_vault, "music", ["music"], _rule("music") + "".join(
         f"- [{'goal' if number % 2 else 'preference'}] {aim} ^aim{number}\n" for number, aim in enumerate(aims)
     ))
     _refresh(semantic_vault)
-    _plant_profile_chunks(semantic_vault, {"games": 0.8, "music": 0.46, "cooking": 0.4, "media": 0.1})
+    _plant_profile_chunks(semantic_vault, {"games": 0.8, "music": FLOOR + 0.02, "cooking": 0.4, "media": 0.1})
 
     first = _over_mcp(monkeypatch, turn=SOUNDTRACK_TURN)
 
@@ -457,12 +464,75 @@ def test_a_question_between_two_subjects_brings_both_profiles_whole_on_the_defau
         (f"[{'goal' if number % 2 else 'preference'}", aim) for number, aim in enumerate(aims)
     ]
     assert json.dumps(entries["music"]).count(music["ref"]) == 1
-    [close] = [entry for entry in block["omitted"] if entry["domain"] == "cooking"]
-    assert close["ref"] and close["basis"]["score"] < close["basis"]["floor"] and RULE["cooking"] not in json.dumps(first)
-    assert domain_profiles.NOTE_OMITTED in block["note"]
+    assert block["others"] == f"{domain_profiles.OTHERS}Cooking" and RULE["cooking"] not in json.dumps(first)
 
     again = _over_mcp(monkeypatch, turn=SOUNDTRACK_TURN, continuity=first["continuity"])
-    assert aims[0] not in json.dumps(again)
+    # The rest of the reply may quote the page; the block sends nothing twice.
+    held = again.get("domain_profiles") or {}
+    assert not any(entry.get("lines") for entry in held.get("profiles") or ()) and "others" not in held, held
+
+
+CROWD = ("sailing", "gardening", "pottery", "archery", "astronomy", "beekeeping", "calligraphy")
+
+
+def _crowd(root: Path) -> list[str]:
+    """Seven more profiles beside the four, each of a domain of its own."""
+    _write(root, f"{KB}/_Schema/source-taxonomy.yaml", TAXONOMY + "".join(f"  {name}: {{label: {name.title()}}}\n" for name in CROWD))
+    for name in CROWD:
+        _profile(root, name, [name], f"- [goal] One whole year of {name}. ^{name}\n")
+    return ["media", "games", "music", "cooking", *CROWD]
+
+
+def test_a_turn_near_to_every_profile_selects_none_and_one_that_stands_out_brings_all_that_fit(semantic_vault) -> None:
+    """Defect: a follow-up that points to no subject scored above the floor against every profile, and eight came whole."""
+    domains = _crowd(semantic_vault)
+    _plant_profile_chunks(semantic_vault, {domain: 0.55 + place / 1000 for place, domain in enumerate(domains)})
+    follow_up = _activate(semantic_vault, "Make it shorter and drop the last paragraph")["domain_profiles"]
+
+    _plant_profile_chunks(semantic_vault, {domain: 0.55 for domain in domains} | {"pottery": 0.8})
+    about_one = _served(_activate(semantic_vault, "Which glaze suits this bowl"))
+
+    assert follow_up["profiles"] == [] and follow_up["selection"] == "semantic"
+    # No count of domains keeps one out.
+    assert list(about_one)[0] == "pottery" and set(about_one) == set(domains)
+
+
+def test_the_profiles_that_did_not_come_are_named_once_and_a_name_opens_its_profile(profiles_vault, monkeypatch) -> None:
+    """Defect: a person's profile that the selection missed left no trace, so the agent could not ask for it."""
+    _set_budgets(profiles_vault, profile_lexical_floor=100)
+
+    first = _over_mcp(monkeypatch, turn=GENERAL_TURN)
+    later = _over_mcp(monkeypatch, turn=THREE_TURN, continuity=first["continuity"])
+    opened = _over_mcp(monkeypatch, turn="games", continuity=later["continuity"])
+
+    assert first["domain_profiles"]["others"] == OTHERS and "profiles" not in first["domain_profiles"]
+    assert "domain_profiles" not in later
+    entries = {entry["domain"]: entry for entry in opened["domain_profiles"]["profiles"]}
+    assert entries["games"]["basis"] == {"route": "named"} and RULE["games"] in json.dumps(entries["games"])
+    assert "others" not in opened["domain_profiles"]
+    # The hook of a coding agent prints the same line, also when no profile came.
+    shown = hook._format_domain_profiles_block(_activate(profiles_vault, GENERAL_TURN)["domain_profiles"])
+    assert shown == f"- profiles: {OTHERS}"
+
+
+def test_a_clients_profile_comes_only_by_its_name_or_for_its_project(profiles_vault) -> None:
+    """Defect: a client's profile could come into an unrelated conversation as one that may fit."""
+    _write(profiles_vault, f"{KB}/_Schema/project-keys.yaml", (
+        "projects:\n  harbour:\n    path: Projects/Harbour\n    tenant_scoped: true\n"
+        "  pantry:\n    path: Projects/Pantry\n"
+    ))
+    _profile(profiles_vault, "cooking", ["cooking"], _rule("cooking"), "project: harbour\n")
+    _profile(profiles_vault, "music", ["music"], _rule("music"), "project: pantry\n")
+    _refresh(profiles_vault)
+    turn = "Pick analogue warm albums and slow braises"
+
+    elsewhere = _activate(profiles_vault, turn)["domain_profiles"]
+    for_it = _activate(profiles_vault, turn, workspace="harbour")
+    by_name = _activate(profiles_vault, f"{turn} for the cooking client")
+
+    assert [entry["domain"] for entry in elsewhere["profiles"]] == ["music", "media"]
+    assert "cooking" not in json.dumps(elsewhere).lower()
+    assert "cooking" in _served(for_it) and "cooking" in _served(by_name)
 
 
 def test_over_the_ceiling_the_longest_lines_are_cut_and_the_newest_line_stays(profiles_vault) -> None:
@@ -520,9 +590,8 @@ def test_a_goal_line_is_served_as_a_goal_with_the_meaning_of_goal(profiles_vault
     assert f"[goal] {GOAL}" in rendered and f"- profile definitions: goal: {teach}" in rendered
     compact = recall_summary.project({"domain_profiles": block})["domain_profiles"]
     assert compact["category_definitions"] == block["category_definitions"]
-    assert [line.get("categories") for entry in compact["profiles"] for line in entry["lines"]] == [
-        line.get("categories") for entry in block["profiles"] for line in entry["lines"]
-    ]
+    # The compact reply writes a line's kind before its text.
+    assert f"[goal] {GOAL}" in json.dumps(compact["profiles"])
 
 
 def test_profiles_serve_each_pages_meaning_when_the_same_key_names_different_rules(vault, private_instances):
@@ -579,7 +648,11 @@ def test_profiles_serve_each_pages_meaning_when_the_same_key_names_different_rul
 
 
 def test_a_definition_that_does_not_fit_is_counted_and_never_pushes_out_a_line(profiles_vault, monkeypatch) -> None:
-    _with_a_goal(profiles_vault)
+    # Long enough that a hook with room for these lines alone has room for the notice, which has its own.
+    _profile(profiles_vault, "games", ["games"], (
+        _rule("games") + f"- [goal] {GOAL} ^campaign\n- [rule] {'Play on with the same crew. ' * 12}^crew\n"
+    ))
+    _refresh(profiles_vault)
     roomy = _activate(profiles_vault, GAMES_TURN)
     served = [entry["domain"] for entry in roomy["domain_profiles"]["profiles"]]
     _set_budgets(profiles_vault, profiles_max_chars=_cost(roomy, *served))
@@ -917,7 +990,7 @@ def test_a_turn_that_names_no_profile_word_but_means_the_games_profile_selects_i
     assert packet["domain_profiles"]["selection"] == "semantic"
     assert _served(packet) == {"games": [RULE["games"]], "media": [RULE["media"]]}
     assert _basis(packet) == {
-        "games": {"route": "semantic", "score": 0.8, "floor": 0.45}, "media": {"route": "ancestor", "of": "games"},
+        "games": {"route": "semantic", "score": 0.8, "floor": FLOOR}, "media": {"route": "ancestor", "of": "games"},
     }
 
 
@@ -926,7 +999,9 @@ def test_a_general_knowledge_turn_selects_no_profile_even_when_both_readings_run
 
     packet = _activate(semantic_vault, GENERAL_TURN)
 
-    assert packet["domain_profiles"] == {"state": "empty", "profiles": [], "omitted": [], "selection": "semantic"}
+    assert packet["domain_profiles"] == {
+        "state": "empty", "profiles": [], "omitted": [], "selection": "semantic", "others": OTHERS,
+    }
 
 
 def test_a_small_catalogue_selects_by_meaning_at_the_shipped_floor_from_the_vector_the_task_lane_encoded(
@@ -962,7 +1037,9 @@ def test_without_a_turn_vector_the_paraphrase_selects_nothing_and_the_block_says
 
     packet = _activate(semantic_vault, PARAPHRASE_TURN)
 
-    assert packet["domain_profiles"] == {"state": "empty", "profiles": [], "omitted": [], "selection": "lexical"}
+    assert packet["domain_profiles"] == {
+        "state": "empty", "profiles": [], "omitted": [], "selection": "lexical", "others": OTHERS,
+    }
 
 
 def test_a_resident_index_without_profile_vectors_uses_the_lexical_reading(semantic_vault) -> None:
@@ -1003,7 +1080,7 @@ def test_a_profile_the_turn_is_about_is_not_pushed_out_by_pages_that_only_share_
     packet = _activate(semantic_vault, f"{PARAPHRASE_TURN} with analogue slow")
 
     assert _served(packet) == {"games": [RULE["games"]], "media": [RULE["media"]]}
-    assert _basis(packet)["games"] == {"route": "semantic", "score": 0.8, "floor": 0.45}
+    assert _basis(packet)["games"] == {"route": "semantic", "score": 0.8, "floor": FLOOR}
     assert packet["domain_profiles"]["omitted"] == []
 
 
@@ -1058,7 +1135,7 @@ def test_a_page_not_yet_embedded_keeps_the_keyword_rule_beside_a_page_the_vector
     assert packet["domain_profiles"]["selection"] == "semantic"
     assert sorted(_served(packet)) == ["cooking", "games", "media"]
     games, cooking = _basis(packet)["games"], _basis(packet)["cooking"]
-    assert games == {"route": "semantic", "score": 0.8, "floor": 0.45}
+    assert games == {"route": "semantic", "score": 0.8, "floor": FLOOR}
     assert (cooking["route"], cooking["floor"]) == ("lexical", SMALL_VAULT_LIMITS["profile_lexical_floor"])
     assert cooking["score"] >= cooking["floor"]
 
@@ -1074,7 +1151,7 @@ def test_a_selected_profile_that_the_domain_cap_cuts_is_listed_with_its_basis(se
     assert list(_served(packet)) == ["games", "music", "media"]
     assert packet["domain_profiles"]["omitted"] == [{
         "domain": "cooking", "label": "Cooking", "ref": f"{PROFILES}/cooking.md",
-        "basis": {"route": "semantic", "score": 0.6, "floor": 0.45},
+        "basis": {"route": "semantic", "score": 0.6, "floor": FLOOR},
     }]
     assert packet["domain_profiles"]["state"] == "ready"
     compact = recall_summary.project(packet)["domain_profiles"]
