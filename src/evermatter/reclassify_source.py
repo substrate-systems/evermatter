@@ -64,6 +64,7 @@ from . import (
     source_taxonomy,
     vault,
     vocabulary_resolution,
+    word_match,
 )
 from . import move_file as move_file_module
 from .cli_ops import OpError
@@ -1769,6 +1770,8 @@ def reclassify(
             for resolution in (kind_resolution, domain_resolution)
             if resolution is not None and resolution.deprecated_from is not None
         )
+        if source_kind and (read := source_taxonomy.read_as(kind_resolution)) is not None:
+            word_match.note(read)
         if current_kind in source_taxonomy.unchosen_kinds() and not sensitivity_classes.classes_of(front):
             # The source was saved before anyone named its kind, so it takes now what a capture of that kind takes.
             first_kind_default = sensitivity_classes.classify_capture(

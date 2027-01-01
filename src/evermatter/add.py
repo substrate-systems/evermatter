@@ -51,6 +51,7 @@ from . import (
     title_occupancy,
     vocabulary_auxiliaries,
     vocabulary_resolution,
+    word_match,
 )
 from .kbdir import managed_join, managed_relative
 from .source_coverage import CAPTURE_HEADING
@@ -531,7 +532,7 @@ def plan_projects(vault_root: Path, projects: Sequence[str] | None) -> tuple[lis
 
     The save and the step that issues its upload both ask here, so no file is sent for a key that the save refuses.
     """
-    keys = list(dict.fromkeys(projects or ()))
+    keys = list(dict.fromkeys(project_keys.meant_keys(vault_root, projects or ())))
     try:
         return keys, project_keys.plan_project_keys(vault_root, keys)
     except project_keys.InvalidProjectKeyError as error:
@@ -1654,6 +1655,10 @@ def _vocabulary_warnings(
             f"{domain.close_match!r}. Kept as supplied — re-capture with the "
             f"existing domain if this was a typo."
         )
+    if (read := source_taxonomy.read_as(kind)) is not None:
+        word_match.note(read)
+    if domain is not None and (read := source_taxonomy.domain_read_as(domain)) is not None:
+        word_match.note(read)
     for resolution in (kind, domain):
         if resolution is not None and resolution.deprecated_from is not None:
             warnings.append(source_taxonomy.deprecation_warning(resolution))
@@ -1721,7 +1726,7 @@ def capture_kind(vault_root: Path, supplied: str | None) -> str:
     try:
         key = source_taxonomy.load_taxonomy(vault_root).resolve_kind(supplied).key
     except source_taxonomy.TaxonomyError:
-        # `add` refuses it with the near-miss or validity reason it already gives.
+        # `add` refuses it with the validity reason it already gives.
         return supplied
     return source_taxonomy.open_kind() if key in source_taxonomy.unchosen_kinds() else supplied
 

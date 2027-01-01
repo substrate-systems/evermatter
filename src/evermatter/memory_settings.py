@@ -14,7 +14,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
-from . import mode, reporting_detail, time_zone_setting
+from . import mode, reporting_detail, time_zone_setting, word_match
 from .cli_ops import OpError
 
 #: The closed set of involvement levels and the one plain sentence each means.
@@ -804,6 +804,37 @@ def _require_readable_config(names) -> None:
         raise _unreadable_config(mode.UnreadableConfig(mode.config_path(), problem))
 
 
+def _setting_names(names: Any) -> Any:
+    """Setting names as the tool spells them. A name chooses what changes, so a near word is not read as one."""
+    listed = word_match.known([*SETTING_NAMES, LINEAGE_CHANGE])
+    if not isinstance(names, list):
+        return names
+    return [word_match.same_word(name, listed) or name for name in names]
+
+
+def _spelled(change: Any) -> Any:
+    """`change` with its setting names, notice families and listed values as the tool spells them."""
+    from . import envelope, review_state
+
+    if not isinstance(change, dict):
+        return change
+    spelled = dict(zip(_setting_names(list(change)), change.values(), strict=True))
+    if len(spelled) != len(change):
+        return change  # one setting under two spellings: the refusal names the unknown one
+    for name, value in spelled.items():
+        if name == "notices" and isinstance(value, dict):
+            families, actions = word_match.known(review_state.registered_families()), word_match.known(NOTICE_MEANING)
+            read = {word_match.same_word(family, families) or family: word_match.same_word(action, actions) or action
+                    for family, action in value.items()}
+            spelled[name] = read if len(read) == len(value) else value
+        elif name in _ENVELOPE_SETTINGS and isinstance(value, str):
+            ranges = word_match.known(envelope.RANGES[_ENVELOPE_SETTINGS[name][0]])
+            spelled[name] = word_match.same_word(value, ranges) or value
+        elif name == "involvement":
+            spelled[name] = word_match.same_word(value, word_match.known(INVOLVEMENT_MEANING)) or value
+    return spelled
+
+
 def _apply_change(vault_root: Path, change: dict[str, Any], context: str | None, why: str | None) -> None:
     """Validate every name, family and value first; only then write anything."""
     from . import envelope, prominence, prominence_preferences, review_state
@@ -1054,6 +1085,7 @@ def op_memory_settings(
     from .command_surface import mcp_session_id
 
     context = _context(context)
+    change, reset = _spelled(change), _setting_names(reset)
     if not reset:
         # An empty reset names nothing to reset, so the call is a change or a show.
         reset = None

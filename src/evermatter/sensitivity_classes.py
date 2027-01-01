@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import word_match
 from .vault import kb_root, parse_frontmatter
 from .vocabulary import registry
 
@@ -116,6 +117,8 @@ def validated(
     classes: list[str] = []
     for raw in supplied:
         key = registry.token(raw) if isinstance(raw, str) else ""
+        if key not in permitted and isinstance(raw, str):
+            key = _meant(raw, permitted) or key
         if key not in permitted:
             raise SensitivityError(
                 UNKNOWN_CODE,
@@ -125,6 +128,19 @@ def validated(
         if key not in classes:
             classes.append(key)
     return tuple(classes)
+
+
+def _meant(raw: str, permitted: Iterable[str]) -> str | None:
+    """The class that `raw` names in another spelling or as a slip, which the reply then tells.
+
+    A wrong reading only ever adds a class that the caller can take off; no class at all would leave the page open.
+    """
+    spellings = word_match.known(permitted)
+    if (same := word_match.same_word(raw, spellings)) is not None:
+        return same
+    if (near := word_match.near_word(raw, spellings)) is not None:
+        word_match.note(f"Its privacy label is {near}, read from {raw!r}")
+    return near
 
 
 def takes_list(field: Any) -> bool:

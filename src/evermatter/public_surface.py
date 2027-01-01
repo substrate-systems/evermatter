@@ -24,7 +24,7 @@ from difflib import get_close_matches
 from pathlib import Path
 from typing import Any
 
-from . import file_routes, operation_entries, wire_refusal
+from . import file_routes, operation_entries, wire_refusal, word_match
 from .operation_entries import Effect, Rendering
 from .public_tools import TOOLS, Context, Refusal, WireTool
 from .write_intake_settle import SETTLE_CALL, dismissal_help
@@ -625,6 +625,7 @@ def _door_call(
         refusal = OpError("INVALID_ARGUMENT", f"{door} takes {fields}; {'; '.join(problems)}.")
         refusal.writes = writes
         raise refusal
+    operation = word_match.same_word(operation, word_match.known({**(elsewhere or {}), **operations})) or operation
     if operation not in operations:
         suggested = operations if shown is None else shown
         served_by = (elsewhere or {}).get(operation)

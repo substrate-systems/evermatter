@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from . import bounded_yaml, capabilities, kbdir
+from . import bounded_yaml, capabilities, kbdir, word_match
 from .cli_ops import OpError
 from .vocabulary import registry
 
@@ -919,7 +919,19 @@ class Basis:
             shipped = shipped_registry()
             if alias := shipped.aliases.get(value.strip().casefold()):
                 return Resolution(shipped.types[alias])
+            if (meant := self._meant(value)) is not None:
+                return self.resolve(meant)
         return resolution
+
+    def _meant(self, value: str) -> str | None:
+        """The type that `value` names in another spelling, or can only be a slip of, which the reply then tells."""
+        spellings = word_match.known(self.keys(lambda _type: True), shipped_registry().aliases)
+        if (same := word_match.same_word(value, spellings)) is not None:
+            return same
+        if (near := word_match.typed_slip(value, spellings, closed=True)) is None:
+            return None
+        word_match.note(f"Its type is {near}, read from {value!r}")
+        return near
 
     def selects(self, value: object, predicate: Predicate) -> bool:
         return self.resolve(value).selects(predicate)
@@ -990,6 +1002,34 @@ class Basis:
             and not self._snapshot.findings
             and dependency == self.dependency
         )
+
+
+def meant_status(definition: NoteType, status: str) -> str:
+    """The status of `definition` that `status` names in another spelling or as a slip, else `status` as it was sent."""
+    spellings = word_match.known(definition.statuses)
+    if (same := word_match.same_word(status, spellings)) is not None:
+        return same
+    if (near := word_match.typed_slip(status, spellings, closed=True)) is None:
+        return status
+    word_match.note(f"Its status is {near}, read from {status!r}")
+    return near
+
+
+def new_note_status(definition: NoteType, status: str | None) -> str:
+    """The status a new note of `definition` gets: the one sent, else the first that the type lists.
+
+    A word that is no status of the type does not stop the save: the note gets the first one, as if none was sent, and
+    the reply says so.
+    """
+    if status is None:
+        return definition.statuses[0]
+    meant = meant_status(definition, status)
+    if meant in definition.statuses:
+        return meant
+    word_match.note(
+        f"Its status is {definition.statuses[0]}, because a note of this type has no status {status!r}, only "
+        f"{', '.join(definition.statuses)}")
+    return definition.statuses[0]
 
 
 def write_refusal(basis: Basis, value: object, definition: NoteType | None) -> str | None:

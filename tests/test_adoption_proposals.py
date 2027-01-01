@@ -1112,7 +1112,7 @@ def test_adoption_missing_unit_is_refused_without_mutating_sources_or_proposal(
 
 
 def test_propose_labels_non_contract_validation_errors_distinctly(tmp_path: Path) -> None:
-    # A near-miss project key raises PROJECT_KEY_TYPO from the note path — a plain
+    # A value that cannot be a project key raises INVALID_NOTE from the note path — a plain
     # validation error, NOT a semantic-contract block. The proposal must still
     # invalidate, but the finding must be labelled VALIDATION_FAILED rather than
     # masquerading as a contract block (the pre-fix branch mislabelled every
@@ -1129,14 +1129,13 @@ def test_propose_labels_non_contract_validation_errors_distinctly(tmp_path: Path
         proposals=[
             {
                 "kind": "compilation",
-                "why": "combine under a typo'd project key",
+                "why": "combine under a project key that cannot be one",
                 "payload": {
                     "sources": imported,
                     "title": "Typo project synthesis",
                     "note_type": "insight",
-                    # 'persynal' is edit-distance 1 from the registered 'personal'
-                    # key → PROJECT_KEY_TYPO raised before any contract preflight.
-                    "project": "persynal",
+                    # No slug is left of this key, so it is refused before any contract preflight.
+                    "project": "!!!",
                     "content": (
                         "# Typo project synthesis\n\n## Observations\n\n"
                         "- [config] A single clean widget note #tag\n"
@@ -1153,7 +1152,7 @@ def test_propose_labels_non_contract_validation_errors_distinctly(tmp_path: Path
     assert "CONTRACT_BLOCKED" not in codes
     detail = next(f["detail"] for f in row["findings"] if f["code"] == "VALIDATION_FAILED")
     assert "proposal validation failed" in detail
-    assert "PROJECT_KEY_TYPO" in detail
+    assert "INVALID_NOTE" in detail
 
 
 def test_queue_and_context_carry_contract_findings(tmp_path: Path) -> None:

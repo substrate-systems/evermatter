@@ -31,6 +31,7 @@ from . import (
     state_paths,
     unicode_forms,
     vault,
+    word_match,
     writer_lease,
 )
 from . import structured_collections as collections
@@ -5102,6 +5103,18 @@ def _exact_scalar(value: Any, declared: str) -> Any:
     return _NOT_EXACT
 
 
+def _listed_option(value: Any, spec: collections.FieldSpec) -> Any:
+    """`value` as the field's list of options spells it, when it names one in another spelling or as a slip."""
+    if spec.type == "array" and isinstance(value, list) and spec.items is not None and spec.items.enum:
+        read = [_listed_option(item, spec.items) for item in value]
+        return [item if option is _NOT_EXACT else option for item, option in zip(value, read, strict=True)]
+    if not spec.enum or not isinstance(value, str) or value in spec.enum:
+        return _NOT_EXACT
+    spellings = word_match.known(option for option in spec.enum if isinstance(option, str))
+    option = word_match.same_word(value, spellings) or word_match.typed_slip(value, spellings, closed=True)
+    return _NOT_EXACT if option is None else option
+
+
 def _exactly_converted(
     name: str, value: Any, spec: collections.FieldSpec, coerced: list[dict[str, Any]]
 ) -> Any:
@@ -5111,7 +5124,9 @@ def _exactly_converted(
         return value
     except collections.CollectionError:
         pass
-    stored = _exact_scalar(value, spec.type)
+    stored = _listed_option(value, spec)
+    if stored is _NOT_EXACT:
+        stored = _exact_scalar(value, spec.type)
     if stored is _NOT_EXACT:
         return value
     try:
@@ -5136,6 +5151,11 @@ def coerce_supplied(
     declared = {name: value for name, value in values.items() if name in manifest.schema.fields}
     converted = _collect_schema_issues(
         manifest.schema, declared, [], declared, check_required=False, coerced=coerced)
+    for entry in coerced:
+        if isinstance(entry["supplied"], str) and isinstance(entry["stored"], str) and word_match.same_word(
+            entry["supplied"], word_match.known([entry["stored"]])
+        ) is None:
+            word_match.note(f"{entry['field']} is {entry['stored']}, read from {entry['supplied']!r}")
     return {**values, **converted}, coerced
 
 

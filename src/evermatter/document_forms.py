@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import word_match
 from .source_taxonomy import derive_label
 from .vault import PathGuard, PlannedWrite, kb_root, read_guarded_text
 from .vocabulary import registry
@@ -128,6 +129,13 @@ def plan(vault_root: Path, supplied: str | None) -> FormPlan:
         ) from None
     by_alias = {registry.token(alias): entry for entry in snapshot.entries.values() for alias in entry.aliases}
     known = snapshot.entries.get(key) or by_alias.get(key)
+    if known is None:
+        spellings = word_match.known(snapshot.entries, {alias: entry.key for alias, entry in by_alias.items()})
+        if (meant := word_match.same_word(key, spellings)) is not None:
+            known = snapshot.entries[meant]
+        elif (meant := word_match.typed_slip(key, spellings)) is not None:
+            known = snapshot.entries[meant]
+            word_match.note(f"Its document form is {meant}, read from {supplied!r}")
     if known is not None:
         if known.status != "deprecated":
             return FormPlan(key=known.key, selected_spec=spec)

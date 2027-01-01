@@ -764,11 +764,9 @@ def _plan_project_keys(
 def plan_field_project_keys(
     vault_root: Path, changes: Mapping[str, Any], *, folders: Mapping[str, str] | None = None
 ) -> tuple[PlannedWrite, ...]:
-    """If the patched field carries project keys (page-field registry), validate via the registry.
+    """The registrations that a patch of a field carrying project keys needs, for the keys as `_meant_projects` reads them.
 
-    Mirrors note.py's behaviour: slug-shaped new keys auto-register,
-    Levenshtein-close keys raise as PROJECT_KEY_TYPO so the agent self-
-    corrects. Other fields are unaffected.
+    Mirrors note.py's behaviour: slug-shaped new keys auto-register. Other fields are unaffected.
     """
     carrying = page_fields.fields_carrying(vault_root, page_fields.CARRIES_PROJECT_KEY)
     candidates = [key for field, value in changes.items() if field in carrying for key in page_fields.carried_keys(value)]
@@ -779,10 +777,6 @@ def plan_field_project_keys(
         plan = project_keys.plan_project_keys(
             vault_root, candidates, folders=dict(folders) if folders else None
         )
-    except project_keys.ProjectKeyTypoError as error:
-        raise SetFrontmatterError(
-            code="PROJECT_KEY_TYPO", reason=str(error)
-        ) from error
     except ValueError:
         # Preserve the legacy escape hatch: invalid values land and are later
         # surfaced by audit rather than mutating the registry.
@@ -815,6 +809,17 @@ class PreparedField:
             self.topic_plan.record_promotions(root)
 
 
+def _meant_projects(root: Path, field: str, value: Any) -> Any:
+    """`value` with its project keys as the vault spells them, when `field` carries project keys."""
+    if field not in page_fields.fields_carrying(root, page_fields.CARRIES_PROJECT_KEY):
+        return value
+    if isinstance(value, str) and value:
+        return project_keys.meant_keys(root, [value])[0]
+    if isinstance(value, list) and value and all(isinstance(key, str) and key for key in value):
+        return list(dict.fromkeys(project_keys.meant_keys(root, value)))
+    return value
+
+
 def prepare_field_value(root: Path, path: str, front: dict[str, Any], field: str, value: Any) -> PreparedField:
     """Apply the existing-page value policy before a governed write of the page."""
     require_writable_field(field)
@@ -825,6 +830,11 @@ def prepare_field_value(root: Path, path: str, front: dict[str, Any], field: str
     except (kind_move.KindMoveError, sensitivity_classes.SensitivityError) as error:
         raise SetFrontmatterError(error.code, error.reason) from error
     value = governed_value(field, value, page_type=front.get("type"), page=(root, path, front))
+    value = _meant_projects(root, field, value)
+    if field == "status" and isinstance(value, str):
+        definition = note_types.Basis(root).resolve(front.get("type")).note_type
+        if definition is not None and definition.statuses:
+            value = note_types.meant_status(definition, value)
     from .query_engine import sql_views
 
     value = sql_views.kept_field(root, path, front, field, value)

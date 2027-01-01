@@ -24,9 +24,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
-from contextvars import ContextVar
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
@@ -36,9 +34,9 @@ from typing import Any
 import yaml
 from slugify import slugify as _slugify
 
-from . import bounded_yaml, envelope, unicode_forms
+from . import bounded_yaml, envelope, unicode_forms, word_match
 from .kbdir import Layout, managed_root
-from .project_keys import _closest_existing_key, _title_case_slug
+from .project_keys import _title_case_slug
 from .vault import (
     PathGuard,
     PlannedWrite,
@@ -110,38 +108,6 @@ class InvalidTaxonomyValue(TaxonomyError):
         self.raw = raw
         self.reason = reason
         super().__init__(f"{axis} {raw!r} is not usable: {reason}")
-
-
-class TaxonomyTypoError(TaxonomyError):
-    """A new key looks like a typo of one already known.
-
-    An LLM caller sees `close_match` in the message and re-calls with the
-    existing key. A deliberately similar new kind is saved first in the
-    `source-kinds` registry, which the message names as a call of the serving surface.
-    """
-
-    def __init__(self, axis: str, key: str, close_match: str, distance: int) -> None:
-        self.axis = axis
-        self.key = key
-        self.close_match = close_match
-        self.distance = distance
-        super().__init__(
-            f"{axis} {key!r} looks like a typo of existing {axis} "
-            f"{close_match!r} (edit distance {distance}). Send {close_match!r} if you mean "
-            f"that one. If {key!r} is a distinct new one, save it first with "
-            f"{_save_kind_call(key)}, then send this call again."
-        )
-
-
-def _save_kind_call(key: str) -> str:
-    """The call that saves `key` as a new source kind, as the serving surface spells it."""
-    from . import capabilities
-
-    return capabilities.active_call_text("schema_memory", {
-        "operation": "save", "subject": "source-kinds",
-        "proposal": {"upsert": {key: {"label": derive_label(key)}}},
-        "expected_hash": "<content_hash from inspect>", "why": "<reason>",
-    })
 
 
 class TaxonomyCollisionError(TaxonomyError):
@@ -239,6 +205,11 @@ class Resolution:
     )
     #: The deprecated key a writer skipped to reach this resolution, for the finding it reports.
     deprecated_from: str | None = field(default=None, compare=False)
+    #: The word a caller sent when this entry was read from a slip of it, for the line a writer reports.
+    slip_from: str | None = field(default=None, compare=False)
+    #: The sensitivity classes of the known kind that an unregistered one is close to. The new kind takes them, so a
+    #: word that misses a labelled kind by a letter never files its source with less protection.
+    close_sensitivity: tuple[str, ...] = field(default=(), compare=False)
 
     @property
     def requires_url(self) -> bool:
@@ -251,7 +222,7 @@ class Resolution:
     @property
     def sensitivity(self) -> tuple[str, ...]:
         """The sensitivity class keys this kind gives a capture that declares none."""
-        return self.definition.sensitivity if self.definition else ()
+        return self.definition.sensitivity if self.definition else self.close_sensitivity
 
     def as_dict(self) -> dict[str, object]:
         out: dict[str, object] = {
@@ -472,40 +443,43 @@ class SourceTaxonomy:
 
     # -- resolution --------------------------------------------------------
     def resolve_kind(self, raw: object) -> Resolution:
-        """Resolve a source kind. Near-misses of a known key are refused."""
+        """Resolve a source kind. A word is never refused for being close to a known key.
+
+        What can only be a slip of one known kind is that kind (`word_match.typed_slip`). Any other near word, such as
+        `recipe` beside `receipt`, is a new kind, and the close one is on the resolution.
+        """
         resolution = self._resolve(
             "source_kind", raw, self.kinds, self.kind_aliases
         )
-        if resolution.status == "unregistered":
-            close = _closest_existing_key(resolution.key, list(self.kinds))
-            if close is not None:
-                raise TaxonomyTypoError("source_kind", resolution.key, *close)
+        if resolution.status != "unregistered":
+            return resolution
+        # The server files a reserved kind by itself, and an unchosen one says nothing, so neither is read from a slip.
+        spellings = {
+            spelling: key for spelling, key in word_match.known(self.kinds, self.kind_aliases).items()
+            if key in self.kinds and not self.kinds[key].reserved_path and not self.kinds[key].unchosen
+        }
+        if (slip := word_match.typed_slip(resolution.key, spellings)) is not None:
+            read = self._resolve("source_kind", slip, self.kinds, self.kind_aliases)
+            return replace(read, raw=resolution.raw, slip_from=resolution.key)
+        if (close := word_match.near_word(resolution.key, spellings)) is not None:
+            return replace(resolution, close_match=close, close_sensitivity=self.kinds[close].sensitivity)
         return resolution
 
     def resolve_domain(self, raw: object) -> Resolution:
-        """Resolve a subject domain. A near-miss *warns* rather than refusing.
+        """Resolve a subject domain by the rule of `resolve_kind`.
 
-        Kinds are a small, mostly-hyphenated, product-seeded vocabulary where a
-        one-character difference is nearly always a typo. Domains are an open
-        single-word space where near-misses are frequently distinct real words —
-        `wealth` beside `health`, `feed` beside `food`. Refusing those would
-        make capture burdensome for no epistemic gain, so the close match is
-        reported on the resolution and surfaced as a warning instead.
+        Near domains are often distinct real words, `wealth` beside `health` or `feed` beside `food`, so a near word
+        stays a new domain and the close one is reported on the resolution, for a warning.
         """
         resolution = self._resolve("domain", raw, self.domains, self.domain_aliases)
         if resolution.status == "unregistered":
-            close = _closest_existing_key(resolution.key, list(self.domains))
+            spellings = word_match.known(self.domains, self.domain_aliases)
+            if (slip := word_match.typed_slip(resolution.key, spellings)) is not None:
+                read = self._resolve("domain", slip, self.domains, self.domain_aliases)
+                return replace(read, raw=resolution.raw, slip_from=resolution.key)
+            close = word_match.near_word(resolution.key, spellings, any_start=True)
             if close is not None:
-                return Resolution(
-                    axis=resolution.axis,
-                    raw=resolution.raw,
-                    key=resolution.key,
-                    label=resolution.label,
-                    path_label=resolution.path_label,
-                    status=resolution.status,
-                    close_match=close[0],
-                    selected_spec=self.selected_spec,
-                )
+                return replace(resolution, close_match=close)
         return resolution
 
     def resolve_kind_for_write(self, raw: object) -> Resolution:
@@ -578,6 +552,8 @@ class SourceTaxonomy:
         key = normalize(raw, axis=axis)
         canonical = aliases.get(key, key)
         definition = definitions.get(canonical)
+        if definition is None and (same := word_match.same_word(key, word_match.known(definitions, aliases))):
+            canonical, definition = same, definitions.get(same)
         if definition is None:
             # Open vocabulary: an unknown but safe key is accepted as itself.
             return Resolution(
@@ -988,6 +964,7 @@ class TaxonomyIntroduction:
     key: str
     label: str
     path_label: str
+    sensitivity: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1150,12 +1127,14 @@ def plan_registrations(
                 key=resolution.key,
                 label=resolution.label,
                 path_label=resolution.path_label,
+                sensitivity=resolution.close_sensitivity,
             )
         )
         known[resolution.key] = Definition(
             key=resolution.key,
             label=resolution.label,
             path_label=resolution.path_label,
+            sensitivity=resolution.close_sensitivity,
         )
 
     if not introductions:
@@ -1233,6 +1212,7 @@ def _append_introductions(
             f"{yaml_scalar(introduction.key)}:",
             f"  label: {yaml_scalar(introduction.label)}",
             f"  path_label: {yaml_scalar(introduction.path_label)}",
+            *((f"  sensitivity: [{', '.join(map(yaml_scalar, introduction.sensitivity))}]",) if introduction.sensitivity else ()),
         )
         text = _insert_in_section(text, section, entry)
     return text
@@ -1523,6 +1503,36 @@ def _domain_removal_usage(vault_root: Path, snapshot: vocabulary_registry.Snapsh
 _LABEL_FIELDS = frozenset(
     {"label", "description", "aliases", "status", "replaced_by", "attributes"}
 )
+
+def domain_read_as(resolution: Resolution) -> str | None:
+    """`read_as` for a subject: what a save tells its caller about a domain that it read from a slip or that is near one."""
+    if resolution.slip_from is not None:
+        return f"Its subject is {resolution.key}, read from {resolution.slip_from!r}"
+    if resolution.close_match:
+        return f"Its subject is the new {resolution.key}, close to the known {resolution.close_match}"
+    return None
+
+
+def read_as(resolution: Resolution) -> str | None:
+    """What a save tells its caller about a source kind that it read from a slip or kept although it is close to one.
+
+    One sentence for the reply's first line, with the call that changes the kind; None when the kind needs no remark.
+    """
+    from . import capabilities
+
+    if resolution.slip_from is not None:
+        said, other = f"Its kind is {resolution.key}, read from {resolution.slip_from!r}", "<the kind you mean>"
+    elif resolution.status == "unregistered" and resolution.close_match:
+        said, other = f"Its kind is the new {resolution.key}, close to the known {resolution.close_match}", resolution.close_match
+        if resolution.close_sensitivity:
+            said += f", whose privacy label ({', '.join(resolution.close_sensitivity)}) it takes unless the save names one"
+    else:
+        return None
+    call = capabilities.active_call_text("manage_memory_file", {
+        "operation": "reclassify", "path": "<page>", "source_kind": other, "reason": "<why>",
+    })
+    return f"{said}. If that is wrong, change it with {call}"
+
 
 def deprecation_warning(resolution: Resolution) -> str:
     """The finding a writer reports when it skipped a deprecated key.

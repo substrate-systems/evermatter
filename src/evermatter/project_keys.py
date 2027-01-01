@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING
 
 import yaml
 
-from . import access, bounded_yaml, repository_identity
+from . import access, bounded_yaml, repository_identity, word_match
 from .kbdir import managed_join
 from .vault import (
     FILENAME_STYLES,
@@ -672,12 +672,9 @@ def require_readable_registry(vault_root: Path) -> None:
 
 
 class ProjectKeyTypoError(InvalidProjectKeyError):
-    """Raised when a new key looks like a typo of an existing registered key.
+    """A move of pages names a project that no page has, one letter from a project that exists (`refuse_near_key`).
 
-    The caller's natural response is to re-call with the suggested key
-    instead — an LLM agent sees `close_match` in the error and self-corrects.
-    No tool registers a key this close to another, so a deliberate new project
-    takes a key that is further away.
+    A save never raises it: it takes the key it can only mean, or registers the new one and says so (`meant_keys`).
     """
 
     def __init__(self, key: str, close_match: str, distance: int):
@@ -731,24 +728,48 @@ def _neighbours_swapped(left: str, right: str) -> bool:
     )
 
 
-def _closest_existing_key(
-    new_key: str, existing_keys: list[str]
-) -> tuple[str, int] | None:
-    """Return `(closest_key, distance)` of the existing key that `new_key` looks like a slip of, else None.
+def refuse_near_key(registry: ProjectRegistry, key: str) -> None:
+    """Refuse a new `key` that is close to a registered one, for a call that moves the pages of a project.
 
-    The allowed distance follows the word's length (`category_counts.allowed_edits`): two edits make a short word
-    into another word, as `law` into `plan`, so a short key is a slip only within one. A swap of two neighbouring
-    characters is one slip, so it counts as one edit here.
+    A wrong word there files every page that the call names in the wrong place, so its caller confirms the word.
     """
-    from .category_counts import allowed_edits
+    close = None if key in registry.project_to_folder else word_match.near_word(
+        key, word_match.known(registry.project_to_folder))
+    if close is not None:
+        raise ProjectKeyTypoError(key, close, _levenshtein(key, close))
 
-    best: tuple[str, int] | None = None
-    for existing in existing_keys:
-        allowed = allowed_edits(new_key, existing)
-        d = 1 if _neighbours_swapped(new_key, existing) else _levenshtein(new_key, existing, max_dist=allowed)
-        if d <= allowed and (best is None or d < best[1]):
-            best = (existing, d)
-    return best
+
+def meant_keys(vault_root: Path, keys: Iterable[str]) -> list[str]:
+    """Each project key as the save stores it, in order.
+
+    A key that differs from a registered one in case, separators or a plural is that one, and so is what can only be a
+    slip of it, which the reply tells. Another new key keeps its word in the form of a key, and the reply names a
+    registered one that is close. A value that cannot be a key stays as it is, for the refusal that names the form.
+    """
+    asked = list(keys)
+    held = load_project_registry(vault_root).project_to_folder
+    if all(key in held for key in asked):
+        return asked
+    spellings = word_match.known(held)
+    meant: list[str] = []
+    for key in asked:
+        if not isinstance(key, str) or key in held:
+            meant.append(key)
+            continue
+        if (same := word_match.same_word(key, spellings)) is not None:
+            meant.append(same)
+            continue
+        if (slip := word_match.typed_slip(key, spellings)) is not None:
+            word_match.note(f"Its project is {slip}, read from {key!r}. If that is wrong, set the project on the page")
+            meant.append(slip)
+            continue
+        spelled = re.sub(r"[\s_]+", "-", key.strip().lower())
+        new = spelled if _SLUG_RE.fullmatch(spelled) else key
+        if (close := word_match.near_word(new, spellings)) is not None:
+            word_match.note(
+                f"Its project is the new {new}, close to the known {close}. If that is wrong, set the project on the page")
+        meant.append(new)
+    return meant
 
 
 def _bootstrap_registry_text() -> str:
@@ -901,9 +922,6 @@ def plan_project_keys(
                     raise ValueError("prepared project registration no longer matches")
                 introductions.append(replay)
             continue
-        close = _closest_existing_key(raw, list(proposed_folders))
-        if close is not None:
-            raise ProjectKeyTypoError(raw, close[0], close[1])
         named = (folders or {}).get(raw) if replay is None else None
         folder_name = replay.folder if replay is not None else (
             require_portable_folder(named) if named is not None else _title_case_slug(raw, known_folders)

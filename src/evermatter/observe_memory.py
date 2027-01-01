@@ -45,6 +45,7 @@ from . import (
     unit_edges,
     unit_references,
     vault,
+    word_match,
     working_set_currency,
 )
 from .cli_ops import OpError, find_or_create_note_steps, target_unavailable
@@ -524,7 +525,7 @@ def observe_memory(
             normalized_context = _canonical_context(context)
             successor_relations = unit_edges.add_unit_edges(
                 (unit_edges.supersession_edge(rel_registry, resolved.anchor),),
-                _canonical_relations(relations or []),
+                _canonical_relations(relations or [], rel_registry),
             )
             normalized_relations = () if store_edges else successor_relations
             stored_arguments = successor_relations if store_edges else ()
@@ -559,7 +560,7 @@ def observe_memory(
             # assess changes verdict, check_by, or relations — never the claim's text.
             normalized_verdict = _resolve_verdict(verdict, resolved.unit, language)
             normalized_check_by = _resolve_check_by(check_by, resolved.unit)
-            added_relations = _canonical_relations(relations or [])
+            added_relations = _canonical_relations(relations or [], rel_registry)
             if store_edges:
                 stored_arguments, added_relations = added_relations, ()
             normalized_category = resolved.category
@@ -748,7 +749,8 @@ def observe_memory(
             dated_default_kind = _dated_default_kind(language)
             selected_kind = dated_default_kind
         # add and update both render the unit's whole edge set, which the seam owns.
-        normalized_relations = unit_edges.add_unit_edges((), _canonical_relations(relations or []))
+        normalized_relations = unit_edges.add_unit_edges(
+            (), _canonical_relations(relations or [], _relationship_registry(current)))
         compact_kinds = semantic_kinds.compact_kinds()
         explicit_rich_kind = dated_default_kind is not None or bool(
             kind is not None
@@ -2291,10 +2293,30 @@ def _kind_of_new_text(
     language: semantic_language_registry.SemanticLanguageRegistry, kind: str | None,
     category: str | list[str] | None, *, projects: tuple[str, ...], page_type: str | None,
 ) -> str | None:
-    """The kind that a caller gives new text, or None where the word it sent only labels the line's category."""
+    """The kind that a caller gives new text, or None where the word it sent only labels the line's category.
+
+    Another spelling or a slip of an admitted kind is that kind. A word that names no kind and no category, such as
+    `view`, does not stop the save of a line that has its category: the line gets no kind from it, and the reply says so.
+    """
+    if kind is None or _names_compact_kind(kind):
+        return kind
+    registry = semantic_language_registry.for_attached_projects(language, projects)
+    if registry.resolve_kind(kind, page_type=page_type).status != "unregistered":
+        return kind
     if not _omitted(category) and _labels_the_line(language, kind, category, projects=projects, page_type=page_type):
         return None
-    return kind
+    spellings = word_match.known(_admitted_kind_keys(language, projects=projects, page_type=page_type))
+    if (same := word_match.same_word(kind, spellings)) is not None:
+        return same
+    if registry.resolve_category(kind, page_type=page_type).definition is not None:
+        return kind  # a label beside another label: the two contradict each other, and the refusal names the kinds
+    if (near := word_match.typed_slip(kind, spellings, closed=True)) is not None:
+        word_match.note(f"The line's kind is {near}, read from {kind!r}")
+        return near
+    if _omitted(category):
+        return kind
+    word_match.note(f"{kind!r} is no kind of claim, so the line keeps its category and no kind from that word")
+    return None
 
 
 def _select_kind(
@@ -3181,7 +3203,10 @@ def _unfit_relation(
     return f"the relation {kind!r} does not fit these ends{rule}; use another relation that the evidence states{others}"
 
 
-def _canonical_relations(values: list[dict[str, Any]]) -> tuple[tuple[str, str], ...]:
+def _canonical_relations(
+    values: list[dict[str, Any]], registry: relation_registry.RelationRegistry | None = None,
+) -> tuple[tuple[str, str], ...]:
+    """The supplied relations as (kind, target), with a kind that `registry` holds as the registry spells it."""
     relations: list[tuple[str, str]] = []
     for index, value in enumerate(values):
         if not isinstance(value, dict) or set(value) != {"kind", "target"}:
@@ -3190,6 +3215,8 @@ def _canonical_relations(values: list[dict[str, Any]]) -> tuple[tuple[str, str],
                 f"relations[{index}] must contain exactly kind and target",
             )
         kind = semantic_language_registry.normalize_label(str(value["kind"]))
+        if registry is not None and kind and registry.resolve(kind).status == "unregistered":
+            kind = _relation_read(kind, registry)
         target = str(value["target"]).strip()
         if not kind or not target or any(char in target for char in "\r\n"):
             raise ObserveMemoryError(
@@ -3198,6 +3225,20 @@ def _canonical_relations(values: list[dict[str, Any]]) -> tuple[tuple[str, str],
             )
         relations.append((kind, target))
     return tuple(relations)
+
+
+def _relation_read(kind: str, registry: relation_registry.RelationRegistry) -> str:
+    """The relation that `kind` spells otherwise or can only be a slip of, else `kind`.
+
+    Two relations one letter apart can point opposite ways, such as `cites` and `cited`, so a near word is no answer.
+    """
+    spellings = word_match.known(registry.keys, registry.aliases)
+    if (same := word_match.same_word(kind, spellings)) is not None:
+        return same
+    if (slip := word_match.typed_slip(kind, spellings)) is None:
+        return kind
+    word_match.note(f"The relation is {slip}, read from {kind!r}")
+    return slip
 
 
 def _resolve_verdict(
@@ -3267,6 +3308,12 @@ def _canonical_verdict(
     verdict = language.resolve_label(semantic_labels.VERDICTS, value)
     if verdict is None:
         keys = language.label_keys(semantic_labels.VERDICTS)
+        spellings = word_match.known(keys)
+        if (same := word_match.same_word(value, spellings)) is not None:
+            return same
+        if (near := word_match.typed_slip(value, spellings, closed=True)) is not None:
+            word_match.note(f"The verdict is {near}, read from {value!r}")
+            return near
         raise ObserveMemoryError(
             "INVALID_SEMANTIC_VERDICT",
             f"verdict must be exactly one of {', '.join(keys)}, as the key or its label",

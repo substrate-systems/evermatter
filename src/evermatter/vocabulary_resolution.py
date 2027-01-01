@@ -18,7 +18,7 @@ from typing import Any
 import yaml
 from yaml.resolver import BaseResolver
 
-from . import bounded_yaml, layout, note_types, source_taxonomy, vault
+from . import bounded_yaml, layout, note_types, source_taxonomy, vault, word_match
 from .kbdir import managed_root
 from .text_scripts import comparison_words
 
@@ -320,6 +320,8 @@ def plan_topic_registrations(
         raise VocabularyResolutionError("INVALID_SOURCE", "topics must resolve to active domain keys")
     warnings = [f"NEW_DOMAIN: registered {item.key!r}" for item in plan.introductions]
     for index, resolution in enumerate(resolutions):
+        if index not in decided and (read := source_taxonomy.domain_read_as(resolution)) is not None:
+            word_match.note(read)
         if resolution.close_match and index not in decided:
             warnings.append(
                 f"DOMAIN_NEAR_MISS: {resolution.key!r} closely resembles existing domain "
@@ -430,8 +432,8 @@ class SourceDomainBinding:
 def resolve_source_domain(vault_root: Path, *, kind: object, domain: object) -> SourceDomainBinding:
     """Resolve a capture's kind and domain against the Notes write snapshot.
 
-    Kind and domain keep their capture rules: a kind near-miss raises the
-    taxonomy's own error and a new domain stays open. Only the registry
+    Kind and domain keep their capture rules: a new kind and a new domain
+    stay open. Only the registry
     authority, canonical key and projection spelling are shared with Notes.
     """
     root = Path(vault_root)

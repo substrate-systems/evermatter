@@ -13,7 +13,7 @@ import pytest
 
 from evermatter import note as note_module
 from evermatter import project_keys as project_keys_module
-from evermatter import semantic_units
+from evermatter import semantic_units, word_match
 
 TODAY = dt.date(2026, 5, 28)
 
@@ -129,14 +129,14 @@ def test_note_auto_register_is_silent_on_second_use(vault: Path) -> None:
 
 
 def test_note_rejects_non_slug_project(vault: Path) -> None:
-    """Invalid project slugs (uppercase, special chars) fall through to validation."""
+    """A value that holds no project slug falls through to validation; capitals alone are the same key."""
     with pytest.raises(note_module.NoteError) as excinfo:
         note_module.note(
             vault,
             content="# Test\n\n## Question\n\nWhat?\n",
             note_type="research-note",
             title="Bad project",
-            project="BAD-SLUG",
+            project="!!!",
             today=TODAY,
         )
     assert excinfo.value.code == "INVALID_NOTE"
@@ -186,29 +186,22 @@ def test_levenshtein_basic() -> None:
     assert lev("project-alpha", "completely-different") > 2
 
 
-def test_typo_within_distance_2_blocks_registration(vault: Path) -> None:
-    """A single- or double-char typo of an existing key should raise."""
-    # "project-alhpa" → distance 2 from "project-alpha" (the adjacent-swap typo).
-    with pytest.raises(project_keys_module.ProjectKeyTypoError) as exc_info:
-        project_keys_module.register_project_key(vault, "project-alhpa")
-    assert exc_info.value.close_match == "project-alpha"
-    assert exc_info.value.distance <= 2
-    # YAML wasn't created (the fallback registry was used; no mutation happened).
-    yaml_path = vault / "Knowledge Base" / "_Schema" / "project-keys.yaml"
-    assert not yaml_path.exists()
+def test_a_project_key_in_another_spelling_or_with_a_slip_is_the_registered_one(vault: Path) -> None:
+    """A save is never refused for how it spells a project that exists."""
+    sent = ["project-alpha", "Project Alpha", "PROJECT_ALPHA", "projectalpha", "project-alhpa", "projct-alpha"]
+
+    assert project_keys_module.meant_keys(vault, sent) == ["project-alpha"] * 6
 
 
-def test_a_short_new_key_two_edits_away_is_a_word_of_its_own(vault: Path) -> None:
+def test_a_new_key_near_a_registered_one_is_its_own_project_and_the_reply_says_so(vault: Path) -> None:
     """Defect: two edits turn any short word into another, so a short new project read as a typo of a known one."""
-    key, folder, was_new = project_keys_module.register_project_key(vault, "wool")
+    with word_match.notes() as said:
+        assert project_keys_module.meant_keys(vault, ["wool", "wrok", "Harbor Light"]) == ["wool", "wrok", "harbor-light"]
+    (near,) = said
+    assert "the new wrok, close to the known work" in near
 
+    key, folder, was_new = project_keys_module.register_project_key(vault, "wool")
     assert was_new and (key, folder) == ("wool", "Wool")
-    for slip in ("wok", "wrok"):
-        with pytest.raises(project_keys_module.ProjectKeyTypoError) as refused:
-            project_keys_module.register_project_key(vault, slip)
-        assert refused.value.close_match == "work"
-        # The refusal names what to send, never a file that an agent in a chat cannot edit.
-        assert "Send 'work'" in str(refused.value) and ".yaml" not in str(refused.value)
 
 
 def test_typo_distance_3_or_more_registers_silently(vault: Path) -> None:
@@ -220,39 +213,29 @@ def test_typo_distance_3_or_more_registers_silently(vault: Path) -> None:
     assert folder == "Wholly Unrelated Key"
 
 
-def test_note_surfaces_typo_as_project_key_typo_error(vault: Path) -> None:
-    """Typo via the note() entry point should raise NoteError code=PROJECT_KEY_TYPO."""
-    with pytest.raises(note_module.NoteError) as exc_info:
-        note_module.note(
-            vault,
-            content="# Note\n\n## Question\n\nbody",
-            note_type="research-note",
-            title="Typo probe",
-            project="wrok",  # transposed — distance 2 from "work"
-            today=TODAY,
-        )
-    assert exc_info.value.code == "PROJECT_KEY_TYPO"
-    assert "work" in exc_info.value.reason  # suggestion present
+def test_a_note_lands_in_the_project_that_its_slip_means(vault: Path) -> None:
+    saved = note_module.note(
+        vault, content="# Note\n\n## Question\n\nbody", note_type="research-note", title="Slip probe",
+        project="project-alhpa", status="draft", today=TODAY,
+    )
+
+    assert "project: project-alpha" in (vault / saved.path).read_text(encoding="utf-8")
 
 
-def test_set_frontmatter_field_blocks_project_typo(vault: Path) -> None:
-    """Patching `project` to a typo via set_frontmatter_field should raise."""
+def test_a_field_change_stores_the_project_that_its_word_means(vault: Path) -> None:
     from evermatter import set_frontmatter_field as sff_module
-    # Land a note first so there's something to patch.
     r = _reviewed_note(
         vault,
         content="# Note\n\n## Question\n\nbody",
         note_type="research-note",
         title="Patch probe",
-        project="health",
+        project="work",
         today=TODAY,
     )
-    with pytest.raises(sff_module.SetFrontmatterError) as exc_info:
-        sff_module.set_frontmatter_field(
-            vault, path=r.path, field="project", value="helath",
-            why="testing typo guard",
-        )
-    assert exc_info.value.code == "PROJECT_KEY_TYPO"
+    for word, meant in (("project-btea", "project-beta"), ("Project Alpha", "project-alpha")):
+        sff_module.set_frontmatter_field(vault, path=r.path, field="project", value=word, why="move it")
+        stored = (vault / r.path).read_text(encoding="utf-8")
+        assert f"project: {meant}\n" in stored
 
 
 def test_set_frontmatter_field_autoregisters_new_project(vault: Path) -> None:
@@ -276,21 +259,14 @@ def test_set_frontmatter_field_autoregisters_new_project(vault: Path) -> None:
     assert "wholly-new-domain" in reg.project_to_folder
 
 
-def test_link_decision_blocks_project_typo(vault: Path) -> None:
-    """A typo via link(entity_type='decision') should raise LinkError code=PROJECT_KEY_TYPO."""
+def test_a_decision_lands_in_the_project_that_its_slip_means(vault: Path) -> None:
     from evermatter import link as link_module
-    with pytest.raises(link_module.LinkError) as exc_info:
-        link_module.link(
-            vault,
-            entity_type="decision",
-            name="Test Decision",
-            summary="testing typo guard via link",
-            project="wrok",  # distance 2 from "work"
-            decision_status="proposed",
-            today=TODAY,
-        )
-    assert exc_info.value.code == "PROJECT_KEY_TYPO"
-    assert "work" in exc_info.value.reason
+    saved = link_module.link(
+        vault, entity_type="decision", name="Test Decision", summary="A decision for the first project.",
+        project="project-alhpa", decision_status="proposed", today=TODAY,
+    )
+
+    assert "project: project-alpha" in (vault / saved.path).read_text(encoding="utf-8")
 
 
 def test_link_decision_autoregisters_new_project(vault: Path) -> None:

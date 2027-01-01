@@ -58,6 +58,7 @@ from . import (
     save_answer,
     sidecar_store,
     unicode_forms,
+    word_match,
     write_advice,
 )
 from . import capabilities as capabilities_module
@@ -8578,8 +8579,11 @@ class LeaseManager:
                     with (
                         nullcontext() if worker_terminal else write_advice.suspended(),
                         write_advice.unserved() as unserved,
+                        word_match.notes() as words_read,
                     ):
                         leaf_result = command.leaf(*injected, **kwargs)
+                    if words_read and isinstance(leaf_result, dict):
+                        leaf_result["words_read"] = words_read
                     if vocabulary_binding is not None and not _ACTIVE_MUTATION_COMMITTED.get():
                         from . import vocabulary_application
 

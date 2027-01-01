@@ -201,20 +201,6 @@ def test_registered_aliases_resolve_to_the_canonical_key(
     assert _frontmatter(vault, result.path)["source_type"] == "research-report"
 
 
-def test_a_near_miss_kind_is_refused_and_names_its_correction(
-    vault: Path, source_schema: schema_module.SourceSchema
-) -> None:
-    taxonomy = st.core_taxonomy()
-    with pytest.raises(st.TaxonomyTypoError) as exc:
-        taxonomy.resolve_kind("articl")
-    assert exc.value.close_match == "article"
-    # Both ways on are calls that an agent in a chat can send: the known kind, or the save of the new one.
-    assert "Send 'article'" in str(exc.value) and "source-kinds" in str(exc.value)
-    assert ".yaml" not in str(exc.value)
-    with pytest.raises(add_module.AddError):
-        _capture(vault, source_schema, source_type="articl", title="Typo kind")
-
-
 @pytest.mark.parametrize("kind", ["plan", "boat", "lab-article"])
 def test_a_new_kind_that_is_a_word_of_its_own_is_saved(
     vault: Path, source_schema: schema_module.SourceSchema, kind: str
@@ -228,33 +214,26 @@ def test_a_new_kind_that_is_a_word_of_its_own_is_saved(
 
 
 @pytest.mark.parametrize(("typed", "meant"), [
-    ("bok", "book"), ("boko", "book"), ("artcle", "article"), ("artcile", "article"), ("corespondance", "correspondence"),
+    ("artcile", "article"), ("transcirpt", "session"), ("corresponndence", "correspondence"), ("corespondence", "correspondence"),
 ])
-def test_a_slip_in_a_known_kind_is_still_refused(typed: str, meant: str) -> None:
-    with pytest.raises(st.TaxonomyTypoError) as refused:
-        st.core_taxonomy().resolve_kind(typed)
+def test_what_can_only_be_a_slip_of_a_known_kind_is_that_kind(typed: str, meant: str) -> None:
+    read = st.core_taxonomy().resolve_kind(typed)
 
-    assert refused.value.close_match == meant
+    assert (read.key, read.slip_from) == (meant, typed)
 
 
-def test_a_kind_close_to_a_known_one_is_saved_after_the_call_that_its_refusal_names(
-    vault: Path, source_schema: schema_module.SourceSchema
+@pytest.mark.parametrize(("typed", "near"), [
+    ("bok", "book"), ("artcle", "article"), ("articlet", "article"), ("corespondance", "correspondence"),
+])
+def test_any_other_word_near_a_known_kind_is_a_new_kind_that_names_it(
+    vault: Path, source_schema: schema_module.SourceSchema, typed: str, near: str
 ) -> None:
-    """The refusal promises that a distinct kind has a way in, so the call that it names must open it."""
-    from evermatter import commands
-    from evermatter.governance import principal
+    """Defect: the save was refused for the nearness alone, and the caller had to send the same material twice."""
+    assert st.core_taxonomy().resolve_kind(typed).close_match == near
 
-    with pytest.raises(add_module.AddError) as refused:
-        _capture(vault, source_schema, source_type="articlet", title="A small article")
-    assert "source-kinds" in refused.value.reason
-    seen = commands.op_schema_memory(vault, subject="source-kinds", operation="inspect")
-    with principal.request_scope(principal.owner_principal(surface="mcp")):
-        commands.op_schema_memory(
-            vault, subject="source-kinds", operation="save", expected_hash=seen["content_hash"],
-            why="a kind of its own", proposal={"upsert": {"articlet": {"label": "Articlet"}}})
+    result = _capture(vault, source_schema, source_type=typed, title="A small article")
 
-    result = _capture(vault, source_schema, source_type="articlet", title="A small article")
-    assert _frontmatter(vault, result.path)["source_type"] == "articlet"
+    assert _frontmatter(vault, result.path)["source_type"] == typed
 
 
 def test_a_near_miss_domain_warns_instead_of_refusing(
@@ -1385,17 +1364,17 @@ def test_a_near_miss_domain_on_any_capture_tool_warns_naming_the_registered_key_
     # Failure caught: a one-letter slip in a domain either refused the capture or filed it under a
     # second key with no word that a registered key was one letter away.
     _capture(
-        vault, source_schema, source_type="article", domain="kilns", title="Kiln primer",
+        vault, source_schema, source_type="article", domain="metalwork", title="Metalwork primer",
         url="https://example.com/kiln",
     )
-    name, arguments = _domain_calls("kiln")[tool]
+    name, arguments = _domain_calls("metalwerk")[tool]
     before = set(vault.rglob("*.md"))
 
     result = _typed_call(vault, name, arguments, source_schema)
 
-    assert "kiln" in _page_added_by(vault, before)["topics"]
+    assert "metalwerk" in _page_added_by(vault, before)["topics"]
     assert any(
-        "DOMAIN_NEAR_MISS" in warning and "kilns" in warning for warning in result["warnings"]
+        "DOMAIN_NEAR_MISS" in warning and "metalwork" in warning for warning in result["warnings"]
     )
 
 

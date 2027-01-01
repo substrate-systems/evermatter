@@ -13,11 +13,13 @@ added to a leaf needs no change here.
 
 from __future__ import annotations
 
+import functools
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from difflib import get_close_matches
-from typing import Annotated, Any, Literal, get_args
+from types import UnionType
+from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
 from pydantic import (
     BaseModel,
@@ -38,6 +40,7 @@ from . import (
     sensitivity_classes,
     serving_vault,
     vault_skills,
+    word_match,
 )
 from .context_refs import parse_ref
 from .episode_capture import MAX_ABOUT_ENTRIES, MAX_DECIDED, MAX_SUBJECT_CHARS, recap_items
@@ -50,10 +53,37 @@ from .source_taxonomy import MAX_DOMAIN_CHARS
 from .speech_tracks import MAX_TRACKS
 
 
+@functools.cache
+def _closed_words(model: type[BaseModel]) -> Mapping[str, Mapping[str, str]]:
+    """The spellings of each field of a wire model that takes one word of a closed list."""
+
+    def listed(annotation: Any) -> tuple[str, ...]:
+        if get_origin(annotation) is Literal:
+            return tuple(word for word in get_args(annotation) if isinstance(word, str))
+        return tuple(word for part in get_args(annotation) for word in listed(part)
+                     if get_origin(annotation) in (Union, UnionType, Annotated))
+
+    return {name: word_match.known(words) for name, item in model.model_fields.items()
+            if (words := listed(item.annotation))}
+
+
 class Wire(BaseModel):
     """Base of every wire model: unknown fields and loose types are refused, as the server does."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _spell_closed_words(cls, sent: Any) -> Any:
+        """Each word of a closed list as the list spells it, so `Replace Text` is `replace_text`.
+
+        Such a word chooses what the call does, so only another spelling of it counts and never a near word.
+        """
+        if not isinstance(sent, Mapping):
+            return sent
+        words = _closed_words(cls)
+        meant = {name: word_match.same_word(sent[name], listed) for name, listed in words.items() if name in sent}
+        return {**sent, **{name: word for name, word in meant.items() if word is not None}}
 
 
 Detail = Literal["compact", "full"]
