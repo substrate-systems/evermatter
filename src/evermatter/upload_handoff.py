@@ -892,12 +892,13 @@ def send_request_help() -> dict:
     """
     return {
         "topic": SEND_TOPIC,
-        "use": ("Only for a client without the Evermatter skill. Where the skill is installed, use its upload block, which "
-                "also sends a large file in parts."),
+        "use": ("Only for a client without the Evermatter skill. Where the skill is installed, do what it says of a file on a "
+                "disk: its upload block, where it has one, also sends a large file in parts."),
         "request": {
             "method": "POST",
-            "address": "the reply's `send.url`; follow no redirect",
-            "headers": {"Authorization": "the word Bearer, a space and the reply's `send.ticket`"},
+            "address": ("the reply's `send.url`, or for several files that of the file's own ticket in `tickets`; follow no "
+                        "redirect"),
+            "headers": {"Authorization": "the word Bearer, a space and the `send.ticket` beside that address"},
             "body": "multipart/form-data, encoded by the client's own form support, which also writes the header with its boundary",
             "fields": {
                 "file": "the file's bytes, with its file name",
@@ -917,7 +918,7 @@ def send_request_help() -> dict:
             "unclear": ("The file may be saved after no answer, a server error with no `outcome`, an answer that is not JSON or "
                         "has none of these fields, a `save.state` of `unknown`, or the refusal of a ticket that was already "
                         f"used. Send and save nothing yet. Read {file_routes.status_read()} with the upload "
-                        "reply's `diagnostics.status` or `status`. If the reply has neither but has `saves_to`, look for the "
+                        "reply's `diagnostics.status` or `status`, or with the `status` of the file's ticket. If the reply has neither but has `saves_to`, look for the "
                         "file in the memory, and if it is not there say that the outcome is not known. With none of the "
                         "three, the file was only to be held, so it is not saved."),
             "too_large": ("The code TOO_LARGE also comes for a form without its boundary. Check the file's size before you call "
@@ -927,19 +928,15 @@ def send_request_help() -> dict:
                     "way, and say at most how the person can add it."),
         "limits": ("Send each ticket's file once, only to that reply's own address. The ticket is a secret: show it to nobody, "
                    "but a `page` link that a reply gives for the person is theirs. One request usually takes up to 100 MB; "
-                   "`max_bytes` can name the larger limit for parts. Ask for several files one by one, each with a call of its "
-                   "own. A larger file, a reply with `resumable` and an import need the skill's block, and some servers "
+                   "`max_bytes` can name the larger limit for parts. Send several files one at a time. A larger file, a reply with `resumable` and an import need the skill's block, and some servers "
                    "take no larger file: take the reply's next step instead."),
     }
 
 
-#: The end of a send step whose request an app without the skill can make by itself.
-_DESCRIBED = (f"With no such skill but a way to the web, read_instructions(topic='{SEND_TOPIC}') describes the request "
-              "that sends it. An app that can send neither way takes the next step instead.")
-
-#: The same for a batch: the described request takes one file of a call of its own.
-_DESCRIBED_ALONE = ("With no such skill but a way to the web, open the upload of each file with a call of its own: its reply "
-                    "says how to send it. An app that can send neither way takes the next step instead.")
+#: The end of a send step whose request an app without the skill can make by itself, for one file or for each of several.
+_DESCRIBED = ("With no such skill, and if this app can send a file in a web request of its own, "
+              f"read_instructions(topic='{SEND_TOPIC}') describes that request. An app that can send neither way takes the "
+              "next step instead.")
 
 #: Where the packaged block lives, named for an agent that has not loaded the skill: a place to read, never a command.
 _BLOCK_PLACE = "the upload block in the Evermatter skill's upload-block reference; load the skill first if it is not loaded"
@@ -1718,7 +1715,7 @@ def _batch_reply(issued: list[dict], lane: str) -> dict:
                   f"lane and file name that you asked for in this call. A file above one request goes in parts, "
                   f"which the block does by itself. Each upload works on its own: a send that keeps nothing leaves its upload usable for "
                   f"up to {MAX_SENDS} sends; a send that fails after its file arrives uses up only that upload. "
-                  + ("With no shell or no such skill, take the next step instead." if in_parts else _DESCRIBED_ALONE))},
+                  + ("With no shell or no such skill, take the next step instead." if in_parts else _DESCRIBED))},
         way_on,
         *([by_step[0]["save"]] if not in_parts and "save" in by_step[0] else []),
     ]

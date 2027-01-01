@@ -2716,6 +2716,36 @@ def test_four_files_get_four_tickets_and_one_send_step_in_one_call(upload_env, m
     assert set(send) == {"step", "text"} and "4 files" in send["text"]
 
 
+def test_each_ticket_of_several_files_takes_the_described_request(upload_env, monkeypatch, tmp_path):
+    """Defect: the reply for two files sent a client without the skill back to one more call for each file."""
+    from evermatter import upload_handoff, upload_sessions
+
+    files = _files(2)
+    reply = _upload_files(upload_env, monkeypatch, tmp_path, _batch_call(files))
+    [send] = [step for step in reply["next"] if step["step"] == "send"]
+    described = upload_handoff.send_request_help()["request"]
+
+    assert f"topic='{upload_handoff.SEND_TOPIC}'" in send["text"] and "`tickets`" in described["address"]
+    values = {"lane": "source", "hold": "1"}
+
+    async def post(ticket, name, data):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=upload_env[-1])) as http:
+            return await http.post(
+                ticket["send"]["url"], headers={"Authorization": "Bearer " + ticket["send"]["ticket"]},
+                data={key: values.get(key, name) for key in described["fields"] if key != "file"},
+                files={"file": (name, data, "text/plain")})
+
+    for ticket, (name, data) in zip(reply["tickets"], files, strict=True):
+        sent = asyncio.run(post(ticket, name, data))
+        assert sent.status_code == 201 and sent.json()["file"]["file_name"] == name, sent.text
+
+    large = _batch_call(_files(2))
+    large["uploads"][1]["size_bytes"] = upload_sessions.ticket_request_max_bytes() + 1
+    in_parts = _upload_files(upload_env, monkeypatch, tmp_path, large)
+    assert any("resumable" in ticket for ticket in in_parts["tickets"]), in_parts["text"]
+    assert upload_handoff.SEND_TOPIC not in in_parts["text"]
+
+
 def test_a_terminal_status_write_waits_for_a_busy_lock(upload_env, monkeypatch):
     # Catches a committed upload whose terminal status is skipped because the status lock is busy.
     import threading

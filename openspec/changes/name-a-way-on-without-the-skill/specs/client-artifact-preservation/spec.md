@@ -2,7 +2,7 @@
 
 ### Requirement: An upload reply names a way on without the upload block
 
-Every reply that opens an upload SHALL hold, right after its send step, one step for an app that has no shell, no network or no Evermatter skill. The step SHALL say that the file is not kept, and SHALL name a way to keep it that needs none of these. It SHALL hold no command and no script. The reply to a batch SHALL hold the step right after its one send step.
+Every reply that opens an upload SHALL hold, right after its send step, one step for an app that cannot send the file: an app with no shell, no network or no Evermatter skill, unless its send step describes a request that this app can make itself. The step SHALL say that the file is not kept, and SHALL name a way to keep it that needs none of these. It SHALL hold no command and no script. The reply to a batch SHALL hold the step right after its one send step.
 
 #### Scenario: An app with only the connector opens an upload
 

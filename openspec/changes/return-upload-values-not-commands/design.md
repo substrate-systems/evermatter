@@ -26,7 +26,7 @@ This change fixes the verified upload and download cause only.
 
 - A directory may give more reasons than the commands in replies.
 - D8 covers the listed Claude edition's `read_instructions` and `read_page` wording. That this wording caused a refusal is not proven.
-- A connector-only agent with no skill gets no command. Without its own way to the web it has no route for a file on its disk on Cloud until the page in parts ships (D7).
+- A connector-only agent with no skill gets no command. It sends a file on its disk in a request of its own where it can (`send-a-file-with-the-connector-alone`). Else, and for a file above the limit of one request, the person adds the file on their Home page on Cloud, until the page in parts ships (D7).
 
 ## Goals
 
@@ -233,8 +233,8 @@ The uploads owner keeps an installed end-to-end proof. These moves change what t
 
 ## Open questions
 
-Nothing below is decided.
+Questions 1 and 2 are not decided.
 
 1. Does the OpenAI submission admit scripts in skills?
 2. Does claude.ai's default egress reach Cloud?
-3. A bare MCP client with no skill gets only `files` and `page`. Is that enough?
+3. Answered: `files` and `page` are not enough for a bare MCP client with no skill. `send-a-file-with-the-connector-alone` describes the request for a client that can make it, and `name-a-way-on-without-the-skill` names the person's page for the rest.

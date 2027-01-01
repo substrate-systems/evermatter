@@ -2,7 +2,7 @@
 
 ### Requirement: A client without the skill learns the upload request
 
-`read_instructions` with topic `uploads.request` SHALL describe the request that a Source or Evidence ticket for one file in one request takes: its method, its authorization header, its form fields and the meaning of its answers. The send step of a reply that issues such a ticket SHALL name the topic for a client without the skill. A reply for an import, or for a file that goes in parts, SHALL NOT name it.
+`read_instructions` with topic `uploads.request` SHALL describe the request that a Source or Evidence ticket for one file in one request takes: its method, its authorization header, its form fields and the meaning of its answers. The send step of a reply that issues such a ticket SHALL name the topic for a client without the skill. A reply for an import, or for a file whose declared size needs parts, SHALL NOT name it. Where a call declares no size, the topic itself SHALL say what holds for a file above the limit of one request.
 
 #### Scenario: A picture from a client without the skill
 
@@ -16,8 +16,13 @@
 
 #### Scenario: A ticket that was already used
 
-- **WHEN** a send saved its file, its answer was lost, and the client sends the ticket again
-- **THEN** the answer's `outcome` says that the file may have been saved, and the topic sends the client to that sentence and to the status read
+- **WHEN** a send saved its file, its answer was lost, and the client sends the ticket of an upload that has a status again
+- **THEN** the answer's `outcome` says that the file may have been saved, and the topic sends the client to the status read
+
+#### Scenario: A used ticket without a status
+
+- **WHEN** the same happens with an Evidence ticket with a place on Exomem Cloud, whose refusal begins with "Not sent"
+- **THEN** the topic tells the client to look for the file before it passes that sentence on
 
 ### Requirement: The two steps of an upload address different apps
 
@@ -25,23 +30,23 @@ Where a send step names a way to send for an app without the skill, the step rig
 
 #### Scenario: An app with a shell and no skill
 
-- **WHEN** such an app reads the reply of an upload for one file in one request
+- **WHEN** such an app can send a file in a web request of its own, and reads the reply of an upload whose files go in one request each
 - **THEN** the send step leads it to the description of the request
 - **AND** the step after it does not say that this app cannot send the file
 
 ### Requirement: Several files have the same way without the skill
 
-The send step of a batch SHALL tell an app that has no skill and a way to the web to open the upload of each file with a call of its own, whose reply names the topic. A batch with a file that goes in parts SHALL NOT say so.
+The send step of a reply for several files SHALL name the topic for a client without the skill, and the topic SHALL say that each file goes to the address and with the ticket of its own. A reply with a file that goes in parts SHALL NOT name it.
 
-#### Scenario: Two pictures from an app with a shell and no skill
+#### Scenario: Two files from an app with a shell and no skill
 
-- **WHEN** such an app opens an upload for two files in one call
-- **THEN** the send step sends it to one call for each file
+- **WHEN** such an app opens an upload for two files in one call and sends each as the topic describes
+- **THEN** the server takes both files
 - **AND** no step says that this app cannot send the files
 
 ### Requirement: The description sends the person's words to the outcome
 
-The description SHALL name `outcome` as the sentence for the person, for a saved and for a refused file. It SHALL say that no answer, a server error without `outcome` and an answer that is not JSON leave the result unknown until the status read, as does the refusal of a used ticket. For an upload that saves on arrival and has no status, it SHALL call the result unknown and never not saved. It SHALL say that the code `TOO_LARGE` also answers a form without its boundary.
+The description SHALL name `outcome` as the sentence for the person, for a saved and for a refused file, once the result is known. It SHALL say that no answer, a server error without `outcome` and an answer that is not JSON leave the result unknown until the status read, as does the refusal of a used ticket. For an upload that saves on arrival and has no status, it SHALL call the result unknown and never not saved. It SHALL say that the code `TOO_LARGE` also answers a form without its boundary.
 
 #### Scenario: An Evidence upload with a place on Exomem Cloud
 
@@ -60,12 +65,12 @@ The description SHALL name `outcome` as the sentence for the person, for a saved
 
 ### Requirement: The upload request is described as an interface
 
-The description of the upload request SHALL be the same for every caller but for the name of the status read, which SHALL be a tool that the caller's app has. It SHALL name no program or command, and SHALL hold no value of a ticket. It SHALL say that the skill's upload block is the way where the skill is installed.
+The description of the upload request SHALL be the same for every caller but for the name of the status read, which SHALL be a tool that the caller's app has. It SHALL name no program or command, and SHALL hold no value of a ticket. It SHALL say first that a client with the skill does what the skill says of a file on a disk. It SHALL NOT tell a client whose skill has no upload block to send the file.
 
 #### Scenario: An assistant that has the skill reads the topic
 
 - **WHEN** an assistant with the skill reads the topic
-- **THEN** the text's first statement sends it to the skill's upload block
+- **THEN** the text's first statement sends it back to the skill, and to its upload block where it has one
 
 #### Scenario: An app whose tool list has no general read
 

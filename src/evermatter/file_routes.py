@@ -14,8 +14,8 @@ WHEN_FILED = "kept only when the filing reads `done`"
 
 _WHO = "No shell, no network or no Evermatter skill here?"
 _REFUSED = "A send that the client or the person refused is not this case."
-#: The same beside a send step that describes the request: an app with a shell or the web can send the file, so this
-#: step is not for it.
+#: The same beside a send step that describes the request: an app that can make that request sends
+#: the file, so this step is not for it.
 _WHO_DESCRIBED = ("Only if this app can send with neither the skill nor its own web request, and no person or rule refused "
                   "the send.")
 
@@ -123,6 +123,6 @@ def guide(*, home: str | None) -> dict:
             "1. This app holds a file handle: pass it in `files` of save_source, or of save_evidence for proof. "
             f"2. A text file that you have read: pass the whole text unchanged in {_AS_TEXT['source']}, or in "
             f"{_AS_TEXT['evidence']}. "
-            "3. Any other file, where you can reach the web: ask for its upload, and topic `uploads.request` describes the "
-            f"request that sends it. 4. Else: {other}"),
+            "3. Any other file, where no Evermatter skill is installed and this app can send a file in a web request of its "
+            f"own: ask for its upload, and topic `uploads.request` describes that request. 4. Else: {other}"),
     }
