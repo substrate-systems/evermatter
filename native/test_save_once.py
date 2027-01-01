@@ -732,7 +732,7 @@ class Worker:
     replayed: dict[str, str] = {}
 
     def _keep_claim(self, _root: Path, key: str, _stored: str, committed: bool, *, within_window: Any, cancelled: bool = False,
-                    left: bool = False, result: Any = None) -> bool:
+                    left: bool = False, result: Any = None, **_named: Any) -> bool:
         assert not left, "no save of this drill puts a file into the vault"
         self.swept.append((key, committed, cancelled))
         return True
