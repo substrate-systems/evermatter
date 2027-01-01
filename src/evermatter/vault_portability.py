@@ -1374,7 +1374,8 @@ def _with_original_names(snapshots: list[_SourceSnapshot], limits: PortabilityLi
 
     def allowed(path: str) -> bool:
         try:
-            return (len(path.encode("utf-8")) <= limits.max_path_bytes and _normalized_relative_path(path) == path
+            return (path != MANIFEST_NAME and len(path.encode("utf-8")) <= limits.max_path_bytes
+                    and _normalized_relative_path(path) == path
                     and classify_artifact(path).artifact_class is ArtifactClass.CANONICAL)
         except (PortabilityError, ValueError):  # No archive can hold this path.
             return False

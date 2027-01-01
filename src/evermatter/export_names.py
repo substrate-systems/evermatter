@@ -48,22 +48,27 @@ def _mentions(member: Member, wanted: frozenset[str]) -> set[str]:
     return found
 
 
-def _filed(member: Member, allowed: Callable[[str], bool]) -> originals.BinaryBinding | None:
-    """The original that a live page files under a name that the archive may hold, else None."""
+def _filed(member: Member) -> originals.BinaryBinding | None:
+    """The original that a live page files, else None."""
     from .vault import parse_frontmatter
 
     if not member.path.casefold().endswith(".md") or trash_metadata.is_trash_path(member.path):
         return None
     try:
         fields, _body, _marker = parse_frontmatter(member.source.read_text(encoding="utf-8"), custody=True)
-        binary = originals.companion_binding(fields, sidecar_path=member.path)
+        # The page of an original that its owner deleted keeps the name, and the file must not come back.
+        if "original_retirement_meta" in fields:
+            return None
+        return originals.companion_binding(fields, sidecar_path=member.path)
     except (ValueError, RecursionError):  # A page that cannot be read names no file, so the stored object stays.
         return None
-    if binary is None or trash_metadata.is_trash_path(binary.path) or not allowed(binary.path):
-        return None
-    # A page that names the access file must not add rules to the exported copy.
+
+
+def _placeable(path: str, allowed: Callable[[str], bool]) -> bool:
+    """Whether an original may be written at `path`. One that is named as the access file would add rules."""
     rules = vault_name_key(access.ACCESS_FILENAME)
-    return None if any(vault_name_key(part) == rules for part in PurePosixPath(binary.path).parts) else binary
+    return (not trash_metadata.is_trash_path(path) and allowed(path)
+            and not any(vault_name_key(part) == rules for part in PurePosixPath(path).parts))
 
 
 def _prefixes(path: str) -> Iterator[str]:
@@ -98,7 +103,8 @@ def named(members: Iterable[Member], *, others: Iterable[str], allowed: Callable
 
     An object that is absent from the result keeps its storage path. It keeps that path beside its names when any
     member that holds its checksum is not a page that got its name: a page in Trash, a page moved without its
-    original, a page that cannot be read, or a name that does not fit. `others` are the archive's paths that are not
+    original, a page that cannot be read, or a name that does not fit. A live page that files another original is
+    no such member. `others` are the archive's paths that are not
     staged. Extra copies stay inside the spare files and bytes; an object that would pass them keeps its storage path.
     """
     listed = list(members)
@@ -109,12 +115,15 @@ def named(members: Iterable[Member], *, others: Iterable[str], allowed: Callable
         return {}
     taken = _Taken([*(member.path for member in listed), *others])
     filings = {digest: _Filings() for digest in pooled}
+    wanted = frozenset(pooled)
     for member in listed:
         if original_pool.is_canonical_member(member.path):
             continue
-        for digest in sorted(_mentions(member, frozenset(pooled))):
-            binary = _filed(member, allowed)
-            if (binary is None or binary.sha256 != digest or binary.size != pooled[digest].size
+        for digest in sorted(_mentions(member, wanted)):
+            binary = _filed(member)
+            if binary is not None and binary.sha256 != digest:
+                continue  # The page files another original and only refers to this one, as a video's frame does.
+            if (binary is None or binary.size != pooled[digest].size or not _placeable(binary.path, allowed)
                     or not taken.fits(binary.path)):
                 filings[digest].unnamed = True
                 continue

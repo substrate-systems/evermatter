@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO
 
-from . import cloud_import, originals, vault_portability
+from . import cloud_import, original_pool, originals, vault_portability
 from .cloud_export import (
     EXPORT_FAILED,
     EXPORT_MEDIA_UNREACHABLE,
@@ -219,7 +219,16 @@ def _pause_drained(vault: Path, export_dir: Path, drained, *, export_id: str, ce
     # this claim's files: `os.sync` would wait on every filesystem the host mounts.
     cloud_import.flush_to_disk(export_dir)
     _sync_directory(staging)
-    return PauseResult(len(members), member_bytes, len(evicted), sum(entry["size"] for entry in evicted), planned)
+    return PauseResult(len(members), member_bytes, len(evicted), sum(entry["size"] for entry in evicted),
+                       min(planned + _naming_room(members), max_bytes))
+
+
+def _naming_room(members: list[list]) -> int:
+    """Room for a second copy of each shared original, which the pack may need beside its name (`export_names`)."""
+    shared = [size for path, size, _class in members if original_pool.is_canonical_member(path)]
+    # A name is shorter than its page's path. The names count twice: one replaces a shorter storage path.
+    longest = max((len(path.encode("utf-8")) for path, _size, _class in members), default=0)
+    return sum(shared) + 2 * len(shared) * (MEMBER_OVERHEAD_BYTES + 3 * longest)
 
 
 class _PrefixSink:

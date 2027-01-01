@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -20,6 +21,8 @@ from evermatter import (
     recover_from_trash,
     vault_portability,
 )
+from tests.test_cloud_export import CELL
+from tests.test_cloud_export_steps import PLENTY, _owner
 from tests.test_pooled_export_fixity import _filed, _pause_and_pack, _pool
 from tests.test_pooled_move_trash import _filing
 
@@ -124,6 +127,25 @@ def test_an_original_that_cannot_be_named_keeps_its_stored_object(vault, tmp_pat
     assert _holders(files) == {_shared(vault)}
 
 
+def test_the_size_that_the_pause_plans_leaves_room_for_second_copies(vault, tmp_path_factory, monkeypatch) -> None:
+    """The Cloud runs the pack with the planned size as its limit, so a plan without room names nothing twice."""
+    data = RECORDING * 20_000
+    paths = [_filed(vault, category, data) for category in ("harbour", "lighthouse")]
+    for path in paths:
+        _pool(vault, monkeypatch, path)
+    staging, export_id = tmp_path_factory.mktemp("staging"), str(uuid.uuid4())
+    with _owner():
+        paused = cloud_export_steps.pause(vault, staging, export_id=export_id, cell_id=CELL, media_mode=None,
+                                          max_bytes=PLENTY)
+        cloud_export_steps.pack(vault, staging, export_id=export_id, cell_id=CELL, part_bytes=64 * 1024**2,
+                                max_parts=10, max_bytes=paused.planned_bytes)
+
+    spool = staging / cloud_export_steps.EXPORT_DIR / cloud_export_steps.SPOOL_NAME
+    with zipfile.ZipFile(spool / "part-00001") as archive:
+        assert {path.relative_to(vault).as_posix() for path in paths} <= set(archive.namelist())
+    assert (spool / "part-00001").stat().st_size <= paused.planned_bytes
+
+
 def test_damaged_bytes_never_get_the_name_of_the_original(vault, tmp_path_factory, monkeypatch) -> None:
     path = _filed(vault, "harbour", RECORDING)
     _pool(vault, monkeypatch, path)
@@ -144,19 +166,43 @@ def _member(root: Path, path: str, data: bytes) -> export_names.Member:
     return export_names.Member(path, source, len(data), hashlib.sha256(data).hexdigest())
 
 
+def _page(root: Path, logical: str, digest: str = DIGEST, extra: str = "") -> export_names.Member:
+    return _member(root, f"{logical}.md", (
+        f"---\nevidence_file: {logical}\nbinary_sha256: {digest}\nbinary_size: {len(RECORDING)}\n{extra}---\n").encode())
+
+
+def _named(members, *, spare_files: int = 9, spare_bytes: int = 1 << 30) -> dict[str, tuple[str, ...]]:
+    return export_names.named(members, others=(), allowed=lambda _path: True,
+                              spare_files=spare_files, spare_bytes=spare_bytes)
+
+
+STORED = f"Knowledge Base/_Originals/sha256/{DIGEST[:2]}/{DIGEST}.blob"
+LIVE = "Knowledge Base/Evidence/a.txt"
+
+
 @pytest.mark.parametrize(("spare_files", "spare_bytes", "is_named"), [(1, len(RECORDING), True), (0, 1 << 30, False),
                                                                     (9, len(RECORDING) - 1, False)])
 def test_second_names_never_push_an_export_over_its_limits(tmp_path, spare_files, spare_bytes, is_named) -> None:
-    members = [_member(tmp_path, f"Knowledge Base/_Originals/sha256/{DIGEST[:2]}/{DIGEST}.blob", RECORDING)]
-    for name in ("a", "b"):
-        logical = f"Knowledge Base/Evidence/{name}.txt"
-        members.append(_member(tmp_path, f"{logical}.md", (
-            f"---\nevidence_file: {logical}\nbinary_sha256: {DIGEST}\nbinary_size: {len(RECORDING)}\n---\n").encode()))
+    members = [_member(tmp_path, STORED, RECORDING), _page(tmp_path, LIVE),
+               _page(tmp_path, "Knowledge Base/Evidence/b.txt")]
 
-    found = export_names.named(members, others=(), allowed=lambda _path: True,
-                               spare_files=spare_files, spare_bytes=spare_bytes)
+    assert bool(_named(members, spare_files=spare_files, spare_bytes=spare_bytes)) is is_named
 
-    assert bool(found) is is_named
+
+def test_a_deleted_original_does_not_come_back_under_its_name(tmp_path) -> None:
+    """The page of a deleted original still names it, and a file at that path would count as restored."""
+    members = [_member(tmp_path, STORED, RECORDING), _page(tmp_path, LIVE), _page(
+        tmp_path, "Knowledge Base/Evidence/deleted.txt", extra="original_retirement_meta: a.json\n")]
+
+    assert _named(members) == {STORED: (LIVE, STORED)}
+
+
+def test_a_page_of_another_original_that_refers_to_this_one_costs_no_second_copy(tmp_path) -> None:
+    """Each page of a video's frames holds the video's checksum."""
+    members = [_member(tmp_path, STORED, RECORDING), _page(tmp_path, LIVE), _page(
+        tmp_path, "Knowledge Base/Evidence/frame.png", digest="b" * 64, extra=f"parent_sha256: {DIGEST}\n")]
+
+    assert _named(members, spare_files=0, spare_bytes=0) == {STORED: (LIVE,)}
 
 
 @pytest.mark.parametrize("offset", [0, 1, 63, 64, 65])
