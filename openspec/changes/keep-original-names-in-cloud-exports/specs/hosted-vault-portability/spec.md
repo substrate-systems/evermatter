@@ -2,9 +2,7 @@
 
 ### Requirement: A Cloud export gives shared originals their own file names
 
-A Cloud export SHALL write each original that shared storage holds at the path that its page names, byte-identical, once for each page outside Trash that files it. It SHALL then omit the object at its storage path. An object that no page files, that a page under Trash files, whose bytes differ from a filing's binding, or whose name cannot be placed without a collision SHALL stay in the archive at its storage path. When one of several filings of an object cannot be placed, the export SHALL keep the object at its storage path for all of them. The archive SHALL keep the format marker of shared storage.
-
-Repeated names SHALL NOT fail an export. When they alone would pass the archive's size limit, the export SHALL keep the storage paths.
+A Cloud export SHALL write each original that shared storage holds at the path that its page names, byte-identical, once for each page outside Trash that files it. It SHALL then omit the object at its storage path. The archive SHALL keep the format marker of shared storage.
 
 #### Scenario: A person exports a memory with a stored PDF
 
@@ -17,12 +15,16 @@ Repeated names SHALL NOT fail an export. When they alone would pass the archive'
 - **WHEN** two pages outside Trash file identical bytes under two names
 - **THEN** the archive contains both names, each byte-identical
 
-#### Scenario: An object cannot be named
-
-- **WHEN** shared storage holds an object that only a page under Trash files
-- **THEN** the archive contains that object at its storage path
-
 #### Scenario: The archive is restored
 
 - **WHEN** an export with named originals is restored
 - **THEN** every page opens its original, and a new file goes to shared storage
+
+### Requirement: An export keeps every shared object that it cannot name
+
+An object SHALL stay in the archive at its storage path when no page files it, a page under Trash files it, its bytes differ from a filing's binding, or a filing's name cannot be placed without a collision. This SHALL hold for all filings of the object together. When repeated names alone would pass the archive's size limit, the export SHALL keep the storage paths instead of failing.
+
+#### Scenario: An object cannot be named
+
+- **WHEN** shared storage holds an object that only a page under Trash files
+- **THEN** the archive contains that object at its storage path
