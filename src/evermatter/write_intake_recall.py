@@ -46,6 +46,8 @@ SHORT = len(LEVELS)
 #: No count of saves: beside an answer, where the conversation was told already, or where the size holds nothing beside
 #: one. Only the lines about wrong saves stay.
 GONE = SHORT + 1
+#: Not even those lines: for a size that holds nothing beside them.
+NOTHING = GONE + 1
 
 _LANDED = "Saved, but its follow-up failed."
 #: The unknown block as a reply carries it: `render_unsettled_writes` takes the sentence for the person out of it.
@@ -117,12 +119,14 @@ class RecallNotices:
             save.ref for save in self.counts.named)
 
     def _notice(self, level: int, *, released: bool = True) -> str | None:
+        if level == NOTHING:
+            return None
         wrong = self.wrong.lines if released else self.wrong.without_names
         return "\n".join([*wrong, *filter(None, [self._counted(level, released=released)])]) or None
 
     def _counted(self, level: int, *, released: bool = True) -> str | None:
         """The notice without the lines about wrong saves, which name none of the block's saves."""
-        if self.counts is None or level == GONE:
+        if self.counts is None or level >= GONE:
             return None
         if level == SHORT:
             return self._short_notice(released)
@@ -153,7 +157,7 @@ class RecallNotices:
         return "\n".join(said) or None
 
     def _block(self, level: int) -> dict[str, Any] | None:
-        if self.block is None or level == GONE:
+        if self.block is None or level >= GONE:
             return None
         notice = self._counted(level)
         if level == SHORT:
@@ -164,7 +168,7 @@ class RecallNotices:
 
     def _add(self, reply: Mapping[str, Any], level: int, *, released: bool) -> dict[str, Any]:
         """`reply` as it is sent with this form, or with what is left of it when the last login check withholds it."""
-        if self.block is not None and level != GONE:
+        if self.block is not None and level < GONE:
             reply = write_intake.render_unsettled_writes(self._block(level) if released else None, reply)
         return write_intake_notice.with_save_notice(reply, self._notice(level, released=released))
 

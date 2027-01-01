@@ -6,7 +6,10 @@ alone, and only where the chosen parts are longer than the size that the caller 
 Each part then gives way by the reason for which it is there, the weakest reason first, and within one reason the part
 that was found last. A part becomes its one line before any stronger part does, and lines leave only after that. The
 order does not depend on the size, so a larger size never holds less than a smaller one. The first find and the saving
-policy never leave. A recall never refuses for lack of room: a size that holds not even these gets a longer reply.
+policy outlive every other part. Where a size does not hold them either, `_Folding.last` takes them in a fixed order too,
+so that a reply is never longer than its caller asked and a recall never refuses for lack of room.
+
+Every fold has a known size, so the replies that cannot fit yet are counted and not written (`_Folding.replies`).
 """
 
 from __future__ import annotations
@@ -121,7 +124,7 @@ class Fitted(NamedTuple):
     """A reply within its size, and the released packet less what the reply left out.
 
     `packet` is what the delivery records read, so that nothing cut counts as delivered. `cut` names each block that
-    the reply holds in part or not at all. `shortened` says that the reply is not the released one, also where only its
+    the reply holds in part or not at all. `bare` says that not even the saving policy found room. `shortened` says that the reply is not the released one, also where only its
     words are shorter or only names of lists left it, which `cut` does not tell.
     """
 
@@ -129,6 +132,7 @@ class Fitted(NamedTuple):
     reply: dict[str, Any]
     cut: tuple[str, ...] = ()
     shortened: bool = False
+    bare: bool = False
 
 
 def text_chars(reply: Any, most: float = math.inf) -> int:
@@ -158,7 +162,7 @@ def fit(
 
     `opens` finds the leads whose `ref` opens their page, and a reply that fits never asks. `grows` says whether the
     caller could ask for more characters, and `policy_in_full` whether this call in full detail returns the saving
-    policy. Where not even the first find and the policy fit, the reply is longer than `limit`.
+    policy. The shortest reply is a summary and a next step of some 200 characters, whatever the packet holds.
     """
     # The short words lose nothing, so they come before any fold, and a reply that they make fit was not cut.
     for form in (packet, _worded(packet)):
@@ -168,7 +172,7 @@ def fit(
     # The names of lists are the first to go, before a limit, a row or a lead. They return where the room is left.
     bare = recall_summary.without_lists(packet)
     work = _Folding(bare, reply, dict(appended), opens=opens(), grows=grows, policy_in_full=policy_in_full)
-    for best in work.replies():
+    for best in work.replies(limit):
         if text_chars(best.reply, limit) <= limit:
             break
     if bare is not packet:
@@ -194,6 +198,16 @@ class _Part(NamedTuple):
     held: bool = False
 
 
+#: How many characters the words of a reply about its own cut can save beyond what its folded parts save: the rule on
+#: reminders, the advice on a list of skills, a next step that a shorter one replaces. A reply within this many characters
+#: of the size is written, to know its length.
+_WORDS_SAVE = 1200
+#: The steps after every fold, the first being the short words of the status (`_Folding.last`).
+_SHORT, _NO_LISTS, _ONE_LIMIT, _NO_POLICY, _NO_TOKEN, _FIND_ALONE, _BARE = range(1, 8)
+#: What a reply still holds beside its first find in the step `_FIND_ALONE`.
+_AT_LAST = ("user_summary", "limits", "next_action", "intent_resolution", "abstained")  # nosemgrep: ep-word-set -- closed wire fields of the activation reply.
+
+
 class _Folding:
     """The replies of one packet, each with one fold more than the one before."""
 
@@ -213,15 +227,31 @@ class _Folding:
             self.parts[self.parts.index(first)] = first._replace(rank=0, leaves=False)
         #: How far each part is folded: 0 for whole, then its shorter forms, then `_gone`.
         self.at: dict[tuple[str, str, int], int] = {}
-        self.short = False
+        self.first = first
+        #: How many steps after every fold this reply takes.
+        self.last = 0
 
-    def replies(self) -> Iterator[Fitted]:
-        yield self._compose()
+    @property
+    def short(self) -> bool:
+        return self.last >= _SHORT
+
+    def replies(self, limit: float = math.inf) -> Iterator[Fitted]:
+        """Each reply from the whole one to the shortest, less those that are surely longer than `limit`.
+
+        A skipped reply is one whose parts alone are too long by more than the words around them can save. So the first
+        reply that fits does not depend on what was skipped, and a larger size never stops later than a smaller one.
+        """
+        best = self._compose()
+        yield best
+        size = text_chars(best.reply) if limit < math.inf else 0
         for part, level in self._folds():
+            size -= _sent_chars(part, self.packet, self._level(part)) - _sent_chars(part, self.packet, level)
             self.at[part[:3]] = level
+            if size <= limit + _WORDS_SAVE:
+                yield self._compose()
+        for step in range(_SHORT, _BARE + 1):
+            self.last = step
             yield self._compose()
-        self.short = True
-        yield self._compose()
 
     def _folds(self) -> Iterator[tuple[_Part, int]]:
         """Each fold in its order. Nothing here depends on the size, or a larger reply could hold less."""
@@ -262,16 +292,44 @@ class _Folding:
             if kept is not None or value is None:
                 trimmed[name] = kept
         appended = {key: value for key, value in self.appended.items() if not (key == "update_notice" and self.short)}
+        if self.last >= _NO_LISTS:
+            self._leave(trimmed, cut)
         # The policy is no part of memory: `omitted` names it, and the token leaves the rest of it owed.
         recall_choice.unattest(trimmed, cut)
         if self.short or set(cut) - {_POLICY}:
             self._say(trimmed, cut)
-        if self._hides_rules():
+        if self.last < _ONE_LIMIT and self._hides_rules():
             trimmed["limits"] = [*(trimmed.get("limits") or ()), _LIMIT_RULES]
         named = {OMITTED: cut} if cut else {}
+        if self.last == _BARE:
+            named, appended = {}, {}
         # The short words stand in the reply alone: the delivery records read each line's own reference, and each lead's path.
         return Fitted(trimmed, recall_summary.project(_worded(trimmed, self.opens)) | named | appended, tuple(cut),
-                      shortened=True)
+                      shortened=True, bare=self.last >= _NO_POLICY)
+
+    def _leave(self, trimmed: dict[str, Any], cut: list[str]) -> None:
+        """Take out what leaves only where every part is folded and the reply is still too long.
+
+        First the lines that only name lists, then the policy with its exceptions, then the token with what its holder
+        would not get again, then all but the first find, and that one last. What left the token is owed to the next reply.
+        """
+        gone = {recall_choice.NOT_SHOWN}
+        if not any((trimmed.get("skills") or {}).get(key) for key in ("items", "turn_items")):
+            gone.add("skills")
+        if self.last >= _NO_POLICY:
+            gone |= {_POLICY, "capture_scopes"}
+        if self.last >= _NO_TOKEN:
+            gone |= {"continuity", "later_turns"}
+        if self.last >= _FIND_ALONE:
+            held = self.first.block if self.first is not None and self.last == _FIND_ALONE else None
+            gone |= {name for name in trimmed if name not in _AT_LAST and name != held}
+        if self.last == _BARE:
+            gone |= {"intent_resolution", "abstained"}
+        for name in gone:
+            if name in trimmed:
+                del trimmed[name]
+                if name not in _STATUS and name not in cut:
+                    cut.append(name)
 
     # ------------------------------------------------------------------- what is left of a block
 
@@ -430,6 +488,8 @@ class _Folding:
             asked = [sentence for sentence in said if "query_records" in sentence]
             named = [sentence for sentence in asked if not sentence.startswith(_INCOMPLETE_ROWS)]
             limits = [_SHORT_LIMIT if rows or named == asked else _SHORT_LIMIT_ROWS, *older, *self._missing(), *rows, *named]
+            if self.last >= _ONE_LIMIT:
+                limits = [_SHORT_LIMIT_ROWS if rows or asked else _SHORT_LIMIT]
         else:
             lined = any(part.key in _LISTS.get(part.block, ("",)) and part.block not in (*_ROWS, _PROFILES) and part.shorter
                         and self._level(part) and not self._is_gone(part) for part in self.parts)
@@ -442,6 +502,11 @@ class _Folding:
                        for sentence in said if not sentence.startswith(covered)]
         trimmed["user_summary"] = f"{summary} {_SAYS_CUT}".strip() + f" {suffix}"
         trimmed["limits"] = limits
+        if self.last == _BARE:
+            trimmed["user_summary"] = f"{summary if leads else ''} {_SAYS_CUT}".strip()
+            del trimmed["limits"]
+            trimmed["next_action"] = self._move({**trimmed, "next_action": {}})
+            return
         if entry := self._unread(trimmed):
             args = {"action": "find_title", "title": entry["matched"]["title"], "collection": entry["collection"]["ref"]}
             from .records_digest import Cut
@@ -563,6 +628,26 @@ def _agenda_parts(block: Mapping[str, Any]) -> list[_Part]:
     for place, row in enumerate((agreed.get("rows") if isinstance(agreed, Mapping) else None) or ()):
         parts.append(_Part("agenda", agenda.AGREED_UNDATED, place, recall_choice.rank(row, "due"), _line(row)))
     return parts
+
+
+def _sent_chars(part: _Part, packet: Mapping[str, Any], level: int) -> int:
+    """Characters that a part takes in the reply at one level of its folding, with the comma after it."""
+    name, key = part.block, part.key
+    block = packet[name]
+    if level > len(part.shorter):
+        return 0
+    if level:
+        form = part.shorter[level - 1]
+    elif key == "":
+        form = block[part.place] if isinstance(block, list) else block
+    elif name == "agenda" and key == agenda.AGREED_UNDATED:
+        form = block[key]["rows"][part.place]
+    else:
+        form = block[key][part.place] if key in _LISTS.get(name, _AGENDA_LISTS if name == "agenda" else ()) else block[key]
+    if key in _LISTS.get(name, ()) and name not in _ROWS:
+        sent = recall_summary.project(_worded({name: {key: [form]}})).get(name) or {}
+        return _chars(sent.get(key)) - 1  # the two brackets of its list, less one comma
+    return _chars(form) + 1
 
 
 def _chars(value: Any) -> int:

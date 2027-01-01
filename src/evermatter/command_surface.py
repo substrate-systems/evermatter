@@ -2217,14 +2217,20 @@ def fitted_recall(
         # One sentence in a cut reply: the notices take no room from what the message reached.
         form = write_intake_recall.SHORT
         fitted = within(size_left - notices.room(form))
-    reply = fitted.reply
-    if form != write_intake_recall.GONE and recall_fit.text_chars(reply) + notices.room(form) > size_left:
-        # Nothing is left to fold, and a notice never makes a reply longer that is too long already. The caller's token
-        # then does not say that it was told.
+    def over() -> bool:
+        return recall_fit.text_chars(fitted.reply) + notices.room(form) > size_left
+
+    if form != write_intake_recall.GONE and (fitted.bare or over()):
+        # The saving policy outlives a count of saves. The caller's token then does not say that it was told.
         form = write_intake_recall.GONE
-        for each in (fitted.packet, reply):
-            if each.get("continuity"):
-                each["continuity"] = working_set_runtime.without_attestations(each["continuity"], (_SAVES_TOLD,))
+        if released.get("continuity"):
+            released["continuity"] = working_set_runtime.without_attestations(released["continuity"], (_SAVES_TOLD,))
+        fitted = within(size_left - notices.room(form))
+    if over():
+        # The size holds the shortest reply alone, and not the line on a wrong save beside it.
+        form = write_intake_recall.NOTHING
+        fitted = within(size_left)
+    reply = fitted.reply
     for part in fitted.cut:
         metrics.inc_counter("evermatter_recall_folds_total", {"part": part})
     owed.record(fitted.packet, reply)
