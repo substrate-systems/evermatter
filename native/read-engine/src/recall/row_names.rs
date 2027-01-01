@@ -178,7 +178,7 @@ fn unchanged(store: &Connection, id: &str, read: &State, now: &State) -> rusqlit
 
 fn fold_name(text: &str) -> Result<String, Reason> {
     let stripped = text.replace(|c: char| APOSTROPHES.contains(c), "");
-    let folded = fold::label_key(&stripped).ok_or(Reason::NotPorted)?;
+    let folded = fold::nfkc(&stripped).map(|normal| crate::search::fold_case(&normal)).ok_or(Reason::NotPorted)?;
     Ok(folded
         .nfd()
         .filter(|c| canonical_combining_class(*c) == 0)

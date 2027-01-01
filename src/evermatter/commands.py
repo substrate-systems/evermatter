@@ -196,6 +196,7 @@ from . import retrieval_explain as retrieval_explain_module
 from . import review_context as review_context_module
 from . import review_ids as review_ids_module
 from . import review_state as review_state_module
+from . import save_findings as save_findings_module
 from . import semantic_authoring as semantic_authoring_module
 from . import semantic_contract as semantic_contract_module
 from . import semantic_kinds as semantic_kinds_module
@@ -14627,7 +14628,8 @@ def op_review_memory(
             vocabulary takes open or all.
         ref: `evermatter://review/<id>` for item mode (upkeep refs revalidate one
             item) or `evermatter://write-advisory-result/<id>` for
-            write-advisory-result, or `evermatter://queued-write/<id>` for queued-write; for a vocabulary relation question, a current
+            write-advisory-result, or `evermatter://queued-write/<id>` for queued-write, which also reads
+            `evermatter://save-check/<id>`, a save that its check found wrong; for a vocabulary relation question, a current
             relation-queue candidate ref alongside its source path.
         family: Vocabulary family for a meaning question; an edge needs
             `relation-type/v1` and the candidate `ref`. Creates only a review
@@ -14759,6 +14761,10 @@ def op_review_memory(
                 "queued saves are visible to the vault owner only",
                 "Ask the owner to check the save, or read the page once it is saved.",
             )
+        if save_findings_module.names_one(ref):
+            from . import save_findings_review
+
+            return save_findings_review.read(vault_root, ref)
         return write_intake.read(vault_root, ref=ref, limit=limit, principal=principal, continuation=continuation)
     if mode == "procedure_approvals":
         return procedure_approval_operation_module.listing(vault_root, limit)
@@ -15387,8 +15393,8 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
     from . import write_intake
     from .cli_ops import OpError
 
-    if isinstance(item_id, str) and context_refs.parse_ref(item_id, write_intake.NAMESPACE):
-        return arguments  # a kept save is on no review queue; the leaf takes its decision itself
+    if context_refs.parse_ref(item_id, write_intake.NAMESPACE) or save_findings_module.names_one(item_id):
+        return arguments  # a kept save or one that its check found wrong is on no review queue; the leaf takes its decision itself
     if context_refs.parse_ref(item_id, attention_module.HOLD_REVIEW_NAMESPACE) is not None:
         # A hold can be on a later page. The keyed triage path rechecks both the reference and its signal.
         ref, sep, version = item_id.rpartition("#")
@@ -15468,7 +15474,7 @@ def op_triage_memory(
         raise ValueError("INVALID_REVIEW_ACTION: overrides is only supported by redeem-save")
     named = item_id if item_id is not None else ref
     if str(action or "").strip().lower() in get_args(write_intake_settle.Decision) and (
-        context_refs.parse_ref(named, write_intake.NAMESPACE) if isinstance(named, str) else None
+        context_refs.parse_ref(named, write_intake.NAMESPACE) or save_findings_module.names_one(named)
     ):
         # Landed and superseded settle here. The person confirms dismissal and not-landed separately.
         others = (until, expected_fingerprint, source_path, decision)
@@ -15975,20 +15981,25 @@ def op_connect_memory(
             else None
         )
         registry = admitted or relation_registry_module.load_registry(vault_root)
+        uncounted: list[str] = []
         observations = memory_schema_module.indexed_relation_observations(
             vault_root,
             limit=limit,
             offset=observation_offset,
+            unavailable_out=uncounted,
         )
         result = relation_vocabulary_module.resolve_relation(
             registry,
             query=query,
             requested_relation=requested_relation,
             limit=limit,
-            observations=observations if observations is not None else (),
+            observations=observations,
             continuation=continuation,
         )
         result["recurrence_available"] = observations is not None
+        result["evidence_availability"] = vocabulary_evidence_module.counts_availability(
+            observations, uncounted
+        )
         if not egress_module.caller_restricted(vault_root):
             # No page was looked up for these two, so a restricted caller, whose answer leaves out a withheld page's
             # path and keeps an absent one's, does not get them back.
@@ -17713,12 +17724,14 @@ def op_schema_memory(
             _, observation_offset = relation_vocabulary_module.continuation_offsets(
                 continuation
             )
+            uncounted: list[str] = []
             observations = memory_schema_module.indexed_relation_observations(
                 vault_root,
                 date_from=date_from,
                 date_to=date_to,
                 limit=limit,
                 offset=observation_offset,
+                unavailable_out=uncounted,
             )
             registry = relation_registry_module.load_registry(vault_root)
             result = relation_vocabulary_module.propose_relation(
@@ -17739,7 +17752,7 @@ def op_schema_memory(
                 behaviours=proposal.get("behaviours"),
                 query=proposal.get("query"),
                 limit=limit,
-                observations=observations if observations is not None else (),
+                observations=observations,
                 continuation=continuation,
             )
             # The entity types an endpoint names are vault data, so the vault checks them.
@@ -17756,6 +17769,9 @@ def op_schema_memory(
                 "valid": not result["findings"],
                 "content_hash": result["expected_hash"],
                 "recurrence_available": observations is not None,
+                "evidence_availability": vocabulary_evidence_module.counts_availability(
+                    observations, uncounted
+                ),
                 "date_scope": {"date_from": date_from, "date_to": date_to},
                 **result,
             }
@@ -19226,7 +19242,7 @@ def op_record_memory(
     # batches commit later, outside this call, so the write log does not attribute them (method-use-evidence spec).
     committed = isinstance(result, dict) and (result.get("outcome") == "committed" or result.get("committed") is True)
     if action in _record_writes() and committed:
-        _log_record_write(vault_root, collection)
+        _log_record_write(vault_root, collection, result.get("collection_id"))
     return result
 
 
@@ -19237,18 +19253,30 @@ def _record_writes() -> frozenset[str]:
     return frozenset(entry.action for entry in operation_entries.RECORDS.entries if entry.effect == "write")
 
 
-def _log_record_write(vault_root: Path, collection: str | None) -> None:
-    """Log a committed item write under its collection's manifest path, as a page write logs its page. Best effort."""
-    from . import structured_collections
+def _log_record_write(vault_root: Path, collection: str | None, committed: str | None) -> None:
+    """Log a committed item write under its collection's manifest path, as a page write logs its page. Best effort.
 
+    ``committed`` is the collection id that the write's own answer names.
+    """
+    from . import structured_collections
+    from .collection_store import preview
+
+    if not collection:
+        return
     try:
+        # The store that took the write names the path of its collection, so nothing proves the ownership of every
+        # collection again after the commit.
+        writer = preview.bound_writer(vault_root)
+        row = writer.connection.execute(
+            "SELECT manifest_path FROM collections WHERE collection_id = ?", (committed,),
+        ).fetchone() if writer is not None and committed else None
         # The write was authorized and committed; naming its manifest for the local log discloses nothing new, so
         # this lookup issues no disclosure receipt of its own.
-        path = structured_collections.resolve_collection(
+        path = row[0] if row is not None else structured_collections.resolve_collection(
             vault_root, collection, authorize_path=lambda _relative: True,
-        ).path if collection else None
+        ).path
     except Exception:  # noqa: BLE001 - the log is best effort and never touches the committed write
-        path = None
+        return
     if path:
         query_log.log_write_call(tool="record_memory", written_path=path, cited_sources=[])
 

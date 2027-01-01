@@ -24,17 +24,17 @@ logger = logging.getLogger(__name__)
 _ID, _TITLE = "IdOfTheCollection", "TitleOfTheCollection"
 
 
-def state(vault_root: Path) -> dict[str, Any] | None:
+def state(vault_root: Path, listing: artifact_census.VaultListing | None = None) -> dict[str, Any] | None:
     """None where only Python can make the collection: no store that this process serves, a fence that is not enrolled,
     or a vault that cannot be read whole."""
     try:
-        return _state(Path(vault_root).resolve())
+        return _state(Path(vault_root).resolve(), listing)
     except Exception:  # noqa: BLE001 - Python makes the save then, and gives the caller its own refusal
         logger.debug("a new collection's state could not be read", exc_info=True)
         return None
 
 
-def _state(root: Path) -> dict[str, Any] | None:
+def _state(root: Path, listing: artifact_census.VaultListing | None) -> dict[str, Any] | None:
     if not _is_served(root):
         return None
     marker, proof = authority.read_marker(root), ownership.current(root)
@@ -44,7 +44,7 @@ def _state(root: Path) -> dict[str, Any] | None:
     connector_boundary.require_create(root, f"{before}{_TITLE}{after}")
     unreadable: list[Any] = []
     files = collections.discover_file_manifests(
-        root, proof, lambda path: True, unreadable, listing=artifact_census.vault_listing(root))
+        root, proof, lambda path: True, unreadable, listing=listing)
     if unreadable:
         return None
     since = dt.datetime.now(dt.UTC) - automatic_collection.WINDOW

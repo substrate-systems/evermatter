@@ -7,14 +7,19 @@ a save lost, made twice, or answered as unknown although the store can prove it.
 
 from __future__ import annotations
 
+import hashlib
+import io
+import json
 import sqlite3
 import time
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from hard_kill import KILLED
+from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_store_second_writer import (  # noqa: F401
     Process,
     _note,
@@ -23,18 +28,35 @@ from test_store_second_writer import (  # noqa: F401
     serve,
     template,
 )
+from test_vault_store_migration import build_indexes, vault  # noqa: F401
+from test_vault_store_read_write import stored, writer  # noqa: F401
+from test_vault_store_write_path import served  # noqa: F401
+from test_write_intake_notice import _notice_for
 
 from evermatter import (
+    client_artifacts,
+    commands,
+    held_fs,
+    held_uploads,
     mutation_terminal,
+    save_audit,
     save_door,
+    save_place,
     save_protocol,
+    save_route,
     save_settle,
+    upload_stage,
     write_intake,
     write_intake_kept,
+    write_intake_sweep,
     writer_lease,
 )
 from evermatter.cli_ops import OpError
-from evermatter.collection_store import preview, runtime
+from evermatter.collection_store import connection, preview, runtime
+from evermatter.domain_packs import operations, record
+from evermatter.governance.principal import local_owner_principal, request_scope
+from evermatter.vault import kb_root
+from evermatter.vault_store.importer import Importer
 
 pytestmark = pytest.mark.timeout(600)
 
@@ -329,16 +351,17 @@ def test_a_reused_key_with_other_input_does_not_cancel_the_save_that_holds_it(cl
 
 def left_standing(token: str) -> save_settle.Settled:
     """The answer for a save that did not land and whose file the service has taken up since."""
-    return save_settle.Settled(token, saved=False, left=True)
+    return save_settle.Settled(token, saved=False, left=("Evidence/winch.csv",))
 
 
 def test_a_save_whose_file_stands_without_it_is_unknown_and_not_made_again(claims):
     """Catches a file that is in the vault twice, once as the service took it up and once from the retry."""
     assert save_settle.claim(claims, "key", "digest", T)
-    for _ in range(2):
+    for named in (["Evidence/winch.csv"], None):  # the end of the claim is told once, and what it ended with stays
         with pytest.raises(OpError) as refused:
             claims.run("key", "digest", lambda: pytest.fail("saved again"), settle=left_standing)
         assert refused.value.code == "MUTATION_OUTCOME_UNKNOWN"
+        assert refused.value.details.get("left_files") == named
     assert claims.open_token("key") is None
 
 
@@ -445,3 +468,155 @@ def test_a_save_that_the_door_hands_over_is_settled_before_it_runs(claims, key, 
     assert store.asked == [T]
     assert made == ([] if saved else [(None, T)])
     assert reply["path"] == (PAGE if saved else "here")
+
+
+class _Death(BaseException):
+    """The process of the save ends here."""
+
+
+def _journalled(root: Path, key: str, command: str, path: str, data: bytes, *, is_placed: bool) -> str:
+    """Bind a token to the claim ``key``, and stage a file, name it in the journal and place it, as the engine and this process
+    do. The token, for which no commit was made."""
+    token = save_protocol.new_token()
+    assert writer_lease.get_manager().idempotency.ask_core(key, token)
+    stage = upload_stage.stage_root(root)
+    stage.mkdir(parents=True, exist_ok=True, mode=0o700)
+    part = stage / f"{token}.part"
+    part.write_bytes(data)
+    part.chmod(0o600)
+    sha256 = hashlib.sha256(data).hexdigest()
+    journal = connection.store_path(root).with_name(save_audit.JOURNAL_DIRNAME) / f"{token}.jsonl"
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_text("".join(json.dumps(line) + "\n" for line in (
+        {"token": token, "command": command, "args": {}},
+        {"original": path, "sha256": sha256, "inode": part.stat().st_ino})))
+    if is_placed:
+        assert save_place.place(root, [], [{
+            "from": {"staged": part.name}, "to": path, "sha256": sha256,
+            "witness": list(held_fs.stat_witness(part.stat())), "over": None}], time.monotonic() + 60) == ("all", None)
+    return token
+
+
+@pytest.mark.parametrize(("dies", "taken_up", "stands"), [
+    ("before the file has its name", False, False), ("after it", False, False), ("after it", True, True)])
+def test_a_file_that_the_importer_took_up_before_its_save_was_settled_is_named(
+    served: Path, monkeypatch: pytest.MonkeyPatch, dies: str, taken_up: bool, stands: bool,  # noqa: F811
+) -> None:
+    """Catches a file that stays in the vault without its page and that nobody hears of, and a save that is told as made
+    in no part while its file stands."""
+    path, text, principal = "Evidence/Harbor watch/Lamp logs/winch.csv", b"winch,turns\nnorth,9\n", local_owner_principal(surface="mcp")
+    path = (kb_root(served).relative_to(served) / path).as_posix()
+    asked: list[str] = []
+
+    def core(_manager: Any, root: Path, _public: str, _wire: Any, _token: str, *, key: str, **_named: Any) -> dict[str, Any]:
+        """Stage and place the file as the engine and this process do, and die."""
+        asked.append(_journalled(root, key, "save_evidence", path, text, is_placed=dies == "after it"))
+        raise _Death
+
+    monkeypatch.setattr(held_uploads, "_bindings", lambda: ("invented owner",))
+    monkeypatch.setattr(save_route, "is_on", lambda _command: True)
+    monkeypatch.setattr(save_route, "_announce", lambda _root: None)
+    monkeypatch.setattr(save_route, "_pass_unproven", lambda *_arguments: None)
+    monkeypatch.setattr(save_route, "_save", core)
+    command = next(command for command in commands.product_commands_for("mcp") if command.name == "preserve_artifacts")
+    with request_scope(principal):
+        file = held_uploads.hold(served, io.BytesIO(text), lane="evidence", filename="winch.csv", content_type="text/csv",
+                                 max_bytes=1024)["file"]
+
+    def send() -> Any:
+        with request_scope(principal):
+            return writer_lease.invoke_command(
+                command, served, idempotency_key="key", scope="Harbor watch", category="Lamp logs", files=[file])
+
+    with monkeypatch.context() as dying:
+        dying.setattr(client_artifacts, "_release_staged", lambda *_arguments, **_named: None)
+        with pytest.raises(_Death):
+            send()
+    if taken_up:
+        Importer(served, run=lambda work: work(preview.bound_writer(served))).import_paths([path])
+        with pytest.raises(OpError) as refused:
+            send()
+        assert refused.value.code == "MUTATION_ACKNOWLEDGEMENT_PENDING"
+        assert len(asked) == 1, "a second copy"
+
+    assert write_intake_sweep.sweep(served) == 1
+    assert (served / path).exists() == stands
+
+    with sqlite3.connect(write_intake.store_path(served)) as conn:
+        [(ref, error)] = conn.execute("SELECT id, error FROM intake").fetchall()
+    assert (json.loads(error)["code"] == "MUTATION_OUTCOME_UNKNOWN") == stands
+    monkeypatch.setattr(write_intake, "drainer_for", lambda _root: "a service that serves replies")
+    monkeypatch.setattr(write_intake_kept, "person_parts_on", lambda: True)
+    with request_scope(principal):
+        notice = _notice_for(served, principal)
+        answer = write_intake.read(served, write_intake.ref_for(ref), principal=principal)
+    assert (path in notice) == stands
+    assert (path in answer["user_summary"]) == stands
+    assert answer["queued_write"].get("left_files") == ([path] if stands else None)
+    [token] = asked
+    assert [save_settle.settle(served, token).left for _ in range(2)] == [(path,) if stands else ()] * 2, "a later settling differs"
+
+
+@pytest.mark.parametrize("since", ["nothing", "the importer took it up", "it had landed"])
+def test_an_export_whose_process_died_is_made_once_or_its_file_is_named(
+    served: Path, monkeypatch: pytest.MonkeyPatch, since: str,  # noqa: F811
+) -> None:
+    """Catches a pack that a dead core left in the way of its own retry, one that stays without a word to the caller who
+    sends the export again, and a landed export that the retry makes once more or follows in another way than its own call."""
+    path, made_by_the_core = record.export_rel("lamp-care", "1.0.0"), b"an invented zip"
+    page = kb_root(served) / "Skills/lamp-care/SKILL.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("---\nname: lamp-care\ndescription: Use when a lamp is cleaned.\n---\n\n# Lamp care\n\n1. Clean it.\n")
+    Importer(served, run=lambda work: work(preview.bound_writer(served))).import_paths([page.relative_to(served).as_posix()])
+    call = {"action": "export", "pack": "lamp-care", "selection": {
+        "version": "1.0.0", "title": "Lamp care", "description": "Keeps invented lamps clean.",
+        "skills": [page.relative_to(served).as_posix()]}}
+    leaf = {"operation": "manage_packs", "status": "written", "written": True, "path": path, "outcome": "Exported."}
+    asked: list[str] = []
+
+    def core(_manager: Any, root: Path, public: str, _wire: Any, _token: str, *, key: str, **_named: Any) -> dict[str, Any]:
+        """Place the zip and die. A core that finds the token cancelled leaves the next export to Python."""
+        if asked:
+            raise save_route._Passed("args_unported")
+        asked.append(_journalled(root, key, public, path, made_by_the_core, is_placed=True))
+        if since == "it had landed":
+            terminal = {"request_id": key, "state": "committed", "leaf_result": leaf}
+            with preview.bound_writer(root).handle.transaction(collection_free=True) as tx:
+                tx.executemany("INSERT INTO store_meta(key, value) VALUES (?, ?)", [
+                    (save_settle.OUTCOME + asked[0], save_settle.SAVED),
+                    (save_settle.RESULT + asked[0], json.dumps({"terminal": terminal, "intents": [{"wrote": []}]}))])
+        raise _Death
+
+    monkeypatch.setattr(save_route, "is_on", lambda _command: True)
+    monkeypatch.setattr(save_route, "_announce", lambda _root: None)
+    monkeypatch.setattr(save_route, "_pass_unproven", lambda *_arguments: None)
+    monkeypatch.setattr(save_route, "_save", core)
+    followed: list[Any] = []
+    follow = save_door.follow_saved
+    monkeypatch.setattr(save_door, "follow_saved", lambda root, reply: followed.append(reply.terminal["leaf_result"]) or follow(root, reply))
+    command = next(command for command in commands.product_commands_for("mcp") if command.name == "manage_packs")
+
+    def send(**more: Any) -> Any:
+        with request_scope(local_owner_principal(surface="mcp")):
+            return writer_lease.invoke_command(command, served, idempotency_key="key", **call, **more)
+
+    with request_scope(local_owner_principal(surface="mcp")):
+        listed = operations.run(served, "export", pack=call["pack"], selection=call["selection"])["listed"]
+    accept = [item["id"] for item in listed]
+    with pytest.raises(_Death):
+        send(accept=accept)
+    assert (served / path).read_bytes() == made_by_the_core
+
+    if since == "the importer took it up":
+        Importer(served, run=lambda work: work(preview.bound_writer(served))).import_paths([path])
+        with pytest.raises(OpError) as refused:
+            send(accept=accept)
+        assert (refused.value.code, refused.value.details["left_files"]) == ("MUTATION_OUTCOME_UNKNOWN", [path])
+        assert path in refused.value.message
+    else:
+        answer = send(accept=accept)
+        # The terminal of this core lacks what a real one says of its request, so a replay shows it whole.
+        assert answer.get("leaf_result", answer)["path"] == path
+    assert ((served / path).read_bytes() == made_by_the_core) == (since != "nothing")
+    assert [zip_file.name for zip_file in (served / path).parent.iterdir()] == [Path(path).name]
+    assert followed == ([leaf] if since == "it had landed" else [])

@@ -374,12 +374,14 @@ def test_every_wrong_save_is_kept_and_counted_once(stored, writer, monkeypatch):
     each of its pages."""
     edited(stored, writer)
     tokens = [f"{number:032x}" for number in range(save_check.SHOWN_FOUND + 2)]
-    lines = [{"text": "edit_note", "token": token, "page": f"Page {number}.md", "classes": ["store_pages.body:value"]}
+    lines = [{"text": "edit_note", "operation": "edit_note set_tags", "token": token, "page": f"Page {number}.md",
+              "classes": ["store_pages.body:value"]}
              for token in tokens for number in range(save_audit.KEPT_EXAMPLES)]
     monkeypatch.setattr(save_audit, "_judge", lambda _order, _scratch, report, _stop: [
         report.take(line) for line in ({"waits": []}, *lines, {"end": True})])
     told = checked(stored)
     assert (told["wrong_saves"], len(told["differences"])) == (len(tokens), len(lines))
+    assert told["judged_by_request"]["edit_note set_tags"]["different"] == len(tokens)
     assert "2 earlier such saves" in told["summary"] and tokens[1] not in told["summary"]
     assert [told["summary"].count(token) for token in tokens[2:]] == [1] * save_check.SHOWN_FOUND
 
@@ -395,7 +397,7 @@ def test_right_saves_leave_the_switches_and_count_as_judged(stored, writer):  # 
     told = checked(stored)
     assert [told["commands"][command]["rows"]["checked"] for command in ON[:3]] == [1, 2, 1] and told["scope_sets_waiting"] == 0
     assert {command: (share["saves"], share["judged"]) for command, share in told["judged_by_request"].items()} == {
-        "edit_note": (1, 1), "supersede_note": (1, 1), "add_record": (1, 1)}
+        "edit_note replace_text": (1, 1), "supersede_note": (1, 1), "add_record": (1, 1)}
     assert (told["state"], told["waiting"], told["differences"], told["withdrawn"], told["saves_unread"]) == (save_audit.EQUAL, 0, [], {}, {})
     assert {*states().values()} == {"on"}
     assert held(stored) == before
@@ -800,6 +802,35 @@ def test_an_upgrade_keeps_what_waits_and_what_nothing_judged(stored, writer, mon
     assert (before["scope_sets_waiting"], told["scope_sets_waiting"], told["release"]) == (3, 3, "another release")
     assert (told["never_judged"], told["saves_unread"], told["history_damaged_at"]) == (kept["left"], kept["unread"], kept["damaged_at"])
     assert before["commands"] and not told["commands"]
+
+
+def test_the_judged_saves_of_several_releases_add_up(stored, writer, monkeypatch):  # noqa: F811
+    """Catches a count of an operation that begins at nothing with each release, a sum that does not say which releases are in
+    it, a release that came back and is counted twice, and a record that grows with every release."""
+    swap, made = "edit_note replace_text", {"saves": 2, "judged": 2, "partly": 0, "different": 0}
+    for number in range(2):
+        edited(stored, writer, number)
+    derivation.drain(stored, writer)
+    passed(stored, writer)
+    first = checked(stored)
+    assert first["judged_by_request"] == {swap: made} and list(first["judged_by_release"]) == [save_check.__version__]
+    for release in ("a later one", save_check.__version__, "a later one"):
+        monkeypatch.setattr(save_check, "__version__", release)
+        # Each release counts two more, as its checks would.
+        save_check._write(stored, record := save_check._record(stored, save_check._now_ms()))
+        assert record["requests"] == {}
+        save_check._write(stored, record | {"requests": {swap: {"checked": 2}}})
+    told = save_check.status(stored)
+    assert told["judged_by_request"] == {swap: {**made, "saves": 8, "judged": 8}}
+    assert {release: shares[swap]["judged"] for release, shares in told["judged_by_release"].items()} == {
+        first["release"]: 4, "a later one": 4}
+    assert f"over the releases {first['release']}, a later one: {swap} 8 equal, 0 different, 0 unjudged." in told["summary"]
+    assert "2 saves of the save core were checked" in told["summary"]  # since this release began
+    for number in range(save_check.KEPT_RELEASES + 2):
+        monkeypatch.setattr(save_check, "__version__", f"release {number}")
+        save_check._write(stored, save_check._record(stored, save_check._now_ms()) | {"requests": {swap: {"checked": 1}}})
+    kept = [*save_check._read(stored)["earlier"]]
+    assert len(kept) == save_check.KEPT_RELEASES and kept[-1] == f"release {save_check.KEPT_RELEASES}"
 
 
 def _found_and_owed(root, writer) -> tuple[str, dict]:  # noqa: F811

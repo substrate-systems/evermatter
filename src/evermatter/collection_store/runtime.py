@@ -2555,6 +2555,8 @@ class _RollingAllowance(request_budget.RequestBudget):
 
 
 class _TerminalSnapshotOpen(request_budget.ReadCheckpoint):
+    takes_kept_readers = True
+
     def __init__(self, until: float) -> None:
         super().__init__(
             _RollingAllowance(seconds=_TERMINAL_SNAPSHOT_OPEN_SECONDS, until=until),
@@ -2852,7 +2854,9 @@ class StoreServer:
                 return work()
 
         try:
-            with request_budget.checking(allowance):
+            # The open asks the store several times, and a reply's readers serve the next reply too.
+            pool = reader_pool(self.root, connection.store_path(self.root))
+            with request_budget.checking(allowance), connection.read_readers(pool):
                 return self.read_beside(release, initial=None, progress=False, queue=False, trust_fresh_grant=True)
         except request_budget.ReadBudgetExhausted:
             if allowance.opened:
@@ -5952,7 +5956,7 @@ class StoreServer:
                                          # handoff drain's windows do; a starved tick finishes the path it began.
                                          stop=None if starved else self._window_stop(),
                                          # A pass over a long history keeps its place, so it gives way even then.
-                                         pause=pause,
+                                         pause=pause, history_waits=self._history_waits,
                                          missing_ready=writer.handle.census(self.root).missing_ready if views else None)
                     self._views_after = result["next_path"]
                     paused |= result.get("paused", False)
@@ -6052,7 +6056,12 @@ class StoreServer:
         if after is not None:
             return False
         self._history_policy, self._history_compared = (*basis, *head), None
+        self._wake_views()  # pages that waited for the comparison (`_history_waits`) are due now
         return True
+
+    def _history_waits(self, cid):
+        """Whether a start has yet to compare this collection's history pages, so that a save there queues them all."""
+        return self._history_compared is not None and self._history_compared[1][0] <= cid
 
     def _view_work_needs_lease(self, views, owed):
         """Whether a views tick after an idle release has work that needs the lease, proven without it.

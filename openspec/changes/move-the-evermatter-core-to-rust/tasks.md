@@ -26,17 +26,32 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: a test holds such a core through a shutdown, and the service's next status names it.
 - [ ] 2.11 Before a store-mode vault takes a source erasure: `source_eraser.py` also removes the text from the save journals of the core, from those that the folder `held` keeps for an open finding, and from the `core.result.*` rows. They keep it for days after a save, and the folder `held` keeps it until the owner closes the finding. A note that cites a source writes a link into the page of the source, so the journals of `create_note` and `supersede_note` hold that page too. The erasure of a store-mode vault is refused until then.
   - Proof: a test erases a source that the core saved and that a note of the core cites, one of the two saves with an open finding. It finds the text in no journal, no kept journal and no row, and the status says that the journal of the finding is gone.
-- [ ] 2.12 Before `save_evidence` or `save_source` may be switched on: a file that Python placed for a core which then died, and that the importer registered before the save was settled, goes or is named for the owner. Today it stays in the vault, and nothing is lost.
-  - Proof: a test imports the placed file between the death of the core and the settling of its save.
-- [ ] 2.13 Before `save_evidence` or `save_source` may be switched on: a save that a retry or the sweep settles gets the same work after it as one that answers its own call. Today `save_door.follow_settled` calls neither the `follow` of the kept file nor `_advise_text`, as `save_route.run` does. So the reading of the file waits for the file watcher or the next sweep, the upload is not released, the names of its tables are not stored, and the answer does not say what the text is near to.
-  - Proof: a test settles such a save by a retry and by the sweep, and finds the same work done as after a save that answered.
+- [x] 2.12 Before `save_evidence` or `save_source` may be switched on: a file that Python placed for a core which then died, and that the importer registered before the save was settled, goes or is named for the owner. It stays, because a person can have written in it or linked to it since, and the row of the save names it: the notice of unsettled saves and the status of the save both show its path.
+  - Proof: a test imports the placed file between the death of the core and the settling of its save, and finds the path in the notice and in the status. Without the import the file goes.
+  - The export of a pack places a file too, and `save_settle` treats it the same way. An export has no row in the intake, so the refusal of a retry is what names its file. When nobody sends the export again, the finished zip stays in the folder of exports, and nothing names it.
+  - Proof: `test_an_export_whose_process_died_is_made_once_or_its_file_is_named` sends such an export again. Without the import the zip is made anew, and after it the refusal names the path.
+  - Ran on 1 January 2027, passed: `test_a_file_that_the_importer_took_up_before_its_save_was_settled_is_named` and the test of the export.
+- [x] 2.13 Before `save_evidence` or `save_source` may be switched on: a save that a retry or the sweep settles gets the same work after it as one that answers its own call: the reading of its file, the release of the upload, the names of its tables and the notice of what a text is near to. The sweep also does it for each stored file of a call of several.
+  - Proof: a test settles such a save by a retry and by the sweep, and finds the same work done as after a save that answered. In two more cases the call died after that work, or its upload was already gone.
+  - Proof: the test of the export above also settles one that had landed. The retry gives the stored answer, runs `save_door.follow_saved` once and leaves the zip as it is. An export has no other work after it.
+  - Ran on 1 January 2027, passed: `test_the_retry_that_settles_a_save_does_what_follows_a_commit_and_no_later_one_does`, `test_a_settled_save_gets_the_work_of_one_that_answered` and `test_the_sweep_does_what_follows_each_stored_file_of_a_dead_call`.
 - [ ] 2.14 Before the door hands saves over (`save_settle.arriving`): `IdempotencyStore.run` also does the work after a save whose token arrives with the request and is already saved. Today it only answers there, with and without a key, and only a test comes in this way.
   - Proof: a test hands over a token that is saved, and finds the line in the log and the heat once.
-- [ ] 2.15 Before `save_evidence` or `save_source` may be switched on: the folder of the core's journals outlives a loss of power right after a vault's first save that places a file. `Route.grant` makes the folder and does not sync the one above it. It runs at every save, so it syncs only when it made the folder.
+- [x] 2.15 Before `save_evidence` or `save_source` may be switched on: the folder of the core's journals outlives a loss of power right after a vault's first save that places a file. `Route.grant` makes the folder and does not sync the one above it. It runs at every save, so it syncs only when it made the folder. Every command of the core passes there, the exports of packs too.
   - Proof: a test counts one sync of the folder above at the first grant, and none at the next.
+  - Ran on 1 January 2027, passed: `test_the_folder_of_the_journals_is_made_to_last_once`.
 - [ ] 2.16 Before bin saves may switch on, prove that Python places the side file and the core records its move (design D17).
   - Proof: `native/test_save_bin.py` compares the rows and files of both writers and checks refusal, a late rename and a dead writer.
   - Proof: `note::lifecycle::delete::tests::a_side_file_prepared_for_one_slot_cannot_commit_to_another` checks a change of slot.
+  - Proof: `tests/test_save_audit_bin.py` finds no difference in a right deletion, also when somebody changed the side file later, and turns the command off when the side file is lost or changed right after the save.
+  - Proof: `native/test_saves_right_after.py` checks each of these saves of the engine right after its commit, and a wrong deletion in `native/test_save_withdrawal.py` gives the command back to Python with the page recoverable.
+
+- [ ] 2.17 The owner reads a wrong save and closes its finding from a chat, with the confirmation of the kept saves (design D12).
+  - Proof: `tests/test_write_intake_settle.py` reads and closes through the public tools, and checks a later finding, a damaged record and callers with limited access.
+  - Proof: `tests/test_write_intake_confirmation.py` closes a finding at the signed-in page, and reads its labelled values, also that the command stays off.
+  - Proof: `tests/test_save_findings_access.py` walks every way out of the process for each kind of caller and rule, beside the store and with a bound writer, and compares each refusal with the one for a save that does not exist. `tests/test_local_ingress_worker.py` does that with a real sign-in over REST and MCP.
+  - Proof: In a vault without a rule whose store holds a collection, `tests/test_save_findings_access.py` reads and closes a save through the dispatcher and the thread of the store, for the owner at the machine, with the REST key and signed in. A real sign-in does so over REST and MCP up to the link.
+  - Proof: `tests/test_save_findings.py` compares the status and the notice with what `dismiss` returns, with and without a public address. It moves, renames and deletes the page of a save and puts another one in its place.
 
 ## 3. Reads 1 (design D10)
 
@@ -193,8 +208,19 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: `tests/test_save_findings.py`: the request and the earlier text are still printed after the daily run removed the old journals, and closing the finding drops them. The unit tests of `journal.rs`: the core's own removal leaves that journal too.
 - [ ] Let the real engine save each kind on a live store, and judge it before its derived rows are made.
   - Proof: `native/test_saves_right_after.py`: no difference for a right save of each kind, and one for the same save with one other value in its request.
-- [ ] Run drawn, invented saves through both programs on a copy of a large vault, once for each command, with a bounded time. Explain every difference before the command is switched on.
+- [ ] Judge each edit of a note by its request, and leave an edit without a rule to Python.
+  - Proof: `tests/test_save_check_edits.py`: for each edit that the core may make, right pages that the audit leaves alone, wrong ones that it finds, and an edit of a text that its caller had not read. `native/test_saves_right_after.py`: the engine's own save of the same edit.
+- [ ] Count the saves for each operation in the metric, the audit, the record of the checks and the status, and give only the operation that is mostly unjudged back to Python.
+  - Proof: `tests/test_save_route.py`: a source and evidence with a text and with a file, and the two edits of a plan item, have names of their own. `tests/test_save_audit.py`: two edits of one command are counted apart, and many judged saves of one do not hide the other. `tests/test_save_route.py`: an operation that the release does not accept stays in Python while the other edits go to the core.
+- [ ] Add up the counts of an operation over the releases, name these releases in the status, and keep the record bounded (design D10).
+  - Proof: `tests/test_save_check.py` and `tests/test_save_audit.py`: saves of two releases give one sum, each release's part stands beside it, and a release that came back counts once.
+- [ ] Prove each operation with 50 saves of it on a copy of a real vault, in one run through both programs (design D10). Take an operation without a proof off `save_route._ACCEPTED` before its command is shipped `on`.
+  - Proof: a private report names the release, and for each operation how many saves were equal, different and unjudged. None was different or unjudged without an explanation.
+- [ ] Lead a person from a page to the saves that replaced it.
+  - Proof: `tests/test_save_findings.py`: `evermatter save-core saves PAGE` names the save of that page and no other one, also beside a journal that cannot be read.
+- [ ] Run drawn, invented saves through both programs on a copy of a large vault, at least once for each operation (design D10), with a bounded time. Explain every difference before the command is switched on.
 - [ ] In the same run, time one check of a save on that copy and read the memory of its process, before the first command is switched on. Until then the 60 seconds and the 1 GiB of a check are provisional.
+- [ ] In the same run, time each operation in both programs, alone and beside other saves, count the saves that came back with `deadline` or `looked_before`, and read how long the other saves wait and the age of the oldest file that is not written yet. An operation with a higher median or 95th percentile than Python's, alone or beside other saves, stays with Python.
 - [ ] Change the shared config file under one lock, and read the switch back.
 - [ ] Show the switches, the saves of each program, the reasons, the added time and what a rebuild left out in the plain `evermatter status`.
 - [ ] Say in `docs/release.md` what to do before a release without save rebuild is installed.

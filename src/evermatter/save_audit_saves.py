@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from . import save_settle
-from .save_audit import NO_JOURNAL, Order
+from .save_audit import NO_JOURNAL, Order, operation_of
 
 _TOKEN = re.compile(r"[0-9a-f]{32}")
 #: How many journals without an outcome are opened to see how far the store had come when they were written.
@@ -168,6 +168,15 @@ def request_of(order: Order, token: str) -> tuple[dict[str, Any], dict[str, str]
 def command_of(order: Order, token: str) -> str:
     try:
         return str(_lines(order, token)[0]["command"])
+    except (OSError, *_DAMAGED):
+        return NO_JOURNAL
+
+
+def operation(order: Order, token: str) -> str:
+    """The name under which the save counts for its proof (`save_audit.operation_of`), or `NO_JOURNAL`."""
+    try:
+        request = _lines(order, token)[0]
+        return operation_of(str(request["command"]), request.get("args"))
     except (OSError, *_DAMAGED):
         return NO_JOURNAL
 

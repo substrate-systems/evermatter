@@ -42,8 +42,7 @@ CORE = {"manage_memory_file/append": "manage_memory_file/append_archived"}
 @pytest.mark.parametrize(("command", "python_keeps"), [
     # A case in which another writer leaves a page, or cites a source of a class, hands saves back; so do its other steps.
     ("add_observation", {"args_unported", "move_pending", "name_unresolved", "not_owner", "page_unported", "registry_skew",
-                         "Python: create_note page_unported", "Python: edit_note page_unported",
-                         "Python: save_source args_unported", "Python: schema_memory args_unported"}),
+                         "Python: create_note page_unported", "Python: edit_note page_unported", "Python: schema_memory args_unported"}),
     # So does a page that states a relation to the note which no registry holds, whoever wrote it.
     # And one that would take a class by a relation of the vault.
     ("create_note", {"args_unported", "class_scope", "derivation_behind", "page_unported", "vault_layout",
@@ -51,21 +50,20 @@ CORE = {"manage_memory_file/append": "manage_memory_file/append_archived"}
                      # A title or a tag with a tab in it.
                      "Python: edit_note args_unported", "Python: supersede_note args_unported",
                      # The categories and relations of a vault's own.
-                     "Python: save_source args_unported", "Python: schema_memory args_unported"}),
+                     "Python: schema_memory args_unported"}),
     # A page that becomes one whose relations are reviewed stays with Python. So do a new method, and a new note that
     # relates to a collection, and a new relation to a page without an id.
     ("edit_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner", "page_unported",
                    "vault_layout", "Python: add_observation page_unported",
                    "Python: connect_memory vault_layout", "Python: create_note args_unported",
-                   "Python: create_note page_unported", "Python: create_note vault_layout",
-                   "Python: save_source args_unported"}),
+                   "Python: create_note page_unported", "Python: create_note vault_layout"}),
     # An older page that another writer left, or that names pages already, stays with Python, and so does an entity. The
     # index pages do not count such a page, so the next new note is Python's too, also one that replaces a sound page.
     ("supersede_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner", "page_unported", "vault_layout",
-                        "Python: create_note vault_layout", "Python: save_source args_unported"}),
+                        "Python: create_note vault_layout"}),
     ("save_episode", {"args_unported", "derivation_behind", "registry_skew", "Python: add_observation args_unported",
                       # Another writer's page comes or goes in the meantime.
-                      "Python: add_observation registry_skew", "Python: save_source args_unported"}),
+                      "Python: add_observation registry_skew"}),
     ("add_record", {"args_unported", "path_held"}),  # one case asks for a new collection in a folder that has one
     ("edit_record", {"args_unported"}),
     ("add_plan_item", {"args_unported", "registry_skew"}),
@@ -74,22 +72,19 @@ CORE = {"manage_memory_file/append": "manage_memory_file/append_archived"}
     # Each part of `OF_A_FILE` has a vault of its own. In all of them, an access policy goes to Python.
     # A second append of as many bytes on one day, a page without a header, a source, and the index.
     ("manage_memory_file/append", {"args_unported", "governance", "name_unresolved", "not_owner", "page_unported",
-                                   "Python: create_note vault_layout", "Python: save_source args_unported"}),
+                                   "Python: create_note vault_layout"}),
     # A page that moves onto another one, and one that a file beside the store links to. The page that another writer left in
     # the middle of a save makes the next new note Python's.
     ("manage_memory_file/move", {"args_unported", "case_twin", "governance", "page_unported",
                                  "Python: create_note derivation_behind", "Python: create_note registry_skew",
                                  "Python: create_note vault_layout"}),
     # A delete that Python refuses, a link that came in between, an entity, and a compiled note that comes back.
-    # `save_source` stands here and in most rows for one reason: the cases keep a source of the kind "letter". That word is
-    # another name of the kind "correspondence", and the engine takes a kind by its own key alone (`source::original::read`).
     ("manage_memory_file/bin", {"args_unported", "dependents", "governance", "name_unresolved", "page_unported",
-                                "Python: create_note vault_layout", "Python: save_source args_unported"}),
+                                "Python: create_note vault_layout"}),
     # A classification that changes nothing is answered without a save. A new note that cites classed pages is Python's, and
     # so is the registry of the classes.
     ("manage_memory_file/classify", {"answered", "args_unported", "governance", "name_unresolved", "page_unported",
-                                     "Python: create_note class_scope", "Python: create_note vault_layout",
-                                     "Python: save_source args_unported", "Python: schema_memory args_unported"}),
+                                     "Python: create_note class_scope", "Python: create_note vault_layout", "Python: schema_memory args_unported"}),
 ])
 def test_a_save_of_the_engine_stores_and_answers_what_python_does(
     command: str, python_keeps: set[str], layout: str, tmp_path: Path, capsys: pytest.CaptureFixture[str],

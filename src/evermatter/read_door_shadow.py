@@ -193,6 +193,10 @@ _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS withdrawn (
   release TEXT NOT NULL, command TEXT NOT NULL, since TEXT NOT NULL, classes TEXT NOT NULL,
   PRIMARY KEY (release, command))""",
+    # The comparisons that the owner stopped, each for the rest of its release. They stand apart from ``withdrawn``, so
+    # no stop and no new start can write over a wrong reply that a release proved.
+    """CREATE TABLE IF NOT EXISTS stopped (
+  release TEXT NOT NULL, command TEXT NOT NULL, since TEXT NOT NULL, PRIMARY KEY (release, command))""",
 )
 
 
@@ -1128,6 +1132,19 @@ class Shadow:
         """Also for the releases to come. The release that gave the command back keeps its own row: it is wrong still."""
         self._decide("INSERT OR REPLACE INTO withdrawn (release, command, since, classes) VALUES (?, ?, ?, 'null')",
                      (__version__, command, datetime.now(UTC).isoformat(timespec="seconds")))
+
+    def stopped(self) -> dict[str, dict[str, Any]]:
+        """The commands whose comparison the owner stopped in this release, and since when."""
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT command, since FROM stopped WHERE release = ? ORDER BY command", (__version__,)).fetchall()
+        return {command: {"classes": [read_door.STOPPED], "since": since} for command, since in rows}
+
+    def stop(self, command: str, since: str) -> None:
+        self._decide("INSERT OR REPLACE INTO stopped (release, command, since) VALUES (?, ?, ?)", (__version__, command, since))
+
+    def start(self, command: str) -> None:
+        self._decide("DELETE FROM stopped WHERE release = ? AND command = ?", (__version__, command))
 
     def _decide(self, statement: str, values: tuple[str, ...]) -> None:
         """Write what the next door has to know. A power cut must not take this one, so it waits for the disk."""

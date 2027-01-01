@@ -8,22 +8,31 @@ classes, and what the policy says of a class. Whether all of it still holds is t
 
 from __future__ import annotations
 
-from contextlib import closing
 from pathlib import Path
 
 from . import kbdir, planning, save_state_notes, save_state_rows, sensitivity_classes
-from .collection_store import connection, link_values
+from .collection_store import link_values
 from .governance import lifecycle, policy
+from .vault_store import read
 
 
-def state(vault_root: Path) -> dict[str, object]:
-    with closing(connection.open_reader(connection.store_path(vault_root), governed=False)) as store:
-        loose = save_state_notes.loose(vault_root, store)
+def loose(vault_root: Path, titles: save_state_notes.Titles | None = None) -> dict[str, str]:
+    """The files that a link may name and that have no row, each with its title. To find them takes a walk of the vault.
+
+    ``titles`` are those that the caller kept from its last save (`save_state_notes.loose`)."""
+    with read.snapshot(vault_root) as view:
+        found = save_state_notes.loose(vault_root, view.connection, titles)
+    return {path: title or "" for path, (title, _holds) in found.items()}
+
+
+def state(vault_root: Path, files: dict[str, str] | None) -> dict[str, object]:
+    """``files`` are the `loose` ones. None says that nobody looked for them: the core then resolves no title and no path,
+    and asks for them instead."""
     active, held = sensitivity_classes.active_keys(vault_root), sensitivity_classes.held_keys(vault_root)
     return {
         "layout": save_state_rows._layout(vault_root),  # noqa: SLF001
         "log": kbdir.managed_join("log.md"),
-        "loose": {path: title or "" for path, (title, _holds) in loose.items()},
+        "loose": files,
         "has_tombstones": bool(lifecycle.tombstoned_paths(vault_root)),
         "most_notes": link_values._WARNED,  # noqa: SLF001
         "most_candidates": link_values._CANDIDATES,  # noqa: SLF001

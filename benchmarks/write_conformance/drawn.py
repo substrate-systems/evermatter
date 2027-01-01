@@ -35,6 +35,13 @@ _RECORDS, _PLANNING = "records", "planning"
 #: view. An export of any other shows only the names that the copy's own index finds in it.
 _BOUND = re.compile(r"\[\[|://|&|^\s*(?:references|relation|capture|sensitivity|views):", re.MULTILINE)
 Steps = list[dict[str, Any]]
+#: The edits of a note in the order of a run. `replace_section` without a place makes a new section.
+_EDITS = ("replace_text", "set_tags", "replace_section", "replace_section append", "replace_section prepend",
+          "replace_section replace", "set_fields", "edit_observation", "supersede_observation")
+_OBSERVED = r"(- \[(?![ xX]?\]|\[)[^\]]+\] .+)"  # no task and no link
+#: What a page must say for an edit: a line of prose or an observation, the name of a section, or an observation.
+_WANTED = {"replace_text": r"((?:\w|- \[).{20,})", "replace_section": r"#{2,3} (\S.*?)\s*",
+           "edit_observation": _OBSERVED, "supersede_observation": _OBSERVED}
 _SHIPPED = note_types.Basis(None)
 #: The folder of each shipped type of note, as the root layout has it.
 _AREAS = tuple(sorted({f"{note_types.folder_below_notes(kind.folder)[0]}/" for key in _SHIPPED.keys(note_types.compiled)
@@ -48,6 +55,11 @@ def _step(tool: str, arguments: dict[str, Any], expect: str = ANY) -> dict[str, 
 def _reply(step: int, *path: str | int) -> dict[str, Any]:
     """This field of an earlier step's reply, as `cases.saves` reads it."""
     return {"$reply": [step, *path]}
+
+
+def _upload(lane: str, name: str, number: int) -> dict[str, Any]:
+    """An uploaded text file with invented words, as `cases.saves` reads it."""
+    return {"$upload": [lane, name, f"An invented list number {number}, which only compares a save.\n"]}
 
 
 def _registered(text: str) -> tuple[list[str], list[str]]:
@@ -113,7 +125,7 @@ class _Draw:
     """One store's pages and collections, and the saves on them."""
 
     def __init__(self, store: Path, seed: int) -> None:
-        self._store, self._chance = store, random.Random(seed)
+        self._store, self._chance, self._edits = store, random.Random(seed), 0
         self._collections: dict[str, list[tuple[str, dict[str, Any], bool]]] = {_RECORDS: [], _PLANNING: []}
         with closing(reader(store)) as conn:
             self._root, self._parent, self._pages = _notes(conn)
@@ -260,24 +272,47 @@ class _Draw:
             "title": f"Invented page {number}", "type": "pattern" if number % 3 == 0 else "insight",
             "content": f"{text}\n\n## Observations\n\n- [finding] The invented rope number {number} held #invented\n", **alone})]
 
-    def _line(self, page: str) -> str | None:
-        """A line of prose or an observation that stands once in the page."""
+    def _body(self, page: str) -> str:
         with closing(reader(self._store)) as conn:
             row = conn.execute("SELECT body FROM store_pages WHERE path = ?", (page,)).fetchone()
-        text = bytes(row[0]).decode("utf-8") if row else ""
+        return bytes(row[0]).decode("utf-8") if row else ""
+
+    def _said(self, page: str, wanted: str) -> str | None:
+        """What the ``wanted`` form finds in a line of the page's text, of the lines that stand there once."""
+        text = self._body(page)
         body = re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.DOTALL)
-        found = [line for line in body.splitlines() if len(line) > 20 and re.match(r"\w|- \[", line) and text.count(line) == 1]
+        found = [match[1] for line in body.splitlines() if text.count(line) == 1 and (match := re.fullmatch(wanted, line))]
         return self._chance.choice(found) if found else None
 
+    def _page_that_says(self, wanted: str) -> tuple[str, str | None]:
+        """A page with such a line and what was found in it, or after many pages without one the last of them."""
+        for _ in range(200):
+            if (found := self._said(page := self._page(), wanted)) is not None:
+                return page, found
+        return page, None
+
     def note_change(self, number: int) -> Steps:
-        page = self._page()
-        plain = {"note": page, "why": _WHY, "unlinked_reason": _ALONE}
-        if number % 4 == 1:
-            return [_step("edit_note", {**plain, "action": "set_tags", "tags": ["invented", f"entry-{number}"]})]
-        if number % 4 == 3 or (line := self._line(page)) is None:
-            return [_step("edit_note", {**plain, "action": "replace_section", "heading": f"Invented section {number}",
-                                        "new_text": "An invented text for a section.", "create_missing": True})]
-        return [_step("edit_note", {**plain, "action": "replace_text", "old_text": line, "new_text": f"{line} So it was invented."})]
+        """Each edit that the core makes, one after the other, on what a page of the copy says already."""
+        form = _EDITS[self._edits % len(_EDITS)]
+        self._edits += 1
+        action, _, position = form.partition(" ")
+        page, found = self._page_that_says(_WANTED.get(action, r"(.*)"))
+        plain = {"note": page, "why": _WHY, "unlinked_reason": _ALONE, "action": action}
+        if action == "set_tags":
+            return [_step("edit_note", {**plain, "tags": ["invented", f"entry-{number}"]})]
+        if action == "set_fields":
+            return [_step("edit_note", {**plain, "fields": {"keeper": f"Invented keeper {number}"}})]
+        if action == "replace_section" and position and found is not None:
+            return [_step("edit_note", {**plain, "heading": found, "position": position,
+                                        "new_text": f"An invented text number {number} for this section."})]
+        if action in ("edit_observation", "supersede_observation") and found is not None:
+            named = "observation" if action == "edit_observation" else "unit"
+            return [_step("read_page", {"page": page, "part": "units"}, READ),
+                    _step("edit_note", {**plain, named: _reply(0, "units", 0, "unit_ref"), "text": f"An invented finding number {number}"})]
+        if action == "replace_text" and found is not None:
+            return [_step("edit_note", {**plain, "old_text": found, "new_text": f"{found} So it was invented."})]
+        return [_step("edit_note", {**plain, "action": "replace_section", "heading": f"Invented section {number}",
+                                    "new_text": "An invented text for a section.", "create_missing": True})]
 
     def _moved(self, number: int) -> tuple[str, str]:
         """A note that stands, two of three times one that another page links to, and a new path for it: another folder, another
@@ -361,6 +396,30 @@ class _Draw:
             "note": page, "title": f"Invented page {number}, which replaces another", "why": _WHY, "unlinked_reason": _ALONE,
             "content": f"An invented text number {number}, in place of an earlier one.\n\n"
                        f"## Observations\n\n- [finding] The invented rope number {number} was measured again #invented\n"})]
+
+    def source(self, number: int) -> Steps:
+        return [_step("save_source", {
+            "title": f"Invented letter {number}", "source_kind": "letter", "why": _WHY,
+            "content": f"An invented letter number {number}, which only compares a save.\n\nIt came beside {self._link()}.\n"})]
+
+    def source_file(self, number: int) -> Steps:
+        return [_step("save_source", {
+            "title": f"Invented list {number}", "source_kind": "app-note", "why": _WHY,
+            "files": [_upload("source", f"invented-list-{number}.txt", number)]})]
+
+    def evidence(self, number: int) -> Steps:
+        return [_step("save_evidence", {
+            "scope": "Invented harbor", "category": "Invented logs", "name": f"invented-log-{number}.log",
+            "text": f"The invented lamp number {number} burned all night.\n", **self._about(number)})]
+
+    def evidence_file(self, number: int) -> Steps:
+        return [_step("save_evidence", {
+            "scope": "Invented harbor", "category": "Invented logs",
+            "files": [_upload("evidence", f"invented-sheet-{number}.txt", number)], **self._about(number)})]
+
+    def _about(self, number: int) -> dict[str, Any]:
+        """For every other save, words of its own for the page beside the file."""
+        return {"title": f"Invented sheet {number}", "description": f"It hung beside {self._link()}."} if number % 2 else {}
 
     def episode(self, number: int) -> Steps:
         return [_step("save_episode", {
@@ -481,13 +540,14 @@ class _Draw:
 
 #: How many saves of each kind a round has. A round begins with one of each, so that a run that is cut short has them too.
 _ROUND: dict[Callable[[_Draw, int], Steps], int] = {
-    _Draw.observation: 20, _Draw.record: 5, _Draw.plan: 3, _Draw.note: 5, _Draw.episode: 5, _Draw.note_change: 5,
+    _Draw.observation: 20, _Draw.record: 5, _Draw.plan: 3, _Draw.note: 5, _Draw.episode: 5, _Draw.note_change: len(_EDITS),
     _Draw.record_change: 3, _Draw.plan_change: 3, _Draw.record_withdrawn: 1,
     _Draw.entity: 1, _Draw.classification: 1,
     _Draw.delete: 1, _Draw.recover: 1,
     _Draw.move: 1, _Draw.move_back: 1,
     _Draw.binding: 1, _Draw.binding_removed: 1,
     _Draw.pack_export: 1,
+    _Draw.source: 1, _Draw.source_file: 1, _Draw.evidence: 1, _Draw.evidence_file: 1,
     _Draw.note_replaced: 1,
 }
 ROUND = sum(_ROUND.values())

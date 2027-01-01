@@ -1188,6 +1188,14 @@ def test_the_way_is_planned_again_in_the_turn_when_another_writer_came_first(way
             assert plan.trail() == [], case
 
 
+@pytest.mark.parametrize("way", WAYS)
+def test_a_way_that_waited_behind_another_save_gives_its_turn_back(ways: dict[str, Any], way: str) -> None:
+    """Catches a deletion or a return that trusts a look at the files from before the other save, and one that leaves a trace."""
+    plan = ways[way]
+    plan.gives_its_turn_back()
+    assert _state(plan) == _expected(plan, way)
+
+
 # --- Beside the running service ------------------------------------------------------------------------------------------
 
 

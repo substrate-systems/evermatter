@@ -234,6 +234,8 @@ pub(super) fn keep(
     let given = &request.given;
     let description = wire.description.as_deref().map(strip).filter(|text| !text.is_empty());
     let title = evidence_page::title(wire.title.as_deref(), description)?;
+    // The title is one line, and may be cut. Either can make a credential of what was none in the text of the call.
+    require(!title.as_deref().is_some_and(|title| rules.secrets.may_be_in(title)), ArgsUnported)?;
     let folder = format!("{}/{}/{}", tree.tree, wire.scope, wire.category);
     let path = format!("{folder}/{}", wire.name);
     let page = format!("{path}{PAGE}");

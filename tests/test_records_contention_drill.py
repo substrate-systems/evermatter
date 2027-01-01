@@ -320,10 +320,10 @@ def existing(path):
 
 
 def views_settled(root):
-    """Whether this process's store thread has queued the vault's history pages and published every pending view.
+    """Whether this process's store thread has compared the vault's history pages and published every pending view.
 
-    A started process queues every history page again, and the largest collection's page holds the vault boundary
-    longer than a save waits. A save sent before the pages publish answers that its outcome is still pending."""
+    A started process queues each history page that is outdated, and the largest collection's page can hold the vault
+    boundary longer than a save waits. A save sent before the pages publish answers that its outcome is still pending."""
     if runtime._server(root)._history_policy is None:
         return False
     with closing(connection.open_reader(connection.store_path(root))) as reader:

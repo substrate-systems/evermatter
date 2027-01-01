@@ -124,7 +124,7 @@ def test_a_committed_save_is_answered_from_the_store_and_not_made_again(service,
     old = running.ask("rows", "SELECT CAST(body AS TEXT) FROM store_pages WHERE path = ?", path)
     token = save_protocol.new_token()
     said = running.ask("core", step, token, {"path": path, "mutated": True}, *call)
-    assert "revision" in said if step == "none" else said == {"died": KILLED}
+    assert ("revision" in said if step == "none" else said == {"died": KILLED}), said
     assert copies(running, call) == 1
     assert running.ask(
         "rows", "SELECT path FROM pages JOIN tri ON tri.rowid = pages.rowid WHERE tri MATCH ?", '"kelp was counted"',
@@ -213,6 +213,65 @@ def test_a_remark_has_pythons_units_before_any_repair(template):  # noqa: F811
         assert "revision" in said
         assert engine.ask("rows", "SELECT path FROM store_derivation_queue WHERE path = ?", ROSTER) == []
         assert engine.ask("rows", units, ROSTER) == expected
+
+
+LOG, LOG_TOP = "log.md", "\n---\n"
+#: The tables with a row for each part of a page, by their column with its path, as `save/parts.rs` has them.
+PARTS = {"semantic_units": "parent_path", "graph_nodes": "path", "graph_edges": "source_path"}
+
+
+def parts_of_the_log(running: Process) -> tuple[dict[str, list[Any]], dict[str, list[int]]]:
+    """Its rows, each unit with its full text, and their numbers. The units come in the order of the numbers, in which a
+    reader takes them."""
+    rows, numbers = {}, {}
+    for table, page in PARTS.items():
+        text = "(SELECT stemmed FROM unit_fts WHERE rowid = t.rowid)" if table == "semantic_units" else "NULL"
+        found = running.ask("rows", f"SELECT t.rowid, {text}, t.* FROM {table} t WHERE t.{page} = ? ORDER BY t.rowid", LOG)
+        numbers[table], held = [number for number, *_ in found], [cells for _, *cells in found]
+        rows[table] = held if table == "semantic_units" else sorted(held, key=json.dumps)
+    return rows, numbers
+
+
+def test_each_save_over_a_long_log_leaves_pythons_rows_and_writes_few_of_them(template):  # noqa: F811
+    """Catches a row or a full text of an entry that stood before the save and is not the one that Python writes, and a
+    save that writes those of every entry anew. The first save does so, because Python left no number free above them."""
+    count = 200
+    entries = "".join(f"\n## [2026-01-02] note | Tide mark {number}\n\n> The mark at pier {number} was read.\n" for number in range(count))
+    text = "SELECT CAST(body AS TEXT) FROM store_pages WHERE path = ?"
+    # Each write of a unit's row or of its full text leaves one row here.
+    journal = "SELECT coalesce(max(seq), 0) FROM catalogue_changes"
+    another = (*_note("Rope survey", "Rope was counted along the breakwater.")[1:], "rope-survey")
+    with arranged(template) as (root, url), serve(root, url) as running:
+        def put_by_python(log: str) -> None:
+            with Process("derive", root, url) as python:
+                assert python.ask("put", LOG, log) is True
+            assert running.ask("settle")
+
+        ((log,),) = running.ask("rows", text, LOG)
+        assert LOG_TOP in log
+        put_by_python(log.replace(LOG_TOP, LOG_TOP + entries, 1))
+        written = []
+        for number, call in enumerate((NOTE, OBSERVE, another)):
+            stood = parts_of_the_log(running)[1]
+            assert len(stood["semantic_units"]) >= count, "the entries of the log are no units any more"
+            ((before,),) = running.ask("rows", journal)
+            said = running.ask("core", "none", save_protocol.new_token(), None, *call)
+            assert "revision" in said, said
+            ((after,),) = running.ask("rows", journal)
+            written.append(after - before)
+            numbers = parts_of_the_log(running)[1]
+            assert len(numbers["semantic_units"]) > len(stood["semantic_units"]), "the save left no entry in the log"
+            assert number == 0 or all(set(stood[table]) <= set(numbers[table]) for table in PARTS), call
+            assert running.ask("settle")
+        assert written[0] > 3 * count and max(written[1:]) < 2 * count, written
+
+        rows, _numbers = parts_of_the_log(running)
+        ((log,),) = running.ask("rows", text, LOG)
+        put_by_python(log + "\nA line that goes again.\n")
+        assert parts_of_the_log(running)[0] != rows, "Python did not write the log"
+        put_by_python(log)
+        assert parts_of_the_log(running)[0] == rows
+        assert running.ask("rows", "SELECT rowid FROM unit_fts WHERE rowid NOT IN (SELECT rowid FROM semantic_units)") == []
 
 
 def an_export(root: Path) -> str:

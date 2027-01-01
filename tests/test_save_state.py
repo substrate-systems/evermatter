@@ -221,7 +221,7 @@ def test_no_project_is_known_while_the_registry_does_not_load(tmp_path):
     path.write_text("projects: [harbor\n", encoding="utf-8")
     assert save_state_notes.projects(tmp_path) == []
     path.unlink()
-    assert save_state_notes.projects(tmp_path) == sorted(project_keys._fallback_registry().keys)
+    assert save_state_notes.projects(tmp_path) == [], "Python writes a missing registry anew"
 
 
 def test_a_change_of_any_registry_or_of_the_access_rules_is_one_that_the_core_looks_for(stored):  # noqa: F811

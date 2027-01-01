@@ -7,6 +7,7 @@ An install without a core registers nothing, and pays one dictionary look per wi
 
 from __future__ import annotations
 
+import copy
 import logging
 import threading
 from collections.abc import Iterator, Mapping, Sequence
@@ -380,26 +381,34 @@ def _follow_registry(root: Path, saved: Mapping[str, Any]) -> None:
 
 
 def follow_settled(
-    vault_root, command: str, settled: Settled, *, login: Mapping[str, Any] | None = None,
+    vault_root, command: str, settled: Settled, *, arguments: Mapping[str, Any] | None,
+    login: Mapping[str, Any] | None = None, part: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Follow a save of the core whose own call died, or did not learn of the commit, and return its terminal.
 
     The call or the sweep that ends the save's claim does this, once. Nobody waits for the advice on the page any more,
     so only what the advice stores is done. A sweep has no caller, and gives the save's as ``login``, the stored record
-    of its principal. A call that died after its own `follow_saved` and before its terminal was stored is followed
-    twice, which leaves one line too many in a log. A process that dies after it ended the claim and before this ran
-    leaves the save without it: the save and its answer stay, and only the line in the log and the heat are lost.
+    of its principal. ``arguments`` are those of the call, or None where nobody can say them: only what the commit itself
+    asks for is done then. ``part`` is of `save_route.follow_settled`.
+
+    A call that died after its own work here and before its terminal was stored is followed twice, which leaves one line
+    too many in a log. A process that dies after it ended the claim and before this ran leaves the save without it: the
+    save and its answer stay. The line in the log, the heat, what the answer says of the page and the names of a file's
+    tables are lost, the bytes of the upload go with the next clean-up, and the sweeps of the media find the file.
     """
-    from . import save_protocol, write_advice, write_intake, writer_lease
+    from . import save_protocol, save_route, write_advice, write_intake, writer_lease
     from .governance.principal import request_scope
 
-    terminal = settled.result or {}
+    terminal = copy.deepcopy(settled.result or {})  # the steps write into it, and the caller compares it with the stored one
     reply = save_protocol.SaveReply(save_protocol.SAVED, None, terminal=terminal, intents=settled.intents)
 
     def work() -> dict[str, Any]:
         with nullcontext() if login is None else request_scope(write_intake.restore_principal(login)), \
                 write_advice.suspended():
-            return follow_saved(vault_root, reply)
+            followed = follow_saved(vault_root, reply)
+            if arguments is not None and (named := write_intake.command_named(command)) is not None:
+                save_route.follow_settled(Path(vault_root).resolve(), named, arguments, followed, part)
+            return followed
 
     return writer_lease.run_after_terminal((str(terminal.get("request_id") or ""), command, "none"), work)
 

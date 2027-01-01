@@ -6,6 +6,7 @@
 //! the queue, then reads again only the folders that an event named. Where the promise does not hold, nothing is kept
 //! and the request walks.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -67,9 +68,14 @@ impl Folder {
                 return Err(Reason::Deadline);
             }
             let entry = entry.map_err(|_| Reason::NameUnresolved)?;
-            let name = entry.file_name();
-            let name = name.to_str().ok_or(Reason::NameUnresolved)?;
             let kind = entry.file_type().map_err(|_| Reason::NameUnresolved)?;
+            let name = entry.file_name();
+            let name = match name.to_str() {
+                Some(name) => name,
+                // Both of Python's walks reject a regular attachment by its suffix before inspecting its path.
+                None if kind.is_file() && has_non_markdown_extension(&name) => continue,
+                None => return Err(Reason::NameUnresolved),
+            };
             if kind.is_dir() {
                 folders.push(name.into());
             } else if kind.is_file() && is_page(name) {
@@ -79,6 +85,13 @@ impl Folder {
         }
         Ok(Arc::new(Folder { folders: folders.into(), pages: pages.into() }))
     }
+}
+
+fn has_non_markdown_extension(name: &OsStr) -> bool {
+    Path::new(name).extension().is_some_and(|extension| {
+        let bytes = extension.as_encoded_bytes();
+        !bytes.is_empty() && !bytes.eq_ignore_ascii_case(b"md")
+    })
 }
 
 /// A page is a file that ends in `.md`, in any letter case (`ownership.is_markdown`).

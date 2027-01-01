@@ -101,10 +101,10 @@ OFF, NEVER, NO_SAVES = "off", "never", "no_saves"
 #: ``checked_pages_equal`` says nothing about the pages that the same record counts as unchecked.
 EQUAL, DIFFERENT, INCOMPLETE = "checked_pages_equal", "different", "incomplete"
 #: The same, but of at least one command the audit judged fewer than `JUDGED_SHARE` of the saves by what their requests asked
-#: for. ``judged_by_request`` in the same record says how many of each command it was.
+#: for. ``judged_by_request`` in the same record says how many of each operation it was (`operation_of`).
 REQUESTS_UNJUDGED = "checked_pages_equal_requests_unjudged"
-#: The core gets no more saves of a command when the kept audits of this release looked at so many or more of them, and could
-#: judge less than this share by their requests (`mostly_unjudged`). Fewer saves say nothing about a command, and below a half
+#: The core gets no more saves of an operation when the kept audits of this release looked at so many or more of them, and could
+#: judge less than this share by their requests (`mostly_unjudged`). Fewer saves say nothing about an operation, and below a half
 #: a clean audit speaks for the smaller part of what the core does.
 TELLING_SAVES, JUDGED_SHARE = 10, 0.5
 #: Why a save is not judged that an earlier release made: the audit has only the writers of this one.
@@ -159,9 +159,12 @@ JUDGED: dict[str, Judged] = {  # nosemgrep: ep-word-dict -- the commands, operat
         ("unlinked_reason", "review", "preview", "detail"),
         ("replaces", "why")),
     "edit_note": Judged(
-        ("note", "action", "old_text", "new_text", "replace_all", "edits.old_text", "edits.new_text", "edits.replace_all"),
+        ("note", "action", "old_text", "new_text", "replace_all", "edits.old_text", "edits.new_text", "edits.replace_all", "tags",
+         "fields", "heading", "position", "create_missing", "observation", "expected_revision", "category", "text", "context",
+         "links.relation", "links.page", "kind", "as_of", "verdict", "unit", "span"),
         ("why", "retire_units", "unlinked_reason", "review", "preview", "detail"),
-        operations=("replace_text",)),
+        operations=("replace_text", "replace_section append", "replace_section prepend", "replace_section replace", "set_tags",
+                    "set_fields", "edit_observation", "supersede_observation")),
     "create_note": Judged(
         ("title", "content", "type", "project", "projects", "sources", "tags", "domain", "fields", "sensitivity"),
         ("unlinked_reason", "suggest_links", "review", "preview", "detail"),
@@ -179,15 +182,16 @@ JUDGED: dict[str, Judged] = {  # nosemgrep: ep-word-dict -- the commands, operat
         ("collection", "record", "changes", "effective_at"), ("why", "detail"),
         ("body", "held", "refresh_presentation", "options")),
     "add_plan_item": Judged(("collection", "item", "body"), ("why", "detail")),
-    "edit_plan_item": Judged(("collection", "plan_item", "changes", "status", "body"), ("why", "detail")),
+    "edit_plan_item": Judged(
+        ("collection", "plan_item", "changes", "status", "body"), ("why", "detail"), operations=("changes", "status")),
     "save_source": Judged(
         ("title", "source_kind", "content", "url", "files.file_id", "files.mime_type", "files.file_name", "files.diarize",
          "files.tracks", "domain", "projects", "tags", "why", "document_form", "options"),
-        ("files.download_url", "detail"), ("upload.path", "upload.filename", "sensitivity")),
+        ("files.download_url", "detail"), ("upload.path", "upload.filename", "sensitivity"), ("text", "files")),
     "save_evidence": Judged(
         ("scope", "category", "name", "text", "files.file_id", "files.mime_type", "files.file_name", "files.diarize",
          "files.tracks", "description", "title", "domain"),
-        ("files.download_url", "detail"), ("upload.path", "upload.filename", "sensitivity", "options")),
+        ("files.download_url", "detail"), ("upload.path", "upload.filename", "sensitivity", "options"), ("text", "files")),
     "files.move": Judged(
         ("old_path", "new_path", "update_wikilinks"), ("allow_curated", "preview_digest", "detail"),
         ("fields", "promotion_reason", "validate_only")),
@@ -236,6 +240,37 @@ PYTHON = "python"
 NO_JOURNAL = "no_journal"
 #: The most memory that this process may take. The names of every page of a large vault fit in a fraction of it.
 MEMORY_BYTES = 1 << 30
+
+
+def edit_operation(args: Mapping[str, Any]) -> str | None:
+    """The name of an edit as `save_route._ACCEPTED` spells it: its action, with the place for the text of a section, and
+    apart when it gives an observation its links, which has no rule."""
+    action = args.get("action")
+    if action == "edit_observation" and args.get("links") is not None:
+        return "edit_observation links"
+    return f"{action} {args.get('position') or 'append'}" if action == "replace_section" else action
+
+
+def named_operation(command: str, args: Mapping[str, Any]) -> str | None:
+    """What a call asks of a command that its arguments tell apart, as `save_route._ACCEPTED` spells it. None for every other
+    command. A file takes another way through the core than a text, and a new status another one than other changes."""
+    if command == "edit_note":  # an edit through `observe_memory` is spelled as one of these too
+        return edit_operation(args)
+    if command in ("save_source", "save_evidence"):
+        return "files" if args.get("files") or args.get("upload") else "text"
+    if command == "edit_plan_item":
+        return "status" if args.get("status") is not None else "changes"
+    return None
+
+
+def operation_of(command: str, request: Any) -> str:
+    """The name under which a save counts for its proof: its command, and behind it the operation where `JUDGED` has rules for
+    one. Fifty saves of one operation say nothing about another one of the same command."""
+    args = request if isinstance(request, Mapping) else {}
+    of_the_door = isinstance(args.get("arguments"), Mapping)
+    named = args.get("operation") if of_the_door else named_operation(command, args)
+    has_rule = isinstance(named, str) and (of_the_door and named in JUDGED or command in JUDGED and named in JUDGED[command].operations)
+    return f"{command} {named}" if has_rule else command
 
 
 def enabled() -> bool:
@@ -336,6 +371,10 @@ class Report:
         self.stopped: str | None = None
         self.ended = False
         self.counts: dict[str, _Counts] = {}
+        #: What the audit found of the requests of each operation (`operation_of`), and its saves in which any check found a
+        #: difference.
+        self.requests: dict[str, Counter[str]] = {}
+        self.wrong: dict[str, set[str]] = {}
         self.examples: list[dict[str, Any]] = []
 
     def _count(self, command: str, check: str) -> Counter[str]:
@@ -352,6 +391,12 @@ class Report:
             if (command := line.get(check)) is None:
                 continue
             self._judged(self._count(command, check), command, check, line)
+            if (operation := line.get("operation")) is not None:
+                requests = self.requests.setdefault(operation, Counter())
+                if check == "asked":
+                    self._tally(requests, check, line)
+                if line.get("classes"):
+                    self.wrong.setdefault(operation, set()).add(line["token"])
             page = (line["token"], line["page"])
             if line.get("stands") and command != PYTHON:
                 self.pages_wait.setdefault(page, command)
@@ -390,7 +435,8 @@ class Report:
         self.stopped = line.get("stopped", self.stopped)
         self.ended = self.ended or bool(line.get("end"))
 
-    def _judged(self, count: Counter[str], command: str | None, check: str, line: dict[str, Any]) -> None:
+    @staticmethod
+    def _tally(count: Counter[str], check: str, line: dict[str, Any]) -> None:
         if (reason := line.get("unchecked")) is not None:
             count[f"unchecked:{reason}"] += 1
             return
@@ -401,7 +447,10 @@ class Report:
         for name in line.get("unjudged", ()):
             count[f"unjudged:{name}"] += 1
         count["partly"] += check == "asked" and bool(line.get("unjudged"))
-        if line["classes"]:
+
+    def _judged(self, count: Counter[str], command: str | None, check: str, line: dict[str, Any]) -> None:
+        self._tally(count, check, line)
+        if line.get("classes"):
             self._example(command, check, line["token"], line["page"] or line.get("row"), sorted(set(line["classes"])),
                           **({"beside": line["beside"]} if line.get("beside") else {}))
 
@@ -435,15 +484,17 @@ class Report:
             command: {check: _figures(count) for check, count in checks._asdict().items()}
             for command, checks in sorted(self.counts.items())
         }
-        by_request = {command: _by_request(checks) for command, checks in commands.items() if command not in (PYTHON, NO_JOURNAL)}
+        requests = {operation: _figures(count) | {"different": len(self.wrong.get(operation, ()))}
+                    for operation, count in sorted(self.requests.items())}
         own, nameless = commands.pop(PYTHON, None), commands.pop(NO_JOURNAL, None)
         kept = _figures(self.kept)
         carry = self._carry()
         waits = {"saves": len(self.saves_wait or ()), "pages": len(self.pages_wait),
                  "kept": max(0, self.kept_due - self.kept["looked_at"])}
         return {
-            "since_ms": self.since_ms, "until_ms": self.until_ms, "state": self._state(commands, nameless, kept),
-            "judged_by_request": by_request,
+            "since_ms": self.since_ms, "until_ms": self.until_ms, "state": self._state(commands, requests, nameless, kept),
+            "judged_by_request": {operation: _by_request(figures) for operation, figures in requests.items() if operation != NO_JOURNAL},
+            "requests": requests,
             "stopped": None if self.ended else self.stopped, "saves": dict(self.saves), "saves_unread": dict(self.unread),
             "saves_by_python": self.saves_by_python, "commands": commands, "no_journal": nameless, "python": own, "chain": self.chain, "store": self.store,
             "scope_basis": self.scope_basis, "damaged_at": [*self.damaged][:KEPT_EXAMPLES],
@@ -452,7 +503,7 @@ class Report:
             "carry": carry, "examples": self.examples, "not_compared": list(NOT_COMPARED),
         }
 
-    def _state(self, commands: dict[str, Any], nameless: dict[str, Any] | None, kept: dict[str, Any]) -> str:
+    def _state(self, commands: dict[str, Any], requests: dict[str, Any], nameless: dict[str, Any] | None, kept: dict[str, Any]) -> str:
         checks = [figures for command in (*commands.values(), *filter(None, [nameless])) for figures in command.values()]
         store = self.store or {}
         if (any(figures["different"] for figures in (*checks, kept)) or (self.chain or {}).get("chain") in _UNPROVED or self.damaged
@@ -462,7 +513,7 @@ class Report:
                 or (checks and not any(figures["checked"] for figures in checks))):
             return INCOMPLETE
         if any(share["judged"] < share["saves"] * JUDGED_SHARE for share in (
-                _by_request(command) for command in (*commands.values(), nameless) if command)):
+                _by_request(figures) for figures in requests.values())):
             return REQUESTS_UNJUDGED
         return EQUAL if checks else NO_SAVES
 
@@ -476,12 +527,42 @@ def _figures(count: Counter[str]) -> dict[str, Any]:
             **({"partly": count["partly"]} if count["partly"] else {})}
 
 
-def _by_request(checks: dict[str, Any], *without: str) -> dict[str, int]:
-    """How many saves of a command an audit had, but for those that it left out for one of these reasons, and how many of them
-    it judged by what their requests asked for. ``partly``: those of the judged ones that had a part that no rule judged."""
-    figures = checks.get("asked") or {"checked": 0, "unchecked": {}}
+def _by_request(figures: dict[str, Any], *without: str) -> dict[str, int]:
+    """How many saves of an operation an audit had, but for those that it left out for one of these reasons, and how many of them
+    it judged by what their requests asked for. ``partly``: those of the judged ones that had a part that no rule judged.
+    ``different``: the saves in which any check found a difference, judged by their requests or not."""
     left = sum(number for reason, number in figures["unchecked"].items() if reason not in without)
-    return {"saves": figures["checked"] + left, "judged": figures["checked"], "partly": figures.get("partly", 0)}
+    return {"saves": figures["checked"] + left, "judged": figures["checked"], "partly": figures.get("partly", 0),
+            "different": figures["different"]}
+
+
+def _few_judged(shares: Mapping[str, Mapping[str, int]]) -> list[str]:
+    """The operations of whose saves too few were judged by their requests."""
+    return [operation for operation, share in shares.items()
+            if share["saves"] >= TELLING_SAVES and share["judged"] < share["saves"] * JUDGED_SHARE]
+
+
+def in_sum(releases: Mapping[str, Mapping[str, Mapping[str, int]]]) -> dict[str, dict[str, int]]:
+    """By operation, what the checks of all these releases found of its saves (`_by_request`)."""
+    found: dict[str, Counter[str]] = {}
+    for shares in releases.values():
+        for operation, share in shares.items():
+            found.setdefault(operation, Counter()).update(share)
+    return {operation: {name: share[name] for name in ("saves", "judged", "partly", "different")}
+            for operation, share in sorted(found.items())}
+
+
+def said_of(releases: Mapping[str, Mapping[str, Mapping[str, int]]]) -> str | None:
+    """How many saves of each operation were equal, different and unjudged, as one sentence that names the releases behind the
+    numbers. A save with a difference never counts as equal, so a save that was different and not judged by its request stands
+    under both of these."""
+    over = [release for release, shares in releases.items() if shares]
+    shares = in_sum(releases)
+    return shares and f"Of each operation, over {'the releases' if len(over) > 1 else 'the release'} {', '.join(over)}: " + "; ".join(
+        f"{operation} {max(share['judged'] - share['different'], 0)} equal"
+        + (f" ({share['partly']} judged only in part)" if share["partly"] else "")
+        + f", {share['different']} different, {share['saves'] - share['judged']} unjudged"
+        for operation, share in shares.items()) + "." or None
 
 
 def raised_at(error: BaseException) -> str:
@@ -789,19 +870,21 @@ def _unsettled(audits: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
     return {command: dict(counts) for command, counts in sorted(found.items()) if counts}
 
 
-def _shares(audits: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
-    """By command, how many saves of this release its audits had, and how many of them they judged by their requests, and partly."""
-    found: dict[str, Counter[str]] = {}
+def _by_release(audits: list[dict[str, Any]]) -> dict[str, dict[str, dict[str, int]]]:
+    """By release, the oldest first, what its audits found of the saves of each operation. Each audit leaves out the saves that
+    another release made."""
+    found: dict[str, dict[str, dict[str, int]]] = {}
     for audit in audits:
-        if audit.get("release") == __version__:
-            for command, checks in audit["commands"].items():
-                found.setdefault(command, Counter()).update(_by_request(checks, ANOTHER_RELEASE))
-    return {command: {name: share[name] for name in ("saves", "judged", "partly")} for command, share in sorted(found.items())}
+        made = {operation: _by_request(figures, ANOTHER_RELEASE) for operation, figures in audit.get("requests", {}).items()
+                if operation != NO_JOURNAL}
+        release = audit.get("release") or "unknown"
+        found[release] = in_sum({"before": found.get(release, {}), "now": made})
+    return found
 
 
 def _mostly_unjudged(audits: list[dict[str, Any]]) -> list[str]:
-    return [command for command, share in _shares(audits).items()
-            if share["saves"] >= TELLING_SAVES and share["judged"] < share["saves"] * JUDGED_SHARE]
+    """By the running release alone: what an earlier one could not judge must not hold back a release that has a rule for it."""
+    return _few_judged(_by_release(audits).get(__version__, {}))
 
 
 #: The answer of `mostly_unjudged` by the record of the audits, with the time of the record that it was read from.
@@ -809,7 +892,8 @@ _READ: dict[Path, tuple[int, frozenset[str]]] = {}
 
 
 def mostly_unjudged(vault: Path) -> frozenset[str]:
-    """The commands that the audits of this release cannot speak for, because they judged too few of their saves by the requests.
+    """The operations (`operation_of`) that the audits of this release cannot speak for, because they judged too few of their saves
+    by the requests.
 
     Every save asks this, so the record is read again only when an audit has written it.
     """
@@ -829,7 +913,7 @@ def status(vault_root: Path | None) -> dict[str, Any]:
     # Neither the examples nor the waiting pages leave the owner's record: they name pages.
     last = {key: value for key, value in audits[-1].items() if key not in ("examples", "carry")} if audits else None
     differing, unsettled, unjudged = _differing(audits or []), _unsettled(audits or []), _mostly_unjudged(audits or [])
-    shares = _shares(audits or [])
+    releases = _by_release(audits or [])
 
     def day(is_found: Callable[[dict[str, Any]], bool]) -> str | None:
         return next((_day(audit) for audit in reversed(audits or []) if is_found(audit)), None)
@@ -841,10 +925,13 @@ def status(vault_root: Path | None) -> dict[str, Any]:
     damaged = day(lambda audit: bool(audit.get("damaged_at")))
     return {
         "state": last["state"] if last else NEVER if enabled() else OFF,
-        "summary": _summary(last, differing, unsettled, unjudged, receipts, put_back, spoiled, shares, damaged),
+        "summary": _summary(last, differing, unsettled, unjudged, receipts, put_back, spoiled, releases, damaged),
         "differences": differing,
         "unsettled": unsettled,
-        "judged_by_request": shares,
+        # The proof of an operation reads the sum. It leaves out a release before a change of that operation (design D10).
+        "judged_by_request": in_sum(releases),
+        "judged_by_release": releases,
+        "complete_audits": dict(Counter(audit.get("release") or "unknown" for audit in audits or [] if _whole(audit))),
         "mostly_unjudged": unjudged,
         "store_put_back": put_back,
         "kept_differing": spoiled,
@@ -860,7 +947,7 @@ def _day(audit: dict[str, Any]) -> str:
 def _summary(
     last: dict[str, Any] | None, differing: dict[str, dict[str, Any]], unsettled: dict[str, dict[str, int]],
     unjudged: list[str], receipts: str | None, put_back: str | None, spoiled: str | None,
-    shares: Mapping[str, Mapping[str, int]] | None = None, damaged: str | None = None,
+    releases: Mapping[str, Mapping[str, Mapping[str, int]]] | None = None, damaged: str | None = None,
 ) -> str:
     """What the owner reads. ``receipts``, ``put_back``, ``spoiled`` and ``damaged`` are the last days on which an audit could
     not follow the records' receipts, found an older store, found a kept page or row that does not match its history, and found
@@ -868,11 +955,12 @@ def _summary(
     silent = unsettled and "No rule settled these in the kept audits, so they do not speak for a switch: " + "; ".join(
         f"{command} ({', '.join(f'{reason} {count}' for reason, count in sorted(counts.items()))})"
         for command, counts in unsettled.items()) + "."
-    if partly := [command for command, share in (shares or {}).items() if share["judged"] and share["partly"] == share["judged"]]:
+    if partly := [operation for operation, share in in_sum(releases or {}).items() if share["judged"] and share["partly"] == share["judged"]]:
         silent = f"{silent or ''} Every judged save of {', '.join(partly)} has a part that no rule judged.".lstrip()
     if unjudged:
         silent = (f"The service makes the saves of {', '.join(unjudged)} itself, because the audits could judge fewer than half of "
                   f"them by their requests. {silent or ''}").rstrip()
+    silent = " ".join(filter(None, (said_of(releases or {}), silent)))
     if differing or receipts or put_back or spoiled or damaged:
         def named(python_too: bool) -> str:
             return ", ".join(f"{command} (last found {found['last_found'][:10]})" for command, found in sorted(differing.items())

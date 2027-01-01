@@ -96,6 +96,10 @@ UNION ALL SELECT 1 FROM item_date_state WHERE collection_id = ?1 AND NOT ready
 UNION ALL SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM item_reference_state WHERE collection_id = ?1)"""
 #: Where a date, a link and a total of a row are found again.
 FOUND_BY = {"item_dates", "item_references", "rollup_buckets"}
+#: Two pasted texts that are kept as sources. Each adds lines to the index of the sources, to the vault's index and to the log.
+FIRST_LETTER, LETTER = (
+    ("save_source", {"title": title, "source_kind": "letter", "content": "The guild asks for new lamps.\n"}, key)
+    for title, key in (("Letter of the oyster guild", "key-first-letter"), ("Answer of the oyster guild", "key-letter")))
 Edit = Callable[[dict[str, Any]], object]
 Statement = tuple[Any, ...]
 
@@ -186,6 +190,24 @@ class Planned:
         with engine.answers as answers:
             return json.loads(answers.readline() or json.dumps({"died": engine.returncode}))
 
+    def gives_its_turn_back(self) -> None:
+        """Another save comes while this one waits. The engine refuses it and leaves nothing, and takes it after another look."""
+        before, token = self.fresh(), save_protocol.new_token()
+        written = self.generation.read_text() if self.generation.exists() else ""
+        looked_at = int(written.strip() or 0)
+
+        def looked(frame: dict[str, Any]) -> None:
+            frame["save"]["looked_at"] = looked_at
+
+        def other() -> None:
+            self.generation.write_text(str(looked_at + 1))
+
+        assert self.save("late", other, token=token, edit=looked) == {"refused": "looked_before"}
+        assert self.tables() == before
+        assert list(self.journal.iterdir()) == []
+        looked_at += 1
+        assert "revision" in self.save(token=token, edit=looked)
+
     def meta(self, key: str) -> str | None:
         return next((value for (value,) in self.sql("SELECT value FROM store_meta WHERE key = ?", key)), None)
 
@@ -207,6 +229,18 @@ def saves(tmp_path_factory, save_binary) -> Iterator[dict[str, Planned]]:  # noq
             "recap": Planned(second, its_url, CALLS["recap"], save_binary),
             "row": Planned(second, its_url, NOTE, save_binary, row),
         }
+
+
+@pytest.fixture(scope="module")
+def letter(tmp_path_factory, save_binary) -> Iterator[Planned]:  # noqa: F811
+    """The save of a source, in a vault that has one of its kind already."""
+    with (pytest.MonkeyPatch.context() as patch, arranged(_built(tmp_path_factory)) as (root, url)):
+        with serve(root, url) as running:
+            reply = sent_after_a_start(running, FIRST_LETTER)
+            assert refusal(reply) is None, reply
+            assert running.ask("settle")
+        patch.setenv(planned.BINARY, save_binary)
+        yield Planned(root, url, LETTER, save_binary)
 
 
 #: Each of the four saves of a note, and one of a row.
@@ -330,6 +364,28 @@ def test_a_save_that_the_store_does_not_allow_leaves_no_row(saves: dict[str, Pla
     assert list(saves[name].journal.iterdir()) == []
 
 
+def _goes_back_without(save: Planned, page: str) -> None:
+    save.fresh()
+    assert "revision" in save.save()  # with the page it is made
+    save.fresh()
+    assert save.sql("SELECT path FROM store_pages WHERE path = ?", page) == [(page,)]
+    before = save.fresh(("DELETE FROM store_pages WHERE path = ?", page))
+    assert save.save() == {"refused": "conflict"}
+    assert save.tables() == before
+    assert list(save.journal.iterdir()) == []
+
+
+def test_an_edit_without_the_shared_log_goes_back(saves: dict[str, Planned]) -> None:
+    """Catches a core that stores the page without its line in the log, or begins a new log. Python makes this save."""
+    _goes_back_without(saves["edit"], "log.md")
+
+
+@pytest.mark.parametrize("page", ["log.md", "Sources/index.md"])
+def test_a_source_without_a_page_that_all_sources_share_goes_back(letter: Planned, page: str) -> None:
+    """Catches a core that stores the source without its line there, or begins the missing page anew. Python makes this save."""
+    _goes_back_without(letter, page)
+
+
 def _entity(frame: dict[str, Any]) -> None:
     page = "Entities/Organizations/Oyster Guild.md"
     text = "---\ntype: entity\nentity_type: organization\nname: Oyster Guild\n---\n\n# Oyster Guild\n"
@@ -372,7 +428,7 @@ def test_a_turn_that_loses_its_right_or_its_time_leaves_no_row(saves: dict[str, 
         assert save.save("held", lambda: save.gate.write_text(closed)) == {"refused": "store_closed"}
     finally:
         save.gate.write_text(stood)
-    assert save.save("held", lambda: time.sleep(0.4)) == {"refused": "deadline"}
+    assert save.save("held", lambda: time.sleep(0.9)) == {"refused": "deadline"}
     assert save.tables() == before
 
 
@@ -400,6 +456,18 @@ def test_a_save_gives_way_to_another_writer_and_can_come_again(saves: dict[str, 
         assert save.save("late", other, token=token) == {"refused": held}
     assert save.tables() == before
     assert "revision" in save.save(token=token)
+
+
+@EACH
+def test_a_save_that_waited_behind_another_one_gives_its_turn_back(saves: dict[str, Planned], name: str) -> None:
+    """Every other writer would wait for a walk of the whole vault, or a page would be stored with the links of before the
+    other save. The worker looks at the files again and sends the save once more under the same token."""
+    saves[name].gives_its_turn_back()
+
+
+def test_a_source_that_waited_behind_another_save_gives_its_turn_back(letter: Planned) -> None:
+    """Catches a source that is stored with the lines that the index pages had before the other save."""
+    letter.gives_its_turn_back()
 
 
 def test_a_save_leaves_the_marks_that_other_processes_follow(saves: dict[str, Planned]) -> None:

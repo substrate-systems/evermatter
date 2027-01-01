@@ -1454,6 +1454,7 @@ class _HistoryCheckpoint:
     collections: OrderedDict
     windows: OrderedDict
     sweep: object
+    compared: dict
     versions: tuple[int, int]
 
 
@@ -1473,6 +1474,9 @@ class ReleaseCache:
         self.history = PrefixProofs()
         self.history_windows = OrderedDict()
         self.history_sweep = None
+        #: collection -> what a start's comparison of its history pages proves (`history.Compared`). Replaced and
+        #: never changed in place. It goes where a window goes, but for the bound on the number of windows.
+        self.history_compared = {}
         self.history_before = None
         self.history_sweep_next = None
         self.history_sweep_staged = False
@@ -1629,6 +1633,8 @@ class ReleaseCache:
                 self.history_sweep_next, self.history_sweep_staged = None, False
             self.history_queue_next = {key: value for key, value in self.history_queue_next.items()
                                        if cid is not None and key[0] != cid}
+            self.history_compared = {owner: compared for owner, compared in self.history_compared.items()
+                                     if cid is not None and owner != cid}
         self._charge_history()
         return changed
 
@@ -1638,9 +1644,16 @@ class ReleaseCache:
         # Count windows shared by the transaction and its rollback snapshot only once.
         before = self.history_before
         size = _size((self.history_windows, self.history_sweep, self.history_sweep_next, self.history_queue_next,
-                      (before.windows, before.sweep) if before else ()))
+                      self.history_compared, (before.windows, before.sweep, before.compared) if before else ()))
         self.inspections.reserve(size)
         return size
+
+    def remember_compared(self, cid, compared):
+        """Keep what a start's comparison of this collection's history pages proves; None proves nothing."""
+        self.history_compared = {**self.history_compared, cid: compared}
+        if compared is None:
+            del self.history_compared[cid]
+        self._charge_history()
 
     def remember_history(self, key, window):
         from .history import MAX_READER_WINDOWS
@@ -1711,7 +1724,8 @@ class ReleaseCache:
         # Proofs, windows and the sweep are immutable values. Copy only their bounded indexes, before
         # a write can replace a prefix, withdraw a row or advance discovery past an uncommitted event.
         self.history_before = _HistoryCheckpoint(self.history.store, self.history.collections.copy(),
-                                                 self.history_windows.copy(), self.history_sweep, self.observed[1:])
+                                                 self.history_windows.copy(), self.history_sweep,
+                                                 self.history_compared, self.observed[1:])
         self.lineage_only = lineage_only
         self.history_sweep_next, self.history_sweep_staged = None, False
         self.history_queue_next = {}
@@ -1887,6 +1901,7 @@ class ReleaseCache:
         if restore and before is not None and before.versions == self.observed[1:]:
             self.history.store, self.history.collections = before.store, before.collections
             self.history_windows, self.history_sweep = before.windows, before.sweep
+            self.history_compared = before.compared
         elif not committed:
             self.history.clear()
             self.discard_history()

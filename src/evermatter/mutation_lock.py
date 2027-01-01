@@ -101,6 +101,9 @@ _HOLDER_SCHEMA = 1
 # the flag.
 _CONTENTION_RECENT_WINDOW_SECONDS = 60.0
 _CONTENTION_RECENT_SAMPLES = 128
+#: A write on its way (`coming`) keeps the steps of other work back for the first part of each such stretch of time. The
+#: projector asks again after a second, so it comes to its turn in the rest of the stretch.
+COMING_HOLDS_SECONDS, COMING_STRETCH_SECONDS = 3.0, 5.0
 _WINDOWS_DACL_STABILIZATION_SECONDS = 0.25
 _WINDOWS_DACL_STABILIZATION_POLL_SECONDS = 0.01
 _WINDOWS_SQLITE_PATH_RETRY_SECONDS = 0.25
@@ -2134,6 +2137,10 @@ class _LocalLockState:
     #: interactive writers (`_NON_INTERACTIVE_HOLDER_KINDS` are not). Read by work that can
     #: step aside between units (`waiter_count`). A borrower waits for a loan and never counts.
     interactive_waiters: int = 0
+    #: Writes of this process for which someone else takes the boundary (`coming`), and when their present stretch began. They
+    #: do not wait for the OS lock here, so they raise no signal, which would hide the waiters of another process.
+    coming: int = 0
+    coming_from: float = -math.inf
     #: The boundary's lock file, from which the waiters sidecar is named. `None`
     #: for a bare state that has no boundary behind it.
     lock_path: Path | None = None
@@ -2671,8 +2678,28 @@ class VaultMutationCoordinator:
         state = _state_for(self.lock_path)
         with state.metadata_guard:
             local = state.interactive_waiters
+            if time.monotonic() - state.coming_from < COMING_HOLDS_SECONDS:
+                local += state.coming
         local += self._queued_writers() if self._queued_writers is not None else 0
         return local or int(self.another_process_waits())
+
+    @contextmanager
+    def coming(self) -> Iterator[None]:
+        """Count this thread as a writer that waits, while it prepares a write for which someone else takes the boundary.
+
+        Work of this process that holds the boundary in steps then does not begin another one (`waiter_count`). Where such
+        writes follow each other without a pause, that holds only for the first part of each stretch of time, so that the steps
+        come to their turn in the rest of it."""
+        state = _state_for(self.lock_path)
+        with state.metadata_guard:
+            if time.monotonic() - state.coming_from >= COMING_STRETCH_SECONDS:
+                state.coming_from = time.monotonic()
+            state.coming += 1
+        try:
+            yield
+        finally:
+            with state.metadata_guard:
+                state.coming -= 1
 
     def another_process_waits(self) -> bool:
         """Whether an interactive writer of another process waits, by an answer at most one poll interval old.

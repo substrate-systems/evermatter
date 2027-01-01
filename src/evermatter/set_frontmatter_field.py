@@ -226,13 +226,10 @@ def set_frontmatter_field(
             life_dates.check_forms({field: value}, page_fields.life_date_fields(vault_root))
         except life_dates.LifeDateError as error:
             raise SetFrontmatterError(life_dates.INVALID_LIFE_DATE, str(error)) from error
-    fm_text = _remove_yaml_key(fm_text, field)
-    if not drop:
-        fm_text = fm_text.rstrip() + "\n" + _format_yaml_line(field, value)
-
-    # Always bump updated:
-    fm_text = _remove_yaml_key(fm_text, "updated")
-    fm_text = fm_text.rstrip() + f"\nupdated: {date_iso}"
+    if drop:
+        fm_text = _stamped(_remove_yaml_key(fm_text, field), date_iso)
+    else:
+        fm_text = with_field(fm_text, field, value, date_iso)
 
     new_text = render_frontmatter_document(
         fm_text, body, newline=document_newline(text)
@@ -874,6 +871,16 @@ def _read_yaml_field(fm_text: str, field: str) -> Any:
     except yaml.YAMLError:
         return None
     return None
+
+
+def with_field(fm_text: str, field: str, value: Any, moment: str) -> str:
+    """The header with ``value`` at ``field``, set at ``moment``: both stand at its end."""
+    fm_text = _remove_yaml_key(fm_text, field)
+    return _stamped(f"{fm_text.rstrip()}\n{_format_yaml_line(field, value)}", moment)
+
+
+def _stamped(fm_text: str, moment: str) -> str:
+    return f"{_remove_yaml_key(fm_text, 'updated').rstrip()}\nupdated: {moment}"
 
 
 def _remove_yaml_key(fm_text: str, key: str) -> str:

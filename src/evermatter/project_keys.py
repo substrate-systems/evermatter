@@ -128,6 +128,8 @@ class ProjectRegistry:
     # False when a registry is there and could not be read, so these are the built-in keys. A vault with no registry
     # reads as True: it declares no project.
     readable: bool = field(default=True, compare=False)
+    # False for the built-in keys: no registry gave them.
+    declared: bool = field(default=True, compare=False)
 
     @property
     def keys(self) -> tuple[str, ...]:
@@ -563,6 +565,7 @@ def _fallback_registry() -> ProjectRegistry:
     return ProjectRegistry(
         project_to_folder=dict(_FALLBACK_PROJECTS),
         project_to_category={k: "uncategorized" for k in _FALLBACK_PROJECTS},
+        declared=False,
     )
 
 

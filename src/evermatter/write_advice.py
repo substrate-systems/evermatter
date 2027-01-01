@@ -139,6 +139,10 @@ class Collector:
     closed: bool = False
     #: Set when a commit's advice met the closed collector, so it left no entry for the worker.
     refused: bool = False
+    #: The refresh of the stored outcome that the leaf left to the worker (``hand_on``).
+    refresh: Callable[[], None] | None = None
+    #: Set when the worker is done with this save, so nothing can be handed on to it.
+    left: bool = False
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def defer(self, advice: Advice) -> str:
@@ -160,6 +164,32 @@ class Collector:
         """
         with self._lock:
             self.closed = True
+
+    def hand_on(self, refresh: Callable[[], None]) -> bool:
+        """Leave the refresh of the stored outcome to the worker, or answer False when it attaches no advice.
+
+        The worker stores the outcome again with its advice in it (``attached``). Where it does not come that far,
+        it runs ``refresh`` when it ends (``leave``), so the outcome is stored once in either case.
+        """
+        if not self.deferred():
+            return False
+        with self._lock:
+            if self.closed or self.left:
+                return False
+            self.refresh = refresh
+            return True
+
+    def attached(self) -> None:
+        """The worker stored the outcome with the advice in it, so the refresh of the leaf is not needed."""
+        with self._lock:
+            self.refresh = None
+
+    def leave(self) -> None:
+        """End the worker's part: run the refresh that it took over and did not replace."""
+        with self._lock:
+            self.left, refresh, self.refresh = True, self.refresh, None
+        if refresh is not None:
+            refresh()
 
     def deferred(self) -> bool:
         return bool(self.entries or self.steps or self.vocabulary or self.projection)
@@ -185,6 +215,7 @@ def collecting(vault_root: Path) -> Iterator[Collector]:
         yield collector
     finally:
         _COLLECTOR.reset(token)
+        collector.leave()
 
 
 @contextmanager

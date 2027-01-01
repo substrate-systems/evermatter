@@ -56,10 +56,11 @@ item_schema:
 #: A worker of this service fails its core at the next save that finds the file ``fault``, which names the point:
 #: ``gone`` once the save is sent and before the core reads it, ``slow`` at the same point but only stopped, and
 #: ``lost`` between the core's commit and its reply. The worker kills itself ``before`` it sends a save, or ``after``
-#: the core made one. Five points are no failures, but changes while the core holds the store for the save: with
-#: ``policy`` the owner adds a scope to the policy, with ``access`` a rule about a folder, and with ``registry`` a file to
-#: the registries, with ``title`` another program brings a collection that is kept in files and has the title of one in
-#: the store, and with ``involvement`` the owner turns Evermatter down on this machine.
+#: the core made one. Four points are no failures, but changes while the core holds the store for the save: with
+#: ``policy`` the owner adds a scope to the policy, with ``access`` a rule about a folder, with ``registry`` a file to
+#: the registries, and with ``involvement`` the owner turns Evermatter down on this machine. With ``title`` another
+#: program brings a collection that is kept in files and has the title of one in the store. It comes once the state of the
+#: save is read and before the service looks at the files again. One that comes after that look can stay unseen.
 #: With ``stuck`` the core stops there and does not run on. While the file ``unkillable`` is there, no process of the
 #: service can kill its core.
 #: A core that asks for the place of a page has not begun the save, so ``lost``, ``after`` and the changes wait for the
@@ -117,6 +118,16 @@ def change(point, engine):
     page.parent.mkdir(parents=True, exist_ok=True)
     page.write_text(text)
 
+stated = save_route._state
+
+def stating(*arguments, **options):
+    state = stated(*arguments, **options)
+    fault = Path(os.environ["EVERMATTER_LOG_DIR"]).with_name("fault")
+    if fault.exists() and fault.read_text() == "title":
+        fault.unlink()
+        change("title", None)
+    return state
+
 def asking(self, *arguments, **options):
     fault = Path(os.environ["EVERMATTER_LOG_DIR"]).with_name("fault")
     try:
@@ -130,7 +141,7 @@ def asking(self, *arguments, **options):
     engine = self._engine[0]
     if point == "before":
         os.kill(os.getpid(), signal.SIGKILL)
-    is_change, changed = point in ("policy", "access", "registry", "title", "involvement", "stuck"), []
+    is_change, changed = point in ("policy", "access", "registry", "involvement", "stuck"), []
     if is_change:
         confirm = options["confirm"]
         def changing(fencing_token):
@@ -181,6 +192,7 @@ def later():
 
 clock, capture_sweep._clock = capture_sweep._clock, later
 save_protocol.SaveClient.save = asking
+save_route._state = stating
 """.replace("SCOPE", """governance_version: 1
 id: 01ARZ3NDEKTSV4RRFFQ69G5FC0
 name: The invented boathouse
@@ -236,9 +248,11 @@ def _observe(service: Service, page: str, text: str, key: str | None = None) -> 
 
 def _made(service: Service, command: str = "add_observation") -> Counter[str]:
     """The saves by the core, and by Python under each reason, that the worker counts."""
-    return Counter({
-        said.get("reason", "core"): entry["value"] for entry in service.get("/metrics.json").json()["counters"]
-        if entry["name"] == save_route.SAVES_METRIC and (said := entry["labels"])["command"] == command})
+    made: Counter[str] = Counter()
+    for entry in service.get("/metrics.json").json()["counters"]:
+        if entry["name"] == save_route.SAVES_METRIC and (said := entry["labels"])["command"] == command:
+            made[said.get("reason", "core")] += entry["value"]
+    return made
 
 
 @contextmanager
@@ -339,7 +353,7 @@ def _by_the_core(service: Service, command: str, save: Callable[[str], Any]) -> 
         _until_none_waits(service)
         if (now := _made(service, command) - before)["core"]:
             return number, answer
-        assert {*now} <= {"boundary_busy", "turn_busy", "deadline", "unplaced"}, (now, service.tail())
+        assert {*now} <= {"boundary_busy", "turn_busy", "deadline", "looked_before", "unplaced"}, (now, service.tail())
     raise AssertionError(f"the core made no {command}: {service.tail()}")
 
 
@@ -717,7 +731,7 @@ def test_a_queued_save_is_made_once_by_the_core(service: Service, stops: str) ->
     if stops != "nowhere":
         return
     # What the core gives back while it is busy.
-    assert now.pop("core", 0) == 1 and {*now} <= {"boundary_busy"}, (now, service.tail())
+    assert now.pop("core", 0) == 1 and {*now} <= {"boundary_busy", "looked_before"}, (now, service.tail())
 
 
 #: What the store, its two chains and the files of its pages say about themselves.
@@ -1043,6 +1057,33 @@ def test_a_row_of_a_collection_that_is_kept_in_files_is_pythons(service: Service
     finally:
         shutil.rmtree(folder)
     _on_core(service, service.pages[0])
+
+
+def test_a_row_with_a_link_by_title_is_the_cores(service: Service) -> None:
+    """Catches a row that is left to Python, or that keeps its link as bare words, because the core is asked without the
+    files that a title may name at first."""
+    vault, title, numbers = service.root / "vault", "Invented gangways", itertools.count(1)
+    _on_core(service, service.pages[0])
+    page = service.mcp("read_page", {"page": service.pages[0]}, service.owner)
+    text = SHELF.replace("Invented berths", title).replace("000000000209", "000000000211")
+    text = text.replace("strategy: markdown-items", "strategy: sqlite").replace("  fields:\n", "  fields:\n    home: {type: link}\n")
+    made = service.mcp("manage_memory", {"operation": "records.create", "arguments": {
+        "manifest_path": (kbdir.managed_root(vault) / f"Records/{title}/_collection.md").relative_to(vault).as_posix(),
+        "manifest_text": text, "scaffold": True, "why": "An invented round."}}, service.owner)
+    assert "error" not in made, (made, service.tail())
+
+    def by_core(home: str) -> bool:
+        before = _made(service, "add_record")["core"]
+        reply = service.mcp("add_record", {"collection": title, "why": "An invented round.", "item": {
+            "buoy": f"gangway {next(numbers)}", "home": home}}, service.owner)
+        assert "error" not in reply and "links_without_page" not in reply, (reply, service.tail())
+        return _made(service, "add_record")["core"] > before
+
+    with _telling_writers(service, "add_record"):
+        for home in (page["ref"], f"[[{page['title']}]]"):
+            service.until(lambda home=home: by_core(home), 60)
+    rows = service.mcp("query_records", {"collection": title, "limit": 100}, service.owner)["rows"]
+    assert len(rows) >= 2 and len({json.dumps(row["home"]) for row in rows}) == 1, rows
 
 
 POOLED = """

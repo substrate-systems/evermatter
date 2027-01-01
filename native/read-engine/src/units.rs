@@ -127,7 +127,7 @@ impl Vocabulary {
 /// `semantic_language_registry.normalize_label`. A label that folds here otherwise than in the worker refuses.
 pub(crate) fn label(written: &str) -> Result<String, Reason> {
     let label = written.trim_matches(is_space).trim_end_matches(':').trim_matches(is_space);
-    let folded = fold::label_key(label).ok_or(Reason::PageUnported)?;
+    let folded = fold::casefold(&fold::nfkc(label).ok_or(Reason::PageUnported)?).ok_or(Reason::PageUnported)?;
     let parts: Vec<&str> =
         folded.split(|c: char| is_space(c) || c == '_' || c == '-').filter(|part| !part.is_empty()).collect();
     Ok(parts.join("_"))
@@ -272,10 +272,17 @@ pub(crate) struct Named {
 /// What the graph keeps of a page before its units.
 #[derive(Deserialize)]
 struct Reading {
+    structure: Option<ReadingFormat>,
     parent_ref: Option<String>,
     parent_source_hash: Option<String>,
     parser_version: Option<i64>,
     structural_complete: Option<bool>,
+}
+
+/// The format alone can tell whether Python would try to interpret these graph rows.
+#[derive(Deserialize)]
+struct ReadingFormat {
+    format: Option<i64>,
 }
 
 /// The named units of a page, from what the graph keeps of it (`semantic_index.Interpretations.parent`). None while that
@@ -287,24 +294,37 @@ pub(crate) fn named(
     if reading.structural_complete != Some(true)
         || reading.parser_version != Some(reader.state.parser_version())
         || reading.parent_source_hash.as_deref() != Some(sha256)
+        || reading.structure.and_then(|structure| structure.format) != Some(opens.format)
     {
         return Ok(None);
     }
     let read: Stored = serde_json::from_str(summary).map_err(|_| Reason::PageUnported)?;
-    if read.structure.format != opens.format {
-        return Err(Reason::PageUnported);
-    }
     let (mut units, mut shared) = (HashMap::new(), HashSet::new());
+    let mut empty_ids = Vec::new();
     for unit in emitted(read.structure, opens)? {
         let Some(name) = unit.anchor else { continue };
+        if name.is_empty() {
+            empty_ids.push(format!("unit-{}", unit.fingerprint));
+            // An identified page's endpoints are counted by reference as well as by name.
+            if reading.parent_ref.is_some() {
+                continue;
+            }
+        }
         if units.insert(name.clone(), unit.rows).is_some() {
             shared.insert(name);
         }
     }
+    // A name can spell an empty ID's fingerprint address. The graph needs the exact resolver then.
+    if empty_ids.iter().any(|name| units.contains_key(name)) {
+        return Err(Reason::PageUnported);
+    }
     units.retain(|name, _| !shared.contains(name));
     let parent = reading.parent_ref.as_deref().map_or_else(|| vault_ref(path), str::to_owned);
-    let names: HashMap<String, &String> =
-        units.keys().map(|name| (stored(&format!("{parent}#{}", quoted(name))), name)).collect();
+    let names: HashMap<String, &String> = units
+        .keys()
+        .filter(|name| !name.is_empty())
+        .map(|name| (stored(&format!("{parent}#{}", quoted(name))), name))
+        .collect();
     let addresses: Vec<String> = names.keys().cloned().collect();
     let shadowed = shadowed(reader, path, &addresses)?.iter().map(|address| names[address].clone()).collect();
     Ok(Some(Named { reference: reading.parent_ref.as_deref().map(stored), units, shadowed }))
@@ -377,11 +397,8 @@ fn emitted(structure: Structure, opens: &Opens) -> Result<Vec<Unit>, Reason> {
     let mut same: HashMap<String, usize> = HashMap::new();
     let mut bound = Vec::with_capacity(units.len());
     for (mut unit, fingerprints) in units {
-        // Python tells a unit without a name from one with an empty name in some readers and not in others.
-        if unit.anchor.as_ref().is_some_and(String::is_empty) {
-            return Err(Reason::PageUnported);
-        }
-        if unit.anchor.is_none() {
+        // An empty ID takes part in anonymous fingerprint numbering, while keeping its authored value.
+        if unit.anchor.as_deref().is_none_or(str::is_empty) {
             let count = same.entry(unit.signature.clone()).or_default();
             *count += 1;
             unit.occurrence = Some(*count);
@@ -476,7 +493,8 @@ impl Addresses {
                 add(&mut all.current, stored(reference));
             }
             let unit = &unit.unit;
-            match &unit.anchor {
+            match unit.anchor.as_deref() {
+                Some("") => {}
                 Some(name) => add(&mut all.named, format!("{parent}#{}", quoted(name))),
                 None => add(&mut all.earlier, format!("{parent}#unit-{}", unit.fingerprint)),
             }
@@ -496,7 +514,10 @@ impl<'a> Units<'a> {
         let mut place = Place { body: source.body, chars: 0, byte: 0 };
         let addresses: Vec<String> = units
             .iter()
-            .filter_map(|unit| Some(format!("{}#{}", source.parent, quoted(unit.anchor.as_ref()?))))
+            .filter_map(|unit| {
+                let name = unit.anchor.as_deref().filter(|name| !name.is_empty())?;
+                Some(format!("{}#{}", source.parent, quoted(name)))
+            })
             .collect();
         let mut sharing: HashMap<&String, usize> = HashMap::new();
         addresses.iter().for_each(|address| *sharing.entry(address).or_default() += 1);
@@ -518,7 +539,11 @@ impl<'a> Units<'a> {
             };
             let written = written(&unit, &kind_key, words.category, vocabulary)?;
             let categories = resolved(&unit, &written, vocabulary)?;
-            let reference = match &unit.anchor {
+            let reference = match unit.anchor.as_deref() {
+                Some("") => {
+                    let address = format!("{}#unit-{}", source.parent, unit.fingerprint);
+                    (!shadowed.contains(&stored(&address))).then_some(address)
+                }
                 Some(name) => {
                     let address = format!("{}#{}", source.parent, quoted(name));
                     (sharing[&address] == 1 && !shadowed.contains(&stored(&address))).then_some(address)
@@ -627,7 +652,7 @@ impl<'a> Units<'a> {
             let (head, rest) = page.split_at_checked(scheme.len() + PATHS.len())?;
             head.eq_ignore_ascii_case(&format!("{scheme}{PATHS}")).then_some(rest)
         });
-        let page = unquoted(named.unwrap_or(page)).ok_or(Reason::PageUnported)?;
+        let page = unquoted(named.unwrap_or(page));
         if page.is_empty() {
             return Ok(true);
         }
@@ -677,10 +702,9 @@ impl<'a> Units<'a> {
                     "superseded"
                 } else {
                     match unlinked(reader, &self.source, unit.unit.anchor.as_deref()) {
-                        // The gate passes a unit with no name.
                         Err(Reason::UnitLinks) => {
-                            let anchor = unit.unit.anchor.as_deref().ok_or(Reason::UnitLinks)?;
-                            (links, named) = stored_links::of_unit(reader, self.source.path, frontmatter, anchor)?;
+                            (links, named) =
+                                stored_links::of_unit(reader, self.source.path, frontmatter, unit.unit.anchor.as_deref())?;
                         }
                         other => other?,
                     }
@@ -1064,8 +1088,8 @@ fn number(text: &str) -> Result<bool, Reason> {
         && exponent.is_none_or(|exponent| !exponent.is_empty() && digits(&exponent)))
 }
 
-/// `urllib.parse.unquote`, or none for escapes that spell no text.
-fn unquoted(text: &str) -> Option<String> {
+/// `urllib.parse.unquote` uses replacement characters for malformed UTF-8 by default.
+fn unquoted(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
@@ -1082,7 +1106,7 @@ fn unquoted(text: &str) -> Option<String> {
             }
         }
     }
-    String::from_utf8(out).ok()
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Each category of a unit as written and with its key, the first one leading (`semantic_units._rich_category`).

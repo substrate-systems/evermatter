@@ -69,7 +69,9 @@ def _key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
         item = WHOLE if not rest else _text(rest[0]) if len(rest) == 1 else _text(list(rest))
         return _text(values[0]), item
     named = dict(zip((path[0] for path in custody.target), values, strict=True))
-    collection, item_key = result.get("collection_id"), result.get("item_key")
+    # A record's receipt names its row by `item_key`, a plan item's by `plan_id`. Without the name, the call's own
+    # words are read, and a collection given by its title costs a walk of the whole vault.
+    collection, item_key = result.get("collection_id"), result.get("item_key", result.get("plan_id"))
     if isinstance(collection, str) and isinstance(item_key, str):
         return collection, page_ids.part_head(item_key)
     return _row_key(vault_root, custody, leaf, named)

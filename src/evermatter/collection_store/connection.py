@@ -1422,7 +1422,8 @@ def _budgeted_reader(path, *, head: bool, oldest: int, checkpoint):
     checkpoint()
     kept = _READ_READERS.get()
     # Keep a check that fails at the first lock from discarding a reader shared across requests.
-    if (kept is not None and kept.pool is not None and checkpoint.waits_for_store_locks
+    if (kept is not None and kept.pool is not None
+            and (checkpoint.waits_for_store_locks or checkpoint.takes_kept_readers)
             and str(path) == str(kept.pool.path)):
         kept = kept.pool._budgeted
     reused = None if kept is None else kept.take(path, head)

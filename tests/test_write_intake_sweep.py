@@ -7,6 +7,8 @@ claim's input (OpenSpec keep-every-write-attempt, tasks 5.1 to 5.3).
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import os
 import sqlite3
@@ -33,15 +35,26 @@ from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
 
 from evermatter import (
+    client_artifacts,
+    corpus_aware,
     held_uploads,
+    media_store,
+    save_door,
     save_protocol,
+    save_route,
     save_settle,
+    upload_handoff,
     write_intake,
     write_intake_kept,
     write_intake_sweep,
     writer_lease,
 )
-from evermatter.governance.principal import local_owner_principal, request_scope
+from evermatter.governance.principal import (
+    effective_principal,
+    local_owner_principal,
+    request_scope,
+)
+from evermatter.vault import kb_root
 
 _SAVE_THEN_DIE = dedent(
     """
@@ -205,8 +218,10 @@ def test_a_dead_claim_of_the_save_core_ends_as_the_store_decided(vault: Path, mo
         (2, 1, "failed", {"swept": True, "outcome_unknown": True}),
         (3, 3, "applied", {"swept": True, "committed": True}),
         (1, 0, "failed", {"swept": True, "committed": False}),
+        (0, 0, "failed", {"swept": True, "committed": False}),
     ],
-    ids=["stopped after the first file", "stopped in the second file", "landed whole", "nothing landed"],
+    ids=["stopped after the first file", "stopped in the second file", "landed whole", "nothing landed",
+         "stopped before the first file"],
 )
 def test_a_dead_call_of_several_files_is_reported_once(
         vault: Path, monkeypatch, asked: int, landed: int, state: str, outcome: dict) -> None:
@@ -237,7 +252,7 @@ def test_a_dead_call_whose_file_stands_without_it_is_not_told_as_unsaved(vault: 
     files = [{"token": save_protocol.new_token(), "name": name, "status": None} for name in ("winch.csv", "anchor.csv")]
     with writer_lease.get_manager().idempotency._connect() as conn:  # noqa: SLF001
         conn.execute("UPDATE mutations SET core_parts = ? WHERE arguments IS NOT NULL", (json.dumps([files[0], None]),))
-    monkeypatch.setattr(save_settle, "settle", lambda _root, token: save_settle.Settled(token, False, left=True))
+    monkeypatch.setattr(save_settle, "settle", lambda _root, token: save_settle.Settled(token, False, left=("Evidence/winch.csv",)))
     told, given_back = [], []
     keep = write_intake_sweep._keep_claim  # noqa: SLF001
     monkeypatch.setattr(write_intake_sweep, "_keep_claim", lambda *given, **named: told.append(named["cancelled"]) or keep(*given, **named))
@@ -247,7 +262,9 @@ def test_a_dead_call_whose_file_stands_without_it_is_not_told_as_unsaved(vault: 
 
     assert told == [False]
     (row,) = _rows(vault)
-    assert (row["state"], json.loads(row["outcome"])) == ("failed", {"swept": True, "outcome_unknown": True})
+    assert (row["state"], json.loads(row["outcome"])) == (
+        "failed", {"swept": True, "outcome_unknown": True, "left_files": ["Evidence/winch.csv"]})
+    assert "Evidence/winch.csv" in json.loads(row["error"])["message"]
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
         marked = conn.execute("SELECT read_first FROM intake").fetchall()
     assert marked == [(1,)], "a resend is held back until the person has looked"
@@ -717,3 +734,113 @@ def test_a_classification_pass_stops_at_its_argument_bound_and_takes_at_least_on
 
     assert sum(marked) == 1
     assert sum(_read_first_of(vault, ref)[1] is not None for ref in refs) == 2
+
+
+class _Death(BaseException):
+    """The process of the save ends here."""
+
+
+#: What each kind of save sends, beside its file. The words are those of the leaf.
+_KEPT = {
+    "an original": ("preserve_artifacts", {"scope": "Harbor watch", "category": "Lamp logs"}),
+    "a Source": ("capture_source", {"title": "Winch counts", "source_kind": "app-note"}),
+    "a text": ("capture_source", {"title": "Winch counts", "source_kind": "app-note", "content": "Nine winches turned."}),
+    "a text as evidence": ("preserve_evidence", {
+        "scope": "Harbor watch", "category": "Lamp logs", "filename": "winch.txt", "content": "Nine winches turned.\n"}),
+}
+
+
+@pytest.mark.parametrize("kind", _KEPT)
+@pytest.mark.parametrize("ended_by", ["a retry", "the sweep", "a retry after its own work", "a retry after the clean-up"])
+def test_a_settled_save_gets_the_work_of_one_that_answered(vault: Path, monkeypatch, kind: str, ended_by: str) -> None:
+    """Catches a file that nobody reads, an upload that its status calls still running, a person who is not told of a text
+    that is nearly the same, and work that a second run does over: the save's own call did all of that, and its retry did not."""
+    tool, sent = _KEPT[kind]
+    has_file = "content" not in sent
+    command, principal = _command(tool), local_owner_principal(surface="mcp")
+    folder = kb_root(vault) / "Evidence" / "Harbor watch" / "Lamp logs"
+    done: list[tuple] = []
+    landed: dict[str, dict] = {}
+    dies = None
+
+    def upload(status: str) -> list[dict]:
+        with request_scope(principal):
+            return [held_uploads.hold(
+                vault, io.BytesIO(b"winch,turns\nnorth,9\n"), lane="evidence" if kind == "an original" else "source",
+                filename="winch.csv", content_type="text/csv", max_bytes=1024, status=status)["file"]]
+
+    def core(_manager, _root, _public, _wire, _token, *, key, file=None, **_named) -> dict:
+        """The core stores the save, and this process dies before it answers, before or after its own work."""
+        token = save_protocol.new_token()
+        assert writer_lease.get_manager().idempotency.ask_core(key, token)
+        folder.mkdir(parents=True, exist_ok=True)
+        stored = folder / ("winch.csv" if has_file else "winch.txt")
+        stored.write_bytes(b"winch,turns\nnorth,9\n" if has_file else b"Nine winches turned.\n")
+        path = stored.relative_to(vault).as_posix()
+        row = {"file_id": file["file_id"] if file else None, "outcome": "stored", "stored_path": path, "page": f"{path}.md",
+               "size": stored.stat().st_size, "hash": hashlib.sha256(stored.read_bytes()).hexdigest(),
+               "content_type": "text/csv", "ref": "evermatter://memory/00000000-0000-4000-8000-000000000001", "warnings": []}
+        leaf = {"files": [row], "summary": {"stored": 1, "failed": 0}} if has_file else (
+            {"path": path, "warnings": []} if tool == "preserve_evidence" else {"source": {"path": path, "warnings": []}})
+        landed[token] = {"warnings_count": 0, "leaf_result": leaf}
+        if dies == "at the commit":
+            raise _Death
+        return json.loads(json.dumps(landed[token]))
+
+    def note(name: str, answer: object = None):
+        def noted(*arguments, **named) -> object:
+            done.append((name, effective_principal().audience_id, *(str(value) for value in arguments[1:] if isinstance(value, (str, Path)))))
+            return answer
+        return noted
+
+    monkeypatch.setattr(held_uploads, "_bindings", lambda: ("invented owner",))
+    monkeypatch.setattr(save_route, "is_on", lambda command: True)
+    monkeypatch.setattr(save_route, "_announce", lambda _root: None)
+    monkeypatch.setattr(save_route, "_pass_unproven", lambda *_arguments: None)
+    monkeypatch.setattr(save_route, "_save", core)
+    monkeypatch.setattr(save_door, "follow_saved", lambda _root, reply: reply.terminal)
+    monkeypatch.setattr(save_settle, "settle", lambda _root, token: save_settle.Settled(token, token in landed, landed.get(token)))
+    monkeypatch.setattr(client_artifacts, "_schedule_media", note("read the file"))
+    monkeypatch.setattr(media_store, "enqueue_offload", note("offload"))
+    monkeypatch.setattr(corpus_aware, "capture_warnings", note("compared", ["near to another"]))
+    monkeypatch.setattr(upload_handoff, "mark_saved", note("status"))
+
+    def send(key: str, files: list[dict]) -> object:
+        with request_scope(principal):
+            return writer_lease.invoke_command(command, vault, idempotency_key=key, **sent, **({"files": files} if files else {}))
+
+    def said(answer: dict) -> tuple:
+        leaf = answer.get("leaf_result", answer)  # the terminal of this core names no page, so a replay shows it whole
+        [saved] = leaf.get("files") or [leaf.get("source", leaf)]
+        return saved["warnings"], saved.get("tables")
+
+    answered = send("the-save-that-answered", upload("upload-00000000000000aa") if has_file else [])
+    expected, done[:] = [*done], []
+    assert expected and (said(answered)[1] is not None) == has_file
+
+    files = upload("upload-00000000000000aa") if has_file else []
+    with monkeypatch.context() as dying:
+        if ended_by == "a retry after its own work":
+            def dead(*_arguments, **_named) -> None:
+                raise _Death
+            dying.setattr(writer_lease.IdempotencyStore, "_persist_canonically_committed", dead)
+        else:
+            dies = "at the commit"
+            dying.setattr(client_artifacts, "_release_staged", lambda *_arguments, **_named: None)  # it gives nothing back
+        with pytest.raises(_Death):
+            send("the-save-that-died", files)
+    if ended_by == "a retry after its own work":
+        assert done == expected
+        done.clear()
+        expected = [step for step in expected if step[0] != "status"]  # the upload was let go then
+    if ended_by == "a retry after the clean-up":
+        for leftover in held_uploads._store(vault).glob("*.claimed-*"):  # noqa: SLF001
+            leftover.unlink()
+        expected = [step for step in expected if step[0] != "status"]  # nothing says any more which status it was
+    if ended_by == "the sweep":
+        assert write_intake_sweep.sweep(vault) == 1
+    else:
+        assert said(send("the-save-that-died", files)) == said(answered)
+    assert done == expected
+    assert not has_file or (folder / "winch.csv").is_file(), "the release of the upload took the original"
+    assert not [*held_uploads._store(vault).glob("*.claimed-*")]  # noqa: SLF001

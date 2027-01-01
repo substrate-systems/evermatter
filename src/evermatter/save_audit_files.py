@@ -413,10 +413,11 @@ class FilePlaces:
         prefix = f"{clock.right_day(name[:10])}-"
         endings = [each for each in endings if name.endswith(each)]
 
-        def named(words: str) -> str | None:
-            """What is wrong with the name if the writer made ``words`` of the title, or why that cannot be told."""
+        def named(words: str, style: str) -> str | None:
+            """What is wrong with the name if the writer made ``words`` of the title in that ``style``, or why that cannot be
+            told."""
             verdicts = [
-                self._places.of_a_name(folder, name.removesuffix(each), [(f"{prefix}{words}", prefix)], revision, page, is_dated=True)
+                self._places.of_a_name(folder, name.removesuffix(each), [(f"{prefix}{words}", prefix)], revision, page, style=style)
                 if file is None else self._of_a_pair(folder, name.removesuffix(each), each, f"{prefix}{words}", revision, page)
                 for each in endings]
             return next((verdict for verdict in verdicts if verdict != OTHER_NAME), OTHER_NAME)
@@ -424,10 +425,10 @@ class FilePlaces:
         if not endings or not name.startswith(prefix):
             yield OTHER_NAME
         else:
-            verdict = named(prepared.filename_slug)
+            verdict = named(prepared.filename_slug, vault.derived_filename_style(self._places._root, dated=True)[0])
             if verdict == TAKEN_NAME:
                 yield verdict
-            elif verdict == OTHER_NAME and all(named(each) == OTHER_NAME for each in _in_each_style(title)):
+            elif verdict == OTHER_NAME and all(named(*each) == OTHER_NAME for each in _in_each_style(title)):
                 wrong.append(verdict)
             elif verdict is not None:  # a number, or a name in the style that the service was not set to
                 left.append(PLACE if verdict == OTHER_NAME else verdict)
@@ -527,11 +528,11 @@ def _endings_of(name: str) -> list[str]:
     return [each for each in dict.fromkeys((add.stored_artifact_suffix(".md"), last, "")) if name.endswith(each)]
 
 
-def _in_each_style(title: str) -> Iterator[str]:
-    """The names that a title gives a page in each style that a vault or a service can be set to."""
-    yield vault.slugify_with_truncation_check(title)[0]
+def _in_each_style(title: str) -> Iterator[tuple[str, str]]:
+    """The names that a title gives a page in each style that a vault or a service can be set to, with that style."""
+    yield vault.slugify_with_truncation_check(title)[0], "slug"
     if (fitted := vault.title_filename(title)) is not None:
-        yield fitted[0]
+        yield fitted[0], "title"
 
 
 # --- the rules --------------------------------------------------------------------------------

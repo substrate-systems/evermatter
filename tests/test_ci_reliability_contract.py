@@ -1080,7 +1080,7 @@ def test_a_change_to_either_reader_of_the_shared_link_cases_builds_the_engine() 
 def test_a_change_to_a_rule_that_the_engine_repeats_for_a_save_builds_the_engine() -> None:
     """Catches a new rule in a Python writer that the engine does not get, so that its saves lose what a person wrote."""
     scope = _load_change_scope()
-    writers = ("edit", "indexes", "markdown_regions", "markdown_relations", "note", "observe_memory", "planning", "preserve", "vault",
+    writers = ("edit", "held_uploads", "indexes", "markdown_regions", "markdown_relations", "note", "observe_memory", "planning", "preserve", "vault",
                "vault_store/write", "vocabulary/registry", "collection_store/schema")
     assert [name for name in writers if not scope.builds_the_engine([f"src/evermatter/{name}.py"], ROOT)] == []
     assert not scope.builds_the_engine(["src/evermatter/context_views.py", "src/evermatter/edit.md", "tests/test_edit.py"], ROOT)

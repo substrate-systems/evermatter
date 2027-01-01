@@ -35,7 +35,8 @@ A check says only `waits`, `read`, `unread_save`, `text`, `rows`, `asked`, `at`,
 says nothing of a page while the policy cannot be read. `at` names the save of the page
 that it looks at next, so that the service knows at which one this process ended. `failed` names a save at which a rule raised, and
 has one of the other lines on that save in `line`. Such a save has no `read`. The `error` of a line is the kind and the place of
-what the rule raised, for the log.
+what the rule raised, for the log. `operation` names what the save counts for (`save_audit.operation_of`), on each line about a
+request or a difference.
 
 A page that could not be judged says why, and never counts as equal. No line carries text of a page.
 """
@@ -46,6 +47,7 @@ import contextlib
 import functools
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import sys
@@ -392,6 +394,12 @@ class Again:
         _names, (derived, columns), unjudged = self._derive([path])
         stored, _columns = stored_rows.read(self._conn, STORE, self._touched)
         unjudged += self._as_deleted(path, derived, stored, columns)
+        # The mark of a page in the bin whose earlier name nobody can read. Without it in the store, the save still read the file
+        # beside the page, which somebody lost or changed since.
+        untold = Address(STORE, "store_meta", (sensitivity_lineage.UNTOLD + path,))
+        if untold in derived and untold not in stored:
+            del derived[untold]
+            unjudged.append("store_meta.untold_name")
         ours, theirs = (Twin(columns, rows, dict.fromkeys(rows), AGAIN) for rows in (derived, stored))
         verdict = Verdict()
         for address in dict.fromkeys((*derived, *stored)):
@@ -616,6 +624,22 @@ def _row_of(save: Save) -> str | None:
     return collections.plan_ref(collection, plan) if plan else collections.record_ref(collection, key)
 
 
+def _with_operations(judge: Callable[..., Iterator[dict[str, Any]]]) -> Callable[..., Iterator[dict[str, Any]]]:
+    """``judge``, whose lines on a request and on a difference also name the operation that the save counts for."""
+    @functools.wraps(judge)
+    def named(order: Order, **options: Any) -> Iterator[dict[str, Any]]:
+        operation = functools.lru_cache(maxsize=1024)(functools.partial(save_audit_saves.operation, order))
+        with closing(judge(order, **options)) as lines:
+            for line in lines:
+                said = line.get("line", line)  # a line on a save at which a rule raised stands inside another one
+                # Python's own pages have no token, and a kept row is compared with its history and not with a request.
+                if said.get("token") and ("asked" in said or said.get("classes") and "kept" not in said):
+                    said["operation"] = operation(said["token"])
+                yield line
+    return named
+
+
+@_with_operations
 def check(order: Order, *, clock: Any = time.monotonic) -> Iterator[dict[str, Any]]:
     """Judge the saves of `Order.first_saves` on the live store, right after their commit.
 
@@ -734,6 +758,7 @@ def _looked_at(
         yield save, lines
 
 
+@_with_operations
 def audit(order: Order, *, clock: Any = time.monotonic) -> Iterator[dict[str, Any]]:
     """Judge the window on the copy of the store, which stands at this state root's own store path."""
     ends = clock() + order.seconds
@@ -838,8 +863,23 @@ def _tell_no_text(_kind: type[BaseException], error: BaseException, _trace: Any)
     print(raised_at(error), file=sys.stderr)
 
 
+class _NoText(logging.Formatter):
+    """The place of a warning alone. Its words, or the error that it names, may quote a page too."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        error = record.exc_info[1] if record.exc_info else None
+        return f"{record.levelname} {record.name}:{record.lineno}" + (f", {raised_at(error)}" if error else "")
+
+
+def _log_no_text() -> None:
+    told = logging.StreamHandler()
+    told.setFormatter(_NoText())
+    logging.basicConfig(level=logging.WARNING, handlers=[told], force=True)
+
+
 def main() -> int:
     sys.excepthook = _tell_no_text
+    _log_no_text()
     order = Order(**json.loads(sys.stdin.readline()))
     if order.is_check:
         sys.addaudithook(_refuse_writers)

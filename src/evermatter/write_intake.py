@@ -69,6 +69,7 @@ from .cli_ops import OpError
 from .governance.principal import RequestPrincipal
 
 if TYPE_CHECKING:
+    from .governance.policy import Policy
     from .writer_lease import ClaimState, ReplayOrigin
 
 log = logging.getLogger(__name__)
@@ -2357,10 +2358,22 @@ def _requeue_source_rest(
     return True
 
 
-def saved_without_reply() -> dict[str, Any]:
+def told_by_name(done: str, command: Any, arguments: Mapping[str, Any]) -> str | None:
+    """What was ``done``, for a save whose reply is lost, by the name that its caller gave it (`_stored_title`).
+
+    That name is how the caller finds what the answer cannot show. None for a save without one.
+    """
+    title = _stored_title(arguments, command)
+    return None if title is None else (f"{done}: {title}. Its reply was not recorded, so this answer cannot show what was saved. "
+                                       "Look it up by that name to check")
+
+
+def saved_without_reply(command: Any = None, arguments: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The reply for a save that committed after its result was lost (`writer_lease._PostCommitOutcomeUncertain`)."""
+    told = None if command is None or arguments is None else told_by_name("Saved", command, arguments)
     return {
-        "user_summary": "Saved. Its reply was not recorded, so this answer cannot show the saved page.",
+        "user_summary": "Saved. Its reply was not recorded, so this answer cannot show the saved page." if told is None
+                        else f"{told}.",
         "committed": True,
         "mutated": True,
         "reply_recorded": False,
@@ -2544,7 +2557,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
     except Exception as error:  # noqa: BLE001 - every replay ends in a recorded outcome
         if result_lost(error):
             # The claim recorded the commit after its result was lost; no retry can recover that result.
-            return (APPLIED, saved_without_reply())
+            return (APPLIED, saved_without_reply(command, claim.arguments))
         refusal = cli_ops.public_refusal(error)
         code = str(refusal.get("code")) if refusal else "INTERNAL"
         proved_retry = replay.proved_retry_refusal is not None and any(
@@ -3078,6 +3091,8 @@ class OpenReceipt:
     origin_ttl: float
     custody: Any
     files: int
+    #: What the receipt answers if the save lands and its reply is lost.
+    without_reply: Mapping[str, Any]
     generation: int = 0
 
     def settle(self, result: Any, error: BaseException | None, *, answered: bool) -> None:
@@ -3104,7 +3119,7 @@ class OpenReceipt:
         if error is None and whole_landing(self.custody, result, committed=True, full_reply=True, files=self.files):
             self._settle_applied(result)
         elif verdict is True and whole_landing(self.custody, committed=True, files=self.files):
-            self._settle_applied(saved_without_reply())
+            self._settle_applied(self.without_reply)
         elif verdict is False:
             if answered:
                 self._withdraw()
@@ -3175,9 +3190,11 @@ class Admission:
     arguments: Mapping[str, Any] = field(default_factory=dict)
     #: A verified authorization session can share the execution identity, but never receives custody or a receipt.
     claim_only: bool = False
-    early_origin: ReplayOrigin | None = None
-    #: The call's idempotency identity, which an open receipt settles through.
-    identity: ReplayOrigin | None = None
+    #: Whether the save may be accepted before its dispatch.
+    early: bool = False
+    #: Reads the claim that the dispatcher takes for this call (`writer_lease.claimed_origin`), which an open receipt
+    #: settles through. It can wait for a collection's title, so only a call that needs the claim asks.
+    claimed: Callable[[], ReplayOrigin | None] = lambda: None
     #: The save is never queued when the boundary is busy, only receipted when its outcome is unconfirmed.
     receipt_only: bool = False
     source_schema: Any = None
@@ -3277,7 +3294,7 @@ class Admission:
                         return answer
             if not enabled():
                 return self._run_checked(call, deadline)
-            if self.early_origin is not None:
+            if self.early:
                 from .writer_lease import ClaimState
 
                 claim = self._own_claim(deadline)
@@ -3296,7 +3313,7 @@ class Admission:
                             raise
                         # The identical claim may still commit: the receipt settles through it, never a second write.
                         try:
-                            return self._accept(reason=error.code, started=started, settles_through=self.early_origin)
+                            return self._accept(reason=error.code, started=started, settles_through=self.claimed())
                         except _IntakeCapacityRefusal:
                             raise error from None
                 if not self.drainer.running:
@@ -3330,10 +3347,10 @@ class Admission:
     def _enter_origin(self, *, hold_known: bool = False) -> tuple[str, str] | None:
         try:
             return self.drainer.enter(
-                self.origin, hold_known=hold_known, require_running=self.early_origin is not None,
+                self.origin, hold_known=hold_known, require_running=self.early,
             )
         except TimeoutError as error:
-            if self.early_origin is not None:
+            if self.early:
                 raise _scoped_retry_unavailable() from error
             raise OpError(
                 "MUTATION_BUSY", "the same save is still being sent",
@@ -3457,15 +3474,17 @@ class Admission:
         One read has a bound that a loaded process can miss, so a miss is read again until `until`, and for a moment
         even after that. An answer budget ends the repeats with its own wait, which is spent by a refusal, and that moment.
         """
+        from .collection_refs import TitleAmbiguity
         from .writer_lease import ClaimState, get_manager
 
-        if self.identity is None:
-            return ClaimState.FREE
         answer_by = save_answer.wait_deadline()
         until = max(until if answer_by is None else min(until, answer_by), time.monotonic() + _CLAIM_ANSWER_SECONDS)
         while True:
             try:
-                return get_manager().idempotency.claim_state(self.identity)
+                claimed = self.claimed()
+                return ClaimState.FREE if claimed is None else get_manager().idempotency.claim_state(claimed)
+            except TitleAmbiguity:
+                raise  # the call names no one collection, so it cannot run either
             except (OSError, sqlite3.Error, OpError, RuntimeError, request_budget.ReadBudgetExhausted) as error:
                 if isinstance(error, request_budget.ReadBudgetExhausted) or time.monotonic() >= until:
                     log.warning("write intake could not read the claim of a %s save", self.command.name, exc_info=True)
@@ -3499,8 +3518,15 @@ class Admission:
         The claim is unread or its outcome is unknown. In its turn the save runs once, or is answered from the claim
         where that proves that it landed. Under its receipt's key a landed save would be saved again.
         """
+        from .collection_refs import TitleAmbiguity
+
         note_resend()
-        self.through_claim = self.identity
+        try:
+            self.through_claim = self.claimed()
+        except TitleAmbiguity:
+            raise
+        except (OSError, sqlite3.Error, OpError, RuntimeError) as error:
+            raise _claim_unread() from error
 
     def _answer_from_claim(self, claim: ClaimState, call: Callable[[], Any], until: float) -> Any:
         """Answer a call whose key has a claim; never queue it as a new save.
@@ -3554,8 +3580,6 @@ class Admission:
         abandoned. An uncertain outcome that no store request here caused (a resend of a claim that still executes,
         a commit whose acknowledgement could not be stored) gets its receipt once the refusal reaches this seam.
         """
-        if self.identity is None:
-            return call()
         written: list[dict[str, Any]] = []
         token = _OPEN_RECEIPT.set(lambda: self._write_open_receipt(written, started))
         try:
@@ -3563,6 +3587,8 @@ class Admission:
         except OpError as error:
             if error.code not in UNCERTAIN_REFUSALS:
                 raise
+            if not written and (saved := self._saved_without_reply(error)) is not None:
+                return saved
             try:
                 return written[0] if written else self._open_receipt_reply(started, error.code)[0]
             except _StatusUnavailable as unchecked:
@@ -3577,6 +3603,21 @@ class Admission:
         finally:
             _OPEN_RECEIPT.reset(token)
 
+    def _saved_without_reply(self, error: OpError) -> dict[str, Any] | None:
+        """The answer to a call whose claim says that it landed and that its reply was lost: nothing is open, so it
+        gets no receipt. None for any other refusal, and for a save that can have left a part of its input out."""
+        from .mutation_terminal import whole_landing
+        from .write_intake_kept import already_landed_answer, save_requirements
+        from .writer_lease import note_lost_reply, result_lost
+
+        if not result_lost(error):
+            return None
+        custody, files = save_requirements(self.command, self.arguments)
+        if not whole_landing(custody, None, committed=True, files=files, full_reply=False):
+            return None
+        note_lost_reply()
+        return {**already_landed_answer(), **saved_without_reply(self.command, self.arguments)}
+
     def _write_open_receipt(self, written: list[dict[str, Any]], started: float) -> OpenReceipt | None:
         """Write the receipt for the store request of this call; None when none could be written or one already exists."""
         try:
@@ -3589,15 +3630,15 @@ class Admission:
 
     def _open_receipt_reply(self, started: float, reason: str, *, hold: bool = False) -> tuple[dict[str, Any], OpenReceipt | None]:
         """The reply of an uncertain save, and its receipt when this call wrote one that its request settles."""
-        assert self.identity is not None
-        reply = self._accept(reason=reason, started=started, settles_through=self.identity, hold_head=hold)
+        reply = self._accept(reason=reason, started=started, settles_through=self.claimed(), hold_head=hold)
         intake_id = str(reply["queued_write"]["ref"]).removeprefix(REF_PREFIX)
         receipt = None
         if hold and _receipt_request_runs(intake_id):
             from .write_intake_kept import save_requirements
 
             custody, files = save_requirements(self.command, self.arguments)
-            receipt = OpenReceipt(intake_id, self.drainer.vault_root, self.origin, self.origin_ttl, custody, files)
+            receipt = OpenReceipt(intake_id, self.drainer.vault_root, self.origin, self.origin_ttl, custody, files,
+                                  saved_without_reply(self.command, self.arguments))
         title = _stored_title(self.arguments, self.command) or "this save"
         # This call returns an open receipt that can answer the caller's next request.
         reply = {**reply, "committed": None, "user_summary": (
@@ -3760,10 +3801,9 @@ class Admission:
             raise _scoped_retry_unavailable() from error
         if row is not None and (row["retry_deadline"] or 0.0) > now:
             return self._landed_answer(row, row, details=True)
-        if self.identity is None:
-            return None
         try:
-            completed = get_manager().idempotency.completed_claim(self.identity)
+            claimed = self.claimed()
+            completed = None if claimed is None else get_manager().idempotency.completed_claim(claimed)
         except (OSError, sqlite3.Error, OpError, RuntimeError, TimeoutError):
             raise _scoped_retry_unavailable() from None
         if completed is None:
@@ -4232,7 +4272,7 @@ class Admission:
                     _RUNNING_RECEIPTS.add(intake_id)
             row = conn.execute("SELECT * FROM intake WHERE id = ?", (intake_id,)).fetchone()
             # A position counts this login's other open saves, which a login the issuer could not verify may not learn.
-            counted = verified and self.early_origin is None
+            counted = verified and not self.early
             position = _position(conn, row["seq"], self.receipt_scopes) if counted else None
             return _receipt(row, position=position, unverified=not verified, title=self._given_title()), intake_id
 
@@ -4680,19 +4720,16 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
         # a save keeps today's busy refusal and full wait, so only its caller retries it.
         return None
     control = {key: kwargs[key] for key in control_names if key in kwargs}
-    claimed = arguments
     if command.name == "edit_memory":
         from .edit_operations import normalize_edit_surface_arguments
 
         try:
-            claimed = normalize_edit_surface_arguments(arguments)
+            normalize_edit_surface_arguments(arguments)
         except ValueError:
             return None  # the dispatcher refuses this edit by name, before any effect
     try:
+        # The queue's own rows keep the identity of the JSON as it came, not the claim's (`Admission.claimed`).
         origin = writer_lease.replay_origin(command, injected, {**jsonable, **control})
-        # The dispatcher claims an edit in its normalised form, so the look at that claim takes this form too. The
-        # queue's own rows keep the identity of the JSON as it came.
-        identity = writer_lease.replay_origin(command, injected, {**claimed, **control})
     except Exception:  # noqa: BLE001 - a call whose identity cannot be derived runs as before
         if eligible:
             raise _scoped_retry_unavailable() from None
@@ -4719,8 +4756,8 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
         ),
         arguments=jsonable,
         claim_only=claim_only,
-        early_origin=identity if eligible else None,
-        identity=identity,
+        early=eligible,
+        claimed=partial(writer_lease.claimed_origin, command, injected, {**arguments, **control}),
         receipt_only=not queues,
         source_schema=injected[1] if source_mode != "off" and eligible else None,
         source_mode=source_mode if eligible else "off",
@@ -5491,19 +5528,23 @@ def render_unsettled_writes(block: dict[str, Any] | None, result: Any) -> Any:
 # --------------------------------------------------------------------------- reads and owner operations
 
 
-def _stored_details_admitted(root: Path, who: RequestPrincipal | None, *, record: bool = True) -> bool:
+def _stored_details_admitted(
+    root: Path, who: RequestPrincipal | None, *, record: bool = True, is_strict: bool = False,
+) -> bool:
     """Stored display text carries no disclosure proof for a restricted login.
 
     `record` marks the reply's delivery as carrying stored details, so its final login check follows. A caller
     that only decides what it may clear passes False: it puts no stored text in the reply.
+    `is_strict` asks the rules of the vault for a caller without a login session too, and answers alike on the store's
+    thread and beside it (`no_rule_limits`).
     """
-    if who is None or who.administrative_ingress or who.origin_session is None:
+    if not is_strict and (who is None or who.administrative_ingress or who.origin_session is None):
         return True
     from . import state_paths
     from .governance import policy
 
     with state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot():
-        admitted = stored_receipt_details_admitted(root, who)
+        admitted = (no_rule_limits if is_strict else stored_receipt_details_admitted)(root, who)
     delivery = _RECEIPT_DELIVERY.get()
     if record and admitted and delivery is not None and write_intake_access.needs_authoritative_release(who):
         delivery.stored_details = True
@@ -5520,15 +5561,38 @@ def _registration_reach(who: RequestPrincipal | None, details: bool) -> tuple[st
     return write_intake_access.registration_range(scopes[0]) if scopes and details else None
 
 
-def stored_receipt_details_admitted(root: Path, who: RequestPrincipal) -> bool:
-    """Opaque stored details need a current unrestricted disclosure basis."""
+def _policy_without_rules(root: Path) -> Policy | None:
+    """The policy of a vault in which no rule closes a page: no entry of the access file closes a path, the policy is empty,
+    and no marker of a page that left under a rule stands. None where there is such a rule, or one that cannot be read."""
     from . import access
-    from .governance import egress, lifecycle, policy
+    from .governance import lifecycle, policy
 
     exclusions = access.publication_policy_exclusions(root)
     if exclusions is None or exclusions[1] or not lifecycle.receipt_markers_absent(root, request_budget.checkpoint):
-        return False
+        return None
     loaded = policy.load(root)
+    return loaded if loaded.empty else None
+
+
+def no_rule_limits(root: Path, who: RequestPrincipal) -> bool:
+    """Whether nothing keeps any page of the vault from `who`: no rule of the vault, and no limit of its own.
+
+    The same answer with and without a bound writer, so a write on the store's thread may close what a read beside it shows.
+    The collections of the store are not asked: under an empty policy the store withholds a page of a collection from such an
+    owner only for the state of that page or of the store, as when the file is not what the rows render to. That limits no reader.
+    """
+    from .governance import egress
+
+    return _policy_without_rules(root) is not None and egress.unrestricted_content_access(root, who)
+
+
+def stored_receipt_details_admitted(root: Path, who: RequestPrincipal) -> bool:
+    """Opaque stored details need a current unrestricted disclosure basis."""
+    from .governance import egress
+
+    loaded = _policy_without_rules(root)
+    if loaded is None:
+        return False
     # The writer-free answer ignores collection routing, which an owner's file-mode vault keeps after its
     # collections move to the store; the whole-vault gate adds the store-mode case, where the service binds a writer.
     return ((egress.policy_empty_without_writer(root, loaded)
@@ -5644,6 +5708,8 @@ def _view(
             # A partly stored Source batch: the files stored so far, and the ones the service still retries.
             view["outcome"] = json.loads(row["outcome"])
     if row["state"] == FAILED:
+        if full and details and row["outcome"] and (left := json.loads(row["outcome"]).get("left_files")):
+            view["left_files"] = left  # what a save that did not land left in the vault (`write_intake_sweep._keep_claim`)
         if row["unresolved_effect"]:
             unknown = row["error_code"] == write_intake_access.UNKNOWN_EFFECT
             recorded = json.loads(row["error"]) if details and row["error"] else None
@@ -5880,15 +5946,17 @@ class _ReceiptUnavailable(OpError):
     """The receipt is missing or this request cannot disclose it."""
 
 
-def _receipt_unavailable(*, write: bool = False, lookup: bool = False) -> _ReceiptUnavailable:
+def _receipt_unavailable(*, write: bool = False, lookup: bool = False, ref: Any = None) -> _ReceiptUnavailable:
+    from . import save_findings
+
     # Only an exact lookup can race its own save's acceptance, so only it suggests a retry.
     retry = "If the save was sent moments ago, retry shortly. Otherwise check" if lookup else "Check"
-    return _ReceiptUnavailable(
-        "QUEUED_WRITE_NOT_FOUND", "this queued save is unavailable",
+    message, fix = save_findings.NOT_HERE if save_findings.names_one(ref) else (
+        "this queued save is unavailable",
         f"{retry} the reference. Only the login that sent a save can read it, and signing in again "
         "does not restore access. The local owner can also check it.",
-        details={"committed": None} if write else None,
     )
+    return _ReceiptUnavailable("QUEUED_WRITE_NOT_FOUND", message, fix, details={"committed": None} if write else None)
 
 
 @dataclass(frozen=True)
@@ -5920,9 +5988,11 @@ def _already_sent(*, queued: bool) -> OpError:
 
 def authoritative_reference_request(command: str, arguments: Mapping[str, Any], principal: RequestPrincipal) -> bool:
     """Use strict issuer verification before serving a signed exact receipt lookup."""
+    from .save_findings import names_one
+
     ref = arguments.get("ref")
     return (command == "review_memory" and arguments.get("mode") == MODE
-            and bool(context_refs.parse_ref(ref, NAMESPACE))
+            and (bool(context_refs.parse_ref(ref, NAMESPACE)) or names_one(ref))
             and receipt_eligible(principal) and write_intake_access.needs_authoritative_release(principal))
 
 
@@ -5932,10 +6002,10 @@ def authoritative_receipt_read_request(command: str, arguments: Mapping[str, Any
             and receipt_eligible(principal) and write_intake_access.needs_authoritative_release(principal))
 
 
-def reference_unavailable(started_at: float | None, *, lookup: bool = True) -> _ReceiptUnavailable:
+def reference_unavailable(started_at: float | None, *, lookup: bool = True, ref: Any = None) -> _ReceiptUnavailable:
     """A padded not-found refusal; `lookup` is False where the reference came from a stored row."""
     _pad_reference_refusal(started_at)
-    return _receipt_unavailable(lookup=lookup)
+    return _receipt_unavailable(lookup=lookup, ref=ref)
 
 
 def _unchecked_reference(delivery: ReceiptDelivery | None) -> _StatusUnavailable:
@@ -6040,12 +6110,12 @@ def _name_receipt(error: _StatusUnavailable, intake_id: str, title: str | None, 
     return error
 
 
-def _require_login(state: auth_sessions.OriginLogin, *, write: bool, accepted: bool = True) -> None:
+def _require_login(state: auth_sessions.OriginLogin, *, write: bool, accepted: bool = True, ref: Any = None) -> None:
     """Refuse an invalid login like a missing receipt and an unconfirmed one as retryable."""
     if state is auth_sessions.OriginLogin.VALID:
         return
     if state is auth_sessions.OriginLogin.NOT_VALID:
-        raise _receipt_unavailable(write=write)
+        raise _receipt_unavailable(write=write, ref=ref)
     raise status_unavailable(write=write, accepted=accepted)
 
 
@@ -6465,7 +6535,7 @@ def read(
             if login is not auth_sessions.OriginLogin.VALID:
                 raise reference_unavailable(started_at)
         from .write_intake_kept import KEPT, REDEEMING, unknown_columns
-        from .write_intake_settle import unknown_step
+        from .write_intake_settle import named, unknown_step
 
         details = _stored_details_admitted(vault_root, principal)
         reach = _registration_reach(principal, details)
@@ -6581,6 +6651,9 @@ def read(
                        "The service could not confirm the rest. Check them before sending them again.")
         elif unconfirmed is not None:
             summary = f"Not confirmed: the save may have landed. {unconfirmed}"
+            if view.get("left_files"):
+                left = ", ".join(named(path) for path in view["left_files"])
+                summary = f"Not confirmed: the save did not finish, and it left in the vault: {left}. {unconfirmed}"
         elif view["state"] == FAILED and row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
             summary = "Saved: the queued save was applied. Its follow-up failed."
         elif view["state"] == FAILED and row["error_code"] == INCOMPLETE_SAVE and progress is None and details:

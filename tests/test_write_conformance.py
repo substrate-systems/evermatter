@@ -17,7 +17,14 @@ from typing import Any
 
 import pytest
 from read_conformance.fixtures import LAYOUTS, NESTED, ROOT
-from write_conformance import between, cli, compare, drawn, report
+from write_conformance import (
+    between,
+    cases_source_files,
+    cli,
+    compare,
+    drawn,
+    report,
+)
 from write_conformance import score as scoring
 from write_conformance.cases import CASES, OF_A_FILE, SAVED, Case, CaseError, Edit, saves
 from write_conformance.change_capture import (
@@ -36,7 +43,7 @@ from write_conformance.score import READS, Run, idle, misdeclared, score
 from write_conformance.served import advise_as_the_engine
 from write_conformance.served import made as made_so_far
 
-from evermatter import save_audit, stored_rows
+from evermatter import public_tools, save_audit, save_route, stored_rows
 from evermatter.collection_store import preview
 from evermatter.vault_store import media, projector
 
@@ -201,9 +208,9 @@ def test_the_first_save_of_a_second_command_counts_as_the_cores() -> None:
 
     # The run learns who made a save from what the total gained. A total that kept one command's count would miss it.
     metrics.reset()
-    metrics.inc_counter(save_route.SAVES_METRIC, {"command": "save_episode", "by": "core"}, 2)
+    metrics.inc_counter(save_route.SAVES_METRIC, {"command": "save_episode", "operation": "save_episode", "by": "core"}, 2)
     before = made_so_far()
-    metrics.inc_counter(save_route.SAVES_METRIC, {"command": "add_observation", "by": "core"})
+    metrics.inc_counter(save_route.SAVES_METRIC, {"command": "add_observation", "operation": "add_observation", "by": "core"})
     assert made_so_far() - before == {"core": 1}
     metrics.reset()
 
@@ -1116,6 +1123,50 @@ def test_the_draws_have_values_that_a_document_and_a_cell_keep_otherwise() -> No
         '{"zone": {"y": -0.0, "x": [1, null]}, "Zone": 1.5, "anchors": {}}')
     instants = {draw._value({"type": "datetime"}, number)[10:] for number in range(9)}  # noqa: SLF001
     assert len(instants) == 3 and all(text.endswith(("Z", ":00")) for text in instants)
+
+
+def test_a_round_of_draws_makes_every_edit_that_the_core_gets(tmp_path: Path) -> None:
+    """Catches a run on a large vault that is read as proof for an edit that it never made there."""
+    store = tmp_path / "store.sqlite"
+    text = "---\ntitle: Knot\n---\nThe long rope was bent twice.\n\n## Observations\n\n- [finding] The short rope held all day\n"
+    with closing(sqlite3.connect(store)) as conn:
+        conn.execute("CREATE TABLE store_pages(path TEXT, body BLOB)")
+        conn.executemany("INSERT INTO store_pages VALUES (?, ?)", [("Notes/Knot.md", text.encode()), ("Notes/Bare.md", b"")])
+        conn.commit()
+    draw = object.__new__(drawn._Draw)  # noqa: SLF001
+    draw._store, draw._chance, draw._edits = store, random.Random(1), 0  # noqa: SLF001
+    draw._pages = ["Notes/Knot.md", "Notes/Bare.md"]  # noqa: SLF001
+    asked = [draw.note_change(number)[-1]["arguments"] for number in range(drawn._ROUND[drawn._Draw.note_change])]  # noqa: SLF001
+    [judged] = [save_audit.JUDGED["edit_note"].operations]
+    assert {save_audit.edit_operation(each) for each in asked} == set(judged)
+    assert any(each.get("heading") == "Observations" for each in asked)
+    assert {each["note"] for each in asked if each["action"] != "replace_section"} == {"Notes/Knot.md"}
+
+
+def test_the_draws_keep_texts_and_files_for_each_operation_of_a_source_and_of_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches an operation that no run on a copy can prove, because no draw asks for it, and a file that the run never uploads."""
+    draw = object.__new__(drawn._Draw)  # noqa: SLF001
+    draw._chance, draw._pages = random.Random(1), ["Notes/Knot.md"]  # noqa: SLF001
+    kinds = (drawn._Draw.source, drawn._Draw.source_file, drawn._Draw.evidence, drawn._Draw.evidence_file)  # noqa: SLF001
+    assert {*kinds} <= {*drawn._ROUND}  # noqa: SLF001
+    [*steps] = (step for kind in kinds for number in (1, 2) for step in kind(draw, number))
+    counted = {save_audit.operation_of(step["tool"], step["arguments"]) for step in steps}
+    assert counted == {f"{command} {name}" for command in ("save_source", "save_evidence")
+                       for name in save_route._ACCEPTED[command]}  # noqa: SLF001
+    for step in steps:
+        files = {"files": [{"file_id": "x", "download_url": "https://example.org/x"}]} if "files" in step["arguments"] else {}
+        public_tools.TOOLS[step["tool"]].model.model_validate({**step["arguments"], **files})
+
+    sent: list[tuple[str, str, bytes]] = []
+    monkeypatch.setattr(cases_source_files, "_held", lambda name, content, *_, lane: sent.append((lane, name, content)) or {"file_id": name})
+    file = tmp_path / "saves.jsonl"
+    file.write_text("".join(json.dumps({"id": f"x/{at}", "steps": [step]}) + "\n" for at, step in enumerate(steps)), encoding="utf-8")
+    asked = [case.steps[0].arguments([]) for case in saves(file)]
+    assert [each["files"] for each in asked if "files" in each] == [[{"file_id": name}] for _, name, _ in sent]
+    assert [lane for lane, _, _ in sent] == ["source", "source", "evidence", "evidence"]
+    assert all(content.startswith(b"An invented list") for _, _, content in sent)
 
 
 def test_the_draws_fill_the_rows_of_a_child_table() -> None:

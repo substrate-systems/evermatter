@@ -45,9 +45,8 @@ from evermatter.collection_store import connection
 COMMAND = "add_observation"
 ON = {f"{save_route.SETTING_PREFIX}{COMMAND.upper()}": "on", "EVERMATTER_SAVE_AUDIT": "on",
       "EVERMATTER_BUSY_INTAKE_AFTER_SECONDS": "600"}
-#: Every command that this release may switch on, and the two that the next one is to. One without a save in the second drill
-#: fails it.
-KINDS = (*save_route._OPEN, "manage_memory_file", "manage_packs")
+#: Every command that this release may switch on. One without a save in the second drill fails it.
+KINDS = save_route._OPEN
 #: How many rows and notes the second drill makes beforehand for saves that use one up: more than the core ever left to Python.
 SPARE = 12
 #: The tables that name a page by its path and that no page may be named in once it has left the path.
@@ -79,6 +78,20 @@ def turn_off(point, engine):
         original_change(point, engine)
 
 original_change, change = change, turn_off
+"""
+
+#: While the file ``spoil`` is there, the file beside a page in the bin gets other bytes than the store recorded.
+SPOILED_SIDE_FILES = """
+from evermatter.vault_store import binaries
+rename = binaries._rename
+
+def renamed(root, entry, *rest):
+    is_done = rename(root, entry, *rest)
+    if entry.dst.endswith(".meta.json") and Path(os.environ["EVERMATTER_LOG_DIR"]).with_name("spoil").exists():
+        (root / entry.dst).write_text("{}")
+    return is_done
+
+binaries._rename = renamed
 """
 
 PROJECTIONS = """
@@ -679,6 +692,11 @@ def test_one_save_of_each_kind_is_rebuilt_as_python_writes_it(tmp_path, built_en
             ("edit_plan_item", lambda number: {
                 "collection": plans, "why": "Move the invented outing.", "changes": {"window_end": f"2030-01-{number + 4:02}"},
                 "plan_item": _id_of(service, plans, "Kept outing", "query_plan_items")}),
+            ("save_source", lambda number: {
+                "title": f"Pier letter {number}", "source_kind": "letter", "content": f"Letter {number} asks for lamp oil.\n"}),
+            ("save_evidence", lambda number: {
+                "scope": "Invented pier", "category": "Lamp logs", "name": f"lamp-hours-{number}.txt",
+                "title": f"Pier lamp hours {number}", "text": f"The lamp burned {number} hours.\n"}),
             ("files.delete", lambda number: {
                 "path": f"{folder}/Old pier list {number}.md", "confirm": True, "force_orphan": True}),
             ("files.recover", lambda number: {"trash_path": binned[number]}),
@@ -720,7 +738,8 @@ def test_one_save_of_each_kind_is_rebuilt_as_python_writes_it(tmp_path, built_en
         # The last save of each kind was the core's. Only what was saved since the core began is rebuilt.
         last = {kind: number for _, kind, _, number in sent}
         made = [page_of(service, f"{title} {last[command]}")["path"]
-                for command, title in (("create_note", "Invented tide log"), ("supersede_note", "Later tide table"))]
+                for command, title in (("create_note", "Invented tide log"), ("supersede_note", "Later tide table"),
+                                       ("save_source", "Pier letter"), ("save_evidence", "Pier lamp hours"))]
         classed, binned_title = f"{folder}/Named pier card {last['files.classify']}.md", f"Old pier list {last['files.delete']}"
         spoiled_pages = (page, recap, *made, papers[last["files.recover"]], classed)
         left = (f"{folder}/{binned_title}.md", binned[last["files.recover"]])
@@ -780,3 +799,51 @@ def test_one_save_of_each_kind_is_rebuilt_as_python_writes_it(tmp_path, built_en
                 assert not different, [_apart(key, found.get(key), expected.get(key)) for key in different[:4]]
         print(json.dumps({"drill": "one-of-each-kind", "saves": len(sent), "page_rows": len(rebuilt[0]),
                           "collection_rows": len(rebuilt[1])}))
+
+
+@pytest.mark.timeout(1200, method="signal")
+def test_a_wrong_deletion_gives_the_files_back_to_python(tmp_path, built_engine):  # noqa: F811
+    """Catches a deletion that leaves another file beside the page in the bin, and whose command stays with the core all the same.
+    Nobody turns the switch here: the check after the commit does. Python then rebuilds what the core wrote and makes the next
+    deletion, and both pages come back with their exact text."""
+    spare, command = 12, "manage_memory_file"
+    with store_mode_service(tmp_path / "cell", built_engine) as service:
+        open_every_command(service)
+        packages = next((service.root / "release").glob("lib/python*/site-packages"))
+        (packages / "save_faults.py").write_text(FAULTS + SPOILED_SIDE_FILES)
+        service.start()
+        service.owner, service.intake = service.token(), service.run(INTAKE)
+        managed = created(service, "Invented pier checks", "Keep a list of pier lamps.")["path"].partition("Notes/")[0]
+        papers = [f"{managed}Invented papers/Lamp paper {number}.md" for number in range(spare)]
+        for number, path in enumerate(papers):
+            saved(service, "manage_memory", {"operation": "files.create", "arguments": {
+                "path": path, "content": f"# Lamp paper {number}\n\nLamp {number} burns.\n", "parents": True}})
+        texts = {path: _stored(service, path) for path in papers}
+        service.running(**ON, **{f"{save_route.SETTING_PREFIX}{command.upper()}": "on"})
+        service.owner, service.intake = service.token(), service.run(INTAKE)
+
+        spoil, deleted = service.root / "spoil", []
+        spoil.touch()
+
+        def delete() -> bool:
+            """Delete the next page. The answer is whether the core did."""
+            before, path = _made(service, command)["core"], papers[len(deleted)]
+            _save(service, *_spelled("files.delete", {"path": path, "confirm": True}), f"paper-{len(deleted)}")
+            deleted.append(path)
+            return _made(service, command)["core"] > before
+
+        with _telling_writers(service, command):
+            service.until(delete, 120)
+        spoil.unlink()
+        wrong = deleted[-1]
+        _until_store(service, "completed", 240)
+        finished = service.run(STATUS)["store"]
+        assert (finished["owes"], finished["skipped"], finished["stopped"]) == ([], {}, None)
+        assert not delete()
+        for path in (wrong, deleted[-1]):
+            title = path.rpartition("/")[2].removesuffix(".md")
+            entry_path = _in_the_bin(service, title)
+            assert (_stored(service, path), _stored(service, entry_path)) == (None, texts[path])
+            _save(service, *_spelled("files.recover", {"trash_path": entry_path, "restore_path": path}), f"back-{title}")
+            assert _stored(service, path) == texts[path]
+        print(json.dumps({"drill": "wrong-deletion", "deleted": len(deleted)}))

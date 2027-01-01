@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import math
 import re
+import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -744,6 +745,31 @@ def _register_indexed_relation_normalizer(snapshot: Any) -> None:
     )
 
 
+def _register_unregistered_word_test(snapshot: Any, view: Any) -> None:
+    """Expose whether any page could read a stored relation word as unregistered.
+
+    A word that every admitted registry resolves is registered on every page, whichever registry
+    the page selects, so no page needs reading for it.
+    """
+    registries = [
+        snapshots["relations"].typed
+        for _instance, snapshots in view.interpretations.admitted_instances()
+    ] or [relation_registry.core_registry()]
+    snapshot.create_function(
+        "exomem_maybe_unregistered",
+        1,
+        lambda word: int(any(
+            registry.resolve(str(word)).status == "unregistered" for registry in registries
+        )),
+        deterministic=True,
+    )
+
+
+#: What the counts of unregistered words may take of one call. They are extra evidence beside the
+#: registry's words, which answer alone when this runs out.
+RELATION_COUNTS_SECONDS = 0.5
+
+
 def indexed_relation_observations(
     vault_root: Path,
     *,
@@ -752,20 +778,27 @@ def indexed_relation_observations(
     date_to: str | None = None,
     limit: int = 20,
     offset: int = 0,
+    unavailable_out: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """Read recurrence from one current graph snapshot, or report unavailable.
 
     This is the hot-path counterpart to :func:`relation_observations`: it never
     builds an index, scans Markdown, or invokes embeddings. Callers may pass a
     bounded set of just-parsed raw labels for a point lookup. Counts and paging
-    happen inside SQLite; Python sees only one bounded group page and at most
-    five distinct examples per returned group. ``None`` means a current
-    projection was unavailable, or the caller may not read a whole-vault
-    aggregate: the counts and example pages span every page, so no filter on
-    the result removes what a withheld page contributed.
+    happen inside SQLite; Python receives one bounded group page with at most
+    five distinct examples per returned group.
+
+    ``None`` means that nothing was counted, never that nothing exists. The
+    reason goes to ``unavailable_out``: ``owner_only`` when the caller may not
+    read a whole-vault aggregate (the counts and example pages span every page,
+    so no filter on the result removes what a withheld page contributed),
+    ``time_limit`` when the count outlasted ``RELATION_COUNTS_SECONDS`` or the
+    request, and ``projection_unavailable`` when no current projection served it.
     """
+    from . import request_budget
     from .epistemic_graph import (
         CANDIDATE_STATUS,
+        SINGLE_FLIGHT,
         EpistemicGraphIndex,
         GraphView,
         edge_columns,
@@ -777,7 +810,9 @@ def indexed_relation_observations(
     relation_vocabulary.validate_candidate_limit(limit)
     if type(offset) is not int or offset < 0:
         raise ValueError("RELATION_CONTINUATION_INVALID: invalid observation offset")
+    unavailable = unavailable_out if unavailable_out is not None else []
     if egress.owner_only_aggregate(vault_root) is not None:
+        unavailable.append("owner_only")
         return None
     try:
         start = dt.date.fromisoformat(date_from) if date_from is not None else None
@@ -795,11 +830,28 @@ def indexed_relation_observations(
             }
         )
     )
+    deadline = math.inf
     try:
-        snapshot = EpistemicGraphIndex(vault_root)._open_read_snapshot()
+        # A service proves a cold sidecar in the background, and no caller waits for another's proof.
+        snapshot = EpistemicGraphIndex(vault_root)._open_read_snapshot(prove=SINGLE_FLIGHT)
         if snapshot is None:
+            unavailable.append("projection_unavailable")
             return None
+        budget = request_budget.current()
+        deadline = time.monotonic() + (
+            RELATION_COUNTS_SECONDS if budget is None
+            else min(RELATION_COUNTS_SECONDS, budget.remaining())
+        )
+
+        def check() -> None:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("the count of unregistered relations ran out of time")
+
         try:
+            # SQLite's own steps end through the handler, and the page reads that they call through
+            # `check`.
+            snapshot.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+            check()
             metadata_row = snapshot.execute(
                 "SELECT COUNT(*) FROM pragma_table_info('graph_edges') "
                 "WHERE name = 'metadata'"
@@ -820,7 +872,18 @@ def indexed_relation_observations(
             )
             # Shared rows type only core meanings: a candidate row is unregistered
             # when its authoring page's selected registry does not define it.
-            predicate = f"registry_status IN ('unregistered', '{CANDIDATE_STATUS}')"
+            predicate = "registry_status = 'unregistered'"
+            if has_authored_provenance:
+                # Every observation has a candidate row, and nearly all of them carry a word that
+                # every registry defines. Each word is tested once, so only the rest reach the
+                # costly reading of their page.
+                view = GraphView(vault_root, snapshot, check=check)
+                _register_unregistered_word_test(snapshot, view)
+                predicate = (
+                    f"({predicate} OR (registry_status = '{CANDIDATE_STATUS}' AND raw_relation IN ("
+                    "SELECT word FROM candidate_words "
+                    "WHERE word IS NOT NULL AND exomem_maybe_unregistered(word))))"
+                )
             parameters: tuple[Any, ...] = ()
             if raw_relations is not None:
                 if not requested:
@@ -854,86 +917,96 @@ def indexed_relation_observations(
             predicate += speaking_rows(
                 snapshot, source_corrections.silence(vault_root), "source_path"
             )
+            # Each word is one seek in the index on (registry_status, raw_relation).
+            words = f"""
+                WITH RECURSIVE candidate_words(word) AS (
+                    SELECT MIN(raw_relation) FROM {edges}
+                    WHERE registry_status = '{CANDIDATE_STATUS}'
+                    UNION ALL
+                    SELECT (
+                        SELECT MIN(raw_relation) FROM {edges}
+                        WHERE registry_status = '{CANDIDATE_STATUS}'
+                          AND raw_relation > candidate_words.word
+                    )
+                    FROM candidate_words WHERE word IS NOT NULL
+                )
+            """
             if has_authored_provenance:
-                GraphView(vault_root, snapshot).register_relation_functions()
-                columns = edge_columns("")
+                # One read for many pages, instead of several for each page.
+                view.prefetch(
+                    str(path)
+                    for (path,) in snapshot.execute(
+                        f"{words} SELECT DISTINCT source_path FROM {edges} "
+                        f"WHERE registry_status = '{CANDIDATE_STATUS}' AND {predicate}",
+                        parameters,
+                    )
+                )
+                view.register_relation_functions()
                 predicate += (
                     " AND (registry_status = 'unregistered' "
-                    f"OR exomem_edge_status({columns}) = 'unregistered')"
+                    f"OR exomem_edge_status({edge_columns('')}) = 'unregistered')"
                 )
-            else:
-                predicate += " AND registry_status = 'unregistered'"
-            total_row = snapshot.execute(
+            # `seen` is materialized because its functions run in Python: the total, the page and
+            # the examples below all read it, and each row must be judged once.
+            rows = snapshot.execute(
                 f"""
-                SELECT COUNT(*)
-                FROM (
-                    SELECT {normalized_relation_sql} AS normalized_relation
+                {words}, seen AS MATERIALIZED (
+                    SELECT {normalized_relation_sql} AS normalized_relation,
+                           source_path, source_anchor
                     FROM {edges}
                     WHERE {predicate}
-                    GROUP BY normalized_relation
+                ), counted AS (
+                    SELECT normalized_relation, COUNT(*) AS occurrence_count
+                    FROM seen GROUP BY normalized_relation
+                ), page AS (
+                    SELECT normalized_relation, occurrence_count
+                    FROM counted
+                    ORDER BY occurrence_count DESC, normalized_relation
+                    LIMIT ? OFFSET ?
+                ), examples AS (
+                    SELECT normalized_relation, source_path, source_anchor,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY normalized_relation
+                               ORDER BY source_path, COALESCE(source_anchor, '')
+                           ) AS example_rank
+                    FROM (
+                        SELECT DISTINCT normalized_relation, source_path, source_anchor
+                        FROM seen
+                        WHERE normalized_relation IN (SELECT normalized_relation FROM page)
+                    )
                 )
-                """,
-                parameters,
-            ).fetchone()
-            total = int(total_row[0]) if total_row is not None else 0
-            group_rows = snapshot.execute(
-                f"""
-                SELECT {normalized_relation_sql} AS normalized_relation,
-                       COUNT(*) AS occurrence_count
-                FROM {edges}
-                WHERE {predicate}
-                GROUP BY normalized_relation
-                ORDER BY occurrence_count DESC, normalized_relation
-                LIMIT ? OFFSET ?
+                SELECT (SELECT COUNT(*) FROM counted), page.normalized_relation,
+                       page.occurrence_count, examples.source_path, examples.source_anchor
+                FROM (SELECT 1) LEFT JOIN page LEFT JOIN examples
+                  ON examples.normalized_relation = page.normalized_relation
+                 AND examples.example_rank <= 5
+                ORDER BY page.occurrence_count DESC, page.normalized_relation,
+                         examples.example_rank
                 """,
                 (*parameters, limit, offset),
             ).fetchall()
-            items: list[dict[str, Any]] = [
-                {
-                    "raw_relation": str(raw_relation),
-                    "registry_status": "unregistered",
-                    "count": int(count),
-                    "examples": [],
-                }
-                for raw_relation, count in group_rows
-            ]
-            if items:
-                page_relations = tuple(item["raw_relation"] for item in items)
-                example_rows = snapshot.execute(
-                    f"""
-                    WITH distinct_examples AS (
-                        SELECT DISTINCT
-                               {normalized_relation_sql} AS normalized_relation,
-                               source_path,
-                               source_anchor
-                        FROM {edges}
-                        WHERE {predicate}
-                          AND {normalized_relation_sql} IN (
-                              {",".join("?" for _ in page_relations)}
-                          )
-                    ), ranked_examples AS (
-                        SELECT normalized_relation, source_path, source_anchor,
-                               ROW_NUMBER() OVER (
-                                   PARTITION BY normalized_relation
-                                   ORDER BY source_path, COALESCE(source_anchor, '')
-                               ) AS example_rank
-                        FROM distinct_examples
-                    )
-                    SELECT normalized_relation, source_path, source_anchor
-                    FROM ranked_examples
-                    WHERE example_rank <= 5
-                    ORDER BY normalized_relation, example_rank
-                    """,
-                    (*parameters, *page_relations),
-                ).fetchall()
-                by_relation = {item["raw_relation"]: item for item in items}
-                for raw_relation, source_path, source_anchor in example_rows:
-                    by_relation[str(raw_relation)]["examples"].append(
-                        {"path": str(source_path), "anchor": source_anchor}
-                    )
+            total = int(rows[0][0])
+            by_relation: dict[str, dict[str, Any]] = {}
+            for _total, word, count, source_path, source_anchor in rows:
+                if word is None:
+                    continue  # No word on this page; the row carries the total alone.
+                item = by_relation.setdefault(
+                    str(word),
+                    {
+                        "raw_relation": str(word),
+                        "registry_status": "unregistered",
+                        "count": int(count),
+                        "examples": [],
+                    },
+                )
+                item["examples"].append({"path": str(source_path), "anchor": source_anchor})
+            items = list(by_relation.values())
         finally:
             snapshot.close()
     except Exception:  # noqa: BLE001 - optional recurrence must never break a caller
+        unavailable.append(
+            "time_limit" if time.monotonic() >= deadline else "projection_unavailable"
+        )
         return None
     return {
         "items": items,

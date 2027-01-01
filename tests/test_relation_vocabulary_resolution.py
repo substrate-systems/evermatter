@@ -111,13 +111,16 @@ def test_indexed_observations_page_in_sql_with_exact_offset_metadata(
             statements.append(sql)
             return Cursor(connection.execute(sql, parameters))
 
+        def set_progress_handler(self, handler, n: int) -> None:  # noqa: ANN001
+            connection.set_progress_handler(handler, n)
+
         def close(self) -> None:
             pass
 
     monkeypatch.setattr(
         epistemic_graph.EpistemicGraphIndex,
         "_open_read_snapshot",
-        lambda _self: Snapshot(),
+        lambda _self, **_options: Snapshot(),
     )
 
     page = memory_schema.indexed_relation_observations(tmp_path, limit=3, offset=129)
@@ -206,13 +209,16 @@ def test_indexed_observations_use_canonical_unbounded_separator_normalization(
             statements.append(sql)
             return connection.execute(sql, parameters)
 
+        def set_progress_handler(self, handler, n: int) -> None:  # noqa: ANN001
+            connection.set_progress_handler(handler, n)
+
         def close(self) -> None:
             pass
 
     monkeypatch.setattr(
         epistemic_graph.EpistemicGraphIndex,
         "_open_read_snapshot",
-        lambda _self: Snapshot(),
+        lambda _self, **_options: Snapshot(),
     )
 
     page = memory_schema.indexed_relation_observations(

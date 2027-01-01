@@ -1213,15 +1213,16 @@ def test_a_folder_recoverys_whole_corpus_rebuilds_do_not_grow_with_its_pages(ser
     resolvers = []
     censuses = []
     real_resolver = vault_module.WikilinkResolver.from_entries.__func__
-    real_census = semantic_contract.StableIdentityCensus.__post_init__
+    # Each census is made here, whether it is built from nothing or moved by a page.
+    real_census = semantic_contract.StableIdentityCensus._hold
 
     def counting_resolver(cls, *arguments, **keywords):
         resolvers.append(1)
         return real_resolver(cls, *arguments, **keywords)
 
-    def counting_census(self):
+    def counting_census(self, **fields):
         censuses.append(1)
-        return real_census(self)
+        return real_census(self, **fields)
 
     def rebuilds_for_one_recovery(folder, pages):
         store_folder(served, pages, folder=folder)
@@ -1234,7 +1235,7 @@ def test_a_folder_recoverys_whole_corpus_rebuilds_do_not_grow_with_its_pages(ser
             patched.setattr(
                 vault_module.WikilinkResolver, "from_entries", classmethod(counting_resolver)
             )
-            patched.setattr(semantic_contract.StableIdentityCensus, "__post_init__", counting_census)
+            patched.setattr(semantic_contract.StableIdentityCensus, "_hold", counting_census)
             recover_from_trash.recover_from_trash(served, trash_path=trashed.trash_path)
         return len(resolvers), len(censuses)
 

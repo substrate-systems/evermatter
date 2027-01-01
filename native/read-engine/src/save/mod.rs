@@ -17,6 +17,7 @@ mod lineage;
 pub mod moved;
 mod names;
 mod original;
+mod parts;
 mod permission;
 pub mod plan;
 #[cfg(test)]
@@ -185,11 +186,13 @@ pub enum Refusal {
     NotFollowed,
     /// The worker's SQLite, or the core's own, has the WAL-reset bug.
     SqliteUnfixed,
-    /// The save needs the place of paths that the state does not hold, and the reply names them. The worker asks again
-    /// with their places.
+    /// The save needs the place of paths that the state does not hold, or the pages without a row that a link of a row may
+    /// name. The reply names the paths or the link, and the worker asks again with what it lacked.
     Unplaced,
     /// A page is not what the command read.
     Conflict,
+    /// A writer committed after the worker had looked at the files beside the store. It looks and asks again.
+    LookedBefore,
     /// The entry takes the log past its bound, and the plan has no archive for the entries that go. Python rotates it.
     LogRotation,
     /// An edit of a page's text would lose or tidy up other text.
@@ -256,6 +259,7 @@ impl Refusal {
             Refusal::SqliteUnfixed => "sqlite_unfixed",
             Refusal::Unplaced => "unplaced",
             Refusal::Conflict => "conflict",
+            Refusal::LookedBefore => "looked_before",
             Refusal::LogRotation => "log_rotation",
             Refusal::EdgeCheck => "edge_check",
             Refusal::BytesUnkept => "bytes_unkept",
@@ -356,11 +360,14 @@ pub struct Request {
     /// Settings that the door resolved for this vault, as a read request carries them.
     pub state: Map<String, Value>,
     pub given: Given,
+    /// The commit generation at which the worker looked at the files beside the store. None: it looks when it confirms.
+    #[serde(default)]
+    pub looked_at: Option<u64>,
     /// The first plan can use the inputs already decoded at the door.
     #[serde(skip)]
     prepared_inputs: RefCell<Option<Inputs>>,
     #[serde(skip)]
-    unplaced: Unplaced,
+    pub(crate) unplaced: Unplaced,
     /// See `Reply::skew`.
     #[serde(skip)]
     skew: OnceLock<String>,
@@ -618,12 +625,17 @@ impl Saves {
                     leases: &self.leases,
                     turn_ns: request.given.turn_ns,
                     planned_at,
+                    looked_at: request.looked_at,
                     again: &again,
                     governance: request.digests.governance.as_deref(),
                     ask,
                 };
                 let admitted = permission::Admitted::ask(&order, *plan, deadline)?;
                 let _turn = self.turn();
+                // The saves of this process wait for each other here without a limit of their own.
+                if Instant::now() >= deadline {
+                    return Err(Reason::Deadline.into());
+                }
                 let saved = txn::commit(&order, admitted, &mut reply.timings)?;
                 reply.status = Status::Saved;
                 (reply.terminal, reply.intents, reply.revision) = (saved.terminal, saved.intents, Some(saved.revision));

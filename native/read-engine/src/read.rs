@@ -45,7 +45,10 @@ use crate::stored_links;
 use crate::units::{self, Units};
 use crate::yaml::{self, Mode, Y};
 
+mod ambiguity;
+mod formats;
 mod missing;
+mod names;
 
 /// The shipped note-type pack. The frame names the digest of the pack the worker loaded, so an
 /// engine built from another pack refuses (`registry_skew`) rather than typing a page by a stale role.
@@ -575,14 +578,14 @@ pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
     if part == Part::History && request.state.get("history") != Some(&Value::Bool(true)) {
         return Err(Reason::HistoryUnported);
     }
-    let name = name_of(&page, &state)?;
+    let name = names::lookup(&page, &state)?;
     let root = Path::new(&state.vault.root);
     // `page_names._named_file`: each path spelling goes first, so a file at one takes the name.
     let mut others = spellings(&page, &state);
     match &name {
         Name::Path(path) => others.truncate(others.iter().position(|other| other == path).unwrap_or(others.len())),
-        Name::Ref(_) | Name::Nowhere => others.clear(),
-        Name::Head(_) | Name::Bare(_) => {}
+        Name::Ref(_) | Name::Nowhere | Name::Bare(_) => others.clear(),
+        Name::Head(_) => {}
     }
     for spelling in others {
         if !root.join(&spelling).is_dir() && present(&root.join(&spelling))? {
@@ -1097,6 +1100,7 @@ pub(crate) struct Page {
     headed: bool,
     /// What the file holds before its body.
     head: String,
+    original: Option<String>,
     pub(crate) frontmatter: Y,
     body: String,
 }
@@ -1139,7 +1143,7 @@ impl Page {
     #[cfg(test)]
     pub(crate) fn empty(path: &str) -> Page {
         Page {
-            path: path.to_owned(), sha256: String::new(), mtime: 0.0, revision: 1, headed: false, head: String::new(),
+            path: path.to_owned(), sha256: String::new(), mtime: 0.0, revision: 1, headed: false, head: String::new(), original: None,
             frontmatter: Y::Map(Vec::new()), body: String::new(),
         }
     }
@@ -1156,15 +1160,17 @@ impl Page {
             return Err(Reason::PageUnported);
         }
         let text = String::from_utf8(bytes).map_err(|_| Reason::PageUnported)?;
-        if !plain_text(&text) {
-            return Err(Reason::PageUnported);
-        }
-        let headed = text.starts_with("---");
-        let (head, frontmatter, body) = if headed {
-            let (header, body) = split_frontmatter(&text).ok_or(Reason::PageUnported)?;
+        let (text, original) = formats::markdown(text)?;
+        let split = formats::header(&text);
+        let headed = split.is_some();
+        let (head, frontmatter, body) = if let Some((header, body)) = split {
             let head = text.strip_suffix(body).ok_or(Reason::PageUnported)?.to_owned();
-            let read = yaml::parse_while(header, Mode::Frontmatter, &|| !control.late())
-                .map_err(|error| if error == yaml::STOPPED { Reason::Deadline } else { Reason::PageUnported })?;
+            let read = if header.trim_matches([' ', '\n']).is_empty() {
+                Y::Map(Vec::new())
+            } else {
+                yaml::parse_while(header, Mode::Frontmatter, &|| !control.late())
+                    .map_err(|error| if error == yaml::STOPPED { Reason::Deadline } else { Reason::PageUnported })?
+            };
             (head, read, body.to_owned())
         } else {
             (String::new(), Y::Map(Vec::new()), text)
@@ -1176,6 +1182,7 @@ impl Page {
             revision,
             headed,
             head,
+            original,
             frontmatter,
             body,
         })
@@ -1588,7 +1595,10 @@ impl Reader<'_> {
     /// The index holds every page its derivation has reached; a page still waiting is judged by its bytes, as
     /// Python's corpus advances with each save. Any loose file that has the name refuses: Python would answer
     /// that file, or that the name is ambiguous.
-    fn named(&self, page: &str, wanted: &Wanted, loose: &Files) -> Result<String, Reason> {
+    fn named(&self, page: &str, wanted: &Wanted, loose: &Files) -> Result<ambiguity::Match, Reason> {
+        if let Some(path) = self.bare_file(page)? {
+            return Ok(ambiguity::Match::One(path));
+        }
         self.titles_whole()?;
         let listed = |sql: &str, key: &str| self.paths(sql, key);
         let waiting = listed("SELECT path FROM store_derivation_queue WHERE operation = ?", "derive")?;
@@ -1623,14 +1633,16 @@ impl Reader<'_> {
         if found.len() > 1 {
             // A replaced Source often shares its title with its successor, which the name then means.
             let silence = Silence::read(self)?;
-            found.retain(|path| !silence.covers(path));
+            if found.iter().any(|path| !silence.covers(path)) {
+                found.retain(|path| !silence.covers(path));
+            }
         }
         // A title that ends in `.md` also names the file without it, and Python asks for that one's history first.
-        let settled = !by_title || !page.ends_with(".md");
-        match found.into_iter().collect::<Vec<_>>().as_slice() {
-            [path] if !shadowed && settled => Ok(path.clone()),
-            _ => Err(Reason::NameUnresolved),
+        let settled = !by_title || !page.ends_with(".md") || self.no_prior_stem(&wanted.stem)?;
+        if shadowed || !settled {
+            return Err(Reason::NameUnresolved);
         }
+        self.choose(found, page, by_title)
     }
 
     fn settled_row(&self, path: &str) -> Result<Option<(String, Option<String>)>, Reason> {
@@ -1847,11 +1859,12 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
             }
         }
         Name::Bare(wanted) => {
-            reader.unspelled(&admitted.page)?;
             let files = admitted.loose.as_ref().ok_or(Reason::NameUnresolved)?;
-            let path = match reader.named(&admitted.page, wanted, files) {
+            let path = match reader.named(py_strip(&admitted.page), wanted, files) {
                 Err(Reason::NameUnresolved) if named_page => return missing::refusal(request, &reader, admitted, revision),
-                path => path?,
+                Ok(ambiguity::Match::Several(error)) => return Ok(missing::refused(request, error, revision)),
+                Ok(ambiguity::Match::One(path)) => path,
+                Err(reason) => return Err(reason),
             };
             if !served_path(&path, state) {
                 return Err(Reason::PageUnported);
@@ -2063,12 +2076,16 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         fields.extend(cut.fields.iter().cloned());
     } else {
         // Python takes the title from the reply, so a heading with a link gives it as shown.
-        let title = display_title(&page.path, skill.as_deref(), Some(&page.frontmatter), &shown.body)?;
+        let title = page.title(skill.as_deref(), &shown.body)?;
         let id = page_id(reference.as_deref(), &page.path, &page.sha256);
         fields = vec![("title".to_owned(), J::Str(title)), ("id".to_owned(), J::Str(id))];
         fields.extend(named);
         // The file with its links shown as in the body, which ends it.
-        let content = whole.then(|| ("content".to_owned(), J::Str(format!("{}{}", page.head, shown.body))));
+        if whole && page.original.is_some() && shown.body != page.body {
+            return Err(Reason::PageUnported);
+        }
+        let content = whole.then(|| ("content".to_owned(), J::Str(
+            page.original.clone().unwrap_or_else(|| format!("{}{}", page.head, shown.body)))));
         fields.push(("path".to_owned(), J::str(&page.path)));
         fields.extend(stored_links);
         fields.extend([
@@ -2295,7 +2312,7 @@ fn written_name(
     }
     let title = match skill {
         Some(name) => name.to_owned(),
-        None => display_title(&page.path, None, Some(&page.frontmatter), &page.body)?,
+        None => page.title(None, &page.body)?,
     };
     let id = page_id(reference, &page.path, &page.sha256);
     Ok(vec![("title".to_owned(), J::Str(title)), ("id".to_owned(), J::Str(id))])
@@ -2311,6 +2328,10 @@ fn header(
     state: &State,
     revision: Option<i64>,
 ) -> Result<Reply, Reason> {
+    // Python looks for the header in the page's own bytes here, and a lone carriage return ends no line of them.
+    if page.original.as_deref().is_some_and(|text| text.replace("\r\n", "").contains('\r')) {
+        return Err(Reason::PageUnported);
+    }
     let memory_ref = memory_ref(reference, state);
     let mut fields = written_name(page, skill, reference, state)?;
     fields.extend([
@@ -2840,7 +2861,7 @@ pub(crate) mod tests {
             mtime: 0.0,
             revision: 1,
             headed: true,
-            head: String::new(),
+            head: String::new(), original: None,
             frontmatter: yaml::parse(frontmatter, Mode::Frontmatter).unwrap(),
             body: body.into(),
         }

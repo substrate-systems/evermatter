@@ -226,16 +226,21 @@ def _stored_row(vault_root: Path, statement: str, values: tuple = ()) -> tuple |
     path = connection.store_path(vault_root)
     if not path.is_file():
         return None
-    if request_budget.store_read_checkpoint() is not None:
-        # A cold mode read must use the same deadline as the store read it guards.
+    from ..collection_store import runtime
+    from . import readonly
+
+    budgeted = request_budget.store_read_checkpoint() is not None
+    pool = None if budgeted or readonly.in_clone() else runtime.reader_pool(vault_root, path)
+    if budgeted or pool is not None:
+        # A cold mode read must use the same deadline as the store read it guards. Any other one takes a reader that the
+        # serving writer keeps open: every save asks, and a new connection reads the whole schema.
         try:
-            with connection.store_reader(path, oldest=schema.VAULT_STORE_SCHEMA_VERSION) as reader:
+            with connection.store_reader(path, pool, oldest=schema.VAULT_STORE_SCHEMA_VERSION) as reader:
                 return reader.execute(statement, values).fetchone()
         except connection.CollectionStoreError as error:
             if error.code == "COLLECTION_STORE_SCHEMA_PENDING":
                 return None
             raise
-    from . import readonly
 
     # A clone's store that cannot be read is unknown (readonly.UNKNOWN), never file mode. A live store keeps its
     # sqlite error, which callers report as their own unreadable state (graph_state.STORE_UNREADABLE).

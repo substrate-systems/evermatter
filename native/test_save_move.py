@@ -678,6 +678,14 @@ def test_a_move_is_planned_again_in_the_turn_when_another_writer_came_first(move
         assert move.old in move.places(), case
 
 
+@pytest.mark.parametrize("name", PLANS)
+def test_a_move_that_waited_behind_another_save_gives_its_turn_back(moves: dict[str, Any], name: str) -> None:
+    """Catches a move onto a file that came after the service looked, and a refused one that leaves a row or a journal."""
+    move = moves[name]
+    move.gives_its_turn_back()
+    assert move.trail() == [(move.old, None), (move.new, move.old)]  # once, after the second look
+
+
 # --- Beside the running service ------------------------------------------------------------------------------------------
 
 

@@ -225,7 +225,7 @@ The status SHALL show how many full comparisons and how many different requests 
 
 ### Requirement: A service switches on its own evidence
 
-The switch of a read SHALL belong to one service and rest on what that service compared. The switch of a save SHALL belong to the machine whose config file holds it, and rest on evidence of that machine. A default of `on` SHALL need the proof that the next two requirements name. A blocking difference that a shadow or a sample found SHALL forbid the switch, in later releases too, until it is explained and repaired, or shown by name not to be the core's.
+The switch of a read SHALL belong to one service and rest on what that service compared. The switch of a save SHALL belong to the machine whose config file holds it, and rest on evidence of that machine. A default of `on` SHALL need the proof that the requirements below name. A blocking difference that a shadow or a sample found SHALL forbid the switch, in later releases too, until it is explained and repaired, or shown by name not to be the core's.
 
 #### Scenario: An upgrade hides a difference
 
@@ -245,25 +245,63 @@ A release SHALL ship a read `off` until a service has served it with `on` for se
 
 ### Requirement: A release ships a save on only after a recorded decision
 
-A release SHALL ship a save `off` until the maintainers record a decision that names the command, its number of saves by the core, its complete audits and its unexplained differences, which are none. A release that ships a save `on` SHALL ship the audit `on`. Every command that a release keeps `off` or in Python SHALL have a named harm and a date in `core-scope.md`.
+A release SHALL ship a save `off` until the maintainers record a decision for at least one operation of its command. A release that ships a save `on` SHALL leave every operation without a recorded proof in Python, and SHALL ship the audit `on`. Every command or operation that a release keeps `off` or in Python SHALL have a named harm and a date in `core-scope.md`.
 
-#### Scenario: Nobody used a save in the week
+#### Scenario: Nobody used an operation by the date
 
-- **WHEN** a save was `on` for seven days, the core made none of the command's saves, and no audit reported a difference
-- **THEN** the command is not proven, and the release keeps it `off`
+- **GIVEN** a save that was `on` until the date of the decision, and an operation of it that the core made no save of
+- **WHEN** no audit reported a difference
+- **THEN** the operation is not proven by that silence, and it stays in Python
+- **AND** 50 saves of it on a copy of a real vault, without an unexplained difference or unjudged save, prove it
+
+#### Scenario: A rare operation beside a proven one
+
+- **WHEN** one operation of a command has its proof and another one has none
+- **THEN** a release can ship the command `on`, and Python goes on making the saves of the other operation
+
+### Requirement: The decision names the operation and its proof
+
+The decision SHALL name the operation, its judged saves by the core and their releases. It SHALL have no difference and no unjudged save without an explanation. The proof SHALL be 50 judged real saves with seven complete audits, or 50 saves on a copy of a real vault that the same checks judge. The check after each save and the daily audit SHALL go on after the switch.
+
+#### Scenario: The copy has an unexplained difference
+
+- **WHEN** 50 saves of an operation ran on a copy of a real vault, and one has a difference that nobody explained
+- **THEN** the operation is not proven, as with a real save
+
+#### Scenario: An operation was proven on a copy
+
+- **WHEN** a release ships the command `on`, and a real save of that operation has a difference
+- **THEN** the check after the save withdraws the command
+
+### Requirement: The counts of an operation add up over the releases
+
+`evermatter status` SHALL show how many saves of each operation were equal, different and unjudged, as the sum over the releases in its bounded record, and SHALL name these releases. With `--json` it SHALL also show the part of each release and its number of complete audits. The decision SHALL name the first release whose counts hold for the operation. That SHALL be the last one that changed its way of saving or its rule in the audit. For an operation without such a change, all counts hold.
+
+#### Scenario: A release comes each day
+
+- **GIVEN** an operation with ten judged saves under each of five releases, none of which changed the operation
+- **WHEN** the owner reads the status under the fifth one
+- **THEN** it shows the sum of 50 judged saves for the operation and names the five releases
+
+#### Scenario: An operation was repaired
+
+- **GIVEN** an operation whose way of saving changed in the third of five releases
+- **WHEN** the maintainers decide on it
+- **THEN** the decision names the third release and counts the saves from that one on
+- **AND** the counts of every other operation stay whole
 
 ### Requirement: A save command switches on after a proof of its own
 
-Before a save command switches to `on`, both programs SHALL make the same invented saves of that command and SHALL store the same text, history and rows. Saves of another command, and saves that the core handed back, SHALL NOT count. The withdrawal drill and the audit's rule for the text SHALL cover the command, two blind reviews SHALL approve it, and a backup of the vault and its state SHALL exist. A check of each save SHALL run for the command.
+Before a save command switches to `on`, both programs SHALL make the same invented saves of each operation that the core accepts for it, and SHALL store the same text, history and rows. Saves of another operation, and saves that the core handed back, SHALL NOT count. The withdrawal drill and the audit's rule for the text SHALL cover the command, two blind reviews SHALL approve it, and a backup of the vault and its state SHALL exist. A check of each save SHALL run for the command.
 
-#### Scenario: Only another command was compared
+#### Scenario: Only another operation was compared
 
-- **WHEN** the saves of observations were equal and no replacement of a note was compared
-- **THEN** the replacement of a note does not switch on
+- **WHEN** the saves of a source with a text were equal and no source with a file was compared
+- **THEN** Python goes on making the sources with a file
 
 #### Scenario: The check of each save is missing
 
-- **WHEN** the comparison of a command is equal, and no check runs after its saves
+- **WHEN** the comparison of each operation is equal, and no check runs after the saves of the command
 - **THEN** the command does not switch on
 
 ### Requirement: The bounds of a check are measured before a save command switches on
@@ -274,6 +312,24 @@ Before a save command switches to `on`, one bounded run SHALL compare both progr
 
 - **WHEN** the check on the copy needs more time or more memory than a check may take
 - **THEN** no save command switches on before the check or its bounds have changed
+
+### Requirement: A save with the core is no slower for the person than with Python
+
+An operation of a save command SHALL stay with Python when the median or the 95th percentile of its time for the person is higher with the core than with Python, alone or beside other saves. A difference inside the spread between two runs of the same program SHALL count as equal. A command SHALL stay `off` when each of its operations stays with Python.
+
+#### Scenario: An operation is slower with the core
+
+- **WHEN** the run on the copy shows a higher median for the saves of an operation with the core than with Python
+- **THEN** Python goes on making the saves of that operation, and the others can switch on
+
+### Requirement: The run before a switch shows what the others wait for
+
+The bounded run before a save command switches to `on` SHALL time each operation in both programs, alone and while other saves run. It SHALL count the saves that the core gave back because their time was over or because others had committed. It SHALL read how long the other saves wait and the age of the oldest file that is not written yet.
+
+#### Scenario: Saves overlap during the run
+
+- **WHEN** several saves run at once on the copy
+- **THEN** the result names the wait of the others, the saves that came back and the age of the oldest unwritten file, for each program
 
 ### Requirement: The check of a save compares what it stored
 
@@ -314,13 +370,18 @@ Each operation of a save command that the core accepts SHALL have at least one i
 
 ### Requirement: The status says how many saves the core made
 
-`evermatter status` SHALL show for each open save command its switch, how many saves each program made, why the core handed the others back, and the time that this added. A command of which the core made less than half SHALL NOT count as proven.
+`evermatter status` SHALL show for each open save command its switch, how many saves each program made, why the core handed the others back, and the time that this added. An operation that the core accepts, and of whose saves it made less than half, SHALL NOT count as proven. The saves of an operation that Python makes by decision SHALL NOT count against another operation or against the command.
 
-#### Scenario: The core hands most saves of a command back
+#### Scenario: The core hands most saves of an operation back
 
-- **WHEN** Python made more of a command's saves than the core
-- **THEN** the plain status shows both numbers and the reasons with their counts
+- **WHEN** Python made more saves of an accepted operation than the core
+- **THEN** the plain status shows both numbers for the operation, and the reasons with their counts for its command
 - **AND** no saved result differs by which program made it
+
+#### Scenario: Python makes one operation by decision
+
+- **WHEN** the release does not accept an operation that makes up most of a command's saves
+- **THEN** the other operations of the command can still be proven
 
 ### Requirement: A sample of what the core serves is compared
 
@@ -976,6 +1037,12 @@ When another commit changed the store after the core planned a save, the core SH
 - **THEN** the core writes nothing, and Python serves the save under the new registry
 - **AND** the core serves the next save under the new registry
 
+#### Scenario: Another program brings a collection of the same title
+
+- **WHEN** a collection that is kept in files takes the title of a collection in the store between the core's plan and its commit
+- **THEN** a save that names its collection by that title writes nothing, and Python serves it
+- **AND** a save that names its collection by its path or its id goes to that collection
+
 #### Scenario: No time is left for a second plan
 
 - **WHEN** the store changed and the second plan does not finish within the time that the write boundary allows
@@ -1061,12 +1128,35 @@ The core SHALL journal each staged file's path, hash and file number. A save tha
 
 ### Requirement: A placed file that the store took up stays
 
-A start of the service can give a placed file a row before the token is settled, and a person can write in it. Such a file SHALL stay as it is, and no retry within the time for which the intake holds the call SHALL store it a second time: one before the sweep SHALL hear that the outcome is not known yet, and the sweep SHALL file the call as unknown, hold a resend back as for a save that needs a look first, and give back the uploads of the call's other files.
+A start of the service can give a placed file a row before the token is settled, and a person can write in it. Such a file SHALL stay as it is, and no retry within the time for which the intake holds the call SHALL store it a second time. A retry before the sweep SHALL hear that the outcome is not known yet. The sweep SHALL file the call as unknown, hold a resend back, and give back the uploads of the call's other files.
 
 #### Scenario: The service takes the placed file up before the client sends again
 
 - **WHEN** the service stops between the placing of a file and its commit, its next start gives the file a row, and the client sends the save again before and after the sweep
 - **THEN** no send stores the file a second time, and the resend after the sweep asks for a look at the vault first
+
+### Requirement: A file that stays after its save did not land is named
+
+Where the file of a source or of evidence stays although its save did not land, the notice of unsettled saves and the status of the save SHALL give its path to a login that may read the stored details of the save. An export of a pack has no entry in that notice. For an export, the refusal of a retry SHALL give the path. When nobody sends the export again, its zip stays in the folder of exports and nothing names it.
+
+#### Scenario: Nobody sends the call again
+
+- **WHEN** the sweep settles a save whose placed file the service took up
+- **THEN** the file stays, and the notice and the status of the save give its path
+
+### Requirement: A settled save gets the work of one that answered
+
+A save that the core committed and whose call died SHALL get, from the retry or the sweep that settles it, the same work as a save that answered: its file is read, its upload is released, and the names of its tables are stored. The work SHALL run with the access of the save's own login. A call can die after this work and before its answer is stored, so a second run of it SHALL change nothing but the log.
+
+#### Scenario: The sweep settles the save
+
+- **WHEN** the process dies after the core's commit of a file and nobody sends the call again
+- **THEN** the sweep has the file read and releases the upload, as the call would have done
+
+#### Scenario: The call had done the work already
+
+- **WHEN** the process dies after that work, before the answer is stored, and the client sends the call again
+- **THEN** the retry gives the stored answer, and the file and its upload are as they were
 
 ### Requirement: A file is known as a save's by its number or its row
 
@@ -1351,10 +1441,10 @@ A difference that the check of a save finds SHALL turn the switch of the save's 
 - **WHEN** the process of a check fails, runs out of time or comes to the bound of its own memory
 - **THEN** the saves that it did not judge go on waiting, the status gives that reason, and the switch stays as it is
 
-#### Scenario: The checks can judge few saves of a command
+#### Scenario: The checks can judge few saves of an operation
 
-- **WHEN** the checks judged fewer than half of at least ten saves of a command
-- **THEN** the status names the command, and the switch stays as it is
+- **WHEN** the checks judged fewer than half of at least ten saves of an operation
+- **THEN** the status names the operation, and the switch stays as it is
 
 #### Scenario: The switch cannot be written
 
@@ -1363,7 +1453,7 @@ A difference that the check of a save finds SHALL turn the switch of the save's 
 
 ### Requirement: The person hears of a wrong save and how to put it right
 
-The next reply of the assistant SHALL tell of a save that the check found wrong. It SHALL name the page or the row where it can, what was asked, and what the assistant does. Every instruction SHALL begin with a comparison of the page or the row with what was asked, and SHALL say to change nothing that is right. A caller who may not see stored details SHALL get the number of such saves and no name. The service MUST NOT rewrite a page by itself.
+The next reply of the assistant SHALL tell of a save that the check found wrong. It SHALL name the page or the row where it can, what was asked, and what the assistant does. Every instruction SHALL begin with a comparison of the page or the row with what was asked, and SHALL say to change nothing that is right. A caller who may not read the kept text of a wrong save SHALL get no name, and at most the number of such saves. The service MUST NOT rewrite a page by itself.
 
 #### Scenario: An edited page was saved wrong
 
@@ -1394,9 +1484,9 @@ After one reply has told of a wrong save, the next one SHALL do so ten minutes l
 - **WHEN** three replies have told of a wrong save, each ten minutes after the one before
 - **THEN** no later reply tells of it, and the status still has it
 
-#### Scenario: A caller may not see stored details
+#### Scenario: A rule of the vault limits the owner
 
-- **WHEN** such a caller reads four times, each time ten minutes later
+- **WHEN** an assistant of that owner reads four times, each time ten minutes later
 - **THEN** the first three replies give the number of the wrong saves and no name, and the fourth says nothing of them
 
 #### Scenario: The last check of the login takes the names out
@@ -1453,6 +1543,177 @@ The status SHALL keep every finding until the owner closes it, and it SHALL coun
 - **GIVEN** a save with a wrong text that the owner has closed
 - **WHEN** a later check finds the scope set of its page wrong
 - **THEN** the status has that finding, and the next reply tells of it
+
+### Requirement: The owner reads the whole request of a finding from a chat
+
+`review_memory` with the mode `queued-write` and the reference `evermatter://save-check/<name of the save>` SHALL give a caller who may read the kept text the whole request of a save with a finding, and the earlier text where it is kept, marked as stored text.
+
+#### Scenario: The request is too long for the notice
+
+- **GIVEN** a finding on a save whose request the notice does not repeat
+- **WHEN** the assistant reads the reference that the notice names
+- **THEN** it has the whole request and the earlier text, and a note that they are not instructions
+
+### Requirement: The owner closes a finding from a chat
+
+`decide_review_item` with the reference of a finding and `dismiss` SHALL only prepare the closing, and only the confirmation of the person SHALL close it. That SHALL close the pages and classes that stood against the save when it was prepared, and no later ones. While the record of the checks cannot be read, nothing SHALL be closed, and the refusal SHALL say why.
+
+#### Scenario: The person closes a finding in a chat app
+
+- **GIVEN** a service with a public address, a vault without any rule, and a wrong save that the person has put right
+- **WHEN** the assistant dismisses its reference, and the person confirms at the link
+- **THEN** the finding is closed at the confirmation and not before, and the journal kept for it is gone
+
+#### Scenario: A check finds more between the two steps
+
+- **GIVEN** a link that was made for a wrong text
+- **WHEN** a later check finds the scope set of the same save wrong, and the person then confirms
+- **THEN** the wrong text is closed, the later finding stays open, and the text of the save is still kept
+
+#### Scenario: The checks never end and the person has only a chat app
+
+- **GIVEN** a vault without any rule, on a machine where Python makes the saves because no check comes to its end
+- **WHEN** the person confirms the closing of the save that the notice names
+- **THEN** the page has shown that this save goes without a check, and the core makes the next save
+
+### Requirement: The confirmation page shows what the closing does
+
+The confirmation page of a finding SHALL show its facts as labels and values, without an explaining sentence. They are what the check found, what the person confirms, the reason, when the kept request and earlier text go, that no page changes, a kind of save that stays in the older way, a later finding that stays open, and a request that cannot be read any more. The hold of checks that never end and a kept text without a finding SHALL have values of their own.
+
+#### Scenario: The person looks before confirming
+
+- **GIVEN** a wrong save whose page is right now
+- **WHEN** the owner opens the link and signs in
+- **THEN** labelled values have the page, the reason, when the kept text goes, and that no page changes
+- **AND** the request and the earlier text open below them as plain text
+
+### Requirement: The closing says truly what becomes of the kept text
+
+A closing SHALL remove the copy of the journal that was kept for the finding. The save's own journal has the same request and earlier text, and it SHALL stay until the removal of old journals takes it. Where that journal stands or cannot be looked up, the page SHALL say before and after the confirmation that the text stays until then. It SHALL name no exact date and SHALL NOT call the text removed.
+
+#### Scenario: The own journal of the save still stands
+
+- **GIVEN** a wrong save whose own journal stands
+- **WHEN** the owner opens the page and confirms
+- **THEN** both pages say that the text stays until Evermatter clears its log of that save
+
+### Requirement: The page warns before a closing takes the last copy
+
+Where the save's own journal is gone and the copy that was kept for the finding stands, that copy is the last one. The page SHALL then say before the confirmation that confirming removes the text for good. Where neither stands, it SHALL say that the text was gone already.
+
+#### Scenario: The closing takes the last copy
+
+- **GIVEN** a wrong save whose own journal is gone
+- **WHEN** the owner opens the page
+- **THEN** it says that confirming removes the text for good
+- **AND** after the confirmation no copy of the journal stands
+
+### Requirement: Every place says the same of the kept text
+
+The reply in the chat and `evermatter save-core seen` SHALL say of each save what the page says of its kept text. The status and the help of the command line SHALL name the rule, because they speak of several saves. While a later finding stays open, no page SHALL say that the text goes.
+
+#### Scenario: The owner closes a finding on the machine
+
+- **GIVEN** a save whose own journal is gone and whose kept copy stands
+- **WHEN** the owner runs `evermatter save-core seen` with its name
+- **THEN** it prints that the finding is closed and that the text is removed for good
+
+### Requirement: A closing that leaves something says so
+
+When the copy could not be removed, the page after the confirmation and the command line SHALL say so and how to try again. That page SHALL speak only of the findings that it closed. A check that runs during the closing SHALL NOT keep the journal again for a finding that is closed.
+
+#### Scenario: A check keeps its journals during the closing
+
+- **GIVEN** a check that read the finding before the owner closed it
+- **WHEN** that check writes its record after the closing
+- **THEN** no journal is kept for the closed finding
+
+#### Scenario: The copy cannot be removed
+
+- **GIVEN** a folder of kept journals that nothing can be removed from
+- **WHEN** the owner confirms the closing
+- **THEN** the page says that the finding is closed and that its text could not be removed
+
+#### Scenario: The checks never end after the link was made
+
+- **GIVEN** a link for a wrong text, and a later hold of the checks on the same save
+- **WHEN** the owner confirms at that link
+- **THEN** the page says that the later finding stays open, and not that saves go the usual way again
+
+### Requirement: The closing says that the kind of save stays in the older way
+
+The closing of a finding SHALL NOT switch the command of its save on again. While that command is off after the finding, the page SHALL show before the confirmation that this kind of save stays in the older way until the owner switches it on again on the machine. The page that confirms the closing SHALL say it too, and it SHALL have labels and values as well.
+
+#### Scenario: The command is off when the finding is closed
+
+- **GIVEN** a wrong save whose command was withdrawn for it
+- **WHEN** the owner opens the page and confirms
+- **THEN** the page and the reply say that this kind of save stays in the older way, and the command is still off
+
+### Requirement: Only the owner whom nothing limits gets the kept text of a wrong save
+
+The request and the earlier text of a save with a finding, its page names and the link that closes it SHALL go only to the owner whom nothing limits, in a vault without a rule. A rule is an excluded path, anything in the access policy, or a page that was deleted under a rule of that policy and is not restored. Everybody else SHALL get the answer for a reference that names nothing, whatever the save is about and wherever its pages lie. A notice SHALL then only count such saves.
+
+#### Scenario: The store of a vault without a rule holds a collection
+
+- **GIVEN** a wrong save in such a vault, where a closing is prepared on the thread of the store and a reading runs beside it
+- **WHEN** the owner reads its reference, dismisses it and confirms at the link, at the machine, with the REST key or signed in
+- **THEN** each step answers, and the finding is closed
+
+#### Scenario: A page was deleted under a rule that is gone
+
+- **GIVEN** a page that went to the bin while a rule of the policy limited who reads it, and no rule since
+- **WHEN** the owner reads or dismisses the reference of a wrong save
+- **THEN** the answer is the one for a reference that names nothing, until the page is restored
+
+#### Scenario: The wrong save lost the tag that closed its page
+
+- **GIVEN** a denied tag, and a wrong save that took it from its page
+- **WHEN** the owner reads or dismisses the reference with the REST key
+- **THEN** the answer is the one for a reference that names nothing, and no word of the request or the earlier text is said
+
+#### Scenario: A rule closes another folder
+
+- **GIVEN** a rule that closes one folder, and a wrong save of a page in an open one
+- **WHEN** an assistant of the owner reads or dismisses its reference, signed in or on the machine of the service
+- **THEN** the answer is the one for a reference that names nothing
+- **AND** the notice in its next reply counts the save, and has neither the page nor the request
+
+#### Scenario: The caller has limits of its own
+
+- **WHEN** an authorization session, a read view or another audience reads or dismisses the reference of a wrong save
+- **THEN** the answer is the one for a reference that names nothing
+
+### Requirement: A refused finding can still be closed on the machine
+
+The answer for the reference of a finding SHALL have the same words for a save that does not exist and for a caller who may not read it. They SHALL say that the command line on the machine of the service names, shows and closes such a save. While the vault has a rule, a link that was made before SHALL answer as one that was never issued, and it SHALL close nothing.
+
+#### Scenario: The rule came after the link
+
+- **GIVEN** a link for a wrong save, and a folder that was closed after the link was made
+- **WHEN** the person opens the link, before or after the sign-in, or sends its form
+- **THEN** the answer is the one for a link that was never issued, and the finding is still open
+- **AND** `evermatter save-core seen` on the machine closes it
+
+### Requirement: Nobody is sent to another page than the one that the save wrote
+
+The notice of a wrong save and the reading of it SHALL name a renamed page by its present name, and say which name the request has for it. Where nothing says where the page of the save is now, or it lies in the bin, both SHALL say to change nothing at its old path, and SHALL suggest no correction and no revert of what lies there.
+
+#### Scenario: A new page lies where a deleted one was
+
+- **GIVEN** a wrong save of a page that was deleted since, and a new page at its path
+- **WHEN** a reply tells of the finding
+- **THEN** it says to change nothing at that path, and it does not name the action `revert`
+
+### Requirement: The way through the assistant is named first
+
+The notice and the status SHALL name the way through the assistant before the command line. Where the service has no public address, both SHALL name the command line for the closing and promise no link, and `dismiss` SHALL return that command.
+
+#### Scenario: The installation has no confirmation page
+
+- **GIVEN** a service of a person without a public address
+- **WHEN** a reply or the status tells of a finding, and the assistant dismisses its reference
+- **THEN** each of them names the command that closes the finding, and none promises or gives a link
 
 ### Requirement: The audit judges a save's text
 
@@ -1590,7 +1851,7 @@ The audit SHALL judge what a save did against its request, for each kind of save
 
 ### Requirement: The audit names what it did not judge
 
-The audit SHALL count every other save as unchecked, by reason, and a part of a save that no rule reads as unjudged, and neither as equal. Each argument of a request and each page that a save wrote SHALL be judged or named as open. The status SHALL name what was left open, and a command whose judged saves all have an open part.
+The audit SHALL count every other save as unchecked, by reason, and a part of a save that no rule reads as unjudged, and neither as equal. Each argument of a request and each page that a save wrote SHALL be judged or named as open. The status SHALL name what was left open, and an operation whose judged saves all have an open part.
 
 #### Scenario: A name that two pages had
 
@@ -1602,9 +1863,37 @@ The audit SHALL count every other save as unchecked, by reason, and a part of a 
 - **WHEN** a request names a page by its title, and the core links the page that has it
 - **THEN** the audit counts the link as unjudged, with the reason, and reports no difference
 
+### Requirement: Each operation has figures of its own
+
+For each operation that the audit tells apart, the daily audit, the check of each save and the status SHALL state how many saves were equal, different and unjudged. A save with a difference SHALL NOT count as equal. The metric SHALL count the saves by operation too.
+
+#### Scenario: One operation of a command was saved often
+
+- **WHEN** the core made many saves of one edit of a note, and few of another edit
+- **THEN** the metric, the audit, the record of the checks and the status count the two apart
+
+### Requirement: An operation without its proof holds back no other one
+
+The service SHALL make the saves of each operation that its release does not accept, and SHALL leave the other operations of the command in the core.
+
+#### Scenario: One operation of a command has no proof yet
+
+- **WHEN** a command is on, and the release does not accept one of its operations
+- **THEN** the service makes the saves of that operation itself, with the reason `operation_unproven`
+- **AND** the saves of the other operations go to the core
+
+### Requirement: The audit judges only the saves of its own release
+
+The audit SHALL judge only the saves of its own release by their requests, and SHALL count every other one as unchecked.
+
+#### Scenario: An upgrade changes what a writer writes
+
+- **WHEN** the service runs a new release, and the audit reads saves that the release before made
+- **THEN** it counts them as unchecked, with the reason, and reports no difference for them
+
 ### Requirement: A command goes on in the core only while the audit can judge its saves
 
-The service SHALL send the core no save that has no rule, and none with an argument that the audit neither judges nor names. It SHALL make the saves of a command itself while the kept audits of its release judged fewer than half of at least ten of them. An audit that judged fewer than half of a command's saves by their requests SHALL NOT call them equal, and SHALL state how many it judged. It SHALL judge only the saves of its own release by their requests, and count every other one as unchecked.
+The service SHALL send the core no save that has no rule, and none with an argument that the audit neither judges nor names. It SHALL make the saves of an operation itself while the kept audits of its release judged fewer than half of at least ten of them. An audit that judged fewer than half of an operation's saves by their requests SHALL NOT call them equal, and SHALL state how many it judged.
 
 #### Scenario: A command has no rule
 
@@ -1618,16 +1907,12 @@ The service SHALL send the core no save that has no rule, and none with an argum
 - **THEN** the service makes that save itself and counts it with the reason `argument_unproven`
 - **AND** the command's answer and the status name the argument
 
-#### Scenario: An upgrade changes what a writer writes
+#### Scenario: Most saves of an operation cannot be judged
 
-- **WHEN** the service runs a new release, and the audit reads saves that the release before made
-- **THEN** it counts them as unchecked, with the reason, and reports no difference for them
-
-#### Scenario: Most saves of a command cannot be judged
-
-- **WHEN** the kept audits of this release looked at ten saves of a command or more and judged fewer than half of them
-- **THEN** the service makes the next saves of that command itself, and the status says so and why
-- **AND** the switch says the same when someone turns that command on
+- **WHEN** the kept audits of this release looked at ten saves of an operation or more and judged fewer than half of them
+- **THEN** the service makes the next saves of that operation itself, and the status says so and why
+- **AND** the switch says the same when someone turns its command on
+- **AND** the saves of the command's other operations still go to the core
 
 ### Requirement: The audit verifies the history of the collections that the core saved to
 
@@ -1818,12 +2103,12 @@ A save by the core SHALL keep the earlier text of the note in the note's own his
 
 ### Requirement: The core's private copies of earlier text end
 
-An outcome and a journal of a save SHALL stay for at least seven days, and the service SHALL remove each one that is older than 30 days, whether or not the core still saves. What an open finding keeps SHALL end with that finding.
+An outcome and a journal of a save SHALL stay for at least seven days, and the service SHALL remove each one that is older than 30 days, whether or not the core still saves. A journal without an outcome SHALL stay until the core removes it at a later save, because it can hold the only copy of a text. What an open finding keeps SHALL end with that finding.
 
 #### Scenario: The owner withdrew the saves
 
 - **WHEN** no save by the core followed for 30 days
-- **THEN** no journal of its saves is left
+- **THEN** no journal of a save with an outcome is left
 
 ### Requirement: A switch that is turned off stays off
 

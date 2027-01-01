@@ -728,7 +728,7 @@ def test_a_save_lands_only_where_the_worker_confirms_it_inside_the_transaction(v
         raise RuntimeError("another machine has the lease")
 
     def slow(_fencing_token: int) -> str:
-        time.sleep(0.6)
+        time.sleep(0.9)
         return "g"
 
     def held(fencing_token: int) -> str:

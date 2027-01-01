@@ -83,8 +83,8 @@ CHANGED_WHILE_READ = "the file changed after it was read"
 MEDIA_STORE_UNREADABLE = "the media store could not say whether this original was evicted"
 
 #: What ``ImportReport.unjudged`` says of a path whose commit met a busy vault boundary: ordinary
-#: contention, which the next event or sweep settles.
-BOUNDARY_BUSY = "the vault boundary was busy; the next event or sweep settles it"
+#: contention. The watcher asks about such a path again (``ImportReport.busy``).
+BOUNDARY_BUSY = "the vault boundary was busy; the watcher asks about it again shortly"
 #: What ``ImportReport.unjudged`` says of a page that the commit cannot turn into rows.
 UNSTORABLE = "the page holds a value that cannot be stored"
 RENAME_PENDING = "the exact outside rename is waiting for revalidation"
@@ -252,6 +252,13 @@ class ImportReport:
     #: A path the importer left alone, with the reason: a refusal of the file system or the store,
     #: or a file that changed after it was read.
     unjudged: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def busy(self) -> list[str]:
+        """The unjudged paths that met a busy boundary: nothing about them is wrong, so they are
+        worth another ask soon. Each other reason needs a change to the file, the store or the
+        machine, which brings its own event or is seen by the next sweep."""
+        return [rel for rel, reason in self.unjudged.items() if reason == BOUNDARY_BUSY]
 
     @property
     def settled(self) -> int:
@@ -754,7 +761,8 @@ class Importer:
             self._settle_marked_rename(writer, filesystem, rename, report, pending=pair)
 
         for pair, _rename in self._in_holds(ready, settle):
-            report.unjudged[pair.src] = report.unjudged[pair.dst] = BOUNDARY_BUSY
+            # The pairing is remembered, and only a sweep takes it up again: an ask about the paths does not.
+            report.unjudged[pair.src] = report.unjudged[pair.dst] = RENAME_PENDING
 
     # -- judging and settling ---------------------------------------------------------------------
 
@@ -928,7 +936,7 @@ class Importer:
                 refused.append(rename)
 
         for rename in self._in_holds(renames, settle):
-            # Neither half was settled; both stay for the next event or sweep, as one rename.
+            # Neither half was settled; the watcher asks about both again, as one rename.
             report.unjudged[rename.src] = report.unjudged[rename.dst] = BOUNDARY_BUSY
         return refused
 

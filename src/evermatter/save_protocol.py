@@ -69,6 +69,8 @@ COMMANDS = (  # nosemgrep: ep-word-set -- the wire's closed set of commands
 SAVED, ANSWERED, REFUSED, UNSETTLED = "saved", "answered", "refused", "unsettled"
 #: The refusal of a save that needs pages whose places the state does not have.
 UNPLACED = "unplaced"
+#: The refusal of a save that waited behind another one, so the look at the files beside the store no longer counts.
+LOOKED_BEFORE = "looked_before"
 #: How many random ids a save gets. One that needs more is refused, and Python serves it.
 IDS = 32
 #: Makes the moves that the core names, each before a point of `time.monotonic`, and says how much of them stands and
@@ -176,8 +178,12 @@ class SaveClient(read_engine_client.ReadEngineClient):
         confirm: Callable[[int], str | None] | None = None,
         place: Place | None = None,
         write_root: Path | None = None,
+        looked_at: int | None = None,
     ) -> SaveReply:
         """Ask for one save. The caller has written ``token`` into the save's claim before this.
+
+        ``looked_at`` is the commit generation at which the caller looked at the files beside the store. The core refuses
+        with `LOOKED_BEFORE`, before it does any work in its turn, once a writer has committed since.
 
         The core asks about the targets under ``write_root`` before it stages anything and again if it replans.
         The core asks ``confirm`` inside its transaction, right before the commit, with the grant's fencing token. It
@@ -198,6 +204,7 @@ class SaveClient(read_engine_client.ReadEngineClient):
                         "connector_boundary": None, **(digests or {})},
             "state": state or {},
             "given": vars(given),
+            **({} if looked_at is None else {"looked_at": looked_at}),
         }
         # Nothing was sent when one of these two fails.
         try:

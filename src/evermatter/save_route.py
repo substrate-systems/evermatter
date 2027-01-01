@@ -29,6 +29,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from contextvars import Context
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -55,6 +56,8 @@ from .cli_ops import OpError
 from .collection_store import connection
 
 if TYPE_CHECKING:
+    from .governance.artifact_census import VaultListing
+    from .save_watch import Watch
     from .writer_lease import LeaseManager
 
 logger = logging.getLogger(__name__)
@@ -110,6 +113,10 @@ _OPEN: tuple[str, ...] = (  # nosemgrep: ep-word-set -- the commands that this r
     "edit_record",
     "add_plan_item",
     "edit_plan_item",
+    "save_source",
+    "save_evidence",
+    "manage_memory_file",
+    "manage_packs",
 )
 #: The operations that the core may make of a command that has more than one, by the names of `_operation`. They are all that
 #: it ports. Before a command is switched on, a release names here those that a compared save proved, and every other one
@@ -119,11 +126,13 @@ _OPEN: tuple[str, ...] = (  # nosemgrep: ep-word-set -- the commands that this r
 _ACCEPTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-dict -- the operations that this release sends to the core
     "edit_note": (
         "replace_text", "replace_section append", "replace_section prepend", "replace_section replace", "replace_body",
-        "set_tags", "set_fields", "fill_row", "edit_observation", "remove_observation", "supersede_observation",
-        "assess_observation", "link_observation", "revert",
+        "set_tags", "set_fields", "fill_row", "edit_observation", "edit_observation links", "remove_observation",
+        "supersede_observation", "assess_observation", "link_observation", "revert",
     ),
     "add_record": ("row", "new_collection"),
     "edit_plan_item": ("changes", "status"),
+    "save_source": ("text", "files"),
+    "save_evidence": ("text", "files"),
     "manage_memory_file": ("files.delete", "files.recover", "files.move", "files.classify"),
 }
 #: The public commands that a grouped command carries.
@@ -149,12 +158,15 @@ BUDGET_MS = 1500
 #: How often a save is asked again with the places of the pages that it lacked. The core names those of the note and its
 #: links first and then those that the commit reaches, so a save after a start takes three.
 _ASKS_AGAIN = 4
+#: How often a save looks at the files again outside the turn, because another save committed first. After that it takes
+#: its turn and looks inside it, so that a busy vault does not send it round for ever.
+_LOOKS_AGAIN = 2
 #: How long after a save the state is read again: what follows a commit has followed it by then.
 _FOLLOWED_SECONDS = 0.5
 #: How many time-outs in a row it takes until no save waits for the core, and how often it is then asked whether it answers.
 _SILENCES = 2
 _REST_SECONDS = 5.0
-#: The saves by writer, with the reason where this process served one, how long the core held the store's turn, and how much
+#: The saves by writer and by operation (`save_audit.operation_of`), with the reason where this process served one, how long the core held the store's turn, and how much
 #: later this process began a save because it had put it to the core first.
 #: `/metrics.json` serves them, so a label holds only names that the code gives.
 SAVES_METRIC = "evermatter_save_core_saves_total"
@@ -171,6 +183,21 @@ def _pointer_writes(root: Path) -> Path | None:
         return private_state.store(root, pointer_write.STORE)
     except OSError:
         return None
+
+
+def _make_lasting(journal: Path) -> None:
+    """Make the folder of the core's journals so that it outlives a loss of power, which only its first grant pays for."""
+    from . import private_state
+
+    try:
+        journal.mkdir(mode=0o700)
+    except FileExistsError:
+        return
+    try:
+        private_state.sync_directory(journal.parent)
+    except OSError:
+        journal.rmdir()  # the next grant would take the folder for a lasting one
+        raise
 
 
 class Filed(NamedTuple):
@@ -294,7 +321,7 @@ def arguments(command: str) -> Mapping[str, Any]:
     declared = public_tools.TOOLS[command].model.model_fields
     if command != "edit_note":
         return declared
-    taken = public_tools.edit_arguments(save_audit.JUDGED[command].operations)
+    taken = public_tools.edit_arguments(each.partition(" ")[0] for each in save_audit.JUDGED[command].operations)
     return {name: field for name, field in declared.items() if name in taken}
 
 
@@ -315,20 +342,28 @@ def switch(chosen: Iterable[str], value: str) -> Path:
 
 
 def main(argv: list[str]) -> int:
-    """`evermatter save-core on|off [COMMAND ...]` and `evermatter save-core request|seen SAVE ...`: 0 when it is as asked, 1 when
-    nothing was changed.
+    """`evermatter save-core on|off [COMMAND ...]`, `evermatter save-core request|seen SAVE ...` and `evermatter save-core saves PAGE`:
+    0 when it is as asked, 1 when nothing was changed or found, or the text that was kept for a closed finding stays.
 
     A command that is on may leave some of its saves with the service. That is how it is meant, so the switch names them and
     ends with 0."""
     if argv and argv[0] in ("request", "seen"):
         return _finding(*argv)
+    if argv and argv[0] == "saves":
+        return _saves_of(*argv[1:])
+    from . import save_findings
+
     parser = argparse.ArgumentParser(
         prog="evermatter save-core",
         description="Send the saves of a command to the save core, or keep them in the service. A running service "
         "follows from its next save on, without a restart. `evermatter status` shows who made the saves, and names each save that "
         "its check found wrong: `evermatter save-core request SAVE` prints what that save was asked for and the earlier text of its "
-        "pages, and `evermatter save-core seen SAVE` closes what stands against it now and drops the text that was kept for it. "
-        "It also lets a save go whose checks never end and so keep the save core from saving.")
+        "pages, and `evermatter save-core seen SAVE` closes what stands against it now. " + save_findings.AFTER_CLOSING + " "
+        "It also lets a save go whose checks never end and so keep the save core from saving. In a vault without an access rule, "
+        "and without a page that was deleted under one and is not restored, an assistant shows the same with the reference of the "
+        "save. It also prepares the closing where the service has a public address (EVERMATTER_BASE_URL), and the owner then "
+        "confirms that at a link. `evermatter save-core saves PAGE` names "
+        "the saves of the last days that replaced a page, with the path that the page has in the vault, also an index page.")
     parser.add_argument("value", choices=("on", "off"))
     parser.add_argument("command", nargs="*", help=f"{', '.join(commands())}; without one, `off` means every command")
     args = parser.parse_args(argv)
@@ -356,11 +391,11 @@ def main(argv: list[str]) -> int:
                   "has no rule for them")
     given_back = _given_back() if args.value == "on" else []
     if given_back is None:
-        print("save-core: the daily audits may have given one of these commands back to the service, and this shell cannot tell "
+        print("save-core: the daily audits may have given operations of these commands back to the service, and this shell cannot tell "
               "which, because it does not know the vault or cannot read its audits; name the vault in EVERMATTER_VAULT_PATH to see it")
-    for command in given_back or ():
-        if command in chosen:
-            print(f"{command}: the service goes on making all its saves, because the daily audits could judge fewer than half of "
+    for operation in given_back or ():
+        if operation.partition(" ")[0] in chosen:
+            print(f"{operation}: the service goes on making all these saves, because the daily audits could judge fewer than half of "
                   "them by their requests")
     return 0
 
@@ -378,8 +413,15 @@ def _finding(action: str, *tokens: str) -> int:
         if root is None:
             raise RuntimeError("name the vault in EVERMATTER_VAULT_PATH")
         if action == "seen":
+            kept = {token: save_findings.kept_text(root, token) for token in tokens}
             save_findings.close(root, tokens)
-            print(f"{', '.join(tokens)}: closed")
+            left = [token for token in tokens if save_findings.is_held(root, token)]
+            for token in tokens:
+                print(f"{token}: closed" + ("" if token in left else f". {save_findings.TEXT}: {kept[token].after}."))
+            if left:
+                print(f"{', '.join(left)}: the kept text stays. Look at `evermatter status`: where no finding names the save, run this "
+                      "again.", file=sys.stderr)
+                return 1
         else:
             print(json.dumps([save_findings.request(root, token) for token in tokens], ensure_ascii=False, indent=1))
     except (RuntimeError, OpError, OSError) as error:
@@ -388,8 +430,34 @@ def _finding(action: str, *tokens: str) -> int:
     return 0
 
 
+def _saves_of(*pages: str) -> int:
+    """Print the saves that still have an earlier text of the page, the newest first. No check reads an index page, so the status
+    names none of them to a person who misses a line there."""
+    from . import save_findings, vault
+    from .save_audit_saves import made_ms
+
+    if len(pages) != 1:
+        print("save-core saves: name one page by its path in the vault", file=sys.stderr)
+        return 2
+    try:
+        root = vault.resolve_local_vault()
+        if root is None:
+            raise RuntimeError("name the vault in EVERMATTER_VAULT_PATH")
+        tokens, unread = save_findings.replaced(root, pages[0])
+    except (RuntimeError, OpError, OSError) as error:
+        print(f"save-core saves: the saves cannot be read: {error}", file=sys.stderr)
+        return 1
+    for token in tokens:
+        print(f"{token}  {save_check._moment(made_ms(token))}")
+    if unread:
+        print(f"save-core saves: {unread} journals could not be read", file=sys.stderr)
+    if not tokens:
+        print(f"save-core saves: no kept save of the core replaced {pages[0]}", file=sys.stderr)
+    return 0 if tokens else 1
+
+
 def _given_back() -> list[str] | None:
-    """The commands that the audits of this machine's vault gave back to the service (`save_audit.mostly_unjudged`), or None
+    """The operations that the audits of this machine's vault gave back to the service (`save_audit.mostly_unjudged`), or None
     where the vault cannot be told or its audits cannot be read: the switch is turned all the same."""
     from . import vault
 
@@ -404,12 +472,14 @@ class Route:
     """One vault's way to its core (`save_door.Core`): the grant, and the state that this process keeps for the saves."""
 
     def __init__(self, vault_root: Path, socket: Path) -> None:
-        from . import save_state
+        from . import save_state, save_state_notes
 
         self.root = vault_root
         # An engine that an upgrade left running saves by the rules of its own release.
         self.client = save_protocol.SaveClient(socket, release=__version__)
         self._kept = save_state.Kept(vault_root)
+        #: What a row's state keeps. All else of it is decided for the caller of one save.
+        self.titles = save_state_notes.Titles()
         #: Held while the core gets its grant and while it is closed, so that no grant outlives an exclusive window.
         self._turn = threading.Lock()
         self._stale = threading.Event()
@@ -448,7 +518,6 @@ class Route:
             "files": {path.name: read_engine_client.file_identity(path)},
         }
         journal = path.with_name("save-core")
-        journal.mkdir(mode=0o700, exist_ok=True)
         pointer_writes = _pointer_writes(self.root)
         with self._turn:  # the saves that wait here for a silent core are the first to hear of it
             if self._silent >= _SILENCES:
@@ -459,6 +528,7 @@ class Route:
                 raise _Passed(error.code.lower()) from None
             if not self.client.is_open:
                 self.client.reopen_store(read_engine_client._EPOCH)
+            _make_lasting(journal)
             refused = self.client.grant(
                 store=store, fencing_token=fencing_token, follows=True, coordinated=manager.config.enabled,
                 expires_ns=int(expires * 1e9),
@@ -539,10 +609,12 @@ def _route(root: Path) -> Route:
 
 def _state(
     route: Route, public: str, asked: Iterable[str] = (), call: Mapping[str, Any] | None = None,
+    listing: VaultListing | None = None,
 ) -> dict[str, Any]:
     """What the core plans this command's save from, with the places of the pages that it ``asked`` for.
 
-    ``call`` is the save's own arguments, for the state that depends on them."""
+    ``call`` is the save's own arguments, for the state that depends on them, and ``listing`` the one that the `Watch`
+    of the save's files began with."""
     owners = _PORTED[public]
     if "schema" in owners:
         from . import save_state_schema
@@ -565,7 +637,21 @@ def _state(
         return {**stated, "move": save_state_move.at(route.root, call or {})} if is_move else stated
     from . import save_state_records
 
-    return save_state_records.state(route.root, plans="plans" in owners, call=call)
+    return save_state_records.state(
+        route.root, plans="plans" in owners, call=call, titles=route.titles, listing=listing, loose=False)
+
+
+def _stated_again(
+    route: Route, public: str, stated: dict[str, Any], asked: Iterable[str], call: Mapping[str, Any],
+) -> dict[str, Any]:
+    """``stated`` with what the core ``asked`` for: the places of pages, or the files that a link of a row may name."""
+    if "record" in _PORTED[public]:
+        from . import save_state_records
+
+        return save_state_records.with_loose(route.root, stated, route.titles)
+    # The parts of the one call stay: they name the files that are held or placed for it.
+    held = {name: part for name, part in stated.items() if name in {"file", "lifecycle"}}
+    return {**_state(route, public, asked, call), **held}
 
 
 def _meant(command: Any, arguments: Mapping[str, Any]) -> str:
@@ -582,12 +668,9 @@ def _operation(public: str, wire: Mapping[str, Any]) -> str | None:
         return wire.get("operation")
     if public not in _ACCEPTED:
         return public
-    if public == "edit_note":  # an edit through `observe_memory` is spelled as one of these too
-        action = wire.get("action")
-        return f"{action} {wire.get('position') or 'append'}" if action == "replace_section" else action
     if public == "add_record":
         return "new_collection" if wire.get("new_collection") else "row"
-    return "status" if wire.get("status") is not None else "changes"
+    return save_audit.named_operation(public, wire)
 
 
 #: The vaults for which this process has said since when its release makes saves.
@@ -615,9 +698,7 @@ def run(
     resumed = _is_batch(arguments) and manager.idempotency.batch_open(key)
     if not resumed and not any(map(is_on, carried)):
         return command.leaf(*injected, **arguments), None
-    tool, wire = public_surface.spelled(command, arguments)
-    is_grouped = tool == public_surface.DOORS["write"]
-    public = _OPERATIONS.get(wire["operation"]) if is_grouped else tool or _meant(command, arguments)
+    public, tool, wire = _spelled(command, arguments)
     if public not in carried or not (resumed or is_on(public)):  # another operation of the grouped command
         if resumed:
             raise save_settle.not_known()
@@ -640,19 +721,9 @@ def run(
             terminal = _save(manager, root, public, wire, token, key=key, public_key=public_key,
                              file=None if filed is None else filed.state)
         except _Passed as passed:
-            _count_passed(public, passed, began)
+            _count_passed(public, wire, passed, began)
         else:
-            try:
-                if filed is not None:
-                    filed.follow(terminal)
-                elif public == "save_source":
-                    _advise_text(root, wire, terminal)
-                elif public == "save_evidence":  # a text. The hook of a file does this for a file
-                    from . import media_store
-
-                    media_store.enqueue_offload(root, root / terminal["leaf_result"]["path"])
-            except save_protocol.FAILED as error:
-                logger.warning("Could not finish what follows a committed save (%s).", type(error).__name__)
+            _follow(root, public, wire, terminal, None if filed is None else filed.follow)
             return terminal["leaf_result"], terminal
         # A claim that holds the token needs a commit that says `saved` for it. Any other claim keeps what is bound for
         # it: over that, a commit would speak for a token that nothing names, and its caller would hear that nothing was
@@ -660,6 +731,49 @@ def run(
         held = key is not None and manager.idempotency.holds(key, token)
         with save_settle.serving(token if held else None):
             return command.leaf(*injected, **arguments), None
+
+
+def _spelled(command: Any, arguments: Mapping[str, Any]) -> tuple[str | None, str | None, dict[str, Any]]:
+    """The public command that a call counts for, and the tool and its arguments that spell the call."""
+    tool, wire = public_surface.spelled(command, arguments)
+    is_grouped = tool == public_surface.DOORS["write"]
+    return _OPERATIONS.get(wire["operation"]) if is_grouped else tool or _meant(command, arguments), tool, wire
+
+
+def _follow(
+    root: Path, public: str | None, wire: Mapping[str, Any], terminal: dict[str, Any],
+    file: Callable[[dict[str, Any]], None] | None,
+) -> None:
+    """Do what follows a save of the core beside `save_door.follow_saved`, whoever ends the save: its call, a retry or a
+    sweep. ``file`` does it for a save of a file. The save stands, so a failure here is only logged."""
+    try:
+        if file is not None:
+            file(terminal)
+        elif public == "save_source":
+            _advise_text(root, wire, terminal)
+        elif public == "save_evidence":  # a text. The hook of a file does this for a file
+            from . import media_store
+
+            media_store.enqueue_offload(root, root / terminal["leaf_result"]["path"])
+    except save_protocol.FAILED as error:
+        logger.warning("Could not finish what follows a committed save (%s).", type(error).__name__)
+
+
+def follow_settled(
+    root: Path, command: Any, arguments: Mapping[str, Any], terminal: dict[str, Any], part: Mapping[str, Any] | None = None,
+) -> None:
+    """`_follow` for a save whose own call died. ``part`` says which file of several this is (`write_intake_sweep._follow_parts`)."""
+    if command.name not in _CARRIED:
+        return
+    public, _tool, wire = _spelled(command, arguments)
+    file = None
+    if public in _FILED and wire.get("files"):
+        from . import save_state_files, writer_lease
+
+        manager = writer_lease.active_manager()
+        settled = save_state_files.follow_settled if part is None else partial(save_state_files.follow_settled_part, **part)
+        file = partial(settled, manager, root, public, wire)
+    _follow(root, public, wire, terminal, file)
 
 
 def _pass_unproven(root: Path, public: str, wire: Mapping[str, Any]) -> None:
@@ -672,14 +786,15 @@ def _pass_unproven(root: Path, public: str, wire: Mapping[str, Any]) -> None:
     given = {**wire, **wire.get("arguments", {})} if operation in _OPERATIONS else wire
     if any(value is not None and _argument(operation, name) in lacking for name, value in given.items()):
         raise _Passed("argument_unproven")
-    if public in save_audit.mostly_unjudged(root):
+    if save_audit.operation_of(public, wire) in save_audit.mostly_unjudged(root):
         raise _Passed("audit_unjudged")
     if save_check.holds(root):  # no save by the core without a check behind it
         raise _Passed("checks_behind")
 
 
-def _count_passed(public: str, passed: _Passed, began: float) -> None:
-    metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "python", "reason": str(passed)})
+def _count_passed(public: str, wire: Mapping[str, Any], passed: _Passed, began: float) -> None:
+    metrics.inc_counter(SAVES_METRIC, {
+        "command": public, "operation": save_audit.operation_of(public, wire), "by": "python", "reason": str(passed)})
     metrics.observe_duration_ms(HANDED_BACK_METRIC, (time.perf_counter() - began) * 1000, {"command": public})
 
 
@@ -707,7 +822,7 @@ def _save_part(
         return _save(manager, root, public, wire, save_protocol.new_token(), key=key, public_key=public_key,
                      file=file, part=index)
     except _Passed as passed:
-        _count_passed(public, passed, began)
+        _count_passed(public, wire, passed, began)
         return None
 
 
@@ -750,14 +865,15 @@ def _save(
     from . import save_state_lifecycle
 
     if not save_state_lifecycle.is_asked(wire):
-        reply = _settled(manager, root, route, public, wire, token, frame, confirm, key=key, part=part)
+        reply = _settled(manager, root, route, public, wire, token, frame, confirm, stands.files, key=key, part=part)
     else:
         with save_state_lifecycle.placed(root, wire, partial(_unplaced, manager, key)) as placed:
             frame = {**frame, "state": {**frame["state"], "lifecycle": placed.state}}
-            reply = _settled(manager, root, route, public, wire, token, frame, confirm, key=key, part=part)
+            reply = _settled(
+                manager, root, route, public, wire, token, frame, confirm, stands.files, key=key, part=part)
         # Python warns in its reply of a file that did not get its name. The core's reply stood before the rename.
         reply = placed.told(reply)
-    metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "core"})
+    metrics.inc_counter(SAVES_METRIC, {"command": public, "operation": save_audit.operation_of(public, wire), "by": "core"})
     if "turn_ms" in reply.timings:
         metrics.observe_duration_ms(TURN_METRIC, reply.timings["turn_ms"], {"command": public})
     return save_door.follow_saved(root, reply)
@@ -774,11 +890,11 @@ def _unplaced(manager: LeaseManager, key: str | None, error: BaseException) -> _
 
 def _settled(
     manager: LeaseManager, root: Path, route: Route, public: str, wire: Mapping[str, Any], token: str, frame: dict[str, Any],
-    confirm: Callable[[int], str | None], *, key: str | None, part: int | None,
+    confirm: Callable[[int], str | None], files: Watch, *, key: str | None, part: int | None,
 ) -> save_protocol.SaveReply:
     """The reply of a save that the core committed. Raises `_Passed` once it is certain that it did not."""
     made: list[Any] = []
-    reply = _ask(route, public, dict(wire), token, frame, confirm, partial(save_place.place, root, made))
+    reply = _ask(route, public, dict(wire), token, frame, confirm, partial(save_place.place, root, made), files)
     route.heard(reply.reason)
     if reply.field is not None:
         logger.debug("The save core refused a field in a %s request: %r", public, reply.field)
@@ -790,7 +906,7 @@ def _settled(
         if settled.left:  # to save it here would store the file twice, and without a key a retry would do that
             from . import writer_lease
 
-            raise save_settle.not_known() if key is not None else writer_lease._mutation_outcome_unknown_error()
+            raise save_settle.not_known() if key is not None else writer_lease._mutation_outcome_unknown_error(settled.left)
         reply = save_protocol.SaveReply(save_protocol.SAVED, None, terminal=settled.result, intents=settled.intents) \
             if settled.saved else save_protocol.SaveReply(save_protocol.REFUSED, reply.reason)
     if part is not None or reply.status != save_protocol.SAVED:  # a saved file leaves the rest of its call to be saved
@@ -803,28 +919,44 @@ def _settled(
 
 def _ask(
     route: Route, public: str, wire: dict[str, Any], token: str, frame: dict[str, Any],
-    confirm: Callable[[int], str | None], place: save_protocol.Place,
+    confirm: Callable[[int], str | None], place: save_protocol.Place, files: Watch | None = None,
 ) -> save_protocol.SaveReply:
-    """The core's reply, once it has the place of each page that it needs. A core that names a page has saved nothing."""
-    until, named = time.monotonic() + BUDGET_MS / 1000, set[str]()
-    reply = route.client.save(public, wire, token=token, budget_ms=BUDGET_MS, confirm=confirm, place=place, **frame)
-    for _ in range(_ASKS_AGAIN):
+    """The core's reply, once it has the place of each page that it needs, and a look at the files that no other writer has
+    committed after. A core that asks for either has saved nothing."""
+    with nullcontext() if files is None else files.coming():
+        return _asked(route, public, wire, token, frame, confirm, place, files)
+
+
+def _asked(
+    route: Route, public: str, wire: dict[str, Any], token: str, frame: dict[str, Any],
+    confirm: Callable[[int], str | None], place: save_protocol.Place, files: Watch | None,
+) -> save_protocol.SaveReply:
+    until, reply, named = 0.0, None, set[str]()
+    asks, looks = _ASKS_AGAIN, _LOOKS_AGAIN
+    while True:
+        if files is not None and not files.look_again():
+            return save_protocol.SaveReply(save_protocol.REFUSED, "conflict")
+        if reply is None:
+            until, left = time.monotonic() + BUDGET_MS / 1000, BUDGET_MS
+        elif (left := int((until - time.monotonic()) * 1000)) <= 0:
+            return reply
+        # Without the number the core takes the save's turn, and the look runs inside it if it has to.
+        looked = {} if files is None or not looks or files.looked_at is None else {"looked_at": files.looked_at}
+        reply = route.client.save(public, wire, token=token, budget_ms=left, confirm=confirm, place=place, **frame, **looked)
+        if reply.reason == save_protocol.LOOKED_BEFORE:
+            looks -= 1
+            continue
         # A page that is named once more has no place, so asking again would not end.
-        if reply.reason != save_protocol.UNPLACED or named.issuperset(reply.unplaced):
-            break
+        if not asks or reply.reason != save_protocol.UNPLACED or named.issuperset(reply.unplaced):
+            return reply
+        asks -= 1
         named.update(reply.unplaced)
         try:
-            # The parts of the one call stay: they name the files that are held or placed for it.
-            held = {name: part for name, part in frame["state"].items() if name in {"file", "lifecycle"}}
-            frame = {**frame, "state": {**_state(route, public, sorted(named), wire), **held}}
+            frame = {**frame, "state": _stated_again(route, public, frame["state"], sorted(named), wire)}
         except save_protocol.FAILED as error:  # the token is free, so the save is served here
             logger.warning("the places of a save's pages could not be read (%s)", type(error).__name__,
                            exc_info=logger.isEnabledFor(logging.DEBUG))
-            break
-        if (left := int((until - time.monotonic()) * 1000)) <= 0:
-            break
-        reply = route.client.save(public, wire, token=token, budget_ms=left, confirm=confirm, place=place, **frame)
-    return reply
+            return reply
 
 
 def _confirm(manager: LeaseManager, root: Path, fencing_token: int) -> str:
@@ -899,10 +1031,22 @@ def _python_refuses(root: Path, owners: tuple[str, ...]) -> str | None:
     return None
 
 
+@dataclass(frozen=True)
+class _Stands:
+    """Whether the command is still open as it was when a save began, and whether the files that its state was read from
+    are still the same."""
+
+    is_open: Callable[[], bool]
+    files: Watch
+
+    def __call__(self) -> bool:
+        return self.is_open() and self.files()
+
+
 def _request(
     manager: LeaseManager, root: Path, public: str, token: str, wire: Mapping[str, Any], *,
     key: str | None, public_key: str | None, part: int | None = None,
-) -> tuple[Route, dict[str, Any], Callable[[], bool]]:
+) -> tuple[Route, dict[str, Any], _Stands]:
     """The route of this save and what it tells the core, once the save's claim holds ``token`` for the call or its part.
 
     The third part tells whether the command is still open as it was then, and whether what its state was read from
@@ -941,10 +1085,10 @@ def _request(
         # store. The engine reads nothing from such a vault either.
         raise _Passed("excluded_pages")
     try:
-        files_stand = (save_state_records if "record" in _PORTED[public] else save_state_notes).watch(root)
+        files_stand = save_state_records.watch(root, wire) if "record" in _PORTED[public] else save_state_notes.watch(root)
         if files_stand is None:  # the core would plan the save, and then hear that the files moved
             raise _Passed("folders_unsafe")
-        state = _state(route, public, call=wire)
+        state = _state(route, public, call=wire, listing=files_stand.listing)
     except save_state_rows.Unstated:
         raise _Passed("unstated") from None
     except OpError as error:
@@ -965,12 +1109,9 @@ def _request(
         manager.idempotency.core_refused(key)
         raise
 
-    def stands() -> bool:
-        return save_rebuild.activation(root, public) == opening and _is_open(root, public, opening) \
-            and files_stand()
-
     return route, {"principal": who_frame, "given": given, "store": store, "digests": digests, "state": state,
-                   "write_root": root}, stands
+                   "write_root": root}, _Stands(lambda: save_rebuild.activation(root, public) == opening
+                                                and _is_open(root, public, opening), files_stand)
 
 
 def committed(vault_root: Path | None) -> None:
@@ -985,7 +1126,8 @@ def committed(vault_root: Path | None) -> None:
 
 
 def status() -> dict[str, Any]:
-    """For each command: whether it is on here, and the saves by writer that the serving process kept at ``as_of``. The
+    """For each command: whether it is on here, and the saves by writer, also of each of its ``operations``, that the serving
+    process kept at ``as_of``. The
     reason of ``not_open`` says that no setting switches the command on. ``not_ready`` names what the audit has no rule for
     (`not_ready`). ``turn_ms`` says how long the core held the
     store's turn, and ``handed_back_ms`` how much later Python began the saves that the core did not make.
@@ -1004,7 +1146,7 @@ def status() -> dict[str, Any]:
     shown: dict[str, dict[str, Any]] = {command: _setting(command) for command in commands()}
     if as_of is not None:
         for found in shown.values():
-            found.update(core=0, python={}, turn_ms=None, handed_back_ms=None)
+            found.update(core=0, python={}, operations={}, turn_ms=None, handed_back_ms=None)
         # Another release may have counted a command that this one does not send.
         ours = [entry for kind in ("counters", "histograms") for entry in kept.get(kind, ())
                 if entry["name"] in (SAVES_METRIC, TURN_METRIC, HANDED_BACK_METRIC) and entry["labels"]["command"] in shown]
@@ -1015,10 +1157,13 @@ def status() -> dict[str, Any]:
                 found["turn_ms" if entry["name"] == TURN_METRIC else "handed_back_ms"] = {
                     "saves": entry["count"], "mean": round(entry["sum"] / entry["count"], 1),
                     "p50_below": _bound(*shares, 0.5), "max_below": _bound(*shares, 1.0)}
-            elif labels["by"] == "core":
-                found["core"] = entry["value"]
-            else:
-                found["python"][labels["reason"]] = entry["value"]
+                continue
+            # A count of an earlier release has no operation.
+            for counts in (found, found["operations"].setdefault(labels.get("operation", labels["command"]), {"core": 0, "python": {}})):
+                if labels["by"] == "core":
+                    counts["core"] += entry["value"]
+                else:
+                    counts["python"][labels["reason"]] = counts["python"].get(labels["reason"], 0) + entry["value"]
     return {"as_of": as_of, "commands": shown, "not_ready": not_ready()}
 
 
@@ -1034,8 +1179,10 @@ def lines(status: Mapping[str, Any]) -> list[str]:
         counts = f"{by_core} saves by the core, {sum(by_python.values())} by Python" if status["as_of"] else "no counts yet"
         back = found.get("handed_back_ms")
         later = f", each {back['mean']} ms later on average because the core was asked first" if back else ""
+        each = "; ".join(f"{operation} {counts['core']} by the core, {sum(counts['python'].values())} by Python"
+                         for operation, counts in sorted(found.get("operations", {}).items()) if operation != command)
         lacking = ", ".join(status["not_ready"].get(command, ()))
-        said.append(f"{command}: {state}, {counts}" + (f" ({why})" if why else "") + later
+        said.append(f"{command}: {state}, {counts}" + (f" ({why})" if why else "") + (f"; {each}" if each else "") + later
                     + (f"; the service makes {lacking} itself, because the daily audit has no rule for it" if lacking else ""))
     return said
 

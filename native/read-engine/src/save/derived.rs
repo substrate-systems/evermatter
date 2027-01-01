@@ -12,7 +12,7 @@ use rusqlite::{params_from_iter, Connection, OptionalExtension, ToSql};
 
 use super::canonical::exists;
 use super::moved::{self, Paths};
-use super::{lineage, names, Refusal};
+use super::{lineage, names, parts, Refusal};
 use crate::derive::graph::path_keys;
 use crate::derive::inputs::{Inputs, Layout};
 use crate::derive::land::Catalogue;
@@ -34,6 +34,8 @@ pub(crate) const READONLY: &str = "readonly";
 pub(crate) const EXCLUDED: &str = "excluded";
 /// The full-text tables whose rows take the number of the page's row.
 const PAGE_TEXTS: [&str; 4] = ["fts", "name_mention_fts", "title_fts", "tri"];
+/// The full-text table whose rows take the number of the unit's row.
+pub(super) const UNIT_TEXTS: &str = "unit_fts";
 /// How many statements the save's connection keeps ready. The rows take one for each table and form, so a page brings the
 /// same ones as the page before it. rusqlite keeps 16, and a page needs more.
 pub const STATEMENTS: usize = 128;
@@ -95,6 +97,9 @@ pub fn write(
     if let Some((from, _)) = moved {
         // The rows of a path that is gone go first (`derive_paths`), so that the new one finds its numbers and names free.
         let before = Named::of(tx, from)?;
+        for table in [&parts::UNITS, &parts::NODES, &parts::EDGES] {
+            parts::remove(tx, table, from)?;
+        }
         remove(tx, from)?;
         tx.execute("DELETE FROM store_unit_referrer_reviews WHERE source_path = ?1", [from])?;
         ungraphed(tx, from)?;
@@ -105,7 +110,7 @@ pub fn write(
         let before = Named::of(tx, path)?;
         remove(tx, path)?;
         let rows = page.own(&mut tokens)?;
-        own(tx, &rows)?;
+        own(tx, path, &rows)?;
         moves.push(Move { path, before, after: Named::of(tx, path)? });
         derived.push(rows);
     }
@@ -206,13 +211,12 @@ fn source<'a>(
     Ok(Source::read(path, inputs.place(tx, path)?, body, *mtime_ns, inputs)?)
 }
 
-/// `lexstore.delete_page_rows`, and the rows of the page in the smaller tables.
+/// `lexstore.delete_page_rows` and the rows of the page in the smaller tables, all but its units (`parts`).
 fn remove(tx: &Connection, path: &str) -> Result<(), Refusal> {
     let run = |sql: &str, value: &dyn ToSql| tx.prepare_cached(sql)?.execute([value]);
     let id = tx.prepare_cached("SELECT rowid FROM pages WHERE path = ?1")?.query_row([path], |row| row.get(0)).optional()?;
     if let Some::<i64>(id) = id {
-        run("DELETE FROM unit_fts WHERE rowid IN (SELECT rowid FROM semantic_units WHERE parent_path = ?1)", &path)?;
-        for table in ["semantic_units", "unit_row_keys", "unit_categories"] {
+        for table in ["unit_row_keys", "unit_categories"] {
             run(&format!("DELETE FROM {table} WHERE parent_path = ?1"), &path)?;
         }
         run("DELETE FROM wikilink_keys WHERE path = ?1", &path)?;
@@ -231,22 +235,23 @@ fn remove(tx: &Connection, path: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Insert the rows that the page's own bytes give. A full-text row follows the row whose number it takes.
-fn own(tx: &Connection, rows: &[Row]) -> Result<(), Refusal> {
-    let (mut page, mut unit) = (None, None);
+/// Write the rows that the page's own bytes give. A full-text row follows the row whose number it takes.
+fn own(tx: &Connection, path: &str, rows: &[Row]) -> Result<(), Refusal> {
+    let mut page = None;
+    let mut units: Vec<parts::Part> = Vec::new();
     for row in rows {
         match row.table {
             "pages" => page = Some(insert(tx, row, None)?),
-            "semantic_units" => unit = Some(insert(tx, row, None)?),
-            "unit_fts" => drop(insert(tx, row, unit)?),
+            "semantic_units" => units.push((row, None)),
+            UNIT_TEXTS => units.last_mut().ok_or(Reason::StoreError)?.1 = Some(row),
             table if PAGE_TEXTS.contains(&table) => drop(insert(tx, row, page)?),
             _ => drop(insert(tx, row, None)?),
         }
     }
-    Ok(())
+    parts::write(tx, &parts::UNITS, path, &units)
 }
 
-fn bound(cell: &Cell) -> ValueRef<'_> {
+pub(super) fn bound(cell: &Cell) -> ValueRef<'_> {
     match cell {
         Cell::Null => ValueRef::Null,
         Cell::Int(value) => ValueRef::Integer(*value),
@@ -255,19 +260,26 @@ fn bound(cell: &Cell) -> ValueRef<'_> {
     }
 }
 
-/// Insert one row, at the number `at` in place of its key, and give its number.
-fn insert(tx: &Connection, row: &Row, at: Option<i64>) -> Result<i64, Refusal> {
-    let conflict = match row.table {
+/// What a write into the table does with another row of the same key.
+pub(super) fn conflict(table: &str) -> &'static str {
+    match table {
         "graph_nodes" | "graph_parent_refs" | "graph_edges" | "page_scope_set" => "OR REPLACE ",
         "prior_paths" | "scope_set" => "OR IGNORE ",
         _ => "",
-    };
-    let cells = row.cells.iter().filter(|(name, _)| at.is_none() || !TEXT_KEYS.contains(name));
+    }
+}
+
+/// Insert one row, at the number `at` if there is one, and give its number. A full-text row has the number in place of its
+/// key.
+pub(super) fn insert(tx: &Connection, row: &Row, at: Option<i64>) -> Result<i64, Refusal> {
+    let is_keyed = at.is_none() || !(row.table == UNIT_TEXTS || PAGE_TEXTS.contains(&row.table));
+    let cells = row.cells.iter().filter(|(name, _)| is_keyed || !TEXT_KEYS.contains(name));
     let cells = cells.map(|(name, cell)| (*name, bound(cell)));
     let cells = at.map(|number| ("rowid", ValueRef::Integer(number))).into_iter().chain(cells);
     let (names, values): (Vec<_>, Vec<_>) = cells.unzip();
     let marks = vec!["?"; names.len()].join(", ");
-    let sql = format!("INSERT {conflict}INTO {}({}) VALUES ({marks})", row.table, names.join(", "));
+    let (table, names) = (row.table, names.join(", "));
+    let sql = format!("INSERT {}INTO {table}({names}) VALUES ({marks})", conflict(table));
     tx.prepare_cached(&sql)?.execute(params_from_iter(values))?;
     Ok(tx.last_insert_rowid())
 }
@@ -278,17 +290,24 @@ fn graph(tx: &Connection, page: &Derivation, catalogue: &Catalogue) -> Result<Ve
     let rows = page.graph(catalogue)?;
     review(tx, path, &rows)?;
     ungraphed(tx, path)?;
-    for row in rows.iter().chain(&page.stored_edges(catalogue)?) {
-        insert(tx, row, None)?;
+    let stored = page.stored_edges(catalogue)?;
+    let (mut nodes, mut edges): (Vec<parts::Part>, Vec<parts::Part>) = Default::default();
+    for row in rows.iter().chain(&stored) {
+        match row.table {
+            "graph_nodes" => nodes.push((row, None)),
+            "graph_edges" => edges.push((row, None)),
+            _ => drop(insert(tx, row, None)?),
+        }
     }
+    parts::write(tx, &parts::NODES, path, &nodes)?;
+    parts::write(tx, &parts::EDGES, path, &edges)?;
     Ok(rows)
 }
 
-/// Take the page's graph rows away, which moves the graph's generation. The new ones belong to the same step.
+/// Take the page's graph rows away, all but its nodes and edges (`parts`), which moves the graph's generation. The new ones
+/// belong to the same step.
 fn ungraphed(tx: &Connection, path: &str) -> Result<(), Refusal> {
     for (table, column) in [
-        ("graph_edges", "source_path"),
-        ("graph_nodes", "path"),
         ("graph_parent_refs", "path"),
         ("graph_dependencies", "source_path"),
         ("graph_dependency_coverage", "source_path"),

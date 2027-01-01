@@ -319,10 +319,29 @@ pub fn canonical_json(payload: &[u8], budget: usize) -> Read<J> {
     if payload.len() > budget {
         return fault("JSON budget");
     }
+    if let Ok(value) = serde_json::from_slice::<J>(payload) {
+        if standard_json(&value) && serde_json::to_vec(&value).is_ok_and(|written| written == payload) {
+            return Ok(value);
+        }
+    }
     std::str::from_utf8(payload)
         .ok()
         .and_then(J::from_canonical)
         .map_or_else(|| fault("JSON is not canonical"), Ok)
+}
+
+/// Where serde's compact writer spells every scalar as the store does, byte equality proves canonical JSON.
+/// The ordered reader preserves duplicates, so the object keys still need their own strict order check.
+fn standard_json(value: &J) -> bool {
+    match value {
+        J::Float(_) | J::Big(_) => false,
+        J::Arr(items) => items.iter().all(standard_json),
+        J::Obj(fields) => {
+            fields.windows(2).all(|pair| pair[0].0 < pair[1].0)
+                && fields.iter().all(|(_, value)| standard_json(value))
+        }
+        _ => true,
+    }
 }
 
 /// Whether a float is inside the band of plain numeric cells, by exact comparison with `i64`'s bounds.

@@ -43,6 +43,7 @@ from evermatter import (
     write_intake,
     write_intake_access,
     write_intake_settle,
+    write_intake_target,
     writer_lease,
 )
 from evermatter import structured_collections as collections
@@ -248,6 +249,26 @@ def test_a_landed_plan_edit_replaces_a_refused_one_only_when_it_sets_its_fields(
 
     assert "error" not in saved, saved
     assert _open_kept(vault) == still_open
+
+
+def test_a_landed_plan_save_finds_its_refused_ones_by_its_receipt_alone(vault: Path, monkeypatch) -> None:
+    """Defect: the key came from the call's own words, and a collection given by its title costs a walk of the whole
+    vault, so each answer about a plan item waited for one. A record's came from its receipt."""
+    mcp = _mcp(monkeypatch)
+    seed_vault(vault)
+    add = {"collection": PLANNING_PATH, "item": {"title": "Return the ladder"}, "why": "keep it"}
+    edit = {"collection": PLANNING_PATH, "plan_item": _mcp_call(mcp, "add_plan_item", add)["id"], "why": "it is not needed"}
+    _refused(mcp, "edit_plan_item", {**edit, "status": "shelved"})
+    read, from_the_call = [], write_intake_target._row_key
+    monkeypatch.setattr(write_intake_target, "_row_key", lambda *given: read.append(given) or from_the_call(*given))
+
+    another = {**add, "item": {"title": "Return the rope"}}  # the same words again would get the first answer
+    for tool, call in (("add_plan_item", another), ("edit_plan_item", {**edit, "status": "cancelled"})):
+        saved = _mcp_call(mcp, tool, call)
+        assert "error" not in saved, saved
+
+    assert read == []
+    assert _open_kept(vault) == 0
 
 
 def test_a_refused_redeem_names_the_edit_that_closes_its_row(vault: Path, monkeypatch) -> None:

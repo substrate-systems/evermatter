@@ -1991,7 +1991,7 @@ class CollectionWriter:
 
     def reconcile_views(self, *, limit=64, after=None, pending_only=False, paths=None, missing_ready=None,
                         stop: Callable[[], bool] | None = None, pause: Callable[[], bool] | None = None,
-                        defer_physical=False):
+                        history_waits: Callable[[str], bool] | None = None, defer_physical=False):
         """Recover one path window; inspect never writes or invokes this path.
 
         The window does not bound file bytes, preserved inputs or directory enumeration.
@@ -2006,6 +2006,8 @@ class CollectionWriter:
         ``stop`` leaves further optional work pending between complete recovery and publication units;
         filesystem calls and transaction finalization still finish.
         ``pause`` leaves a collection's history pending at a saved prefix. Other paths in the window go on.
+        ``history_waits`` names the collections whose history stays pending, because the comparison of a start
+        (``stale_history_pages``) has yet to spare their current pages.
         """
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 1024:
             raise ValueError("reconcile limit must be between 1 and 1024")
@@ -2045,7 +2047,9 @@ class CollectionWriter:
             columns = [column[0] for column in cursor.description]
             for values in cursor:
                 row = dict(zip(columns, values, strict=True))
-                if paths is None and row["state"] == "pending" and views.publication_fault(row["path"]) is not None:
+                if paths is None and row["state"] == "pending" and (
+                        views.publication_fault(row["path"]) is not None or row["kind"] == "history"
+                        and history_waits is not None and history_waits(row["collection_id"])):
                     batch.pending = True
                     continue
                 rows.append(row)
@@ -2303,21 +2307,29 @@ class CollectionWriter:
         Returns those pages, each with the digest it was published under, and the place to go on from, None
         after the last page. It writes nothing. ``pause`` ends a walk over a long history at a kept place, and
         the next call goes on there. The pages of a collection that cannot be read or may not publish count as
-        stale: they wait as pending, and one such collection never holds the others."""
+        stale: they wait as pending, and one such collection never holds the others.
+        The caller queues the pages before it asks for the next window. So the window that leaves a collection
+        behind proves that collection compared, and no later sweep queues its current pages."""
         from . import history
 
+        cache = self.handle.release_cache
         with self.read_snapshot():
             rows = self.connection.execute(
                 "SELECT collection_id,path,published_sha256,state FROM projection_state "
                 "WHERE kind='history' AND state!='pending' AND (collection_id,path)>(?,?) "
                 "ORDER BY collection_id,path LIMIT ?", (*after, limit)).fetchall()
+            left = cache.history_compared.get(after[0])
+            if left is not None and not any(owner == after[0] for owner, *_ in rows):
+                cache.remember_compared(after[0], replace(left, done=True))
             if not rows:
                 return {}, None
             cid = rows[0][0]
             pages = {path: digest if state == "current" else None for owner, path, digest, state in rows if owner == cid}
             try:
                 context = history.PageContext(self.connection, self.root, self._projection_manifest(cid),
-                                              cache=self.handle.release_cache, pause=pause)
+                                              cache=cache, pause=pause)
+                if cid != after[0]:
+                    cache.remember_compared(cid, history.start_comparison(context))
                 current = dict(context.digests([path for path, digest in pages.items() if digest is not None]))
                 stale = {path for path, digest in pages.items() if digest is None or digest != current[path]
                          or not context.exists(path)}
