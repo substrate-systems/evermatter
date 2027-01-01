@@ -32,6 +32,7 @@ from . import (
     recall_summary,
     stance,
     working_set,
+    working_set_runtime,
     working_set_state,
 )
 
@@ -51,8 +52,9 @@ _POLICY, _RULES, _LEADS, _STANCE, _PROFILES = "capture_policy", "standing_rules"
 #: holds, with the block when it owes none; the meanings of the categories; the agenda's rows beyond the day; the count of
 #: its agreed follow-ups where it has no row of them; what its rows for the day say beside title, state and id; the
 #: sentence that counts the owed lines which the reply lacks; and the key `durable` beside the shortest form of the saving
-#: policy, because each longer form holds it. The caller lacks no line without the first two.
-_KNOWN, _MEANINGS = f"{_PROFILES}.unchanged", f"{_PROFILES}.category_definitions"
+#: policy, because each longer form holds it. The caller lacks no line without the first two. The names of the profiles
+#: that were not sent are a part of their own: they come once, so a reply without them leaves them owed.
+_KNOWN, _MEANINGS, _NAMES = f"{_PROFILES}.unchanged", f"{_PROFILES}.category_definitions", f"{_PROFILES}.others"
 _LATER, _AGREED, _DETAILS, _COUNTED = "agenda.later", f"agenda.{agenda.AGREED_UNDATED}", "agenda.details", "limits.counted"
 _DURABLE = f"{_POLICY}.{prominence.CAPTURE_DURABLE_KEY}"
 #: The lines of the map that carry a row of a list which the message names: finds, not part of the general map.
@@ -67,7 +69,7 @@ _STEPS: tuple[tuple[str, str | int], ...] = (
     ("learning", _GONE), ("vocabulary_delta", _GONE), ("episode_due", _GONE),
     (_POLICY, _GONE), (_KNOWN, _GONE), ("relevant_due_refs", _GONE),
     # An own skill only shares words or a page with the turn, so it costs nothing that the turn reached.
-    ("skills", _GONE), (_RULES, _USE),
+    ("skills", _GONE), (_RULES, _USE), (_NAMES, _GONE),
     # The count of the follow-ups is worth a later lead, and no row of the agenda, no owed line and no third lead.
     ("records", _GONE), ("subject_records", _GONE), (_FOUND, _GONE), ("positions", _GONE), (_LEADS, 3), (_AGREED, _GONE),
     (_LATER, _GONE),
@@ -83,10 +85,10 @@ _STEPS: tuple[tuple[str, str | int], ...] = (
 #: The steps that take a find or an owed line: the notices on earlier saves take a shorter form for these.
 _WANTED = (*_STEPS[_STEPS.index((_STANCE, _HALF)):], ("records", _LEAD))
 #: The parts that answer the turn or change its answer: rows, positions, owed lines, what falls due, the choices and the
-#: dates of the day. Beside them stand every lead but the fourth on and a rule block that holds a rule (`_needed`).
+#: dates of the day, and the names of the other profiles, which no later reply repeats. Beside them stand every lead but the fourth on and a rule block that holds a rule (`_needed`).
 _NEEDED = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the activation reply.
     "records", "subject_records", "positions", "relevant_due_refs", "anchors", "ambiguity", "turn_slice",
-    _STANCE, _PROFILES, _DETAILS, _COUNTED, _FOUND,
+    _STANCE, _PROFILES, _NAMES, _DETAILS, _COUNTED, _FOUND,
 })
 
 
@@ -316,7 +318,7 @@ class _Cutting:
         self.picked = {self.profiles[place]["domain"] for place in self.owed if _selected(self.profiles[place])}
         #: The places in the map of the lines that carry a row of a list.
         self.found = _found_in_map(packet.get(_MAP)) if _MAP in self.named else []
-        parts = (*self.named, _KNOWN, _MEANINGS, _LATER, _AGREED, _DETAILS, _COUNTED, _DURABLE, _FOUND)
+        parts = (*self.named, _KNOWN, _NAMES, _MEANINGS, _LATER, _AGREED, _DETAILS, _COUNTED, _DURABLE, _FOUND)
         self.full = {part: level for part in parts if (level := self._fullest(part))}
         ordered = {part for part, _ in _STEPS}
         self.steps: list[tuple[str, str | int]] = [(name, _GONE) for name in self.named if name not in ordered] + [
@@ -378,6 +380,8 @@ class _Cutting:
             return len(block["items"]) - len(self.found)
         if part == _KNOWN:
             return int(_PROFILES in self.named and (not self.owed or len(self.owed) < len(self.profiles)))
+        if part == _NAMES:
+            return int(_PROFILES in self.named and bool(block.get("others")))
         if part == _MEANINGS:
             return int(bool(self.owed and block.get("category_definitions")))
         if part == _LATER:
@@ -401,6 +405,8 @@ class _Cutting:
             return self.rules or 1
         if part == _KNOWN:
             return int(not self.owed and bool(self.packet[_PROFILES].get("omitted")))
+        if part == _NAMES:
+            return 1
         return self.full[part] if "." not in part else 0
 
     def _hides_rules(self, levels: Mapping[str, int]) -> bool:
@@ -604,7 +610,7 @@ class _Cutting:
 
     def _compose(self, levels: Mapping[str, int], form: int) -> Fitted:
         # The text that a rules block explains itself with is not something left out; a rule or the block itself is.
-        cut = [part.partition(".")[0] for part in dict.fromkeys(part for part, _ in self.steps) if levels[part] < self._complete(part)]
+        cut = list(dict.fromkeys(part.partition(".")[0] for part, _ in self.steps if levels[part] < self._complete(part)))
         trimmed: dict[str, Any] = {}
         for name, value in self.packet.items():
             kept = self._kept(name, value, levels, form)
@@ -615,8 +621,11 @@ class _Cutting:
         appended = {key: value for key, value in self.appended.items() if not (key == "update_notice" and form == _SHORT)}
         missing = self._missing(levels, form) if cut else []
         if cut:
-            # The token goes on saying that the caller holds the profiles it holds.
-            _unattest(trimmed, [name for name in cut if name != _PROFILES or self.owed])
+            # The token goes on saying that the caller holds the profiles it holds, and what names it was given.
+            lost = {self.profiles[place]["domain"] for place in self.owed[levels.get(_PROFILES, 0):]}
+            if levels.get(_NAMES) == 0:
+                lost.add(working_set_runtime.NAMES_HELD)
+            _unattest(trimmed, cut, lost)
         # The policy is no part of memory: `omitted` names it, and the token leaves the rest of it owed.
         if form == _SHORT or set(cut) - {_POLICY}:
             self._say(trimmed, cut, missing, form)
@@ -659,17 +668,20 @@ class _Cutting:
         return {**block, "items": [block["items"][place] for place in sorted(places)]} if places else None
 
     def _profiles(self, block: Mapping[str, Any], levels: Mapping[str, int]) -> dict[str, Any] | None:
-        """The profiles block with its first owed entries, and each entry that it had to give up named in `omitted`."""
-        count, known = levels.get(_PROFILES, 0), levels.get(_KNOWN, 1)
+        """The profiles block with its first owed entries, and each entry that it had to give up named in `omitted`. With
+        no entry left, the names of the other profiles stand alone."""
+        count, known, names = levels.get(_PROFILES, 0), levels.get(_KNOWN, 1), levels.get(_NAMES)
         held, lost = self.owed[:count], [self.profiles[place] for place in self.owed[count:]]
         if not held and (lost or not known):
-            return None
+            return {key: block[key] for key in ("state", "others") if key in block} if names else None
         short = {**block, "profiles": [
             entry for place, entry in enumerate(self.profiles) if place in held or (known and place not in self.owed)]}
         if lost:
             short["omitted"] = [*(block.get("omitted") or ()), *(
                 {"domain": entry["domain"], "label": entry["label"], "ref": _page(entry["lines"][0]), "basis": entry.get("basis")}
                 for entry in lost)]
+        if names == 0:
+            del short["others"]
         used = {category for place in held for line in self.profiles[place]["lines"] for category in line.get("categories") or ()}
         meanings = block.get("category_definitions") or []
         shown = [item for item in meanings if levels.get(_MEANINGS, 1) and (not lost or item["category"] in used)]
@@ -1209,12 +1221,12 @@ def _lines_missing(cut: int, bound: int, subjects: str, pages: Sequence[str], *,
     return said
 
 
-def _unattest(trimmed: dict[str, Any], cut: list[str]) -> None:
-    """Take back each claim that the caller holds a block which the reply cut, so that a later reply serves it."""
-    from . import working_set_runtime
-
+def _unattest(trimmed: dict[str, Any], cut: Collection[str], profiles: Collection[str]) -> None:
+    """Take back each claim that the caller holds what the reply cut, so that a later reply serves it: whole blocks, and of
+    the profiles only the entries that `profiles` names."""
     if isinstance(trimmed.get("continuity"), str):
-        trimmed["continuity"] = working_set_runtime.without_attestations(trimmed["continuity"], cut)
+        trimmed["continuity"] = working_set_runtime.without_attestations(
+            trimmed["continuity"], [name for name in cut if name != _PROFILES], profiles=profiles)
     if "map" in cut and isinstance(trimmed.get("generation"), Mapping):
         trimmed["generation"] = {key: value for key, value in trimmed["generation"].items() if key != "map_generation"}
 

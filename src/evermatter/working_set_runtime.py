@@ -50,7 +50,7 @@ import secrets
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence, Set
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -707,6 +707,9 @@ def _held_generations(
         }
         if block.get("others"):
             served = {NAMES_HELD: "named", **served}
+    if NAMES_HELD in (held or {}):
+        # It comes once, so no number of served profiles may push it out.
+        served = {NAMES_HELD: held[NAMES_HELD], **served}
     kept = {**served, **{domain: generation for domain, generation in (held or {}).items() if domain not in served}}
     return dict(list(kept.items())[:limit])
 
@@ -856,17 +859,23 @@ ATTESTED_BY_BLOCK = {  # nosemgrep: ep-word-dict -- closed wire fields of the ac
 }
 
 
-def without_attestations(token: str | None, blocks: Iterable[str]) -> str | None:
+def without_attestations(token: str | None, blocks: Iterable[str], *, profiles: Collection[str] = ()) -> str | None:
     """`token` without the fields that attest `blocks`, so that a later call serves those blocks again.
+
+    Of the profiles it takes out only the entries that `profiles` names: domains, or `NAMES_HELD`.
 
     For a reply that delivered a block in part or not at all. The signed thread fields are untouched. A token that
     this server did not write comes back unchanged: it attests nothing.
     """
     text = str(token or "").strip()
     fields = {ATTESTED_BY_BLOCK[name] for name in blocks if name in ATTESTED_BY_BLOCK}
-    if not fields or decode_continuity(text) is None:
+    if not (fields or profiles) or decode_continuity(text) is None:
         return token
     payload = json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)).decode("utf-8", "surrogatepass"))
+    held = ATTESTED_BY_BLOCK["domain_profiles"]
+    if profiles and isinstance(payload.get(held), dict):
+        payload[held] = {key: value for key, value in payload[held].items() if key not in profiles}
+        fields = fields if payload[held] else fields | {held}
     return _pack({key: value for key, value in payload.items() if key not in fields})
 
 

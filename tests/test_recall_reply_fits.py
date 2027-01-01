@@ -29,6 +29,7 @@ from evermatter import (
     command_surface,
     commands,
     disk_report,
+    domain_profiles,
     lexstore,
     prominence,
     read_door,
@@ -1358,3 +1359,46 @@ def test_an_unconfirmed_save_stands_in_the_one_line_of_a_cut_reply(vault: Path, 
             assert "summary" not in reply["unsettled_writes"], size
 
     assert cut
+
+
+def _profiles_with_names() -> dict[str, Any]:
+    """A large packet whose profiles block holds one profile to send, one that the caller holds, and the other names."""
+    entry = _profile_on_a_full_day()["domain_profiles"]["profiles"][0]
+    held = {**entry, "domain": "glazes", "label": "Glazes", "state": "unchanged", "generation": "glazes-g", "lines": []}
+    return _packet(
+        domain_profiles={
+            "state": "ready", "about": "The person's standing goals.", "omitted": [], "selection": "lexical",
+            "profiles": [entry, held], "others": domain_profiles.OTHERS + "Chess, Gardens, Weaving",
+        },
+        continuity=_token(profile_generations={
+            working_set_runtime.NAMES_HELD: "named", "pricing": "pricing-g", "glazes": "glazes-g", "gardens": "gardens-g",
+        }),
+    )
+
+
+def test_what_a_reply_leaves_out_of_the_profiles_its_token_does_not_claim(vault: Path, reply_text) -> None:
+    """Defect: a cut took the names of the other profiles and the token went on saying that the caller had them, so they
+    never came in that conversation."""
+    packet, seen = _profiles_with_names(), set()
+
+    for size in range(1600, 16_000, 200):
+        reply = json.loads(reply_text(packet, max_chars=size))
+        block = reply.get("domain_profiles") or {}
+        claimed = working_set_runtime.decode_continuity(reply["continuity"])["profile_generations"]
+        named = "Weaving" in block.get("others", "")
+        whole = any(entry["domain"] == "pricing" and entry.get("lines") for entry in block.get("profiles", ()))
+
+        assert (named, whole) == (working_set_runtime.NAMES_HELD in claimed, "pricing" in claimed), size
+        # What the caller held before it keeps, whatever this reply had no room for.
+        assert {"glazes", "gardens"} <= set(claimed), size
+        assert named and whole or "domain_profiles" in reply["omitted"], size
+        seen.add((named, whole))
+
+    assert {(False, False), (True, True)} < seen
+
+
+def test_the_names_of_the_other_profiles_come_where_the_caller_named_no_size(vault: Path, reply_text) -> None:
+    """Defect: the connector's own size cut them in the first reply of a conversation, and in every later one."""
+    reply = json.loads(reply_text(_profiles_with_names()))
+
+    assert "Weaving" in reply["domain_profiles"]["others"] and "skills" in reply["omitted"]

@@ -313,6 +313,9 @@ impl Part for Profiles {
         if !others.is_empty() {
             block.push(("others", J::Str(format!("{}{}", self.others, others.join(", ")))));
             held.insert(0, (self.names_held.clone(), "named".to_owned()));
+        } else if let Some(named) = Token::of(known, &self.names_held) {
+            // It comes once, so no number of served profiles may push it out.
+            held.insert(0, (self.names_held.clone(), named.clone()));
         }
         if let Some((definitions, left_out)) = self.define(&shown, self.total - used)? {
             block.extend([("category_definitions", J::Arr(definitions)), ("definitions_omitted", J::Int(left_out))]);
