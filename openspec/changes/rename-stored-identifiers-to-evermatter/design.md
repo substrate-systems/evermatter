@@ -119,18 +119,26 @@ Cell namespaces stay `exo-cell-<cell id>`, and a new secret or cellctl table fol
 
 The first inventory missed some names and kept others for convenience. A new install must create none of them, so they move here. Each follows D1: the release that reads both names ships before the release that writes the new one. No step renames or rewrites what an install already holds.
 
+Every path below has one precedence, for readers and writers alike: the old path while it exists, else the new one. A reader that preferred the new path while a writer kept the old one would serve stale data after a rollback.
+
 | Name | Readers (first release) | Writers (second release) |
 |---|---|---|
-| `%LOCALAPPDATA%\Exomem\managed-install.json` | `install_info` and the Windows installer look for the new path, then the old one | Write the old path while a file is there, else `%LOCALAPPDATA%\Evermatter\managed-install.json` |
-| `~/Library/Logs/Exomem`, temp-dir `exomem/logs` | Everything that resolves the log folder accepts either | Use the old folder while it exists, else `~/Library/Logs/Evermatter` and temp-dir `evermatter/logs` |
-| `exomem.log`, `exomem-cli.log`, `exomem-media.log`, `exomem-door.log` | `obs_cli`, the restart and service scripts, the doctor hint and the Cloud rehearsal tools accept both names | A folder that holds an old log keeps the old names, so rotation and tailing stay on one series; an empty folder gets `evermatter*.log` |
-| `exomem_view`, the stamp on a generated summary page | Accept and strip both keys, and reserve both as collection field names | Render `evermatter_view`; a page changes on its next render |
-| `exomem_version` in a retained history entry | Accept both keys for good, because an entry is never rewritten | Write `evermatter_version` |
+| `%LOCALAPPDATA%\Exomem\managed-install.json` | `install_info` and the Windows installer take the folder from the state-home decision of D6, because on Windows it is the state home | The same rule; there is no separate one for this file, which would split the state home |
+| `~/Library/Logs/Exomem`, temp-dir `exomem/logs` | Everything that resolves the log folder finds either | `~/Library/Logs/Evermatter` and temp-dir `evermatter/logs` where no old folder exists |
+| `exomem.log`, `exomem-cli.log`, `exomem-media.log`, `exomem-door.log` | `obs_cli`, the restart and service scripts, the doctor hint and the Cloud rehearsal tools accept both names | A folder that holds any `exomem*.log*`, rotated or in `archive/` included, keeps the old names; else `evermatter*.log` |
+| `exomem_view`, the stamp on every generated frontmatter view | The proof that a page equals the current render renders with the key that the page's bytes carry. Edit-back strips both keys, and both are reserved field names | A page gets `evermatter_view` when something else makes it render again |
+| `exomem_version` in a retained history entry | Accept both keys for good, because an entry is never rewritten. A transition token or fold manifest keeps the key that it was sealed with, so a retry or a waiting fold plans the same bytes | A new token or manifest seals `evermatter_version` |
+| `exomem-recall-canary.service` and `.timer` | The canary installer and `upgrade.sh` find either unit | An installed unit keeps its name; a first install uses `evermatter-recall-canary` |
+| `.cache/exomem-nudge` and `.cache/exomem-continuation` in client homes | Each installed script takes the existing folder | The same rule, in every script |
+| The `Exomem-Upload-*` headers | Read either spelling through `wire_headers` | Emit both spellings, as the other internal headers do |
 
-Two names stay, each for a named harm.
+The backup suffix and the retired-skills folder take the new name at once, because nothing reads them back.
 
-- **`~/.cache/exomem`.** It holds the writer lease state. Two releases on one machine that resolve two lease folders could both write the vault.
-- **The `Exomem-Upload-*` headers.** They are part of the versioned upload contract between cells and the gateway, which no person sees. Like the metric names in D7, they move with a second version of that contract.
+These stay, each for a named reason.
+
+- **`~/.cache/exomem`.** It holds the writer lease state and the mutation lock. Two releases on one machine that resolve two folders could both write the vault.
+- **The upload secret and cell-refusal headers.** An intermediary allows them by exact name (`wire_headers`). They move with a later version of the upload contract.
+- **`/tmp/exomem-logs` in the Cloud image.** The admission policy requires that exact value, and no person sees it (D7).
 
 ## Risks / Trade-offs
 
