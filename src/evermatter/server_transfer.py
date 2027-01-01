@@ -53,6 +53,7 @@ from . import (
     reserved_paths,
     upload_handoff,
     upload_page,
+    upload_send_page,
     upload_sessions,
     upload_stage,
     upload_tokens,
@@ -2102,70 +2103,6 @@ async def _hold_ticket_upload(
         return _held_upload_status(exc.code), {"code": exc.code, "reason": exc.reason}, True, exc.headers
 
 
-# Raw, so a JS escape reaches the browser as written instead of being read by Python.
-_SEND_PAGE_SCRIPT = r"""
-const ticket = decodeURIComponent(location.hash.slice(1));
-history.replaceState(null, "", location.pathname);
-const out = document.getElementById("out");
-const form = document.getElementById("f");
-if (!ticket.startsWith("exomem-upload:")) {
-  out.textContent = "This link has no upload ticket. Ask the assistant for a new one.";
-  form.hidden = true;
-}
-form.onsubmit = async (event) => {
-  event.preventDefault();
-  const file = form.elements.file.files[0];
-  if (!file) return;
-  const body = new FormData();
-  body.append("lane", "evidence");
-  body.append("hold", "1");
-  body.append("filename", file.name);
-  body.append("file", file, file.name);
-  form.hidden = true;
-  out.textContent = "Saving...";
-  try {
-    const reply = await fetch("../upload", {method: "POST", body, headers: {Authorization: "Bearer " + ticket}});
-    const receipt = await reply.json();
-    const save = receipt.save || {};
-    const refusal = (save.reason || receipt.reason || "the server refused it").replace(/[.\s]+$/, "");
-    // A committed save whose reply was withheld is saved; only where it was filed is not known yet.
-    out.textContent = receipt.stored_path
-      ? "Saved: " + receipt.stored_path + " (SHA-256 " + receipt.hash + ")"
-      : save.state === "committed"
-        ? "Saved (SHA-256 " + receipt.hash + "). Where it was filed is not known yet. Tell the assistant."
-        : save.state === "unknown"
-          ? "Sent. Whether it was saved is not known yet. Tell the assistant."
-          : "Not saved: " + refusal + ". Tell the assistant.";
-  } catch (error) {
-    out.textContent = "Whether it was saved is not known: the server did not answer. Tell the assistant.";
-  }
-};
-"""
-
-SEND_PAGE_HTML = f"""<!doctype html><meta charset=utf-8>
-<meta name=viewport content="width=device-width,initial-scale=1">
-<title>Save a file</title>
-<style>body{{font:16px system-ui;max-width:34rem;margin:2rem auto;padding:0 1rem}}
-input,button{{font:inherit;margin-top:1rem}}#out{{margin-top:1rem;overflow-wrap:anywhere}}</style>
-<h1>Save a file as evidence</h1>
-<form id=f><label for=file>File. Best to cover any payment card number, security code or password.</label><br>
-<input id=file type=file name=file required><br><button type=submit>Save</button></form>
-<div id=out></div>
-<script>{_SEND_PAGE_SCRIPT}</script>"""
-
-#: The page runs only its own script and talks only to this server; nothing caches it or leaks its URL.
-SEND_PAGE_HEADERS = {
-    "Content-Security-Policy": (
-        "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; "
-        "base-uri 'none'; frame-ancestors 'none'; script-src 'sha256-"
-        + base64.b64encode(hashlib.sha256(_SEND_PAGE_SCRIPT.encode("utf-8")).digest()).decode("ascii") + "'"
-    ),
-    "Referrer-Policy": "no-referrer",
-    "Cache-Control": "no-store",
-    "X-Content-Type-Options": "nosniff",
-}
-
-
 def _save_failure(exc: Exception) -> dict:
     """The refusal row a failed save-on-arrival reports; both arrival saves map their errors through it.
 
@@ -3683,8 +3620,9 @@ def register_transfer_routes(
 
     @mcp_app.custom_route("/upload/send", methods=["GET"])
     async def _upload_send_page(request: Request) -> HTMLResponse:
-        # The page is the same bytes for every ticket: the ticket stays in the URL fragment, which no request carries.
-        return HTMLResponse(SEND_PAGE_HTML, headers=SEND_PAGE_HEADERS)
+        # The page is the same bytes for every link: the token stays in the URL fragment, which no request carries.
+        page = upload_send_page.render(upload_handoff.ticket_limit())
+        return HTMLResponse(page.html, headers=page.headers)
 
     @mcp_app.custom_route(upload_page.STATUS_PATH, methods=["GET"])
     async def _upload_page_status(request: Request) -> JSONResponse:
