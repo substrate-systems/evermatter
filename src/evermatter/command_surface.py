@@ -954,6 +954,23 @@ def current_rendering() -> str | None:
     return _MCP_RENDERING.get()
 
 
+def as_shown(command: Command, root: Path | None, result: dict[str, typing.Any], arguments: Mapping[str, typing.Any]) -> dict[str, typing.Any]:
+    """A reply that Python's dispatcher released, in the names and the form of this surface. The engine's has both already."""
+    if serves_no_rendered() and arguments.get("output_format") is None and "rendered" in result:
+        # The structured reply already carries the released rows. An explicit
+        # export keeps its rendering, as do calls through the grouped command.
+        result = {key: value for key, value in result.items() if key != "rendered"}
+    if not (serves_no_rendered() and "projection" in result):
+        # A flat Records page holds exact values. A stored object can look like an authored route.
+        result = capabilities.project_call_routes(result, strict=False)
+    if getattr(command, "names_pages", False):
+        from . import page_names
+
+        # After the dispatcher's release, so the filter judged the paths it names.
+        result = page_names.name_released_reply(root, result, keep_paths=arguments.get("detail") == "full")
+    return result
+
+
 def serves_no_rendered() -> bool:
     """True on the MCP `query_records` seam, the one surface that never serves `rendered`."""
     return current_rendering() == "query_records"
@@ -1307,6 +1324,8 @@ def bind_vault(
                 "idempotency_key": explicit_key,
                 "idempotency_principal_scope": principal.audience_id,
             } if explicit_key is not None else {}
+            # In a Cloud cell the read engine may answer, or both programs for a comparison that nobody waits for.
+            beside_engine = bool(invocation_read_only and injected and read_engine_client.cell_client is not None)
             t0 = time.perf_counter()
             returned_from_invoke = False
             try:
@@ -1332,7 +1351,7 @@ def bind_vault(
                         call_spans.mark("command.leaf_start")
                         leaf_cpu_ns = time.thread_time_ns()
                         cell_reply = None
-                        if invocation_read_only and injected and read_engine_client.cell_client is not None:
+                        if beside_engine:
                             from . import cell_read_engine
 
                             cell_reply = cell_read_engine.offer(command, injected[0], kwargs)
@@ -1401,27 +1420,13 @@ def bind_vault(
                     except Exception:  # noqa: BLE001 - telemetry must not change the response
                         pass
                 # The read door's reply is the engine's, which already speaks this surface's names.
-                rendered_here = isinstance(result, dict) and cell_reply is None and not in_door()
-                if rendered_here:
-                    if (
-                        serves_no_rendered()
-                        and kwargs.get("output_format") is None
-                        and "rendered" in result
-                    ):
-                        # The structured reply already carries the released rows. An explicit
-                        # export keeps its rendering, as do calls through the grouped command.
-                        result = {key: value for key, value in result.items() if key != "rendered"}
-                    if not (serves_no_rendered() and "projection" in result):
-                        # A flat Records page holds exact values. A stored object can look like an authored route.
-                        result = capabilities.project_call_routes(result, strict=False)
-                if getattr(command, "names_pages", False) and rendered_here:
-                    from . import page_names
-
-                    # After the dispatcher's release, so the filter judged the paths it names.
-                    result = page_names.name_released_reply(
-                        injected[0], result, keep_paths=kwargs.get("detail") == "full"
-                    )
+                if isinstance(result, dict) and cell_reply is None and not in_door():
+                    result = as_shown(command, injected[0] if injected else None, result, kwargs)
                 released = result
+                if beside_engine:
+                    from . import cell_read_compare
+
+                    cell_read_compare.python_said(kwargs, result)
                 if tool_name == "activate_context" and isinstance(result, dict):
                     # The recall projection lives at the MCP seam only: REST and the
                     # CLI receive the full packet with `user_summary` and `limits`.
@@ -1493,6 +1498,10 @@ def bind_vault(
                 refusal = cli_ops.public_refusal(error)
                 if refusal is None:
                     raise
+                if beside_engine:
+                    from . import cell_read_compare
+
+                    cell_read_compare.python_said(kwargs, {"error": {"code": str(refusal["code"])}})
                 writes = not invocation_read_only or invocation_dispatches_write(command, kwargs)
                 if returned_from_invoke and writes and not stopped:
                     # The leaf returned before this surface's own handling of its result refused.

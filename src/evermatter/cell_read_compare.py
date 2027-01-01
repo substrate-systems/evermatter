@@ -1,0 +1,607 @@
+"""Both programs answer some of a Cloud cell's reads, and no caller waits for that (design D19).
+
+While a command is in ``shadow``, Python answers its caller. Once that reply has left, the engine answers the same request
+on one thread of its own, with the login that the worker verified. While a command is ``on``, the engine answers, and about
+some of the replies that it served Python is asked afterwards. What a pair means is not decided here: ``read_door_verdict``
+and ``read_door_shadow`` judge it, as they do for the door of a personal service. A second read that confirms a wrong reply
+leaves the command to Python for the rest of this release, and the next worker reads that before its engine answers anybody.
+
+One pair is compared at a time, and only while no other request runs. A read that comes meanwhile is counted, no more.
+
+What is kept stays in the cell's own state folder: a digest of the request, never its words unless the cell's setting
+``WORDS_ENV`` says so, and where two replies differ, never what they say. Once nothing is compared any more, the rows go.
+The counts and the withdrawn commands stay.
+"""
+
+from __future__ import annotations
+
+import contextvars
+import copy
+import json
+import logging
+import os
+import queue
+import threading
+import time
+import uuid
+from collections import Counter
+from collections.abc import Callable
+from contextlib import nullcontext
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, TypeVar
+
+from . import log_events, read_door, read_door_verdict
+
+log = logging.getLogger(__name__)
+_T = TypeVar("_T")
+
+#: The cell's own setting that keeps the text of a request whose replies differed. Anything but ``on`` keeps its digest alone.
+WORDS_ENV = "EVERMATTER_CLOUD_READ_COMPARISON_WORDS"
+#: How long a comparison waits for a moment in which no request runs, before it is given up.
+QUIET_SECONDS = 1.0
+#: The least time between two reckonings of the status, which reads all rows.
+STATUS_SECONDS = 5.0
+#: How long until the store is tried again that could not be opened.
+RETRY_SECONDS = 60.0
+#: How long the end of the worker waits for a read that nobody asked for. Its receipt must not be cut in the middle.
+STOP_SECONDS = 5.0
+
+
+def keeps_words() -> bool:
+    return os.environ.get(WORDS_ENV, "").strip().lower() == "on"
+
+
+@dataclass(frozen=True)
+class Engine:
+    """What the engine answered, and what the files were when it was asked (``read_door_shadow.moment``)."""
+
+    attempt: read_door.Attempt
+    reply: Any
+    before: tuple[Any, ...]
+    took: float
+
+
+@dataclass
+class Pair:
+    """One request of the owner's that both programs answer, and who asked it."""
+
+    comparer: Comparer
+    command: Any
+    root: Path
+    #: The very arguments of the call, by which the tool's wrapper finds its pair, and a copy that nobody else changes.
+    given: dict[str, Any]
+    origin: Any
+    who: Any
+    surface: Any
+    rendering: str | None
+    #: The engine's reply went to the caller, so Python is the one that is asked afterwards.
+    sampled: bool
+    id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    left: list[str] = field(default_factory=list)
+    began: float = field(default_factory=time.monotonic)
+    python: Any = None
+    ended: float = 0.0
+    engine: Engine | None = None
+
+    def __post_init__(self) -> None:
+        self.arguments = copy.deepcopy(self.given)
+
+    @property
+    def name(self) -> str:
+        return self.command.name
+
+    def listen(self) -> None:
+        """Python begins to answer the caller. This context belongs to that one call."""
+        self.left, self.began = [], time.monotonic()
+        read_door.mark_into(self.left)
+
+    def as_asked(self, ask: Callable[[], _T]) -> _T:
+        """Run one read as the request itself: the same login, the same surface, and nothing else of its context. So no
+        budget, row of the ledger or receipt of the caller's own request is charged for it."""
+        from . import capabilities, cloud_origin, command_surface
+        from .governance import principal
+
+        def bound() -> _T:
+            with (nullcontext() if self.surface is None else capabilities.active_surface(self.surface),
+                  command_surface.rendering_scope(self.rendering), principal.request_scope(self.who),
+                  principal.invocation_scope(), cloud_origin.bound(self.origin)):
+                return ask()
+
+        return contextvars.Context().run(bound)
+
+
+#: The pairs that the HTTP request of this context began. None where no layer says when a reply has left.
+_REQUEST: ContextVar[list[Pair] | None] = ContextVar("evermatter_cell_pairs", default=None)
+
+
+class AfterReply:
+    """An ASGI layer around the worker: it begins each comparison once the reply of its request has left."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        pairs: list[Pair] = []
+        token = _REQUEST.set(pairs)
+        try:
+            await self.app(scope, receive, send)
+        except BaseException:
+            for pair in pairs:
+                pair.comparer.drop(pair, "reply_cut")
+            raise
+        finally:
+            _REQUEST.reset(token)
+        for pair in pairs:
+            pair.comparer.begin(pair)
+
+
+def _pair_of(arguments: dict[str, Any]) -> Pair | None:
+    """The pair of the call that has these arguments."""
+    return next((pair for pair in _REQUEST.get() or () if pair.given is arguments), None)
+
+
+def python_said(arguments: dict[str, Any], reply: Any) -> None:
+    """Note the reply that Python gives the caller of this call: what the surface adds beside it, such as a notice, comes
+    later, and is the same for both programs."""
+    pair = _pair_of(arguments)
+    if pair is not None and not pair.sampled:
+        read_door.mark_into(None)
+        pair.python, pair.ended = dict(reply) if isinstance(reply, dict) else reply, time.monotonic()
+
+
+def _framed(reply: Any) -> bytes:
+    """A reply in the frame that the judge reads, which MCP gives it on its way out."""
+    from pydantic_core import to_jsonable_python
+
+    shown = to_jsonable_python(reply)
+    text = json.dumps(shown, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps({"jsonrpc": "2.0", "id": 0, "result": {
+        "content": [{"type": "text", "text": text}], "structuredContent": shown}},
+        ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+class _Stopped(Exception):
+    """The worker ends."""
+
+
+class Comparer(read_door_verdict.Withdrawals):
+    """What one serving worker compares, one pair at a time, and which commands its engine may answer."""
+
+    def __init__(self, root: Path, commands: tuple[str, ...]) -> None:
+        super().__init__()
+        from .read_door_ingress import Rest
+
+        self.root, self.commands = Path(root), commands
+        self._stopping = threading.Event()
+        self._busy = False
+        self._rests = {command: Rest() for command in commands}
+        self._next_sample = dict.fromkeys(commands, 0.0)
+        #: What the next row takes along, so that no caller waits for the disk.
+        self._uncompared: Counter[tuple[str, str]] = Counter()
+        self._told: dict[str, dict[str, Any]] = {}
+        self._reckoned, self._reckoning = float("-inf"), False
+        self._budget: Any = None
+        #: A pair to compare, or None for the status alone.
+        self._jobs: queue.SimpleQueue[Pair | None] = queue.SimpleQueue()
+        self._thread = threading.Thread(target=self._run, name="cell-read-compare", daemon=True)
+
+    # -- what a request meets, on its own thread ---------------------------------------------------------------------
+
+    def mode(self, command: str) -> str:
+        """What the engine may do for this command now. A command that an earlier release gave back runs in shadow until
+        this release's own comparisons let it return. Nobody knows which those are before the store is open, so until then
+        Python answers all of them."""
+        asked = read_door.switch(command)
+        if self.shadow is None:
+            return "off"
+        if asked != "on":
+            return asked
+        gone = self.withdrawn.get(command)
+        return "on" if gone is None else "shadow" if "release" in gone else "off"
+
+    def python_answers(self, command: Any, root: Path, arguments: dict[str, Any], origin: Any, who: Any, *,
+                       attached: bool) -> None:
+        """Python begins to answer this read of a command in shadow. Ask the engine too once its reply has left."""
+        def listen() -> None:
+            # The tool reads a collection once more that changed during its release checks, and then only that reply counts.
+            pair = _pair_of(arguments) or self._claim(
+                command, root, arguments, origin, who, sampled=False, attached=attached)
+            if pair is not None:
+                pair.listen()
+
+        self._guarded("claim", listen)
+
+    def sample(self, command: Any, root: Path, arguments: dict[str, Any], origin: Any, who: Any) -> Pair | None:
+        """The pair for a read that the engine is about to answer, if Python is to be asked about that reply. Decided
+        before anybody knows the reply."""
+        if time.monotonic() < self._next_sample[command.name]:
+            return None
+        pairs: list[Pair | None] = []
+        self._guarded("claim", lambda: pairs.append(
+            self._claim(command, root, arguments, origin, who, sampled=True, attached=True)))
+        return pairs[0] if pairs else None
+
+    def _claim(self, command: Any, root: Path, arguments: dict[str, Any], origin: Any, who: Any, *, sampled: bool,
+               attached: bool) -> Pair | None:
+        from . import capabilities, command_surface
+        from .governance import raw_protection
+        from .read_door_ingress import RESTING
+
+        pairs = _REQUEST.get()
+        # Another reader's request leaves no row and no count.
+        if pairs is None or not raw_protection.is_owner(who):
+            return None
+        with self._lock:
+            reason = ("stopped" if self._stopping.is_set() else "engine_unavailable" if not attached
+                      else RESTING if self._rests[command.name].lasts() else "slots" if self._busy else None)
+            if reason is None:
+                self._busy = True
+        if reason is not None:
+            if not sampled:
+                self._count(command.name, reason)
+            return None
+        try:
+            pair = Pair(self, command, Path(root), arguments, origin, who, capabilities.current_active_surface(),
+                        command_surface.current_rendering(), sampled)
+        except BaseException:
+            self._free()
+            raise
+        pairs.append(pair)
+        return pair
+
+    def served(self, pair: Pair, engine: Engine | None) -> None:
+        """Note the reply that the engine gives the caller, or that Python answers this one after all."""
+        pair.engine = engine
+        if engine is None:
+            pairs = _REQUEST.get()
+            if pairs is not None and pair in pairs:
+                pairs.remove(pair)
+            self._free()
+
+    def begin(self, pair: Pair) -> None:
+        """The reply has left. A call that ended without one says nothing of the engine."""
+        if pair.engine is None and pair.ended == 0.0:
+            self.drop(pair, "worker_failed")
+        else:
+            self._jobs.put(pair)
+
+    def drop(self, pair: Pair, reason: str) -> None:
+        self._miss(pair, reason)
+        self._free()
+
+    def _free(self) -> None:
+        with self._lock:
+            self._busy = False
+
+    def _count(self, command: str, reason: str) -> None:
+        with self._lock:
+            self._uncompared[command, reason] += 1
+
+    def _miss(self, pair: Pair, reason: str) -> None:
+        """Count a pair that nobody compared. A served reply was no read of Python's, so it counts apart."""
+        self._count(pair.name, read_door.MISSED_SAMPLE + reason if pair.sampled else reason)
+
+    def status(self) -> dict[str, Any]:
+        """What the comparisons say, from memory: the event loop asks for this. What came since is reckoned for the next
+        time, on the comparer's own thread."""
+        with self._lock:
+            due = not self._reckoning and time.monotonic() - self._reckoned >= STATUS_SECONDS
+            self._reckoning |= due
+            withdrawn, told = dict(self.withdrawn), dict(self._told)
+        if due:
+            self._jobs.put(None)
+        return {command: {"mode": self.mode(command), **told.get(command, {}), "withdrawn": withdrawn.get(command)}
+                for command in self.commands}
+
+    # -- the comparer's own thread ------------------------------------------------------------------------------------
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def end(self) -> None:
+        """Begin no comparison any more. A read of Python's that nobody waits for ends at its next check."""
+        self._stopping.set()
+        if (budget := self._budget) is not None:
+            budget.deadline = 0.0
+        self._jobs.put(None)
+
+    def join(self) -> None:
+        """Wait for the thread, which keeps what was counted before it ends."""
+        self._thread.join(STOP_SECONDS)
+
+    def _run(self) -> None:
+        from . import foreground_priority
+
+        # Bulk work beside the requests: what Python reads here gives way to each of them.
+        with foreground_priority.background_job():
+            while not self._stopping.is_set() or not self._jobs.empty():  # A pair that still waits is counted.
+                if self.shadow is None:
+                    self._guarded("store", self._open)
+                self._guarded("status", self._reckon)
+                try:
+                    pair = self._jobs.get(timeout=RETRY_SECONDS if self.shadow is None else None)
+                except queue.Empty:
+                    continue
+                if pair is not None:
+                    self._compare(pair)
+            if self.shadow is not None:
+                self._guarded("status", self._keep, [])
+                self.shadow.close()
+
+    def _guarded(self, part: str, step: Callable[..., Any], *given: Any) -> bool:
+        try:
+            step(*given)
+        except _Stopped:
+            raise
+        except Exception as error:  # noqa: BLE001 - a comparison costs no caller anything, and the log gets no text of it
+            log_events.log_event(log, logging.WARNING, "cell_read_comparison_failed",
+                                 fields={"part": part, "error": type(error).__name__})
+            return False
+        return True
+
+    def _open(self) -> None:
+        from .read_door_shadow import Shadow
+
+        shadow = Shadow(self.root)
+        try:
+            withdrawn = read_door_verdict.given_back(shadow)
+        except BaseException:
+            shadow.close()
+            raise
+        with self._lock:
+            self.withdrawn, self.shadow = withdrawn, shadow
+        self._forget()
+
+    def _forget(self) -> None:
+        """Take out what may not be kept any more: the words once the setting is gone, and every row once no command is
+        compared."""
+        if not keeps_words():
+            self.shadow.forget_words()
+        if all(self.mode(command) == "off" for command in self.commands):
+            self._keep([])
+            self.shadow.forget_rows()
+
+    def _reckon(self) -> None:
+        if self.shadow is None or time.monotonic() - self._reckoned < STATUS_SECONDS:
+            return
+        with self._lock:  # First, so that a failure is tried again the next time somebody asks.
+            self._reckoned, self._reckoning = time.monotonic(), False
+        if self._unkept:
+            self._guarded("withdrawal", self._keep_withdrawn)
+        self._keep([])
+        self._prove()
+        told = {}
+        for command in self.commands:
+            found = self.shadow.this_release(command)
+            apart = Counter(found["not_compared"])
+            apart.update({reason: part["count"] for reason, part in found["handed_back"].items()})
+            told[command] = {
+                "compared": found["compared"], "equal": found["same"]["count"],
+                "different": found["differs"]["count"] + found["only_the_door_kept_back"],
+                "not_compared": dict(apart.most_common()), "blocks_a_switch": found["blocks_a_switch"]}
+        self._told = told
+
+    def _keep(self, reads: list[Any], **more: Any) -> None:
+        """Write the rows, with what was counted since the last ones."""
+        from .read_door_shadow import Tally
+
+        with self._lock:
+            counted, self._uncompared = self._uncompared, Counter()
+        if not reads and not counted:
+            return
+        try:
+            self.shadow.keep(reads, [Tally(command, reason, count) for (command, reason), count in counted.items()], **more)
+        except BaseException:
+            with self._lock:
+                self._uncompared.update(counted)
+            raise
+
+    def _compare(self, pair: Pair) -> None:
+        began = time.monotonic()
+        try:
+            if (reason := self._held_up()) is not None:
+                self._miss(pair, reason)
+            elif not self._guarded("pair", self._both, pair):
+                self._miss(pair, "error")
+        except _Stopped:
+            self._miss(pair, "stopped")
+        finally:
+            now = time.monotonic()
+            if pair.sampled:
+                from .read_door_ingress import SAMPLE_PAUSE
+
+                self._next_sample[pair.name] = now + SAMPLE_PAUSE * (now - began)
+            self._free()
+        if self.mode(pair.name) == "off" and self.shadow is not None:
+            self._guarded("forget", self._forget)
+
+    def _held_up(self) -> str | None:
+        """Why nothing is compared now. Short memory rests the comparisons of every command for a minute."""
+        from . import foreground_priority, media_brakes
+
+        self._end_if_asked()
+        if media_brakes.short_of_memory():
+            for rest in self._rests.values():
+                rest.ended("memory")
+            return "memory"
+        until = time.monotonic() + QUIET_SECONDS
+        while foreground_priority.in_flight():
+            if self._stopping.wait(0.02):
+                raise _Stopped
+            if time.monotonic() >= until:
+                return "busy"
+        return None
+
+    def _both(self, pair: Pair) -> None:
+        """Compare the reply that the caller got with the other program's, and ask both once more where the rule says so."""
+        if pair.sampled:
+            engine, asked = pair.engine, self._ask_python(pair)
+            if asked is None:
+                self._miss(pair, "login_ended")
+                return
+        else:
+            engine = self._ask_engine(pair)
+            ms = (pair.ended - pair.began) * 1000
+            asked = self._worker_reply(_framed(pair.python), ms, pair.ended), pair.left
+        held = self._settle(pair, engine, *asked, first=True, kept=False)
+        if held is None:
+            return
+        from .read_door_shadow import moment
+
+        kept = held and engine.before == moment(self.root)
+        if not kept:
+            engine = self._ask_engine(pair, confirms=pair.sampled)
+        if (asked := self._ask_python(pair)) is not None:  # Once the login has ended, the first result stands.
+            self._settle(pair, engine, *asked, first=False, kept=kept)
+
+    def _settle(self, pair: Pair, engine: Engine, python: Any, left: list[str], *, first: bool, kept: bool) -> bool | None:
+        """Keep what a pair of replies means. None when that is the last word. Otherwise both are asked once more, and the
+        result says whether the engine's first reply is the one to compare again.
+
+        The worker has verified the caller, and no command here carries the notice of failed saves. So nothing remains here
+        of the door's rules for those two."""
+        from . import foreground_priority, read_door_shadow
+
+        after = read_door_shadow.moment(self.root)
+        attempt = engine.attempt
+        moved = read_door_shadow.moved(engine.before, after, python) or attempt.reason.endswith("_moved")
+        self._end_if_asked()
+        foreground_priority.yield_to_foreground()
+        compared, marks, behind = None, None, False
+        if attempt.served or attempt.release_faults or attempt.kept_back:
+            compared, marks = read_door_verdict.judged(
+                attempt, b"" if engine.reply is None else _framed(engine.reply), python, engine.took,
+                left=lambda: left, moved=moved)
+            behind = compared.verdict == read_door_shadow.WORKER_BEHIND
+            compared = read_door_shadow.settled(
+                compared, moved=moved, marked=marks is not None, again=not first, at_once=pair.sampled or not first)
+        wrong = [] if compared is None or not pair.sampled else read_door_shadow.forbidding(
+            compared.verdict, compared.classes)
+        decision = None
+        if not first:
+            decision, _doubted = read_door_verdict.second_word(
+                compared, marks, wrong, served=attempt.served, sampled=pair.sampled, moved=moved, kept=kept,
+                first=lambda: self.shadow.compared(pair.id), withdraw=lambda classes: self.withdraw(pair.name, classes))
+        words, digest = read_door_shadow.spelled(pair.name, pair.arguments)
+        words = words if keeps_words() and compared is not None and read_door_shadow.worth_repeating(compared) else None
+        self._keep([read_door_shadow.Read(
+            pair.name, copy=pair.id if first else uuid.uuid4().hex,
+            reason=(read_door_shadow.SAMPLED if pair.sampled else None) if attempt.served else attempt.reason,
+            compared=compared, moved=moved, request=words, input=digest, worker_ms=python.ms, door_ms=engine.took,
+            timings=attempt.timings or None)], retry_of=None if first else pair.id, decision=decision)
+        if not first or not read_door_verdict.asked_twice(compared, wrong, moved=moved):
+            return None
+        return read_door_verdict.waits_for_python(compared, behind=behind, moved=moved)
+
+    def withdraw(self, command: str, classes: list[str]) -> bool:
+        kept = super().withdraw(command, classes)
+        # The classes name fields of the reply by the service's own names, never a value or a name of the person's.
+        log_events.log_event(log, logging.WARNING, "cell_read_withdrawn",
+                             fields={"command": command, "classes": classes, "kept": kept})
+        return kept
+
+    def _end_if_asked(self) -> None:
+        if self._stopping.is_set():
+            raise _Stopped
+
+    def _ask_engine(self, pair: Pair, *, confirms: bool = False) -> Engine:
+        from . import cell_read_engine, media_brakes, read_door_shadow
+
+        self._end_if_asked()
+        before = read_door_shadow.moment(self.root)
+        attempt = read_door.Attempt(command=pair.name, shadow=True, confirms=confirms)
+        reply = None
+        if media_brakes.short_of_memory():
+            attempt.reason = "memory"
+        else:
+            reply = pair.as_asked(lambda: cell_read_engine.ask(
+                attempt, pair.command, pair.root, copy.deepcopy(pair.arguments), pair.origin))
+        self._rests[pair.name].ended(None if attempt.served else attempt.reason)
+        return Engine(attempt, reply, before, attempt.elapsed_ms())
+
+    def _ask_python(self, pair: Pair) -> tuple[Any, list[str]] | None:
+        """What Python answers now, and what that read leaves to record. None when the login holds no longer."""
+        from . import cli_ops, cloud_origin, command_surface, request_budget
+        from .collection_store.governance import _StaleQueryHistoryProjection
+        from .governance import principal
+
+        self._end_if_asked()
+        marks: list[str] = []
+
+        def read() -> Any:
+            if (not principal.cloud_owner_binding_matches(pair.origin.origin.cell_id)
+                    or not cloud_origin.matches(principal.effective_principal())):
+                return None
+            read_door.mark_into(marks, again=b"again")
+            with request_budget.bound_to(read_door.SETTLE_SECONDS) as budget, request_budget.checking_budget(budget):
+                self._budget = budget
+                self._end_if_asked()  # A stop before this line found no budget to end.
+                for last in (False, True):
+                    try:
+                        released = read_door.command_dispatcher()(
+                            pair.command, pair.root, **copy.deepcopy(pair.arguments))
+                    except _StaleQueryHistoryProjection:
+                        if last:
+                            return b""
+                    else:
+                        break
+                if isinstance(released, dict):
+                    released = command_surface.as_shown(pair.command, pair.root, released, pair.arguments)
+                return _framed(released)
+
+        began, status = time.monotonic(), 200
+        try:
+            body = pair.as_asked(read)
+        except request_budget.ReadBudgetExhausted:
+            self._end_if_asked()
+            body = b""
+        except _Stopped:
+            raise
+        except Exception as error:  # noqa: BLE001 - a refusal is an answer too, and a fault says nothing of the engine
+            refusal = cli_ops.public_refusal(error)
+            status = 500 if refusal is None else 200
+            body = b"-" if refusal is None else _framed({"error": {"code": str(refusal["code"])}})
+        finally:
+            self._budget = None
+        if body is None:
+            return None
+        ended = time.monotonic()
+        return self._worker_reply(body, (ended - began) * 1000, ended, status), marks
+
+    @staticmethod
+    def _worker_reply(body: bytes, ms: float, ended: float, status: int = 200) -> Any:
+        """Python's reply as the judge takes it. An empty one did not come to its end."""
+        from .read_door_shadow import WorkerReply
+
+        return WorkerReply(status, bool(body), len(body), ms, ended, [], body)
+
+
+def forget(root: Path) -> None:
+    """Delete the rows of a worker that compares nothing. Python answers every read of it."""
+    from .read_door_shadow import Shadow
+
+    try:
+        shadow = Shadow(root)
+        try:
+            shadow.forget_rows()
+        finally:
+            shadow.close()
+    except Exception as error:  # noqa: BLE001 - the next start tries again, and this one serves
+        log_events.log_event(log, logging.WARNING, "cell_read_comparison_failed",
+                             fields={"part": "forget", "error": type(error).__name__})
+
+
+def kept_here(root: Path) -> bool:
+    """Whether an earlier worker of this cell kept a comparison."""
+    from . import state_paths
+    from .read_door_shadow import SIDECAR_NAME
+
+    try:
+        return (state_paths.vault_state_dir(root) / SIDECAR_NAME).exists()
+    except Exception:  # noqa: BLE001 - nothing to forget where no state folder can be read
+        return False

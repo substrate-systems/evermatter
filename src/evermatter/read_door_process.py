@@ -127,10 +127,7 @@ class Door(read_door_verdict.Withdrawals):
                 shadow = None
                 try:
                     shadow = read_door_shadow.Shadow(vault.resolve_vault())
-                    on = read_door.commands_in("on")
-                    # The switch of any other command keeps the engine from its callers already.
-                    withdrawn = {command: gone for command, gone in shadow.withdrawn().items()
-                                 if command in on or "release" not in gone}
+                    withdrawn = read_door_verdict.given_back(shadow)
                 except Exception as error:
                     if shadow is not None:  # each try opens it anew
                         shadow.close()

@@ -160,6 +160,13 @@ def second_word(compared: Compared | None, marks: Marks | None, wrong: list[str]
     return None, doubted
 
 
+def given_back(shadow: Shadow) -> dict[str, dict[str, Any]]:
+    """What a process that begins to serve has to know of the withdrawn commands. Raises when nobody can read that."""
+    on = read_door.commands_in("on")
+    # The switch of any other command keeps the engine from its callers already.
+    return {command: gone for command, gone in shadow.withdrawn().items() if command in on or "release" not in gone}
+
+
 def held_over(withdrawn: dict[str, dict[str, Any]]) -> list[str]:
     """Those that an earlier release gave back to Python."""
     return [command for command, gone in withdrawn.items() if "release" in gone]

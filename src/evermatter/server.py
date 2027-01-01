@@ -572,6 +572,11 @@ class EvermatterFastMCP(FastMCP):
             app.add_middleware(Gate)
         elif os.environ.get(read_door.CONTROL_ENV):
             app.add_middleware(read_door.DoorNoted)
+        elif cloud_cell.read_engine_enabled():
+            from .cell_read_compare import AfterReply
+
+            # Outermost, so that a comparison begins only once every layer below has sent the whole reply.
+            app.add_middleware(AfterReply)
         if isinstance(self.auth, CloudCellTokenVerifier) and proof_only:
             from fastmcp.server.auth.middleware import RequireAuthMiddleware
 
@@ -1474,9 +1479,10 @@ def build_server(
         traffic = cell_traffic.CellTraffic(state_paths.state_store_root() / cell_traffic.FILE_NAME)
         lifespan = cell_traffic.shutdown_lifespan(lifespan, traffic)
         if http_host is not None:
-            if cloud_cell.read_engine_enabled() and worker_socket is None and not standby:
+            if worker_socket is None and not standby:
                 from . import cell_read_engine
 
+                # Also with the engine switched off, when the rows of an earlier comparison are deleted.
                 lifespan = cell_read_engine.lifespan(lifespan, runtime.vault_root)
             lifespan = identity_rewrite_listener(lifespan, runtime.vault_root, credentials.cell_id)
         if cloud_origin.verification_enabled():

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -16,6 +17,7 @@ from typing import Any
 
 from . import (
     __version__,
+    cell_read_compare,
     cloud_cell,
     log_events,
     read_door,
@@ -73,6 +75,7 @@ class CellEngine(read_engine_supervisor.ReadEngineSupervisor):
 
 
 _running: CellEngine | None = None
+_comparer: cell_read_compare.Comparer | None = None
 #: Why this worker supervises no child.
 _not_started = "switched_off"
 
@@ -85,14 +88,17 @@ def asked_for() -> bool:
 
 def status() -> dict[str, Any]:
     """What the settings do in this worker, for the readiness reply. It never decides readiness: Python answers every read."""
-    engine = _running
+    engine, comparer = _running, _comparer
     if engine is None:
         attached, reason = False, _not_started
-    elif engine.ready():
-        attached, reason = True, None
-    else:
+    elif not engine.ready():
         attached, reason = False, engine.reason or engine.refused or engine.state
-    return {"attached": attached, "reason": reason, "commands": {name: read_door.switch(name) for name in COMMANDS}}
+    elif comparer is None or comparer.shadow is None:  # Nobody knows yet which commands this release gave back to Python.
+        attached, reason = False, "comparison_store"
+    else:
+        attached, reason = True, None
+    found = {"attached": attached, "reason": reason, "commands": {name: read_door.switch(name) for name in COMMANDS}}
+    return found if comparer is None else {**found, "comparison": comparer.status()}
 
 
 def _why_not(binary: Path, vault_root: Path) -> str | None:
@@ -108,17 +114,28 @@ def _why_not(binary: Path, vault_root: Path) -> str | None:
     return None if mode.store_mode_active(vault_root) else "no_store"
 
 
+def _forgetting(inner, vault_root: Path):
+    """A worker that compares nothing also deletes the rows of an earlier one that did."""
+    @asynccontextmanager
+    async def serving(server):
+        async with inner(server) as state:
+            threading.Thread(target=cell_read_compare.forget, args=(vault_root,), name="cell-read-forget", daemon=True).start()
+            yield state
+
+    return serving
+
+
 def lifespan(inner, vault_root: Path):
     """Only the cell's HTTP worker supervises a child. Jobs and file vaults need none."""
     global _not_started
     binary = read_engine_client.engine_binary()
     _not_started = _why_not(binary, vault_root) or "stopped"
     if _not_started != "stopped":
-        return inner
+        return _forgetting(inner, vault_root) if cell_read_compare.kept_here(vault_root) else inner
 
     @asynccontextmanager
     async def serving(server):
-        global _running, _not_started
+        global _running, _comparer, _not_started
         from . import writer_lease
 
         async with inner(server) as state:
@@ -135,53 +152,38 @@ def lifespan(inner, vault_root: Path):
                                     memory_bytes=MEMORY_BYTES, probe_seconds=0.5)
                 read_engine_client.cell_client = read_engine_client.ReadEngineClient(
                     path, release=__version__, hard_bound_ms=read_door.ENGINE_LATE_MS, idle_limit=0)
-                _running = engine
+                comparer = cell_read_compare.Comparer(vault_root, COMMANDS)
+                _running, _comparer = engine, comparer
                 try:
                     writer_lease.get_manager().publish_cell_gate()
+                    comparer.start()
                     engine.start()
                     yield state
                 finally:
+                    comparer.end()  # Before the engine ends, so that its end is never taken for an answer.
+                    ended = asyncio.ensure_future(asyncio.to_thread(comparer.join))
                     try:
                         await engine.stop()
                     finally:
-                        _running = None
-                        read_engine_client.cell_client = None
+                        try:
+                            await ended
+                        finally:
+                            _running = _comparer = None
+                            read_engine_client.cell_client = None
 
     return serving
 
 
-def offer(command: Any, vault_root: Path, arguments: dict[str, Any]) -> dict[str, Any] | None:
-    """Offer one authenticated, read-only MCP call. None resumes ordinary Python dispatch."""
+def ask(attempt: read_door.Attempt, command: Any, root: Path, arguments: dict[str, Any], origin: Any) -> dict[str, Any] | None:
+    """What the engine answers to this read, or None when it hands the read back. ``attempt`` says which, and why."""
+    from . import read_door_serve, request_budget
+
     engine = _running
     if engine is None or not engine.ready():
+        attempt.reason = "engine_unavailable"
         return None
-    if command.name not in COMMANDS or read_door.switch(command.name) != "on":
-        return None
-    if command.name == "record_memory" and arguments.get("action") != "query":
-        return None
-
-    from . import (
-        call_ledger,
-        call_spans,
-        cloud_origin,
-        read_door_control,
-        read_door_serve,
-        request_budget,
-        reserved_paths,
-    )
-    from .governance import principal
-
-    origin = cloud_origin.current()
-    if origin is None or not cloud_origin.matches(principal.effective_principal()):
-        return None
-    if reserved_paths.reserved_preflight(command, arguments) is not None:
-        return None
-    attempt = read_door.Attempt(command=command.name)
-    budget = request_budget.current()
-    if budget is not None:
-        attempt.until = time.monotonic() + budget.remaining()
     try:
-        result = read_door_serve.serve_cell(attempt, command, Path(vault_root), arguments, origin)
+        result = read_door_serve.serve_cell(attempt, command, root, arguments, origin)
     except read_door_serve.Pass as passed:
         attempt.reason = passed.reason
     except request_budget.ReadBudgetExhausted:
@@ -191,10 +193,57 @@ def offer(command: Any, vault_root: Path, arguments: dict[str, Any]) -> dict[str
         log.warning("cell read returned to Python: %s", type(error).__name__)
     else:
         attempt.served = True
+        return result
+    return None
+
+
+def offer(command: Any, vault_root: Path, arguments: dict[str, Any]) -> dict[str, Any] | None:
+    """Offer one authenticated, read-only MCP call. None resumes ordinary Python dispatch, and while the command is in
+    shadow the engine is asked too once that reply has left."""
+    engine, comparer = _running, _comparer
+    if engine is None or comparer is None or command.name not in COMMANDS:
+        return None
+    if command.name == "record_memory" and arguments.get("action") != "query":
+        return None
+    mode = comparer.mode(command.name)
+    if mode == "off" or mode == "on" and not engine.ready():
+        return None
+
+    from . import (
+        call_ledger,
+        call_spans,
+        cloud_origin,
+        read_door_control,
+        read_door_shadow,
+        request_budget,
+        reserved_paths,
+    )
+    from .governance import principal
+
+    origin, who, root = cloud_origin.current(), principal.effective_principal(), Path(vault_root)
+    if origin is None or not cloud_origin.matches(who):
+        return None
+    if reserved_paths.reserved_preflight(command, arguments) is not None:
+        return None
+    if mode == "shadow":
+        comparer.python_answers(command, root, arguments, origin, who, attached=engine.ready())
+        return None
+    pair = comparer.sample(command, root, arguments, origin, who)
+    before = () if pair is None else read_door_shadow.moment(root)
+    attempt = read_door.Attempt(command=command.name, sampled=pair is not None)
+    budget = request_budget.current()
+    if budget is not None:
+        attempt.until = time.monotonic() + budget.remaining()
+    result = ask(attempt, command, root, arguments, origin)
+    took = attempt.elapsed_ms()
+    if pair is not None:
+        comparer.served(pair, cell_read_compare.Engine(attempt, result, before, took) if attempt.served else None)
+    if attempt.served:
         call_ledger.note_implementation("core")
-        read_door_control.record_cell_read(vault_root, attempt.intents)
+        # Copies, because the comparison reads what a sampled read left. It has written its receipt itself.
+        read_door_control.record_cell_read(root, [dict(intent) for intent in attempt.intents if intent["kind"] != "receipt"])
     name = "cell.core" if attempt.served else f"cell.pass.{attempt.reason}"
-    call_spans.record_span(name, attempt.elapsed_ms(), {f"{part}_ms": ms for part, ms in attempt.timings.items()}, covers=True)
+    call_spans.record_span(name, took, {f"{part}_ms": ms for part, ms in attempt.timings.items()}, covers=True)
     if attempt.served:
         return result
     call_ledger.note_implementation("fallback")

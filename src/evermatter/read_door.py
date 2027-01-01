@@ -431,6 +431,14 @@ COLD_REFERENTS = "python_cold_referents"
 BEHIND = "python_behind"
 
 
+def mark_into(marks: list[str] | None, *, again: bytes = b"") -> None:
+    """Collect in ``marks`` what the read that this context now begins leaves to record, for a worker that compares its own
+    replies (``cell_read_compare``). None ends that. A read that nobody but the comparison asks for says so with ``again``."""
+    _LEFT.set(marks)
+    _AGAIN.set(again)
+    _BEGAN.set(None if marks is None else time.time())
+
+
 def left_to_record(kind: str, **intent: Any) -> bool:
     """Mark what this read leaves to record, when a shadow asked. The writers of those rows call it. True for a read
     that nobody but the shadow asked for: a row that counts the use of a page then leaves it out. Its receipt stays."""

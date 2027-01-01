@@ -175,13 +175,18 @@ def serve_cell(attempt: read_door.Attempt, command: Any, root: Path, arguments: 
     busy thread, each file call gives up the interpreter lock and waits for it again."""
     from . import foreground_priority
 
-    if not _places.take(long=False):
+    # What nobody waits for leaves one place to the callers.
+    long = attempt.shadow
+    if not _places.take(long=long, wait_s=read_door.COPY_MS / 1000 if attempt.confirms else 0):
         raise Pass("slots")
     try:
-        with foreground_priority.request_foreground(), state_paths.resolution_scope():
+        if attempt.confirms:
+            attempt.started = time.monotonic()  # Its time does not run while it waits for its place.
+        with (nullcontext() if attempt.shadow else foreground_priority.request_foreground(),
+              state_paths.resolution_scope()):
             return _serve_leased(attempt, command, root, arguments, origin)
     finally:
-        _places.give_back(long=False)
+        _places.give_back(long=long)
 
 
 def _serve_leased(attempt: read_door.Attempt, command: Any, root: Path, arguments: dict[str, Any],
