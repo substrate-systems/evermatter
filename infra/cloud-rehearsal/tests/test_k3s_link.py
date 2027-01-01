@@ -313,3 +313,13 @@ def test_rotation_step_passes_recipients_and_persistent_state_dir(tmp_path: Path
     assert command[command.index("--age-recipient") + 1] == k3s_link.REHEARSAL_AGE_RECIPIENT
     assert command[command.index("--state-dir") + 1] == str(tmp_path / "rotation-state")
     assert "08-escrow-agent-token" not in command
+
+
+def test_every_resource_names_its_run_without_a_label_argument(monkeypatch) -> None:
+    monkeypatch.setattr(k3s_link.infra.shutil, "which", lambda name: None)
+    own = ["--label", "io.exomem.rehearsal.run=0a1b2c3d"]
+
+    assert k3s_link.resource_labels("0a1b2c3d", None, None) == (own, own)
+    labels, image_labels = k3s_link.resource_labels("0a1b2c3d", "owner=me", "owner=image")
+    assert labels == [*own, "--label", "owner=me"]
+    assert image_labels == [*own, "--label", "owner=image"]

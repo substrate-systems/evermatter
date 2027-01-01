@@ -7,6 +7,7 @@ cell volume. They reach no coordinator but the ones they start themselves.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import signal
@@ -286,3 +287,39 @@ def test_a_generation_two_marker_on_a_fresh_coordinator_refuses_and_changes_no_b
         capture_output=True, text=True, timeout=120, check=True).stdout.splitlines()[-1])
     assert opened == {"opened": False, "code": "COLLECTION_STORE_MARKER_CONFLICT"}
     assert file_bytes(target) == before
+
+
+def test_the_embedded_coordinator_leaves_the_process_log_open_and_free_of_private_text(tmp_path, monkeypatch):
+    """Defect: uvicorn's log setup, run for the embedded coordinator, closed the cell's log file, so no fault of a
+    cell left a line in it."""
+    from evermatter import privacy_log
+    from evermatter.log_events import log_event
+    from evermatter.logging_config import configure_logging
+
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    privacy_log.install_hosted_log_redaction()
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    writer = configure_logging(tmp_path / "logs", queued=True)
+    logger = logging.getLogger("evermatter.test_cell_lease")
+    try:
+        coordinator = start_embedded(tmp_path / "leases.sqlite", bearer_token="writer", operator_token=None)
+        try:
+            log_event(logger, logging.ERROR, "tool_failure", fields={"tool": "read_page", "code": "NOT_FOUND"},
+                      content={"message": "no page named Blue Heron Plan"})
+            logger.warning("search for %s failed", "blue heron nest")
+            try:
+                raise ValueError("cannot read Notes/blue-heron.md")
+            except ValueError:
+                logger.exception("read refused")
+        finally:
+            coordinator.close()
+    finally:
+        writer.close()
+        root.handlers[:], root.level = handlers, level
+    written = (tmp_path / "logs" / "exomem.log").read_text(encoding="utf-8")
+    lines = [json.loads(line) for line in written.splitlines()]
+    assert [line["fields"] for line in lines if line.get("event") == "tool_failure"] == [
+        {"tool": "read_page", "code": "NOT_FOUND"}]
+    assert len([line for line in lines if line["logger"] == "evermatter.test_cell_lease"]) == 3
+    assert "heron" not in written.casefold()
