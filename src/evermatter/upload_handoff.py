@@ -918,9 +918,10 @@ def send_request_help() -> dict:
             "unclear": ("The file may be saved after no answer, a server error with no `outcome`, an answer that is not JSON or "
                         "has none of these fields, a `save.state` of `unknown`, or the refusal of a ticket that was already "
                         f"used. Send and save nothing yet. Read {file_routes.status_read()} with the upload "
-                        "reply's `diagnostics.status` or `status`, or with the `status` of the file's ticket. If the reply has neither but has `saves_to`, look for the "
-                        "file in the memory, and if it is not there say that the outcome is not known. With none of the "
-                        "three, the file was only to be held, so it is not saved."),
+                        "reply's `diagnostics.status` or `status`; for several files, with the `status` of the file's own ticket "
+                        "in `tickets`. If there is no status, but the reply or that ticket has `saves_to`, look for the file "
+                        "in the memory, and if it is not there say that the outcome is not known. With no status and no "
+                        "`saves_to`, the file was only to be held, so it is not saved."),
             "too_large": ("The code TOO_LARGE also comes for a form without its boundary. Check the file's size before you call "
                           "it too large."),
         },

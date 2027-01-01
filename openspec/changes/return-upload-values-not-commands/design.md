@@ -26,7 +26,7 @@ This change fixes the verified upload and download cause only.
 
 - A directory may give more reasons than the commands in replies.
 - D8 covers the listed Claude edition's `read_instructions` and `read_page` wording. That this wording caused a refusal is not proven.
-- A connector-only agent with no skill gets no command. It sends a file on its disk in a request of its own where it can (`send-a-file-with-the-connector-alone`). Else, and for a file above the limit of one request, the person adds the file on their Home page on Cloud, until the page in parts ships (D7).
+- A connector-only agent with no skill gets no command. It sends a file on its disk in a request of its own where it can (`send-a-file-with-the-connector-alone`). Where it cannot, the person adds the file on their Home page on Cloud. D7 says what holds for a file above the limit of one request.
 
 ## Goals
 

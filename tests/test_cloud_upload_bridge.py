@@ -354,6 +354,19 @@ def test_an_evidence_upload_with_a_place_has_no_status_here_and_the_description_
     unclear = upload_handoff.send_request_help()["answer"]["unclear"]
     assert "already used" in unclear and "`saves_to`" in unclear and "not known" in unclear
 
+    # Defect: for several files only each ticket says that it saves on arrival, and the description looked at the reply.
+    async def prepare_two(client):
+        return await _tool(client, "upload_files", {
+            "lane": "evidence", "scope": "harbour", "category": "tables",
+            "uploads": [{"filename": name, "size_bytes": len(data), "expected_sha256": hashlib.sha256(data).hexdigest()}
+                        for name, data in (("east.txt", b"east\n"), ("west.txt", b"west\n"))]},
+            _mcp_origin(key, LOGIN_A))
+
+    several = _run(app, prepare_two)
+    assert "saves_to" not in several and "status" not in several, several
+    assert all(ticket["saves_to"] and "status" not in ticket for ticket in several["tickets"]), several
+    assert "the reply or that ticket has `saves_to`" in unclear
+
 
 def test_a_refused_adoption_leaves_the_held_upload_to_retry(cell, tmp_path, capsys):
     key, app, vault = cell
