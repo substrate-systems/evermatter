@@ -246,7 +246,7 @@ def test_a_computer_whose_vault_was_taken_over_cannot_take_it_back_by_going_on(i
                 await asyncio.sleep(0.5)
 
     asyncio.run(exercise())
-    assert "VAULT_STORE_CLAIM_DISPLACED" in told[-1] and "computer took this vault over" in told[-1], told[-1]
+    assert "VAULT_STORE_CLAIM_DISPLACED" in told[-1] and "nother store took this vault over" in told[-1], told[-1]
     shutil.copytree(install.vault, second.vault, dirs_exist_ok=True)
     second.save_by_command("green lamp")
     _add_record(second, "rose bed")
@@ -322,6 +322,44 @@ def test_a_replica_from_before_the_first_record_is_written_again(install):  # no
     assert "tomato bed" in shown and "herb bed" in shown
 
 
+def _go_on(install: Install, page: str) -> None:
+    """Choose this computer's records in a chat, then save a page there."""
+    async def exercise() -> None:
+        async with install.chat("owner") as chat:
+            step = {"operation": "maintenance.adopt_local"}
+            told = await chat._call("inspect_memory", step | {"arguments": {}})
+            arguments = {"plan_id": json.loads(told)["plan_id"], "why": "these records go on", "apply": True}
+            for _ in range(20):
+                told = await chat._call("manage_memory", step | {"arguments": arguments})
+                if "MUTATION_WARMING" not in told:
+                    break
+                await asyncio.sleep(1)
+            assert json.loads(told).get("status") == "adopted", told[:900]
+            await chat.save(page)
+
+    asyncio.run(exercise())
+
+
+def test_a_rollback_here_does_not_count_as_another_computer(install):  # noqa: F811
+    """Defect: an older state directory from before a rollback had no way on, and the refusal named another computer."""
+    _start(install)
+    state = install.home / "state"
+    shutil.copytree(state, install.root / "before")
+    _done(install.command("store-mode", "rollback", "--vault", str(install.vault), "--apply", "--export-to",
+                          str(install.root / "export"), "--why", "back to files"))
+    install.save_by_command("green lamp")
+    shutil.rmtree(state)
+    (install.root / "before").rename(state)
+    refused = install.command("store-mode", "rollback", "--vault", str(install.vault), "--apply", "--export-held",
+                              "--export-to", str(install.root / "again"), "--why", "back to files")
+    assert refused.returncode != 0 and "maintenance.adopt_local" in refused.stdout + refused.stderr
+
+    _go_on(install, "walnut chair")
+
+    _add_record(install, "rose bed")
+    assert "rose bed" in _records(install)
+
+
 @pytest.mark.parametrize("lost", ["the folder", "the file", "an older file", "a damaged file"])
 def test_a_lost_replica_is_written_again(install, lost):  # noqa: F811
     """Defect: a deleted or restored `_Collections` stopped every save for good, and no step that was named helped."""
@@ -353,20 +391,7 @@ def test_the_owner_continues_past_a_foreign_replica_in_an_open_chat(install):  #
     with closing(sqlite3.connect(next(install.vault.rglob("collections.sqlite")))) as foreign, foreign:
         foreign.execute("UPDATE store_meta SET value = ? WHERE key = 'store_id'", (str(uuid.uuid4()),))
 
-    async def exercise() -> None:
-        async with install.chat("owner") as chat:
-            step = {"operation": "maintenance.adopt_local"}
-            told = await chat._call("inspect_memory", step | {"arguments": {}})
-            arguments = {"plan_id": json.loads(told)["plan_id"], "why": "a foreign file", "apply": True}
-            for _ in range(20):
-                told = await chat._call("manage_memory", step | {"arguments": arguments})
-                if "MUTATION_WARMING" not in told:
-                    break
-                await asyncio.sleep(1)
-            assert json.loads(told).get("status") == "adopted", told[:900]
-            await chat.save("walnut chair")
-
-    asyncio.run(exercise())
+    _go_on(install, "walnut chair")
 
 
 def test_an_older_copy_never_replaces_newer_pages(install):  # noqa: F811

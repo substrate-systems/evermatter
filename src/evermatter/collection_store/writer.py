@@ -352,8 +352,12 @@ class CollectionWriter:
                 if not reconcile and self.connection.execute(
                     "SELECT 1 FROM store_meta WHERE key=? AND value='1'", (schema.META_VIEW_DIVERGED,)
                 ).fetchone():
+                    from .. import embedded_lease
+                    from .takeover import OWN_CHOICE
+
                     raise connection.CollectionStoreError(
                         "COLLECTION_STORE_DIVERGED", "collection store requires reconciliation"
+                        + (f". {OWN_CHOICE}" if embedded_lease.shares_lease() else "")
                     )
                 batch = self._publication = views.PublicationBatch(self, stop=stop, defer_physical=defer_physical)
                 self._row_counts = {}

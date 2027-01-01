@@ -283,7 +283,7 @@ The store on this computer SHALL be the only original of a vault that brought it
 
 ### Requirement: A vault with its own coordinator writes its lost replica again
 
-In a vault that brought its own coordinator, a published replica that is gone or damaged, or an older one whose last commit this store has or that has none, SHALL be written again, also by a process that was open when it went. A replica of the same store with a commit that this store does not have, and a readable replica with a later decision of another state root, SHALL stop the writers. A store that set such a later decision aside SHALL NOT go on with its own records.
+In a vault that brought its own coordinator, a published replica that is gone or damaged, or an older one whose last commit this store has or that has none, SHALL be written again, also by a process that was open when it went. A replica of the same store with a commit that this store does not have, and a readable replica with a later decision of another state root, SHALL stop the writers. A store that set such a later decision of another store instance aside SHALL NOT go on with its own records.
 
 #### Scenario: The generated folder is deleted
 
@@ -293,7 +293,7 @@ In a vault that brought its own coordinator, a published replica that is gone or
 #### Scenario: The vault was released to another computer
 
 - **WHEN** the folder comes back to the first computer, its rollback fails, and a person asks it to go on with its own records
-- **THEN** it refuses and names the other computer as the holder
+- **THEN** it refuses and says that another store holds the vault, most likely on another computer
 - **AND** the second computer goes on saving pages and Records
 
 #### Scenario: An older state directory is restored

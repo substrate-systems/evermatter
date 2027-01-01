@@ -839,7 +839,7 @@ def _apply_step(session, manager, fence_client, step, *, why, preview_id, acknow
 
 
 def _require_not_taken_over(root, preview):
-    """Refuse to go on with this computer's store when the replica that it set aside says that another one holds the vault.
+    """Refuse to go on with this computer's store when the replica that it set aside says that another store holds the vault.
 
     Going on would publish this store's earlier claim over the later one, and both computers would save.
     """
@@ -850,8 +850,8 @@ def _require_not_taken_over(root, preview):
     if leaf is not None and embedded_lease.sole_store(root) and marker.taken_over(root, leaf):
         raise CollectionStoreError(
             availability.CLAIM_DISPLACED,
-            "another computer took this vault over, so its pages and records go on there. This computer's store keeps "
-            "what it has and changes nothing in the vault folder")
+            "another store took this vault over, most likely on another computer, so its pages and records go on there. "
+            "The store of this computer keeps what it has and changes nothing in the vault folder")
 
 
 def adopt_local_route(vault_root, *, why=None, preview_id=None, acknowledge_skipped=False):

@@ -293,8 +293,8 @@ def _write_state(vault_root: Path):
         return True, OpError(
             "COLLECTION_STORE_DIVERGED",
             reason,
-            "The owner reconciles the store with maintain_memory "
-            "mode collections-store-adopt-local.",
+            f"{takeover.OWN_CHOICE}." if embedded_lease.shares_lease()
+            else "The owner reconciles the store with maintain_memory mode collections-store-adopt-local.",
         )
     if bound is None:
         # Waiting for the store thread from here, under the mutation boundary, would deadlock it, so
