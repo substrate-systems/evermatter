@@ -9,6 +9,7 @@ store beside the files, and in store mode. Invented collections and rows only.
 
 from __future__ import annotations
 
+import threading
 import time
 from itertools import pairwise
 from pathlib import Path
@@ -27,7 +28,7 @@ from test_vault_store_migration import (
 )
 from test_vault_store_served import store_thread
 
-from evermatter import file_watcher, freshness, working_set_runtime
+from evermatter import context_views, file_watcher, freshness, working_set_runtime
 from evermatter.collection_store import capability, runtime, views
 from evermatter.vault import walk_vault_md
 from evermatter.vault_store import derivation, importer
@@ -98,10 +99,20 @@ class Vault(Collections):
         raise AssertionError(packet["generation"])
 
     def built(self, seconds: float = 60.0) -> None:
-        """Wait for the builds under way; fail when one waits out the gap instead."""
-        deadline = time.monotonic() + seconds
-        while self.root.absolute() in working_set_runtime._BUILDS:
-            assert time.monotonic() < deadline, f"still waiting: {set(working_set_runtime._PENDING[self.root.absolute()])}"
+        """Wait until no build runs and only builds that wait out the whole gap are left.
+
+        A link graph that lands in the background asks for the catalogue and the owner map within that gap, at a moment
+        that no test chooses. If one of those left is the one that brings the collection, the recall that follows lacks it.
+        """
+        root, deadline = self.root.absolute(), time.monotonic() + seconds
+        while True:
+            with working_set_runtime._CACHE_LOCK:
+                running = working_set_runtime._RUNNING.get(root)
+                soon = [label for label, entry in working_set_runtime._PENDING.get(root, {}).items()
+                        if entry.soon_since is not None or entry.cold_since is not None]
+            if running is None and not soon:
+                return
+            assert time.monotonic() < deadline, f"running: {running and running.label}, still waiting: {soon}"
             time.sleep(0.05)
 
 
@@ -141,9 +152,9 @@ def _warmed(kept: Vault, kind: str, monkeypatch):
             "activation index", "context catalogue", "owner map"}
         monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, str(GAP))
         yield kept
-        with working_set_runtime._CACHE_LOCK:  # what still waits out the gap would hold up the end of the test
-            working_set_runtime._PENDING.pop(kept.root.absolute(), None)
-            working_set_runtime._SLOT_WAKE.notify_all()
+        # What still waits out the gap, or is asked for from now on, would hold up the end of the test.
+        working_set_runtime.bind_shutdown(kept.root, threading.Event())
+        working_set_runtime.stop_builds(kept.root)
 
 
 @pytest.fixture
@@ -170,6 +181,23 @@ def test_a_new_collection_is_in_the_next_recall_although_the_gap_has_not_passed(
     assert len(index_builds) == 1
 
 
+def test_a_link_graph_that_lands_around_the_create_neither_delays_nor_hides_the_collection(kept):
+    """It asks for the catalogue and the owner map within the whole gap, which the new collection must not wait out."""
+    def graph_lands() -> None:
+        context_views.follow_index_build(kept.root)  # as `epistemic_graph` does once it published a graph
+
+    graph_lands()
+    kept.create(FERRY, FERRY_TITLE)
+    graph_lands()
+    kept.built()
+    graph_lands()
+    kept.built()
+
+    packet = _recall(kept.root, "", OWNER)
+    assert _titles(packet) >= {FERRY_TITLE, BARGE_TITLE}
+    assert not packet["map"]["stale"], packet["generation"]
+
+
 def test_a_recall_between_the_create_and_its_build_leaves_no_older_map_behind(kept, index_builds, monkeypatch):
     """The recall asked for its map before the index was built: that pass skipped, and it still used up the gap."""
     monkeypatch.setattr(working_set_runtime, "SOON_COALESCE_SECONDS", 4 * SOON)
@@ -183,10 +211,15 @@ def test_a_recall_between_the_create_and_its_build_leaves_no_older_map_behind(ke
 
 
 def test_a_save_of_rows_asks_for_no_build_that_skips_the_gap(kept, index_builds, monkeypatch):
-    asked: list[bool] = []
+    asked: list[bool] = []  # of each index build; a link graph that lands asks for the others at any moment
     schedule = working_set_runtime._schedule_build
-    monkeypatch.setattr(working_set_runtime, "_schedule_build", lambda root, **kwargs: (
-        asked.append(kwargs.get("soon", False)), schedule(root, **kwargs))[1])
+
+    def noted(root: Path, **kwargs) -> None:
+        if "job" not in kwargs:
+            asked.append(kwargs.get("soon", False))
+        schedule(root, **kwargs)
+
+    monkeypatch.setattr(working_set_runtime, "_schedule_build", noted)
 
     for day in range(2, 5):
         written = kept.append(BARGE, day)
