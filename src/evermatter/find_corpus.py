@@ -1459,6 +1459,8 @@ def _parse_page_after_checkpoint(
     fm_match = FRONTMATTER_PATTERN.match(text)
     frontmatter_valid = True
     frontmatter_limit = None
+    from .vault import kept_mark
+
     if fm_match:
         # Hot path: every page-cache miss parses here (warm-up walks the
         # whole vault through it). libyaml loader via the vault seam.
@@ -1474,7 +1476,7 @@ def _parse_page_after_checkpoint(
                 log.warning("hosted content parse failed code=HOSTED_CONTENT_PARSE_FAILED")
             else:
                 log.warning("YAML parse error in %s: %s", path, e)
-            frontmatter = {}
+            frontmatter = kept_mark(fm_match.group(1))
             frontmatter_valid = False
             frontmatter_limit = (e.cause, e.fix) if isinstance(e, FrontmatterWorkLimit) else None
         body = fm_match.group(2)
@@ -1493,6 +1495,7 @@ def _parse_page_after_checkpoint(
             # grammar allows one byte-order mark, so a fence behind several is
             # ambiguous too.
             frontmatter_valid = False
+            frontmatter = kept_mark(text)
 
     if resolved_relative is not None:
         rel_path = resolved_relative
