@@ -145,6 +145,52 @@ def test_a_line_that_also_links_a_withheld_page_is_never_quoted(vault: Path, mon
     assert "restricted" not in str(task)
 
 
+def _unit(relation: str, target: str, words: str) -> str:
+    """A unit that holds its link in a row and its detail in its own text, as the writing guide asks."""
+    return f"## Finding\n- relations: {relation}: [[{target.removesuffix('.md')}]]\n\n{words}\n"
+
+
+@pytest.mark.parametrize(("relation", "words"), [
+    ("relates_to", "Second cousin on the mother's side."),
+    ("supports", "Framework contract for timber, renewed each spring."),
+])
+def test_a_link_that_a_unit_holds_is_explained_by_the_units_own_text(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, relation: str, words: str,
+) -> None:
+    """The row only names the link; the exact detail stands in the unit's text, whatever the relation."""
+    target = _linked(vault, "site-notes")
+    other = _unit(relation, target, "Said of another thing.").replace("## Finding", "## Risk")
+    lead = _page(vault, "alignment-visit", body=f"{LEAD_BODY}\n{_unit(relation, target, words)}\n{other}")
+    _warm_resolver(monkeypatch)
+    links = _lead(_discover(vault, monkeypatch), lead)["links"]
+    assert [link["why"] for link in links if link["target_ref"] == target] == [f"{relation} (outbound): {words}"]
+
+
+def test_a_unit_without_text_leaves_the_link_to_the_targets_lede(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A row alone is no explanation, so the reason is the target's first paragraph and never the row."""
+    target = _linked(vault, "site-notes")
+    lead = _page(vault, "alignment-visit", body=f"{LEAD_BODY}\n{_unit('relates_to', target, '')}")
+    _warm_resolver(monkeypatch)
+    links = _lead(_discover(vault, monkeypatch), lead)["links"]
+    assert [link["why"] for link in links] == [f"relates_to (outbound): {UNRELATED.strip()}"]
+
+
+def test_a_units_text_that_links_a_withheld_page_is_never_quoted(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hidden, shown = _linked(vault, "restricted-reference"), _linked(vault, "visible-reference")
+    words = f"Agreed in [[{hidden.removesuffix('.md')}]]."
+    lead = _page(vault, "alignment-visit", body=f"{LEAD_BODY}\n{_unit('relates_to', shown, words)}")
+    real = egress.release_walk_filter
+
+    def refuse_hidden(*args, **kwargs):
+        inner = real(*args, **kwargs)
+        return lambda path: path != hidden and (inner is None or inner(path))
+
+    monkeypatch.setattr(egress, "release_walk_filter", refuse_hidden)
+    task = _discover(vault, monkeypatch)
+    assert [link["why"] for link in _lead(task, lead)["links"]] == [f"relates_to (outbound): {UNRELATED.strip()}"]
+    assert "restricted" not in str(task)
+
+
 def test_a_lede_reason_shows_link_names_and_never_a_withheld_one(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A bare relation bullet takes the target's lede; its links read as names, and a withheld one drops the lede."""
     _warm_resolver(monkeypatch)
