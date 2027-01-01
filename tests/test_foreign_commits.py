@@ -37,6 +37,7 @@ from evermatter import (
     save_protocol,
     save_settle,
     semantic_contract,
+    working_set_runtime,
     write_advice,
     writer_lease,
 )
@@ -169,7 +170,19 @@ def test_a_commit_of_the_core_makes_the_upkeep_of_the_store_due(followed, writer
     assert len(store_thread_looks(root)) == 1
 
 
-@pytest.mark.parametrize("beside", ["alone", "a marked commit", "a commit of this service", "a rolled-back save"])
+@pytest.mark.parametrize("name, soon", [("_collection.md", True), ("Tide table.md", False)])
+def test_a_collection_that_the_core_created_is_built_for_recall_without_the_gap(followed, writer, monkeypatch, name, soon):  # noqa: F811
+    """Catches a collection made through the core that recall lists only once the gap between builds has passed."""
+    root, _dropped = followed
+    monkeypatch.setitem(save_door._CORES, root.resolve(), Core())
+    asked: list[bool] = []
+    monkeypatch.setattr(working_set_runtime, "schedule_after_write", lambda _root, *, soon=False: asked.append(soon))
+    with another_process(monkeypatch, marked=True):
+        write.commit(writer, put(PAGE.format("Tides").replace("Tides.md", name), page("Tides")))
+    store_thread_looks(root)
+    assert asked == [soon]
+
+
 def test_a_commit_that_nobody_marked_drops_the_caches(followed, writer, monkeypatch, beside):  # noqa: F811
     """The sum has to find the unmarked revision among others. Each neighbour is one that a coarser count would
     take for it, and the service would then go on releasing what that commit withheld."""

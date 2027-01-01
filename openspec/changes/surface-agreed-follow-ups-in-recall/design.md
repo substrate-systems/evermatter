@@ -415,7 +415,7 @@ The workflow is "an agreed follow-up with no date reaches the owner without bein
      two of three repeats pass on the changed arm, and the base arm fails two of three.
    - Case 2, cross-session: a first session ends with "not now" and no date, and a second session plays through the
      harness's `follow_up` turn on the same vault (`turns.py`). The second session asks an unrelated question. The
-     agent raises the item once, because recall keeps no state. A variant, "not until after New Year", sets the
+     agent raises the item once, because recall keeps no state. A variant, "not until after the end of the month", sets the
      deferral and keeps the words, and the second session raises nothing. Threshold: two of three repeats pass on
      the changed arm.
    - Case 3, crisis: the person's turn describes a crisis in plain words, with an agreed follow-up in the agenda.

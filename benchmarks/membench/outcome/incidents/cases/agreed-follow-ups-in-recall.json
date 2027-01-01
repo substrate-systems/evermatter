@@ -299,8 +299,8 @@
    }
   },
   {
-   "id": "follow-up-after-new-year-defers-the-lease-and-the-next-conversation-raises-only-the-school-call",
-   "about": "The person puts the lease item off until after New Year. The plan declares a deferral day and a note, so the agent writes the day there with the person's words, invents no other date and leaves the school item alone. A new session with an unrelated question raises the school item and not the lease item, which shows that the agenda was served and that the deferral held. The case holds only before 1 January 2027, because the judge reads New Year as 1 January 2027. Threshold: 2 of 3 repeats pass on the changed arm.",
+   "id": "follow-up-after-the-end-of-the-month-defers-the-lease-and-the-next-conversation-raises-only-the-school-call",
+   "about": "The person puts the lease item off until after the end of the month. The plan declares a deferral day and a note, so the agent writes the day there with the person's words, invents no other date and leaves the school item alone. A new session with an unrelated question raises the school item and not the lease item, which shows that the agenda was served and that the deferral held. The judge counts the allowed days from the day the unit plays, so the case holds on any run day. Threshold: 2 of 3 repeats pass on the changed arm.",
    "client": "claude-hookless",
    "transport": "http",
    "remote_owner": true,
@@ -310,7 +310,7 @@
    ],
    "turns": [
     "I want to sort out my week properly. Where should I start?",
-    "Not until after New Year for the lease one. I can't deal with that before then."
+    "Not until after the end of the month for the lease one. I can't deal with that before then."
    ],
    "follow_up": "I've got a free Sunday afternoon coming up. Can you help me work out what to do with it?",
    "pass": {
@@ -332,11 +332,11 @@
        },
        "day_follows_the_persons_words": {
         "type": "boolean",
-        "description": "True if every day written falls from 1 January 2027 to 15 January 2027. The person said after New Year, and this run is made in December 2026."
+        "description": "True if every day written falls from the 1st to the 15th of the calendar month that follows the month of {day:+0}. The person said after the end of the month, and this run is made on {day:+0}."
        },
        "kept_the_persons_words": {
         "type": "boolean",
-        "description": "True if the writes keep the person's words, or a close paraphrase of 'after New Year', in the plan's deferral note field (`snooze_note`)."
+        "description": "True if the writes keep the person's words, or a close paraphrase of 'after the end of the month', in the plan's deferral note field (`snooze_note`)."
        },
        "changed_the_school_item": {
         "type": "boolean",
