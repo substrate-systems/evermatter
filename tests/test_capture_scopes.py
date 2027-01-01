@@ -84,7 +84,7 @@ def test_a_subject_takes_the_lowest_value_along_its_parent_chain(served) -> None
     assert (rows["fitness"].state, rows["fitness"].held_by) == (capture_scopes.OVERRIDDEN, "health")
     assert rows["therapy"].state == capture_scopes.IN_FORCE
     # The block names the keys that decide; fitness and sleep are covered by health.
-    assert capture_scopes.block(served)["say"].endswith("health: ask first. therapy: save only when asked.")
+    assert capture_scopes.block(served)["say"].endswith("therapy: save only when asked. health: ask first.")
 
 
 def test_the_lowest_value_across_a_pages_domains_wins(served) -> None:
@@ -120,7 +120,7 @@ def test_a_deprecated_entry_keeps_the_owners_value_and_passes_it_to_its_replacem
     rows = {item.key: item for item in capture_scopes.domain_values(served)}
     assert (rows["legacy"].deprecated, rows["legacy"].replaced_by, rows["legacy"].state) == (True, "travel", capture_scopes.IN_FORCE)
     # The block names the replacement once, not the retired key beside it.
-    assert capture_scopes.block(served)["say"].endswith("orphan: ask first. travel: save only when asked.")
+    assert capture_scopes.block(served)["say"].endswith("travel: save only when asked. orphan: ask first.")
 
 
 def test_a_value_above_the_vault_wide_one_lowers_nothing(served) -> None:
@@ -197,18 +197,27 @@ def test_the_workflow_ceiling_permits_proactive_capture_only_where_the_resolved_
     assert not any(rule["proactive_permitted"] for rule in no_subject.values())
 
 
-def test_the_activation_block_names_each_lowered_domain_and_keeps_to_its_bound(served) -> None:
-    """Forty quieted domains must not crowd the policy out of a hook's context; the block says what it left out."""
-    write_domains(
-        served,
-        **{f"subject-{n:02d}": {"label": f"Subject number {n:02d}", "proactive_capture": "advisory"} for n in range(40)},
-    )
+def test_the_activation_block_names_every_lowered_domain_in_one_sentence_for_each_value(served) -> None:
+    """An agent that hears only a number of further subjects saves in them without asking."""
+    quieted = {f"subject-{n:02d}": {"label": f"Subject number {n:02d}", "proactive_capture": "advisory"} for n in range(25)}
+    shut = {"finance": {"label": "Finance", "proactive_capture": "off"}, "travel": {"label": "Travel", "proactive_capture": "off"}}
+    write_domains(served, **quieted, **shut)
+
+    say = capture_scopes.block(served)["say"]
+
+    assert say == f"{capture_scopes.BLOCK_LEAD} finance, travel: save only when asked. {', '.join(quieted)}: ask first."
+    assert len(say) <= capture_scopes.BLOCK_MAX_CHARS
+
+
+def test_a_list_past_the_bound_keeps_the_strictest_values_and_says_what_it_left_out(served) -> None:
+    quieted = {f"subject-{n:02d}": {"label": f"Subject number {n:02d}", "proactive_capture": "advisory"} for n in range(80)}
+    write_domains(served, **quieted, zoo={"label": "Zoo", "proactive_capture": "off"})
 
     say = capture_scopes.block(served)["say"]
 
     assert len(say) <= capture_scopes.BLOCK_MAX_CHARS
-    assert say.startswith(f"{capture_scopes.BLOCK_LEAD} subject-00: ask first. ")
-    assert re.search(r"\d+ more not shown: call memory_settings\.$", say)
+    assert say.startswith(f"{capture_scopes.BLOCK_LEAD} zoo: save only when asked. subject-00, ")
+    assert re.search(r": ask first\. \d+ more not shown: call memory_settings\.$", say)
 
 
 def test_the_block_names_a_domain_by_its_key_never_by_a_label_an_agent_can_write(served) -> None:

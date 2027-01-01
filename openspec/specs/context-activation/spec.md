@@ -1592,7 +1592,7 @@ and an abstained packet that carries no `map` SHALL keep their shape.
 - **THEN** the packet carries the anchors arrays as before, empty or not
 
 ### Requirement: Activation carries the owner's lowered domains
-When a domain carries a `proactive_capture` value below the vault-wide one, `activate_context` SHALL attach a `capture_scopes` block beside `capture_policy`: one plain sentence per such domain, when the caller's view admits the domain registry. It SHALL name each domain by its key, never its label, and say it outranks the capture policy and every keep-unasked rule. It SHALL NOT depend on the turn, SHALL stay within 600 characters, and SHALL follow the policy's digest delivery.
+When a domain carries a `proactive_capture` value below the vault-wide one, `activate_context` SHALL attach a `capture_scopes` block beside `capture_policy`, when the caller's view admits the domain registry: one plain sentence for each value, which names every domain that carries it, the lowest value first. It SHALL name each domain by its key, never its label, and say it outranks the capture policy and every keep-unasked rule. It SHALL NOT depend on the turn, SHALL stay within 600 characters, and SHALL follow the policy's digest delivery.
 
 #### Scenario: A lowered domain is listed
 - **WHEN** the vault-wide value is silent and the domain `health` carries advisory
@@ -1612,7 +1612,7 @@ When a domain carries a `proactive_capture` value below the vault-wide one, `act
 
 #### Scenario: An over-long list ends with a pointer
 - **WHEN** the sentences exceed the bound
-- **THEN** the block ends with the count left out and the settings call that lists them
+- **THEN** the block names the domains of the lowest value first, and ends with the count left out and the settings call that lists them
 
 #### Scenario: A changed value is served once
 - **WHEN** a domain's value changes after the caller received the block
