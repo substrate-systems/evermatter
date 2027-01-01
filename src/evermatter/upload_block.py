@@ -30,12 +30,14 @@ def constants() -> dict[str, str]:
     from . import cloud_origin, upload_handoff, upload_sessions, wire_headers
 
     refusal, refusal_renamed = wire_headers.spellings(upload_handoff.SESSION_REFUSAL_HEADER)
+    state, state_renamed = wire_headers.spellings(upload_sessions.STATE_HEADER)
     return {
         "ONE_REQUEST_BYTES": str(upload_sessions.DEFAULT_SINGLE_REQUEST_BYTES),
         "PART_BYTES": str(upload_sessions.PART_BYTES),
         "TUS_VERSION": upload_sessions.TUS_VERSION,
         "SECRET_HEADER": upload_sessions.SECRET_HEADER,
-        "STATE_HEADER": upload_sessions.STATE_HEADER,
+        "STATE_HEADER": state,
+        "STATE_HEADER_RENAMED": state_renamed,
         "STATE_SAVED": upload_sessions.STATE_SAVED,
         "STATE_ALREADY_SAVED": upload_sessions.STATE_ALREADY_SAVED,
         "STATE_HELD": upload_sessions.STATE_HELD,
