@@ -55,6 +55,8 @@ BUILT_AGAIN = frozenset({
     ".graph-commit-receipts", ".graph-coordination", ".graph-sync-floor.json", ".graph-sync-recovery.json",
     ".graph-sync.json", ".graph.sqlite", ".lexical-staged-build.lock", ".lexical.sqlite", ".media-previews",
     ".record-words.sqlite", ".references.sqlite", ".refs.sqlite", ".row-names.sqlite",
+    # It holds the prints of voices and the owner's yes to them. A Cloud account has neither (`voice_prints.deployment_refusal`).
+    "voice-prints",
 })
 
 
