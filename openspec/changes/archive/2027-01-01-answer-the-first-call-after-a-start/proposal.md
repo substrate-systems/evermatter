@@ -5,7 +5,7 @@ Soon after a server starts, the first recall answers that it searched nothing, t
 ## What Changes
 
 - A recall with a time budget waits inside it for the first build of the activation index and of the context catalogue.
-- A search with a time budget waits inside it for a retrieval catalogue that is still warming, then reads once more.
+- A search with a time budget waits inside it for a retrieval catalogue that is still warming, then reads once more. Passage-level searches, the `python` backend and a server with event indexes switched off answer at once, as before.
 - Only some of the request workers may wait this way, so calls that need no warm-up are still served.
 - Links that the graph's start-up proof holds back are reported as loading, not as a failed read.
 

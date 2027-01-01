@@ -2,7 +2,7 @@
 
 ### Requirement: A Search Waits For A Warming Catalogue
 
-A search with a request budget that meets a retrieval catalogue still warming SHALL wait within its warm-up allowance, until the start no longer holds the search back, and read once more before it returns the warming outcome. A warming outcome after such a wait SHALL say how long the search waited.
+While event indexes are enabled and the catalogue backend is not `python`, a search with a request budget and a result level other than `passage` that meets a retrieval catalogue still warming SHALL wait within its warm-up allowance, until the start no longer holds the search back, and read once more before it returns the warming outcome. A warming outcome after such a wait SHALL say how long the search waited.
 
 #### Scenario: Search just after a start
 
