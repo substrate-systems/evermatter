@@ -168,8 +168,8 @@ def test_a_plain_filter_on_fixed_words_compares_whole_words_as_the_typed_query_d
     for title, distance, score in (("park", "5 km", "9"), ("coast", "5 miles", "10"), ("town", "10 km", "n/a")):
         append(root, DIARY, {"title": title, "distance": distance, "score": score})
 
-    def plain(*filters):
-        return titles(call(root, "record_memory", action="query", collection=DIARY, columns=["title"],
+    def plain(*filters, **bounds):
+        return titles(call(root, "record_memory", action="query", collection=DIARY, columns=["title"], **bounds,
                            filters=[{"column": column, "op": op, "value": value} for column, op, value in filters]))
 
     typed = call(root, "record_memory", action="query", collection=DIARY, query={
@@ -180,3 +180,9 @@ def test_a_plain_filter_on_fixed_words_compares_whole_words_as_the_typed_query_d
     # A scale keeps its order by number: as text, "10" would stand before "9" and "n/a" after it.
     assert plain(("score", "gt", "9")) == ["coast"]
     assert plain(("score", "gte", "9"), ("score", "ne", "n/a")) == ["coast", "park"]
+    # A date bound is such an order too, and an order beside it leaves the other filter its whole words.
+    assert plain(date_column="score", date_from="10") == ["coast"]
+    assert plain(("distance", "gte", "5 km"), ("distance", "ne", "5 miles")) == ["park", "town"]
+    spans = call(root, "record_memory", action="query", collection=DIARY,
+                 timeline={"field": "distance", "value": {"op": "eq", "value": "5 km"}, "at": "2099-01-01"})
+    assert [span["value"] for span in spans["spans"]] == ["5 km"], spans

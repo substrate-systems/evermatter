@@ -32,7 +32,7 @@ from . import (
 from . import structured_collections as collections
 from .collection_profiles import PROFILES, profile_for
 from .governance import egress, scrubber
-from .query_compat import DEFAULT_DATE_COLUMN, text_columns
+from .query_compat import DEFAULT_DATE_COLUMN, UNDECLARED, TextColumns
 
 _MARKER = re.compile(rb"<!--\s*exomem-record-id:\s*([0-9a-fA-F-]{36})\s*-->")
 # A title is words with spaces between them, or one space character when the line has nothing else.
@@ -2925,7 +2925,7 @@ def _selected_query(
     date_from: str | None,
     date_to: str | None,
     date_column: str | None,
-    string_columns: frozenset[str],
+    string_columns: TextColumns,
     continuation: str | None,
     cursor_query: dict,
     staged_projector: Callable[[Mapping[str, Any]], dict[str, Any]] | None,
@@ -3097,7 +3097,7 @@ def _late_projected_result(
     date_column: str | None,
     columns: list[str] | None,
     project_values: Callable[[Mapping[str, Any]], dict[str, Any]],
-    string_columns: frozenset[str] = frozenset(),
+    string_columns: TextColumns = UNDECLARED,
 ) -> query_data.QueryDataResult:
     """Window on raw values, then run the SAME governed projector exactly
     once per surviving row -- record parsing stays O(collection), but link
@@ -3464,7 +3464,7 @@ def query_collection(
         flat = _FlatPlan.create(manifest, query, page, continuation, limit)
         cursor_query = flat_cursor_query(flat.fingerprint)
         limit = flat.limit
-    string_columns = text_columns(manifest.schema.fields, filters or ())
+    string_columns = TextColumns.of(manifest.schema.fields)
     effective_columns = columns
     if columns:
         identity_columns = ["collection_id", profile.item_id_property, "inferred", "ambiguous"]

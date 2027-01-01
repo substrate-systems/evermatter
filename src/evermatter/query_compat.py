@@ -134,25 +134,32 @@ class Totalled:
                 "in part, as 5 from '<5', 45 from '45 min' or 1.234 from '1,234'")
 
 
-def text_columns(fields: Mapping[str, Any], filters: Iterable[Any]) -> frozenset[str]:
-    """The declared fields whose values these filters compare as the strings they are (`match`).
+@dataclass(frozen=True)
+class TextColumns:
+    """The declared columns whose values a filter compares as the strings they are, never by a leading number."""
 
-    A string field always is one. An enum field with a word that is no plain number is one when its filters ask only
-    whether a value is that word: read by a leading number, its "5 km" would equal its "5 miles". Under a greater or a
-    less, an enum keeps its order by number, so the "10" of a scale that also has "n/a" stays above its "9".
-    """
-    def is_word(value: Any) -> bool:
-        read = _read_number(value)
-        return isinstance(value, str) and (read is None or not read[2])
+    #: String fields: every comparison.
+    strings: frozenset[str] = frozenset()
+    #: Enum fields: only whether a value is that word, since "5 km" is not "5 miles". Under a greater or a less an
+    #: enum keeps its order by number, so the "10" of a scale that also has "n/a" stays above its "9".
+    choices: frozenset[str] = frozenset()
 
-    ordered = {item.get("column") for item in filters
-               if isinstance(item, Mapping) and item.get("op", DEFAULT_OP) in ("gt", "gte", "lt", "lte")}
-    return frozenset(name for name, spec in fields.items() if spec.type == "string" or (
-        spec.type == "enum" and name not in ordered and any(map(is_word, spec.enum or ()))))
+    @classmethod
+    def of(cls, fields: Mapping[str, Any]) -> TextColumns:
+        return cls(*(frozenset(name for name, spec in fields.items() if spec.type == kind)
+                     for kind in ("string", "enum")))
+
+    def compares(self, filt: Mapping[str, Any]) -> bool:
+        return filt["column"] in self.strings or (
+            filt["column"] in self.choices and filt.get("op", DEFAULT_OP) in ("eq", "ne"))
+
+
+#: Columns without a declared type, such as those of a dataset file.
+UNDECLARED = TextColumns()
 
 
 def match(row: dict, filt: dict, *, as_string: bool = False) -> bool:
-    """Decide one legacy filter. `as_string` is for a column of `text_columns`: its values compare as the
+    """Decide one legacy filter. `as_string` is `TextColumns.compares`: the values compare as the
     strings they are, never by a leading number."""
     column, op, value = filt["column"], filt.get("op", DEFAULT_OP), filt.get("value")
     actual = get_field(row, column)

@@ -6,7 +6,15 @@ import json
 from dataclasses import dataclass
 
 from .. import query_data
-from ..query_compat import DEFAULT_DATE_COLUMN, DEFAULT_OP, OPS, VERSION, QueryDataError
+from ..query_compat import (
+    DEFAULT_DATE_COLUMN,
+    DEFAULT_OP,
+    OPS,
+    UNDECLARED,
+    VERSION,
+    QueryDataError,
+    TextColumns,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,14 +30,14 @@ class LegacyQuery:
     date_column: str | None
     warnings: tuple[str, ...]
     compatibility_version: int = VERSION
-    #: The manifest's `query_compat.text_columns`; their filters compare as strings (`query_compat.match`).
-    string_columns: frozenset[str] = frozenset()
+    #: The manifest's `query_compat.TextColumns`; their filters compare as strings (`query_compat.match`).
+    string_columns: TextColumns = UNDECLARED
 
 
 def normalize(*, columns_available, filters=None, columns=None, sort_by=None,
               descending=False, limit=query_data.DEFAULT_LIMIT, offset=0,
               aggregate=None, date_from=None, date_to=None, date_column=None,
-              warnings=None, string_columns=frozenset()) -> LegacyQuery:
+              warnings=None, string_columns=UNDECLARED) -> LegacyQuery:
     """Freeze caller values; retain legacy operator/error/date-bound semantics."""
     predicates = []
     for predicate in filters or ():
@@ -51,4 +59,4 @@ def normalize(*, columns_available, filters=None, columns=None, sort_by=None,
     frozen = json.dumps(predicates, ensure_ascii=False)
     return LegacyQuery(frozen, tuple(columns or ()), available, sort_by, bool(descending),
                        query_data._bounded_limit(limit), max(0, int(offset)),
-                       aggregate, date_col, tuple(notices), string_columns=frozenset(string_columns))
+                       aggregate, date_col, tuple(notices), string_columns=string_columns)

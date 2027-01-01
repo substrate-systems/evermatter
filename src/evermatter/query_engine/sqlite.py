@@ -72,7 +72,7 @@ def execute_legacy(admitted: AdmittedCollection, query: LegacyQuery, *, path: st
         roots.add(query.sort_by)
     fields = tuple(name for name in admitted.fields if name in {str(root).split(".", 1)[0] for root in roots})
 
-    tests = [(predicate, predicate["column"] in query.string_columns) for predicate in predicates]
+    tests = [(predicate, query.string_columns.compares(predicate)) for predicate in predicates]
     match, get_field, sort_key = compat.match, compat.get_field, compat.sort_key
     leading = _Smallest(lead)
     page = _Smallest(0 if spec else query.offset + query.limit)
@@ -139,7 +139,7 @@ def selected_rows(admitted: AdmittedCollection, query: LegacyQuery) -> list[int]
     if not plan.owner and any(not plan.admits_path(predicate["column"]) for predicate in predicates):
         raise QueryError("QUERY_FIELD_UNAVAILABLE")
     roots = {str(predicate["column"]).split(".", 1)[0] for predicate in predicates}
-    tests = [(predicate, predicate["column"] in query.string_columns) for predicate in predicates]
+    tests = [(predicate, query.string_columns.compares(predicate)) for predicate in predicates]
     match, found = compat.match, []
     for count, (row_id, _, values) in enumerate(scan(admitted, tuple(name for name in admitted.fields
                                                                      if name in roots)), 1):
