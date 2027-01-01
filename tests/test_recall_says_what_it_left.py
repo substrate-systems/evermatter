@@ -102,6 +102,16 @@ def test_every_named_subject_is_searched_when_their_words_outnumber_the_query_bu
     assert _single_page_groups(subjects_vault, _turn(SUBJECTS)) == pages
 
 
+def test_subjects_in_one_list_are_searched_apart(subjects_vault: Path) -> None:
+    """The names of a list stand as close together as the words of one name, so the whole list was one phrase."""
+    pages = {_page(subjects_vault, subject) for subject in SUBJECTS[:5]}
+    _ready(subjects_vault)
+
+    turn = "Compare the " + ", the ".join(SUBJECTS[:4]) + f" and the {SUBJECTS[4]}."
+
+    assert _single_page_groups(subjects_vault, turn) == pages
+
+
 def test_a_phrase_that_no_page_holds_asks_no_query(
     subjects_vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

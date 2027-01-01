@@ -673,19 +673,18 @@ def test_a_real_rare_term_candidate_from_the_leaf_is_rendered(tmp_path: Path) ->
     assert (packet.get("next_action") or {}).get("say", hook._WORKING_SET_UNRESOLVED_LINE) in block
 
 
-def test_at_most_five_candidates_are_rendered() -> None:
+def test_a_runaway_of_candidates_is_cut_in_the_packets_order() -> None:
     many = [
         _candidate(f"c{index}.md", f"Title {index}", "note", ["exact_alias"])
-        for index in range(9)
+        for index in range(hook._MAX_UNRESOLVED_CANDIDATES + 4)
     ]
 
     block = hook._format_working_set_block(_unresolved_packet(many), 8000)
     body = block.splitlines()[1:-1]
 
-    assert len(body) == 5
     assert [line.split("[")[1] for line in body] == [
-        f"c{index}.md]" for index in range(5)
-    ], "the first five in the packet's order, not a reordering"
+        f"c{index}.md]" for index in range(hook._MAX_UNRESOLVED_CANDIDATES)
+    ], "the first ones in the packet's order, not a reordering"
 
 
 def test_the_unresolved_block_honours_the_render_ceiling() -> None:

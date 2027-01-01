@@ -50,7 +50,7 @@ import secrets
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence, Set
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -2221,14 +2221,14 @@ def rare_turn_terms(
     visible: Callable[[str], bool] | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
     query_context=None,
-    held: set[str] | None = None,
+    held: dict[str, frozenset[str]] | None = None,
     cap: Callable[[int], int] = working_set.rare_document_cap,
 ) -> tuple[tuple[str, ...], int, str]:
     """Distinctive stems and corpus size over this request's admitted pages.
 
     A stem no admitted page holds is distinctive too (frequency 0), so a word the vault has never seen is
-    counted. `held`, when given, receives the distinctive stems that at least one admitted page does hold. `cap` gives
-    the most pages that may hold a distinctive stem, from the number of admitted pages.
+    counted. `held`, when given, receives each distinctive stem that at least one admitted page does hold, with all of
+    those pages. `cap` gives the most pages that may hold a distinctive stem, from the number of admitted pages.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     from . import lexstore
@@ -2257,7 +2257,8 @@ def rare_turn_terms(
     )
     rare = tuple(stem for stem in stems if int(frequencies.get(stem, 0)) <= most)
     if held is not None:
-        held.update(stem for stem in rare if int(frequencies.get(stem, 0)) > 0)
+        # Complete: a stem on more pages than the statement lists is never distinctive.
+        held.update((stem, frozenset(paths[stem])) for stem in rare if int(frequencies.get(stem, 0)) > 0)
     return rare, int(corpus_pages), "available"
 
 
@@ -2438,7 +2439,7 @@ def carry_named_groups(
         if len(stems) < working_set.RETRIEVAL_CARRY_MIN_RARE_TERMS:
             return (), "available"
         # The first catalogue read of the carry opens it: any lock wait and the readiness check land here.
-        held: set[str] = set()
+        held: dict[str, frozenset[str]] = {}
         with find_types.timing_span(timings, "working_set.carry_readiness"):
             rare, corpus_pages, state = rare_turn_terms(
                 vault_root,
@@ -2462,11 +2463,17 @@ def carry_named_groups(
             else ()
         )
         occurrences = carry_pair_occurrences(turn, rare) if pairs else ()
-        components = _carry_components(turn, pairs, occurrences) if pairs else ()
-        # A phrase needs a page that holds two of its words, so one whose words no page holds asks nothing.
-        components = tuple(
-            component for component in components if any(held.issuperset(pair) for pair in component)
-        )
+        # Two words that no page holds together name nothing. So they ask nothing, and they do not join the
+        # phrases on both sides of them: a verb said with every subject, or the next name of a list, is no
+        # part of a name.
+        together = {
+            pair for pair in pairs if not held.get(pair[0], frozenset()).isdisjoint(held.get(pair[1], frozenset()))
+        }
+        components = _carry_components(
+            turn,
+            tuple(pair for pair in pairs if pair in together),
+            tuple(occurrence for occurrence in occurrences if occurrence[2] in together),
+        ) if together else ()
         fetch = working_set.carry_fetch_size(corpus_pages) if limit is None else limit
         searches = [(component, fetch) for component in components]
         if len(searches) > working_set.RETRIEVAL_CARRY_MAX_PHRASES:
@@ -2576,7 +2583,7 @@ def _carry_title_groups(
     turn: str,
     *,
     rare: Sequence[str],
-    held: frozenset[str] | set[str] = frozenset(),
+    held: Collection[str] = frozenset(),
     stems: Sequence[str],
     pairs: Sequence[tuple[str, str]],
     corpus_pages: int,

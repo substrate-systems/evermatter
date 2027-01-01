@@ -774,8 +774,9 @@ under its own timing span and SHALL be skipped when that deadline can no longer
 afford a stage.
 
 Each phrase of the turn SHALL be searched on its own, so that no phrase's pages
-compete with another's for a place in one ranked list. A phrase whose pair of
-words no eligible page holds SHALL NOT be searched. A bound of twelve searches
+compete with another's for a place in one ranked list. Two words that no eligible
+page holds together SHALL NOT be searched and SHALL NOT join two phrases into one,
+so the names of a list and a word said with each of them stay apart. A bound of twelve searches
 SHALL only stop a runaway: the phrases past it SHALL share the last search, whose
 row limit grows with their number.
 
