@@ -126,7 +126,7 @@ def edit_distance(left: str, right: str) -> int:
 def allowed_edits(left: str, right: str) -> int:
     """The most edits that still make two keys close: 1 where the shorter one has at most `ONE_EDIT_CHARS`
     characters, else 2. The typo guard of a new source kind or project key asks this too
-    (`word_match.near_word`), because two edits make any short word into another."""
+    (`word_match.near_words`), because two edits make any short word into another."""
     return 1 if min(len(left), len(right)) <= ONE_EDIT_CHARS else 2
 
 

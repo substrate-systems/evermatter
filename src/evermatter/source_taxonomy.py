@@ -464,7 +464,7 @@ class SourceTaxonomy:
         # The privacy label of every private kind near the word is kept, by a wider measure, so no slip files it as open.
         private = [key for key in word_match.near_words(resolution.key, spellings, widely=True)
                    if self.kinds[key].sensitivity]
-        if near := private or word_match.near_words(resolution.key, spellings):
+        if near := word_match.near_words(resolution.key, spellings) or private:
             labels = tuple(dict.fromkeys(label for key in private for label in self.kinds[key].sensitivity))
             return replace(resolution, close_match=near[0], close_sensitivity=labels)
         return resolution
@@ -481,9 +481,8 @@ class SourceTaxonomy:
             if (slip := word_match.typed_slip(resolution.key, spellings, core_taxonomy().domains)) is not None:
                 read = self._resolve("domain", slip, self.domains, self.domain_aliases)
                 return replace(read, raw=resolution.raw, slip_from=resolution.key)
-            close = word_match.near_word(resolution.key, spellings, any_start=True)
-            if close is not None:
-                return replace(resolution, close_match=close)
+            if near := word_match.near_words(resolution.key, spellings):
+                return replace(resolution, close_match=near[0])
         return resolution
 
     def resolve_kind_for_write(self, raw: object) -> Resolution:

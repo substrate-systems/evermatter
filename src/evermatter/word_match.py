@@ -8,7 +8,7 @@ A save is never refused for how its caller spells a known word, and no word is t
   of a call, and its answer needs no remark.
 - `typed_slip` reads a slip of the keyboard, only as an entry that Evermatter ships, and a caller that acts on it
   says so in the reply (`note`).
-- `near_word` only finds the entry to name.
+- `near_words` only finds the entries to name.
 
 None guesses a meaning: two entries that fit equally well give None, a slip never changes a word's first letter
 (`confirmed` and `unconfirmed` say opposite things), and a sign or a digit is never dropped or changed.
@@ -101,12 +101,6 @@ def same_word(word: object, spellings: Mapping[str, str]) -> str | None:
     return found.pop() if len(found) == 1 else None
 
 
-def near_word(word: object, spellings: Mapping[str, str], *, any_start: bool = False) -> str | None:
-    """The one entry that `word` is close to, else None. Two entries within reach are no answer."""
-    found = near_words(word, spellings) if any_start else _near(word, spellings, any_start=False)
-    return found[0] if len(found) == 1 else None
-
-
 def near_words(word: object, spellings: Mapping[str, str], *, widely: bool = False) -> tuple[str, ...]:
     """Each entry that `word` is close to, the closest first, also where the first letter differs.
 
@@ -115,10 +109,6 @@ def near_words(word: object, spellings: Mapping[str, str], *, widely: bool = Fal
     With `widely` each word takes two edits, and a digit counts as a letter does: `therapy-2027` is near `therapy-2026`.
     It serves a caller that must miss none, because it keeps a privacy label.
     """
-    return _near(word, spellings, any_start=True, widely=widely)
-
-
-def _near(word: object, spellings: Mapping[str, str], *, any_start: bool, widely: bool = False) -> tuple[str, ...]:
     from .category_counts import allowed_edits
     from .project_keys import _levenshtein, _neighbours_swapped
 
@@ -127,7 +117,7 @@ def _near(word: object, spellings: Mapping[str, str], *, any_start: bool, widely
     found: dict[str, int] = {}
     for spelling, entry in spellings.items():
         held = "".join(_parts(spelling))
-        if not held or (held[0] != sent[0] and not any_start):
+        if not held:
             continue
         if not widely and _DIGITS.findall(held) != _DIGITS.findall(sent):
             continue

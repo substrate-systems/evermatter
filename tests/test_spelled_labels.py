@@ -201,7 +201,7 @@ def test_every_near_private_kind_gives_its_label(vault, sent: str) -> None:
     assert "the privacy label of the kinds close to it (health)" in source_taxonomy.read_as(resolution)
 
 
-@pytest.mark.parametrize("sent, near", [("rticle", "article"), ("creenshot", "screenshot")])
+@pytest.mark.parametrize("sent, near", [("rticle", "article"), ("orrespondence", "correspondence")])
 def test_a_new_kind_near_an_open_one_always_says_so(sent: str, near: str) -> None:
     """Defect: a slip in the first letter became a kind of its own and the reply did not say it."""
     resolution = source_taxonomy.core_taxonomy().resolve_kind(sent)
@@ -380,14 +380,14 @@ def test_an_operation_in_another_spelling_runs_and_a_near_word_does_not(vault, m
 def test_a_digit_or_a_first_letter_is_never_a_slip(sent: str) -> None:
     spellings = word_match.known(["atlas-1", "atlas-2"])
 
-    assert word_match.same_word(sent, spellings) is word_match.near_word(sent, spellings) is None
+    assert word_match.same_word(sent, spellings) is word_match.typed_slip(sent, spellings, ["atlas-1", "atlas-2"]) is None
 
 
 def test_a_word_between_two_entries_is_read_as_neither() -> None:
     spellings = word_match.known(["supported", "supporter"])
 
-    assert word_match.near_word("supportex", spellings) is None
-    assert word_match.near_word("unconfirmed", word_match.known(["confirmed"])) is None
+    assert word_match.near_words("supportex", spellings) == ("supported", "supporter")
+    assert word_match.typed_slip("supportex", spellings, ["supported", "supporter"]) is None
 
 
 @pytest.mark.parametrize("kind", ["source_kind", "relation"])
