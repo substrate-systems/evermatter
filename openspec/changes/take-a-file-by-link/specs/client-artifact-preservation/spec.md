@@ -2,7 +2,7 @@
 
 ### Requirement: A person can send one file from a page
 
-The reply to an upload of one file that is saved as it arrives SHALL include a `page` link: for `save_source` and `save_evidence` with `upload`, and for an Evidence upload with a destination. The link SHALL open `/upload/send`, on the origin of the upload's endpoint, with a page token in the URL fragment. `upload` SHALL accept no `path`, for a file that only the person can reach, and its reply SHALL then hold the link and no send step. An upload whose file goes in parts SHALL have no link, and its reply SHALL say that the file is too large for one. The page SHALL tell the person to cover any card number, security code or password before sending.
+The reply to an upload of one file that is saved as it arrives SHALL include a `page` link: for `save_source` and `save_evidence` with `upload`, and for an Evidence upload with a destination. The link SHALL open `/upload/send`, on the origin of the upload's endpoint, with a page token in the URL fragment. An upload whose file goes in parts SHALL have no link, and its reply SHALL say that the file is too large for one. The page SHALL tell the person to cover any card number, security code or password before sending.
 
 #### Scenario: A client with no shell keeps the file
 
@@ -43,6 +43,15 @@ After a byte of a send was relayed, the gateway SHALL answer with the cell's ans
 
 - **WHEN** the cell saves the file and the login ended during the send
 - **THEN** the page says that the file is saved
+
+### Requirement: A save opens an upload for a file without a path
+
+`upload` on `save_source` and `save_evidence` SHALL be valid without `path`, for a file that only the person can reach. Its reply SHALL hold the link and the status read, and no send step.
+
+#### Scenario: The photo is on the person's phone
+
+- **WHEN** an agent calls `save_evidence` with an empty `upload`
+- **THEN** the reply holds the page link and no step that sends from a path
 
 ### Requirement: An open link blocks no upload
 
