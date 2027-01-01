@@ -219,6 +219,41 @@ def test_a_synced_folder_opens_on_a_second_computer_by_the_step_that_is_named(in
     assert "tomato bed" in shown and "herb bed" in shown
 
 
+def test_a_computer_whose_vault_was_taken_over_cannot_take_it_back_by_going_on(install):  # noqa: F811
+    """Defect: the step that the refusal names put the first computer's claim back, and both computers saved."""
+    _start(install)
+    (install.root / "second").mkdir()
+    second = Install(install.root / "second")
+    shutil.copytree(install.vault, second.vault, dirs_exist_ok=True)
+    refused = second.command("search_memory", "Where is the copper kettle?")
+    claim = (refused.stdout + refused.stderr).split("--claim ")[1].split()[0].strip("`'\".,")
+    _done(second.command("store-mode", "release", "--vault", str(second.vault), "--apply", "--why", "use it here",
+                         "--claim", claim))
+    second.save_by_command("walnut chair")
+    _add_record(second, "herb bed")
+    shutil.copytree(second.vault, install.vault, dirs_exist_ok=True)
+    install.command("store-mode", "rollback", "--vault", str(install.vault), "--apply", "--export-held",
+                    "--export-to", str(install.root / "export"), "--why", "the other one took it")
+    told = []
+
+    async def exercise() -> None:
+        async with install.chat("owner") as chat:
+            step = {"operation": "maintenance.adopt_local", "arguments": {}}
+            for _ in range(60):
+                told.append(await chat._call("inspect_memory", step))
+                if "MUTATION_WARMING" not in told[-1]:
+                    return
+                await asyncio.sleep(0.5)
+
+    asyncio.run(exercise())
+    assert "VAULT_STORE_CLAIM_DISPLACED" in told[-1] and "computer took this vault over" in told[-1], told[-1]
+    shutil.copytree(install.vault, second.vault, dirs_exist_ok=True)
+    second.save_by_command("green lamp")
+    _add_record(second, "rose bed")
+    shown = _records(second)
+    assert "herb bed" in shown and "rose bed" in shown
+
+
 def test_a_replica_with_a_later_record_is_kept_when_an_older_store_is_restored(install):  # noqa: F811
     """Defect: the older store wrote over it, and the later record left the answers without a word."""
     _start(install)

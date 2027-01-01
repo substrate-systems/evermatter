@@ -265,7 +265,7 @@ def _write_state(vault_root: Path):
     """Whether the vault is in store mode, and the refusal that a write to it gets."""
     if not mode.store_mode_active(vault_root):
         return False, None
-    from ..collection_store import runtime
+    from ..collection_store import runtime, takeover
     from ..collection_store.preview import bound_writer
 
     root = Path(vault_root).resolve()
@@ -277,7 +277,9 @@ def _write_state(vault_root: Path):
         if pending is not None:
             error = pending.error()
             return True, OpError(
-                error.code, error.reason, "Writes resume once the takeover settles."
+                error.code, error.reason,
+                "Writes resume once a person has chosen." if error.code == takeover.DIVERGED
+                else "Writes resume once the takeover settles."
             )
     bound = bound_writer(root)
     if bound is not None:

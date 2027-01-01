@@ -264,6 +264,19 @@ def read_replica(vault_root: Path) -> Replica:
     )
 
 
+def taken_over(vault_root: Path, leaf: str) -> bool:
+    """Whether the replica that this store set aside as ``leaf`` carries a later decision of another root.
+
+    That root holds the vault now. An order that this build cannot read counts as a later one; a damaged file says nothing.
+    """
+    try:
+        there = order(replica.read_copy_meta(vault_root, (KEY, DECISION_KEY), leaf=leaf))
+    except (sqlite3.Error, OSError):
+        return False
+    here = order(read_store_meta(connection.store_path(vault_root)) or {})
+    return not (here.known and there.known) or there.n > here.n
+
+
 def _newest(local: Mapping[str, str], found: Mapping[str, str]) -> Mapping[str, str] | None:
     """The mapping that carries the newer decision, or None when either order is unknown.
 

@@ -838,6 +838,22 @@ def _apply_step(session, manager, fence_client, step, *, why, preview_id, acknow
                            acknowledge_skipped=acknowledge_skipped)
 
 
+def _require_not_taken_over(root, preview):
+    """Refuse to go on with this computer's store when the replica that it set aside says that another one holds the vault.
+
+    Going on would publish this store's earlier claim over the later one, and both computers would save.
+    """
+    from .. import embedded_lease
+    from ..vault_store import availability, marker
+
+    leaf = (preview.get("divergence") or {}).get("foreign_leaf")
+    if leaf is not None and embedded_lease.sole_store(root) and marker.taken_over(root, leaf):
+        raise CollectionStoreError(
+            availability.CLAIM_DISPLACED,
+            "another computer took this vault over, so its pages and records go on there. This computer's store keeps "
+            "what it has and changes nothing in the vault folder")
+
+
 def adopt_local_route(vault_root, *, why=None, preview_id=None, acknowledge_skipped=False):
     """The one owner route behind `evermatter collections adopt-local` and its maintain_memory mode (A3).
 
@@ -856,6 +872,7 @@ def adopt_local_route(vault_root, *, why=None, preview_id=None, acknowledge_skip
     # The apply would refuse at the store; the preview says so instead of reporting a sync state.
     _require_no_pending_migration(root)
     step, sealed = _route_step(root)
+    _require_not_taken_over(root, sealed["preview"])
     if acknowledge_skipped and step != "reconcile":
         if sealed["preview"]["state"] == "in_sync":
             # Nothing awaits reconciliation, as after an acknowledgement that already applied.

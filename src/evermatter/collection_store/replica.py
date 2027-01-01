@@ -84,14 +84,16 @@ def relayout_predecessor(reader: sqlite3.Connection) -> str:
     raise OpError("RELAYOUT_REPLICA_UNVERIFIED", "Finish publishing a verified collection replica before relayout.")
 
 
-def read_copy_meta(vault_root: Path, keys: tuple[str, ...]) -> dict[str, str]:
+def read_copy_meta(vault_root: Path, keys: tuple[str, ...], *, leaf: str | None = None) -> dict[str, str]:
     """The ``keys`` that the vault's replica holds in its ``store_meta``, read without writing; raises what the read raises.
 
     ``store_meta`` is a generic key and value table at every schema, so it is read without the store's schema
     ceiling: a replica that an older or a newer build wrote reads too. Whether a missing file is absent or
-    unreadable is the caller's to decide.
+    unreadable is the caller's to decide. ``leaf`` names a replica that was set aside beside the published one.
     """
     path = replica_path(Path(vault_root)).resolve()
+    if leaf is not None:
+        path = path.with_name(leaf)
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True,
                                  timeout=connection.BUSY_TIMEOUT_MS / 1000)) as reader:
         return dict(reader.execute(

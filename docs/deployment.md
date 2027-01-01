@@ -1224,7 +1224,10 @@ fresh database for missing history.
 
 **Store-mode vaults.** Store mode refuses `collections adopt-local`.
 If the service requires adoption, restore the original deployment and
-resolve the claim and store history there.
+resolve the claim and store history there. A vault with its own lease database
+has no such deployment. For it, `maintenance.adopt_local` in a chat goes on with
+the records of this computer. If the vault was moved to another computer, do it
+there and never on the first one.
 
 **Offline adoption for file-mode vaults with a collection store.**
 Only use adoption for a verified local copy after preserving every fence.

@@ -189,7 +189,8 @@ class Pending:
             # Such a vault has no service and no operator command for this.
             remedy[DIVERGED] = ("reads continue. The vault folder holds records that this computer's store does not "
                                 "have, so a person has to choose: `maintenance.adopt_local` in a chat goes on with the "
-                                "records of this computer and keeps the other file beside them, out of the answers")
+                                "records of this computer and keeps the other file beside them, out of the answers. "
+                                "If the vault was moved to another computer, do it there and not here")
         message = (f"{self.reason}; recorded commit_seq {self.recorded}, local commit_seq {self.local}; "
                    + remedy.get(self.code, "reads continue; reconcile before collection writes resume"))
         if self.attention:
