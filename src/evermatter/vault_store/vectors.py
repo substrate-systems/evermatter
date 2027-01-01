@@ -347,6 +347,10 @@ _WALKS: weakref.WeakKeyDictionary[EmbeddingIndex, _Walk] = weakref.WeakKeyDictio
 _REBUILT: weakref.WeakSet[EmbeddingIndex] = weakref.WeakSet()
 
 
+#: The pages that were owed new rows (`owe`) since the drain last began to prepare them, per open sidecar. Kept in
+#: memory: after a kill, rows that were not published are prepared again from the units of that moment.
+_ASKED: weakref.WeakKeyDictionary[EmbeddingIndex, set[str]] = weakref.WeakKeyDictionary()
+
 #: The monotonic time before which a failed page's stored bytes are not tried again, per open sidecar.
 _RESTS: weakref.WeakKeyDictionary[EmbeddingIndex, dict[str, float]] = weakref.WeakKeyDictionary()
 
@@ -415,12 +419,15 @@ def owe(vault_root: Path, paths: Sequence[str]) -> None:
     A stamp proves a page by its bytes alone, so a derivation that reads the same bytes into other units, as
     a raised category limit does, leaves rows that the stamp still proves. Marking the stamp owed is the
     drain's own per-page debt: readers withhold those rows and the retry turn embeds the page again. A page
-    with no stamp needs nothing: the drain has not embedded it yet. Call it before the derivation commits,
-    so a kill between the two leaves the debt and at worst one page embedded twice, never a page without it.
+    with no stamp has not been embedded yet, or its first rows are being prepared from the older units: the drain
+    marks those rows owed as it publishes them (`_ASKED`). Call it before the derivation commits, so a kill
+    between the two leaves the debt and at worst one page embedded twice, never a page without it.
     """
     from .. import embeddings
 
     index = embeddings.get_embedding_index(vault_root)
+    # Before the stamps are read, so that a publication in between either sees the request or leaves a stamp to mark.
+    _ASKED.setdefault(index, set()).update(paths)
     if not paths or not index.path.exists():
         return
     owed = {rel: stamp._replace(owed=True) for rel, stamp in index.store_stamps(paths).items() if not stamp.owed}
@@ -634,6 +641,9 @@ def _carry_out(
                 identity=batch[0][2].producer,
                 store_stamps={rel: stamp for rel, stamp, _rows in batch},
             )
+            asked = _ASKED.get(index, ())
+            if again := {rel: stamp._replace(owed=True) for rel, stamp, _rows in batch if rel in asked}:
+                index.record_store_stamps(again)  # these rows come from units that changed meanwhile
             embedded += len(batch)
         except Exception as error:  # noqa: BLE001 - a failed batch is owed, not lost
             log.warning("store-mode vector batch failed: %s", error)
@@ -663,6 +673,7 @@ def _carry_out(
             handled += 1
             long_page = False
             began = time.monotonic()
+            _ASKED.get(index, set()).discard(rel)
             _RESTS.get(index, {}).pop(rel, None)  # a saved page is tried while its old bytes still rest
             # The pages prepared before a transcript, a save among them, do not wait for its topics.
             result = _prepare(

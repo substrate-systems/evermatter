@@ -14,7 +14,7 @@ import re
 import stat
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from itertools import islice
@@ -1794,6 +1794,48 @@ def queue_frame_vectors(vault: Path, binary: Path, media_type: str) -> bool:
         return False
     media_jobs.MediaJobStore(vault).enqueue(_frame_vector_job(binary, originals.sidecar_path(binary), media_type))
     return True
+
+
+def look_again(vault: Path, rels: Iterable[str]) -> None:
+    """Queue the frame vectors of the pictures and videos that came to these paths, by a move or out of Trash.
+
+    Their rows and a video's scene pictures belong to the old path and are dropped with it. Best-effort: the
+    change is committed, and the worker's scan queues the same job when it next starts. A scene picture has no
+    rows of its own.
+    """
+    from . import scene_frames
+
+    for rel in rels:
+        if scene_frames.parse_frame_ts(Path(rel).name) is not None:
+            continue
+        try:
+            queue_frame_vectors(vault, vault / rel, media_types.media_type_for(rel) or "")
+        except Exception:  # noqa: BLE001 - see above
+            log.warning("frame vectors of a moved original wait for the next start", exc_info=True)
+
+
+def pictures_follow_move(vault: Path, old_rel: str, new_rel: str) -> None:
+    """In a vault of files, drop what a moved picture or video left at its old path, and make it again at the new one."""
+    from . import embeddings, scene_frames
+
+    if media_types.media_type_for(old_rel) not in media_types.VISUAL_KINDS:
+        return
+    try:
+        embeddings.delete_clip_after_remove(vault, [old_rel])
+        scene_frames.clear_scene_frames(vault, vault / old_rel)
+    except Exception:  # noqa: BLE001 - derived rows and pictures; reconcile drops what a failure leaves
+        log.warning("the pictures at a moved original's old path wait for reconcile", exc_info=True)
+    look_again(vault, [new_rel])
+
+
+def pictures_follow_recovery(vault: Path, restored: Path) -> None:
+    """In a vault of files, make the frame vectors of what came back from Trash, where the original and its page are there."""
+    found = restored.rglob("*") if restored.is_dir() else [restored.with_name(restored.name.removesuffix(".md"))]
+    look_again(vault, [
+        path.relative_to(vault).as_posix() for path in found
+        if media_types.media_type_for(path) in media_types.VISUAL_KINDS
+        and path.is_file() and originals.sidecar_path(path).is_file()
+    ])
 
 
 def _retire_completed_ocr(

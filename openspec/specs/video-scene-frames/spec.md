@@ -7,7 +7,7 @@ sampling at uniform intervals: when enabled
 scene boundaries, persists one representative, OCR'd JPEG per scene as an
 ordinary vault file, and `find` collapses a video's multiple scene-frame
 matches into a single hit enriched with the matched scene's frame and
-timestamp. The feature is default-off (byte-identical output when unset),
+timestamp. The feature has a setting (byte-identical output when it is off),
 falls back to the existing uniform sampler on detection failure, and a frame
 write failure never blocks the video's CLIP vectors from being indexed.
 

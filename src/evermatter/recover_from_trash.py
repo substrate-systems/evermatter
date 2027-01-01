@@ -39,6 +39,7 @@ from . import (
     held_fs,
     layout,
     media_bindings,
+    media_processing,
     originals,
     relation_review,
     reserved_paths,
@@ -704,6 +705,7 @@ def _recover_from_trash_local(
     if trash_kind == "file" and not trash_rel.lower().endswith(".md"):
         warnings.extend(_withdraw_retirement(vault_root, meta, trash_rel, restore_rel))
 
+    media_processing.pictures_follow_recovery(vault_root, restore_abs)
     index_feedback: dict | None = None
     restored_markdown = (
         sorted(restore_abs.rglob("*.md"))
@@ -1712,6 +1714,7 @@ def _recover_in_store(
         # Before the derive, so the page that it writes names no Trash entry.
         warnings.extend(_withdraw_retirement(root, meta, trash_rel, restore_rel))
     store_media.derive(root, destinations)
+    media_processing.look_again(root, destinations)
     from . import due_state
 
     due_state.refresh_placed_pages(root, moves.values())

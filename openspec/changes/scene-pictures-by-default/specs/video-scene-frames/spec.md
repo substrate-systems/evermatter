@@ -20,6 +20,15 @@ Scene detection and frame persistence SHALL run on a personal server unless `EVE
 - **WHEN** a personal server with no setting processes a newly saved video
 - **THEN** it keeps one picture for each scene up to the limit, and the text on it becomes findable
 
+#### Scenario: The picture search is missing
+- **WHEN** a video is saved on a server whose picture search is off or not installed
+- **THEN** no scene is detected and no scene picture is written
+
+#### Scenario: A saved video moves to another path
+- **WHEN** a video is moved, renamed, or recovered from Trash
+- **THEN** its scene pictures are made again at the new path without a restart
+- **AND** no picture or picture vector stays at the old path
+
 #### Scenario: The owner turns it off
 
 - **WHEN** the variable or the config key says `0`, `false`, `no` or `off`
