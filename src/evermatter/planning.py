@@ -66,6 +66,9 @@ TRIAGE_FIELDS = frozenset({"kind", "status", "priority", "commitment", "horizon"
 WINDOW_START = "window_start"
 WINDOW_END = "window_end"
 WINDOW_FIELDS = (WINDOW_START, WINDOW_END)
+#: Planning's own field for the last day of a thing that ends, beside `window_end` as the day to act by. A write that
+#: sets it on a plan whose `dated` names no due day adds it and names it there (`planning_days` places both days).
+LAST_DAY = "last_day"
 #: Planning's own deferral fields: the day until which the person put an item off, and their words for it. A write that
 #: puts an item off adds them to a plan whose `follow_up` names no such day (`plan_memory`), with the owner field that
 #: every `follow_up` needs. That field holds no value, so it says of no item whose it is.
@@ -112,34 +115,39 @@ def default_dated(schema: collections.ItemSchema) -> collections.DatedDeclaratio
 _STATE_FIELDS = ("horizon", STATUS_FIELD, COMMITMENT_FIELD)
 _STARTS_AS_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
-#: The one type of both window fields: `_date` reads them as calendar dates, so a plan that lacks them gains this.
+#: The type of both window fields and of the last day, in a plan that gains them. `_date` reads the window as dates.
 WINDOW_FIELD_TYPE = "date"
 
 
 @dataclass(frozen=True, slots=True)
 class Addition:
-    """What a write adds to a plan that lacks it: Planning's own fields with their types, and roles of `follow_up`."""
+    """What a write adds to a plan that lacks it: Planning's own fields with their types, and the roles of
+    `follow_up` and of `dated` that name such fields."""
 
     fields: Mapping[str, str]
     follow_up: Mapping[str, str]
+    dated: Mapping[str, str]
 
     def __bool__(self) -> bool:
-        return bool(self.fields or self.follow_up)
+        return bool(self.fields or self.follow_up or self.dated)
 
     def missing(self) -> str:
         """What the plan lacks, for a refusal that cannot add it."""
-        return " and no ".join(self.fields or ["deferral field in follow_up"])
+        return " and no ".join(self.fields or [what for what, roles in (
+            ("deferral field in follow_up", self.follow_up), ("due day in dated", self.dated)) if roles])
 
     def remedy(self) -> str:
         """The revision that gives the plan what it lacks."""
         parts = [f"{name} as a {kind} field" for name, kind in self.fields.items()]
-        if self.follow_up:
-            parts.append("follow_up: {" + ", ".join(f"{role}: {name}" for role, name in self.follow_up.items()) + "}")
+        parts += [f"{key}: {{{', '.join(f'{role}: {name}' for role, name in roles.items())}}}"
+                  for key, roles in ((collections.FOLLOW_UP_KEY, self.follow_up), (collections.DATED_KEY, self.dated))
+                  if roles]
         return "add " + " and ".join(parts)
 
 
 def fields_to_add(manifest: collections.CollectionManifest, supplied: Mapping[str, Any]) -> Addition:
-    """What a write adds to its plan: both window fields when it sets either, and the deferral when it puts an item off.
+    """What a write adds to its plan: both window fields when it sets either, the field for the last day when it sets
+    that and the plan names no due day, and the deferral when it puts an item off.
 
     These fields are fixed and optional in Planning, so adding them is purely additive; any other undeclared field stays
     refused. A value that is None clears a field, so it sets nothing.
@@ -148,14 +156,26 @@ def fields_to_add(manifest: collections.CollectionManifest, supplied: Mapping[st
     fields: dict[str, str] = {}
     if any(supplied.get(name) is not None for name in WINDOW_FIELDS):
         fields.update(dict.fromkeys((name for name in WINDOW_FIELDS if name not in declared), WINDOW_FIELD_TYPE))
+    dated = {}
+    if supplied.get(LAST_DAY) is not None and manifest.dated_refusal is None and (
+            manifest.dated is None or manifest.dated.due is None):
+        if LAST_DAY not in declared:
+            fields[LAST_DAY] = WINDOW_FIELD_TYPE
+        if LAST_DAY not in declared or declared[LAST_DAY].type in collections.FOLLOW_UP_ROLE_TYPES[DEFERRED_UNTIL]:
+            dated = {"due": LAST_DAY}
     roles = _deferral_to_declare(manifest) if supplied.get(DEFERRED_UNTIL) is not None else {}
     fields.update((name, _DEFERRAL_FIELDS[name]) for name in roles if name not in declared)
-    return Addition(fields, roles)
+    return Addition(fields, roles, dated)
 
 
 def sets_an_own_field(supplied: Mapping[str, Any]) -> bool:
     """Whether a write sets a field that `fields_to_add` may add, so that no other write reads the manifest for it."""
-    return any(supplied.get(name) is not None for name in (*WINDOW_FIELDS, DEFERRED_UNTIL))
+    return any(supplied.get(name) is not None for name in (*WINDOW_FIELDS, LAST_DAY, DEFERRED_UNTIL))
+
+
+def sets_a_day(supplied: Mapping[str, Any]) -> bool:
+    """Whether a write sets a day that its reply may have to name: Planning's own, or one in a field of the plan's."""
+    return sets_an_own_field(supplied) or any(_calendar_day(value) is not None for value in supplied.values())
 
 
 def _deferral_to_declare(manifest: collections.CollectionManifest) -> dict[str, str]:
@@ -207,35 +227,6 @@ def unread_put_off(manifest: collections.CollectionManifest, supplied: Mapping[s
     if not named or named == DEFERRED_UNTIL or DEFERRED_UNTIL not in manifest.schema.fields:
         return None
     return named if supplied.get(DEFERRED_UNTIL) is not None and supplied.get(named) is None else None
-
-
-def sets_a_day(supplied: Mapping[str, Any]) -> bool:
-    """Whether a write sets any day. Only then can it put an item off in a field that the plan itself names."""
-    return any(_calendar_day(value) is not None for value in supplied.values())
-
-
-def put_off_to(manifest: collections.CollectionManifest, supplied: Mapping[str, Any]) -> dt.date | None:
-    """The day that this write puts the item off to, read from the field that the plan's `follow_up` names."""
-    follow_up = manifest.follow_up
-    return _calendar_day(supplied.get(follow_up.deferred_until)) if follow_up and follow_up.deferred_until else None
-
-
-def dates_put_off_past(
-    manifest: collections.CollectionManifest, supplied: Mapping[str, Any], stored: Mapping[str, Any] | None,
-) -> dict[str, Any]:
-    """The item's own dates that stand before the day that this write puts it off to, with that day; empty without one.
-
-    The dates are the ones that the agenda reads, the end and the due day.
-    """
-    from .collection_store import date_index
-
-    dated, until = date_index.effective(manifest), put_off_to(manifest, supplied)
-    if dated is None or until is None:
-        return {}
-    item = {**(stored or {}), **supplied}
-    days = {day for name in (dated.ends, dated.due) if name and (day := _calendar_day(item.get(name))) is not None}
-    passed = sorted(day.isoformat() for day in days if day < until)
-    return {"put_off_to": until.isoformat(), "put_off_past": passed} if passed else {}
 
 
 def _calendar_day(value: Any) -> dt.date | None:
@@ -1265,6 +1256,21 @@ def add(
     ), coerced)
 
 
+def _require_days_in_place(
+    vault_root: Path, manifest: collections.CollectionManifest, supplied: Mapping[str, Any],
+    update: Mapping[str, Any] | None,
+) -> None:
+    """Refuse a curation step with a day in a field that the plan does not read: a sealed step is written as it stands."""
+    from . import agenda, plan_memory, planning_days
+
+    stored = None if update is None else plan_memory._stored_item(vault_root, manifest, update)  # noqa: SLF001
+    if update is not None and stored is None:
+        return
+    placed, said = planning_days.place(manifest, supplied, stored, agenda.local_day(vault_root, agenda._now()))  # noqa: SLF001
+    if placed.keys() != supplied.keys():
+        raise CollectionError("INVALID_PLAN", ". ".join(said) + "; name the plan's own fields in this step")
+
+
 def prepare(vault_root: Path, action: str, args: Mapping[str, Any], *, _validate_inputs=None) -> dict[str, Any]:
     """Run the same Planning facade through its final native rollback-only boundary."""
     from . import plan_memory, vocabulary_gate
@@ -1280,6 +1286,7 @@ def prepare(vault_root: Path, action: str, args: Mapping[str, Any], *, _validate
         manifest, _ = plan_memory._current_manifest(vault_root, args.get("collection"), action)  # noqa: SLF001
         if refused := deferral_refusal(manifest, supplied):
             raise refused
+        _require_days_in_place(vault_root, manifest, supplied, args if action == "update" else None)
         if added := fields_to_add(manifest, supplied):
             raise CollectionError(
                 "INVALID_PLAN",

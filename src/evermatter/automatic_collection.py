@@ -617,11 +617,11 @@ def with_rollup(manifest_text: str, name: str, spec: Mapping[str, Any]) -> str:
     return with_entry(manifest_text, "rollups", name, spec, "a rollup")
 
 
-def with_follow_up(manifest_text: str, roles: Mapping[str, str]) -> str:
-    """`manifest_text` whose `follow_up` also names each field of `roles`, every byte outside that key's value kept."""
+def with_roles(manifest_text: str, key: str, roles: Mapping[str, str]) -> str:
+    """`manifest_text` whose `key` (`follow_up` or `dated`) also names each field of `roles`, every byte outside that
+    key's value kept."""
     flow = partial(yaml.safe_dump, default_flow_style=True, sort_keys=False, allow_unicode=True, width=float("inf"))
-    return _with_members(manifest_text, collections.FOLLOW_UP_KEY, roles, "a deferral field",
-                         lambda merged: flow(merged).strip())
+    return _with_members(manifest_text, key, roles, f"a field of {key}", lambda merged: flow(merged).strip())
 
 
 def with_entry(manifest_text: str, key: str, name: str, spec: Mapping[str, Any], what: str) -> str:

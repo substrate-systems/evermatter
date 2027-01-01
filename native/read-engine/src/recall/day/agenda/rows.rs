@@ -32,12 +32,27 @@ pub struct Dated {
     pub commitment: Option<String>,
     pub owner: Option<String>,
     pub deferred: Option<When>,
+    /// Whether the row ends (`agenda._ENDING`): its end is the day to act by, and its due day the last day. The tally of
+    /// its plan says so.
+    pub ending: bool,
 }
 
 impl Dated {
     /// The date that a part is ordered by.
     fn first(&self) -> Option<&str> {
-        [&self.starts, &self.due, &self.finishes].into_iter().flatten().next().map(|when| when.text.as_str())
+        let act_by = self.finishes.as_ref().filter(|_| self.ending);
+        let days = [self.starts.as_ref(), act_by, self.due.as_ref(), self.finishes.as_ref()];
+        days.into_iter().flatten().next().map(|when| when.text.as_str())
+    }
+
+    /// `agenda._ENDING` in a plan that reads the end and the due day from two fields.
+    fn ends(&self, day: &Today) -> bool {
+        match (&self.starts, &self.finishes, &self.due) {
+            (None, Some(finishes), Some(due)) => {
+                day.away(due).zip(day.away(finishes)).is_some_and(|(due, finishes)| due >= finishes)
+            }
+            _ => false,
+        }
     }
 
     /// `agenda.row_order` within a part. A row without a date comes first.
@@ -97,6 +112,23 @@ impl Dated {
         }
         let days = [&self.finishes, &self.due].into_iter().flatten();
         days.filter(|when| day.before(when, Bound::Beyond)).filter_map(|when| day.near(when)).min()
+    }
+
+    /// The row's place among those that a mark can go to: for the two nearest, and for the draw of the rest.
+    fn rank(&self, near: i64, day: &Today) -> (Nearest, i64) {
+        let away = |when: &Option<When>| when.as_ref().filter(|_| self.ending).and_then(|when| day.away(when));
+        let (act_by, last) = (away(&self.finishes), away(&self.due));
+        // A row that ends counts as such among the nearest until its last day has passed.
+        let ahead = last.is_some_and(|last| last >= 0);
+        let week = day.week;
+        let group = if [act_by, last].into_iter().flatten().any(|days| (0..=week).contains(&days)) {
+            0
+        } else if ahead && act_by.is_some_and(|days| (-week..0).contains(&days)) {
+            1
+        } else {
+            2 + near % 2
+        };
+        ((near / 2, !ahead, near % 2), group)
     }
 
     /// What a row without a dated part is to the owner.
@@ -219,22 +251,27 @@ fn draw(day: &str, row: i64) -> [u8; 8] {
     Blake2b::<U8>::digest(format!("{day}:{row}")).into()
 }
 
-/// A live row of a plan that may get a mark: how near its end or due day is, and its place in the day's draw.
+/// How near a row's day is (`agenda._BY_NEAREST`): the days between, then whether it is no row that still ends, then
+/// whether the day is past.
+type Nearest = (i64, bool, i64);
+
+/// A live row of a plan that may get a mark: how near its end or due day is, whom the draw asks first
+/// (`agenda._DRAW_GROUP`), and its place in the day's draw.
 #[derive(Clone, Debug, PartialEq)]
 struct Candidate {
-    near: i64,
+    near: Nearest,
+    group: i64,
     draw: [u8; 8],
     placed: Placed,
 }
 
-/// Keep the rows that get a mark: the nearest ones, then those that the day draws of the rest, a past one after every
-/// other (`near` is odd for a past day). A row that gets one out of all plans gets one out of its own plan, so this
-/// trims one plan's rows and then those of all.
+/// Keep the rows that get a mark: the nearest ones, then those that the day draws of the rest, group by group. A row
+/// that gets one out of all plans gets one out of its own plan, so this trims one plan's rows and then those of all.
 fn mark<T>(rows: &mut Vec<T>, kept: Kept, candidate: impl Fn(&T) -> &Candidate) {
     let row = |one: &Candidate| one.placed.row.row;
     rows.sort_unstable_by_key(|one| (candidate(one).near, row(candidate(one))));
     let mut rest = rows.split_off(kept.raised_nearest.min(rows.len()));
-    rest.sort_unstable_by_key(|one| (candidate(one).near % 2, candidate(one).draw, row(candidate(one))));
+    rest.sort_unstable_by_key(|one| (candidate(one).group, candidate(one).draw, row(candidate(one))));
     rest.truncate(kept.raised_drawn);
     rows.append(&mut rest);
 }
@@ -259,16 +296,18 @@ pub struct Tally {
 }
 
 impl Tally {
-    /// The open rows of one plan.
+    /// The open rows of one plan. `paired` says that it reads the end and the due day from two fields.
     pub fn plan(
         rows: impl IntoIterator<Item = Dated>,
         day: &Today,
         values: &Values,
         follow_up: Option<&FollowUp>,
+        paired: bool,
         kept: Kept,
     ) -> Tally {
         let mut tally = Tally::default();
-        for row in rows {
+        for mut row in rows {
+            row.ending = paired && row.ends(day);
             let part = match row.dated(day, &values.awaits) {
                 Some(part) => part,
                 None => match row.follow(day, values, follow_up) {
@@ -289,8 +328,9 @@ impl Tally {
                 },
             };
             if let Some(near) = row.nearest(day).filter(|_| part < ENDED) {
+                let (near, group) = row.rank(near, day);
                 let placed = Placed { part, row: row.clone() };
-                tally.raised.push(Candidate { near, draw: draw(&day.iso, row.row), placed });
+                tally.raised.push(Candidate { near, group, draw: draw(&day.iso, row.row), placed });
             }
             tally.keep(Placed { part, row }, day);
             tally.trim(kept, false);
@@ -358,10 +398,15 @@ pub struct Chosen<'a> {
     pub agreed: Vec<(&'a str, &'a Placed)>,
 }
 
-/// The rows left when a limit cuts them from the end, a row to raise after every row without a mark (`agenda._keep`).
-pub fn keep<T>(rows: &mut Vec<T>, limit: usize, raised: impl Fn(&T) -> bool) {
+/// The rows left when a limit cuts them from the end: those without a mark, those with one, those that end
+/// (`agenda._keep`). `marked` says whether a row has a mark, and whether it ends.
+pub fn keep<T>(rows: &mut Vec<T>, limit: usize, marked: impl Fn(&T) -> (bool, bool)) {
     while rows.len() > limit {
-        let last = rows.iter().rposition(|row| !raised(row)).unwrap_or(rows.len() - 1);
+        let weight = |at: &usize| match marked(&rows[*at]) {
+            (false, _) => 0,
+            (true, ending) => 1 + i32::from(ending),
+        };
+        let Some(last) = (0..rows.len()).rev().min_by_key(weight) else { return };
         rows.remove(last);
     }
 }
@@ -387,7 +432,7 @@ pub fn choose<'a>(tallies: impl Iterator<Item = (&'a str, &'a Tally)> + Clone, k
     let known: BTreeSet<i64> = live.iter().map(|(_, placed)| placed.row.row).collect();
     live.extend(marked.into_iter().map(|(id, one)| (id, &one.placed)).filter(|(_, one)| !known.contains(&one.row.row)));
     live.sort_unstable_by(|left, right| left.1.order(right.1));
-    keep(&mut live, kept.rows, |(_, placed)| raised.contains(&placed.row.row));
+    keep(&mut live, kept.rows, |(_, placed)| (raised.contains(&placed.row.row), placed.row.ending));
     let mut drawn: Vec<(&[u8; 8], &str, &Placed)> = Vec::new();
     for (collection, tally) in tallies.clone() {
         drawn.extend(tally.agreed.iter().map(|(place, placed)| (place, collection, placed)));

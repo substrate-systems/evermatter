@@ -1,8 +1,3 @@
-## RENAMED Requirements
-
-- FROM: `### Requirement: A dated later is written as a deferral, else as a start date`
-- TO: `### Requirement: A dated later is written as a deferral`
-
 ## ADDED Requirements
 
 ### Requirement: Recall marks the dated plan items to raise
@@ -124,30 +119,6 @@ unchecked coverage MAY exceed the cap.
 - **WHEN** the cut leaves no row of the part, and `more` counts its items
 - **THEN** the short `move` stays beside `more`, so the agent that knows the items exist also knows when never to raise them
 - **AND** the reply stays within its own limit at the smallest budget
-
-### Requirement: A dated later is written as a deferral
-When the person puts an item off to a date or period, the agent SHALL write the date, or its first day, to
-`deferred_until`, and keep the person's words in `deferral_note`. Where the plan's `follow_up` names other fields for
-them, it SHALL write to those. It SHALL set no start and no end for it. A plan that names no field for the day gains
-one from that write. When the product refuses the write, the agent SHALL change what the refusal names, or tell the
-person that the item is not put off.
-
-#### Scenario: A plan with a deferral field
-- **WHEN** the person says an item can wait until after a named date and the plan names its own field for the day
-- **THEN** the agent writes that date there
-
-#### Scenario: A plan without a deferral field
-- **WHEN** the person puts an agreed item with no date off to next month, in a plan whose manifest has no `follow_up`
-- **THEN** the write saves the first of that month in `deferred_until` and the person's words in `deferral_note`
-- **AND** the item leaves `agreed_undated` until that day, and returns to it on that day
-
-#### Scenario: A single day
-- **WHEN** the person puts an item off to one named day
-- **THEN** the agent sets no end, because an end on that day would leave the item in `ended_open` after it
-
-#### Scenario: A write that the product refuses
-- **WHEN** the plan's manifest writes its `fields` in flow style and the write is refused
-- **THEN** the agent adds the fields that the refusal names, or tells the person that the item is not put off
 
 ### Requirement: Hook sessions carry the agenda
 A client that takes recall context from its hook SHALL still receive the agenda's counts and rows, within the hook's

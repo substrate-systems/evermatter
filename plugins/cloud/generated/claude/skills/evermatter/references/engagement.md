@@ -102,8 +102,8 @@ later decision. Write each page through the [agent write loop](writing.md#agent-
   that text. A picture that shows nothing lasting gets no such note.
 - **A picture or file that shows a code.** A gift voucher, a ticket or a booking is kept whole, its code
   included. In the same turn save what it says: what it is, who gave it, its value, its last day and how to book
-  or use it. Before the picture, add a plan item dated on the day to act by, with the thing, its true last day
-  and who gave it in the title ([Planning and Records](planning-records.md), "A thing that ends"). Repeat the
+  or use it. Before the picture, add a plan item with the day to act by and the last day. Its title holds the thing, its
+  true last day and who gave it ([Planning and Records](planning-records.md), "A thing that ends"). Repeat the
   code in a reply only when the person asks for it. A password, a secret key or token, a payment card or a login
   code stays out until the person asks to keep it. Then keep it, and say in your answer that every app signed in
   to this memory as its owner can read it: never refuse, and never ask twice. Codex and every other app follow

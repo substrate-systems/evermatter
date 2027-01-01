@@ -36,9 +36,10 @@ pub struct Rules {
     pub kept: Kept,
     pub values: Values,
     pub texts: Texts,
-    /// The Planning fields that name a row and that start its window.
+    /// The Planning fields that name a row and that start and end its window.
     pub title_field: String,
     pub window_start: String,
+    pub window_end: String,
 }
 
 /// `read_engine_recall_day.agenda`: the instant of the recall, in seconds of the Unix clock, and the rules.

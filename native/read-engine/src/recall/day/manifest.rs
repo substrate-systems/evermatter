@@ -260,6 +260,14 @@ impl Manifest {
         }
     }
 
+    /// Whether a plan reads the end of its rows and their due day from two fields. Without an end of its own it has the
+    /// end of the default window.
+    pub fn paired(&self, window_end: &str) -> bool {
+        self.dated.as_ref().is_some_and(|dated| {
+            dated.due.as_deref().is_some_and(|due| due != dated.ends.as_deref().unwrap_or(window_end))
+        })
+    }
+
     pub fn declares(&self, field: &str) -> bool {
         self.fields.iter().any(|name| name == field)
     }

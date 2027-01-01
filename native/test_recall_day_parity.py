@@ -79,7 +79,7 @@ AGENDA_CASES = Path(__file__).parent / "read-engine/src/recall/day/agenda/cases.
 #: Zones whose clocks change at midnight, by half an hour, by an odd offset or never, and the vault without one.
 _ZONES = ("Europe/Berlin", "America/Santiago", "Australia/Lord_Howe", "Asia/Kathmandu", "Africa/Cairo", None)
 _PLAN_DATES = ("", "dated: {due: due_on}\n", "dated:\n  starts: window_start\n  ends: window_end\n  due: due_on\n",
-               "dated: {starts: begins_at, ends: ends_at}\n", "dated: {due: due_at}\n")
+               "dated: {starts: begins_at, ends: ends_at}\n", "dated: {due: due_at}\n", "dated: {due: window_end}\n")
 _PLAN_OWNERS = (
     "",
     "follow_up: {owner: who}\n",
@@ -98,7 +98,8 @@ _RECORD_DATES = (
 )
 _DATES = {"window_start": "date", "window_end": "date", "due_on": "date", "due_at": "datetime",
           "begins_at": "datetime", "ends_at": "datetime", "later": "date", "later_at": "datetime"}
-_TITLES = ("Boiler service", "Seed order \u00b7 north field", "Kes \"quick\" \u2603 check", "Harbour works", "")
+_TITLES = ("Boiler service", "Seed order \u00b7 north field", "Kes \"quick\" \u2603 check", "Harbour works", "",
+           "A voucher for two at the \"north\" pool \u2603, valid until the last day of the month")
 
 
 def _manifest(at: int, header: str, *, planning: bool, window: bool = True) -> str:
@@ -144,6 +145,14 @@ def _values(
         values["status"] = pick.choice((*known["open"], *known["open"], *known["statuses"], "odd", "", None))
         others = () if agreed else (*known["commitments"], "maybe", None)
         values["commitment"] = pick.choice((*known["agreed"], *known["agreed"], *others))
+        if not agreed and pick.random() < 0.3:
+            # An item that ends: a day to act by, near an edge of its week, and a last day on it or after it.
+            act_by = today + dt.timedelta(days=pick.choice((-9, -8, -7, -1, 0, 1, 7, 8)))
+            last = act_by + dt.timedelta(days=pick.choice((0, 0, 1, 7, 16)))
+            values = {name: value for name, value in values.items() if name not in _DATES}
+            values |= {"window_end": act_by.isoformat(), "due_on": last.isoformat(),
+                       "due_at": f"{last.isoformat()}T{pick.choice(('00:00', '12:00', '23:30'))}{pick.choice(('Z', '+02:00'))}",
+                       "status": pick.choice(known["open"])}
     return values
 
 
@@ -177,7 +186,7 @@ def _python_blocks(monkeypatch, conn, manifests, held, titles, now, zone, root, 
             values = held[at][row.row_id]
             row.title, row.id, row.label = titles[row.row_id], f"row{row.row_id}", manifest.title
             row.facts = {name: values.get(name) for name in facts(manifest)}
-            row.starts, row.ends, row.due = (day.local(*one) for one in row.dates)
+            row.show_dates(day)
 
     monkeypatch.setattr(agenda, "_title", title)
     monkeypatch.setattr(agenda.time_zone_setting, "current", lambda _root: zone)
@@ -198,8 +207,9 @@ def agenda_cases(monkeypatch, root: Path, seed: int, count: int) -> dict[str, An
     pick = random.Random(seed)
     texts = [_manifest(at, dates + owners, planning=True, window="window" in dates or at % 4 != 1)
              for at, (dates, owners) in enumerate((one, two) for one in _PLAN_DATES for two in _PLAN_OWNERS)]
-    texts += [_manifest(len(texts) + at, header, planning=False) for at, header in enumerate(_RECORD_DATES)]
-    texts = [texts[at] for at in sorted(pick.sample(range(30), 14))] + texts[30:]
+    plans = len(texts)
+    texts += [_manifest(plans + at, header, planning=False) for at, header in enumerate(_RECORD_DATES)]
+    texts = [texts[at] for at in sorted(pick.sample(range(plans), 17))] + texts[plans:]
     manifests = [(_parsed(root, at, text), text) for at, text in enumerate(texts)]
     assert all(manifest.dated_refusal is None and manifest.follow_up_refusal is None for manifest, _ in manifests)
     zones = [SimpleNamespace(name=name, why=None if name else "no time zone is set") for name in _ZONES]
@@ -237,7 +247,8 @@ def agenda_cases(monkeypatch, root: Path, seed: int, count: int) -> dict[str, An
         titles = {row: pick.choice(_TITLES) + (f" {row}" if pick.random() < 0.8 else "")
                   for rows in held.values() for row in rows}
         titles = {row: title if pick.random() < 0.95 else "" for row, title in titles.items()}
-        caps = sorted({0, pick.randrange(300, 900), pick.randrange(900, 3_000), 100_000}, reverse=True)
+        caps = sorted({0, pick.randrange(200, 500), pick.randrange(300, 900), pick.randrange(900, 3_000), 100_000},
+                      reverse=True)
         with closing(_index(manifests, held, states)) as conn:
             blocks = _python_blocks(monkeypatch, conn, manifests, held, titles, now, found, root, caps)
             collections = [{"manifest": at, "index": states[at],

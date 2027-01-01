@@ -427,8 +427,8 @@ _TYPED: tuple[WireTool, ...] = (
     ),
     _shorter(
         "add_plan_item",
-        "Add a task, goal or commitment to a plan. Dates go in window_start and window_end. Date a thing that ends, such as "
-        "a voucher, on the day to act by, in due or window_end alone, with the true last day in the title. With no plan "
+        "Add a task, goal or commitment to a plan. Dates go in window_start and window_end. For a thing that ends, such as "
+        "a voucher, window_end is the day to act by, and last_day, also in the title, its last day. With no plan "
         "yet, create_plan comes first.",
         {"item": f"{_OWN_COLUMN}. kind is area, outcome, initiative or work-item (default). "
                  "read_instructions with topic add_plan_item lists the values."},
@@ -436,7 +436,7 @@ _TYPED: tuple[WireTool, ...] = (
     _shorter(
         "edit_plan_item",
         "Change a plan item or its status. Dates go in window_start and window_end. When a thing that ends is extended, put "
-        "the new last day in the title and the date as long before it as body says. body replaces all text.",
+        "the new last day in the title and last_day, and window_end as long before it as body says. body replaces all text.",
         {"plan_item": "Id from query_plan_items.", "changes": f"{_OWN_COLUMN}.",
          "status": "candidate, planned, active, blocked, waiting, completed or cancelled."},
     ),

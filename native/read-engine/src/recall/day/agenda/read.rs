@@ -97,7 +97,7 @@ pub fn gather(
     tally: impl Fn(&Source) -> Result<Arc<Tally>, Reason>,
     name: impl Fn(&Source, &[i64], &mut HashMap<i64, Named>) -> Result<(), Reason>,
 ) -> Result<Reading, Reason> {
-    let mut reading = Reading { day: day.label.clone(), ..Reading::default() };
+    let mut reading = Reading { day: day.label.clone(), today: day.iso.clone(), ..Reading::default() };
     let mut read: BTreeMap<&str, (&Source, Arc<Tally>)> = BTreeMap::new();
     for source in all.iter().filter(|source| !source.manifest.derived) {
         let manifest = &source.manifest;
@@ -247,7 +247,8 @@ fn tally(reader: &Reader, rules: &Arc<Rules>, day: &Today, source: &Source) -> R
     let tally = Arc::new(match &manifest.dated {
         _ if manifest.planning => {
             let rows = open_rows(reader, id, &rules.values.open)?;
-            let mut tally = Tally::plan(rows, day, &rules.values, manifest.follow_up.as_ref(), rules.kept);
+            let paired = manifest.paired(&rules.window_end);
+            let mut tally = Tally::plan(rows, day, &rules.values, manifest.follow_up.as_ref(), paired, rules.kept);
             tally.strange = statuses(reader, id)?;
             tally.strange.retain(|status| !rules.values.statuses.contains(status));
             tally
@@ -286,6 +287,7 @@ fn dated(row: &Row) -> rusqlite::Result<Dated> {
         commitment: row.get(8)?,
         owner: row.get(9)?,
         deferred: when(10)?,
+        ending: false,
     })
 }
 
@@ -510,6 +512,10 @@ fn shown(source: &Source, placed: &Placed, names: &HashMap<i64, Named>, day: &To
     // A window that ends where it starts shows its start alone.
     let same = matches!((&row.starts, &row.finishes), (Some(starts), Some(finishes)) if starts.text == finishes.text);
     shown.ends = if same { None } else { local(&row.finishes)? };
+    shown.ending = row.ending;
+    if row.ending {
+        std::mem::swap(&mut shown.ends, &mut shown.due);
+    }
     if *part == AGREED && row.deferred.is_some() {
         shown.deferral.clone_from(&named.deferral);
     }

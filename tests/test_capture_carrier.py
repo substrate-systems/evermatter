@@ -336,7 +336,10 @@ def test_a_hookless_client_learns_how_to_save_a_stated_commitment() -> None:
     assert "plans.create" in block["rules"]
     assert "in waiting" in block["rules"]
     # An extension keeps the time to act before the new last day; the same move of both dates would lose it.
-    assert "date as long before it as the text says" in block["rules"]
+    assert "window_end as long before it as the text says" in block["rules"]
+    # The two days of a thing that ends go in two fields, so that the agenda warns before each of them.
+    assert "window_end = day to act by" in block["rules"]
+    assert "last_day, or the plan's own due field, = last day" in block["rules"]
     # Past the installed hook's bound the whole rule would be omitted, the route with it.
     assert hook._capture_rules_text(block) == block["rules"]
 

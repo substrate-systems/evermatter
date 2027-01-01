@@ -144,9 +144,10 @@ _PLAN_RECEIPT_FIELDS = (
     "put_off_field",
     # The write made the plan's `follow_up` name a field for the day of a put-off, one that it added or had already.
     "put_off_declared",
-    # The item's own dates, where the write put the item off to a later day, and that day.
-    "put_off_past",
-    "put_off_to",
+    # The write made the plan's `dated` name a field for the last day of a thing that ends.
+    "last_day_declared",
+    # Sentences for the person on the item's day to act by and its last day, and on a put-off past one of them.
+    "days_said",
 )
 
 #: The closed mutation state machine. A client may branch on exactly these values and
@@ -2945,6 +2946,8 @@ def _plan_fields_added(leaf: Any) -> str:
     parts = ["start and end date fields" if len(window) > 1 else f"{window[0]} date field"] if window else []
     if planning.DEFERRED_UNTIL in added or leaf.get("put_off_declared") is True:
         parts.append("a field for the day that you put an item off to")
+    if leaf.get("last_day_declared") is True:
+        parts.append("a field for the last day of a thing that ends")
     return " and ".join(parts)
 
 
@@ -3166,9 +3169,8 @@ def project_terminal(
             compact["user_summary"] += f". {left_out}"
         if valid_planning_receipt(leaf) and isinstance(field := leaf.get("put_off_field"), str):
             compact["user_summary"] += f". The item is not put off yet: this plan keeps that day in {field}"
-        if valid_planning_receipt(leaf) and isinstance(passed := leaf.get("put_off_past"), list):
-            compact["user_summary"] += (
-                f". Its date stays {' and '.join(passed)}, and nothing raises it before {leaf.get('put_off_to')}")
+        if valid_planning_receipt(leaf) and isinstance(said := leaf.get("days_said"), list):
+            compact["user_summary"] += "".join(f". {sentence}" for sentence in said)
     flagged = _identity_findings(artifact_receipt)
     if flagged and "user_summary" in compact:
         compact["user_summary"] += f". {flagged[0][1]}"

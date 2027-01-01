@@ -28,7 +28,14 @@ from test_collection_store_writer import CID, manifest_path, manifest_text
 from test_plan_window_fields import PLAN, add, create_plan
 from test_planning_mutation import _manifest as planning_manifest
 
-from evermatter import automatic_collection, planning, records, structured_collections, write_intake
+from evermatter import (
+    agenda,
+    automatic_collection,
+    planning,
+    records,
+    structured_collections,
+    write_intake,
+)
 from evermatter.cli_ops import OpError
 from evermatter.plan_memory import plan_memory
 
@@ -124,8 +131,6 @@ def test_a_day_in_a_field_that_the_plan_does_not_read_is_saved_and_the_reply_say
     assert row_of(root)["deferred_until"] == "2026-12-18" and marked_on(root) == [*range(11, 20)]
     for changes in ({"later": "2026-12-18", "deferred_until": "2026-12-19"}, {"deferred_until": None}):
         assert "not put off" not in put_off(root, row_of(root), **changes)["user_summary"]
-    cleared = put_off(root, row_of(root), later=None, deferred_until="2026-12-20")["user_summary"]
-    assert "The item is not put off yet: this plan keeps that day in later" in cleared
 
 
 def test_a_put_off_that_a_busy_store_queues_gives_the_plan_its_field_when_it_is_saved(service, monkeypatch):
@@ -184,30 +189,33 @@ def test_a_plan_that_holds_the_field_but_does_not_name_it_gains_the_declaration(
     _until(lambda: marked_on(root) == [18, 19])  # The dates are indexed again, since rows already hold the field.
 
 
-@pytest.mark.parametrize(("changes", "said"), [
-    ({"deferred_until": "2026-12-18"}, "Its date stays 2026-12-11, and nothing raises it before 2026-12-18"),
-    ({"deferred_until": "2026-12-11"}, None),
-    ({"deferred_until": "2026-12-18", "window_end": "2026-12-24"}, None),
+@pytest.mark.parametrize(("changes", "warned"), [
+    ({"deferred_until": "2026-12-18"}, True),
+    ({"deferred_until": "2026-12-11"}, False),
+    ({"deferred_until": "2026-12-18", "window_end": "2026-12-24"}, False),
 ])
-def test_a_put_off_past_the_date_of_an_item_names_both_days(service, changes, said):
-    """The item's date is the 11th; a person who says "next Friday" may not have that in mind."""
+def test_a_put_off_past_the_last_day_names_that_day(service, monkeypatch, changes, warned):
+    """The item ends on the 11th; a person who says "next Friday" may not have that in mind."""
     root = service.root
+    monkeypatch.setattr(agenda, "_now", lambda: NOW)
     row = served_plan(root, of_the_example())
 
     summary = put_off(root, row, **changes)["user_summary"]
 
-    assert (said in summary) if said else ("stays" not in summary)
+    assert ("2026-12-18 is after its last day, 2026-12-11, so nothing reminds you before it ends" in summary) is warned
 
 
-def test_a_new_item_put_off_past_its_date_names_both_days(file_vault):
+def test_a_new_item_put_off_past_its_last_day_names_that_day(file_vault, monkeypatch):
+    monkeypatch.setattr(agenda, "_now", lambda: NOW)
     create_plan(file_vault)
     reply = call(file_vault, "plan_memory", action="add", collection=PLAN, why=WHY, item={
         "title": "Use the voucher", "window_end": "2026-12-11", "deferred_until": "2026-12-18"})
-    assert "Its date stays 2026-12-11, and nothing raises it before 2026-12-18" in reply["user_summary"]
+    assert "after its last day, 2026-12-11" in reply["user_summary"]
 
 
-def test_a_put_off_in_the_plans_own_field_names_both_days(service):
+def test_a_put_off_in_the_plans_own_field_names_the_last_day(service, monkeypatch):
     """Defect: the reply judged `deferred_until`, which this plan does not read, and said nothing about `later`."""
+    monkeypatch.setattr(agenda, "_now", lambda: NOW)
     root = service.root
     row = served_plan(root, before_the_field(
         "follow_up: {owner: who, deferred_until: later}\n",
@@ -216,8 +224,8 @@ def test_a_put_off_in_the_plans_own_field_names_both_days(service):
     both = put_off(root, row, later="2026-12-10", deferred_until="2026-12-18")["user_summary"]
     late = put_off(root, row_of(root), later="2026-12-18")["user_summary"]
 
-    assert "stays" not in both
-    assert "Its date stays 2026-12-11, and nothing raises it before 2026-12-18" in late
+    assert "nothing reminds you" not in both
+    assert "2026-12-18 is after its last day, 2026-12-11, so nothing reminds you before it ends" in late
 
 
 def test_a_write_that_only_names_the_fields_in_follow_up_says_so(service):
@@ -301,7 +309,7 @@ def test_the_remedy_of_a_refusal_that_cannot_add_the_field_is_a_valid_revision(f
 def test_the_declaration_is_added_without_moving_other_content():
     text = planning_manifest().replace("lifecycle: active\n", "lifecycle: active  # mine\nfollow_up:\n  owner: area\n", 1)
 
-    revised = automatic_collection.with_follow_up(text, {"deferred_until": "deferred_until"})
+    revised = automatic_collection.with_roles(text, "follow_up", {"deferred_until": "deferred_until"})
 
     assert revised == text.replace("follow_up:\n  owner: area\n",
                                    "follow_up: {owner: area, deferred_until: deferred_until}\n")

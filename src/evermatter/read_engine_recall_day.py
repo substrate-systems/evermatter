@@ -66,6 +66,10 @@ def _plans(root: Path) -> dict[str, Any] | None:
             "move": agenda.MOVE,
             "move_alone": agenda.MOVE_ALONE,
             "raise_rule": agenda.RAISE_RULE,
+            "raise_more": agenda.RAISE_MORE,
+            "raise_alone": agenda.RAISE_ALONE,
+            "raise_title": agenda.RAISE_TITLE,
+            "raise_line_shares": agenda.RAISE_LINE_SHARES,
             "declare": agenda.declare_line(["{plans}"]),
             "declare_titles": agenda.DECLARE_TITLES,
             "follow_up_tenths": agenda.FOLLOW_UP_TENTHS,
@@ -77,6 +81,7 @@ def _plans(root: Path) -> dict[str, Any] | None:
         },
         "title_field": planning.TITLE_FIELD,
         "window_start": planning.WINDOW_START,
+        "window_end": planning.WINDOW_END,
     }
 
 

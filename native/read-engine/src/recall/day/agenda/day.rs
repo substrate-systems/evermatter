@@ -79,6 +79,8 @@ pub enum Bound {
 pub struct Today {
     pub iso: String,
     pub label: String,
+    /// How many days after today the agenda looks, and how many before it a day to act by still counts.
+    pub week: i64,
     ordinal: i64,
     zone: Zone,
     dates: [String; 3],
@@ -105,6 +107,7 @@ impl Today {
         };
         Some(Today {
             label,
+            week: horizon,
             ordinal,
             dates: [iso.clone(), tomorrow?, beyond?],
             instants: [first?, next?, last?],
@@ -125,9 +128,8 @@ impl Today {
         when.is_some_and(|when| !self.before(when, low) && self.before(when, high))
     }
 
-    /// How near a stored date is to today: twice the days between them, and one more for a past day (`_Day.near`). So
-    /// of two dates equally near, the one ahead comes first.
-    pub fn near(&self, when: &When) -> Option<i64> {
+    /// The days from today to a stored date, by the owner's local day (`_Day.day`). A past day gives less than 0.
+    pub fn away(&self, when: &When) -> Option<i64> {
         let day = match when.kind {
             Kind::Date => iso_date(&when.text)?.ordinal(),
             Kind::Instant => {
@@ -136,8 +138,13 @@ impl Today {
                 self.zone.date(at).unwrap_or(at.div_euclid(SECONDS_PER_DAY) + EPOCH)
             }
         };
-        let away = day - self.ordinal;
-        Some(2 * away.abs() + i64::from(away < 0))
+        Some(day - self.ordinal)
+    }
+
+    /// How near a stored date is to today: twice the days between them, and one more for a past day (`_Day.near`). So
+    /// of two dates equally near, the one ahead comes first.
+    pub fn near(&self, when: &When) -> Option<i64> {
+        self.away(when).map(|away| 2 * away.abs() + i64::from(away < 0))
     }
 
     /// The bound as each kind of date stores it, for a statement that seeks by it.

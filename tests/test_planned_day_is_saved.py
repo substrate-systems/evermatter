@@ -95,6 +95,21 @@ def test_the_busy_check_of_a_file_plan_agrees_with_its_save(file_vault, title, i
     assert (row["title"], state(row), reply["planning_left_out"]) == (title, stored, said)
 
 
+def test_a_thing_that_ends_keeps_both_days_without_the_state_that_does_not_fit(file_vault):
+    """A voucher sent as planned work: the day to act by and the last day both stand, and the reply says both things."""
+    create_plan(file_vault)
+    sent = {"title": "Use the pottery voucher", "status": "planned", "window_end": "2027-02-01", "last_day": "2027-02-20"}
+    arguments = {"action": "add", "collection": PLAN, "item": sent, "why": WHY}
+
+    assert plans.value_refusal(file_vault, arguments, request_budget.RequestBudget(seconds=30)) is None
+    summary = call(file_vault, "plan_memory", **arguments)["user_summary"]
+
+    (row,) = rows(file_vault)
+    assert (row["window_end"], row["last_day"], row["status"]) == ("2027-02-01", "2027-02-20", "candidate")
+    assert "'planned' was left out" in summary
+    assert "the last day is 2027-02-20" in summary
+
+
 def test_a_left_out_value_with_a_comma_is_quoted_as_it_was_sent(file_vault):
     create_plan(file_vault)
     said = add(file_vault, status="planned", horizon="this week, maybe", **DAY)["planning_left_out"]

@@ -123,8 +123,9 @@ def _tool_allowed(name: str, wire: public_tools.WireTool, commands) -> set[str]:
     allowed.update(public_surface.PASSTHROUGH_COMMANDS.values())
     allowed.update(REPLY_CONTRACT_KEYS)
     if any(route.command == "plan_memory" for route in wire.routes):
-        # A plan write that sets a window field adds both to the plan's item schema, so they resolve on every plan tool.
-        allowed.update(planning.WINDOW_FIELDS)
+        # A plan write that sets a window field or the last day adds it to the plan's item schema, so they resolve on
+        # every plan tool.
+        allowed.update({*planning.WINDOW_FIELDS, planning.LAST_DAY})
     # Door operations resolve on every surface: any agent may call them through a door.
     for ops in commands["surface"].doors.values():
         allowed.update(ops)

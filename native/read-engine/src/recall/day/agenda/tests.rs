@@ -83,6 +83,7 @@ impl Stored {
             commitment: self.8.clone(),
             owner: self.9.clone(),
             deferred: when(&self.10, &self.11),
+            ending: false,
         }
     }
 
@@ -131,7 +132,7 @@ fn every_block_is_the_one_that_python_makes() {
                 let known = &rules.values;
                 let follow_up = manifest.follow_up.as_ref();
                 let open = rows.clone().filter(|row| row.status.as_ref().is_some_and(|one| known.open.contains(one)));
-                let mut tally = Tally::plan(open, &day, known, follow_up, rules.kept);
+                let mut tally = Tally::plan(open, &day, known, follow_up, manifest.paired(&rules.window_end), rules.kept);
                 tally.strange = rows.filter_map(|row| row.status).filter(|one| !known.statuses.contains(one)).collect();
                 tally
             } else {

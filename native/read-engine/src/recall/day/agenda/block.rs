@@ -21,6 +21,12 @@ pub struct Texts {
     pub move_alone: String,
     /// What the agent does with the rows that carry a mark.
     pub raise_rule: String,
+    /// How the line that names the cut marked rows begins, beside the rule and without it, the characters of a title in
+    /// it, and how many times its reserve the block with it may take.
+    pub raise_more: String,
+    pub raise_alone: String,
+    pub raise_title: usize,
+    pub raise_line_shares: i64,
     /// `declare_line` of one plan with the title `{plans}`.
     pub declare: String,
     pub declare_titles: usize,
@@ -52,6 +58,8 @@ pub struct Shown {
     pub deferral: Option<(J, J)>,
     /// Whether the agent names this row unasked.
     pub raised: bool,
+    /// Whether the row ends, so that `due` is its day to act by and `ends` its last day.
+    pub ending: bool,
 }
 
 /// A plan that the agenda read.
@@ -67,6 +75,8 @@ pub struct Plan {
 #[derive(Clone, Debug, Default)]
 pub struct Reading {
     pub day: String,
+    /// The owner's day alone.
+    pub today: String,
     pub counts: [i64; PARTS.len()],
     pub live: Vec<Shown>,
     pub agreed: Vec<Shown>,
@@ -169,8 +179,9 @@ struct Fit<'a> {
     day: bool,
     plans: bool,
     cut_names: bool,
-    /// The marks and their rule, which are added when the dated rows fit.
+    /// The marks and their rule, which are added when the dated rows fit, and the line of the marked rows that do not.
     marks: bool,
+    line: bool,
     /// The same for the part `agreed_undated`, which is added last.
     part: bool,
     part_names: bool,
@@ -197,6 +208,7 @@ pub fn fitted(reading: &Reading, texts: &Texts, cap: i64) -> Result<J, Reason> {
         plans: true,
         cut_names: true,
         marks: false,
+        line: true,
         part: false,
         part_names: true,
         read: true,
@@ -211,7 +223,7 @@ pub fn fitted(reading: &Reading, texts: &Texts, cap: i64) -> Result<J, Reason> {
     }
     while size(&block) > cap && !fit.live.is_empty() {
         let limit = fit.live.len() - 1;
-        keep(&mut fit.live, limit, |row| row.raised);
+        keep(&mut fit.live, limit, |row| (row.raised, row.ending));
         block = builder.block(&fit)?;
     }
     let last: [fn(&mut Fit); 3] = [|fit| fit.day = false, |fit| fit.zeros = false, |fit| fit.flag = false];
@@ -258,6 +270,10 @@ pub fn fitted(reading: &Reading, texts: &Texts, cap: i64) -> Result<J, Reason> {
         fit.agreed -= 1;
         block = builder.block(&fit)?;
     }
+    if block.get("raise").is_some() && size(&block) > cap * texts.raise_line_shares {
+        fit.line = false;
+        block = builder.block(&fit)?;
+    }
     Ok(block)
 }
 
@@ -288,8 +304,12 @@ impl Builder<'_> {
         if reading.closed != 0 {
             block.push(("closed_left_out", J::Int(reading.closed)));
         }
-        if fit.marks && live.iter().any(|row| row.raised) {
+        let ruled = fit.marks && live.iter().any(|row| row.raised);
+        if ruled {
             block.push(("raise_rule", J::str(&self.texts.raise_rule)));
+        }
+        if fit.marks && fit.line {
+            block.extend(self.line(live, ruled).map(|line| ("raise", J::Str(line))));
         }
         for (part, name) in PARTS.into_iter().enumerate().take(ENDED) {
             let rows: Vec<J> = live.iter().filter(|row| row.part == part).map(|row| dated(row, fit.marks)).collect();
@@ -323,6 +343,36 @@ impl Builder<'_> {
             block.push(("cut", cut));
         }
         Ok(J::obj(block))
+    }
+
+    /// The line that names the marked rows that the cut leaves out (`agenda.raise_line`).
+    fn line(&self, live: &[&Shown], ruled: bool) -> Option<String> {
+        let left = self.reading.live.iter().filter(|row| row.raised && !row.title.is_empty());
+        let left = left.filter(|row| !live.iter().any(|kept| std::ptr::eq(*kept, *row)));
+        let named: Vec<String> = left.map(|row| self.item(row)).collect();
+        let lead = if ruled { &self.texts.raise_more } else { &self.texts.raise_alone };
+        (!named.is_empty()).then(|| format!("{lead}{}", named.join("; ")))
+    }
+
+    /// `agenda._raise_item`.
+    fn item(&self, row: &Shown) -> String {
+        let limit = self.texts.raise_title;
+        let mut title = row.title.clone();
+        if title.chars().count() > limit {
+            title = title.chars().take(limit - 1).chain(['\u{2026}']).collect();
+        }
+        let date = |when: &String| when.chars().take(10).collect::<String>();
+        let days = [(&row.due, "act by "), (&row.ends, "ends ")];
+        let mut days: Vec<(String, &str)> =
+            days.into_iter().filter_map(|(when, words)| Some((date(when.as_ref()?), words))).collect();
+        days.sort_unstable();
+        let two = days.len() == 2 && row.starts.is_none();
+        let next = days.iter().find(|(day, _)| *day >= self.reading.today).or(days.last());
+        let (day, words) = match next {
+            Some((day, words)) => (day.clone(), if two { *words } else { "" }),
+            None => (row.starts.as_ref().map(date).unwrap_or_default(), ""),
+        };
+        format!("{}, {words}{day}", quoted(&title))
     }
 
     /// The rows that the counts hold and the block does not show, and the collections that hold them.

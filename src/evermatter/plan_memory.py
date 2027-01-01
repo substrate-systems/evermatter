@@ -13,6 +13,7 @@ from . import (
     collection_refs,
     operation_entries,
     planning,
+    planning_days,
     record_formats,
     record_governance,
     records,
@@ -349,15 +350,25 @@ def _fitting_item(
     vault_root: Path, manifest: structured_collections.CollectionManifest, item: Mapping[str, Any], body: Any,
     manifest_text: Callable[[], str],
 ) -> tuple[Mapping[str, Any], str | None]:
-    """`planning.without_unfit_state` under the manifest that the add gives its plan (`_with_own_fields`)."""
-    if added := planning.fields_to_add(manifest, item):
-        if _undeclared(manifest, item, added):
+    """`planning.without_unfit_state` for the item whose two days stand where the plan reads them (`planning_days.place`),
+    under the manifest that the add gives its plan (`_with_own_fields`).
+
+    The item comes back with its days as they were sent: `_with_own_fields` places them and tells the person.
+    """
+    try:
+        placed, _ = planning_days.place(manifest, item, None, _owners_day(vault_root))
+    except CollectionError:
+        return item, None  # `_with_own_fields` refuses it, naming both days.
+    if added := planning.fields_to_add(manifest, placed):
+        if _undeclared(manifest, placed, added):
             return item, None
         try:
             _, manifest = _declared(vault_root, manifest, manifest_text(), added)
         except (_LayoutRefused, CollectionError):
             return item, None  # `_with_own_fields` refuses it, naming the fields.
-    return planning.without_unfit_state(vault_root, manifest, item, body=body)
+    kept, left_out = planning.without_unfit_state(vault_root, manifest, placed, body=body)
+    gone = placed.keys() - kept.keys()
+    return {name: value for name, value in item.items() if name not in gone}, left_out
 
 
 def _with_own_fields(
@@ -365,8 +376,9 @@ def _with_own_fields(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """An add or update that sets a date on a plan which lacks Planning's own field for it: add what is missing, then write.
 
-    That is the window pair for a window date, and the deferral with its `follow_up` for a put-off
-    (`planning.fields_to_add`).
+    That is the window pair for a window date, the last day with its `dated` for a thing that ends, and the deferral
+    with its `follow_up` for a put-off (`planning.fields_to_add`). Before that, each of an item's two days goes into the
+    field that the plan reads it from (`planning_days.place`).
 
     The addition is the ordinary guarded `revise`, so its audit event is `plan_revise` and a store collection
     takes it through its own writer. It carries no check of its own, at every capture setting: it runs only for a
@@ -379,27 +391,34 @@ def _with_own_fields(
     edited in place refuses the write, naming the fields.
 
     The second value is what the reply adds to the receipt: the fields that the plan gained, whether its `follow_up`
-    now names one for the day of a put-off, the field for that day that this write missed (`planning.unread_put_off`), and the
-    dates of an item that stand before the day it is put off to (`planning.dates_put_off_past`).
+    now names one for the day of a put-off and its `dated` one for the last day, the field for a put-off that this write
+    missed (`planning.unread_put_off`), and sentences on the item's two days and on a put-off past one (`planning_days`).
     """
-    supplied = values.get("item") if action == "add" else values.get("changes") if action == "update" else None
-    if not isinstance(supplied, Mapping) or not (
-        planning.sets_an_own_field(supplied) or planning.sets_a_day(supplied)
-    ):
+    name = {"add": "item", "update": "changes"}.get(action, "")
+    supplied = values.get(name)
+    if not isinstance(supplied, Mapping) or not planning.sets_a_day(supplied):
         return values, {}
     manifest, text = _current_manifest(vault_root, values.get("collection"), action)
     if refused := planning.deferral_refusal(manifest, supplied):
         raise refused
     unread = planning.unread_put_off(manifest, supplied)
     told: dict[str, Any] = {"put_off_field": unread} if unread else {}
+    day = _owners_day(vault_root)
+    stored = _stored_item(vault_root, manifest, values) if action == "update" else None
+    said: list[str] = []
+    if action == "add" or stored is not None:  # The write itself refuses an item that is not there.
+        supplied, said = planning_days.place(manifest, supplied, stored, day)
+        values = {**values, name: supplied}
+
+    def telling(under: structured_collections.CollectionManifest) -> dict[str, Any]:
+        past = None if unread else planning_days.put_off_past(under, supplied, stored, day)
+        sentences = [*said, *filter(None, (planning_days.both_days(under, supplied, stored, day), past))]
+        return {**told, "days_said": sentences} if sentences else told
+
     added = planning.fields_to_add(manifest, supplied)
-    # A plan that names no field for the day gets `deferred_until` from this write.
-    puts_off = planning.put_off_to(manifest, supplied) is not None or planning.DEFERRED_UNTIL in added.follow_up
-    stored = _stored_item(vault_root, manifest, values) if puts_off and action == "update" else None
     if not added or _undeclared(manifest, supplied, added):
         # Another undeclared field refuses the write anyway; adding these first would leave them behind.
-        told |= planning.dates_put_off_past(manifest, supplied, stored)
-        return values, told
+        return values, telling(manifest)
     planning.require_valid_window(supplied)
     try:
         revised_text, revised_manifest = _declared(vault_root, manifest, text, added)
@@ -411,7 +430,7 @@ def _with_own_fields(
         ) from unable.__cause__
     planning.require_valid_item(
         vault_root, revised_manifest, action, supplied,
-        stored=_stored_item(vault_root, manifest, values) if action == "update" else None, body=values.get("body"),
+        stored=stored, body=values.get("body"),
     )
     guards = plan_memory(vault_root, "validate", collection=values["collection"], manifest_text=revised_text)[
         "lifecycle_guards"
@@ -428,8 +447,16 @@ def _with_own_fields(
         told["added_fields"] = list(added.fields)
     if planning.DEFERRED_UNTIL in added.follow_up:
         told["put_off_declared"] = True
-    told |= planning.dates_put_off_past(revised_manifest, supplied, stored)
-    return values, told
+    if added.dated:
+        told["last_day_declared"] = True
+    return values, telling(revised_manifest)
+
+
+def _owners_day(vault_root: Path) -> Any:
+    """Today in the owner's zone, as the agenda reads it."""
+    from . import agenda
+
+    return agenda.local_day(vault_root, agenda._now())  # noqa: SLF001
 
 
 class _LayoutRefused(Exception):
@@ -449,8 +476,10 @@ def _declared(
     """The plan's manifest text and manifest once ``added`` is declared, parsed in memory; nothing is written."""
     try:
         revised = automatic_collection.with_added_fields(text, added.fields) if added.fields else text
-        if added.follow_up:
-            revised = automatic_collection.with_follow_up(revised, added.follow_up)
+        for key, roles in ((structured_collections.FOLLOW_UP_KEY, added.follow_up),
+                           (structured_collections.DATED_KEY, added.dated)):
+            if roles:
+                revised = automatic_collection.with_roles(revised, key, roles)
     except CollectionError as unable:
         raise _LayoutRefused() from unable
     return revised, structured_collections.parse_manifest_bytes(vault_root, manifest.path, revised.encode("utf-8"))
@@ -604,7 +633,7 @@ def value_refusal(
         manifest: structured_collections.CollectionManifest, manifest_text: Callable[[], str],
     ) -> Mapping[str, Any]:
         """An add's item as the commit takes it (`_with_fitting_state`), so nothing that it leaves out refuses here."""
-        return _fitting_item(root, manifest, sent, arguments.get("body"), manifest_text)[0]
+        return _fitting_item(root, manifest, values, arguments.get("body"), manifest_text)[0]
 
     def decide(
         selector: str, manifest: structured_collections.CollectionManifest,
@@ -615,6 +644,19 @@ def value_refusal(
             planning.require_planning_profile(manifest, action)
             by_declaration = True  # The plan's own fields decide it, before any check of the item (`_with_own_fields`).
             return refused
+        if action != "triage" and any(values.get(day) is not None for day in (planning.WINDOW_END, planning.LAST_DAY)):
+            # As the write does (`_with_own_fields`): each day goes where the plan reads it, and the rest judges that.
+            planning.require_planning_profile(manifest, action)
+            by_item = action == "update" and planning_days.item_decides(manifest, values)
+            stored = _bound_edit(root, selector, writer, manifest, arguments) if by_item else None
+            if by_item and stored is None:
+                return None
+            try:
+                values, _ = planning_days.place(manifest, values, stored, _owners_day(root))
+            except CollectionError as refused:
+                by_declaration = not by_item
+                return refused
+            arguments = {**arguments, "item" if action == "add" else "changes": values}
         if writer is None:
             if (action not in {"add", "update"} or item_id is not None
                     or manifest.storage.strategy == structured_collections.SQLITE_STORAGE
@@ -727,6 +769,21 @@ def _extended_refusal(
     except CollectionError as refused:
         return refused
     return None
+
+
+def _bound_edit(
+    root: Path, selector: str, writer, manifest: structured_collections.CollectionManifest, arguments: Mapping[str, Any],
+) -> Mapping[str, Any] | None:
+    """`_edited_item` of an update by `item_id` too; None for a file, or where the item cannot be read at its version."""
+    if writer is None:
+        return None
+    if (item_id := arguments.get("item_id")) is not None:
+        _, bound = collection_refs.snapshot_row_refusal(root, selector, item_id, profile="planning")
+        if bound is None:
+            return None
+        arguments = {"plan_id": bound["item_key"], **{name: bound[name] for name in (
+            "expected_item_version", "expected_container_hash")}}
+    return _edited_item(writer, manifest, arguments)
 
 
 def _edited_item(
