@@ -20,8 +20,8 @@ by a hash of the day, and names what it could not decide in the part's `gaps`.
 
 Recall also marks up to three dated plan rows with `raise`, out of those whose end or due day is past or in the next
 seven days and that are not put off: the two nearest to today, and one drawn of the others by the hash of the day, so
-that a plan with a task on each day still brings up the rest. The draw takes a past one only when no other is left, or
-a heap of old tasks would drown a thing that is about to end. `raise_rule` says what the agent does with them.
+that a plan with a task on each day still brings up the rest. The draw takes an item that ends first (`_ENDING`: it has
+a day to act by and a last day), then the other coming ones, and a past one only when no other is left. `raise_rule` says what the agent does with them, and the line in `raise` names those that a cut leaves out.
 
 The census (`agenda_census`) reads the same parts through `read`, with part `open` for the open plan items that
 no other part holds, slice by slice up to its own cap.
@@ -88,6 +88,15 @@ RAISE_RULE = ("Name the items marked raise once per conversation, together in on
               "rows, name three items at most, marked ones first. Done or not wanted: set that status. Put off to a "
               "day: write it to deferred_until, or the field the plan's follow_up names for it, and leave the item's "
               "date. \"Not now\" with no day: write nothing.")
+#: How the line in `raise` begins, beside `raise_rule` and without it. Only the end of a beginning holds ": ", so that
+#: `raise_line` can take one off again.
+RAISE_MORE = "Also marked raise, with no room for a row: "
+RAISE_ALONE = ("Tell the person once per conversation, whatever the topic, never in a crisis turn or an autonomous or "
+               "agent-only session: ")
+#: The characters of a title in that line.
+RAISE_TITLE = 60
+#: The line goes when the agenda with it would take more than this many times its reserve, so a small reply keeps room.
+RAISE_LINE_SHARES = RESERVE_SHARE - 1
 #: At most this many plan titles name themselves in `declare`; the rest are counted.
 DECLARE_TITLES = 5
 
@@ -169,9 +178,9 @@ class _Day:
             local = dt.datetime.combine(self.today + dt.timedelta(days=offset), dt.time(), tzinfo=self.zone)
             return local.astimezone(dt.UTC).isoformat(timespec="microseconds")
 
-        return {"d0": self.today.isoformat(), "d1": (self.today + dt.timedelta(days=1)).isoformat(),
-                "d8": (self.today + dt.timedelta(days=HORIZON_DAYS + 1)).isoformat(),
-                "t0": instant(0), "t1": instant(1), "t8": instant(HORIZON_DAYS + 1)}
+        days = {"w": -HORIZON_DAYS, "0": 0, "1": 1, "8": HORIZON_DAYS + 1}
+        return ({f"d{name}": (self.today + dt.timedelta(days=offset)).isoformat() for name, offset in days.items()}
+                | {f"t{name}": instant(offset) for name, offset in days.items()})
 
     def label(self) -> str:
         if self.zone_name:
@@ -184,14 +193,18 @@ class _Day:
             return value
         return dt.datetime.fromisoformat(value).astimezone(self.zone).isoformat(timespec="minutes")
 
-    def near(self, value: str) -> int:
-        """`_near` of a stored instant, by the local day that it falls on."""
+    def day(self, value: str) -> str:
+        """The local day that a stored instant falls on."""
         at = dt.datetime.fromisoformat(value)
         try:
             at = at.astimezone(self.zone)
         except OverflowError:
             pass  # An instant at the edge of the calendar keeps its UTC day.
-        away = (at.date() - self.today).days
+        return at.date().isoformat()
+
+    def near(self, value: str) -> int:
+        """`_near` of a stored instant, by the local day that it falls on."""
+        away = (dt.date.fromisoformat(self.day(value)) - self.today).days
         return 2 * abs(away) + (away < 0)
 
 
@@ -216,7 +229,7 @@ def _between(column: str, kind: str, low: str, high: str) -> str:
     return f"({_from(column, kind, low)} AND {_before(column, kind, high)})"
 
 
-# The bounds are days: 0 is today, 1 tomorrow, 8 the day after the seventh day ahead.
+# The bounds are days: 0 is today, 1 tomorrow, 8 the day after the seventh day ahead, w the seventh day back.
 _STARTS_BY_TODAY = f"(starts IS NOT NULL AND {_before('starts', 'starts_kind', '1')})"
 _FINISHES_FROM_TODAY = _from("finishes", "finishes_kind", "0")
 # A start with no end is on its start day only; it has no finish to cover later days or to have ended.
@@ -281,6 +294,23 @@ def _near(column: str, kind: str) -> str:
 
 _NEAREST = f"MIN({_near('finishes', 'finishes_kind')},{_near('due', 'due_kind')})"
 
+
+def _local(column: str, kind: str) -> str:
+    return f"CASE {kind} WHEN 'date' THEN {column} WHEN 'datetime' THEN evermatter_agenda_day({column}) END"
+
+
+# An item that ends: its end is the day to act by, and its due day, read from another field, the last day. A plan that
+# reads both roles from one field is not in `paired`, or each of its tasks would end.
+_ENDING = ("(collection_id IN (SELECT value FROM json_each(:paired)) AND starts IS NULL AND finishes IS NOT NULL "
+           f"AND due IS NOT NULL AND {_local('due', 'due_kind')}>={_local('finishes', 'finishes_kind')})")
+_LAST_AHEAD = f"(ending AND {_from('due', 'due_kind', '0')})"
+# The two nearest: of equal days an item that ends, as long as its last day has not passed, then the one ahead.
+_BY_NEAREST = f"CAST(near AS INTEGER)/2,NOT {_LAST_AHEAD},near%2,row_id"
+# Whom the draw asks first: what ends in its week, what ends and was not acted on last week, the coming rest, the past.
+_DRAW_GROUP = (f"CASE WHEN ending AND ({_between('finishes', 'finishes_kind', '0', '8')} "
+               f"OR {_between('due', 'due_kind', '0', '8')}) THEN 0 "
+               f"WHEN {_LAST_AHEAD} AND {_between('finishes', 'finishes_kind', 'w', '0')} THEN 1 ELSE 2+near%2 END")
+
 _COLUMNS = "row_id,collection_id,status,starts,starts_kind,finishes,finishes_kind,due,due_kind"
 # Parts 1 to 5, shared by both part expressions so the dated statements and the count can never disagree.
 _DATED_BRANCHES = (f"WHEN {_ON_TODAY} OR {_DEADLINE_TODAY} THEN 1 "
@@ -329,8 +359,10 @@ def _record_pivots(params: dict[str, Any]) -> dict[str, str]:
 #: Each part by the number the part rules give it; the numbers are the agenda's order.
 PART_NAMES = {1: "today", 2: "waiting", 3: "overdue", 4: "next_days", _ENDED_PART: ENDED,
               _AGREED_PART: AGREED_UNDATED, _OPEN_PART: OPEN}
-# A date and a datetime of one day sort together as text; ties fall to the row.
+# A date and a datetime of one day sort together as text; ties fall to the row. Recall sorts an item that ends by its
+# day to act by.
 _ORDER = "COALESCE(starts,due,finishes),row_id"
+_RECALL_ORDER = "COALESCE(starts,CASE WHEN ending THEN finishes END,due,finishes),row_id"
 
 
 # --- reading --------------------------------------------------------------------------------------------------
@@ -362,6 +394,14 @@ class _Row:
     deferral: tuple[Any, Any] | None = None
     #: Whether the agent names this dated plan row unasked.
     raised: bool = False
+    #: Whether it ends (`_ENDING`): it is served with its end as `due` and its due day as `ends`. Only recall asks.
+    ending: bool = False
+
+    def show_dates(self, day: _Day) -> None:
+        """Set the dates that the row is served with."""
+        self.starts, self.ends, self.due = (day.local(*stored) for stored in self.dates)
+        if self.ending:
+            self.ends, self.due = self.due, self.ends
 
 
 @dataclass(frozen=True, slots=True)
@@ -509,10 +549,10 @@ def read(session, vault_root: Path, day: _Day, *, census_cap: int | None = None,
 
 
 def _keep(rows: list[_Row], limit: int) -> list[_Row]:
-    """The rows left when ``limit`` cuts them from the end, a row to raise after every row without a mark."""
+    """The rows left when ``limit`` cuts them from the end: those without a mark, those with one, those that end."""
     kept = list(rows)
     while len(kept) > limit:
-        kept.pop(next((at for at in reversed(range(len(kept))) if not kept[at].raised), -1))
+        kept.pop(min(reversed(range(len(kept))), key=lambda at: kept[at].raised and 1 + kept[at].ending))
     return kept
 
 
@@ -541,8 +581,9 @@ def _draw(day: str, row_id: int) -> bytes:
 
 
 def row_order(row: _Row) -> tuple:
-    """A row's place in the agenda, as `_ORDER` sorts within a part."""
-    return row.part, row.dates[0][0] or row.dates[2][0] or row.dates[1][0] or "", row.row_id
+    """A row's place in the agenda, as `_RECALL_ORDER` sorts within a part, and `_ORDER` where no row is `ending`."""
+    (starts, _), (finishes, _), (due, _) = row.dates
+    return row.part, starts or (row.ending and finishes) or due or finishes or "", row.row_id
 
 
 def _bind(day: _Day, **more: Any) -> dict[str, Any]:
@@ -609,23 +650,28 @@ def _read_plans(session, vault_root: Path, plans: dict[str, Any], reading: Readi
                     reading.unanswered.add(title)
     if not census:
         conn.create_function("evermatter_agenda_draw", 2, _draw, deterministic=True)
-        drawn = {**shared, "draw_day": reading.day.today.isoformat()}
+        conn.create_function("evermatter_agenda_day", 1, reading.day.day, deterministic=True)
+        paired = [collection_id for collection_id, (_, declaration) in plans.items() if declaration.due != declaration.ends]
+        dated = {**shared, "paired": json.dumps(paired)}
+        drawn = {**dated, "draw_day": reading.day.today.isoformat()}
         # Recall reads its capped rows here; the census titles its slices after every count (`_walk`).
         with closing(conn.execute(
-                f"SELECT part,{_COLUMNS} FROM (SELECT {_DATED_PART} AS part,{_COLUMNS} {_PLAN_BASE}) "
-                f"WHERE part BETWEEN 1 AND 4 ORDER BY part,{_ORDER} LIMIT {MAX_ROWS}", shared)) as cursor:
-            reading.rows += [_row(found) for found in cursor.fetchall()]
+                f"SELECT part,{_COLUMNS},ending FROM (SELECT {_DATED_PART} AS part,{_COLUMNS},{_ENDING} AS ending "
+                f"{_PLAN_BASE}) WHERE part BETWEEN 1 AND 4 ORDER BY part,{_RECALL_ORDER} LIMIT {MAX_ROWS}", dated)) as cursor:
+            reading.rows += [_row(found, ending) for *found, ending in cursor.fetchall()]
         # Ranked over every row, not over the ones kept above: a row near its day may stand far down its part.
         conn.create_function("evermatter_agenda_near", 1, reading.day.near, deterministic=True)
         with closing(conn.execute(
-                f"SELECT part,{_COLUMNS} FROM (SELECT *,ROW_NUMBER() OVER (ORDER BY near,row_id)>{RAISED_NEAREST} AS rest "
-                f"FROM (SELECT {_DATED_PART} AS part,{_COLUMNS},{_NEAREST} AS near {_PLAN_BASE} AND NOT {_DEFERRED}) "
-                f"WHERE near<{_FAR} AND part BETWEEN 1 AND 4) ORDER BY rest,CASE WHEN rest THEN near%2 END,"
+                f"SELECT part,{_COLUMNS},ending FROM (SELECT *,"
+                f"ROW_NUMBER() OVER (ORDER BY {_BY_NEAREST})>{RAISED_NEAREST} AS rest "
+                f"FROM (SELECT {_DATED_PART} AS part,{_COLUMNS},{_NEAREST} AS near,{_ENDING} AS ending "
+                f"{_PLAN_BASE} AND NOT {_DEFERRED}) "
+                f"WHERE near<{_FAR} AND part BETWEEN 1 AND 4) ORDER BY rest,CASE WHEN rest THEN {_DRAW_GROUP} END,"
                 f"CASE WHEN rest THEN evermatter_agenda_draw(:draw_day,row_id) END,row_id LIMIT {RAISED_ROWS}",
                 drawn)) as cursor:
             kept = {row.row_id: row for row in reading.rows}
-            for found in cursor.fetchall():
-                row = _row(found)
+            for *found, ending in cursor.fetchall():
+                row = _row(found, ending)
                 if row.row_id not in kept:
                     reading.rows.append(row)
                 kept.get(row.row_id, row).raised = True
@@ -722,10 +768,10 @@ def _read_records(session, records: dict[str, Any], reading: Reading, *, rows: b
             reading.rows += [_row(found) for found in cursor]
 
 
-def _row(found: Sequence[Any]) -> _Row:
+def _row(found: Sequence[Any], ending: Any = False) -> _Row:
     part, row_id, collection_id, status, starts, starts_kind, finishes, finishes_kind, due, due_kind = found
     return _Row(part, collection_id, row_id, status,
-                ((starts, starts_kind), (finishes, finishes_kind), (due, due_kind)))
+                ((starts, starts_kind), (finishes, finishes_kind), (due, due_kind)), ending=bool(ending))
 
 
 def _walk(session, reading: Reading, cap: int, facts) -> None:
@@ -843,10 +889,7 @@ def _title(session, day: _Day, collection_id: str, rows: list[_Row], facts, *, c
         row.label = manifest.title
         row.facts = dict(values) if facts is not None else {}
         row.changed_at = changed_at
-        (starts, starts_kind), (finishes, finishes_kind), (due, due_kind) = row.dates
-        row.starts = day.local(starts, starts_kind)
-        row.ends = day.local(finishes, finishes_kind)
-        row.due = day.local(due, due_kind)
+        row.show_dates(day)
 
 
 # --- the block ------------------------------------------------------------------------------------------------
@@ -896,6 +939,29 @@ def _row_body(row: _Row) -> dict[str, Any]:
     return {name: value for name, value in body.items() if value is not None and value != ""}
 
 
+def raise_line(rows: Sequence[dict[str, Any]], today: str, *, ruled: bool, before: str = "") -> str:
+    """The line of `raise` that names the served ``rows``, and after them what the line ``before`` already names.
+
+    Recall, the fit of a small reply and the prompt hook each cut marked rows, and the reply holds one line for all of
+    them. ``ruled`` says that `raise_rule` rides beside it; without it the line asks the agent itself.
+    """
+    named = [_raise_item(row, today) for row in rows if row.get("title")]
+    if before:
+        named.append(before.partition(": ")[2])
+    return (RAISE_MORE if ruled else RAISE_ALONE) + "; ".join(named) if named else ""
+
+
+def _raise_item(row: dict[str, Any], today: str) -> str:
+    """A row's title and one day: the first of its days that has not passed, else the last. A row with both days says
+    which one it is, since one of them is the day to act by and the other the last day."""
+    title = str(row["title"])
+    title = title if len(title) <= RAISE_TITLE else title[:RAISE_TITLE - 1] + "\N{HORIZONTAL ELLIPSIS}"
+    days = sorted((str(row[name])[:10], words) for name, words in (("due", "act by "), ("ends", "ends ")) if row.get(name))
+    two = len(days) == 2 and not row.get("starts")
+    day, words = next((found for found in days if found[0] >= today), days[-1] if days else (str(row.get("starts"))[:10], ""))
+    return f"{json.dumps(title, ensure_ascii=False)}, {words if two else ''}{day}"
+
+
 def _agreed_body(row: _Row) -> dict[str, Any]:
     """An `agreed_undated` row: its title, plan, status and id, and a passed deferral's day and words."""
     body = {"title": row.title, "in": row.label, "state": row.state, "id": row.id}
@@ -933,7 +999,8 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
 
     The dated parts fit ``cap`` serialized characters first, as if the plans held no follow-up. `agreed_undated` then
     takes the room they leave, and at least its own share (`FOLLOW_UP_TENTHS`), so neither costs the other a row.
-    The marks and `raise_rule` ride on top of both, and go only with the rows that they are for.
+    The marks and `raise_rule` ride on top of both, and go only with the rows that they are for. So does the line that
+    names the marked rows that did not fit, up to `RAISE_LINE_SHARES`.
     """
     def named(reason: str) -> list[str]:
         return [gap.phrase() for gap in reading.gaps if gap.reason == reason]
@@ -942,9 +1009,10 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
         (WARMING, named(WARMING)), (BUSY, named(BUSY)), (UNAVAILABLE, named(UNAVAILABLE)),
         ("no_dates", reading.undated), ("unchecked_statuses", [name for name, _ in reading.statuses])) if found}
     rows = [row for row in reading.rows if row.part < _ENDED_PART]
+    raised = [row for row in rows if row.raised]
     agreed = [row for row in reading.rows if row.part == _AGREED_PART]
     cut: dict[str, Any] = {}
-    shown = {**dict.fromkeys(("names", "zeros", "flag", "day", "plans", "cut_names"), True), "marks": False}
+    shown = {**dict.fromkeys(("names", "zeros", "flag", "day", "plans", "cut_names", "line"), True), "marks": False}
     part_shown = {"part": False, "names": True, "read": True, "declare": True}
 
     def agreed_part() -> dict[str, Any]:
@@ -1021,6 +1089,9 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
         marked = [row for row in rows if row.raised and shown["marks"]]
         if marked:
             block["raise_rule"] = RAISE_RULE
+        if shown["marks"] and shown["line"] and (line := raise_line(
+                [_row_body(row) for row in raised if row not in rows], reading.day.today.isoformat(), ruled=bool(marked))):
+            block["raise"] = line
         for part in PARTS:
             body = [{**_row_body(row), **({"raise": True} if row.raised and marked else {})}
                     for row in rows if PART_NAMES[row.part] == part]
@@ -1086,6 +1157,9 @@ def block_for(reading: Reading, cap: int) -> dict[str, Any] | None:
             block = build()
     if size(block) > limit and agreed:
         agreed.pop()
+        block = build()
+    if "raise" in block and size(block) > cap * RAISE_LINE_SHARES:
+        shown["line"] = False
         block = build()
     return block
 

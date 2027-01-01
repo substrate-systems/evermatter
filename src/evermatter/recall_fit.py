@@ -66,10 +66,11 @@ _LISTS: Mapping[str, tuple[str, ...]] = {
 }
 
 #: The forms of the status, each shorter than the one before and holding its changes too: whole, the agenda without the
-#: dated rows that carry no mark, then without its agreed follow-ups too, then as its counts, and one short sentence each
-#: for summary, limits and next step. A shorter one serves only when it lets the reply hold more of what `_Cutting._held`
-#: counts. The two forms with marked rows exist only for an agenda that marks some: nothing else warns of what ends.
-_WHOLE, _MARKED, _RAISED, _COUNTS, _SHORT = _FORMS = range(5)
+#: dated rows that carry no mark, then without its agreed follow-ups too, then as its counts beside one line that names the
+#: marked rows, then as its counts, and one short sentence each for summary, limits and next step. A shorter one serves
+#: only when it lets the reply hold more of what `_Cutting._held` counts. The three forms with marked rows exist only for an
+#: agenda that marks some: nothing else warns of what ends. The last two keep the line too where room is left.
+_WHOLE, _MARKED, _RAISED, _NAMED, _COUNTS, _SHORT = _FORMS = range(6)
 #: What the agenda keeps as counts. The agreed follow-ups' count leaves with the rule that it may only travel with.
 _AGENDA_COUNTS = ("available", "reason", "day", "counts", "cut", "unchecked")  # nosemgrep: ep-word-set -- closed fields of the agenda block.
 
@@ -175,7 +176,7 @@ def fit(
     best: Fitted | None = None
     held = (0 if work.reached else -1, False, False)
     for form in _FORMS:
-        if form in (_MARKED, _RAISED) and not work.marks:
+        if form in (_MARKED, _RAISED) and not work.marks or form == _NAMED and not work.line:
             continue
         found = work.fitted(form)
         if found is None:
@@ -214,6 +215,7 @@ class _Cutting:
         self.reached = [name for name in named if name in _REACHED and _items(packet[name], name)]
         self.rules = len(_items(packet[_RULES], _RULES)) if _RULES in named else 0
         self.marks = _marks(packet.get("agenda"))
+        self.line = _raise_line(packet.get("agenda"))
         self.leads = "task_context" in self.reached and _items(packet["task_context"], "task_context")[0] != _APPROACHES
         #: Whether the first form of the records above their call shows a row of the title.
         self.row = "records" in self.forms and bool(self.forms["records"][1]["entries"][0].get("rows"))
@@ -257,7 +259,7 @@ class _Cutting:
         never a marked one or the words of the status, and it never stands in for a find.
         """
         reached = [name for name in self.reached if levels[name]]
-        own = bool(self.own and levels["skills"]) and form < (_COUNTS if self.marks else _SHORT) and (
+        own = bool(self.own and levels["skills"]) and form < (_NAMED if self.marks else _COUNTS if self.line else _SHORT) and (
             bool(reached) or not self.reached)
         # The first lead is the block's first item, so any level holds it.
         lead = self.leads and "task_context" in reached
@@ -299,7 +301,10 @@ class _Cutting:
         for index in range(low - 1, -1, -1):
             name = steps[index][0]
             levels[name] = self._raised(levels, name, self._after(steps[:index])[name], form)
-        return self._compose(levels, form), self._held(levels, form)
+        fitted = self._compose(levels, form)
+        if form >= _COUNTS and self.line and self._fits(named := self._compose(levels, form, line=True)):
+            fitted = named
+        return fitted, self._held(levels, form)
 
     def _after(self, steps: list[tuple[str, str]]) -> dict[str, int]:
         levels = dict(self.full)
@@ -323,7 +328,7 @@ class _Cutting:
     def _fits(self, fitted: Fitted) -> bool:
         return text_chars(fitted.reply) <= self.limit
 
-    def _compose(self, levels: Mapping[str, int], form: int) -> Fitted:
+    def _compose(self, levels: Mapping[str, int], form: int, *, line: bool = False) -> Fitted:
         # The text that a rules block explains itself with is not something left out; a rule or the block itself is.
         cut = [name for name in dict.fromkeys(name for name, _ in self.steps) if levels[name] < self._complete(name)]
         trimmed: dict[str, Any] = {}
@@ -332,7 +337,8 @@ class _Cutting:
                 trimmed[name] = value
             elif levels[name]:
                 trimmed[name] = value if levels[name] == self.full[name] else self._at(name, value, levels[name])
-        if form > _WHOLE and (shorter := _agenda_in(trimmed.get("agenda"), form)) is not None:
+        line = self.line if line or form == _NAMED else ""
+        if form > _WHOLE and (shorter := _agenda_in(trimmed.get("agenda"), form, line)) is not None:
             trimmed["agenda"] = shorter
             cut.append("agenda")
         appended = {key: value for key, value in self.appended.items() if not (key == "update_notice" and form == _SHORT)}
@@ -538,16 +544,28 @@ def _marks(block: Any) -> bool:
     return isinstance(block, Mapping) and "raise_rule" in block
 
 
-def _agenda_in(block: Any, form: int) -> dict[str, Any] | None:
-    """The agenda in this form of the status, or None when the form takes nothing from it."""
-    if form >= _COUNTS or not _marks(block):
-        return _agenda_counts(block)
+def _raise_line(block: Any) -> str:
+    """The line that names every marked row of the agenda, and those that the engine cut, where none of them stays."""
+    if not isinstance(block, Mapping):
+        return ""
+    rows = [row for part in agenda.PARTS for row in block.get(part) or () if row.get("raise")]
+    return agenda.raise_line(rows, str(block.get("day") or "")[:10], ruled=False, before=str(block.get("raise") or ""))
+
+
+def _agenda_in(block: Any, form: int, line: str) -> dict[str, Any] | None:
+    """The agenda in this form of the status, or None when the form takes nothing from it. `line` joins its counts."""
+    if form >= _NAMED or not _marks(block):
+        short = _agenda_counts(block)
+        if not line or short is None:
+            return short
+        short["raise"] = line
+        return short if short != dict(block) else None
     dated = {part: [row for row in block[part] if row.get("raise")] for part in agenda.PARTS if isinstance(block.get(part), list)}
     gone = sum(len(block[part]) - len(rows) for part, rows in dated.items())
     if form == _MARKED:
         short = {key: value for key, value in block.items() if key not in dated}
     else:
-        short = {**_agenda_counts(block), "raise_rule": block["raise_rule"]}
+        short = {**_agenda_counts(block), **{key: block[key] for key in ("raise_rule", "raise") if key in block}}
     short.pop("cut", None)
     if cut := {**(block.get("cut") or {}), **({"rows": int((block.get("cut") or {}).get("rows") or 0) + gone} if gone else {})}:
         short["cut"] = cut
@@ -575,7 +593,8 @@ def _agenda_counted(sentence: str, trimmed: Mapping[str, Any]) -> str:
     shows, _, tail = recall_summary._LIMIT_PLANNING_AGENDA.partition("<names>")  # noqa: SLF001
     before, found, rest = sentence.partition(shows)
     names, ended, after = rest.partition(tail)
-    said = _LIMIT_AGENDA_MARKED if _marks(trimmed.get("agenda")) else _LIMIT_AGENDA_COUNTS
+    block = trimmed.get("agenda")
+    said = _LIMIT_AGENDA_MARKED if _marks(block) or isinstance(block, Mapping) and "raise" in block else _LIMIT_AGENDA_COUNTS
     return before + said.replace("<names>", names) + after if found and ended else sentence
 
 

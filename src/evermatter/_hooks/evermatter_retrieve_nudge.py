@@ -3643,6 +3643,37 @@ _AGENDA_AGREED = "agreed_undated"
 #: What each line of the rendered agenda is, so the cut counts row lines only and names follow-ups apart.
 _AGENDA_HEAD, _AGENDA_PART, _AGENDA_MOVE, _AGENDA_FOLLOW, _AGENDA_DATED = "head", "part", "move", "follow-up", "dated"
 _AGENDA_RAISE = "raise"
+#: How the line that names the cut marked items begins, beside the raise rule and without it, and the characters of a
+#: title in it. They mirror `agenda.RAISE_MORE`, `agenda.RAISE_ALONE` and `agenda.RAISE_TITLE`; the same test pins them.
+_AGENDA_RAISE_MORE = "Also marked raise, with no room for a row: "
+_AGENDA_RAISE_ALONE = ("Tell the person once per conversation, whatever the topic, never in a crisis turn or an "
+                       "autonomous or agent-only session: ")
+_AGENDA_RAISE_TITLE = 60
+
+
+def _agenda_marked(block: dict) -> list[tuple[str, dict]]:
+    """The dated rows marked `raise`, each with its part. Those with a day to act by and a last day lead, as a cut takes
+    the last first."""
+    marked = [(name, row) for name in _AGENDA_PARTS for row in block.get(name) or ()
+              if isinstance(row, dict) and row.get("raise")]
+    return sorted(marked, key=lambda named: not (named[1].get("due") and named[1].get("ends") and not named[1].get("starts")))
+
+
+def _agenda_raise_line(rows: list[dict], today: str, before: str, *, ruled: bool) -> str:
+    """One line that names the marked rows that no line shows, then those that the server cut (`agenda.raise_line`)."""
+    named = []
+    for row in rows:
+        title = str(row.get("title") or "")
+        if not title:
+            continue
+        title = title if len(title) <= _AGENDA_RAISE_TITLE else title[:_AGENDA_RAISE_TITLE - 1] + "\N{HORIZONTAL ELLIPSIS}"
+        days = sorted((str(row[name])[:10], words) for name, words in (("due", "act by "), ("ends", "ends ")) if row.get(name))
+        two = len(days) == 2 and not row.get("starts")
+        day, words = next((found for found in days if found[0] >= today), days[-1] if days else (str(row.get("starts"))[:10], ""))
+        named.append(f"{json.dumps(title, ensure_ascii=False)}, {words if two else ''}{day}")
+    if before:
+        named.append(before.partition(": ")[2])
+    return (_AGENDA_RAISE_MORE if ruled else _AGENDA_RAISE_ALONE) + "; ".join(named) if named else ""
 
 
 def _agenda_row_text(row: dict) -> str:
@@ -3759,7 +3790,7 @@ def _agenda_lines(block: dict) -> tuple[list[str], list[str], int]:
     if block.get("available") is False:
         return lines, kinds, 0
     dated = [(name, row) for name in _AGENDA_PARTS for row in block.get(name) or () if isinstance(row, dict)]
-    marked = [named for named in dated if named[1].get("raise")]
+    marked = _agenda_marked(block)
     for name, row in marked + [named for named in dated if not named[1].get("raise")]:
         lines.append(_packet_line(f"agenda {name.replace('_', ' ')}", _agenda_row_text(row), ""))
         kinds.append(_AGENDA_DATED)
@@ -3817,6 +3848,9 @@ def _format_agenda_block(block: object, max_chars: int, follow_up_chars: int = 0
     The server has already cut the block to its reserve; this is the hook's own render ceiling. `move` goes with the
     first follow-up, since a rule for rows the reader cannot see is noise. When no whole line fits, one short line
     still says the agenda holds items.
+
+    One line names the marked items that neither the server's cut nor this one leaves a row. It follows the marked lines
+    and the rule, and the other lines make room for it from the end.
     """
     if not isinstance(block, dict):
         return ""  # no agenda in the packet: a caller that is not the owner, or an older service
@@ -3872,9 +3906,28 @@ def _format_agenda_block(block: object, max_chars: int, follow_up_chars: int = 0
     kept = kept or fit(marker(worst))
     if _AGENDA_FOLLOW not in [kind for _, kind in kept]:
         kept = [(line, kind) for line, kind in kept if kind != _AGENDA_MOVE]
+    marked = {lines[at]: row for at, (_, row) in enumerate(_agenda_marked(block), 1)}
+
+    def text(kept: list[tuple[str, str]], *, named: bool) -> str:
+        if _AGENDA_FOLLOW not in [kind for _, kind in kept]:
+            kept = [(line, kind) for line, kind in kept if kind != _AGENDA_MOVE]
+        kinds_kept = [kind for _, kind in kept]
+        missing = unseen(kinds_kept)
+        shown = [line for line, _ in kept]
+        if named and (line := _agenda_raise_line(
+                [row for line, row in marked.items() if line not in shown], str(block.get("day") or "")[:10],
+                str(block.get("raise") or ""), ruled=_AGENDA_RAISE in kinds_kept)):
+            at = 1 + sum(line in marked for line in shown) + (_AGENDA_RAISE in kinds_kept)
+            shown.insert(at, _packet_line("agenda raise", line, ""))
+        return "\n".join(shown + ([f"- … {missing} not shown."] if missing else []))
+
     if kept:
-        missing = unseen([kind for _, kind in kept])
-        return "\n".join([line for line, _ in kept] + ([f"- … {missing} not shown."] if missing else []))
+        plain = text(kept, named=False)
+        for end in range(len(kept), 0, -1):
+            found = text(kept[:end], named=True)
+            if found == plain or len(found) <= max_chars + follow_up_chars + raise_chars:
+                return found
+        return plain
     heading = _agenda_heading(block, compact=True)
     if worst:
         counted = heading + f" {worst} not shown."
