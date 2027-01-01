@@ -50,6 +50,102 @@ def test_connect_relation_resolution_reaches_the_shared_vocabulary_leaf(
     assert result["proposed_relation"] is None
 
 
+def _lookup(vault: Path) -> dict:
+    return commands.op_connect_memory(
+        vault, operation="resolve-relation", query="one thing polishes another"
+    )
+
+
+def _proposal_evidence(vault: Path) -> dict:
+    reply = commands.op_schema_memory(
+        vault,
+        operation="propose-relation",
+        subject="relations",
+        proposal=_complete_relation_proposal(),
+    )
+    return {**reply["duplicate_evidence"], **reply}
+
+
+def _graph_with_two_invented_words(vault: Path) -> None:
+    """Ten pages of observations and registered relations; two bullets carry an invented word."""
+    from evermatter import epistemic_graph
+
+    notes = vault / "Knowledge Base" / "Notes"
+    notes.mkdir(parents=True, exist_ok=True)
+    for page in range(10):
+        observations = "".join(
+            f"- [fact] Lamp {page} has part {part}. ^lamp-{page}-{part}\n" for part in range(6)
+        )
+        invented = "- polishes_up [[Lamp 9]]\n" if page in (2, 5) else ""
+        (notes / f"lamp-{page}.md").write_text(
+            f"---\ntype: insight\n---\n# Lamp {page}\n\n## Observations\n\n{observations}\n"
+            f"## Relations\n\n- supports [[Lamp {(page + 1) % 10}]]\n{invented}",
+            encoding="utf-8",
+        )
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+
+
+@pytest.mark.parametrize("ask", [_lookup, _proposal_evidence])
+def test_counting_unregistered_words_reads_only_the_rows_that_can_hold_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ask
+) -> None:
+    from evermatter import epistemic_graph
+
+    vault = tmp_path / "vault"
+    _graph_with_two_invented_words(vault)
+    judged: list[str] = []
+    interpret = epistemic_graph.GraphView._interpreted
+
+    def counted(view, row):  # noqa: ANN001, ANN202
+        judged.append(row["raw_relation"])
+        return interpret(view, row)
+
+    monkeypatch.setattr(epistemic_graph.GraphView, "_interpreted", counted)
+
+    reply = ask(vault)
+
+    # Each row that carries the invented word is judged once; no observation or registered link is.
+    assert judged == ["polishes_up", "polishes_up"]
+    assert reply["unregistered_pressure"] == [
+        {
+            "raw_relation": "polishes_up",
+            "registry_status": "unregistered",
+            "count": 2,
+            "examples": [
+                {"path": f"Knowledge Base/Notes/lamp-{page}.md", "anchor": "line-15"}
+                for page in (2, 5)
+            ],
+        }
+    ]
+    assert reply["evidence_availability"] == {
+        "recurrence": {"status": "available", "observations": 1}
+    }
+
+
+@pytest.mark.parametrize("ask", [_lookup, _proposal_evidence])
+def test_a_reply_without_the_counts_says_so_and_keeps_the_registered_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ask
+) -> None:
+    from evermatter import memory_schema
+
+    vault = tmp_path / "vault"
+    _graph_with_two_invented_words(vault)
+    counted = ask(vault)
+    monkeypatch.setattr(memory_schema, "RELATION_COUNTS_SECONDS", 0.0)
+
+    reply = ask(vault)
+
+    assert reply["recurrence_available"] is False
+    recurrence = reply["evidence_availability"]["recurrence"]
+    assert (recurrence["status"], recurrence["reason"]) == ("unavailable", "time_limit")
+    # Unknown is not zero.
+    assert reply["observations"]["total"] is None
+    assert reply["observations"]["omitted"] is None
+    for registered in ("exact_matches", "candidates", "extensions"):
+        assert reply[registered] == counted[registered]
+    assert reply.get("core_vocabulary") == counted.get("core_vocabulary")
+
+
 @pytest.mark.parametrize(
     "arguments, code",
     [

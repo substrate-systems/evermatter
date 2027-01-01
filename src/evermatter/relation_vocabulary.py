@@ -31,10 +31,14 @@ def resolve_relation(
     query: str | None = None,
     requested_relation: str | None = None,
     limit: int = 20,
-    observations: Iterable[Mapping[str, Any]] | Mapping[str, Any] = (),
+    observations: Iterable[Mapping[str, Any]] | Mapping[str, Any] | None = (),
     continuation: str | None = None,
 ) -> dict[str, Any]:
-    """Return bounded vocabulary evidence without choosing a relation for a caller."""
+    """Return bounded vocabulary evidence without choosing a relation for a caller.
+
+    ``observations=None`` says that the unregistered words were not counted: their totals are then
+    null, never 0.
+    """
     if not query and not requested_relation:
         raise ValueError("RELATION_QUERY_REQUIRED: query or requested_relation is required")
     validate_candidate_limit(limit)
@@ -54,7 +58,7 @@ def resolve_relation(
     extensions.sort(key=_candidate_sort_key)
     extension_page = extensions[extension_offset : extension_offset + limit]
     observation_page, observation_total = _observation_page(
-        observations,
+        observations if observations is not None else (),
         limit=limit,
         offset=observation_offset,
     )
@@ -75,7 +79,11 @@ def resolve_relation(
             len(observation_page),
             limit,
             observation_offset,
-        ),
+        )
+        if observations is not None
+        else {
+            "total": None, "returned": 0, "omitted": None, "truncated": None, "continuation": None,
+        },
         "registry": {
             "core_version": registry.core_version,
             "extension_hash": registry.extension_hash,
@@ -112,7 +120,7 @@ def propose_relation(
     behaviours: Iterable[str] | None = None,
     query: str | None = None,
     limit: int = 20,
-    observations: Iterable[Mapping[str, Any]] | Mapping[str, Any] = (),
+    observations: Iterable[Mapping[str, Any]] | Mapping[str, Any] | None = (),
     continuation: str | None = None,
 ) -> dict[str, Any]:
     """Compose a reviewed delta with the resolver's complete duplicate evidence."""

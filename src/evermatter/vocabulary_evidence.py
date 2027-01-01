@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from . import entity_types, relation_vocabulary
@@ -123,7 +123,7 @@ def relation_evidence(
         query=query,
         requested_relation=requested_relation,
         limit=limit,
-        observations=observations if projection_status == "current" else (),
+        observations=observations if projection_status == "current" else None,
         continuation=resolver_continuation,
     )
     continuations = {
@@ -198,6 +198,27 @@ def relation_evidence(
                 "expected_hash and your recorded vocabulary decision."
             ),
         },
+    }
+
+
+def counts_availability(
+    observations: Mapping[str, Any] | None, unavailable: Sequence[str]
+) -> dict[str, Any]:
+    """What a reply says about the vault-wide counts of unregistered words, in plain words too.
+
+    `unavailable` is what `memory_schema.indexed_relation_observations` gave as its reason.
+    """
+    if observations is not None:
+        return {"recurrence": {"status": "available", "observations": observations["total"]}}
+    return {
+        "recurrence": {
+            "status": "unavailable",
+            "reason": unavailable[0] if unavailable else "projection_unavailable",
+            "note": (
+                "Words that pages use but the registry does not define were not counted, so some "
+                "may exist. The registered words in this reply are complete without them."
+            ),
+        }
     }
 
 

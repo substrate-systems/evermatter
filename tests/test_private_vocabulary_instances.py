@@ -189,6 +189,40 @@ def test_an_entity_page_of_two_projects_keeps_its_private_entity_type_in_the_kin
             assert checked.definition.id == "venue", projects
 
 
+def test_a_word_that_one_registry_defines_still_counts_where_another_page_lacks_it(
+    private_instances, vault,
+):
+    from evermatter import commands, epistemic_graph, memory_schema
+    from evermatter.governance.principal import request_scope
+
+    with request_scope(private_instances("full")):
+        inspected = commands.op_schema_memory(
+            vault, "inspect", subject="relations", registry_scope=SCOPE,
+        )
+        saved = commands.op_schema_memory(
+            vault, "save", subject="relations", registry_scope=SCOPE,
+            expected_hash=inspected["content_hash"], why="Register a private relation.",
+            proposal={"upsert": {"vault.brightens": {
+                "parent": "supports", "description": "One lamp brightens another.",
+                "aliases": ["brightens"],
+            }}},
+        )
+        assert saved["valid"], saved
+        notes = vault / "Knowledge Base/Notes"
+        for name, project in (("private-lamp", "project: private-project\n"), ("public-lamp", "")):
+            (notes / f"{name}.md").write_text(
+                f"---\ntype: insight\n{project}---\n# {name}\n\n## Relations\n\n- brightens [[Other lamp]]\n",
+                encoding="utf-8",
+            )
+        epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+
+        counted = memory_schema.indexed_relation_observations(vault, raw_relations=["brightens"])
+
+    assert [(item["raw_relation"], item["count"], item["examples"]) for item in counted["items"]] == [
+        ("brightens", 1, [{"path": "Knowledge Base/Notes/public-lamp.md", "anchor": None}]),
+    ]
+
+
 def test_private_relation_alias_records_the_canonical_promoted_edge(private_instances, vault):
     from evermatter import commands, review_state
     from evermatter.governance.principal import request_scope

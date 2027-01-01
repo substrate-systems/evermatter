@@ -15894,20 +15894,25 @@ def op_connect_memory(
             else None
         )
         registry = admitted or relation_registry_module.load_registry(vault_root)
+        uncounted: list[str] = []
         observations = memory_schema_module.indexed_relation_observations(
             vault_root,
             limit=limit,
             offset=observation_offset,
+            unavailable_out=uncounted,
         )
         result = relation_vocabulary_module.resolve_relation(
             registry,
             query=query,
             requested_relation=requested_relation,
             limit=limit,
-            observations=observations if observations is not None else (),
+            observations=observations,
             continuation=continuation,
         )
         result["recurrence_available"] = observations is not None
+        result["evidence_availability"] = vocabulary_evidence_module.counts_availability(
+            observations, uncounted
+        )
         if not egress_module.caller_restricted(vault_root):
             # No page was looked up for these two, so a restricted caller, whose answer leaves out a withheld page's
             # path and keeps an absent one's, does not get them back.
@@ -17629,12 +17634,14 @@ def op_schema_memory(
             _, observation_offset = relation_vocabulary_module.continuation_offsets(
                 continuation
             )
+            uncounted: list[str] = []
             observations = memory_schema_module.indexed_relation_observations(
                 vault_root,
                 date_from=date_from,
                 date_to=date_to,
                 limit=limit,
                 offset=observation_offset,
+                unavailable_out=uncounted,
             )
             registry = relation_registry_module.load_registry(vault_root)
             result = relation_vocabulary_module.propose_relation(
@@ -17655,7 +17662,7 @@ def op_schema_memory(
                 behaviours=proposal.get("behaviours"),
                 query=proposal.get("query"),
                 limit=limit,
-                observations=observations if observations is not None else (),
+                observations=observations,
                 continuation=continuation,
             )
             # The entity types an endpoint names are vault data, so the vault checks them.
@@ -17672,6 +17679,9 @@ def op_schema_memory(
                 "valid": not result["findings"],
                 "content_hash": result["expected_hash"],
                 "recurrence_available": observations is not None,
+                "evidence_availability": vocabulary_evidence_module.counts_availability(
+                    observations, uncounted
+                ),
                 "date_scope": {"date_from": date_from, "date_to": date_to},
                 **result,
             }
