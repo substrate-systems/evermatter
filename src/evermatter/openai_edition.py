@@ -402,6 +402,8 @@ _PASSAGES: dict[str, tuple[tuple[str, str] | tuple[str, str, bool], ...]] = {  #
          "[Recover a stored original](#recover-a-stored-original) |\n"),
         _whole("| Look at a video's frames |", ""),
         _whole("| Measure a recording's audio |", ""),
+        _whole("| Relay the owner's answer about a recurring unknown voice |", ""),
+        _whole("| Read or extend the names a vault lists for its recordings |", ""),
         ("| `media.status`; `media.process`; `media.retry` after fixing the recorded reason; `media.reprocess` with `language` "
          "when a finished transcript is wrong | These queue work and do not wait for it. Only `media.reprocess` replaces",
          "| `check_progress(of=\"recording\", id=\"<recording>\")`; `transcribe_recording(recording=\"<recording>\", "
@@ -518,6 +520,12 @@ _PASSAGES: dict[str, tuple[tuple[str, str] | tuple[str, str, bool], ...]] = {  #
          "frame of a video, or measures audio: give the person the original with `download_files`. Check processing with "
          "`check_progress(of=\"recording\", id=\"<recording>\")`; `transcribe_recording` with `run=\"retry\"` or `run=\"again\"` "
          "fixes a failed or faulty run."),
+        ("; `inspect_memory(operation=\"schema.inspect\", arguments={\"subject\": \"speech-terms\"})` lists them all. When the "
+         "person gives the spelling of a name their recordings get wrong, add it to that registry as "
+         "[vocabulary](references/vocabulary.md) says: each entry's `label` is the term as spelled.",
+         ". This plugin does not add a name to that list: when the person gives the spelling of a name their recordings get "
+         "wrong, say that another connected app can add it."),
+        _whole("Keeping voice prints of unknown voices is the owner's opt-in at a terminal", ""),
         ("## What videos say about a subject", ""),
         ("## Reading an image exactly", ""),
         ("## Frames at an exact time", ""),

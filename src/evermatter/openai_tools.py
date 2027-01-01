@@ -581,7 +581,7 @@ LEFT_OUT: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-dict -- the close
     "Get the original with download_files.": ("media.video", "media.image", "media.preview", "media.audio"),
     "Only a memory on the person's own computer does it.": (
         "procedures.approve", "procedures.revoke", "procedures.quarantine", "videos.find", "web.read",
-        "faces.status", "faces.set", "faces.name", "faces.delete",
+        "faces.status", "faces.set", "faces.name", "faces.delete", "voice_prints.answer",
     ),
     "This list does not offer it yet. Read the file with query_data_file, then send its rows to add_records.": (
         "records.import",

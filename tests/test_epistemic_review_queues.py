@@ -363,6 +363,7 @@ def test_default_attention_union_is_pinned() -> None:
         "source_identity_conflict",
         "ownership_review",
         "name_drift",
+        "recurring_unknown_voice",
     )
 
 

@@ -71,7 +71,7 @@ where a person can do it. The list leaves these operations out:
   `media.audio`, `media.image`, `media.preview`, `media.video`.
 - Only a memory on the person's own computer does it.
   `faces.delete`, `faces.name`, `faces.set`, `faces.status`, `procedures.approve`,
-  `procedures.quarantine`, `procedures.revoke`, `videos.find`, `web.read`.
+  `procedures.quarantine`, `procedures.revoke`, `videos.find`, `voice_prints.answer`, `web.read`.
 - This list does not offer it yet. Read the file with query_data_file, then send its rows to add_records.
   `records.import`.
 - This list does not offer it. change_collection keeps an overview.

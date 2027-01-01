@@ -158,7 +158,7 @@ def in_time(service: Service, call) -> tuple:
 
 
 def followed(service: Service, rules: Path) -> None:
-    """Wait until the store holds the access file as it is on disk, or holds none, and its rows follow. The watcher takes an
+    """Wait until the store holds the access or schema file as it is on disk, or holds none, and its rows follow. The watcher takes an
     edit up a moment later, and then the worker derives each page again by itself. The engine answers no search and no
     recall during that pass (``registry_behind``). The caller saves nothing, so a pass that waits for a save fails here."""
     path = rules.relative_to(service.root / "vault").as_posix()
@@ -166,7 +166,9 @@ def followed(service: Service, rules: Path) -> None:
     def follows() -> bool:
         there = hashlib.sha256(rules.read_bytes()).hexdigest() if rules.exists() else None
         with closing(sqlite3.connect(f"file:{service.state() / connection.STORE_FILENAME}?mode=ro", uri=True)) as store:
-            held = store.execute("SELECT sha256 FROM store_binaries WHERE path = ?", (path,)).fetchone()
+            # The store keeps the schema folder's files as pages and the access file as a binary.
+            held = store.execute("SELECT sha256 FROM store_binaries WHERE path = ?1 UNION ALL "
+                                 "SELECT sha256 FROM store_pages WHERE path = ?1", (path,)).fetchone()
             revisions = rederive.recorded_revisions(store)
         reflected, changed = revisions[rederive.REGISTRY_REVISION], revisions[rederive.OVERLAY_REVISION]
         return (held and held[0]) == there and int(reflected) >= int(changed or 0)

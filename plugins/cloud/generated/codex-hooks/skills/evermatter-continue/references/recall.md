@@ -32,7 +32,7 @@ Use a rare knob only when its need is clear:
 | A superseded version, such as "what did I used to think" | `search_memory(query="<subject>", options={"prefer_active": false})` |
 | Raw Sources ahead of compiled notes | `options={"prefer_compiled": false}` |
 | One kind of file, or all but one | top-level `file_types`; `options={"exclude_file_types": ["<kind>"]}` |
-| Recordings where one person speaks | `options={"speakers": ["<name>"]}` |
+| Recordings where one person speaks | `options={"speakers": ["<name>"]}`; with a query, each passage holds only that person's lines |
 | Single claims instead of pages | `options={"result_level": "unit"}`, or `"mixed"`; `categories` and `kinds` narrow it |
 | Pages joined by one typed relation | `options={"relations": ["<relation>"]}` |
 | A packed evidence bundle to reason over | `search_memory(query="<question>", deep=true)`; add `options={"graph_enrich": true}` for typed neighbourhoods |
