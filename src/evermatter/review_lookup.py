@@ -6,10 +6,11 @@ here (`note_unread`), so the look-up never calls an item missing that it did not
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,31 @@ INDEXING = Unread("Recently saved pages are still being indexed.")
 @dataclass
 class Lookup:
     unread: Unread | None = None
+    #: The checks that the held review pass did not finish, as far as a read asked for them.
+    unfinished: frozenset[str] = frozenset()
+    #: Which of them the reads run themselves: `only` these, or all with `finish`.
+    only: frozenset[str] = frozenset()
+    finish: bool = False
+    #: The checks that this look-up ran, each with the report it is in, so its next read runs none twice.
+    ran: dict[str, Any] = field(default_factory=dict)
+    #: Whether time ended for a check that this look-up ran. The version that the caller named is then
+    #: still proved when a read shows it, but no miss and no other version is.
+    cut: bool = False
+
+    def read_more(self, shown_by: Callable[[], str | None]) -> bool:
+        """Let the next read run more of the unfinished checks. False when the last read left none out.
+
+        The check that showed the item (`shown_by`) runs first and alone, so that no slow one takes its
+        time. The others then run in one audit, as each audit reads the pages again.
+        """
+        if self.finish or not self.unfinished:
+            return False
+        if not self.only:
+            self.only = self.unfinished & {shown_by()}
+        else:
+            self.only = frozenset()
+        self.finish = not self.only
+        return True
 
 
 _LOOKUP: ContextVar[Lookup | None] = ContextVar("evermatter_review_lookup", default=None)
@@ -38,13 +64,13 @@ def current() -> Lookup | None:
 
 
 @contextmanager
-def lookup() -> Iterator[Lookup]:
+def lookup(*, finish: bool = False) -> Iterator[Lookup]:
     """Read the review surfaces to find one item: nothing read inside records a surfacing.
 
     A decision that names an item by id reads every queue whole to find it. Stamping that read
     would record a first surfacing, and arm a quiet offer, for items nobody was shown.
     """
-    state = Lookup()
+    state = Lookup(finish=finish)
     token = _LOOKUP.set(state)
     try:
         yield state

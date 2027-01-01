@@ -674,6 +674,33 @@ def test_a_cut_of_notes_or_of_a_description_never_shows_a_part_of_an_address():
     assert commands._notes_beside_window("## Extracted text\n\nwords\n", 0) == {}
     # A text without a break is cut at the limit, and one with a break right there keeps its last word.
     assert [preserve.cut_between_words(text, 4) for text in ("abcdefgh", "ab cdefgh", "abcd efgh")] == ["abcd", "ab", "abcd"]
+    # Japanese has no spaces, so a long paragraph was left out whole. An address in it still counts as one word.
+    assert preserve.cut_between_words("Tides. " + "潮の満ち引き" * 9, 30) == "Tides. " + ("潮の満ち引き" * 9)[:23]
+    assert preserve.cut_between_words("詳細はhttps://tides.example/潮/1234です", 28) == "詳細は"
+    assert [preserve.whole_words(text, 4) for text in ("abcdefgh", "приливы", "潮のabcdefgh")] == ["", "", "潮の"]
+    # Thai has no spaces either, and Korean has them.
+    assert preserve.cut_between_words("Tides. " + "น้ำขึ้นน้ำลง" * 9, 30) == "Tides. " + ("น้ำขึ้นน้ำลง" * 9)[:23]
+    assert preserve.whole_words("바다의 조수는 달이", 6) == "바다의"
+    # A cut inside a number would show another number.
+    assert preserve.cut_between_words("Price １５０００円", 9) == "Price"
+    assert preserve.cut_between_words("ราคา ๑๕๐๐๐ บาท", 8) == "ราคา"
+    assert preserve.whole_words("Info 価格は1万5000円です", 12) == "Info 価格は"
+    assert preserve.whole_words("Info 二〇二六年の春", 8) == "Info"
+    # An address needs no scheme, and its name may be in the script too. A cut before it keeps the words there.
+    assert preserve.whole_words("See ja.example.org/wiki/東京都です", 26) == "See"
+    assert preserve.whole_words("詳細は例えば.example/潮", 5) == ""
+    assert preserve.whole_words("潮の満ち引きはtides.example", 5) == "潮の満ち引"
+    # A sentence ends an address, so one near the start does not take the rest of the text with it.
+    after = "公式はhttps://tides.example/をご覧ください。" + "潮の満ち引き" * 50
+    assert preserve.whole_words(after, 200) == after[:200]
+    # The cut does not go back over a full stop, into an address, a number or a word that ends there.
+    ended = "See ja.example.org/wiki/東京タワー。登録/高評価をお願いします"
+    stop = ended.index("。") + 1
+    assert {preserve.whole_words(ended, most) for most in range(stop, len(ended))} == {ended[:stop]}
+    assert {preserve.whole_words(ended, most) for most in range(5, stop)} == {"See"}
+    # A mark stays with its letter.
+    assert preserve.whole_words("น้ำขึ้น", 1) == preserve.whole_words("น้ำขึ้น", 2) == ""
+    assert preserve.whole_words("潮か\u3099満ちる", 2) == "潮"
 
 
 def test_a_failed_read_leaves_the_record_of_an_open_comments_job_open(saves, video, monkeypatch):

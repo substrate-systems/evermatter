@@ -6270,8 +6270,9 @@ def test_a_committed_active_add_without_the_parent_its_kind_requires_is_refused_
         service, monkeypatch):
     """Defect (2026-12-18): a committed, active item of a kind that takes a parent, sent with no parent while another
     save was open, came back "Queued, not saved yet" and failed at its replay with INVALID_PLAN_RELATION. The kind's
-    parent rule and the add's own values decide that, so it is refused at once; the same add that names a parent
-    still queues, because a save already open may create that parent."""
+    parent rule and the add's own values decide that, so it is refused at once, and so is a parent that is
+    not spelled as a reference; the same add that refers to a parent still queues, because a save already open may
+    create that parent."""
     from evermatter import write_intake
 
     root = service.root
@@ -6282,6 +6283,8 @@ def test_a_committed_active_add_without_the_parent_its_kind_requires_is_refused_
     with pytest.raises(OpError) as direct:
         call(root, "plan_memory", **add)
     assert direct.value.code == "INVALID_PLAN_RELATION"
+    with pytest.raises(OpError, match="parent must be a Planning reference") as by_name:
+        call(root, "plan_memory", **{**add, "item": {**add["item"], "parent": "platform"}})
     try:
         with _store_thread_held_with_intake_on(service, monkeypatch):
             first = _busy_call(root, "plan_memory", "principal:session-a", action="add", collection=RELEASE_PLAN,
@@ -6293,8 +6296,11 @@ def test_a_committed_active_add_without_the_parent_its_kind_requires_is_refused_
             assert "takes an active parent of kind" in refused.value.message
             assert [item["ref"] for item in _queue_listing(root)] == [first["queued_write"]["ref"]]
 
+            with pytest.raises(OpError) as misspelled:
+                _busy_call(root, "plan_memory", "principal:session-b", **{**add, "item": {**add["item"], "parent": "platform"}})
+            assert (misspelled.value.code, misspelled.value.message) == (by_name.value.code, by_name.value.message)
             named = _busy_call(root, "plan_memory", "principal:session-b",
-                               **{**add, "item": {**add["item"], "parent": "platform"}})
+                               **{**add, "item": {**add["item"], "parent": f"evermatter://plan/{RELEASE_PLAN_ID}/{uuid.uuid4()}"}})
             assert named["state"] == "queued"
     finally:
         write_intake.stop(root)

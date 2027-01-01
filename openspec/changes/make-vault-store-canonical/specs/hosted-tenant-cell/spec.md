@@ -50,7 +50,7 @@ Every cell process that writes the vault store SHALL run an embedded writer-leas
 
 ### Requirement: The controller authorizes first creation on a new claim
 
-With store creation enabled, cellctl SHALL record first provisioning durably before applying a claim and bind that record to the claim UID before starting a pod. Only cell-init SHALL receive the optional `store-create` Secret key as `EVERMATTER_CLOUD_STORE_CREATE=1` during that first initialization. A completed init, service history, a restore or a replacement volume SHALL NOT authorize creation. With no configured creation images, existing installations retain their startup behaviour.
+With store creation enabled, cellctl SHALL record first provisioning durably before applying a claim and bind that record to the claim UID before starting a pod. Only cell-init SHALL receive the optional `store-create` Secret key as `EVERMATTER_CLOUD_STORE_CREATE=1` during that first initialization. A completed init, service history, a restore or a replacement volume SHALL NOT authorize creation. With store creation off, existing installations retain their startup behaviour.
 
 #### Scenario: An interrupted first start resumes on the same claim
 
@@ -60,20 +60,35 @@ With store creation enabled, cellctl SHALL record first provisioning durably bef
 
 #### Scenario: The rollout is paused
 
-- **WHEN** the selected initial image, including a pin or paused rollout fallback, is outside the configured set of store-capable digests
+- **WHEN** creation is enabled for a set of digests only, and the selected initial image, including a pin or paused rollout fallback, is outside that set
 - **THEN** the cell waits without starting that image
 
 #### Scenario: The operator turns creation off while a new cell waits
 
-- **WHEN** the operator names no creation image any more and no pod of a new cell has started
+- **WHEN** the operator turns store creation off, for every image and for each named one, and no pod of a new cell has started
 - **THEN** cellctl ends that cell's creation record and starts it on files
-- **AND** an image named later grants that cell nothing
+- **AND** creation enabled again later grants that cell nothing
 
 #### Scenario: A new cell comes up on files despite its grant
 
 - **WHEN** a new cell completes its first initialization with a creation grant and its readiness reports file mode, or no mode
 - **THEN** cellctl does not call the cell ready, and the row reports `STORE_CREATION_WRONG_MODE`, or `STORE_CREATION_UNCONFIRMED` until a mode is read
-- **AND** the cell becomes ready when it reports a store, or when the operator names no creation image any more
+- **AND** the cell becomes ready when it reports a store, or when the operator turns store creation off
+
+### Requirement: The operator enables store creation for named images or for every image
+
+Store creation SHALL be off by default. The operator SHALL be able to enable it for a set of image digests, or for every image that cellctl starts a new cell on. Each choice SHALL require the store backup checks.
+
+#### Scenario: A release changes the fleet image
+
+- **WHEN** creation is enabled for every image and a release sets a fleet image that no list names
+- **THEN** a new cell gets its creation grant on that image without an operator's change
+- **AND** a cell that was used before gets no grant
+
+#### Scenario: Creation is enabled without the backup checks
+
+- **WHEN** the operator enables creation for a digest or for every image while the store backup checks are off
+- **THEN** the chart and cellctl refuse the configuration
 
 ### Requirement: A new cell can start in the store
 

@@ -480,7 +480,7 @@ It then runs one point lookup on the intake's target index (target collection, t
 
 The reason given for a change of a row or a statement belongs to that change. When the target already holds all that the call asked for, nothing changes, so no reply counts the reason as omitted. A kept row stays listed when a later save lands with another reason.
 
-The later save must give the same names with equal JSON values on the same target. Types, capitals and list order count. A parameter that a call leaves out counts as its default. This includes the recap subject, even when its lookup key folds case. Only fields of a table row may be added, and how a new collection starts. `write_intake_carried.carries` checks the calls. An identical resend or claim uses its existing identity. A page renamed between identical calls can change what that name points to. Repair of that case is deferred.
+The later save must give the same names with equal JSON values on the same target. Types, capitals and list order count. A parameter that a call leaves out counts as its default. This includes the recap subject, even when its lookup key folds case. Fields of a table row may be added, and how a new collection starts. A save that makes a new page or file may also add arguments, such as the summary that the refusal asked for, because it still holds all that the refused one gave. It may not add a content (a text, `passages`, `files` or `adoption`), because the refused call can have left its content to the server, as the text behind a link. `write_intake_carried.carries` checks the calls. An identical resend or claim uses its existing identity. A page renamed between identical calls can change what that name points to. Repair of that case is deferred.
 
 Only one value named by the refusal may change. The row records those names from the error's fields. A place, switch, or whole object cannot change. A list keeps its length and order. A field name alone cannot identify which object in a list holds the refused value. The old value can be a plain number, one ISO date or one run of letters. Other text keeps the same non-empty lines in order. Each line can gain a bullet, a label or link brackets. Long text still needs exact equality past the comparison bound.
 
@@ -498,6 +498,7 @@ An earlier form of this rule recognised some rewordings: a date moved into the t
 - The retry corrected two values, more than one entry of a list, or a value that the refusal did not name.
 - A list has another length, or a batch of edits was sent as separate edits, or the other way round.
 - The place, the title or the address was corrected in a new save and not by the redeem.
+- A new page or Source was refused without any content, and the retry brought it.
 
 An add with `new_collection` that was refused before its collection existed has as its target the title and the values of the natural key that it declares, because no collection id exists yet. An add with another natural-key value does not supersede it. With no such key it has no target. An add that names a collection which does not exist is found by that name and its whole item, once the same item lands under the same name. Where the later add names the collection by its path or id, the row stays. A recap that names no episode has its subject as its target.
 
