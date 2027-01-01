@@ -744,6 +744,8 @@ def _recover_from_trash_local(
             watcher_outcome = index_sync.IndexComponentOutcome(
                 "watcher", "completed", "self_write_registered"
             )
+        # A restricted recovery settles only on finished index work, so its recording is cut in this call.
+        defer = None if lifecycle_operation is None else False
         try:
             restored_states = {
                 path.relative_to(vault_root).as_posix(): semantic_states[
@@ -757,9 +759,10 @@ def _recover_from_trash_local(
                     vault_root,
                     restored_markdown,
                     semantic_states=restored_states,
+                    defer_semantic=defer,
                 )
             else:
-                report = index_sync.upsert_after_write(vault_root, restored_markdown)
+                report = index_sync.upsert_after_write(vault_root, restored_markdown, defer_semantic=defer)
         except Exception:  # noqa: BLE001 - restore remains authoritative
             log.exception("restored index refresh failed for %s", restore_rel)
             try:

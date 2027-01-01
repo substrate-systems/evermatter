@@ -3632,6 +3632,28 @@ def test_scene_enabled_video_recovery_finalizes_after_exact_scene_rebuild(
     assert lifecycle.is_tombstoned(vault, rel) is False
 
 
+def test_a_restricted_recording_is_cut_in_its_recovery_and_opens_again(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: the recovery queued the topic cut, and a queued part is unfinished, so the page stayed hidden."""
+    from test_semantic_segments import _stored_recording
+
+    from evermatter import file_watcher
+    from evermatter.governance import lifecycle
+
+    page, cuts = _stored_recording(vault, monkeypatch)
+    monkeypatch.setattr(file_watcher, "reconciling", lambda _vault: True)
+    rel = page.relative_to(vault).as_posix()
+    _write_restricting_policy(vault, "Evidence/demo.mp4.md")
+    with library_scope():
+        deleted = delete_file.delete_file(vault, path=rel, confirm=True)
+        cuts.clear()
+        recover_from_trash.recover_from_trash(vault, trash_path=deleted.trash_path)
+
+    assert len(cuts) == 1
+    assert lifecycle.is_tombstoned(vault, rel) is False
+
+
 def test_a_video_saved_without_scene_pictures_recovers_when_they_are_on(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

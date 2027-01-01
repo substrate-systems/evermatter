@@ -43,4 +43,4 @@ Scene detection and frame persistence SHALL run on a personal server unless `EVE
 
 - **WHEN** a server starts with the new default and a saved video is already in the picture index
 - **THEN** the video is not processed again
-- **AND** its recovery from Trash does not wait for pictures
+- **AND** its recovery from Trash does not wait for scene pictures

@@ -28,6 +28,7 @@ Semantic segments SHALL be on for a personal server unless `EVERMATTER_SEMANTIC_
 
 - **WHEN** a call edits, moves or recovers the page of a timed recording, and a background pass runs in the service
 - **THEN** the call answers without the topic cut, and the background pass makes it
+- **AND** a recovery in a restricted folder makes the cut in the call, because the page stays hidden until its index work is finished
 
 #### Scenario: A vault moves into the store
 
