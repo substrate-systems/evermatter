@@ -210,7 +210,7 @@ def migration_plan(vault_root: Path) -> dict:
 def _settings_name_another_vault(root: Path) -> bool:
     """Whether this process's environment, and so its lease settings, is another vault's."""
     named = os.environ.get("EVERMATTER_VAULT_PATH", "").strip()
-    if not named:
+    if not named or embedded_lease.brings_own_settings(root):
         return False
     path = Path(named).expanduser()
     try:

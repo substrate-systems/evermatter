@@ -28,12 +28,13 @@ from test_setup_wizard import Recorder, _setup
 
 from evermatter import __main__ as cli
 from evermatter import adoption_run, embedded_lease, state_paths, writer_lease
+from evermatter.cli_ops import OpError
 from evermatter.collection_store import capability
 from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.governance.principal import library_scope
 from evermatter.init import init_vault
 from evermatter.lease_coordinator import start_embedded
-from evermatter.vault_store import availability, mode
+from evermatter.vault_store import availability, default_migration, mode
 
 OPERATOR = "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN"
 # Creating a store vault commits its schema step by step, which a busy disk makes slow.
@@ -398,6 +399,31 @@ def test_a_vault_without_a_fence_of_its_own_embeds_nothing(clean):
     assert not embedded_lease.shares_lease()
 
 
+def test_the_owners_commands_find_the_coordinator_of_the_vault_that_they_name(clean, tmp_path, monkeypatch, capsys):
+    """Defect: on such a vault the export preview always refused, `lease status` said that nothing is configured, and
+    a move under another vault's path asked for a lease id that the person never had."""
+    _new_vault(clean)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(clean))
+
+    assert cli._collections_main(["export", "--dry-run", "--vault", str(clean)]) == 0
+    assert '"verdict": "exportable"' in capsys.readouterr().out
+    embedded_lease.reset_local_for_tests()
+    assert cli._lease_main(["status"]) == 0
+    assert "coordinator_healthy: True" in capsys.readouterr().out
+    embedded_lease.reset_local_for_tests()
+    assert cli._lease_main(["release", "--yes"]) == 1
+    assert "of its own" in capsys.readouterr().err
+
+    other = tmp_path / "other"
+    _new_vault(other)
+    default_migration.require_own_settings(other.resolve())
+    # A configured coordinator serves the vault that the path names, so there the refusal stays.
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:9")
+    with pytest.raises(OpError) as refused:
+        default_migration.require_own_settings(other.resolve())
+    assert refused.value.code == default_migration.SETTINGS_OF_ANOTHER_VAULT
+
+
 def test_a_lease_database_that_serves_several_vaults_answers_for_the_right_one(clean, monkeypatch):
     """Defect: an owner who ran one coordinator over this database for a second vault, as the deployment guide
     allows, could open neither: every process refused a database with more than one fence."""
@@ -521,10 +547,27 @@ def test_a_failed_move_to_the_store_leaves_a_usable_vault_on_files_and_says_so(c
 
     assert cli._init_main(["--vault", str(clean)]) == 0
 
-    assert "file mode and ready to use. It is not in store mode because: VAULT_STORE_VERIFY_FAILED: a page differs" \
-        in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert "file mode and ready to use. It is not in store mode because: VAULT_STORE_VERIFY_FAILED: a page differs" in said
+    assert f"evermatter store-mode migrate --apply --why 'finish the setup' --vault {clean}" in said
     assert mode.state(clean) == mode.FILE_MODE
     availability.require_servable(clean)
+
+
+def test_a_move_to_the_store_that_one_slow_request_ended_is_tried_once_more(clean, monkeypatch, capsys):
+    """Defect: on a busy disk one request of the lease took too long, and the new vault stayed in files for good."""
+    fence, calls = writer_lease.LeaseCoordinatorClient.transition_collection_store_fence, []
+
+    def slow_once(self, *args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            raise OpError("WRITER_COORDINATOR_UNAVAILABLE", "timed out")
+        return fence(self, *args, **kwargs)
+
+    monkeypatch.setattr(writer_lease.LeaseCoordinatorClient, "transition_collection_store_fence", slow_once)
+    assert cli._init_main(["--vault", str(clean)]) == 0
+    assert "file mode" not in capsys.readouterr().out and len(calls) > 1
+    assert mode.store_mode_active(clean)
 
 
 @pytest.mark.parametrize("left", ["nothing", "an empty folder"])

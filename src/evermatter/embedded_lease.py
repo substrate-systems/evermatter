@@ -228,7 +228,7 @@ def wait_for_predecessor(config: writer_lease.LeaseConfig) -> None:
             return
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            log.warning("cell lease: another process still holds the writer lease after one TTL")
+            log.warning("embedded lease: another process still holds the writer lease after one TTL")
             return
         time.sleep(min(remaining, max(0.05, record.expires_at - now)))
 
@@ -415,6 +415,14 @@ def require_free_for_new_vault(vault_root: Path) -> None:
             "If you moved or renamed that vault's folder, open it in its new place first with "
             "`EVERMATTER_VAULT_PATH=NEW_FOLDER evermatter read_memory index.md`, and then create this one. Otherwise "
             f"choose another folder for the new vault, or first move {database.parent} away, which holds those pages.")
+
+
+def brings_own_settings(vault_root: Path) -> bool:
+    """Whether this process saves ``vault_root`` under the vault's own coordinator, whatever vault its environment names."""
+    database = database_path(vault_root)
+    if _LOCAL is not None:
+        return _LOCAL.database == database
+    return not _names_a_coordinator() and _may_embed_local() and own_vault(database) is not None
 
 
 def unfinished_move(vault_root: Path) -> str | None:

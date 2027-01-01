@@ -355,7 +355,10 @@ def holds():
     return {"holds": found}
 
 def fence():
-    embedded_lease = __import__(name + ".embedded_lease", fromlist=["x"])
+    try:
+        embedded_lease = __import__(name + ".embedded_lease", fromlist=["x"])
+    except ImportError:  # an image up to 0.267.0
+        embedded_lease = __import__(name + ".cell_lease", fromlist=["x"])
     cloud_cell = __import__(name + ".cloud_cell", fromlist=["x"])
     authority = __import__(name + ".collection_store.authority", fromlist=["x"])
     coordinator = __import__(name + ".lease_coordinator", fromlist=["x"])

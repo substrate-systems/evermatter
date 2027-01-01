@@ -33,7 +33,11 @@ from .store_measure_docker import Arm, Docker, Volumes, run_wrapped, translate
 WRITER = """
 import json, sqlite3
 from pathlib import Path
-from evermatter import embedded_lease, cloud_cell
+from evermatter import cloud_cell
+try:
+    from evermatter import embedded_lease
+except ImportError:  # an image up to 0.267.0
+    from evermatter import cell_lease as embedded_lease
 from evermatter.collection_store import authority
 root = Path('/data/vault')
 marker = authority.parse_marker(root, authority.read_marker(root))

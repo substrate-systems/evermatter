@@ -1379,7 +1379,6 @@ def _no_operator_credential(root, monkeypatch):
 
 
 @pytest.mark.parametrize(("prepare", "named"), [
-    (_no_lease, "EVERMATTER_WRITER_LEASE_URL"),
     (_no_operator_credential, "operator credential"),
     (_unsupported_platform, "platform"),
 ])

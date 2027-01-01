@@ -10,9 +10,11 @@ contract (placeholder projects/paths); adapt `project-keys.yaml` to your own.
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 
 from . import indexes, layout, note_types, obsidian_links
@@ -34,6 +36,8 @@ from .vault import (
     render_wikilinks_for_vault,
     shipped_schema_target,
 )
+
+log = logging.getLogger(__name__)
 
 _SCAFFOLD = Path(__file__).parent / "_scaffold"
 
@@ -612,10 +616,17 @@ def init_vault(
                     report["store_mode"] = False
                     report["store_mode_reason"] = refusal
                     return report
+                move = partial(default_migration.migrate_new_vault, vault_root,
+                               why="initializing this vault in store mode")
                 try:
-                    migration = default_migration.migrate_new_vault(
-                        vault_root, why="initializing this vault in store mode"
-                    )
+                    try:
+                        migration = move()
+                    except Exception:  # noqa: BLE001 - the second attempt decides
+                        if not own_coordinator:
+                            raise
+                        # A busy disk can use up the time of one request. The move goes on where it ended.
+                        log.warning("the new vault's move to the store did not finish, trying once more", exc_info=True)
+                        migration = move()
                 except Exception as error:  # noqa: BLE001 - the vault exists and works on files; the report says why
                     from .vault_store import mode
 
@@ -639,8 +650,11 @@ def file_mode_note(report: dict) -> str | None:
     """The sentence of ``evermatter init`` that says why a new vault is on files, or None for one in the store."""
     if report.get("store_mode") is not False:
         return None
-    return ("This vault is in file mode and ready to use. It is not in store mode because: "
-            + report["store_mode_reason"])
+    from . import embedded_lease
+
+    return " ".join(filter(None, (
+        "This vault is in file mode and ready to use. It is not in store mode because:", report["store_mode_reason"],
+        embedded_lease.unfinished_move(Path(report["vault"])))))
 
 
 def reclaim_legacy_shipped_schema(vault_root: Path, *, apply: bool = False) -> dict:

@@ -1096,6 +1096,9 @@ def export_route(vault_root, *, plan_id=None, why=None, retire_local=False, aban
     if plan_id is None:
         if abandon:
             raise ValueError("abandoning an export needs its plan_id")
+        from .. import embedded_lease
+
+        embedded_lease.embed_local(root)  # the preview asks the coordinator, without the lease
         return export.preview(root)
     from .runtime import served
 

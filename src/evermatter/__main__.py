@@ -3622,7 +3622,7 @@ def _lease_main(argv: list[str]) -> int:
 
     args = parser.parse_args(argv)
 
-    from . import writer_lease
+    from . import embedded_lease, writer_lease
 
     try:
         config = writer_lease.LeaseConfig.from_env()
@@ -3630,6 +3630,15 @@ def _lease_main(argv: list[str]) -> int:
         # from_env refuses settings only through ValueError, and its message starts with the code.
         _lease_print_error(str(exc), as_json=args.json)
         return 1
+    vault = os.environ.get("EVERMATTER_VAULT_PATH", "").strip()
+    if not config.enabled and vault and embedded_lease.brings_own_settings(Path(vault)):
+        if args.command != "status":
+            _lease_print_error(
+                "this vault has a lease coordinator of its own, and each process hands its lease back when it ends. "
+                "Only `evermatter lease status` applies to it.", as_json=args.json)
+            return 1
+        embedded_lease.embed_local(Path(vault))
+        config = writer_lease.LeaseConfig.from_env()
     if not config.enabled:
         _lease_print_error(
             "writer-lease coordination is not configured (EVERMATTER_WRITER_LEASE_URL unset).",
@@ -4339,9 +4348,8 @@ def _init_main(argv: list[str]) -> int:
     if reason is not None and unfinished:
         print(f"  The pages are still in files. The move reported: {reason}")
     elif reason is not None:
-        print("  This vault is in "
-              + ("store mode and ready to use. The move reported: " if report["store_mode"]
-                 else "file mode and ready to use. It is not in store mode because: ") + reason)
+        print("  " + (init_module.file_mode_note(report)
+                      or f"This vault is in store mode and ready to use. The move reported: {reason}"))
     if unfinished:
         print(f"  {unfinished}")
     print("Next:")
