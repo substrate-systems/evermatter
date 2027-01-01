@@ -396,7 +396,7 @@ def _close(root: Path) -> None:
 def test_a_closed_page_beside_an_open_one_is_not_named(bound, monkeypatch, who, state) -> None:
     """A profile that is named only lists its pages unread, so no read of a page can leave the closed one out."""
     _profile(bound, "cooking", ["cooking"], _lines([f"{at} " + "slow " * 95 for at in range(12)]))
-    _profile(bound, "games", ["games"], _lines([f"{at} " + "table " * 90 for at in range(6)]))
+    _profile(bound, "games", ["games"], _lines([f"{at} " + "table " * 90 for at in range(60)]))
     _close(bound)
     _refresh(bound)
     absent = _ask(bound, ATLAS, HARBOR, who=who)
@@ -494,6 +494,17 @@ def test_the_newest_line_of_a_long_profile_comes_and_only_the_longest_are_cut(bo
     assert all(text.endswith("Keep the lid on the pot. …") for text in (second, third))
     assert (entry["live"], entry["omitted"], entry["shortened"]) == (4, 0, 2)
     assert [bool(line.get("shortened")) for line in entry["lines"]] == [False, True, True, False]
+
+
+def test_a_line_that_is_cut_short_keeps_the_exception_at_its_end(bound) -> None:
+    rule = "Never ship on a Friday. " + "The week needs a quiet end. " * 200
+    _profile(bound, "cooking", ["cooking"], _lines([rule + "(except a security fix)", rule + "#weekday"]))
+    _refresh(bound)
+
+    first, second = _texts(_entry(_ask(bound, ATLAS), "cooking"))
+
+    assert first.startswith("Never ship on a Friday.") and first.endswith("quiet end. … (except a security fix)")
+    assert second.startswith("Never ship on a Friday.") and second.endswith("quiet end. … #weekday")
 
 
 def test_a_profile_of_too_many_lines_loses_its_end_and_counts_it(bound) -> None:

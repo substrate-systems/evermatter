@@ -508,6 +508,9 @@ SESSION_TEXT_REST_CHARS = 700
 #: The shortest that a long line is cut to. Below it a line says too little, so a further profile is only named.
 SESSION_LINE_MIN_CHARS = 160
 SHORTENED_MARK = " …"
+#: The part at the end of a line that holds its tags and its `(context)`, such as the exception of a rule. A line that
+#: is cut keeps it unless it takes more than half of the room, as a long quotation does.
+_CLOSING_PART = re.compile(r"(?:\s+(?:#[^\s#]+|\([^()]*(?:\([^()]*\)[^()]*)*\)))+$")
 _SENTENCE_END = re.compile(r"[.!?;](?=\s)|[。！？；]")
 #: How long a session start may look for lines that another page replaced. It happens once, so it may take longer than
 #: a recall's own lookup (`unit_corrections.REPLACEMENT_SECONDS`).
@@ -559,7 +562,10 @@ def _common_limit(costs: Sequence[int], room: int) -> int | None:
 
 
 def _shortened(label: str, line: dict[str, Any], limit: int | None) -> dict[str, Any]:
-    """`line` with its text cut to print at most `limit` characters, at the end of a sentence or else of a word."""
+    """`line` with its text cut to print at most `limit` characters, at the end of a sentence or else of a word.
+
+    What is left out is its middle or its end: see `_CLOSING_PART`.
+    """
     cost = _printed_chars(label, line)
     if limit is None or cost <= limit:
         return line
@@ -567,11 +573,14 @@ def _shortened(label: str, line: dict[str, Any], limit: int | None) -> dict[str,
     room = len(text) - (cost - limit) - len(SHORTENED_MARK)
     if room <= 0:
         return line
+    closing = _CLOSING_PART.search(text[-(room // 2) :]) if room > 1 else None
+    kept = closing.group() if closing else ""
+    room -= len(kept)
     head = text[: room + 1]
     ends = [match.end() for match in _SENTENCE_END.finditer(head)]
     # A sentence that ends in the first half would drop more than the room asks for.
     cut = ends[-1] if ends and ends[-1] * 2 >= room else head.rfind(" ")
-    return {**line, "text": text[: cut if cut > 0 else room].rstrip() + SHORTENED_MARK, "shortened": True}
+    return {**line, "text": text[: cut if cut > 0 else room].rstrip() + SHORTENED_MARK + kept, "shortened": True}
 
 
 def compile_session_profile(
