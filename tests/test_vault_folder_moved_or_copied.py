@@ -257,8 +257,9 @@ def test_a_chat_goes_on_when_a_person_deletes_the_generated_folder(install):  # 
 def test_init_in_a_synced_folder_makes_a_vault_on_files_and_no_store(install):  # noqa: F811
     """Defect: it made the store for the collections and then refused the pages, so Records worked on one computer."""
     (install.vault / ".stfolder").mkdir(parents=True)
-    _done(install.command("init", "--vault", str(install.vault)))
+    told = _done(install.command("init", "--vault", str(install.vault)))
 
+    assert "while a sync tool has this folder" in told and "store-mode migrate" not in told
     assert not _states(install) and not list(install.vault.rglob("collections.sqlite"))
     install.save_by_command("copper kettle")
     _done(install.command("record_memory", "--action", "create", "--manifest-path", "Records/Garden/_collection.md",
