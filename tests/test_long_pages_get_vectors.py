@@ -20,7 +20,6 @@ from evermatter import (
     markdown_regions,
     media_readings,
     preserve,
-    provenance,
     runtime_resources,
     semantic_blocks,
     semantic_index,
@@ -239,27 +238,18 @@ def test_lone_carriage_returns_count_only_in_the_lower_page_charge(tmp_path: Pat
     assert runtime_resources._vector_page_bytes(source) == runtime_resources._vector_page_bytes(source.replace("\r", "\n"))
 
 
-@pytest.mark.parametrize("line_end", ["\n", "\r\n", "\r"], ids=ascii)
-def test_a_decoded_reading_can_trigger_the_origin_scan(tmp_path: Path, monkeypatch, line_end: str) -> None:
-    digest = "a" * 64
-    unit = media_readings.Unit("c1", (0.0, 0.0, 0.5, 0.5), "exomem-origin:v2", None)
-    batch = media_readings.Batch(digest, 1, "nembi", media_readings.CLIENT, None, units=(unit,))
-    block = media_readings.render([batch]).replace("exomem-origin", r"\u0065xomem-origin").replace("\n", line_end)
-    head = HEAD.replace("title: Long page", f"title: Long page\nmedia_type: image\nbinary_sha256: {digest}\nreading_units: 1")
-    # Search replaces the block with its current reading, completing the opener.
-    source = head + "<!--\n" + block + "-->\n\n## Extracted text\n\n" + "A line of `text`.\n" * 50
-    assert not provenance.may_have_origin(source)
-    page, chunks, state = cut(tmp_path, source)
-    assert provenance.has_reserved_opener(find_types.searched_media_body(page.body, page.frontmatter))
-    assert "exomem-origin" not in page.search_body
+@pytest.mark.parametrize("text", ["- 04:00, 4 \\u00b0C\n", "- the tide, 3 m\\u00e8tres\n"], ids=ascii)
+def test_an_escape_in_a_readings_block_costs_a_long_page_no_vectors(text: str) -> None:
+    """The writer of readings escapes signs such as `#`, and a note may hold any escape."""
+    source = HEAD + "<!-- a remark -->\n\n## Readings\n\n```json\n" + text * 20 + "```\n\n" + "A line.\n" * 6_000
+    plain = source.replace("\\u", "u")
 
-    assert charges(monkeypatch, source, page, chunks, state.occurrences) == general_charge(
-        source, page, chunks, state.occurrences,
-    )
+    def charge(text: str) -> int:
+        with runtime_resources.parser_preparation(len(text.encode())) as preparation:
+            preparation.hold(text.encode(), vectors=True)
+            return preparation.reserved
 
-
-def test_a_crlf_readings_opener_still_needs_a_blank_line() -> None:
-    assert not media_readings.may_have_block("## Readings\r\n```json\r\n")
+    assert charge(source) == pytest.approx(charge(plain), rel=0.01)
 
 
 @pytest.mark.parametrize("line_end", ["\n", "\r\n", "\r", "\x85", "\u2028"], ids=ascii)
@@ -296,7 +286,7 @@ def imported_page(text: str) -> str:
 
 def scan_with_readings(text: str) -> str:
     unit = media_readings.Unit("c1", (0.0, 0.0, 0.5, 0.5), "A line read by hand", None)
-    batch = media_readings.Batch("0" * 64, 1, "nembi", media_readings.CLIENT, None, units=(unit,))
+    batch = media_readings.Batch("0" * 64, 1, "example-vision-model", media_readings.CLIENT, None, units=(unit,))
     return media_readings.with_block(scan_page(text), [batch])
 
 

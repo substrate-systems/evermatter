@@ -1606,14 +1606,13 @@ def _encode_in_turns(
                 out = np.empty_like(vecs, shape=(len(texts), *vecs.shape[1:]))
             elif vecs.shape[1:] != out.shape[1:]:
                 raise ValueError("the encoder returned inconsistent vector shapes")
-            # Use the number of rows actually returned, as concatenating the batches did.
-            end = written + len(vecs)
-            destinations = order[written:end]
-            out[destinations] = vecs[:len(destinations)]
-            written = end
+            if len(vecs) != len(batch):
+                raise ValueError(f"the encoder returned {len(vecs)} vectors for {len(batch)} texts")
+            out[order[written:written + len(batch)]] = vecs
+            written += len(batch)
             del vecs
-    if out is None or written != len(texts):
-        raise ValueError(f"the encoder returned {written} vectors for {len(texts)} texts")
+    if out is None:
+        raise ValueError("the encoder returned 0 vectors for 0 texts")
     return out
 
 

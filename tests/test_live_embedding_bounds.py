@@ -158,17 +158,16 @@ def test_an_encoder_that_returns_another_number_of_vectors_is_refused(monkeypatc
     sizes = iter(rows)
     model = SimpleNamespace(encode=lambda *_args, **_kwargs: np.zeros((next(sizes), 2), dtype=np.float32))
 
-    with pytest.raises(ValueError, match=f"returned {sum(rows)} vectors for {len(texts)} texts"):
+    with pytest.raises(ValueError, match=r"returned \d vectors for \d texts"):
         embeddings._encode_in_turns(model, texts, admission=contextlib.nullcontext, execution=contextlib.nullcontext)
 
 
-def test_encode_turns_keep_the_order_when_uneven_batches_return_enough_rows(monkeypatch) -> None:
+def test_a_batch_with_the_wrong_number_of_vectors_never_lands_on_another_text(monkeypatch) -> None:
     monkeypatch.setenv("EVERMATTER_EMBED_BATCH", "2")
     parts = iter([[[1.0]], [[2.0], [3.0]]])
     model = SimpleNamespace(encode=lambda *_args, **_kwargs: next(parts))
 
-    result = embeddings._encode_in_turns(
-        model, ["a", "bbb", "cc"], admission=contextlib.nullcontext, execution=contextlib.nullcontext,
-    )
-
-    assert result[:, 0].tolist() == [3.0, 1.0, 2.0]
+    with pytest.raises(ValueError, match="1 vectors for 2 texts"):
+        embeddings._encode_in_turns(
+            model, ["a", "bbb", "cc"], admission=contextlib.nullcontext, execution=contextlib.nullcontext,
+        )

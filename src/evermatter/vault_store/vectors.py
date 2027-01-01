@@ -778,8 +778,7 @@ def _prepare(
             )
             retained = _rows_bytes(rows)
             # The charge for the rows can be higher than what the preparation reserved. It asks for the rest, but the
-            # rows exist by now, so a page is never refused for it. One whose reservation is over the small reserve is
-            # published at once; a smaller one waits with what it has.
+            # rows exist by now, so a page is never refused for it.
             with contextlib.suppress(
                 runtime_resources.PreparationBudgetExceeded, runtime_resources.PreparationCapacityBusy
             ):
