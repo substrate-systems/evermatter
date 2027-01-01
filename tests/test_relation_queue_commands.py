@@ -223,8 +223,10 @@ def test_accepting_an_alias_writes_the_bare_label_and_the_edge_resolves_to_its_k
         # The candidate does not offer `has_pet`, so a command call would carry a binding.
         # This test calls the queue directly and covers the alias spelling, not the binding.
         bound=True,
-        # The command's own edit step takes the queue's internal review flag; this edit leaf does not.
-        edit_memory=lambda root, accepted_relation=None, **kwargs: commands.op_edit_memory(root, **kwargs),
+        # The command's own edit step takes the queue's two internal flags; this edit leaf does not.
+        edit_memory=lambda root, accepted_relation=None, fixed_section_heading=False, **kwargs: (
+            commands.op_edit_memory(root, **kwargs)
+        ),
     )
 
     text = (tmp_path / "Knowledge Base/Notes/Insights/acorn.md").read_text(encoding="utf-8")

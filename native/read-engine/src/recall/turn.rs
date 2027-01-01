@@ -15,7 +15,9 @@ use crate::search::query::space;
 use crate::search::words;
 
 use super::anaphora::Grammar;
-use super::tokens::{normalize, singular, tokens, tokens_of, run, unpossessed, whole, References};
+use super::tokens::{normalize, singular, tokens, tokens_of, run, unpossessed, References};
+
+mod embedded;
 
 type Words = HashSet<String>;
 
@@ -38,6 +40,7 @@ struct Sent {
     /// The vault's phrases that refer without naming, longest first, and the words that only fill a turn.
     phrases: Vec<String>,
     filler: Words,
+    particles: Vec<String>,
     stopwords: Words,
     /// Endings that make a dotted name before a slash a host.
     hosts: String,
@@ -67,7 +70,6 @@ pub fn language(sent: &str) -> Result<Arc<Language>, Reason> {
     let mut read: Sent = serde_json::from_str(sent).map_err(|_| Reason::RecallLanguageUnavailable)?;
     let deadline = deadline(read.deadline.as_str().ok_or(Reason::RecallDeadlineUnported)?)?;
     read.grammar.prepare();
-    // A cue in another script stays as it is: no turn that the engine reads holds it inside a word.
     let words = read.phrases.iter().flat_map(|phrase| phrase.split(space)).filter(|word| !word.is_empty());
     let language = Arc::new(Language {
         deadline,
@@ -99,12 +101,13 @@ pub(super) fn deadline(pattern: &str) -> Result<Regex, Reason> {
     Regex::new(&format!("(?i){}", fold::python_pattern(&pattern))).map_err(|_| Reason::RecallDeadlineUnported)
 }
 
-/// `TurnAnalysis`. A turn that would have `words`, which are those inside a run of an unspaced script, is refused.
+/// `TurnAnalysis`. Embedded words have no positions in the token sequence.
 #[derive(Debug, Default)]
 pub struct Turn {
     pub text: String,
     pub tokens: Vec<String>,
     pub phrases: Vec<String>,
+    pub embedded: BTreeSet<String>,
     pub referential: bool,
     pub acronyms: Words,
     /// The words that the turn writes with a capital inside a sentence, and those that it does anywhere.
@@ -162,9 +165,9 @@ impl Language {
             }
         }
         let written_words = if subject == written { words.clone() } else { tokens_of(written)? };
-        // `embedded_words` and `_spell_out_cues` are not ported.
+        // A run made solely of cues and filler may point back to the session (`_spell_out_cues`).
         let holds = |word: &String| self.sent.phrases.iter().any(|cue| cue != word && word.contains(cue.as_str()));
-        if written_words.iter().any(|word| run(word) && (!whole(word) || holds(word))) {
+        if written_words.iter().any(|word| run(word) && holds(word)) {
             return Err(Reason::NotPorted);
         }
         let spoken = spaced(&written_words);
@@ -185,6 +188,7 @@ impl Language {
             content,
             local,
             text,
+            embedded: self.sent.embedded(&words),
             tokens: words,
             phrases,
         })

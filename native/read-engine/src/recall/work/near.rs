@@ -142,6 +142,9 @@ fn rows(matrix: &Arc<Matrix>, world: &Arc<World>) -> Arc<[usize]> {
     rows
 }
 
+/// `recall_recording.choose` reports a failed lane when the graph cannot answer.
+pub const READ_FAILED: &str = "read_failed";
+
 /// What the reply reports of the recordings, for a task that leads to these pages.
 pub struct Recordings<'a, 'r> {
     pub recall: &'a Recall<'r>,
@@ -160,9 +163,12 @@ impl Recordings<'_, '_> {
         meaning: Option<&Meaning>,
         reading: Option<&Reading>,
         leads: &[String],
+        brought: &mut Option<String>,
     ) -> Result<&'static str, Reason> {
         let (Some(meaning), Some(reading)) = (meaning, reading) else { return Ok("dense_unavailable") };
-        self.cited(meaning, leads)?;
+        if self.cited(meaning, leads)? {
+            return Ok("left_out");
+        }
         if !reading.judged {
             return Ok("dense_unavailable");
         }
@@ -170,20 +176,63 @@ impl Recordings<'_, '_> {
         if qualified.is_empty() {
             return Ok("none_qualified");
         }
+        // Python consults the graph only after qualification. A disabled index cannot establish a citation.
+        if !self.recall.search.graph.enabled {
+            return Ok(READ_FAILED);
+        }
         let citing = self.citing(&qualified)?;
         let mut sliced = false;
-        for recording in &qualified {
-            let Some(pages) = citing.get(recording) else { continue };
-            if pages.iter().any(|page| !(self.sliced)(page)) {
-                return Err(Reason::NotPorted);
+        for (at, recording) in qualified.iter().enumerate() {
+            let Some(pages) = citing.get(&recording.path) else { continue };
+            let mut available = pages.iter().filter(|page| !(self.sliced)(page)).peekable();
+            if available.peek().is_none() {
+                sliced = true;
+                continue;
             }
-            sliced = true;
+            // The first servable recording wins. Rounding must not choose another carrier.
+            for next in &qualified[at + 1..] {
+                if recording.score - next.score <= NEAR && citing.contains_key(&next.path) {
+                    return Err(Reason::VectorLane);
+                }
+            }
+            self.untimed(meaning, &recording.path)?;
+            if !leads.iter().any(|lead| pages.contains(lead) && !(self.sliced)(lead)) {
+                // Discovery adds the carrier even when compilation finds no timed line to seat.
+                let mut ranked = Vec::new();
+                for page in available {
+                    let score = meaning.best(page, self.recall.control)?.unwrap_or(f32::NEG_INFINITY);
+                    ranked.push((score, page));
+                }
+                ranked.sort_by(|(a, x), (b, y)| b.total_cmp(a).then(x.cmp(y)));
+                if let [(a, _), (b, _), ..] = ranked.as_slice() {
+                    // With no vectors Python uses the path alone.
+                    if a.is_finite() && a - b <= NEAR {
+                        return Err(Reason::VectorLane);
+                    }
+                }
+                *brought = Some(ranked.first().ok_or(Reason::EntryMissing)?.1.clone());
+            }
+            return Ok("left_out");
         }
         Ok(if sliced { "left_out" } else { "not_cited" })
     }
 
-    /// `_from_leads`: refuses when a note that leads cites a recording of which a line may beat chance.
-    fn cited(&self, meaning: &Meaning, leads: &[String]) -> Result<(), Reason> {
+    /// `Passage.of` requires a digit after the opening bracket, whichever chunk matched.
+    fn untimed(&self, meaning: &Meaning, path: &str) -> Result<(), Reason> {
+        let pages = self.recall.pages;
+        if !pages.recalled(path)? || meaning.withheld(self.recall.reader)?.contains(path) {
+            return Err(Reason::VectorsBehind);
+        }
+        let page = pages.page(path)?;
+        let text = pages.stored(path, &page)?.extracted.unwrap_or_default();
+        if text.split('[').skip(1).any(|rest| rest.starts_with(char::is_numeric)) {
+            return Err(Reason::NotPorted);
+        }
+        Ok(())
+    }
+
+    /// Whether `_from_leads` chose a recording that cannot carry a passage.
+    fn cited(&self, meaning: &Meaning, leads: &[String]) -> Result<bool, Reason> {
         let Recall { reader, pages, frame, .. } = self.recall;
         let links = Links::new(reader, pages.silence()?, pages.behind()?, pages.passages).with_files();
         let recorded = |path: &str| -> Result<bool, Reason> {
@@ -198,20 +247,36 @@ impl Recordings<'_, '_> {
                 continue;
             }
             let (mut rows, mut best) = (0, f32::NEG_INFINITY);
+            let mut candidates = Vec::new();
             for path in listed(&links, &self.rules.sources, lead, recorded)? {
                 if !recorded(&path)? {
                     continue;
                 }
                 let span = meaning.matrix.span(&path);
+                candidates.push(path);
                 rows += span.len();
                 best = meaning.scores()?[span].iter().copied().fold(best, f32::max);
             }
             let passes = frame.leads.band().may_pass(meaning.scores()?, f64::from(ROUNDING), rows, best)?;
             if passes == Some(true) {
+                for path in &candidates {
+                    self.untimed(meaning, path)?;
+                }
+                // Beating chance among all rows proves a win among the lead's smaller set of choices.
+                // A possible win on the lower threshold alone still needs the worker's judgement.
+                let mut scores = Scores {
+                    rough: meaning.scores()?,
+                    loose: f64::from(ROUNDING),
+                    exact: &mut |at| meaning.exact(at, self.recall.control),
+                };
+                let cleared = frame.leads.band().cleared(&mut scores)?.unwrap_or_default();
+                if cleared.iter().any(|(at, _)| candidates.iter().any(|path| meaning.matrix.span(path).contains(at))) {
+                    return Ok(true);
+                }
                 return Err(Reason::NotPorted);
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Whether the page is the transcript of a recording.
@@ -227,7 +292,7 @@ impl Recordings<'_, '_> {
     }
 
     /// The recordings that rank among the pages that may lead, as if they could.
-    fn qualified(&self, reading: &Reading) -> Result<Vec<String>, Reason> {
+    fn qualified<'a>(&self, reading: &'a Reading) -> Result<Vec<&'a Near>, Reason> {
         let (mut looked, mut after): (Vec<&Near>, Vec<&Near>) = (Vec::new(), Vec::new());
         for page in &reading.beside {
             let full = looked.len() == self.depth;
@@ -255,11 +320,12 @@ impl Recordings<'_, '_> {
             }
         }
         let mut qualified = Vec::new();
-        for Near { path, score, .. } in recordings.iter().copied() {
+        for page in recordings.iter().copied() {
+            let Near { path, score } = page;
             let (least, most) = reading.ahead(*score);
             let before = |than: f32| recordings.iter().filter(|other| other.path != *path && other.score > than).count();
             if most + before(score - NEAR) < self.limit {
-                qualified.push(path.clone());
+                qualified.push(page);
             } else if least + before(score + NEAR) < self.limit {
                 return Err(Reason::VectorLane);
             }
@@ -268,11 +334,8 @@ impl Recordings<'_, '_> {
     }
 
     /// The notes that may lead and that name each of these pages in a source field (`epistemic_graph.naming_in_fields`).
-    fn citing(&self, recordings: &[String]) -> Result<HashMap<String, HashSet<String>>, Reason> {
-        let Recall { reader, pages, search, world, .. } = self.recall;
-        if !search.graph.enabled {
-            return Err(Reason::NotPorted);
-        }
+    fn citing(&self, recordings: &[&Near]) -> Result<HashMap<String, HashSet<String>>, Reason> {
+        let Recall { reader, pages, world, .. } = self.recall;
         let marks = |count: usize| vec!["?"; count].join(",");
         let sql = format!(
             "SELECT DISTINCT dst_key, source_path FROM graph_edges \
@@ -280,7 +343,7 @@ impl Recordings<'_, '_> {
             marks(recordings.len()),
             marks(self.rules.sources.len()),
         );
-        let values = recordings.iter().map(|path| format!("{FILE}{path}")).chain(self.rules.sources.iter().cloned());
+        let values = recordings.iter().map(|page| format!("{FILE}{}", page.path)).chain(self.rules.sources.iter().cloned());
         let found: Vec<(String, String)> = reader
             .conn
             .prepare_cached(&sql)

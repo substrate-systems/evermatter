@@ -535,6 +535,20 @@ class ReadSession:
         check()
         return selected
 
+    def whole_values(self, row_id, layout, selection, *, max_bytes):
+        """The named fields of a row of an older format, whose collection the caller proved to be released whole."""
+        try:
+            if layout is None:
+                values = self._selected_json_values(row_id, selection, max_bytes=max_bytes, check=self.check)
+            else:
+                values = typed_storage.selected_current_values(self.connection, layout, row_id, selection,
+                                                               max_bytes=max_bytes, check=self.check)
+        except typed_storage.TypedStorageError as error:
+            raise QueryError("QUERY_UNAVAILABLE") from error
+        if wire_bytes(values) > max_bytes:
+            raise QueryError("QUERY_RESULT_TOO_LARGE")
+        return values
+
     def _temp_bytes(self) -> int:
         pages = self.connection.execute("PRAGMA temp.page_count").fetchone()[0]
         size = self.connection.execute("PRAGMA temp.page_size").fetchone()[0]
