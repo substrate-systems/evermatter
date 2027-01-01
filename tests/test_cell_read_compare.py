@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+import os
 import sqlite3
 import threading
 import time
@@ -20,6 +21,7 @@ from evermatter import (
     cell_read_compare,
     cell_read_engine,
     cloud_cell,
+    cloud_identity_operator,
     command_surface,
     foreground_priority,
     media_brakes,
@@ -133,6 +135,8 @@ def cell(vault, monkeypatch):
     # A cell's container always has a limit of memory. A test machine without one would rest every comparison.
     monkeypatch.setattr(media_brakes, "read_cell", lambda **_: media_brakes.CellMemory(
         anon=0, max=4 << 30, high=None, pressure_avg10=0.0))
+    # A cell has its network to itself. The processes of a test run share one, and there a socket's name is taken once.
+    monkeypatch.setattr(cloud_identity_operator, "_address", lambda _cell_id: f"\0evermatter-test-{os.getpid()}")
     # A worker that has just started still writes to its store, and a pair then counts as moved. Some tests say when it moves.
     monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("store", 0, 0),))
     monkeypatch.setenv(cloud_cell.READ_ENGINE_ENV, "on")
