@@ -14,9 +14,10 @@ import os
 import secrets
 import sqlite3
 import tempfile
+import threading
 import time
 from collections.abc import Mapping
-from contextlib import ExitStack, closing, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -855,15 +856,20 @@ def adopt_local_route(vault_root, *, why=None, preview_id=None, acknowledge_skip
                 "no writer lease is configured here, so the coordinator's head was not read; "
                 "an apply needs a preview taken with the configured writer lease"]}
         return {"step": step, **sealed}
+    from .runtime import _SERVERS, served
+
     serving = _serving_session(root)
     if serving is not None:
         # In the service: its own session and writer credential, never the operator's.
         fence_client = serving.fence_client or serving.manager.client
         if fence_client is None:
             raise coordination_required("adopt-local")
-        return {"step": step, **_apply_step(serving, serving.manager, fence_client, step, why=why,
-                                            preview_id=preview_id, acknowledge_skipped=acknowledge_skipped)}
-    from .runtime import _SERVERS, served
+        server = _SERVERS.get(root)
+        # In a vault whose pages are in the store, this request runs on the store thread and has borrowed the store.
+        on_store_thread = server is not None and server.thread is threading.current_thread()
+        with server.lent() if on_store_thread else nullcontext():
+            return {"step": step, **_apply_step(serving, serving.manager, fence_client, step, why=why,
+                                                preview_id=preview_id, acknowledge_skipped=acknowledge_skipped)}
 
     if served(root):
         # This process serves the vault but its store is not open: answer as its routes do,

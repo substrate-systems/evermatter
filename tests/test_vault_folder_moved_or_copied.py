@@ -6,6 +6,7 @@ the take-over of a state directory must never do.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ import shutil
 import sqlite3
 import sys
 import time
+import uuid
 from contextlib import closing
 from pathlib import Path
 
@@ -210,6 +212,28 @@ def test_a_lost_replica_is_written_again(install, lost):  # noqa: F811
     shown = _records(install)
     assert "herb bed" in shown and "rose bed" in shown
     _page(install, "copper kettle")
+
+
+def test_the_owner_continues_past_a_foreign_replica_in_an_open_chat(install):  # noqa: F811
+    """Defect: the step that the refusal names answered that the store was busy for as long as the service ran."""
+    _start(install)
+    with closing(sqlite3.connect(next(install.vault.rglob("collections.sqlite")))) as foreign, foreign:
+        foreign.execute("UPDATE store_meta SET value = ? WHERE key = 'store_id'", (str(uuid.uuid4()),))
+
+    async def exercise() -> None:
+        async with install.chat("owner") as chat:
+            step = {"operation": "maintenance.adopt_local"}
+            told = await chat._call("inspect_memory", step | {"arguments": {}})
+            arguments = {"plan_id": json.loads(told)["plan_id"], "why": "a foreign file", "apply": True}
+            for _ in range(20):
+                told = await chat._call("manage_memory", step | {"arguments": arguments})
+                if "MUTATION_WARMING" not in told:
+                    break
+                await asyncio.sleep(1)
+            assert json.loads(told).get("status") == "adopted", told[:900]
+            await chat.save("walnut chair")
+
+    asyncio.run(exercise())
 
 
 def test_an_older_copy_never_replaces_newer_pages(install):  # noqa: F811
