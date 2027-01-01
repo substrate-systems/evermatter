@@ -2075,6 +2075,112 @@ def test_a_stored_plan_shows_the_pages_that_a_note_or_a_unit_names_as_a_page_sho
     assert [row["target"] for row in unit["observation"]["relations"]] == [marker, "Open Chart"]
 
 
+def test_the_refusal_of_a_planned_note_shows_its_sources_as_the_preview_does(vault, tmp_path, monkeypatch):  # noqa: F811
+    from granted_writer import grant_writer
+
+    notes = "Knowledge Base/Notes/Insights"
+    for folder in (vault / notes, (vault / _MINUTES).parent):
+        folder.mkdir(parents=True, exist_ok=True)
+    (vault / _MINUTES).write_text("---\ntitle: Dusk Minutes\ntype: source\nsource_type: article\ncaptured: 2026-07-14\n"
+                                  "exomem_id: 00000000-0000-4000-8000-000000000201\n---\n\n# Dusk Minutes\n\nRead aloud.\n")
+    _closed_by_path(vault, _MINUTES)
+    guest = grant_writer(vault, tmp_path, monkeypatch, writable_paths=["Notes/**"], capture_paths=[notes],
+                         protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"], assign_public_vocabulary=True)("external")
+    owner = owner_principal(surface="mcp")
+    note = {"content": "## Observations\n\n- [finding] The tide turns at noon. ^noon\n", "sources": ["Dusk Minutes"],
+            "relation_disposition": "reviewed_none", "relation_review_reason": "It stands alone."}
+
+    def refused(caller, name, **arguments):
+        with request_scope(caller), pytest.raises(Exception) as caught:
+            _dispatched(vault, name, **arguments)
+        return error_dict(caught.value), caught.value
+
+    applied = []
+    for title in ("Noon", "Late Noon"):
+        with request_scope(owner):
+            sealed = curation.propose(vault, {"version": 1, "title": title, "steps": [
+                {"step_id": "note", "kind": "create-note", "args": {"title": title, **note}}]})
+        applied.append(dict(mode="curation", curation_action="apply", run_id=sealed["run_id"], plan_id=sealed["plan_id"],
+                            expected_plan_fingerprint=sealed["plan_fingerprint"], why="Approved."))
+    shown, error = refused(guest, "maintain_memory", **applied[0])
+    # A direct write goes on naming what its caller sent, and the owner reads every refusal as it was written.
+    direct, _ = refused(guest, "remember", title="Noon", **note)
+    (vault / _MINUTES).unlink()
+    owned, _ = refused(owner, "maintain_memory", **applied[1])
+    assert shown["unresolved_sources"] == [egress.UNAVAILABLE_REFERENCE]
+    assert direct["unresolved_sources"] == ["Dusk Minutes"] and owned["unresolved_sources"] == [_MINUTES[:-3]]
+    assert shown | {"unresolved_sources": owned["unresolved_sources"]} == owned
+    while error is not None:
+        assert not [word for word in _CLOSED_WORDS if word in f"{error!r} {getattr(error, 'details', '')}"]
+        error = error.__cause__ or error.__context__
+
+
+@pytest.mark.parametrize("judged", [True, False])
+@pytest.mark.parametrize("names", [["Bo Dock"], ["Bo Dock", "Di Dock"]])
+def test_a_step_that_is_refused_repeats_no_link_that_the_preview_marks(vault, tmp_path, monkeypatch, names, judged):  # noqa: F811
+    """A writer can put the words of its request in any part of its error, and raise it from another one."""
+    from evermatter import link as link_module
+    from evermatter import request_budget
+
+    guest, applied_by, saved = _crew_writer(vault, tmp_path, monkeypatch)
+    save, view = curation._dispatch_step, egress.link_targets_by_view
+    long = "Quiet Ledger of the western harbour and every pier that it keeps"
+
+    def too_late(*_args):
+        raise request_budget.ReadBudgetExhausted
+
+    def refusing(root, step, *args, **kwargs):
+        if step["args"]["name"] != names[-1]:
+            return save(root, step, *args, **kwargs)
+        monkeypatch.setattr(egress, "link_targets_by_view", view if judged else too_late)
+        finding = semantic_contract.ContractFinding("link_unknown", "error", "", None, "No page has the name dusk book.", "", (), ("", "", ""))
+        below = semantic_writes.SemanticWriteError(
+            "LINK_UNKNOWN", "'Quiet Ledger' is no page", (finding,), {"links": [{"Dusk Book": ("Quiet Ledger",)}]})
+        error = link_module.LinkError("INVALID_LINK", ["relations"], f"{long[:60]}… and {_LEDGER[:-3]} in Bo Dock")
+        error.add_note("See [[Dusk Book|the book]].")
+        raise error from below
+
+    monkeypatch.setattr(curation, "_dispatch_step", refusing)
+    raised = []
+    if len(names) == 1:
+        with pytest.raises(curation.CurationError, match="INVALID_LINK") as caught:
+            applied_by(guest, names, summary="Works at [[Dusk Book]].",
+                       relations=[{"kind": "relates_to", "target": target} for target in ("Quiet Ledger", long, _LEDGER)])
+        raised.append(caught.value)
+        told = ""
+    else:
+        reply = applied_by(guest, names, summary="Works at [[Dusk Book]].",
+                           relations=[{"kind": "relates_to", "target": target} for target in ("Quiet Ledger", long, _LEDGER)])
+        assert saved("Bo Dock") and reply["phase"] == "partial"
+        told = json.dumps(reply)
+        assert "INVALID_LINK" in told
+    while raised and raised[-1] is not None:
+        error = raised[-1]
+        told += repr([str(error), error.args, *(getattr(error, name, None) for name in (
+            "reason", "details", "validation_findings", "__notes__"))])
+        raised.append(error.__cause__ or error.__context__)
+    assert len(raised) != 1 and egress.UNAVAILABLE_REFERENCE in told and "in Bo Dock" in told
+    assert not [word for word in ("ledger", "dusk") if word in told.lower()]
+
+
+# A store refuses this link at the step, in fixed words.
+@pytest.mark.parametrize("guest_editor", ["file"], indirect=True)
+def test_the_reply_to_a_planned_correction_shows_its_relations_as_the_preview_does(guest_editor):
+    root, guest = guest_editor
+    plan = _correction(root, "pier", "The pier floods at noon.")
+    plan["steps"][0]["args"]["observation"] |= {"target_fingerprints": {}, "relations": [
+        {"kind": "depends_on", "target": target} for target in ("Quiet Ledger", "Open Chart")]}
+    with request_scope(owner_principal(surface="mcp")):
+        sealed = curation.propose(root, plan, allow_records=True)
+    with request_scope(guest):
+        reply = _dispatched(root, "maintain_memory", mode="curation", curation_action="apply", run_id=sealed["run_id"],
+                            plan_id=sealed["plan_id"], expected_plan_fingerprint=sealed["plan_fingerprint"],
+                            why="Approved.", response_detail="full")
+    unit = reply["diagnostics"]["step"]["leaf_result"]["unit"]
+    assert [row["target"] for row in unit["relations"]] == [egress.UNAVAILABLE_REFERENCE, "Open Chart"]
+    assert "Quiet Ledger" not in json.dumps(reply)
+
+
 def test_each_field_of_a_relation_fact_is_marked_or_names_no_page():
     from dataclasses import fields
 

@@ -51,7 +51,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, overload
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -9337,6 +9337,10 @@ def _release_pending_write_refs(command, vault_root, result, arguments):
 _ERROR_TEXT_ATTRIBUTES = ("message", "reason", "remediation")
 
 
+#: A writer can cut a long name in its refusal. So many characters of a name still tell it from the text around it.
+_CUT_NAME_CHARS = 48
+
+
 def _rewrite_error_attribute(error: BaseException, name: str, value: Any) -> None:
     """Rewrite in place so the exception keeps its type, code and traceback.
 
@@ -9351,6 +9355,65 @@ def _rewrite_error_attribute(error: BaseException, name: str, value: Any) -> Non
             object.__setattr__(error, name, value)
         except (AttributeError, TypeError, ValueError):  # pragma: no cover
             pass
+
+
+def name_marker(names: Collection[str], kept: Collection[str] = ()) -> Callable[[Any], Any]:
+    """Puts the marker over each of `names` in every text and key of a value, and gives back the same object when it
+    holds none.
+
+    `names` are link targets that this caller reads as the marker. A text can repeat one with or without its brackets,
+    label, anchor or ending, quoted, or cut short. A name inside one of `kept`, the paths of a plan's own pages, stays:
+    the release boundary judges a path.
+    """
+    forms: set[str] = set()
+    for name in names:
+        target = name.strip().removeprefix("[[").removesuffix("]]").split("|", 1)[0]
+        for form in (target, target.split("#", 1)[0]):
+            form = form.strip().removesuffix(obsidian_links.MARKDOWN_SUFFIX)
+            forms |= {form, repr(form)[1:-1], json.dumps(form)[1:-1]} if form else set()
+    if not forms:
+        return lambda value: value
+    longest_first = sorted(forms, key=lambda form: (-len(form), form))
+    whole = [rf"(?<!\w){re.escape(form)}(?:\.md)?(?!\w)" for form in longest_first]
+    cut = [rf"(?<!\w){re.escape(form[:_CUT_NAME_CHARS])}[^\n]*?(?:…|\.\.\.)"
+           for form in longest_first if len(form) > _CUT_NAME_CHARS]
+    own = "|".join(re.escape(path.removesuffix(obsidian_links.MARKDOWN_SUFFIX)) for path in kept if path) or r"(?!)"
+    pattern = re.compile("|".join((f"(?P<own>{own})", *whole, *cut)), re.IGNORECASE)
+
+    def marked(value: Any) -> Any:
+        if isinstance(value, str):
+            return pattern.sub(lambda found: found["own"] or UNAVAILABLE_REFERENCE, value)
+        if isinstance(value, Mapping):
+            shown = {marked(key): marked(item) for key, item in value.items()}
+        elif type(value) in (list, tuple, set, frozenset):
+            shown = type(value)(map(marked, value))
+        elif is_dataclass(value) and not isinstance(value, (type, BaseException)):
+            shown = copy.copy(value)
+            for item in fields(value):
+                object.__setattr__(shown, item.name, marked(getattr(value, item.name)))
+        else:
+            return value
+        return value if shown == value else shown
+
+    return marked
+
+
+def mark_names_in_error(error: BaseException, marked: Callable[[Any], Any]) -> None:
+    """Change every text of `error` and of each error below it as a `name_marker` does, in place. Codes stay."""
+    below, seen = [error], set()
+    while below:
+        link = below.pop()
+        if link is None or id(link) in seen:
+            continue
+        seen.add(id(link))
+        below += [link.__cause__, link.__context__]
+        slots = {name for kind in type(link).__mro__ for name in vars(kind).get("__slots__", ())}
+        code = getattr(link, "code", None)
+        for name in {"args", *vars(link), *slots} - {"code"}:
+            value = getattr(link, name, None)
+            shown = tuple(arg if arg == code else marked(arg) for arg in value) if name == "args" else marked(value)
+            if shown is not value and shown != value:
+                _rewrite_error_attribute(link, name, shown)
 
 
 def _answered_errors(error: BaseException) -> Iterator[BaseException]:

@@ -11,4 +11,4 @@ A write receipt names the links that have no page, and lists a withheld page's n
 ## Impact
 
 - Affected spec: `write-time-identity-candidates`
-- Affected code: `curation.py`
+- Affected code: `curation.py`, `governance/egress.py`
