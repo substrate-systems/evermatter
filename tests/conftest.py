@@ -1406,13 +1406,14 @@ def _disable_embeddings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
         # An ambient owner binding would turn remote-principal fixtures into
         # the owner; tests that exercise it set it themselves.
         "EVERMATTER_OWNER_OAUTH_SUBJECT",
-        # An operator's exported dreamer setting would start a background
-        # worker in every runtime fixture; dreamer tests set it themselves.
+        # The line below the loop keeps the worker off; dreamer tests set it themselves.
         "EVERMATTER_DREAMER",
         # A session that runs the tests says here how it was started; a headless one switches the Stop hook off.
         "CLAUDE_CODE_ENTRYPOINT",
     ):
         monkeypatch.delenv(_var, raising=False)
+    # The background worker runs by default, and would outlive the vault of a test that starts a runtime.
+    monkeypatch.setattr("evermatter.dreamer_policy.DEFAULT_SETTING", "off")
     monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
     # Never spawn the background warm thread from build_server in tests — it
     # would outlive the per-test tmp vault. Warm/readiness tests manage their

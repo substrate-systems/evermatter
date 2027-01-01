@@ -35,10 +35,25 @@ def _ready(**overrides) -> policy.TickSignals:
     return dataclasses.replace(base, **overrides)
 
 
-def test_default_is_off_and_starts_nothing() -> None:
-    assert policy.resolve_setting(None, {}) == "off"
-    assert policy.resolve_setting("", {"mode": "quiet"}) == "off"
-    assert policy.resolve_setting(None, {"dreamer": "bogus"}) == "off"
+#: Read before the suite's own fixture keeps the worker off.
+SHIPPED_DEFAULT = policy.DEFAULT_SETTING
+
+
+def test_upkeep_runs_for_a_person_who_set_nothing(monkeypatch) -> None:
+    """Catches finished upkeep that only a person who finds its setting gets."""
+    monkeypatch.setattr(policy, "DEFAULT_SETTING", SHIPPED_DEFAULT)
+    assert policy.resolve_setting(None, None) == policy.resolve_setting(None, {}) == "on"
+    assert policy.resolve_setting("", {"mode": "quiet"}) == "on"
+
+
+@pytest.mark.parametrize("sent", [("of", {}), (None, {"dreamer": "bogus"}), ("bogus", {"dreamer": "on"}), (None, {"dreamer": False})])
+def test_a_value_that_is_no_setting_reads_as_off(monkeypatch, sent) -> None:
+    """Catches a misspelt `off` that leaves the worker running."""
+    monkeypatch.setattr(policy, "DEFAULT_SETTING", SHIPPED_DEFAULT)
+    assert policy.resolve_setting(*sent) == "off"
+
+
+def test_off_starts_nothing() -> None:
     decision = policy.decide(_ready(setting="off"))
     assert decision.run is False
     assert decision.reason == "off"

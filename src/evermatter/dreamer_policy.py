@@ -32,10 +32,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-#: The operator settings. `off` (the default) means no thread and no sidecar;
-#: `paused` keeps the thread and its checkpoint but runs no tick.
+#: The operator settings. `on` is the default; `off` means no thread and no sidecar; `paused` keeps the thread and its
+#: checkpoint but runs no tick.
 SETTINGS: tuple[str, ...] = ("off", "on", "paused")
-DEFAULT_SETTING = "off"
+DEFAULT_SETTING = "on"
 
 #: Seconds since the last foreground request before a tick may start. Prevents
 #: competing with a person mid-conversation.
@@ -133,15 +133,15 @@ class Decision:
 
 
 def resolve_setting(env_value: str | None, config: dict[str, Any] | None) -> str:
-    """`EVERMATTER_DREAMER`, else the config key `dreamer`, else `off`.
+    """`EVERMATTER_DREAMER`, else the config key `dreamer`, else `on`.
 
-    An unknown value at either tier falls through to the next rather than
-    enabling anything: the safe reading of a typo is the default.
+    An unknown value at either tier reads as `off`: nobody has to write a value to get the default, so a typo most
+    likely meant to stop the worker.
     """
     for raw in (env_value, (config or {}).get("dreamer")):
-        value = str(raw or "").strip().lower()
-        if value in SETTINGS:
-            return value
+        value = "" if raw is None else str(raw).strip().lower()
+        if value:
+            return value if value in SETTINGS else "off"
     return DEFAULT_SETTING
 
 

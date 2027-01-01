@@ -1,4 +1,4 @@
-"""The dreamer: one default-off background thread that proposes bounded upkeep.
+"""The dreamer: one background thread that proposes bounded upkeep.
 
 What it is. A worker inside the managed local service that reads derived state
 and pages and writes ONLY its own disposable sidecar (`dreamer_store`) in the
@@ -37,8 +37,8 @@ also reads the Records store read-only, through the store's read sessions, for
 the pages that rows link.
 
 Controls. `EVERMATTER_DREAMER` (a kill switch that overrides the file), else the
-config key `dreamer` in the per-machine config file: `off` (default: no thread,
-no sidecar), `on`, or `paused` (the thread lives, runs no tick and keeps its
+config key `dreamer` in the per-machine config file: `on` (the default), `off` (no thread,
+no sidecar), or `paused` (the thread lives, runs no tick and keeps its
 checkpoint). The worker re-reads the setting once per poll, so pause and resume
 take effect without a restart. A serving process started with the dreamer off
 starts the worker when the setting turns on, from the compute-mode config poll
@@ -202,7 +202,7 @@ _RESOLVER: dict[str, Any] = {}
 
 
 def setting() -> str:
-    """The resolved operator setting: env, then config file, then `off`."""
+    """The resolved operator setting: env, then config file, then `on`."""
     from . import mode
 
     return policy.resolve_setting(os.environ.get(ENV), mode.read_config())

@@ -1870,10 +1870,10 @@ def _start_graph_drain(vault_root: Path) -> Any | None:
 
 
 def _start_dreamer(vault_root: Path) -> Any | None:
-    """Start the default-off upkeep worker, or nothing.
+    """Start the upkeep worker, or nothing when its setting is off.
 
-    The local service and a cloud cell start it the same way, when the setting
-    (`EVERMATTER_DREAMER`) is on. The worker writes only its own sidecar under the
+    The local service and a cloud cell start it the same way, unless the setting
+    (`EVERMATTER_DREAMER`) is off. The worker writes only its own sidecar under the
     process's state root, so a cell's worker stays inside that cell.
     """
     from . import dreamer
