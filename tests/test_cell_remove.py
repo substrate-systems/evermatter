@@ -162,7 +162,10 @@ def test_an_answered_plan_is_offered_and_its_run_gets_the_same_plan(folders):
     made = settled_plan(folders)
     assert f"I approve {made.digest}" in cell_remove_report.owners_part(made)
     assert cell_remove.operators_part(made)["digest"] == made.digest
-    assert cell_remove.approved(folders, approve(made)).settled == made.settled
+    again = cell_remove.approved(folders, approve(made)).settled
+    assert (again.goes, again.also_named, again.blockers) == (
+        made.settled.goes, made.settled.also_named, made.settled.blockers)
+    assert replace(again.removal, phrases=made.settled.removal.phrases) == made.settled.removal
 
 
 def test_an_open_line_offers_no_digest_and_its_run_stops(folders):

@@ -24,7 +24,13 @@ from _cell_remove import (  # noqa: F401 -- `vault` and `label` are fixtures tha
     put,
     put_file,
 )
-from test_cell_remove_places import CODE, find, folders  # noqa: F401 -- `folders` is a fixture.
+from test_cell_remove_places import (  # noqa: F401 -- `folders` is a fixture.
+    CODE,
+    WORDS,
+    find,
+    folders,
+)
+from test_cell_remove_set import bound
 from test_vault_store_migration import vault  # noqa: F401
 
 from evermatter import (
@@ -52,11 +58,8 @@ def vector(*at: int) -> np.ndarray:
 @pytest.fixture
 def pictured(folders) -> Folders:  # noqa: F811
     """The item files a picture with four faces. Two of their groups hold a face of another picture too."""
-    put_file(folders, "Sources/letter.png", b"\x89PNG one")
-    put_file(folders, "Sources/other.png", b"\x89PNG two")
-    page = folders.vault / "Knowledge Base/Sources/Clinic Letter.md"
-    page.write_text(page.read_text().replace("type: source\n", f"type: source\nfile: {PICTURE}\n"))
-    put(folders, "Sources/Other.md", 31, f"file: {OTHER}\n", "Another picture.")
+    put(folders, "Sources/Clinic Letter.md", 1, bound(folders, "Sources/letter.png", b"\x89PNG one"), WORDS)
+    put(folders, "Sources/Other.md", 31, bound(folders, "Sources/other.png", b"\x89PNG two"), "Another picture.")
     (folders.state / INDEX).parent.mkdir(parents=True)
     with closing(sqlite3.connect(folders.state / INDEX)) as index, index:
         index.executescript(face_store._INDEX_SCHEMA)

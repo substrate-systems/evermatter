@@ -472,20 +472,24 @@ def _check_joins(folders: Folders, faults: _Faults) -> None:
         faults.add(Fault.JOIN_BROKEN, *(Place(_STORE.tree, _STORE.path, table, json.dumps([path])) for path in paths))
 
     with closing(sqlite3.connect(at_rest(store), uri=True)) as conn:
-        manifest = dict(conn.execute("SELECT path, sha256 FROM store_manifest"))
+        # The file of a page can hold more than the page, such as its block of relationships. So the two digests can
+        # differ, and the revision pairs them.
+        manifest = {path: (digest, revision) for path, digest, revision in conn.execute(
+            "SELECT path, sha256, revision FROM store_manifest")}
         held = {path for (path,) in conn.execute("SELECT path FROM store_held UNION SELECT path FROM store_projection_queue")}
         pages = {}
-        for path, body, digest, size in conn.execute("SELECT path, body, sha256, size FROM store_pages"):
-            pages[path] = digest
+        for path, body, digest, size, revision in conn.execute("SELECT path, body, sha256, size, revision FROM store_pages"):
+            pages[path] = revision
             if hashlib.sha256(body).hexdigest() != digest or len(body) != size:
                 broken("store_pages", [path])
         binaries = dict(conn.execute("SELECT path, sha256 FROM store_binaries"))
         broken("identities", (path for (path,) in conn.execute("SELECT path FROM identities") if path not in pages))
-    for table, rows in (("store_pages", pages), ("store_binaries", binaries)):
-        broken(table, (path for path, digest in rows.items() if path not in held and (
-            manifest.get(path) != digest or not _holds(folders.vault / path, digest))))
-    broken("store_manifest", (path for path, digest in manifest.items() if path not in held and (
-        path not in pages and path not in binaries and not _holds(folders.vault / path, digest))))
+    broken("store_pages", (path for path, revision in pages.items()
+                           if path not in held and manifest.get(path, ("", None))[1] != revision))
+    broken("store_binaries", (path for path, digest in binaries.items()
+                              if path not in held and not _holds(folders.vault / path, digest)))
+    broken("store_manifest", (path for path, (digest, _revision) in manifest.items()
+                              if path not in held and not _holds(folders.vault / path, digest)))
 
 
 def _holds(path: Path, digest: str) -> bool:

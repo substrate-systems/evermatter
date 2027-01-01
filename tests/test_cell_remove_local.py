@@ -34,6 +34,7 @@ from test_cell_remove import (  # noqa: F401 -- `folders` is a fixture
     settled_plan,
 )
 from test_cell_remove_carry import put_in_place
+from test_cell_remove_modes import find as find_in_store
 from test_cell_remove_places import CODE, find
 from test_cell_remove_rebuilt import INDEX, pictured  # noqa: F401 -- `pictured` is a fixture
 from test_managed_collections_migration import coordinator_url  # noqa: F401
@@ -92,8 +93,8 @@ def faults_of(run) -> dict[Fault, set[str]]:
 
 
 def test_an_approved_plan_gives_a_proven_copy_twice(folders, tmp_path, scratch):  # noqa: F811
-    before, target = every_byte(folders.vault.parent), fresh(tmp_path)
     request = approve(settled_plan(folders))
+    before, target = every_byte(folders.vault.parent), fresh(tmp_path)
 
     first = cell_remove_local.apply(folders, target, scratch, request)
     assert first.files == len(every_byte(target.vault)) and first.named
@@ -239,7 +240,7 @@ def _used_number(new: Folders) -> None:
     (_used_number, Fault.ROWS_DIFFER),
 ])
 def test_each_difference_of_the_store_stops_the_run(cell, tmp_path, damage, fault):  # noqa: F811
-    removal = cell_remove_goes.settle(cell.folders, find(cell.folders, SCAN_ID), CODE).removal
+    removal = cell_remove_goes.settle(cell.folders, find_in_store(cell.folders, SCAN_ID), CODE).removal
     target = fresh(tmp_path)
     record = cell_remove_local.recorded(cell.folders, removal, KEY)
     cell_remove_carry.carry(cell.folders, target, removal, KEY)
@@ -250,7 +251,7 @@ def test_each_difference_of_the_store_stops_the_run(cell, tmp_path, damage, faul
 
 def test_a_deleted_row_in_a_free_page_stops_the_run(cell, tmp_path):  # noqa: F811
     """Defect: no row names the item, so the copy counts as clean, while its bytes still hold the words."""
-    removal = cell_remove_goes.settle(cell.folders, find(cell.folders, SCAN_ID), CODE).removal
+    removal = cell_remove_goes.settle(cell.folders, find_in_store(cell.folders, SCAN_ID), CODE).removal
     target = fresh(tmp_path)
     record = cell_remove_local.recorded(cell.folders, removal, KEY)
     cell_remove_carry.carry(cell.folders, target, removal, KEY)
@@ -284,7 +285,7 @@ def test_a_face_or_a_sum_that_stayed_stops_the_run(pictured, tmp_path, scratch):
 @pytest.fixture
 def started(cell, tmp_path, scratch) -> Folders:  # noqa: F811
     """A store cell that started on its clean copy and ended its first passes."""
-    removal = cell_remove_goes.settle(cell.folders, find(cell.folders, SCAN_ID), CODE).removal
+    removal = cell_remove_goes.settle(cell.folders, find_in_store(cell.folders, SCAN_ID), CODE).removal
     target = fresh(tmp_path)
     proven(cell.folders, target, removal, scratch)
     put_in_place(cell.folders, target, tmp_path)

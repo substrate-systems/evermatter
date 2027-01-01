@@ -13,7 +13,7 @@ import pytest
 from _cell_remove import account, number, put, put_file, put_in_trash
 
 from evermatter import cell_remove_set
-from evermatter.cell_remove_carry import Folders, Place
+from evermatter.cell_remove_carry import CarryRefused, Code, Folders, Place
 from evermatter.cell_remove_set import REMEDY, ItemSet, Kind, PlanRefused, Refusal
 from evermatter.state_families import Tree
 
@@ -222,4 +222,7 @@ def test_a_damaged_store_refuses_and_names_the_file(folders):
     """Defect: a store that cannot be opened counts as an account without one, so its pages are missing."""
     item = put(folders, "Notes/Tide Plan.md", 1)
     Path(folders.state / "collections.sqlite").write_bytes(b"SQLite format 3\x00" + b"\xff" * 4096)
-    assert refused(folders, item) == {Refusal.UNREADABLE: {"collections.sqlite"}}
+    with pytest.raises(CarryRefused) as stopped:
+        cell_remove_set.resolve(folders, item)
+    assert {code: [place.path for place in places] for code, places in stopped.value.blockers.items()} == {
+        Code.UNREADABLE: ["collections.sqlite"]}
