@@ -15,9 +15,11 @@ pauses the job as ``partial``/``authority_lost``. The bound login stays valid
 past its first access token (openspec ``import-job-login-grant``): only the end
 of the login ends the job, and a session store that cannot be read, or collection
 rows that wait for their lineage proof, pause it as ``store_unavailable``, never as
-a loss. The deadlines are a governance authorization session's expiry and, where
-the service cannot recheck a login without a live request, a one-hour window; each
-pauses the job as ``time_cap``.
+a loss. A Cloud login can be rechecked only inside a request, so its job rests on
+the serving cell and the one-hour window, and a continuation needs a live login.
+The deadlines are a governance authorization session's expiry and, where the
+service cannot recheck a login without a live request, a one-hour window; each
+pauses the job as ``time_cap``, and a batch that waited past one does not commit.
 Ambient service or owner authority never imports for a job, another principal
 never inherits a job, and a deadline is renewed only by the bound principal's
 explicit continuation. A batch is
@@ -62,9 +64,11 @@ from .. import (
     __version__,
     archive_members,
     auth_sessions,
+    cloud_cell,
     item_keys,
     mutation_lock,
     records,
+    serving_vault,
     vault,
     writer_lease,
 )
@@ -348,8 +352,8 @@ def contract() -> dict[str, Any]:
         ),
         "states": {
             "running": (
-                "batches continue in the store writer; authority is current, or unverified "
-                "until this host re-proves the source bytes or can read the session store"
+                "batches continue in the store writer, or wait while the vault is read-only; authority is "
+                "current, or unverified until this host re-proves the source bytes or can read the session store"
             ),
             "partial": (
                 "paused: authority_lost (the login or access ended) or time_cap until continued, "
@@ -462,6 +466,14 @@ def _ordered_location_keys(writer, manifest, request: _Request) -> list[str]:
 
 class _Lost(Exception):
     """Authority, source release or lineage no longer holds; the batch must not commit."""
+
+    outcome = "authority_lost"
+
+
+class _TimeUp(_Lost):
+    """The job's deadline passed while its batch was read or waited for the write lock; the batch must not commit."""
+
+    outcome = "time_cap"
 
 
 class _RowsUnassessed(_Lost):
@@ -2768,14 +2780,25 @@ _WINDOW, _SESSION = "window", "authorization_session"
 
 
 def _message(
-    state: str, reason: str | None, deadline: tuple[int, str] | None, code: str | None = None
+    state: str, reason: str | None, deadline: tuple[int, str] | None, code: str | None = None, *, cloud: bool = False,
+    held: bool = False,
 ) -> str | None:
-    """What an agent repeats to the person: a running job without a deadline, and each pause the job's own limits cause.
+    """What an agent repeats to the person: a running job without a deadline or with the Cloud window, and each pause
+    the job's own limits cause.
 
-    `code` is the code of the pause's recorded error, if any.
+    `code` is the code of the pause's recorded error, if any. `held` says that the vault serves read-only, so a
+    running job adds no rows.
     """
+    if state == "running" and held:
+        waits = ("This import waits because this vault is read-only. It goes on by itself once the vault accepts "
+                 "writes again.")
+        return waits if deadline is None else (
+            f"{waits} Its time limit still counts: when it ends, the import can be continued from the same row.")
     if state == "running" and deadline is None:
         return "This import runs until it finishes, while the login that started it stays valid."
+    if state == "running" and cloud and deadline[1] == _WINDOW:
+        return ("This import stops after one hour if it is not finished. "
+                "Any connected app can continue it from the same row.")
     if reason == "authority_lost" and code == governance.RowsUnassessed.CODE:
         return (f"Rows already in this collection have unknown sensitivity classes, so this login cannot add rows "
                 f"there. To resume, {governance.RowsUnassessed.REPAIR}; then a continuation resumes it from the same "
@@ -2819,6 +2842,11 @@ def _deadline(job: _Job) -> tuple[int, str] | None:
 def _deadline_passed(job: _Job) -> bool:
     deadline = _deadline(job)
     return deadline is not None and _now() >= deadline[0]
+
+
+def _require_time(job: _Job) -> None:
+    if _deadline_passed(job):
+        raise _TimeUp
 
 
 def _status(writer, job: _Job, mode: str, **extra: Any) -> dict[str, Any]:
@@ -2868,7 +2896,9 @@ def _status(writer, job: _Job, mode: str, **extra: Any) -> dict[str, Any]:
         position.update(member=checkpoint["member"], member_row=checkpoint["member_row"])
     if "members" in bound:
         exported["members"] = {"selected": len(bound["members"]["sha256"]), **progress["members"]}
-    message = _message(state, reason, deadline, (error or {}).get("code"))
+    message = _message(state, reason, deadline, (error or {}).get("code"),
+                       cloud=cloud_cell.is_cloud_issuer_family(job.binding["principal"]["issuer_family"]),
+                       held=serving_vault.read_only(writer.root))
     total = bound["members"]["bytes"] if "members" in bound else bound["bytes"]
     if deadline:
         limit = {"expires_at": _iso(deadline[0])}
@@ -2920,6 +2950,20 @@ def _status(writer, job: _Job, mode: str, **extra: Any) -> dict[str, Any]:
         **warnings,
         **_reference_report(writer, job, state),
     }
+
+
+def running_count(vault_root: Path) -> int:
+    """Import jobs whose stored state is running, for the read-only `held` count; it raises when the store cannot be read.
+
+    A read-only vault runs no batch, so each waits for the operator. One whose time limit passed meanwhile counts
+    until a process that serves writes records its pause. A paused job does not count: nothing continues it by itself,
+    and its report already told the person so.
+    """
+    path = connection.store_path(vault_root)
+    if not path.exists():
+        return 0  # A vault without a collection store has no import job.
+    with connection.reader_snapshot(path) as conn:
+        return conn.execute("SELECT COUNT(*) FROM import_jobs WHERE state='running'").fetchone()[0]
 
 
 def saved_import_jobs(vault_root: Path, collection_id: str, saved: str, *, since: str | None,
@@ -3017,8 +3061,9 @@ def _snapshot(writer):
 def _grant(writer, job: _Job, operation) -> None:
     """The bound principal's authority now, short of proving the source bytes; else _Lost.
 
-    The checks are the bound login (``origin_login_state``: its access token's own
-    expiry does not count), a live (never extended) authorization session, the
+    The checks are the bound login (``background_login_state``: its access token's own
+    expiry does not count, and a Cloud login holds while its cell serves), a live
+    (never extended) authorization session, the
     collection's complete-state mutation rule, the bound store and declaration
     (``_holds``) and release of the exact bound source digest. A session store that
     cannot be read raises ``_Unreadable``, and collection rows that wait for their
@@ -3027,13 +3072,9 @@ def _grant(writer, job: _Job, operation) -> None:
     ``_RowsUnassessed`` after the other losses, which name the more basic repair.
     """
     bound = job.binding
-    login = auth_sessions.origin_login_state_sync(job.principal())
+    login = auth_sessions.background_login_state(job.principal())
     if login is auth_sessions.OriginLogin.NOT_VALID:
         raise _Lost
-    issuer = bound["principal"]["issuer_family"]
-    if issuer and issuer.startswith("cloud-cell:"):
-        if not principal_module.cloud_owner_binding_matches(issuer.removeprefix("cloud-cell:")):
-            raise _Lost
     session = bound["principal"]["session"]
     if session is not None and _now() >= session["expires_at"]:
         raise _Lost
@@ -3074,11 +3115,15 @@ def _authorize(writer, job: _Job, *, prove: bool) -> Source:
     """Re-resolve the bound principal's authority now; raise _Lost when any part fails.
 
     Beyond ``_grant``, the bytes must match the bound digest: a host without its
-    own proof of them re-hashes them when ``prove`` allows.
+    own proof of them re-hashes them when ``prove`` allows. A commit does not prove
+    them again, and it holds the job to its deadline, which the wait for the write
+    lock can outlast; a loss of authority is named before the deadline.
     """
     operation = writer._fresh_authorization()
     try:
         _grant(writer, job, operation)
+        if not prove:
+            _require_time(job)
         proof = _proofs(writer).get(job.id)
         if proof is None:
             if not prove:
@@ -3834,8 +3879,8 @@ def _lost_now(writer, job: _Job) -> str | None:
         return None
     except _RowsUnassessed:
         return _UNASSESSED
-    except _Lost:
-        return "authority_lost"
+    except _Lost as lost:
+        return lost.outcome
 
 
 def _unassessed(checkpoint: dict) -> dict[str, Any]:
@@ -4002,9 +4047,10 @@ def _step(root: Path, writer, job_id: str) -> str:
             _between(writer, job.id)
     if outcome == _UNASSESSED:
         return _pause(root, writer, job, "authority_lost", _unassessed(job.checkpoint))
+    if outcome == _TimeUp.outcome:
+        return _pause(root, writer, job, outcome)
     if outcome == "authority_lost":
-        # An expired authorization session is the only deadline that also fails a batch's grant
-        # check; a run window that closed mid-batch keeps the reason at the authority actually lost.
+        # An expired authorization session is the only deadline that also fails a batch's grant check.
         session = job.binding["principal"]["session"]
         capped = session is not None and _now() >= session["expires_at"]
         return _pause(root, writer, job, "time_cap" if capped else "authority_lost")
@@ -4022,7 +4068,8 @@ def _step(root: Path, writer, job_id: str) -> str:
 
 
 def _batch(root: Path, writer, job: _Job) -> str:
-    """One batch as the bound principal: ``batch``, ``paused`` (a stop), ``authority_lost`` or ``_UNASSESSED``."""
+    """One batch as the bound principal: ``batch``, ``paused`` (a stop), ``authority_lost``, ``time_cap`` or
+    ``_UNASSESSED``."""
     from .preview import _mutate
 
     _phase(writer, job, "reading")
@@ -4057,6 +4104,8 @@ def _batch(root: Path, writer, job: _Job) -> str:
         batch.columns = None if cells is None else cells.report()
     except _RowsUnassessed:
         return _UNASSESSED
+    except _TimeUp as late:
+        return late.outcome
     except (_Lost, OSError, vault.PathGuardError):
         return "authority_lost"
     sequence = job.checkpoint["batch"]
@@ -4090,8 +4139,8 @@ def _batch(root: Path, writer, job: _Job) -> str:
         return "batch"
     except _RowsUnassessed:
         return _UNASSESSED
-    except _Lost:
-        return "authority_lost"
+    except _Lost as lost:
+        return lost.outcome
     except (collections.CollectionError, vault.PathGuardError):
         if (lost := _lost_now(writer, job)) is not None:
             return lost
@@ -4238,6 +4287,7 @@ def _derived_batch(root: Path, writer, job: _Job, manifest, proof: Source) -> st
 
     def work(conn):
         _phase(writer, job, "writing")
+        _require_time(job)
         undo = None if "row_floor" not in record else derived_rows.Undo(record["row_floor"])
         started = time.perf_counter()
         applied = _derived_apply(conn, goal, batch, manifest, proof.ref, shas, scope=store.write_scope, undo=undo)
@@ -4694,6 +4744,11 @@ def _continue(root: Path, writer, collection: str, request: _Request) -> dict[st
     }
     _proofs(writer).pop(job.id, None)
     try:
+        who = job.principal()
+        # A batch cannot recheck this login, so without a live proof here a stored binding could renew itself forever.
+        if (not auth_sessions.origin_revalidates_in_background(who)
+                and auth_sessions.origin_login_state_sync(who) is not auth_sessions.OriginLogin.VALID):
+            raise _Lost
         with _snapshot(writer):
             _authorize(writer, job, prove=True)
     except _RowsUnassessed:

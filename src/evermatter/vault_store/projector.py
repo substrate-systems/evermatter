@@ -497,6 +497,7 @@ class Projector:
         if self._stopping():
             return
         self.sweep_at_start()
+        self.settle_own_files_at_start()
         while not self._stopping():
             report = None
             try:
@@ -1169,6 +1170,60 @@ class Projector:
             self._run(work)
             log.info("the vault projector released %s: its file is the projection of its case twin %s", source, twin)
 
+    def settle_own_files_at_start(self) -> None:
+        """``settle_own_files`` before the service's first pass. A failure leaves every hold for the next start."""
+        try:
+            self.settle_own_files()
+        # A hold that stays costs a question; a stopped projector costs every file.
+        except Exception:  # noqa: BLE001
+            log.warning("the vault projector could not settle its own held files", exc_info=True)
+
+    def settle_own_files(self) -> None:
+        """Drop each held edit whose file holds only what the store has, and let a pass judge the relations files.
+
+        A page's file is Evermatter's own when it is the stored page with an unchanged relations block, whose marker
+        carries the hash of its lines. The hold must be of these very bytes, so it keeps no other version. A held
+        relations file only gets its page queued: the pass releases a rendering of the store (``_project_relation_file``)
+        and leaves any other held. Every other hold stays for a person, a missing file's too. The importer's sweep
+        judges by recorded hashes alone (``importer.judge``), so it cannot tell a block that is out of date.
+        """
+        with read.snapshot(self._root) as view:
+            held = [write.HeldRow(*row) for row in view.connection.execute(
+                "SELECT path, kind, detected_at, sha256 FROM store_held ORDER BY path"
+            )]
+            sources = {hold.rel: relationship_files.source_path(hold.rel) or hold.rel for hold in held}
+            pages = {page: view.page_meta(page) for page in dict.fromkeys(sources.values()) if ownership.is_markdown(page)}
+        waiting = {hold.rel for hold in held}
+        with held_fs.acquire(anchor(self._root)).require() as filesystem:
+            for hold in held:
+                page = pages.get(sources[hold.rel])
+                if hold.kind != HELD_EDIT or page is None or (page.path != hold.rel and page.path in waiting):
+                    continue  # no pass writes a page that is held itself
+                own = None
+                if page.path == hold.rel:
+                    try:
+                        own = self._own_file(filesystem, hold, page)
+                    except (Deferred, held_fs.HeldFsError, OSError):
+                        continue  # the hold stays, and the next start looks again
+                    if own is None:
+                        continue
+                self._run(partial(_settle_own_file, hold=hold, page=page, own=own))
+
+    def _own_file(
+        self, filesystem: held_fs.HeldFilesystem, hold: write.HeldRow, page: read.PageMeta,
+    ) -> OnDisk | None:
+        """The held page's file, if its bytes are the held ones and are the stored page and its unchanged block."""
+        from ..cli_ops import OpError
+
+        disk = observe(filesystem, hold.rel, keep_body=True)
+        if disk is None or disk.body is None or disk.sha256 != hold.sha256:
+            return None
+        try:
+            authored = relationship_files.strip_block(disk.body)
+        except OpError:
+            return None  # A person edited the block.
+        return disk if hashlib.sha256(authored).hexdigest() == page.sha256 else None
+
     def answer_holds(self) -> None:
         """Drop each hold that its file has answered, and queue each page whose file or relations file is gone.
 
@@ -1757,6 +1812,31 @@ def release_hold(writer: CollectionWriter, held: write.HeldRow | None) -> None:
         tx.execute(
             "DELETE FROM store_held WHERE path = ? AND kind = ? AND detected_at = ? AND sha256 IS ?",
             (held.rel, held.kind, held.detected_at, held.sha256),
+        )
+
+
+def _settle_own_file(writer: CollectionWriter, *, hold: write.HeldRow, page: read.PageMeta, own: OnDisk | None) -> None:
+    """Queue ``page``, and for its ``own`` file drop the hold and record the file, unless either changed since it was read."""
+    # Holds, the manifest and the projection queue are the vault store's own tables.
+    with writer.handle.transaction(collection_free=True) as tx:
+        if tx.execute(
+            "SELECT 1 FROM store_pages WHERE path = ? AND revision = ? AND sha256 = ?",
+            (page.path, page.revision, page.sha256),
+        ).fetchone() is None:
+            return
+        if own is not None:
+            if not tx.execute(
+                "DELETE FROM store_held WHERE path = ? AND kind = ? AND detected_at = ? AND sha256 IS ?",
+                (hold.rel, hold.kind, hold.detected_at, hold.sha256),
+            ).rowcount:
+                return
+            write.record_manifest(
+                tx, page.path, own.sha256, own.size, own.mtime_ns, page.revision,
+                canonical_sha256=page.sha256 if own.sha256 != page.sha256 else None,
+            )
+        tx.execute(
+            "INSERT OR IGNORE INTO store_projection_queue(path, revision, operation, queued_at) "
+            "SELECT ?, revision, 'write', ? FROM store_mode WHERE id = 1", (page.path, write.timestamp()),
         )
 
 

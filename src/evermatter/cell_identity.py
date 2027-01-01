@@ -68,6 +68,8 @@ def service_contract(surface: capabilities.ActiveSurfaceDescriptor) -> dict:
         limits.update(guarded_note_text_bytes=guarded_notes.MAX_TEXT_BYTES,
                       guarded_note_history_page=guarded_notes.MAX_HISTORY_PAGE)
     contract = {"operations": features, "limits": limits, "surface_sha256": surface.fingerprint}
+    if surface.for_openai is not None:
+        contract["openai_surface_sha256"] = surface.for_openai.fingerprint
     if read_view.FEATURE in features:
         contract["read_views"] = list(read_view.SERVED)
     return contract

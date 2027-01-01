@@ -17,7 +17,7 @@ Face detection, grouping and the person restriction SHALL be off for every accou
 
 #### Scenario: An agent asks to turn faces on
 
-- **WHEN** an agent calls `faces.set` to turn faces on through MCP or REST
+- **WHEN** an agent calls `faces.set` to turn faces on through MCP or REST on a server other than Evermatter Cloud
 - **THEN** the result carries the disclosure and the CLI command to run
 - **AND** faces stay off and no picture is queued
 
@@ -39,13 +39,31 @@ On a Cloud or hosted deployment, faces SHALL be unavailable for every account un
 #### Scenario: A hosted deployment without the switch
 
 - **WHEN** an owner on a hosted deployment without the setting runs `exomem faces on` or searches with `people`
-- **THEN** both are refused with `FACES_UNAVAILABLE`, which says the operator has not enabled faces on this deployment
+- **THEN** both are refused with `FACES_UNAVAILABLE`, which says the operator has not enabled faces on this deployment; on Evermatter Cloud the search says that people in pictures are not recognised there
 
 #### Scenario: The operator lists one Cloud cell
 
 - **WHEN** the operator lists one cell for faces
 - **THEN** only that cell receives the setting and restarts, and every other cell keeps faces unavailable
 - **AND** a cluster-wide model environment entry for the setting is refused
+
+### Requirement: Evermatter Cloud lists no face operation
+
+No tool list on Evermatter Cloud SHALL hold a face operation. The short list for OpenAI's logins SHALL have no field `people`. There the operator SHALL run `evermatter faces` for the owner of a listed cell. Only a cell that the operator owns SHALL be listed until a legal review is done and an owner can agree to faces and delete the face data without the operator.
+
+#### Scenario: A cell that the operator lists
+
+- **WHEN** an app lists the tools of a cell that the operator lists for faces
+- **THEN** the list holds no face operation, and `evermatter faces` on that server turns faces on and deletes their data
+
+### Requirement: A refused search by person on Evermatter Cloud names its case
+
+On Evermatter Cloud, a search by person that is refused to the owner SHALL say which case applies, without the name of a face operation: people in pictures are not recognised there, faces are off, the name is unknown, or the face data cannot be read.
+
+#### Scenario: A cell without faces
+
+- **WHEN** the owner searches with `people` on a cell that the operator has not listed for faces
+- **THEN** the refusal says that people in pictures are not recognised there, and names no face operation
 
 ### Requirement: Only the owner reaches face data
 
@@ -65,7 +83,7 @@ Every face operation and the `people` restriction SHALL serve only the owner wit
 #### Scenario: The owner's own connector
 
 - **WHEN** the owner's connector session with unrestricted content authority calls `faces.status`
-- **THEN** the status is served
+- **THEN** the status is served, except on Evermatter Cloud, where no list holds the operation
 
 ### Requirement: Faces are detected in pictures and video keyframes
 
@@ -194,7 +212,7 @@ A person restriction SHALL refuse with `FACES_OFF` while faces are off, `FACES_U
 #### Scenario: Faces are off
 
 - **WHEN** the owner searches with `people` while faces are off
-- **THEN** the call is refused with `FACES_OFF` and the outcome names `faces.set`
+- **THEN** the call is refused with `FACES_OFF`, and the outcome names `faces.set`, except on Evermatter Cloud
 
 #### Scenario: An unknown name
 
