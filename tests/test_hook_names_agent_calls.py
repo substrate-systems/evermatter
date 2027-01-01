@@ -8,6 +8,7 @@ follows the reply over the same door, which takes the grouped calls alone.
 from __future__ import annotations
 
 import ast
+import asyncio
 import json
 import re
 import shutil
@@ -44,7 +45,7 @@ TURN = "how should the zeta engine be tuned"
 
 def _fields(tool: str) -> set[str]:
     """The fields of a listed tool. A few commands keep their own fields under their public name."""
-    if tool in public_surface().tools or tool in DOORS.values():
+    if tool in public_surface().tools:
         return set(public_surface().schema(tool)["properties"])
     return {param.name for param in resolve_command(tool, commands.PRODUCT_COMMANDS).params}
 
@@ -57,6 +58,12 @@ def _assert_callable(text: str) -> int:
     for tool, arguments in calls:
         assert tool in LISTED, text
         keywords = ast.parse(f"{tool}{arguments}", mode="eval").body.keywords
+        if tool in DOORS.values():
+            # A door takes any operation name, so only resolving the call shows that it exists and takes these fields.
+            public_surface().resolve(
+                tool, {keyword.arg: ast.literal_eval(keyword.value) for keyword in keywords},
+                commands.product_commands_for("mcp"), strict=True, passthrough=frozenset())
+            continue
         assert {keyword.arg for keyword in keywords} <= _fields(tool), text
     return len(calls)
 
@@ -176,6 +183,40 @@ def test_the_hooks_own_texts_name_no_grouped_tool() -> None:
                 assert not named, (path.name, node.lineno, named)
                 checked += 1
     assert checked
+
+
+def _texts(value) -> list[str]:
+    if isinstance(value, dict):
+        return [text for item in value.values() for text in _texts(item)]
+    if isinstance(value, list):
+        return [text for item in value for text in _texts(item)]
+    return [value] if isinstance(value, str) else []
+
+
+@pytest.mark.parametrize(("tool", "arguments", "marker", "calls"), [
+    ("create_note", {"type": "insight", "title": "An isolated note", "detail": "full",
+                     "unlinked_reason": "nothing else is about this", "content": "## Finding\n\nA conclusion that links to nothing.\n"}, "review relation debt", 1),
+    ("inspect_memory", {"operation": "maintenance.audit", "arguments": {"categories": ["relation_debt"]}},
+     "accept only meaningful edges", 2),
+    ("create_note", {"type": "insight", "title": "A labelled note", "content": "## Finding\n\nA conclusion.\n",
+                     "sensitivity": ["no-such-class"]}, "is not a registered sensitivity class", 2),
+    ("inspect_memory", {"operation": "schema.inspect", "arguments": {"subject": "query-engine", "name": "graph"}},
+     "not available yet", 0),
+])
+def test_advice_in_an_mcp_reply_names_calls_the_agent_has(served_vault, monkeypatch, tool, arguments, marker, calls) -> None:
+    """Prose in a reply reaches the agent as written: only structured routes are spelled again on the way out."""
+    isolated = served_vault / KB / "Notes" / "Insights" / "an-older-note.md"
+    isolated.parent.mkdir(parents=True, exist_ok=True)
+    isolated.write_text(
+        "---\ntype: insight\nstatus: active\ncreated: 2026-07-10\nupdated: 2026-07-10\ntags: [engine]\n---\n"
+        "## Finding\n\nA conclusion that links to nothing.\n", encoding="utf-8")
+    app = _surface_server(monkeypatch)
+
+    reply = asyncio.run(app.call_tool(tool, arguments, run_middleware=True)).structured_content
+
+    advice = [text for text in _texts(reply) if marker in text]
+    assert advice, reply
+    assert [_assert_callable(text) for text in advice] == [calls] * len(advice), advice
 
 
 @pytest.mark.parametrize("field", ["path", "ref"])

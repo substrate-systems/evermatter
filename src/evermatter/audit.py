@@ -5316,8 +5316,9 @@ def _check_relation_debt(
                     "its semantic neighbours are not visible as durable graph edges."
                 ),
                 proposed_fix=(
-                    "Review `connect_memory(operation='suggest-relations')` or "
-                    "`suggest-links`; accept only meaningful edges, writing note-level "
+                    f"Review `{capabilities.active_call_text('connect_memory', {'operation': 'suggest-relations'})}` or "
+                    f"`{capabilities.active_call_text('connect_memory', {'operation': 'suggest-links'})}`; "
+                    "accept only meaningful edges, writing note-level "
                     "relations under `## Relations`. Nothing is auto-written."
                 ),
                 meta={

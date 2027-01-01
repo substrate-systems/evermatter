@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import capabilities
 from .vault import kb_root, parse_frontmatter
 from .vocabulary import registry
 
@@ -65,6 +66,16 @@ SPEC = registry.RegistrySpec(
     # A policy scope will name classes, so a new key is a deliberate save, never a typo that a capture registers.
     promotion="propose-save",
 )
+
+
+def _save_steps() -> str:
+    """The two calls that register a class, written the way the serving surface spells them."""
+    inspect = capabilities.active_call_text("schema_memory", {"subject": SPEC.name, "operation": "inspect"})
+    save = capabilities.active_call_text("schema_memory", {
+        "subject": SPEC.name, "operation": "save", "expected_hash": "<hash>", "why": "<reason>",
+        "proposal": {"upsert": {"<class>": {"label": "<name>", "description": "<what it covers>"}}},
+    })
+    return f"read the hash with {inspect}, then {save}."
 
 
 def active_keys(vault_root: Path | None) -> tuple[str, ...]:
@@ -120,8 +131,7 @@ def validated(
             raise SensitivityError(
                 UNKNOWN_CODE,
                 f"{raw!r} is not a registered sensitivity class. The registered classes are "
-                f"{', '.join(known)}. When none of them fits, save a new one with "
-                "schema_memory(subject='sensitivity-classes') first")
+                f"{', '.join(known)}. When none of them fits, save a new one first: {_save_steps()}")
         if key not in classes:
             classes.append(key)
     return tuple(classes)

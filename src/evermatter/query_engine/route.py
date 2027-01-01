@@ -409,8 +409,7 @@ def _sql_pointer() -> dict:
 def chapter(name: str | None) -> dict:
     """One bounded query-engine chapter: capability, version, grammar and unavailable operations."""
     if name == "graph":
-        raise QueryError("QUERY_CAPABILITY_UNAVAILABLE",
-                         'graph queries ship with connect_memory(operation="query"), which is not available yet')
+        raise QueryError("QUERY_CAPABILITY_UNAVAILABLE", "graph queries are not available yet")
     if name not in CHAPTERS:
         raise ValueError(f"INVALID_SCHEMA_ARGUMENT: query-engine inspect needs name in {[*CHAPTERS, 'graph']}")
     head = {"subject": "query-engine", "chapter": name, "version": VERSION}
