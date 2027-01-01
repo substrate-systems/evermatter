@@ -233,7 +233,8 @@ class Cell:
         return sorted((self.root / "host").rglob(".read-door-shadow.sqlite*"))
 
     def words(self, *words):
-        """Which of these stand in the files of the comparison or in any log of the cell."""
+        """Which of these stand in the files of the comparison or in any log of the cell. The log's records themselves are
+        read in ``tests/test_cell_read_compare.py``, because a cell closes the writer of its log file as it starts."""
         said = b"".join(file.read_bytes() for file in (*self.stored(), self.log, *self.root.glob("logs/*.log")))
         return [word for word in words if word.encode() in said]
 
@@ -466,8 +467,11 @@ def test_a_change_between_the_two_reads_is_no_difference(meddled, change):
                 (governance / kind).mkdir(parents=True, exist_ok=True)
                 (governance / kind / "closed.yaml").write_text("governance_version: 1\n" + text)
         home.joinpath("hold").unlink()
-        cell.until(lambda: any(retry is not None for (retry,) in cell.rows("retry_of")[before:]), 60)
+        # The engine hands back a read whose page was closed, so there is no second reply to ask about again.
+        cell.until(lambda: any(retry is not None or change != "a save" for (retry,) in cell.rows("retry_of")[before:]), 60)
         time.sleep(6)
+        if change != "a save":
+            assert (None, "same", None) not in cell.rows("reason, verdict, retry_of")[before:], "the engine showed a closed page"
         said = cell.compared()
         assert said["different"] == 0 and "governance" not in said["blocks_a_switch"], said
         closed = result_of(cell.request("read_page", {"page": PAGE}))["structuredContent"]
@@ -494,8 +498,6 @@ def test_a_served_reply_that_is_wrong_gives_the_command_back(meddled):
         assert result_of(cell.request("read_page", {"page": PAGE}))["structuredContent"]["title"] == PAGE
         cell.query()
         assert cell.implementation() == "core", "the other command goes on"
-        assert "cell_read_withdrawn" in cell.log.read_text() + "".join(
-            file.read_text() for file in cell.root.glob("logs/*.log"))
     with cell.serving("on"):
         cell.read()
         assert cell.implementation() == "python" and cell.compared()["withdrawn"]["classes"]
