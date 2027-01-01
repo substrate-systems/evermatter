@@ -125,9 +125,7 @@ def removal(folders: Folders, findings: Findings, goes: Collection[str] = ()) ->
         for path in restores:
             # A page that also changes gets its new bytes, and the edit in its file ends either way.
             changed.setdefault(Place(Tree.VAULT, path), cell.body(path))
-        references = [originals.stored_reference((fields_of(cell.body(path)) or {}).get("stored_object"))
-                      for path in sorted(pages) if path.casefold().endswith(".md") and path in cell.sizes]
-        stored = {each.object for each in references if each is not None}
+        stored = _stored_names(cell, pages)
     voices = {each.name for each in chosen if isinstance(each, VoiceProfile)}
     if voices:
         kept = {name: profile for name, profile in voice_profiles.load_store(folders.state / _VOICES.path).items()
@@ -152,6 +150,22 @@ def removal(folders: Folders, findings: Findings, goes: Collection[str] = ()) ->
         rows=MappingProxyType({place: values for place, values in rows.items() if place not in going}),
         added=MappingProxyType(released),
     )
+
+
+def _stored_names(cell: Cell, pages: Collection[str]) -> set[str]:
+    """The names in the media store that the pages among these files give."""
+    names, unread = set(), []
+    for path in sorted(pages):
+        if not path.casefold().endswith(".md") or path not in cell.sizes:
+            continue
+        pointer = (fields_of(cell.body(path)) or {}).get("stored_object")
+        if (reference := originals.stored_reference(pointer)) is not None:
+            names.add(reference.object)
+        elif pointer is not None:
+            unread.append(Place(Tree.VAULT, path))  # Its stored file would stay for good, and nobody would know.
+    if unread:
+        raise PlanRefused({Refusal.UNREADABLE: unread})
+    return names
 
 
 def _chosen(findings: Findings, goes: Collection[str]) -> list[Occurrence | ImportedCollection | VoiceProfile]:

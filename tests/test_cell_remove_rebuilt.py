@@ -47,6 +47,7 @@ from evermatter import (
 )
 from evermatter.cell_remove_carry import Folders, Place, Removal
 from evermatter.cell_remove_places import PlaceKind
+from evermatter.cell_remove_set import PlanRefused, Refusal
 from evermatter.state_families import Tree
 
 INDEX, PEOPLE = reserved_paths.FACE_INDEX_PATH, reserved_paths.FACE_PEOPLE_PATH
@@ -178,6 +179,14 @@ def test_a_stored_video_that_another_page_files_too_stays(folders, tmp_path):  #
     protected, released = media_manifest._ledger(target.state / MEDIA)
     manifest = media_manifest.Manifest(media_manifest._file_references(target.vault), protected, released)
     assert protected == {_name(1)} and not media_collect.candidates("clean", {"clean": manifest})
+
+
+def test_a_pointer_that_nobody_can_read_stops_the_plan(folders):  # noqa: F811
+    """Defect: the page goes, and its video stays in the media store where nothing names it any more."""
+    page = put(folders, "Sources/Clinic Letter.md", 1, _stored("Sources/clinic.mp4", 1).replace('"v1"', '""'), WORDS)
+    with pytest.raises(PlanRefused) as stopped:
+        cell_remove_goes.settle(folders, find(folders), CODE)
+    assert stopped.value.refusals == {Refusal.UNREADABLE: (Place(Tree.VAULT, page),)}
 
 
 def test_a_stored_video_without_the_list_of_released_files_stops_the_carry(folders, tmp_path):  # noqa: F811
