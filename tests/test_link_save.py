@@ -363,16 +363,16 @@ def test_captions_over_the_size_of_one_request_leave_the_video_to_be_saved_witho
 
 
 def test_a_refusal_about_something_else_is_still_the_one_the_person_reads(site, service, capsys, monkeypatch):
-    """The save without captions must not hide why the service refused both."""
+    """The save without captions must not hide why the service refused both, nor the way on at the refusal's end."""
     from evermatter import command_surface
 
     current = command_surface._type_errors
     monkeypatch.setattr(command_surface, "_type_errors", lambda command, values, **how: (
-        ["title: a synthetic reason"] if command.name == "capture_source" else current(command, values, **how)))
+        ["title: a synthetic reason. " + "One more rule. " * 60 + "Give it a name"] if command.name == "capture_source" else current(command, values, **how)))
 
     code, _out, err = _save(site, service, capsys)
 
-    assert code == 1 and "a synthetic reason" in err, err
+    assert code == 1 and "a synthetic reason" in err and "Give it a name" in err, err
 
 
 def test_a_failed_download_and_its_retry_never_show_the_signed_address_or_the_login(

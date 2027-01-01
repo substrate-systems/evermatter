@@ -937,6 +937,22 @@ def _refused(*_args, **_kwargs):
     raise ValueError("SOURCE_REFUSED: the store refused this file")
 
 
+def test_a_refused_send_names_its_way_on_however_long_the_reason_is(upload_env, source_schema, monkeypatch):  # noqa: F811
+    reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"})
+
+    def refused(*_args, **_kwargs):
+        raise ValueError("SOURCE_REFUSED: " + "one rule and another rule, " * 80)
+
+    _replace_leaf(monkeypatch, "capture_source", refused)
+
+    sent = _send(upload_env, _ticket(reply), b"synthetic recording", "recording.bin")
+
+    way_on = "The file is kept, so it can still be saved."
+    header, whole = sent.headers[upload_handoff.OUTCOME_HEADER], sent.json()["outcome"]
+    assert len(whole) > 2000 and whole.endswith(way_on), whole
+    assert header.startswith("Not saved: one rule and another rule,") and header.endswith(way_on), header
+
+
 def _unsettled(*_args, **_kwargs):
     raise OpError("MUTATION_OUTCOME_UNKNOWN", "the outcome was not recorded",
                   details={"status": "uncertain", "committed": None})
