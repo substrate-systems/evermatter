@@ -391,6 +391,7 @@ _PASSAGES: dict[str, tuple[tuple[str, str] | tuple[str, str, bool], ...]] = {  #
          "curation ([vault care](vault-care.md)) |",
          "| `preview=true` shows it first; inbound links follow. For many pages see [vault care](vault-care.md) |"),
         _whole("| Change a page's kind, such as a profile note that should be a person entity |", ""),
+        _whole("| Remove a saved Source for good, with its file, transcript and copies |", ""),
         _whole("| Give a Source another kind or domain | `files.reclassify` on `inspect_memory`, then on `manage_memory` with a "
          "`reason`; `files.revert_reclassification` undoes it | |",
          "| Give a Source another kind or domain | `move_page(page=\"<source>\", kind=\"<kind>\", subject=\"<domain>\", "

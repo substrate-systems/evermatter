@@ -8,12 +8,12 @@ Run `uv run python scripts/generate-capabilities.py --check` to verify it is cur
 
 ## Summary
 
-- Product commands: 57
-- Tier 1 commands: 52
+- Product commands: 58
+- Tier 1 commands: 53
 - Tier 2 commands: 5
-- Public MCP tools: 41
-- REST commands: 52
-- CLI commands: 50
+- Public MCP tools: 42
+- REST commands: 53
+- CLI commands: 51
 - Hand-registered MCP tools: none
 
 ## Hosted Cell Capability Boundary
@@ -72,6 +72,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | read_memory | page | read_memory |
 | recall_context | Direct inputs | activate_context |
 | record_memory | Direct inputs | record_memory |
+| remove_source | Direct inputs | remove_source |
 | review_item_context | Direct inputs | review_item_context |
 | review_memory | Direct inputs | review_memory |
 | schema_memory | Direct inputs | schema_memory |
@@ -93,6 +94,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | inspect_capture_erasure_policy | 1 | MCP, REST, CLI | read | no | - | - | system* | Read whether current host policy enables erasure for one opaque identity system. |
 | erase_captured_source | 1 | MCP, REST, CLI | write | no | - | - | operation_id*, source_identity*, expected_source_ref*, expected_source_hash*, response_detail | Advance retirement of one captured Source incarnation and report each component's progress. |
 | inspect_source_url | 1 | MCP, REST, CLI | read | no | - | inspect_source_url | url*, sha256 | List the Sources you may read that hold one web address, at most five, and the largest file the service accepts. |
+| remove_source | 1 | MCP, REST, CLI | read | no | source | remove_source | source* | Prepare the removal of one saved Source for good, or say how far a confirmed removal is. Owner only. |
 | read_public_page | 1 | MCP, REST, CLI | read | no | - | read_public_page | looking_for, read, options, part, item, words | Find a read of public pages from plain words or a link, or do one named read, without saving anything. |
 | search_public_transcripts | 1 | MCP, REST, CLI | read | no | - | search_public_transcripts | topic, maker, read, link, at, platform, limit | Find public videos for a question, or read what they say about it, without saving anything. |
 | inspect_name_drift | 1 | MCP, REST, CLI | read | no | - | inspect_name_drift | cursor, limit | List pages whose file name no longer follows their title, with the name each would get today. |
