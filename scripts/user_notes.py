@@ -372,13 +372,17 @@ class _Tag:
 def _earlier_groups() -> dict[str, str]:
     """The group of each note that was written before notes named one, by its file name without `.md`.
 
-    Without the list those notes ship with no group: that is better than a release without notes.
+    A note whose group the list cannot tell ships with none: that is better than a release without notes.
     """
     try:
-        return json.loads(EARLIER_GROUPS.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
+        groups = dict(json.loads(EARLIER_GROUPS.read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError) as error:
         _warning("scripts/" + EARLIER_GROUPS.name, f"the earlier notes ship without a group: {error}")
         return {}
+    gone = sorted(name for name, group in groups.items() if group_problems(group))
+    if gone:
+        _warning("scripts/" + EARLIER_GROUPS.name, f"these notes ship without a group, theirs does not exist: {', '.join(gone)}")
+    return {name: group for name, group in groups.items() if name not in gone}
 
 
 def _release_tags(repo: Path) -> dict[Version, _Tag]:

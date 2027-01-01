@@ -20,7 +20,7 @@ A note title SHALL be required, on one line, at most 48 characters, without a tr
 
 ### Requirement: A note can name its group
 
-A note SHALL be able to name one group in its front matter: `find`, `save`, `lists`, `media`, `apps`, `privacy`, `speed` or `fix`. The check SHALL fail a note that names any other group and SHALL accept a note without one. It MUST NOT judge the choice. A note written before groups existed SHALL take its group from the repository's list of earlier notes, by file name.
+A note SHALL be able to name one group in its front matter: `find`, `save`, `lists`, `media`, `apps`, `privacy`, `speed` or `fix`. The check SHALL fail a note that names any other group and SHALL accept a note without one. It MUST NOT judge the choice. A note written before groups existed SHALL take its group from the repository's list of earlier notes, by file name. A release SHALL carry a note without a group when the list or the group cannot be read.
 
 #### Scenario: A group that does not exist
 

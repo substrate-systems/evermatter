@@ -286,8 +286,12 @@ def test_an_earlier_note_takes_its_group_from_the_list_and_a_notes_own_group_win
     assert {note["title"]: note["group"] for note in release["notes"]} == {"Old": "find", "Both": "speed", "None": None}
 
 
-def test_a_missing_list_or_a_group_that_is_gone_costs_no_note(notes, repo, tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(notes, "EARLIER_GROUPS", tmp_path / "gone.json")
+@pytest.mark.parametrize("listed", [None, "{", "[1]", "null", '{"old": "search"}'])
+def test_a_list_or_a_group_that_is_gone_costs_no_note(notes, repo, tmp_path, monkeypatch, capsys, listed):
+    earlier = tmp_path / "groups.json"
+    if listed is not None:
+        earlier.write_text(listed, encoding="utf-8")
+    monkeypatch.setattr(notes, "EARLIER_GROUPS", earlier)
     repo.commit(
         "2026-01-10",
         {
@@ -303,7 +307,9 @@ def test_a_missing_list_or_a_group_that_is_gone_costs_no_note(notes, repo, tmp_p
 
 
 def test_the_list_of_earlier_notes_names_only_groups_that_exist(notes):
-    assert set(notes._earlier_groups().values()) <= set(release_notes_format.GROUPS)
+    listed = json.loads(notes.EARLIER_GROUPS.read_text(encoding="utf-8"))
+    assert listed
+    assert set(listed.values()) <= set(release_notes_format.GROUPS)
 
 
 def test_a_note_that_starts_with_a_byte_order_mark_is_read_with_its_front_matter(notes):
