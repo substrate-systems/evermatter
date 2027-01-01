@@ -240,13 +240,13 @@ def test_a_quiet_family_removes_only_its_own_rows(vault: Path) -> None:
     flags keeps that family's row."""
     overdue_prediction(vault, "nag-solo")
     # A page with a due prediction AND no outbound relations earns relation_debt too.
-    from _nag_governance_helpers import write
+    from _nag_governance_helpers import last_month, write
 
     write(
         vault,
         "Knowledge Base/Notes/Insights/nag-both.md",
         "---\ntitle: nag-both\ntype: insight\nstatus: active\n"
-        "created: 2026-01-01\nupdated: 2026-01-01\n---\n\n"
+        f"created: {last_month()}\nupdated: {last_month()}\n---\n\n"
         "## Prediction\n\n- id: p2\n- check_by: 2020-01-01\n\nA claim.\n",
     )
 
