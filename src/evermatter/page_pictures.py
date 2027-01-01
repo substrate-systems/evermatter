@@ -159,7 +159,9 @@ def _walk(body: Any) -> _Walk:
 
     for event, element in etree.iterwalk(body, events=("start", "end")):
         tag = element.tag
+        # nosemgrep: ep-lexical-intent, ep-word-membership -- element names and a role that the HTML standard fixes.
         main = tag in ("article", "main") or "main" in element.get("role", "").lower().split()
+        # nosemgrep: ep-word-membership -- element names that the HTML standard fixes.
         silent = tag in ("script", "style", "noscript", "template")
         if event == "start":
             unread += silent
