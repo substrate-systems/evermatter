@@ -262,13 +262,19 @@ def stored(root: Path, sql: str, *arguments) -> list[tuple]:
 
 
 def rows_of(path: Path) -> dict[str, set[tuple]]:
-    """Every row of every table that no owner derives, each with its row id where the table has one."""
+    """Every row of every table that no owner derives, each with its row id where the table has one.
+
+    A carry builds the schema in a fresh file, so only what an object is counts there, not its place in the file.
+    """
     with closing(raw(path)) as conn:
-        kinds = {name: without for name, without in conn.execute("SELECT name, wr FROM pragma_table_list WHERE schema = 'main'")}
-        return {
+        kinds = {name: without for name, without in conn.execute(
+            "SELECT name, wr FROM pragma_table_list WHERE schema = 'main' AND type != 'view'")}
+        found = {
             name: set(conn.execute(f'SELECT {"" if kinds[name] else "rowid, "}* FROM "{name}"'))
             for name, entry in store_guard.REGISTRY.items() if name in kinds and not entry.derived
         }
+        found["sqlite_schema"] = set(conn.execute("SELECT type, name, tbl_name, sql FROM sqlite_schema"))
+        return found
 
 
 def classes_by_item(root: Path) -> dict[str, set[str]]:
@@ -362,7 +368,10 @@ def test_what_refers_to_the_item_keeps_the_class_that_it_had_through_it(cell, tm
         reads_as_fresh(root)
     removed = {text for table in ("sensitivity_retired", "sensitivity_removals", "sensitivity_retired_unknown")
                for row in stored(root, f"SELECT * FROM {table}") for text in map(str, row)}
-    assert not any(SCAN in text or PHRASE in text for text in removed)
+    # The record still cites the item by its path, so that one name stays with the class. No other word of it does.
+    cited_as = {name for (name,) in stored(root, "SELECT lookup_key FROM sensitivity_retired") if SCAN in name}
+    assert len(cited_as) == 1 and SCAN in str(stored(root, "SELECT * FROM items WHERE row_id = ?", row))
+    assert {text for text in removed if SCAN in text or FIRST_SCAN in text or PHRASE in text} == cited_as
     assert stored(root, "SELECT count(*) FROM sensitivity_removals WHERE inputs IS NOT NULL") == [(0,)]
 
 
@@ -427,6 +436,7 @@ def test_a_page_reads_its_history_when_one_entry_is_gone(cell, tmp_path):
     with request_scope(OWNER):
         earlier = compiled_history.read(root, path=SUMMARY)["revisions"]
     assert len(earlier) == 3
+    at_rest(root)
 
     carried(cell, tmp_path, replace(ITEM, pages=ITEM.pages | {entries[1]}))
 
