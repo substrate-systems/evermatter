@@ -21,6 +21,7 @@ from dataclasses import dataclass
 
 SCHEMA = 3
 #: What a note is about. The Home page of Evermatter Cloud gives each one a heading (`fix` is its "Smaller fixes").
+# nosemgrep: ep-word-set -- schema 3 of the notes file fixes these group keys; an author picks one, and no text is read for them.
 GROUPS = ("find", "save", "lists", "media", "apps", "privacy", "speed", "fix")
 #: The shape of a version in the file and of a release tag after its `v`: `X.Y.Z`, a field format, not a reading of text.
 _VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
