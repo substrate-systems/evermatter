@@ -390,7 +390,7 @@ def _done(vault: Path, findings: list[dict[str, Any]], text: tuple[str, str]) ->
     """What the closing did to ``findings``, as labels and values. ``text`` is the row about the kept text."""
     kind = _kind(vault, findings)
     return [(label, value) for label, value in (
-        ("Saves after this", any(_is_hold(findings)) and "In the usual way again"),
+        ("Saves after this", any(_is_hold(findings)) and text is not LATER and "In the usual way again"),
         text,
         ("This kind of save", kind and f"Stays {kind}"),
     ) if value]

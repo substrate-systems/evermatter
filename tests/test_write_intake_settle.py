@@ -34,6 +34,7 @@ from evermatter import (
     save_audit,
     save_check,
     save_findings,
+    save_findings_review,
     save_protocol,
     write_intake,
     write_intake_access,
@@ -1113,7 +1114,7 @@ def test_a_chat_reads_a_wrong_save_whole_and_the_person_alone_closes_it(vault: P
 
     done = write_intake_settle.confirm(vault, _link(prepared))
 
-    assert done["user_summary"].startswith("Closed.") and _open_classes(vault) == [] and save_findings.held(vault) == []
+    assert done["user_summary"] == "Closed" and _open_classes(vault) == [] and save_findings.held(vault) == []
     with pytest.raises(OpError, match="used, replaced or never issued"):
         write_intake_settle.confirm(vault, _link(prepared))
 
@@ -1128,7 +1129,7 @@ def test_a_finding_that_comes_after_the_link_stays_open(vault: Path, monkeypatch
     shown = write_intake_settle.preview(vault, link, details=True)["finding"]
     done = write_intake_settle.confirm(vault, link)
 
-    assert ("Found later", "Stays open") in shown["facts"] and "stays open" in done["user_summary"]
+    assert ("Found later", "Stays open") in shown["facts"] and save_findings_review.LATER in done["facts"]
     assert _open_classes(vault) == [_LATER] and save_findings.held(vault) == [token]
 
 
@@ -1250,7 +1251,7 @@ def test_a_save_whose_checks_never_ended_is_let_go_with_words_of_its_own(vault: 
     said = prepared["for_the_person"]
     assert "makes every save in its older way" in said and "lets one save go without a check" in said and "put right" not in said
     assert ("You confirm", "This save goes without a check") in shown["facts"] and "put right" not in repr(shown["facts"])
-    assert shown["action"] == "Let this save go without a check" and "usual way again" in done["user_summary"]
+    assert shown["action"] == "Let this save go without a check" and ("Saves after this", "In the usual way again") in done["facts"]
     record = save_check._read(vault)
     save_check._let_go(vault, record)
     assert record["stuck"] == {} and record["ran_out"] == []
@@ -1268,7 +1269,7 @@ def test_a_kept_text_without_a_finding_is_shown_and_then_removed(vault: Path, mo
     with pytest.raises(OpError, match="the save changed after this link was made"):
         write_intake_settle.confirm(vault, link)
     _stand(vault)
-    assert write_intake_settle.confirm(vault, link)["user_summary"] == "Closed. The kept text is removed."
+    assert (save_findings.TEXT, save_findings.STAYS.after) in write_intake_settle.confirm(vault, link)["facts"]
     assert save_findings.held(vault) == []
 
 
@@ -1313,5 +1314,5 @@ def test_a_closing_that_the_disk_refuses_says_so_and_keeps_the_finding(vault: Pa
     with monkeypatch.context() as patched:
         patched.setattr(save_findings, "release", full)
         done = write_intake_settle.confirm(vault, link)
-    assert done["user_summary"].startswith("Closed, but the text") and _open_classes(vault) == []
+    assert save_findings_review.NOT_REMOVED in done["facts"] and _open_classes(vault) == []
     assert save_findings.held(vault) == [token] and _prepare(vault, ref, "dismiss")["prepared"]["confirm_url"]
