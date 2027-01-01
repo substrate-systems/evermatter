@@ -3005,8 +3005,7 @@ is. When the restore of this release or a later one publishes such an
 export, it records the
 shared-storage requirement in the restored archive's state first. An earlier
 release then refuses the restored archive, so it never serves pages without
-their originals. In an archive whose pages lie at the top of its folder, not in
-`Knowledge Base`, the first service start records the requirement.
+their originals.
 
 To restore an export:
 
@@ -3038,10 +3037,6 @@ except vault_portability.PortabilityError as error:
 Replace the three paths, and give the `vault_id` that the export used. The
 staging folder must not exist yet either. The restore never writes over an
 existing folder.
-
-The script refuses one kind of export with `DISALLOWED_ARTIFACT`: that of an
-archive with a connector boundary whose pages lie at the top of its folder, not
-in `Knowledge Base`.
 
 A refused or failed attempt, such as one that stops with `PUBLICATION_FAILED`,
 can leave files in its staging folder and state for its restore folder. A

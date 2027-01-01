@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import stat
 import struct
 import warnings
@@ -14,7 +15,17 @@ from pathlib import Path
 import pytest
 from conftest import initialize_vault_state_offline
 
-from evermatter import __version__, init, kbdir, layout, reserved_paths, review_state, state_migration, state_paths
+from evermatter import (
+    __version__,
+    init,
+    kbdir,
+    layout,
+    original_pool,
+    reserved_paths,
+    review_state,
+    state_migration,
+    state_paths,
+)
 from evermatter import vault_portability as portability
 
 CREATED_AT = "2026-07-12T12:00:00+00:00"
@@ -736,6 +747,46 @@ def test_a_new_vault_of_each_layout_exports_and_restores_in_a_process_that_bound
     assert decisions.effective_state(first, "a" * 64)[0] == ("dismissed" if decided else "open")
     decisions.apply(second, "b" * 64, action="dismiss")
     portability.export_quiesced_vault(restored, tmp_path / "again", context=_context())
+
+
+@pytest.mark.parametrize("vault_layout", [kbdir.Layout.NESTED, kbdir.Layout.ROOT])
+def test_a_restore_of_each_layout_records_shared_storage_before_a_service_starts(tmp_path, vault_layout) -> None:
+    """A release without shared storage then refuses the restored vault, and never serves pages without their originals."""
+    vault = tmp_path / "source"
+    init.init_vault(vault, vault_layout=vault_layout)
+    base = vault if vault_layout is kbdir.Layout.ROOT else vault / "Knowledge Base"
+    _write(base / "_Originals" / original_pool._MARKER_NAME, original_pool._MARKER_BYTES)
+    kbdir.unbind()
+
+    exported = portability.export_quiesced_vault(vault, tmp_path / "artifacts", context=_context())
+    kbdir.unbind()
+    prepared = portability.prepare_restore(
+        exported.archive_path, tmp_path / "staging",
+        context=_context(operation_id="operation-restore-001", lifecycle_state="restore-staging"))
+    restored = portability.publish_prepared_restore(prepared, tmp_path / "restored").live_root
+
+    assert state_migration.SHARED_ORIGINALS_COMPATIBILITY_ID in state_migration.recorded_descriptor_ids(restored)
+
+
+@pytest.mark.parametrize("export", [portability.export_quiesced_vault, portability.export_compatible_vault])
+def test_a_root_vault_that_holds_a_copied_wrapper_folder_restores_in_a_process_that_bound_no_layout(tmp_path, export) -> None:
+    """The names that the program keeps in a nested vault are the owner's files in this one, for the export and the restore."""
+    vault = tmp_path / "source"
+    init.init_vault(tmp_path / "older", vault_layout=kbdir.Layout.NESTED)
+    init.init_vault(vault, vault_layout=kbdir.Layout.ROOT)
+    shutil.copytree(tmp_path / "older" / "Knowledge Base", vault / "Knowledge Base")
+    copied = "Knowledge Base/_Governance/README.md"
+    kbdir.unbind()
+
+    exported = export(vault, tmp_path / "artifacts", context=_context())
+    kbdir.unbind()
+    prepared = portability.prepare_restore(
+        exported.archive_path, tmp_path / "staging",
+        context=_context(operation_id="operation-restore-001", lifecycle_state="restore-staging"))
+    portability.publish_prepared_restore(prepared, tmp_path / "restored")
+
+    assert (tmp_path / "restored" / copied).read_bytes() == (vault / copied).read_bytes()
+    assert kbdir.bound().layout is kbdir.Layout.NESTED  # A restore leaves the process's own layout alone.
 
 
 def test_restore_round_trip_publishes_before_rebuild_and_preserves_canonical_bytes(

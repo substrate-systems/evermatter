@@ -36,7 +36,14 @@ from . import (
 from .governance import connector_boundary
 from .governance.principal import effective_principal
 from .held_fs import vault_name_key
-from .kbdir import Layout, is_managed_root_name, managed_join, managed_root_rel, managed_split
+from .kbdir import (
+    Layout,
+    Managed,
+    is_managed_root_name,
+    managed_join,
+    managed_root_rel,
+    managed_split,
+)
 
 MANIFEST_NAME = "exomem-manifest.json"
 # The archive's own bytes beside its members: the manifest's fixed fields, and per member its manifest
@@ -1203,7 +1210,7 @@ def _bind_layout(vault_root: Path) -> None:
     try:
         layout.bind(vault_root)
     except layout.LayoutError as error:
-        raise PortabilityError("INVALID_VAULT_STRUCTURE", "the vault's folder layout cannot be read") from error
+        raise PortabilityError("INVALID_VAULT_STRUCTURE", "the vault's layout record is missing or cannot be read") from error
 
 
 def _publish_export(
@@ -1345,6 +1352,7 @@ def stream_quiesced_vault(
     effective_limits = limits or PortabilityLimits()
     _validate_limits(effective_limits)
     source_root = Path(vault_root).absolute()
+    _bind_layout(source_root)
     with drained_store(source_root, scratch or Path(tempfile.gettempdir())) as drained:
         return _stream_drained(source_root, sink, drained, context=context, limits=effective_limits)
 
@@ -1441,7 +1449,7 @@ def _with_original_names(snapshots: list[_SourceSnapshot], limits: PortabilityLi
 
     def allowed(path: str) -> bool:
         top = path.split("/", 1)[0]
-        # A later check of the archive may have bound no layout, and then reads a folder with this name as the managed root.
+        # An older release checks the archive with no layout bound, and reads a folder with this name as the managed root.
         if is_managed_root_name(top, key=vault_name_key, layout=Layout.NESTED) != is_managed_root_name(top, key=vault_name_key):
             return False
         try:
@@ -1877,8 +1885,12 @@ def verify_export_stream(
             except (OSError, RuntimeError, zipfile.BadZipFile):
                 _fail("INVALID_ARCHIVE", "manifest cannot be read safely")
             manifest = _require_manifest_shape(_json_no_duplicates(manifest_raw))
-            records = _validate_manifest_records(manifest, entries)
-            boundary_entry = entries.get(connector_boundary.requirement_relative_path())
+            recorded = entries.get(_LAYOUT_RECORD)
+            if recorded is not None and recorded.file_size > effective_limits.max_manifest_bytes:
+                _fail("INVALID_ARCHIVE", "the layout record exceeds the parser bound")
+            with _archive_layout(None if recorded is None else archive.read(recorded)):
+                records = _validate_manifest_records(manifest, entries)
+                boundary_entry = entries.get(connector_boundary.requirement_relative_path())
             if manifest["schema_version"] == ARMED_MANIFEST_SCHEMA_VERSION:
                 if boundary_entry is None or boundary_entry.file_size > effective_limits.max_manifest_bytes:
                     _fail("INVALID_MANIFEST", "armed artifact is missing or exceeds the parser bound")
@@ -1920,12 +1932,52 @@ def verify_export_stream(
     )
 
 
+#: Where a vault whose root is the managed root records that layout.
+_LAYOUT_RECORD = f"_Schema/{reserved_paths.LAYOUT_RECORD_NAME}"
+
+
+def _layout_record(*roots: Path) -> bytes | None:
+    """The layout record of the first of `roots` that has one."""
+    for root in roots:
+        try:
+            return (root / _LAYOUT_RECORD).read_bytes()
+        except OSError:
+            continue
+    return None
+
+
+@contextmanager
+def _archive_layout(record: bytes | None) -> Iterator[None]:
+    """Read an archive's paths by the layout that the archive records, not by the one that this process has bound.
+
+    A restore script has bound none, and the same name means the program's state in one layout and the owner's file
+    in the other. The record alone decides: an archive without a readable one is read as `nested`, as before.
+    """
+    from . import kbdir, layout
+
+    managed = Managed(Layout.NESTED)
+    if record is not None:
+        try:
+            parsed = layout._parse_record(record.decode("utf-8", errors="replace"), _LAYOUT_RECORD, Path())
+        except layout.LayoutError:
+            pass
+        else:
+            if parsed.layout is Layout.ROOT:
+                managed = Managed(Layout.ROOT, parsed.unmanaged)
+    before = kbdir.bound()
+    kbdir.bind(managed)
+    try:
+        yield
+    finally:
+        kbdir.bind(before)
+
+
 def _verify_required_scaffold(records: Iterable[Mapping[str, Any]]) -> None:
     paths = {str(record["path"]) for record in records}
     # The schema is accepted at either location: `<managed root>/_Schema/` for an
     # archive taken before #488, `.exomem/schema/` for one taken after.
     # A vault whose root is the managed root holds the record of that layout.
-    managed = f"_Schema/{reserved_paths.LAYOUT_RECORD_NAME}" in paths or any(
+    managed = _LAYOUT_RECORD in paths or any(
         managed_split(path) is not None for path in paths)
     if not managed or not any(path.startswith((managed_join("_Schema/", layout=Layout.NESTED), "_Schema/", ".exomem/schema/")) for path in paths):
         _fail("INVALID_VAULT_STRUCTURE", "archive does not contain the required vault scaffold")
@@ -2231,36 +2283,37 @@ def prepare_restore(
     temporary = Path(tempfile.mkdtemp(prefix=f".{destination.name}-", dir=destination.parent))
     try:
         _extract_verified_archive(verified.archive_path, records, temporary)
-        _verify_staged_files(temporary, verified.manifest)
-        from . import structured_collections as collections
-        from .collection_store import authority, chain, connection, ownership
+        with _archive_layout(_layout_record(temporary)):
+            _verify_staged_files(temporary, verified.manifest)
+            from . import structured_collections as collections
+            from .collection_store import authority, chain, connection, ownership
 
-        try:
-            raw_marker = authority.read_marker(temporary)
-            marker = None if raw_marker is None else authority.parse_marker(temporary, raw_marker)
-            with checked_collection_replica(temporary) as verified_replica:
-                if verified_replica is not None:
-                    marker, _ = ownership.declarations(temporary, verified_replica.connection)
-        except (connection.CollectionStoreError, sqlite3.Error, chain.StoreChainError,
-                collections.CollectionError, ValueError):
-            _fail("INVALID_ARCHIVE", "collection store structure is invalid")
-        for record in records:
-            relative = record["path"]
-            # The manifest filename and storage strategy are fixed by structured-collections.
-            if PurePosixPath(relative).name != "_collection.md" or (
-                    marker is not None and authority.selected_entry(temporary, marker, relative) is not None):
-                continue
             try:
-                collection = collections.parse_manifest_bytes(temporary, relative, (temporary / relative).read_bytes())
-            except collections.CollectionError:
-                continue  # Preserve invalid manifests too; a restore does not repair their contracts.
-            if collection.storage.strategy == "markdown-items":
-                # ZIP files carry no empty directories. Their declared source is canonical;
-                # recreating it keeps an empty file collection writable after restore.
+                raw_marker = authority.read_marker(temporary)
+                marker = None if raw_marker is None else authority.parse_marker(temporary, raw_marker)
+                with checked_collection_replica(temporary) as verified_replica:
+                    if verified_replica is not None:
+                        marker, _ = ownership.declarations(temporary, verified_replica.connection)
+            except (connection.CollectionStoreError, sqlite3.Error, chain.StoreChainError,
+                    collections.CollectionError, ValueError):
+                _fail("INVALID_ARCHIVE", "collection store structure is invalid")
+            for record in records:
+                relative = record["path"]
+                # The manifest filename and storage strategy are fixed by structured-collections.
+                if PurePosixPath(relative).name != "_collection.md" or (
+                        marker is not None and authority.selected_entry(temporary, marker, relative) is not None):
+                    continue
                 try:
-                    (temporary / collection.storage.source).mkdir(parents=True, exist_ok=True)
-                except (FileExistsError, NotADirectoryError):
-                    pass  # Preserve conflicting canonical files; restore does not repair the collection.
+                    collection = collections.parse_manifest_bytes(temporary, relative, (temporary / relative).read_bytes())
+                except collections.CollectionError:
+                    continue  # Preserve invalid manifests too; a restore does not repair their contracts.
+                if collection.storage.strategy == "markdown-items":
+                    # ZIP files carry no empty directories. Their declared source is canonical;
+                    # recreating it keeps an empty file collection writable after restore.
+                    try:
+                        (temporary / collection.storage.source).mkdir(parents=True, exist_ok=True)
+                    except (FileExistsError, NotADirectoryError):
+                        pass  # Preserve conflicting canonical files; restore does not repair the collection.
         if os.path.lexists(destination):
             _fail("STAGING_ROOT_EXISTS", "restore staging root was claimed concurrently")
         os.rename(temporary, destination)
@@ -2417,6 +2470,16 @@ def publish_prepared_restore(
     rebuild_derived: Callable[[Path], None] | None = None,
 ) -> PublishedRestore:
     """Publish under the destination writer boundary and its durable restore link."""
+    # A failed attempt may have left the tree at either place.
+    with _archive_layout(_layout_record(prepared.staging_root, Path(live_root))):
+        return _publish_under_boundary(prepared, live_root, publish=publish, rebuild_derived=rebuild_derived)
+
+
+def _publish_under_boundary(
+    prepared: PreparedRestore, live_root: Path | str, *,
+    publish: Callable[[Path, Path], None] | None,
+    rebuild_derived: Callable[[Path], None] | None,
+) -> PublishedRestore:
     if prepared.manifest.get("schema_version") != ARMED_MANIFEST_SCHEMA_VERSION:
         return _publish_prepared_restore(prepared, live_root, publish=publish,
                                          rebuild_derived=rebuild_derived)

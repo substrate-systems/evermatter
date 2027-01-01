@@ -40,6 +40,13 @@ def test_armed_export_carries_protection_and_actual_v1_reader_refuses(configured
     assert "UNSUPPORTED_MANIFEST_VERSION" in result.stderr
 
 
+def _move_to_root_layout(vault):
+    moved = disk_entries.capture(vault, kbdir.Layout.NESTED, kbdir.Layout.ROOT)
+    with principal.request_scope(principal.owner_principal(surface="library")):
+        layout.write_record(vault, kbdir.Layout.ROOT, unmanaged=("records",))
+    disk_entries.move(vault, kbdir.Layout.NESTED, kbdir.Layout.ROOT, moved, lambda: None)
+
+
 @pytest.mark.parametrize("vault_layout", [kbdir.Layout.NESTED, kbdir.Layout.ROOT])
 def test_a_host_without_the_state_of_an_armed_vault_cannot_export_it(
     configured_boundary, vault, tmp_path, monkeypatch, vault_layout
@@ -48,10 +55,7 @@ def test_a_host_without_the_state_of_an_armed_vault_cannot_export_it(
     state_migration.arm_connector_boundary_offline(
         vault, authority=state_migration.assert_offline_migration_authority(source="isolated export stop window"))
     if vault_layout is kbdir.Layout.ROOT:
-        moved = disk_entries.capture(vault, kbdir.Layout.NESTED, vault_layout)
-        with principal.request_scope(principal.owner_principal(surface="library")):
-            layout.write_record(vault, vault_layout, unmanaged=("records",))
-        disk_entries.move(vault, kbdir.Layout.NESTED, vault_layout, moved, lambda: None)
+        _move_to_root_layout(vault)
     monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "another-host"))
     monkeypatch.delenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG")
     kbdir.unbind()
@@ -62,6 +66,28 @@ def test_a_host_without_the_state_of_an_armed_vault_cannot_export_it(
         kbdir.unbind()
         with pytest.raises(portability.PortabilityError, match="EXPORT_UNAVAILABLE"):
             portability.prepare_quiesced_export(vault)
+
+
+def test_an_armed_root_layout_vault_restores_with_its_protection_in_a_process_that_bound_no_layout(
+    configured_boundary, vault, tmp_path
+):
+    state_migration.arm_connector_boundary_offline(
+        vault, authority=state_migration.assert_offline_migration_authority(source="isolated export stop window"))
+    _move_to_root_layout(vault)
+    kbdir.unbind()
+    with principal.request_scope(principal.owner_principal(surface="cli")):
+        exported = portability.export_quiesced_vault(vault, tmp_path / "exports", context=_context())
+    kbdir.unbind()
+
+    prepared = portability.prepare_restore(exported.archive_path, tmp_path / "staging",
+        context=_context(lifecycle_state="restore-staging"))
+    destination = tmp_path / "destination"
+    portability.publish_prepared_restore(prepared, destination)
+
+    assert exported.manifest["schema_version"] == 2
+    assert layout.of(destination) is kbdir.Layout.ROOT
+    assert (destination / ".connector-boundary.json").is_file()
+    assert connector_boundary.COMPATIBILITY_ID in state_migration.recorded_descriptor_ids(destination)
 
 
 def test_restore_installs_protection_without_source_clients_and_waits_for_destination_config(configured_boundary, vault, tmp_path, monkeypatch):
