@@ -325,6 +325,9 @@ CONTINUITY_MAX_ROLES = 32
 #: these bounds stay under `CONTINUITY_MAX_CHARS` with room to spare, so only the method versions ever shrink to fit
 #: it. An older held profile or register is sent again when a later turn touches its domain.
 CONTINUITY_MAX_PROFILES = 16
+#: The entry of the profile generations that says the caller was given the names of the profiles it was not sent. No
+#: domain key is spelled so.
+NAMES_HELD = "*"
 CONTINUITY_MAX_REGISTERS = 16
 CONTINUITY_PROFILE_FIELD_MAX_CHARS = 64
 
@@ -702,6 +705,8 @@ def _held_generations(
             if isinstance(entry, Mapping) and entry.get("state") in ("ready", "unchanged")
             and isinstance(entry.get("domain"), str) and isinstance(entry.get("generation"), str)
         }
+        if block.get("others"):
+            served = {NAMES_HELD: "named", **served}
     kept = {**served, **{domain: generation for domain, generation in (held or {}).items() if domain not in served}}
     return dict(list(kept.items())[:limit])
 

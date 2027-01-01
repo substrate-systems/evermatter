@@ -4449,10 +4449,14 @@ def _format_domain_profiles_block(block: object) -> str:
     The framing is the block's `about`, as the positions block's is; an older service sends none, and the label
     stands bare. A profile the caller holds (`unchanged`) renders nothing. A profile that did not fit is named with its read
     route so the agent can pull it on demand. The block has its own bound beside the working set's, so it takes
-    nothing from the map's room. A profile that is not whole leads with what it lacks and where that is.
+    nothing from the map's room. A profile that is not whole leads with what it lacks and where that is. The names of
+    the profiles that were not sent come last, also where no profile was.
     """
-    if not isinstance(block, dict) or block.get("state") != "ready":
+    if not isinstance(block, dict):
         return ""
+    others = [_packet_line("profiles", str(block["others"]), "")] if block.get("others") else []
+    if block.get("state") != "ready":
+        return "\n".join(others)
     lines, left_out = _profile_lines(block), []
     gaps = [gap for entry in _ready_profiles(block) if (gap := _profile_gap_line(entry))]
     pieces = [
@@ -4478,7 +4482,7 @@ def _format_domain_profiles_block(block: object) -> str:
             left_out.append(_packet_line(f"profile {label}", "not shown; where it fits this turn, read it with read_page", str(entry["ref"])))
     if lines:
         gaps += _unchecked_line("profiles", block)
-    body = [*gaps, *_whole_lines(lines, _PROFILES_MAX_CHARS), *_whole_lines(left_out, _PROFILES_MAX_CHARS)]
+    body = [*gaps, *_whole_lines(lines, _PROFILES_MAX_CHARS), *_whole_lines(left_out, _PROFILES_MAX_CHARS), *others]
     about = " ".join(str(block.get("about") or "").split())
     return "\n".join([f"- profiles: {about}" if about else "- profiles:", *body]) if body else ""
 
@@ -6393,16 +6397,16 @@ def _fetch_context(
         if _client_size(block) > room_for_body(block) and rules_text and rules_text != _CAPTURE_RULES_READ_DIRECTION:
             rules_text = _CAPTURE_RULES_READ_DIRECTION
             policy_text = "\n".join(filter(None, (say_text, rules_text, scopes_text)))
-        told = packet
+        rendered = packet
         over = _client_size(block) - room_for_body(block)
         if over > 0 and not session_only and isinstance(map_block, dict) and _profile_lines(packet.get("domain_profiles")):
             # A long profile does not cost the turn the rest of its context.
             size = _client_size(_format_domain_profiles_block(packet["domain_profiles"]))
-            told = {**packet, "domain_profiles": _profiles_within(packet["domain_profiles"], size - over)}
-            block, complete, map_shown = _format_map_with_slice(told, render_cap, last_generation, last_stance)
+            rendered = {**packet, "domain_profiles": _profiles_within(packet["domain_profiles"], size - over)}
+            block, complete, map_shown = _format_map_with_slice(rendered, render_cap, last_generation, last_stance)
             if size <= client_room:
                 # The whole profile can fit a later turn, so the token does not say that the agent holds it.
-                told = packet
+                rendered = packet
         overflowed = _client_size(block) > room_for_body(block)
         methods_reset = ((packet.get("task_context") or {}).get("methods") or {}).get("reset")
         if overflowed:
@@ -6462,7 +6466,7 @@ def _fetch_context(
                     pass
         # The token names what the agent holds, so it is saved without a standing block that was shown in part: the
         # service serves that block again. The hook's own record of the stance follows the same rule.
-        cut = [] if overflowed else [*_standing_cut(told, block, last_stance), *(() if skills_named else ("skills",))]
+        cut = [] if overflowed else [*_standing_cut(rendered, block, last_stance), *(() if skills_named else ("skills",))]
         if not overflowed and stance_path is not None and block and (packet.get("stance") or {}).get("state") == "ready":
             try:
                 if "stance" in cut:

@@ -51,10 +51,9 @@
 #     domain_profile_max_chars: 15000              # safety ceiling of one profile's lines, 0..20000 (0 = off)
 #     profiles_max_chars: 15000                    # safety ceiling of all profiles in one response, 0..20000 (0 = off)
 #     domain_registers_max_chars: 1200             # the registers of the served domains, 0..8000
-#     profile_semantic_floor: 0.45                 # a profile page's best chunk score that selects it, 0..1
+#     profile_semantic_floor: 0.5                  # a profile page's best chunk score that selects it, 0..1
 #     profile_lexical_floor: 8.5                   # the keyword score that selects a page with no chunk score, 0..100
-#     profile_near_share: 0.85                     # the share of its floor from which a page is named, 0..1 (1 = off)
-#     profile_domains_max: 8                       # domains whose profile one turn selects, 1..8
+#     profile_domains_max: 3                       # domains whose profile one turn selects, 1..8
 #     profile_subject_domains_max: 2               # a bound project's domains whose profile is also served, 0..8 (0 = off)
 #     positions_max_chars: 4000                    # recorded positions per turn, 0..8000
 #     standing_rules_max_chars: 3000               # rules in force on the turn's leads, 0..8000
@@ -152,11 +151,11 @@ resolution:
 # with their pages instead.
 # `domain_registers_max_chars` caps the registers of those domains: the vocabulary keys tied to them (0..8000).
 # A turn selects a domain's profile page when its best chunk scores at least `profile_semantic_floor`
-# against the turn (0..1). A page with no chunk score (edited since the last embedding pass, or no encoder is
-# resident) is selected when its keyword score reaches `profile_lexical_floor` (0..100). The floors let a profile too many
-# through rather than keep out one that fits, and the agent decides which applies. A page that reaches only
-# `profile_near_share` of its floor (0..1) is named with its page and not served. At most
-# `profile_domains_max` domains (1..8) are selected, strongest first, and each is followed by its parent domains.
+# against the turn (0..1). A turn that scores about the same against every page points to no subject and selects none. The
+# encoder brings its own floor, so this file sets none; a value that you set here holds instead. A page with no chunk score (edited since the last embedding
+# pass, or no encoder is resident) is selected when its keyword score reaches `profile_lexical_floor` (0..100). The floors
+# let a profile too many through rather than keep out one that fits, and the agent decides which applies. The number of
+# selected domains has no limit unless you set `profile_domains_max` (1..8); each is followed by its parent domains.
 # The domains of the project that a request works on (its bound repository, or the project that its workspace
 # names) are served in addition, up to `profile_subject_domains_max` (0..8; 0 turns them off).
 # `positions_max_chars` caps the person's recorded positions that a turn's leads reach
@@ -184,10 +183,7 @@ budgets:
   domain_profile_max_chars: 15000
   profiles_max_chars: 15000
   domain_registers_max_chars: 1200
-  profile_semantic_floor: 0.45
   profile_lexical_floor: 8.5
-  profile_near_share: 0.85
-  profile_domains_max: 8
   profile_subject_domains_max: 2
   positions_max_chars: 3000
   standing_rules_max_chars: 8000

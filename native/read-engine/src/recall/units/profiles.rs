@@ -8,6 +8,7 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Number, Value};
 
+use crate::derive::unicode::{casefold, is_alnum};
 use crate::json::J;
 use crate::protocol::{Reason, Record};
 use crate::recall::asked::{Asked, Token};
@@ -46,17 +47,23 @@ struct Profiles {
     note_omitted: String,
     /// What it says when a later change may not show (`session_units.UNCHECKED_LINES`).
     unchecked: String,
+    /// What stands before the names of the profiles that were not sent, and the entry of the token that says they were.
+    others: String,
+    names_held: String,
     semantic_floor: Number,
+    /// How far the best page must lie above the middle one, where at least `least_pages` have a score.
+    semantic_margin: Option<Number>,
+    least_pages: usize,
     lexical_floor: Number,
-    /// The part of its floor from which a page came close to it.
-    near_share: Number,
-    /// How many domains the turn selects, and how many the subjects add.
-    most_domains: usize,
+    /// How many domains the turn selects, if the vault limits them, and how many the subjects add.
+    most_domains: Option<usize>,
     most_subjects: usize,
     /// The characters of one profile and of all of them.
     each: i64,
     total: i64,
     domains: HashMap<String, Domain>,
+    /// The projects of clients, whose profiles are served only where the request is about them.
+    scoped: HashSet<String>,
     subjects: Vec<Subject>,
     /// What each category of the vocabulary means.
     meanings: HashMap<String, String>,
@@ -79,6 +86,7 @@ struct Domain {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Subject {
+    project: String,
     label: String,
     how: String,
     domains: Vec<String>,
@@ -91,10 +99,17 @@ struct Page {
     domain: String,
 }
 
+/// What selects a page, in the order in which the selected ones stand.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Route {
+    Named,
+    Meaning,
+    Words,
+}
+
 /// The reading that scored a page (`PageReading`).
-#[derive(Clone)]
 struct Chosen {
-    by_meaning: bool,
+    route: Route,
     score: f64,
     strength: f64,
 }
@@ -106,15 +121,10 @@ struct Reading<'r> {
     cut_subjects: Vec<&'r str>,
     cut_selected: Vec<&'r str>,
     touched: Vec<&'r str>,
-    near: Vec<(&'r str, Chosen)>,
 }
 
-/// The pages that a turn may be about, and those that came close, each list with the strongest first (`Selection`).
-#[derive(Default)]
-struct Selection<'p> {
-    pages: Vec<(&'p Page, Chosen)>,
-    near: Vec<(&'p Page, Chosen)>,
-}
+/// The pages that a turn may be about, the strongest first.
+type Selected<'p> = Vec<(&'p Page, Chosen)>;
 
 /// A place in the block's list of profiles.
 enum Slot<'r> {
@@ -159,13 +169,17 @@ impl Part for Profiles {
         }
         add(&mut order, inherited.iter().copied());
         let mut cut = Vec::new();
-        let near = reading.near.iter().map(|(domain, _)| *domain);
-        let dropped = reading.cut_selected.iter().chain(&reading.cut_subjects).copied().chain(near);
+        let dropped = reading.cut_selected.iter().chain(&reading.cut_subjects).copied();
         add(&mut cut, dropped.filter(|domain| by_domain.contains_key(domain) && !inherited.contains(domain)));
+        let known = &recall.asked.token.profiles;
+        let naming = !recall.asked.turn.trim().is_empty() && Token::of(known, &self.names_held).is_none();
+        let mut rest: Vec<&str> = by_domain.keys().copied().filter(|_| naming).collect();
+        rest.retain(|domain| !order.contains(domain) && !cut.contains(domain) && Token::of(known, domain).is_none());
 
         let domains: BTreeMap<&String, &str> = order
             .iter()
             .chain(&cut)
+            .chain(&rest)
             .flat_map(|domain| by_domain[domain].iter().map(|page| (&page.path, *domain)))
             .collect();
         let session = Session::new(recall, &self.session)?;
@@ -183,15 +197,18 @@ impl Part for Profiles {
         let (mut profiles, mut omitted) = (Vec::new(), Vec::new());
         let mut held = Vec::new();
         let mut slots: Vec<Slot> = Vec::new();
-        let unfit = |domain: &str, label: &str, draft: &mut Draft| -> Result<J, Reason> {
-            let page = by_domain[domain][0];
-            draft.records.push(Record {
+        let record = |page: &Page| -> Result<Record, Reason> {
+            Ok(Record {
                 path: page.path.clone(),
                 unit: page.reference.clone(),
                 revision: recall.pages.revision(&page.path)?,
                 fragment: format!("[{}]", page.reference),
                 whole: false,
-            });
+            })
+        };
+        let unfit = |domain: &str, label: &str, draft: &mut Draft| -> Result<J, Reason> {
+            let page = by_domain[domain][0];
+            draft.records.push(record(page)?);
             let named = [("domain", J::str(domain)), ("label", J::str(label)), ("ref", J::str(&page.reference))];
             self.entry(named, domain, &reading)
         };
@@ -272,6 +289,14 @@ impl Part for Profiles {
                 omitted.push(unfit(domain, profile.label, draft)?);
             }
         }
+        let mut others = Vec::new();
+        for domain in &rest {
+            if let Some(profile) = self.profile(domain, lines.remove(domain), session.today)? {
+                draft.records.push(record(by_domain[domain][0])?);
+                others.push(profile.label);
+            }
+        }
+        others.sort_unstable();
         let notes: Vec<&str> = [(!whole, &self.note_cut), (!omitted.is_empty(), &self.note_omitted)]
             .into_iter()
             .filter_map(|(said, note)| said.then_some(note.as_str()))
@@ -283,6 +308,10 @@ impl Part for Profiles {
             ("omitted", J::Arr(omitted)),
             ("selection", J::str(evidence)),
         ];
+        if !others.is_empty() {
+            block.push(("others", J::Str(format!("{}{}", self.others, others.join(", ")))));
+            held.insert(0, (self.names_held.clone(), "named".to_owned()));
+        }
         if let Some((definitions, left_out)) = self.define(&shown, self.total - used)? {
             block.extend([("category_definitions", J::Arr(definitions)), ("definitions_omitted", J::Int(left_out))]);
         }
@@ -315,15 +344,29 @@ impl Profiles {
             .catalogue
             .prepare_cached("SELECT raw FROM declared_topics_raw WHERE entry_id = ?")
             .map_err(lost)?;
+        let mut projects = recall
+            .catalogue
+            .prepare_cached("SELECT project_key FROM entry_projects WHERE entry_id = ?")
+            .map_err(lost)?;
+        let said = format!(" {} ", spoken(&recall.asked.turn));
         let mut rows = statement.query([]).map_err(lost)?;
         let mut pages: Vec<Page> = Vec::new();
         while let Some(row) = rows.next().map_err(lost)? {
             let entry: String = row.get(0).map_err(lost)?;
             let declared: Vec<String> = topics
-                .query_map([entry], |row| row.get(0))
+                .query_map([&entry], |row| row.get(0))
                 .and_then(|rows| rows.collect())
                 .map_err(lost)?;
             let Some(domain) = place(&declared, &recall.frame.placement)? else { continue };
+            // `_fitting_here`: the profile of a client that this request is not about.
+            let of: Vec<String> =
+                projects.query_map([&entry], |row| row.get(0)).and_then(|rows| rows.collect()).map_err(lost)?;
+            if of.iter().any(|project| self.scoped.contains(project))
+                && !self.subjects.iter().any(|subject| of.contains(&subject.project))
+                && !self.names(&domain)?.iter().any(|name| said.contains(&format!(" {} ", spoken(name))))
+            {
+                continue;
+            }
             let path: String = row.get(1).map_err(lost)?;
             let reference: Option<String> = row.get(2).map_err(lost)?;
             let reference = reference.filter(|reference| !reference.is_empty()).unwrap_or_else(|| path.clone());
@@ -332,15 +375,19 @@ impl Profiles {
         Ok(pages)
     }
 
-    /// `select`: the pages that reach the floor of the one reading that scored them, those that came close to it, and
-    /// the evidence that was read.
-    fn select<'p>(&self, recall: &Recall, pages: &'p [Page]) -> Result<(Selection<'p>, &'static str), Reason> {
+    /// The names of the profile of a domain.
+    fn names<'n>(&'n self, domain: &'n str) -> Result<[&'n str; 2], Reason> {
+        Ok([domain, &self.domain(domain)?.label])
+    }
+
+    /// `select`: the pages that the turn names or that the one reading that scored them selects, and the evidence that
+    /// was read.
+    fn select<'p>(&self, recall: &Recall, pages: &'p [Page]) -> Result<(Selected<'p>, &'static str), Reason> {
         if pages.is_empty() || recall.asked.turn.is_empty() {
-            return Ok((Selection::default(), "none"));
+            return Ok((Vec::new(), "none"));
         }
         let floor = |floor: &Number| floor.as_f64().ok_or(Reason::BadFrame);
         let (semantic, lexical) = (floor(&self.semantic_floor)?, floor(&self.lexical_floor)?);
-        let share = floor(&self.near_share)?;
         let near = f64::from(NEAR);
         let mut by_meaning: HashMap<&str, f64> = HashMap::new();
         // The worker selects with the vector that an earlier part made, and makes none for this one.
@@ -350,12 +397,21 @@ impl Profiles {
                 let Some(score) = meaning.best(&page.path, recall.reader.control)? else { continue };
                 let score = f64::from(score);
                 let from_half = ((score * 1000.0).rem_euclid(1.0) - 0.5).abs() / 1000.0;
-                let on_a_floor = [semantic, semantic * share].into_iter().any(|floor| (score - floor).abs() <= near);
-                if on_a_floor || from_half <= near {
+                if (score - semantic).abs() <= near || from_half <= near {
                     return Err(Reason::VectorLane);
                 }
                 by_meaning.insert(&page.path, score);
             }
+        }
+        // `_points_somewhere`.
+        let mut somewhere = true;
+        if let Some(margin) = self.semantic_margin.as_ref().filter(|_| by_meaning.len() >= self.least_pages) {
+            let best = by_meaning.values().copied().fold(f64::NEG_INFINITY, f64::max);
+            let over = best - middle(by_meaning.values()) - floor(margin)?;
+            if best >= semantic && over.abs() <= 2.0 * near {
+                return Err(Reason::VectorLane);
+            }
+            somewhere = over >= 0.0;
         }
         let mut by_words: HashMap<String, f64> = HashMap::new();
         if pages.iter().any(|page| !by_meaning.contains_key(page.path.as_str())) {
@@ -363,40 +419,40 @@ impl Profiles {
             let reach = Reach::new(recall.reader, recall.pages, language, recall.frame.leads.reach(), &recall.asked.turn, &[]);
             by_words.extend(reach.among(&pages.iter().map(|page| page.path.clone()).collect())?);
         }
-        let mut selection = Selection::default();
+        let said = spoken(&recall.asked.turn);
+        let mut selected = Vec::new();
         for page in pages {
-            let (by_meaning, score, floor) = match by_meaning.get(page.path.as_str()) {
-                Some(score) => (true, *score, semantic),
-                None => match by_words.get(&page.path) {
-                    Some(score) => (false, *score, lexical),
-                    None => continue,
-                },
+            let named = !said.is_empty() && self.names(&page.domain)?.iter().any(|name| spoken(name) == said);
+            let (route, score, floor) = match (by_meaning.get(page.path.as_str()), by_words.get(&page.path)) {
+                _ if named => (Route::Named, 1.0, 1.0),
+                (Some(_), _) if !somewhere => continue,
+                (Some(score), _) => (Route::Meaning, *score, semantic),
+                (None, Some(score)) => (Route::Words, *score, lexical),
+                (None, None) => continue,
             };
             let strength = if floor > 0.0 { score / floor } else { f64::INFINITY };
-            let chosen = (page, Chosen { by_meaning, score, strength });
             if score >= floor {
-                selection.pages.push(chosen);
-            } else if score >= floor * share {
-                selection.near.push(chosen);
+                selected.push((page, Chosen { route, score, strength }));
             }
         }
-        for found in [&mut selection.pages, &mut selection.near] {
-            found.sort_by(|(one, first), (other, second)| {
-                (second.by_meaning.cmp(&first.by_meaning))
-                    .then(second.strength.total_cmp(&first.strength))
-                    .then(second.score.total_cmp(&first.score))
-                    .then(one.path.cmp(&other.path))
-            });
-            // Two pages that score alike can stand in either order.
-            if found.windows(2).any(|pair| pair[1].1.by_meaning && pair[0].1.score - pair[1].1.score <= 2.0 * near) {
-                return Err(Reason::VectorLane);
-            }
+        selected.sort_by(|(one, first), (other, second)| {
+            (first.route.cmp(&second.route))
+                .then(second.strength.total_cmp(&first.strength))
+                .then(second.score.total_cmp(&first.score))
+                .then(one.path.cmp(&other.path))
+        });
+        // Two pages that score alike can stand in either order.
+        if selected.windows(2).any(|pair| {
+            let [(_, first), (_, second)] = pair else { return false };
+            [first.route, second.route] == [Route::Meaning; 2] && first.score - second.score <= 2.0 * near
+        }) {
+            return Err(Reason::VectorLane);
         }
-        Ok((selection, if by_meaning.is_empty() { "lexical" } else { "semantic" }))
+        Ok((selected, if by_meaning.is_empty() { "lexical" } else { "semantic" }))
     }
 
     /// `read`, from the selected pages.
-    fn read<'r>(&'r self, selection: Selection<'r>, profiled: &BTreeMap<&'r str, Vec<&'r Page>>) -> Reading<'r> {
+    fn read<'r>(&'r self, pages: Selected<'r>, profiled: &BTreeMap<&'r str, Vec<&'r Page>>) -> Reading<'r> {
         let mut candidates = Vec::new();
         if self.most_subjects > 0 {
             let named = self.subjects.iter().flat_map(|subject| subject.domains.iter().map(String::as_str));
@@ -406,7 +462,7 @@ impl Profiles {
         let subjects = candidates;
         // A domain with several pages keeps the reading of its strongest one.
         let mut selected: Vec<(&str, Chosen)> = Vec::new();
-        for (page, chosen) in selection.pages {
+        for (page, chosen) in pages {
             if selected.iter().all(|(known, _)| *known != page.domain) {
                 selected.push((&page.domain, chosen));
             }
@@ -414,21 +470,13 @@ impl Profiles {
         // A subject's domain takes no place of the turn's own.
         let mut named: Vec<&str> =
             selected.iter().map(|(domain, _)| *domain).filter(|domain| !subjects.contains(domain)).collect();
-        let cut_selected = named.split_off(self.most_domains.min(named.len()));
+        let cut_selected = named.split_off(self.most_domains.unwrap_or(usize::MAX).min(named.len()));
         let mut touched = Vec::new();
         let direct = selected.iter().map(|(domain, _)| *domain);
         add(&mut touched, direct.filter(|domain| named.contains(domain) || subjects.contains(domain)));
         add(&mut touched, subjects.iter().copied());
         cut_subjects.retain(|domain| !touched.contains(domain));
-        let mut close: Vec<(&str, Chosen)> = Vec::new();
-        for (page, chosen) in selection.near {
-            let known = selected.iter().chain(&close).any(|(known, _)| *known == page.domain);
-            if !known && !touched.contains(&page.domain.as_str()) {
-                close.push((&page.domain, chosen));
-            }
-        }
-        close.truncate(self.most_domains.saturating_sub(named.len()));
-        Reading { selected, subjects, cut_subjects, cut_selected, touched, near: close }
+        Reading { selected, subjects, cut_subjects, cut_selected, touched }
     }
 
     /// `_with_ancestors`.
@@ -447,20 +495,18 @@ impl Profiles {
 
     /// `Reading.basis_of`.
     fn basis(&self, domain: &str, reading: &Reading) -> Result<J, Reason> {
-        let scores = |chosen: &Chosen| -> Result<J, Reason> {
-            let (route, floor) = match chosen.by_meaning {
-                true => ("semantic", &self.semantic_floor),
-                false => ("lexical", &self.lexical_floor),
+        if let Some((_, chosen)) = reading.selected.iter().find(|(known, _)| *known == domain) {
+            let (route, floor) = match chosen.route {
+                Route::Named => return Ok(J::obj([("route", J::str("named"))])),
+                Route::Meaning => ("semantic", &self.semantic_floor),
+                Route::Words => ("lexical", &self.lexical_floor),
             };
             let score = format!("{:.3}", chosen.score).parse().map_err(|_| Reason::StoreError)?;
             let floor = match floor.as_i64() {
                 Some(floor) => J::Int(floor),
                 None => J::Float(floor.as_f64().ok_or(Reason::BadFrame)?),
             };
-            Ok(J::obj([("route", J::str(route)), ("score", J::Float(score)), ("floor", floor)]))
-        };
-        if let Some((_, chosen)) = reading.selected.iter().find(|(known, _)| *known == domain) {
-            return scores(chosen);
+            return Ok(J::obj([("route", J::str(route)), ("score", J::Float(score)), ("floor", floor)]));
         }
         if reading.subjects.contains(&domain) {
             return Ok(J::obj([("route", J::str("subject"))]));
@@ -470,10 +516,8 @@ impl Profiles {
                 return Ok(J::obj([("route", J::str("ancestor")), ("of", J::str(*touched))]));
             }
         }
-        if reading.cut_subjects.contains(&domain) {
-            return Ok(J::obj([("route", J::str("subject"))]));
-        }
-        reading.near.iter().find(|(known, _)| *known == domain).map_or(Ok(J::Null), |(_, chosen)| scores(chosen))
+        let cut = reading.cut_subjects.contains(&domain);
+        Ok(if cut { J::obj([("route", J::str("subject"))]) } else { J::Null })
     }
 
     /// An entry of the block: `fields`, why its domain is there, and the subjects that brought it (`_attribute`).
@@ -633,6 +677,20 @@ fn place(topics: &[String], placement: &Placement) -> Result<Option<String>, Rea
         };
     }
     Ok(if found.len() == 1 { found.first().map(|domain| (*domain).clone()) } else { None })
+}
+
+/// `domain_profile_selection.spoken`.
+fn spoken(text: &str) -> String {
+    let words: String = casefold(text).chars().map(|letter| if is_alnum(letter) { letter } else { ' ' }).collect();
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `statistics.median` of at least one score.
+fn middle<'s>(scores: impl Iterator<Item = &'s f64>) -> f64 {
+    let mut sorted: Vec<f64> = scores.copied().collect();
+    sorted.sort_unstable_by(f64::total_cmp);
+    let half = sorted.len() / 2;
+    if sorted.len() % 2 == 1 { sorted[half] } else { (sorted[half - 1] + sorted[half]) / 2.0 }
 }
 
 /// Add what the list does not hold yet.

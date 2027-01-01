@@ -198,6 +198,7 @@ BLOCK_KEEP: Mapping[str, frozenset[str]] = {
     # `omitted` names each profile a cap or the budget cut, so a cut is never silent in the compact reply.
     "domain_profiles": frozenset({
         "about", "profiles", "items", "category_definitions", "definitions_omitted", "omitted", "note", "unchecked",
+        "others",
     }),
     "domain_registers": frozenset({"registers", "omitted"}),
 }
@@ -820,7 +821,9 @@ def _compact_block(name: str, block: Any) -> dict[str, Any] | None:
     if not isinstance(block, Mapping):
         return block if block else None
     state = block.get("state") or block.get("reason")
-    if name not in _EVERY_STATE and (state in {"empty", _UNAVAILABLE, _UNCHANGED} or block.get("unchanged") is True):
+    idle = state in {"empty", _UNAVAILABLE, _UNCHANGED} or block.get("unchanged") is True
+    # An idle profile block may still name the profiles that did not come.
+    if idle and name not in _EVERY_STATE and not block.get("others"):
         return None
     kept = BLOCK_KEEP[name]
     out = {key: value for key, value in block.items() if key in kept}

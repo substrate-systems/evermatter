@@ -32,6 +32,7 @@ from . import (
     domain_profile_selection,
     lifecycle_statuses,
     note_types,
+    project_keys,
     request_budget,
     semantic_language_registry,
     session_units,
@@ -41,6 +42,7 @@ from . import (
     vocabulary_topics,
     working_set,
     working_set_currency,
+    working_set_runtime,
 )
 from .governance import egress, principal
 
@@ -211,6 +213,7 @@ class ProfilePage:
     path: str
     ref: str
     domain: str
+    projects: tuple[str, ...] = ()
 
 
 def profile_pages(
@@ -231,8 +234,33 @@ def profile_pages(
             continue
         scope = vocabulary_resolution.profile_scope(taxonomy, entry.topics)
         if scope.kind == vocabulary_resolution.SCOPE_DOMAIN:
-            pages.append(ProfilePage(entry.path, entry.ref or entry.path, scope.domain))
+            pages.append(ProfilePage(entry.path, entry.ref or entry.path, scope.domain, entry.projects))
     return sorted(pages, key=lambda page: page.path)
+
+
+def _label(taxonomy: source_taxonomy.SourceTaxonomy, domain: str) -> str:
+    definition = taxonomy.domains.get(domain)
+    return definition.label if definition is not None else source_taxonomy.derive_label(domain)
+
+
+def _fitting_here(
+    root: Path, pages: Sequence[ProfilePage], names: Mapping[str, tuple[str, str]], turn: str, projects: Collection[str],
+) -> list[ProfilePage]:
+    """`pages` without the profile of a client that this request is not about.
+
+    A page that belongs to a project which the project registry marks `tenant_scoped` stays only where the request works
+    on that project or the turn says the profile's name.
+    """
+    scoped = project_keys.load_project_registry(root).tenant_scoped
+    said = f" {domain_profile_selection.spoken(turn)} "
+
+    def fits(page: ProfilePage) -> bool:
+        return (
+            scoped.isdisjoint(page.projects) or not set(projects).isdisjoint(page.projects)
+            or any(f" {domain_profile_selection.spoken(name)} " in said for name in names[page.path])
+        )
+
+    return [page for page in pages if fits(page)]
 
 
 def _with_ancestors(taxonomy: source_taxonomy.SourceTaxonomy, touched: Sequence[str]) -> list[str]:
@@ -265,45 +293,51 @@ class Reading:
     selected: Mapping[str, domain_profile_selection.PageReading] = field(default_factory=dict)
     #: The selected domains that `budgets.profile_domains_max` cut, strongest first. The block lists each in `omitted`.
     cut_selected: tuple[str, ...] = ()
-    #: The domains that came close to a floor and that nothing else touched, strongest first, each with its reading. The
-    #: block names each in `omitted`.
-    near: Mapping[str, domain_profile_selection.PageReading] = field(default_factory=dict)
 
     def domains(self) -> list[str]:
         """The touched domains, each followed by its ancestors, nearest first, once each."""
         return _with_ancestors(self.taxonomy, self.touched)
 
     def basis_of(self, domain: str, *, scored: bool) -> dict[str, Any] | None:
-        """Why `domain` is in the block, by the first route that reaches it: the turn's selection, the subject, an ancestor,
-        a score that came close to its floor.
+        """Why `domain` is in the block, by the first route that reaches it: the turn's selection, the subject, an ancestor.
 
         None is a domain that no route of this reading reaches. `scored` is False for a caller from whom egress may
         withhold a line: a page's score follows all of its words, withheld ones included, so it would let that caller
         test a withheld word against the turn. Such a caller gets the route and the floor only.
         """
-        def scores(reading: domain_profile_selection.PageReading) -> dict[str, Any]:
+        if domain in self.selected:
+            reading = self.selected[domain]
+            if reading.route == domain_profile_selection.NAMED:
+                return {"route": reading.route}
             score = {"score": round(reading.score, 3)} if scored else {}
             return {"route": reading.route, **score, "floor": reading.floor}
-
-        if domain in self.selected:
-            return scores(self.selected[domain])
         if domain in self.subjects:
             return {"route": "subject"}
         # Before a cut subject: a subject domain the subject cap cut is in the block only as an ancestor, if at all.
         for touched in self.touched:
             if domain in self.taxonomy.domain_ancestors(touched):
                 return {"route": "ancestor", "of": touched}
-        if domain in self.cut_subjects:
-            return {"route": "subject"}
-        return scores(self.near[domain]) if domain in self.near else None
+        return {"route": "subject"} if domain in self.cut_subjects else None
+
+
+def semantic_limits(conventions: activation_conventions.Conventions) -> tuple[float, float | None]:
+    """The semantic floor, the encoder's own or the one that the vault sets, and the encoder's margin."""
+    from . import embedding_backend, embeddings
+
+    floor, margin = embedding_backend.may_concern(embeddings.activation_model_name())
+    own = conventions.budget("profile_semantic_floor")
+    return (floor if own is None else float(own)), margin
 
 
 def read(
     root: Path, caller: Any, *, turn: str = "", turn_vector: Any = None, catalogue: Any = None,
     lexical: domain_profile_selection.LexicalBasis | None = None, subject_domains: Sequence[str] = (),
+    projects: Collection[str] = (),
 ) -> Reading:
-    """The domains the turn touches: those whose profile page clears a floor in `domain_profile_selection`, and the subject's.
-    Those that came close to a floor are in `Reading.near`.
+    """The domains the turn touches: those whose profile page `domain_profile_selection` selects, and the subject's.
+
+    `projects` are the keys of the projects the request works on. A client's profile that belongs to none of them is
+    left out as if it were not there, unless the turn says its name (`_fitting_here`).
 
     The selection reads the turn vector the activation pass already holds, restricted to the caller's profile pages,
     and one keyword query for the pages that vector did not score. The keyword query reads the catalogue at the
@@ -321,21 +355,20 @@ def read(
         taxonomy = source_taxonomy.load_taxonomy(root)
         request_budget.checkpoint()
         pages = profile_pages(root, caller, catalogue, taxonomy)
+        names = {page.path: (page.domain, _label(taxonomy, page.domain)) for page in pages}
+        pages = _fitting_here(root, pages, names, turn, projects)
     finally:
         if own_catalogue:
             catalogue.close()
     conventions = activation_conventions.load_conventions(root).conventions
-    # The shipped conventions file always sets every limit; a missing one reads as the most restrictive value, so a
-    # broken install selects and serves nothing.
-    semantic_floor = conventions.budget("profile_semantic_floor")
+    semantic_floor, semantic_margin = semantic_limits(conventions)
+    # The shipped file sets this one: missing in a broken install, it selects nothing.
     lexical_floor = conventions.budget("profile_lexical_floor")
-    near_share = conventions.budget("profile_near_share")
     request_budget.checkpoint()
     selection = domain_profile_selection.select(
         root, [page.path for page in pages], turn, turn_vector, restricted=caller.restricted, lexical=lexical,
-        semantic_floor=float("inf") if semantic_floor is None else semantic_floor,
+        semantic_floor=semantic_floor, semantic_margin=semantic_margin, names=names,
         lexical_floor=float("inf") if lexical_floor is None else lexical_floor,
-        near_share=1.0 if near_share is None else near_share,
     )
     domain_of = {page.path: page.domain for page in pages}
     # Like the other limits, a missing cap reads as 0: a broken install touches no subject domain.
@@ -351,19 +384,16 @@ def read(
     picked = list(chosen)
     # A subject domain that the turn also selects keeps its place among the turn's domains and takes no slot of theirs.
     unplaced = [domain for domain in picked if domain not in subjects]
-    cap = max(0, int(conventions.budget("profile_domains_max") or 0))
+    # No limit unless the vault sets one: the characters of a reply bound it, and there the weakest profile goes first.
+    cap = conventions.budget("profile_domains_max")
+    cap = len(unplaced) if cap is None else int(cap)
     named, cut_selected = unplaced[:cap], unplaced[cap:]
     direct = [domain for domain in picked if domain in named or domain in subjects]
     # The turn's domains come first, so that `profiles_max_chars` fits what the turn asked about before the subject's.
     touched = (*direct, *(domain for domain in subjects if domain not in direct))
-    close: dict[str, domain_profile_selection.PageReading] = {}
-    for path in selection.near:
-        if domain_of[path] not in chosen and domain_of[path] not in touched:
-            close.setdefault(domain_of[path], selection.readings[path])
     return Reading(
         taxonomy, tuple(pages), touched, selection.evidence, tuple(subjects),
         tuple(domain for domain in cut if domain not in touched), chosen, tuple(cut_selected),
-        dict(list(close.items())[:max(0, cap - len(named))]),
     )
 
 
@@ -435,9 +465,10 @@ def compile_block(
     `budgets.profiles_max_chars` for all profiles, and `budgets.domain_profile_max_chars` for one, only stop a runaway
     block: over them the longest lines are cut and marked (`_within`), and the weakest profiles are named instead. The
     block has its own bound outside the request's `max_chars`. A profile the caller holds at its current generation is
-    `unchanged`: it spends none of the total. A profile that does not fit, that a domain cap cut, or that only came
-    close to a floor is listed in `omitted` by domain, label, page ref and basis, so the agent can read it on demand;
-    the vault holds no limit on how many profiles or levels exist.
+    `unchanged`: it spends none of the total. A profile that does not fit or that a domain cap cut is listed in
+    `omitted` by domain, label, page ref and basis, so the agent can read it on demand; the vault holds no limit on how
+    many profiles or levels exist. Once per conversation `others` names every profile that the caller was not sent, with
+    the call that opens one. `known_generations` then holds `working_set_runtime.NAMES_HELD`.
 
     Each served or omitted entry carries `basis`, the route that put its domain there. It stays out of the entry's
     generation, so a changed score alone never resends a profile the caller holds.
@@ -466,13 +497,16 @@ def compile_block(
         direct = (domain for domain in reading.touched if domain in by_domain)
         order = list(dict.fromkeys((*direct, *inherited_order)))
     # A selected or subject domain that a cap cut is admitted like any other, so that a profile the caller cannot read
-    # leaves no trace, and then listed in `omitted` without being served. So is a domain that came close to a floor. An
-    # ancestor of a touched domain is already served. A domain with several of these reasons is listed once.
+    # leaves no trace, and then listed in `omitted` without being served. An ancestor of a touched domain is already
+    # served. A domain with both reasons is listed once.
     cut = [
-        domain for domain in dict.fromkeys((*reading.cut_selected, *reading.cut_subjects, *reading.near))
+        domain for domain in dict.fromkeys((*reading.cut_selected, *reading.cut_subjects))
         if domain in by_domain and domain not in inherited_order
     ]
-    domain_by_path = {page.path: domain for domain in (*order, *cut) for page in by_domain[domain]}
+    # An empty turn asks for its subject alone.
+    naming = bool(turn.strip()) and working_set_runtime.NAMES_HELD not in known
+    rest = [domain for domain in by_domain if naming and domain not in (*order, *cut, *known)]
+    domain_by_path = {page.path: domain for domain in (*order, *cut, *rest) for page in by_domain[domain]}
     reader = _Reader(root, caller, catalogue, taxonomy, domain_by_path)
     admission = session_units.admit(
         root, caller, domain_by_path, reader.accepts, release_groups=domain_by_path, keep_unproven=True, today=today,
@@ -529,6 +563,15 @@ def compile_block(
                 "basis": reading.basis_of(domain, scored=sees_all),
             })
             pinned.extend(units)
+    others = []
+    for domain in rest:
+        entry, units = _profile(root, caller, taxonomy, domain, admitted_by_domain.get(domain, ()), status_basis, today)
+        if entry is not None:
+            others.append(entry["label"])
+            # One unit decides the release of a name: no line of this profile is sent.
+            pinned.extend(units[:1])
+    if others:
+        block["others"] = OTHERS + ", ".join(sorted(others))
     _define(block, total - used, meanings)
     # A turn that touched a profile the budget could not hold is not an empty one: `omitted` names it.
     block["state"] = "ready" if block["profiles"] or block["omitted"] else "empty"
@@ -553,6 +596,8 @@ def compile_block(
 #: What a block says when it holds less than it knows of. A reply repeats it, since it is about that reply's own lists.
 NOTE_CUT = "These profiles were too long to send whole: a line that holds \u201c…\u201d is cut, and the page of its profile has every line."
 NOTE_OMITTED = "`omitted` names more profiles: read the page of each that fits this turn."
+#: What stands before the names of the profiles that were not sent.
+OTHERS = "More profiles. To open one, call recall_context with its name alone as `turn`: "
 
 
 def _within(profiles: Sequence[Mapping[str, Any]], each: int, total: int) -> list[list[dict[str, Any]]]:
@@ -821,11 +866,6 @@ def _session_profile(
     return SessionProfile(reply, tuple(units), tuple(dict.fromkeys(paths)), read_domains.sees_all)
 
 
-def _label(taxonomy: source_taxonomy.SourceTaxonomy, domain: str) -> str:
-    definition = taxonomy.domains.get(domain)
-    return definition.label if definition is not None else source_taxonomy.derive_label(domain)
-
-
 def _unknown_pages(root: Path, caller: Any, catalogue: Any, pending: set[str], unlisted: bool) -> bool:
     """Whether a page this caller may see is not folded yet, so that it could be the profile that was not found."""
     if not caller.domains_admitted:
@@ -1008,8 +1048,7 @@ def _profile(
 
     The entry holds every line whole. One with no lines is one whose admitted lines have no text.
     """
-    definition = taxonomy.domains.get(domain)
-    label = definition.label if definition is not None else source_taxonomy.derive_label(domain)
+    label = _label(taxonomy, domain)
     key = (str(root), caller.binding, domain, _digest([label, session_units.identity(admitted)]))
     with _LOCK:
         cached = _CACHE.get(key)

@@ -164,8 +164,8 @@ def test_a_change_with_dates_is_python_s(vault_root, engine, tmp_path, packets):
 PROFILES = "Knowledge Base/Notes/Profiles"
 
 
-def profile(name: str, topics: str, *lines: str) -> dict[str, str]:
-    front = f"type: profile\nstatus: active\nupdated: 2026-08-01\ntopics: [{topics}]\n"
+def profile(name: str, topics: str, *lines: str, more: str = "") -> dict[str, str]:
+    front = f"type: profile\nstatus: active\nupdated: 2026-08-01\ntopics: [{topics}]\n{more}"
     text = "".join(f"- {line} ^{name}{number}\n" for number, line in enumerate(lines))
     return {f"{PROFILES}/{name}.md": f"---\n{identity(name)}{front}---\n\n# {name}\n\n{text}"}
 
@@ -176,7 +176,7 @@ VOCABULARY = {
     f"{SCHEMA}/source-taxonomy.yaml":
         "schema_version: 1\ndomains:\n  media: {label: Media}\n  games: {label: Games, parent: media}\n"
         "  music: {label: Music, parent: media}\n  cooking: {label: Cooking}\n  sailing: {label: Sailing}\n"
-        "  dredging: {label: Dredging}\n",
+        "  dredging: {label: Dredging}\n  chartering: {label: Chartering}\n",
     f"{SCHEMA}/activation-conventions.yaml":
         "schema_version: 1\nbudgets:\n  profile_lexical_floor: 1.0\n  domain_profile_max_chars: 700\n"
         "  profiles_max_chars: 1000\n",
@@ -192,7 +192,8 @@ VOCABULARY = {
         ),
     f"{SCHEMA}/project-keys.yaml":
         "projects:\n  northern-corridor:\n    folder: Northern Corridor\n    category: logistics\n"
-        "    label: Northern corridor\n    domain: [cooking, sailing, dredging]\n",
+        "    label: Northern corridor\n    domain: [cooking, sailing, dredging]\n"
+        "  outer-pier:\n    folder: Outer Pier\n    category: logistics\n    label: Outer pier\n    tenant_scoped: true\n",
 }
 DOMAINS = {
     **profile("media", "media", "[rule] Finished stories beat endless series.", "[preference] \u201cQuiet\u201d rooms\tonly"),
@@ -205,6 +206,7 @@ DOMAINS = {
     **profile("cooking", "cooking", "[rule] Slow braises only, never deep frying."),
     **profile("sailing", "sailing", "[rule] Reef the mainsail early."),
     **profile("dredging", "dredging", f"[rule] Dredge at {'very ' * 200}low water."),
+    **profile("chartering", "chartering", "[rule] Charter tactical crews by the season.", more="project: outer-pier\n"),
     **profile("two", "games, music", "[rule] Tactical albums name two domains."),
     **profile("nowhere", "silent-cinema", "[rule] Tactical films name no domain."),
     # A second page says the same words, so that no profile carries a turn alone.
@@ -219,6 +221,10 @@ TOPICS = (
     {"turn": "Reef the mainsail early", "workspace": "northern-corridor"},
     {"turn": "Thanks!", "workspace": "Northern-Corridor"},
     "Thanks!",
+    # A profile by its name alone, and a client's in its project and by its name.
+    "  Dredging? ",
+    {"turn": "Which tactical cooperative games suit tonight", "workspace": "outer-pier"},
+    "chartering",
 )
 
 
@@ -235,7 +241,9 @@ def test_the_profiles_and_the_registers_are_python_s(
     entries = [entry for block in blocks for entry in block["profiles"]]
     routes = {entry["basis"]["route"] for entry in entries}
     # A domain above the turn's own is taken only where the turn's words choose, and those choose more than fits.
-    assert {"subject", "semantic"} <= routes if meaning else {"ancestor", "subject", "lexical"} <= routes, blocks
+    assert {"subject", "semantic", "named"} <= routes if meaning else {"ancestor", "subject", "lexical", "named"} <= routes, blocks
+    assert all("others" in block for block in blocks) and "Chartering" not in str([*blocks[:8]]), blocks
+    assert "Chartering" in str(blocks[8]) and blocks[9]["profiles"][0]["domain"] == "chartering", blocks[8:]
     if not meaning:
         assert any(block["omitted"] for block in blocks) and any(entry["omitted"] for entry in entries), blocks
     assert any("subjects" in entry for entry in entries), blocks

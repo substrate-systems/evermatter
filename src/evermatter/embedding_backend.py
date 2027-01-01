@@ -192,6 +192,11 @@ _DECLARED: dict[str, tuple[str, str, str, str]] = {
     "BAAI/bge-m3": ("", "", _POOLING_CLS, "<pad>"),
 }
 _UNDECLARED = ("", "", _POOLING_CLS, "[PAD]")
+#: The cosine from which a page may concern a turn, and how far the best page must lie above the middle one. Each encoder spreads
+#: its scores in its own way, so both belong to the model that they were set on.
+_MAY_CONCERN: dict[str, tuple[float, float | None]] = {"BAAI/bge-m3": (0.48, 0.05)}
+#: The same for a model that they were never set on. It has no second value: nothing says how far its scores spread.
+_MAY_CONCERN_UNSET: tuple[float, float | None] = (0.5, None)
 #: Models with a sentencepiece (XLM-R) tokenizer, whose own normaliser strips and
 #: collapses whitespace where the exported `tokenizer.json` does not: the ONNX
 #: lane collapses it for them. A BERT tokenizer is left alone. It deletes control
@@ -398,6 +403,12 @@ def _pool(hidden: np.ndarray, mask: np.ndarray, pooling: str) -> np.ndarray:
         weights = mask[..., None].astype(hidden.dtype)
         return (hidden * weights).sum(axis=1) / np.maximum(weights.sum(axis=1), 1e-9)
     raise ValueError(f"unsupported pooling {pooling!r}")
+
+
+def may_concern(model_name: str) -> tuple[float, float | None]:
+    """The cosine from which a page may concern a turn under this model, and how far the best page must lie above the
+    middle one, if that is set."""
+    return _MAY_CONCERN.get(model_name, _MAY_CONCERN_UNSET)
 
 
 def fingerprint(model_name: str) -> str:

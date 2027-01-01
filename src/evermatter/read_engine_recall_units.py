@@ -153,7 +153,7 @@ def _subjects(root: Path, taxonomy: Any, args: Mapping[str, Any]) -> list[dict[s
     )
     return [
         {
-            "label": subject.label, "how": subject.how,
+            "label": subject.label, "how": subject.how, "project": subject.project,
             "domains": list(vocabulary_resolution.resolve_topics(taxonomy, subject.topics).resolved),
         }
         for subject in subjects
@@ -164,12 +164,17 @@ def _subjects(root: Path, taxonomy: Any, args: Mapping[str, Any]) -> list[dict[s
 def _domains(root: Path) -> dict[str, Any]:
     from . import (
         activation_conventions,
+        domain_profile_selection,
         domain_profiles,
+        project_keys,
         semantic_language_registry,
         source_taxonomy,
     )
 
-    budget = activation_conventions.load_conventions(root).conventions.budget
+    conventions = activation_conventions.load_conventions(root).conventions
+    budget = conventions.budget
+    semantic_floor, semantic_margin = domain_profiles.semantic_limits(conventions)
+    most_domains = budget("profile_domains_max")
     taxonomy = source_taxonomy.load_taxonomy(root)
     language = semantic_language_registry.load_registry(root)
     definitions = {
@@ -181,13 +186,15 @@ def _domains(root: Path) -> dict[str, Any]:
     }
     return {
         "enabled": domain_profiles.enabled(),
-        "semantic_floor": budget("profile_semantic_floor"),
+        "semantic_floor": semantic_floor,
+        "semantic_margin": semantic_margin,
+        "least_pages": domain_profile_selection.STANDOUT_MIN_PAGES,
         "lexical_floor": budget("profile_lexical_floor"),
-        "near_share": budget("profile_near_share"),
-        "most_domains": max(0, int(budget("profile_domains_max") or 0)),
+        "most_domains": None if most_domains is None else int(most_domains),
         "most_subjects": max(0, int(budget("profile_subject_domains_max") or 0)),
         "each": max(0, budget("domain_profile_max_chars") or 0),
         "total": max(0, budget("profiles_max_chars") or 0),
+        "scoped": sorted(project_keys.load_project_registry(root).tenant_scoped),
         "domains": {
             key: {"label": definition.label, "above": list(taxonomy.domain_ancestors(key))}
             for key, definition in taxonomy.domains.items()
@@ -203,13 +210,21 @@ def _domains(root: Path) -> dict[str, Any]:
 
 
 def _domain_profiles(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
-    from . import context_views, domain_profiles, session_units, source_taxonomy
+    from . import (
+        context_views,
+        domain_profiles,
+        session_units,
+        source_taxonomy,
+        working_set_runtime,
+    )
 
     return {
         **_domains(root),
         "about": domain_profiles._about(root, context_views.CallerView.current(root)),  # noqa: SLF001
         "note_cut": domain_profiles.NOTE_CUT,
         "note_omitted": domain_profiles.NOTE_OMITTED,
+        "others": domain_profiles.OTHERS,
+        "names_held": working_set_runtime.NAMES_HELD,
         "unchecked": session_units.UNCHECKED_LINES,
         "subjects": _subjects(root, source_taxonomy.load_taxonomy(root), args),
     }
