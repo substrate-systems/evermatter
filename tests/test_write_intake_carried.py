@@ -727,12 +727,13 @@ def test_a_recap_without_an_episode_is_found_by_its_subject(client: _Client) -> 
 def test_a_label_beside_the_refused_one_stays_equal(client: _Client) -> None:
     """Defect: a refused kind let the category differ, so a decision was closed by an option with the same words."""
     _page(client.mcp)
-    rungs = {"note": "Ladder", "text": "Use oak for the rungs.", **_ALONE}
+    plain = {"note": "Ladder", "text": "Use oak for the rungs.", **_ALONE}
+    rungs = {**plain, "check_by": "2026-09-01"}
     refused = {**rungs, "category": "decision", "kind": "unlisted"}
     code = "UNSUPPORTED_SEMANTIC_KIND"
     assert client.lists(code, "add_observation", refused, {**rungs, "category": "option", "kind": "decision"})
     # A value that the later save leaves out is not corrected.
-    assert client.lists(code, "add_observation", refused, {**rungs, "category": "decision"})
+    assert client.lists(code, "add_observation", refused, {**plain, "category": "decision"})
     assert not client.lists(code, "add_observation", refused, {**rungs, "category": "decision", "kind": "decision"})
 
 

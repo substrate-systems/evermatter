@@ -3778,7 +3778,8 @@ def test_a_save_that_names_the_generic_relation_is_refused_at_once_with_no_corpu
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "relations": [{"kind": "supports"}]}, "INVALID_SEMANTIC_RELATION"),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "as_of": "2026-07-02", "until": "2026-07-01"},
      "INVALID_SEMANTIC_DATE_ORDER"),
-    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "kind": "no_such_kind"}, "UNSUPPORTED_SEMANTIC_KIND"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "kind": "no_such_kind", "check_by": "2026-09-01"},
+     "UNSUPPORTED_SEMANTIC_KIND"),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "path": _BARE_PAGE}, "FRONTMATTER_REQUIRED"),
     ("plan_memory", {"action": "add", "collection": "../outside/_collection.md", "item": {"title": "Ship it"},
                      "why": "plan it"}, "INVALID_COLLECTION_PATH"),
@@ -10634,7 +10635,8 @@ def test_a_replacement_of_a_profile_page_is_refused_before_it_queues(
     _wait_for_state(vault, ordinary["queued_write"]["ref"], "applied")
 
 
-_UNKNOWN_KIND = {**_ADD_TO_THE_FLAG_PAGE, "kind": "no_such_kind"}
+#: A check date needs a line of a named kind, so the unknown word cannot be left out.
+_UNKNOWN_KIND = {**_ADD_TO_THE_FLAG_PAGE, "kind": "no_such_kind", "check_by": "2026-09-01"}
 
 
 def test_an_observation_of_a_kind_the_registry_does_not_admit_is_refused_before_it_queues(

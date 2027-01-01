@@ -445,7 +445,7 @@ def test_a_refused_fact_leaves_the_notice_only_when_it_landed(
     assert "redeem" in write_intake.read(vault, ref)["queued_write"]
 
 
-_PASSED = {"text": "The ladder was inspected and passed.", "category": "event", "kind": "hypothesis"}
+_PASSED = {"text": "The ladder was inspected and passed.", "category": "event", "kind": "hypothesis", "check_by": "2026-12-01"}
 
 
 @pytest.mark.parametrize(("refused", "landed", "still_open"), [

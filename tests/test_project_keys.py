@@ -186,11 +186,11 @@ def test_levenshtein_basic() -> None:
     assert lev("project-alpha", "completely-different") > 2
 
 
-def test_a_project_key_in_another_spelling_or_with_a_slip_is_the_registered_one(vault: Path) -> None:
+def test_a_project_key_in_another_case_or_with_other_separators_is_the_registered_one(vault: Path) -> None:
     """A save is never refused for how it spells a project that exists."""
-    sent = ["project-alpha", "Project Alpha", "PROJECT_ALPHA", "projectalpha", "project-alhpa", "projct-alpha"]
+    sent = ["project-alpha", "Project Alpha", "PROJECT_ALPHA"]
 
-    assert project_keys_module.meant_keys(vault, sent) == ["project-alpha"] * 6
+    assert project_keys_module.meant_keys(vault, sent) == ["project-alpha"] * 3
 
 
 def test_a_new_key_near_a_registered_one_is_its_own_project_and_the_reply_says_so(vault: Path) -> None:
@@ -213,13 +213,16 @@ def test_typo_distance_3_or_more_registers_silently(vault: Path) -> None:
     assert folder == "Wholly Unrelated Key"
 
 
-def test_a_note_lands_in_the_project_that_its_slip_means(vault: Path) -> None:
-    saved = note_module.note(
-        vault, content="# Note\n\n## Question\n\nbody", note_type="research-note", title="Slip probe",
-        project="project-alhpa", status="draft", today=TODAY,
-    )
+def test_a_note_with_a_near_project_key_is_saved_and_says_which_project_is_close(vault: Path) -> None:
+    """`william` and `williams` can be two projects, so a near key is never taken for a known one."""
+    with word_match.notes() as said:
+        saved = note_module.note(
+            vault, content="# Note\n\n## Question\n\nbody", note_type="research-note", title="Slip probe",
+            project="project-alhpa", status="draft", today=TODAY,
+        )
 
-    assert "project: project-alpha" in (vault / saved.path).read_text(encoding="utf-8")
+    assert "project: project-alhpa\n" in (vault / saved.path).read_text(encoding="utf-8")
+    assert any("close to the known project-alpha" in text for text in said)
 
 
 def test_a_field_change_stores_the_project_that_its_word_means(vault: Path) -> None:
@@ -232,7 +235,7 @@ def test_a_field_change_stores_the_project_that_its_word_means(vault: Path) -> N
         project="work",
         today=TODAY,
     )
-    for word, meant in (("project-btea", "project-beta"), ("Project Alpha", "project-alpha")):
+    for word, meant in (("PROJECT_BETA", "project-beta"), ("Project Alpha", "project-alpha")):
         sff_module.set_frontmatter_field(vault, path=r.path, field="project", value=word, why="move it")
         stored = (vault / r.path).read_text(encoding="utf-8")
         assert f"project: {meant}\n" in stored
@@ -259,11 +262,11 @@ def test_set_frontmatter_field_autoregisters_new_project(vault: Path) -> None:
     assert "wholly-new-domain" in reg.project_to_folder
 
 
-def test_a_decision_lands_in_the_project_that_its_slip_means(vault: Path) -> None:
+def test_a_decision_lands_in_the_project_that_its_spelling_means(vault: Path) -> None:
     from evermatter import link as link_module
     saved = link_module.link(
         vault, entity_type="decision", name="Test Decision", summary="A decision for the first project.",
-        project="project-alhpa", decision_status="proposed", today=TODAY,
+        project="Project Alpha", decision_status="proposed", today=TODAY,
     )
 
     assert "project: project-alpha" in (vault / saved.path).read_text(encoding="utf-8")
