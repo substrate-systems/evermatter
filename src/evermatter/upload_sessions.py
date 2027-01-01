@@ -834,8 +834,8 @@ def create(
     `target` is what the commit needs (destination, filename, flags); the route
     has validated it. With `supersede`, the open first retires every older session
     that `supersedes` matches, so its slot and room come back before they are counted.
-    The Cloud route that supersedes fenced the commit's room before it spent the ticket,
-    counting those sessions as free; when one of them stays, the open fences it again.
+    The Cloud route fenced the commit's room before it spent the ticket, counting those
+    sessions as free; when one of them stays, the open fences it again, on either route.
     `kind_missing` says that the sender named no kind. It is for the receipt alone, so it stays out of
     `target`, which decides what an open supersedes and which save a commit repeats.
     """

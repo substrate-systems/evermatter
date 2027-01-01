@@ -97,6 +97,20 @@ assert "evermatter.semantic_segments" not in sys.modules
     assert result.returncode == 0, result.stderr
 
 
+def test_a_caller_that_owns_no_upload_does_not_load_the_sign_in_stack() -> None:
+    # A command-line owner has no login to read, and asks for its held uploads' owner all the same.
+    result = _run_import_probe(
+        """
+import sys
+from evermatter import held_uploads
+from evermatter.governance import principal
+assert held_uploads.login_binding(principal.owner_principal(surface="cli")) is None
+assert "evermatter.auth_sessions" not in sys.modules
+"""
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_governance_tool_import_does_not_load_membership_only_modules() -> None:
     result = _run_import_probe(
         """

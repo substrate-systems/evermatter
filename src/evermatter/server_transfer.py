@@ -2764,15 +2764,14 @@ async def _serve_session_create(
     session_max_bytes: int,
     precheck_commit_room: bool,
     bound_ticket: bool = False,
-    supersede_older: bool = False,
 ) -> Response:
     """POST /upload/sessions after the caller's credential or proof check (add-cloud-upload-sessions).
 
     `precheck_commit_room` is the Cloud gate (D6): `claim_upload` spends the ticket, so the commit-peak
     room check runs inside `admit`, before that spend; a personal server keeps its late checks, which
-    already settle a spent ticket's status. With `supersede_older`, a Cloud cell's open retires an older
-    receiving session of the same binding, digest and target, whose room that check counts as free; a
-    personal server keeps every open session until it expires.
+    already settle a spent ticket's status. A ticket's open retires an older receiving session of the same
+    login, digest and target, whose room that check counts as free. The session of an upload credential,
+    which several clients may share, retires none.
     """
     declared = _header_count(request.headers.get("upload-length", ""))
     metadata = _tus_metadata(request.headers.get("upload-metadata", ""))
@@ -3016,7 +3015,7 @@ async def _serve_session_create(
             max_bytes=session_max_bytes,
             source_handoff=ticket["source_handoff"] if ticket is not None else None,
             recover_open=bound_ticket,
-            supersede=supersede_older,
+            supersede=delegated,
             kind_missing=lane == "source" and not metadata.get("source_kind", "").strip(),
         )
     except preserve_module.PreserveError as exc:
@@ -3231,7 +3230,7 @@ def register_cloud_upload_session_routes(mcp_app: FastMCP, *, vault_root: Path) 
             return await _serve_session_create(
                 vault_root, request, token=ticket, delegated=True, lane=None,
                 credential_binding=None, session_max_bytes=session_max_bytes, precheck_commit_room=True,
-                bound_ticket=bound_ticket, supersede_older=True,
+                bound_ticket=bound_ticket,
             )
 
     # Registered before the session route, whose `{session_id}` would otherwise take `sender`.

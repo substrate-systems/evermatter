@@ -13066,22 +13066,22 @@ def op_transfer_artifact(
     Upload: hold=true, expected_sha256; send the file with the skill's upload block.
     Capture its handle. Download: supply artifact or artifacts; use MCP or HTTPS delivery.
     Cancel: supply uploads, with each held reference, or the upload- name of a file that has not come, from the same
-    authenticated session.
-    Status: supply the upload- name a destination ticket's reply carried; only the session the
-    ticket binds gets its state back.
+    login.
+    Status: supply the upload- name a destination ticket's reply carried; only the login that
+    asked for the ticket gets its state back.
 
     Args:
         artifact: Vault-relative stored original or its custody page for download.
         artifacts: Download only: up to 8 pages, each by title, id or path, replacing `artifact`.
             Each gets its own handoff or its own refusal in the reply.
         expected_sha256: Intended original SHA-256.
-        hold: One-use upload bound to this session; requires expected_sha256.
+        hold: One-use upload bound to this login; requires expected_sha256.
         import_identity: Durable external ID for a held Source upload.
         size_bytes: Exact file size for admission; give the filename too.
         filename: Name of the file to upload with the declared size.
         lane: Upload target: source (raw) or evidence (proof); token-bound.
             Ignored for downloads.
-        uploads: Cancellation only: held-upload references or `upload-` names owned by this authenticated session.
+        uploads: Cancellation only: held-upload references or `upload-` names owned by this login.
         scope: Evidence upload only: with category, the send saves the file there on arrival.
         category: Evidence upload only: with scope, the send saves the file there on arrival.
         description: One caption. Evidence with scope and category saves it with the file; other uploads keep none.

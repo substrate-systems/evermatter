@@ -31,7 +31,6 @@ from evermatter import (
     cloud_cell,
     commands,
     held_uploads,
-    local_ingress,
     memory_settings,
     private_state,
     upload_handoff,
@@ -315,6 +314,42 @@ def test_a_file_that_arrives_after_a_renewal_belongs_to_its_ticket_s_owner(uploa
     assert login.redeem(reference) == _DATA
 
 
+@_EARLIER
+def test_another_login_s_token_on_the_request_does_not_take_the_file(upload_env, login, earlier):  # noqa: F811
+    """The ticket says who owns the file, whatever live access token travels with it."""
+    other, ticket = _Login(upload_env, client_id="other"), login.ticket()
+    if earlier:
+        assert _strip_login(login.vault, upload_handoff.STORE_DIRNAME) == 1
+
+    with other.calling():
+        sent = _post(upload_env, ticket, lane="evidence")
+
+    assert sent.status_code == 201, sent.text
+    reference = sent.json()["file"]["download_url"]
+    assert other.pending() == (0, 0)
+    with pytest.raises(held_uploads.HeldUploadError):
+        other.redeem(reference)
+    assert login.redeem(reference) == _DATA
+
+
+def test_a_job_s_file_is_not_its_caller_s(upload_env, login):  # noqa: F811
+    """A service job that runs inside a login's call keeps its own holds: the login neither counts nor reaches them."""
+    job = "link-acquire:one"
+    with login.calling(), held_uploads.job_binding(job):
+        reference = held_uploads.hold(
+            login.vault, io.BytesIO(_DATA), lane="evidence", filename="original.txt", content_type=None,
+            max_bytes=1024)["file"]["download_url"]
+
+    (record,) = [json.loads(path.read_text(encoding="utf-8"))
+                 for path in held_uploads._store(login.vault).glob("*.json")]
+    assert record["binding"] == job and held_uploads.LOGIN_FIELD not in record
+    assert login.pending() == (0, 0)
+    with pytest.raises(held_uploads.HeldUploadError):
+        login.redeem(reference)
+    with held_uploads.job_binding(job):
+        held_uploads.redeem(login.vault, reference, lane="evidence").path.unlink()
+
+
 @pytest.fixture
 def small_requests(monkeypatch):
     monkeypatch.setenv("EVERMATTER_UPLOAD_MAX_BYTES", "64")
@@ -413,6 +448,36 @@ def test_a_renewal_gives_a_login_no_second_ticket_or_session_quota(
     _Login(upload_env).ticket(b"three")
 
 
+def test_a_login_s_new_upload_replaces_its_abandoned_one_of_the_same_file(
+        upload_env, login, small_requests, monkeypatch):  # noqa: F811
+    """Defect: uploads in parts that were given up kept every slot of the login for a day, whatever token it used."""
+    monkeypatch.setattr(upload_sessions, "MAX_LIVE_PER_BINDING", 1)
+    data, other = bytes(range(150)), _Login(upload_env)
+
+    def upload(caller, filename="recording.bin"):
+        ticket = caller.ticket(data, size_bytes=len(data), filename=filename, destination=_DESTINATION)
+        return ticket, _Session(listener, ticket, filename)
+
+    with _listening(upload_env[-1]) as listener:
+        given_up, abandoned = upload(login)
+        assert abandoned.open().status_code == 201
+        login.renew()
+        # Another name is another upload, and another login's upload of the same file ends nothing.
+        refused = upload(login, "other.bin")[1].open()
+        assert (refused.status_code, refused.json()["code"]) == (429, "UPLOAD_SESSION_QUOTA"), refused.text
+        assert upload(other)[1].open().status_code == 201
+        assert abandoned.read()["state"] == "receiving"
+
+        again, retried = upload(login)
+        assert retried.open().status_code == 201
+        status = login.status(given_up["status"])
+        assert (status["state"], status["code"]) == ("failed", "UPLOAD_SESSION_SUPERSEDED"), status
+        retried.send(data)
+        retried.until("committed")
+    status = login.status(again["status"])
+    assert (status["state"], status["receipt"]["hash"]) == ("saved", hashlib.sha256(data).hexdigest()), status
+
+
 def test_the_save_that_keeps_an_expired_hold_is_named_to_the_renewed_login(upload_env, login, monkeypatch):  # noqa: F811
     reference = _held(upload_env, login)
     with login.calling():
@@ -431,51 +496,6 @@ def test_the_save_that_keeps_an_expired_hold_is_named_to_the_renewed_login(uploa
         other.redeem(reference)
     assert kept.value.code == "HELD_UPLOAD_KEPT" and "queued-write:one" in kept.value.reason
     assert refused.value.code == "HELD_UPLOAD_UNAVAILABLE"
-
-
-@contextmanager
-def _local_call(session_id, family):
-    """One request of a local client, whose middleware bound the grant that it verified."""
-    bearer = f"local-{session_id}"
-    grant = local_ingress.LocalGrant(
-        bearer=bearer,
-        access_token=local_ingress.LocalIngressAccessToken(
-            token=bearer, client_id="local", scopes=list(local_ingress.LOCAL_SCOPES), expires_at=None),
-        client_id="local", session_id=session_id, login_family=family,
-        origin_session=principal.OriginSessionBinding(session_id, "generation", "local-audience"),
-        authority=_local_call.authority,
-    )
-    token = local_ingress._GRANT.set(grant)
-    try:
-        yield
-    finally:
-        local_ingress._GRANT.reset(token)
-
-
-def test_a_local_client_keeps_its_held_file_across_a_renewal(upload_env, tmp_path, monkeypatch):  # noqa: F811
-    """The local `/upload` binds no principal, only the grant, and its hold follows the grant's login the same way."""
-    vault = upload_env[0]
-    monkeypatch.setattr(_local_call, "authority", auth_sessions.SessionAuthority.local(
-        directory=tmp_path / "local", signing_root="synthetic", issuer=local_ingress.LOCAL_ISSUER,
-        audience="local-audience"), raising=False)
-
-    def hold(data):
-        return held_uploads.hold(vault, io.BytesIO(data), lane="evidence", filename="a.txt",
-                                 content_type="text/plain", max_bytes=1024)["file"]["download_url"]
-
-    with _local_call("first", "family"):
-        reference = hold(b"one")
-    with _local_call("other", "another-family"), principal.request_scope(principal.local_owner_principal(surface="mcp")):
-        with pytest.raises(held_uploads.HeldUploadError, match=held_uploads.UNAVAILABLE_REASON):
-            held_uploads.redeem(vault, reference, lane="evidence")
-    monkeypatch.setattr(held_uploads, "HOLD_MAX_COUNT", 1)
-    with _local_call("renewed", "family"):
-        with pytest.raises(held_uploads.HeldUploadError) as full:
-            hold(b"two")
-        with principal.request_scope(principal.local_owner_principal(surface="mcp")):
-            redeemed = held_uploads.redeem(vault, reference, lane="evidence")
-    assert full.value.code == "HELD_UPLOAD_QUOTA"
-    assert redeemed.path.read_bytes() == b"one"
 
 
 def test_a_cloud_login_is_bound_as_before(upload_env):  # noqa: F811
@@ -500,7 +520,7 @@ def _bound_ticket(login):
     with login.calling():
         reply = commands.op_preserve_artifacts(
             login.vault, scope="Case", category="Letters", upload={"path": "/data/original.txt"})
-    return {"token": reply["send"]["ticket"]}
+    return {"token": reply["send"]["ticket"], "status": reply["diagnostics"]["status"]}
 
 
 _TICKETS = {
@@ -524,6 +544,10 @@ def test_a_file_sent_after_the_access_token_ended_is_kept(upload_env, login, clo
     login.renew()
     if kind == "held":
         assert login.redeem(sent.json()["file"]["download_url"]) == _DATA
+    else:
+        status = login.status(ticket["status"])
+        assert (status["state"], status["receipt"]["hash"]) == ("saved", hashlib.sha256(_DATA).hexdigest()), status
+        assert _DATA in [path.read_bytes() for path in login.vault.rglob("*original*") if path.is_file()]
 
 
 @pytest.mark.parametrize("kind", _TICKETS)
@@ -608,7 +632,17 @@ def test_a_session_store_that_fails_once_costs_a_ticket_nothing(
     assert sent.status_code == 201, sent.text
 
 
-@pytest.mark.parametrize("ended", ["login-closed", "signed-out-everywhere", "session-ended"])
+def _reuse(login, spent):
+    """Present a spent refresh token after its retry grace, as somebody who copied it would."""
+    parsed = login.authority.refresh_codec.parse(spent)
+    asyncio.run(login.authority._storage.delete(
+        f"{parsed.family_id}.{parsed.sequence}", collection=login.authority.refresh_grace_collection))
+    with pytest.raises(auth_sessions.InvalidRefreshToken):
+        asyncio.run(login.authority.rotate_refresh(spent, client_id=login.client_id, scopes=_SCOPES))
+
+
+@pytest.mark.parametrize("ended", [
+    "login-closed", "signed-out-everywhere", "session-ended", "refresh-token-reused", "owner-changed"])
 def test_a_ticket_of_an_ended_login_takes_no_file(upload_env, login, clock, monkeypatch, ended):  # noqa: F811
     clock[0] = login.record.expires_at - 1
     with login.calling() as caller:
@@ -621,6 +655,12 @@ def test_a_ticket_of_an_ended_login_takes_no_file(upload_env, login, clock, monk
             return "another-generation"
 
         monkeypatch.setattr(login.authority, "current_generation", another)
+    elif ended == "refresh-token-reused":
+        spent = login.refresh
+        login.renew()
+        _reuse(login, spent)
+    elif ended == "owner-changed":
+        monkeypatch.setattr(login.authority, "allowed_github_user_id", 7)
     else:
         asyncio.run(login.authority._write_tombstone(login.record, reason="ended"))
     clock[0] += 2

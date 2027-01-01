@@ -148,9 +148,12 @@ def login_binding(who: principal.RequestPrincipal) -> str | None:
     refresh family of the token that verified this very request in place of the access session and keeps every other
     field. A principal rebuilt from a record proves no login: that work carries the value of its record instead.
     """
+    if principal_binding(who) is None:
+        return None
+    # Imported only for a caller that can own an upload: auth_sessions loads the sign-in stack.
     from . import auth_sessions
 
-    if principal_binding(who) is None or (family := auth_sessions.current_receipt_family(who)) is None:
+    if (family := auth_sessions.current_receipt_family(who)) is None:
         return None
     values = asdict(who)
     origin = values["origin_session"]
@@ -218,19 +221,16 @@ def job_binding(identity: str) -> Iterator[None]:
 
 
 def _local_bindings() -> tuple[str, ...]:
-    """What a local client's own grant owns holds by: its access session, then its login when it has one.
+    """What a local client's own grant owns holds by: its access session alone, because no local session is ever renewed.
 
-    The local `/upload` binds no principal, so the grant names both. Their own prefix keeps these holds apart from
-    the ones that the same client's tickets make, as the quota always counted them.
+    The local `/upload` binds no principal, so the grant names it. Its own prefix keeps these holds apart from the
+    ones that the same client's tickets make, as the quota always counted them.
     """
     # Imported here: the tool schema reads this module's limits, and CLI prompt hooks must not load the MCP stack.
     from . import local_ingress
 
     grant = local_ingress.current_grant()
-    if grant is None or not grant.session_id:
-        return ()
-    login = login_binding(principal.local_owner_principal(surface="mcp"))
-    return (f"mcp-local:{grant.session_id}", *((f"mcp-local:{login}",) if login is not None else ()))
+    return () if grant is None or not grant.session_id else (f"mcp-local:{grant.session_id}",)
 
 
 def _bindings() -> tuple[str, ...]:
@@ -460,19 +460,19 @@ def quota_refusal(
 
 
 def _quota(*, count: int, size: int, limit: int, held_count: int, held_bytes: int) -> HeldUploadError:
-    """The refusal for a session at its hold quota, naming whether the count or the bytes are the cause."""
+    """The refusal for a login at its hold quota, naming whether the count or the bytes are the cause."""
     if held_count + count > HOLD_MAX_COUNT:
         if count == 1:
-            reason = (f"this session already holds {held_count} files; one more would pass its hold quota of at most "
+            reason = (f"this login already holds {held_count} files; one more would pass its hold quota of at most "
                       f"{HOLD_MAX_COUNT} files. Redeem or let some expire first")
         else:
-            reason = (f"these {count} files would bring this session past its hold quota of at most {HOLD_MAX_COUNT} "
+            reason = (f"these {count} files would bring this login past its hold quota of at most {HOLD_MAX_COUNT} "
                       f"files; it already holds {held_count}. Redeem or let held uploads expire, or ask for fewer files")
     elif count == 1:
-        reason = (f"this session already holds {held_bytes:,} bytes; this file's {size:,} bytes would pass its hold "
+        reason = (f"this login already holds {held_bytes:,} bytes; this file's {size:,} bytes would pass its hold "
                   f"quota of at most {limit:,} bytes in all. Redeem or let held uploads expire, or ask for fewer files")
     else:
-        reason = (f"this session already holds {held_bytes:,} bytes; these {count} files, {size:,} bytes together, "
+        reason = (f"this login already holds {held_bytes:,} bytes; these {count} files, {size:,} bytes together, "
                   f"would pass its hold quota of at most {limit:,} bytes in all. Redeem or let held uploads expire, "
                   "or ask for fewer files")
     return HeldUploadError("HELD_UPLOAD_QUOTA", reason)
