@@ -54,7 +54,11 @@ def _way_on(reply: dict) -> dict:
     """The step that stands right after the send step, which is where the send step sends such an app."""
     steps = reply["next"]
     [at] = [index for index, step in enumerate(steps) if step["step"] == "send"]
-    assert "take the next step instead" in steps[at]["text"], steps[at]
+    assert "the next step instead" in steps[at]["text"], steps[at]
+    # Defect: one step told an app without the skill how to send the file, and the next that it cannot send it.
+    described = "uploads.request" in steps[at]["text"]
+    assert ("no Evermatter skill here" in steps[at + 1]["text"]) is not described, steps[at + 1]
+    assert ("nor with a request of its own" in steps[at + 1]["text"]) is described, steps[at + 1]
     return steps[at + 1]
 
 

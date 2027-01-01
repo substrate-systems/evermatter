@@ -2,7 +2,7 @@
 
 ## Why
 
-An assistant that has the connector and no installed skill cannot keep a picture or a long file from a disk. The reply of an upload names the upload block of the skill, which that client does not have, and says that such a file needs the plugin. The server can take the file; nothing tells the client how to send it.
+An assistant that has the connector and no installed skill cannot keep a picture or a long file from a disk. The reply of an upload names the upload block of the skill, which that client does not have, and then what the person can do instead. The server could take the file from that client; nothing tells the client how to send it.
 
 The design of `return-upload-values-not-commands` left this open, in its question whether `files` and `page` are enough for a client with no skill.
 

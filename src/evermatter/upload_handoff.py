@@ -887,8 +887,8 @@ SEND_TOPIC = "uploads.request"
 def send_request_help() -> dict:
     """The request that a one-request ticket takes, for an agent that has no skill and so no upload block.
 
-    An interface and no command: a reader of the packaged text sees all of it, it is the same for every caller, and it
-    holds no value of a ticket. An agent with the skill uses the block, so no reply carries this text.
+    An interface and no command: a reader of the packaged text sees all of it, it is the same for every caller but for the
+    name of the status read, and it holds no value of a ticket. An agent with the skill uses the block, so no reply carries this text.
     """
     return {
         "topic": SEND_TOPIC,
@@ -914,14 +914,14 @@ def send_request_help() -> dict:
                      "in `files` of the save that the upload reply's `next` names."),
             "unclear": ("The file may be saved after no answer, a server error with no `outcome`, an answer that is not JSON or "
                         "has none of these fields, a `save.state` of `unknown`, or the refusal of a ticket that was already "
-                        "used. Send and save nothing yet. Read inspect_memory operation uploads.status with the upload "
+                        f"used. Send and save nothing yet. Read {file_routes.status_read()} with the upload "
                         "reply's `diagnostics.status` or `status`. If the reply has neither but has `saves_to`, look for the "
                         "file in the memory, and if it is not there say that the outcome is not known. With none of the "
                         "three, the file was only to be held, so it is not saved."),
             "too_large": ("The code TOO_LARGE also comes for a form without its boundary. Check the file's size before you call "
                           "it too large."),
         },
-        "refused": ("A send that the client or the person refused stays refused: send neither the file nor its text in another "
+        "if_the_client_or_person_refuses": ("A send that the client or the person refused stays refused: send neither the file nor its text in another "
                     "way, and say at most how the person can add it."),
         "limits": ("Send each ticket's file once, only to that reply's own address. The ticket is a secret: show it to nobody, "
                    "but a `page` link that a reply gives for the person is theirs. One request usually takes up to 100 MB; "
@@ -933,7 +933,7 @@ def send_request_help() -> dict:
 
 #: The end of a send step whose request an app without the skill can make by itself.
 _DESCRIBED = (f"With no such skill but a way to the web, read_instructions(topic='{SEND_TOPIC}') describes the request "
-              "that sends it. Without both, take the next step instead.")
+              "that sends it. An app that can send neither way takes the next step instead.")
 
 #: Where the packaged block lives, named for an agent that has not loaded the skill: a place to read, never a command.
 _BLOCK_PLACE = "the upload block in the Evermatter skill's upload-block reference; load the skill first if it is not loaded"
@@ -1133,7 +1133,8 @@ def _bound_reply(
     return {
         "outcome": outcome_sentence("The file is not kept yet."),
         "send": _send(endpoint, credential),
-        "next": [_send_step("the file", lane=False, described=True), file_routes.no_send_step(lane, home=home, picture=picture)],
+        "next": [_send_step("the file", lane=False, described=True), file_routes.no_send_step(
+            lane, home=home, picture=picture, described=True)],
         "diagnostics": {
             "status": status, "lane": lane, "upload_url": endpoint, "ttl_seconds": ttl, "max_bytes": cap,
             "filename": filename, "hold": True, "committed": False,
@@ -1228,7 +1229,7 @@ def _file_steps(lane: str, home: str | None) -> list[dict]:
     tool, _ = operation_entries.spell_call(held_uploads.LANE_COMMANDS[lane], {}, "public")
     return [
         _send_step("the file", described=True),
-        file_routes.no_send_step(lane, home=home),
+        file_routes.no_send_step(lane, home=home, described=True),
         {"step": "save", "tool": tool,
          "text": "Pass the `file` that the send returns in `files`. Check each saved row's `hash` against "
                  "expected_sha256 before you tell the person it is saved."},
@@ -1526,7 +1527,8 @@ def prepare_upload(
             # A Cloud cell's byte route sits behind the gateway, which serves no page, so only a personal server offers one.
             page_url = None if route is not None else page_endpoint(endpoint) + "#" + token
             steps = _destination_steps(
-                file_routes.page_step() if page_url is not None else file_routes.no_send_step(lane, home=home))
+                file_routes.page_step() if page_url is not None
+                else file_routes.no_send_step(lane, home=home, described=True))
         elif lane == held_uploads.IMPORT_LANE:
             steps = _import_steps(token)
         else:
@@ -1693,7 +1695,7 @@ def _batch_reply(issued: list[dict], lane: str) -> dict:
     by_step = [{step["step"]: step for step in reply["next"]} for reply in issued]
     # One step for a client that cannot send: the pages of the tickets that have one, or what else keeps a file.
     paged = any("page" in reply for reply in issued)  # nosemgrep: ep-lexical-intent -- a reply dict key test, not text.
-    way_on = file_routes.batch_page_step() if paged else by_step[0]["no_send"]
+    way_on = file_routes.batch_page_step() if paged else file_routes.batch_no_send_step(by_step[0]["no_send"])
     in_parts = any("resumable" in reply for reply in issued)  # nosemgrep: ep-lexical-intent -- a reply dict key test, not text.
     tickets = []
     for reply in issued:

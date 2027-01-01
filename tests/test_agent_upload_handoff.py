@@ -1609,7 +1609,17 @@ def test_an_upload_that_one_request_cannot_take_does_not_name_the_described_requ
     assert upload_handoff.SEND_TOPIC not in json.dumps(_prepare(upload_env, lane="import"))
     assert upload_handoff.SEND_TOPIC in json.dumps(_prepare(upload_env))
     # A send that someone refused never goes out by this description either.
-    assert "refused" in upload_handoff.send_request_help()
+    assert "stays refused" in upload_handoff.send_request_help()["if_the_client_or_person_refuses"]
+
+
+def test_the_described_status_read_is_one_that_the_app_has(monkeypatch):
+    """Defect: after a lost answer the text sent an app without the general reads to one of them."""
+    from evermatter import capabilities, upload_handoff
+
+    assert "inspect_memory" in upload_handoff.send_request_help()["answer"]["unclear"]
+    monkeypatch.setattr(capabilities, "has_doors", lambda: False)
+    unclear = upload_handoff.send_request_help()["answer"]["unclear"]
+    assert "check_progress of `upload`" in unclear and "inspect_memory" not in unclear
 
 
 def test_a_source_reply_names_the_send_that_holds_the_file(upload_env, tmp_path, monkeypatch):

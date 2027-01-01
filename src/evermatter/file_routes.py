@@ -14,7 +14,23 @@ WHEN_FILED = "kept only when the filing reads `done`"
 
 _WHO = "No shell, no network or no Evermatter skill here?"
 _REFUSED = "A send that the client or the person refused is not this case."
-_CANNOT = f"{_WHO} Then do not look for a sender. {_REFUSED}"
+#: The same beside a send step that describes the request: an app with a shell or the web can send the file, so this
+#: step is not for it.
+_WHO_DESCRIBED = "Can this app send the file neither with the Evermatter skill nor with a request of its own to the web?"
+
+
+def _cannot(described: bool) -> str:
+    return f"{_WHO_DESCRIBED if described else _WHO} Then do not look for a sender. {_REFUSED}"
+
+
+def status_read() -> str:
+    """The read of an upload's status, as the tool list of this call's app names it."""
+    from . import capabilities
+
+    return ("inspect_memory operation `uploads.status`" if capabilities.has_doors()
+            else "check_progress of `upload`")
+
+
 #: The save that takes a text file's words in the call itself, for each lane that keeps one file.
 _AS_TEXT = {"source": "`content` of save_source, with a title",
             "evidence": "`text` of save_evidence, with the file name in `name`"}
@@ -32,11 +48,13 @@ def home_url() -> str:
     return f"{origin}/home" if origin is not None else cloud_address.HOME_URL
 
 
-def no_send_step(lane: str, *, home: str | None, page_call: bool = True, picture: bool = False) -> dict:
+def no_send_step(lane: str, *, home: str | None, page_call: bool = True, picture: bool = False,
+                 described: bool = False) -> dict:
     """The step after the send step, for an app with no shell or no skill: what to say, and what keeps the file.
 
     `home` is the person's Home page, or None on a server that has none. `page_call` is false for a file that is too
-    large for the page of a personal server.
+    large for the page of a personal server. `described` says that the send step names the topic which describes the
+    request, so an app without the skill can send the file itself.
     """
     meaning = " Save what the picture means now, as capture allows." if picture else ""
     if lane not in _AS_TEXT:
@@ -48,23 +66,29 @@ def no_send_step(lane: str, *, home: str | None, page_call: bool = True, picture
     if home is not None:
         proof = " Home keeps it as a Source, not as proof." if lane == "evidence" else ""
         return {"step": "no_send", "home_url": home, "text": (
-            f"{_CANNOT} A file that this app holds: pass it in `files`. A text file you have read: pass {as_text}. "
+            f"{_cannot(described)} A file that this app holds: pass it in `files`. A text file you have read: pass {as_text}. "
             f"Any other file: say it is not kept yet and give the person `home_url`, their {ON_HOME} the file.{proof} "
             f"Follow observe_transfer: it is {WHEN_FILED}.{meaning}")}
     # That page files Evidence only, so an app that asked for a Source must tell the person what the file becomes.
     as_proof = ", kept as proof, not as a Source" if lane == "source" else ""
     from_a_device = f"; or {_PAGE_CALL}, whose `page` link lets the person send the file{as_proof}" if page_call else ""
     return {"step": "no_send", "text": (
-        f"{_CANNOT} Say that this app cannot send the file, so it is not kept. What works: a file handle that this app holds, in `files`; for a "
+        f"{_cannot(described)} Say that this app cannot send the file, so it is not kept. What works: a file handle that this app holds, in `files`; for a "
         f"text file that you have read, {as_text}{from_a_device}.{meaning}")}
 
 
 def page_step() -> dict:
-    """The same step for a ticket of a personal server that has a page to send the file from."""
+    """The same step for a ticket of a personal server that has a page to send the file from. Its send step describes
+    the request."""
     return {"step": "page", "text": (
-        f"{_WHO} Say that the file is not kept yet and give the person this reply's `page` link. {_ON_THE_PAGE} The "
+        f"{_WHO_DESCRIBED} Say that the file is not kept yet and give the person this reply's `page` link. {_ON_THE_PAGE} The "
         "link works once, for this upload's lifetime. The file is kept as Evidence only when the `status` step reads "
         "`saved`.")}
+
+
+def batch_no_send_step(step: dict) -> dict:
+    """A single ticket's step for the whole batch, whose send step describes no request."""
+    return {**step, "text": step["text"].replace(_WHO_DESCRIBED, _WHO)}
 
 
 def batch_page_step() -> dict:
@@ -72,7 +96,7 @@ def batch_page_step() -> dict:
     return {"step": "page", "text": (
         f"{_WHO} Say that the files are not kept yet and give the person the `page` link of each ticket in `tickets`. "
         f"{_ON_THE_PAGE} Each link works once. A ticket without a `page` is for a file that is too large for it. Each "
-        "file is kept as Evidence only when inspect_memory operation `uploads.status`, with that ticket's `status`, "
+        f"file is kept as Evidence only when {status_read()}, with that ticket's `status`, "
         "reads `saved`.")}
 
 

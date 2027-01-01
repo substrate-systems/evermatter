@@ -35,12 +35,17 @@ The description SHALL name `outcome` as the sentence for the person, for a saved
 
 ### Requirement: The upload request is described as an interface
 
-The description of the upload request SHALL be the same for every caller, SHALL name no program or command, and SHALL hold no value of a ticket. It SHALL say that the skill's upload block is the way where the skill is installed.
+The description of the upload request SHALL be the same for every caller but for the name of the status read, which SHALL be a tool that the caller's app has. It SHALL name no program or command, and SHALL hold no value of a ticket. It SHALL say that the skill's upload block is the way where the skill is installed.
 
 #### Scenario: An assistant that has the skill reads the topic
 
 - **WHEN** an assistant with the skill reads the topic
 - **THEN** the text's first statement sends it to the skill's upload block
+
+#### Scenario: An app whose tool list has no general read
+
+- **WHEN** ChatGPT or Codex reads the topic on Evermatter Cloud
+- **THEN** the text names `check_progress` for an upload whose answer was lost
 
 #### Scenario: The client or the person refused the send
 
@@ -50,4 +55,4 @@ The description of the upload request SHALL be the same for every caller, SHALL 
 #### Scenario: A file too large for one request
 
 - **WHEN** a client reads the topic for a file above the limit of one request
-- **THEN** the text says that the file needs the skill's block, that some servers take no such file, and that the person must be told that it is not saved
+- **THEN** the text says that the file needs the skill's block, that some servers take no such file, and that the client takes the reply's next step instead
