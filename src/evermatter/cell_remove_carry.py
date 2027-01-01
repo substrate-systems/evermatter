@@ -30,7 +30,7 @@ from pathlib import Path
 from types import MappingProxyType
 from urllib.parse import quote
 
-from . import kbdir, layout, reserved_paths, state_families, trash_metadata, unicode_forms
+from . import cloud_import, kbdir, layout, reserved_paths, state_families, trash_metadata, unicode_forms
 from .cli_ops import OpError
 from .collection_store import schema
 from .collection_store.connection import STORE_FILENAME
@@ -447,8 +447,8 @@ def _survey_tree(survey: _Survey, tree: Tree, root: Path, removal: Removal, with
         elif entry.is_symlink():
             target = os.readlink(path)
             inside = not os.path.isabs(target) and (path.parent / target).resolve().is_relative_to(root.resolve())
-            # `move-state` can leave a link from the old name of the state home to the new one.
-            if tree is Tree.HOST and inside:
+            # `move-state` can leave a link from the old name of the state home to the new one, and only to a folder.
+            if tree is Tree.HOST and inside and path.is_dir():
                 survey.links.append((place, target))
                 examined.carried.append(place)
             else:
@@ -735,8 +735,9 @@ def _copy(source: Folders, target: Folders, removal: Removal, survey: _Survey, k
         _make_folder(roots[place.tree], targets[place.tree], Path(place.path).parent.as_posix())
         os.symlink(link, targets[place.tree] / place.path)
     _keep_folder_times(roots, targets)
-    if hasattr(os, "sync"):
-        os.sync()
+    for root in targets.values():
+        if not any(root != other and root.is_relative_to(other) for other in targets.values()):
+            cloud_import.flush_to_disk(root)
 
 
 def _make_folder(root: Path, target: Path, name: str) -> None:
