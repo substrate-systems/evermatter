@@ -551,7 +551,7 @@ Reading a plan's motivation SHALL leave the vault byte-identical, including ever
 - **THEN** no plan, page, manifest, index, cache, or reference sidecar is created, modified, or deleted, and repeating the review changes nothing further
 
 ### Requirement: Planning manifests support guarded validation, revision, and rebaseline
-Planning SHALL expose read-only create-mode and revision-mode manifest validation and guarded mutating revision and rebaseline. Both mutations SHALL preserve collection and Planning identity, append the profile-appropriate audit event, establish the required reader floor, and publish all affected canonical files atomically. One exception: a write that sets `window_start` or `window_end` on a plan lacking them adds both fields under its own authority and appends `plan_revise`.
+Planning SHALL expose read-only create-mode and revision-mode manifest validation and guarded mutating revision and rebaseline. Both mutations SHALL preserve collection and Planning identity, append the profile-appropriate audit event, establish the required reader floor, and publish all affected canonical files atomically. Under its own authority, a write that sets `window_start` or `window_end`, or puts an item off, adds the fields that the plan lacks and appends `plan_revise`.
 
 #### Scenario: Revision preflight returns exact guards
 
@@ -708,7 +708,7 @@ changes class. Each case SHALL be a warning finding, and no finding SHALL make t
 ### Requirement: A Planning write adds Planning's window fields
 A Planning write that sets `window_start` or `window_end` on a plan whose schema lacks either SHALL add both
 fields, with their fixed Planning definitions, and the reply SHALL say so. Any other undeclared field SHALL still
-be refused.
+be refused, except the fields that a put-off adds.
 
 #### Scenario: A windowed item in a plan without windows
 - **WHEN** an agent adds an item with `window_start` and `window_end` to a plan whose schema lacks them
@@ -846,3 +846,57 @@ A served text SHALL ask for a committed inbox item only in a release whose prede
 #### Scenario: An operator plans a rollback below the floor
 - **WHEN** an operator reads `docs/release.md` before a rollback below the floor
 - **THEN** it says that queries of a plan with a committed inbox item, or with a completed item that is uncommitted or in the inbox, fail there, and that the remedy is to upgrade the service again
+
+### Requirement: A Planning write that puts an item off adds the deferral
+A Planning write that sets `deferred_until` on a plan whose `follow_up` names no field for the day SHALL add `deferred_until` as a date and `deferral_note` as a string, and name both in `follow_up`, in the way in which a write adds the window fields. Every `follow_up` needs an owner field, so without one the write SHALL also add an optional string field `owner`, with no value. It SHALL NOT change an answer that the plan already gives on whose items it holds.
+
+#### Scenario: A plan from before
+- **WHEN** an agent sets `deferred_until` on an item of a plan that has no `follow_up`
+- **THEN** the item is saved, the plan gains the three fields and a `follow_up` that names them, and the reply says that the plan has a field for the day
+- **AND** the agenda still counts the plan among those that do not say whose items they hold
+
+#### Scenario: A refused write adds nothing
+- **WHEN** a put-off is refused for its value or for another field
+- **THEN** the plan's manifest is unchanged
+
+#### Scenario: A curation step
+- **WHEN** a curation step sets `deferred_until` on a plan that names no field for it
+- **THEN** the step is refused, the plan is unchanged, and the message gives the fields, the `follow_up` to declare, and `add_plan_item` and `edit_plan_item`
+
+#### Scenario: The fields are there already
+- **WHEN** a plan declares all three fields and no `follow_up`, and an agent sets `deferred_until`
+- **THEN** the write adds the `follow_up` alone, and the reply says that the plan has a field for the day
+
+### Requirement: A put-off keeps the field that the plan names for it
+A put-off SHALL add nothing to a plan that names its own field for the day, and nothing where a field named `owner` or `deferred_until` has a type that `follow_up` does not take. A write that then sets a field which the plan does not declare SHALL be refused, and the message SHALL say what to change.
+
+#### Scenario: A plan with its own field
+- **WHEN** a plan declares `follow_up: {owner: who, deferred_until: later}` and an agent sets `deferred_until`
+- **THEN** the write is refused, the plan is unchanged, and the message names `later`
+
+#### Scenario: A field in the way
+- **WHEN** a plan holds a link field `owner` and no `follow_up`, and an agent sets `deferred_until`
+- **THEN** the write is refused, and the message says to revise the plan with a date field and a `follow_up` that names it
+
+### Requirement: A day that the plan does not read is named in the reply
+When a plan declares a field `deferred_until` and its `follow_up` names another field for the day, a write that sets `deferred_until` alone SHALL be saved, and the reply SHALL say that the item is not put off and name the field that the plan reads.
+
+#### Scenario: Two date fields
+- **GIVEN** a plan that declares `deferred_until` and `later`, with `follow_up: {owner: who, deferred_until: later}`
+- **WHEN** an agent sets `deferred_until` on an item
+- **THEN** the value is saved, and the reply says that the item is not put off yet and names `later`
+
+### Requirement: A put-off past the last day says so
+When a write puts an item off to a day after its end or due day, the write SHALL be saved, and the reply SHALL name that last day and say that nothing reminds the person before it.
+
+#### Scenario: A voucher put off too far
+- **GIVEN** an item that ends on the 11th
+- **WHEN** an agent puts it off to the 18th
+- **THEN** the item is put off, and the reply says that the 18th is after its last day, the 11th
+
+### Requirement: The shipped example of a plan names its deferral
+The plan example that `records.describe` serves SHALL declare `owner`, `deferred_until` and `deferral_note`, and a `follow_up` that names them.
+
+#### Scenario: The first plan
+- **WHEN** an agent makes a person's first plan from the example, and puts an item off by a week
+- **THEN** the write adds nothing to the plan, and no conversation before that day raises the item

@@ -113,41 +113,29 @@ SHALL write nothing. It SHALL NOT set a date that the person's words do not give
 - **WHEN** the agent asks whether an item is done, dropped or put off, and the person answers "done or dropped, I don't know"
 - **THEN** the agent records nothing, sets no far-off date to silence the item, and says that it may come up in a later conversation
 
-### Requirement: A dated later is written as a deferral, else as a start date
-When the person puts an item off to a date or period, the agent SHALL write the date, or its first day, to `follow_up.deferred_until` when the plan
-declares it, and keep the person's words in `deferral_note` when declared. Otherwise it SHALL write the plan's start
-field alone and set no end: `dated.starts`, else `window_start` when the plan declares no `dated.ends`. When the plan
-has no start field or the product refuses the write, the agent SHALL tell the person and write nothing.
+### Requirement: A dated later is written as a deferral
+When the person puts an item off to a date or period, the agent SHALL write the date, or its first day, to
+`deferred_until`, and keep the person's words in `deferral_note`. Where the plan's `follow_up` names other fields for
+them, it SHALL write to those. It SHALL set no start and no end for it. A plan that names no field for the day gains
+one from that write. When the product refuses the write, the agent SHALL change what the refusal names, or tell the
+person that the item is not put off.
 
 #### Scenario: A plan with a deferral field
-- **WHEN** the person says an item can wait until after a named date and the plan declares `deferred_until`
-- **THEN** the agent writes that date there and keeps the person's words in `deferral_note`
+- **WHEN** the person says an item can wait until after a named date and the plan names its own field for the day
+- **THEN** the agent writes that date there
 
-#### Scenario: A plan that declares its start field
-- **WHEN** the plan declares no `deferred_until` and declares `dated.starts`
-- **THEN** the agent writes the date to that field alone, and the item leaves `agreed_undated` until that day
-- **AND** the item is under `today` on that day and returns to `agreed_undated` after it
-
-#### Scenario: A plan with no declared dates
-- **WHEN** the plan declares no `deferred_until`, no `dated.starts` and no `dated.ends`
-- **THEN** the agent writes the date to `window_start` alone, with the same effect on the item
-
-#### Scenario: A plan with an end field and no start field
-- **WHEN** the plan declares `dated.ends` and no `dated.starts`
-- **THEN** the agent tells the person that the plan has no start field and writes nothing
-
-#### Scenario: A plan without window fields
-- **WHEN** the plan holds no `window_start` field, and the write sets `window_start`
-- **THEN** the write adds both window fields to the plan, with no confirmed revise, and the reply says so
+#### Scenario: A plan without a deferral field
+- **WHEN** the person puts an agreed item with no date off to next month, in a plan whose manifest has no `follow_up`
+- **THEN** the write saves the first of that month in `deferred_until` and the person's words in `deferral_note`
+- **AND** the item leaves `agreed_undated` until that day, and returns to it on that day
 
 #### Scenario: A single day
 - **WHEN** the person puts an item off to one named day
-- **THEN** the agent sets the start field only, because an end on that day would leave the item in `ended_open`
-  after it
+- **THEN** the agent sets no end, because an end on that day would leave the item in `ended_open` after it
 
 #### Scenario: A write that the product refuses
 - **WHEN** the plan's manifest writes its `fields` in flow style and the write is refused
-- **THEN** the agent tells the person and writes nothing
+- **THEN** the agent adds the fields that the refusal names, or tells the person that the item is not put off
 
 ### Requirement: The part names a plan that does not say who the owner is
 The agenda SHALL name `owner_not_declared`, with the plan's title and a count, for each plan with open, agreed
@@ -280,11 +268,11 @@ Because the agenda shows only a plan's dated and waiting items and up to three a
 - **THEN** `limits` says their coverage is unclear and gives the route to read them
 
 ### Requirement: Hook sessions carry the agenda
-A client whose hook gives it recall context, and that skips `recall_context`, SHALL still receive the agenda's
-counts line and rows, within the hook's size ceiling. The hook SHALL order its lines as heading, dated lines, part
-header, `move`, first row, `declare`, then the second and third rows. It SHALL cut the dated lines and the part's
-lines apart, with the block's own rooms. `move` SHALL show whenever a part row shows, and not without one. Its
-part list SHALL name each part that recall names.
+A client that takes recall context from its hook SHALL still receive the agenda's counts and rows, within the hook's
+ceiling. The hook SHALL order its lines as heading, marked rows, `raise_rule`, other dated rows, ended-but-open line,
+part header, `move`, row 1, `declare`, rows 2 and 3. It SHALL cut the dated lines and the part's lines apart, with the
+block's own rooms. `move` SHALL show whenever a part row shows, and not without one. Its part list SHALL name each
+part that recall names.
 
 #### Scenario: A hook session asks what is on today
 - **WHEN** a hook-driven session receives its session context
@@ -294,6 +282,12 @@ part list SHALL name each part that recall names.
 - **WHEN** a hook-driven session starts and the owner has agreed follow-ups with no date
 - **THEN** the context carries the dated lines, then the header with the follow-ups' count, the `move` line and the
   rows
+
+#### Scenario: A hook session with marked items
+- **WHEN** a hook-driven session starts, and the agenda holds a marked item in `next_days`, an unmarked one in `today`
+  and agreed follow-ups
+- **THEN** the context carries the marked item's line, the raise rule, the unmarked item's line, and then the
+  follow-ups' header, their `move` line and their rows
 
 #### Scenario: A hook session with a gap
 - **WHEN** a hook-driven session starts and a plan declares no `vault_owner` and holds an agreed, open item with no
@@ -305,6 +299,7 @@ part list SHALL name each part that recall names.
 - **WHEN** the hook's ceiling leaves room for fewer lines than the agenda holds
 - **THEN** the context keeps the dated lines that it keeps in a vault with no follow-ups
 - **AND** the part drops its third and second rows, then `declare`, then its first row with `move`
+- **AND** a raise rule past its own room takes the room of the follow-ups, and one that still does not fit is left out
 
 #### Scenario: A client cap cuts the session context again
 - **WHEN** the client's own cap is smaller than the rendered session context
@@ -340,11 +335,11 @@ empty list.
 - **THEN** the part's `gaps` names the plan, and the counts line does not
 
 ### Requirement: The agenda takes reserved, bounded room
-Recall SHALL reserve the agenda's serialized size before building the reply, and the dated parts SHALL fit a quarter
-of `limit_chars`. `agreed_undated` SHALL NOT cost a dated row: it takes the room they leave, and at least seven tenths
-of that quarter. In short room the part SHALL cut its names, its rows 3 and 2, `read`, `declare`, then its first row.
-The agenda SHALL report its cut rows and their collections. Only counts, `more`, `put_off`, `move` and unchecked
-coverage MAY exceed the cap.
+Recall SHALL reserve the agenda's serialized size first, and the dated parts SHALL fit a quarter of `limit_chars`.
+`agreed_undated` SHALL NOT cost a dated row: it takes the room they leave, and at least seven tenths of that quarter.
+Marks and `raise_rule` come on top. In short room the part SHALL cut its names, rows 3 and 2, `read`, `declare`,
+then row 1. The agenda SHALL report cut rows and their collections. Only counts, `more`, `put_off`, the rules and
+unchecked coverage MAY exceed the cap.
 
 #### Scenario: A full map still leaves the agenda its room
 - **WHEN** the turn's map would fill the whole reply

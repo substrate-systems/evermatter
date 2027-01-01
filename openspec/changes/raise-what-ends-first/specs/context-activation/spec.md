@@ -11,15 +11,46 @@ An open plan item ends when it has an end, no start, and a due day on or after t
 - **WHEN** it prints that row
 - **THEN** the line gives both days, as it does for any row with `due` and `ends`
 
-## MODIFIED Requirements
-
-### Requirement: Two marks go to the nearest days and one is drawn
-Two marks SHALL go to the items whose day is nearest to today, and of two equally near an item that ends and whose last day has not passed SHALL come first, then the one ahead. The third SHALL go to one of the others, drawn by the hash that draws the agreed items of the day, from the first of these groups that is not empty:
+### Requirement: The third mark takes what ends first
+The third mark SHALL be drawn from the first of these groups that is not empty:
 
 1. items that end whose day to act by or last day is today or within the next seven days;
 2. items that end whose day to act by passed at most seven days ago and whose last day has not passed;
 3. the other items whose day is today or ahead;
 4. the items whose day is past.
+
+#### Scenario: Slipped items
+- **GIVEN** a plan with two tasks due on each day, five items whose day to act by passed more than a week ago and whose last day is two months away, and a voucher in its last week
+- **WHEN** the owner recalls anything
+- **THEN** the voucher is marked, and none of the five takes the third mark
+
+#### Scenario: Two things that end
+- **GIVEN** two items of the first group that are not among the two nearest
+- **WHEN** the owner recalls on different days
+- **THEN** the third mark goes to one of the two on each day
+
+### Requirement: One line names the marked items that a cut leaves out
+When a cut leaves out a marked row, the agenda SHALL carry one line in `raise` that names each marked item that it leaves out, by at most 60 characters of its title and by one day. The words "act by" or "ends" SHALL stand before that day for an item that ends: the day to act by until it has passed, then the last day. Where `raise_rule` is cut too, the line SHALL ask to name them once, and never in a crisis turn or a session without a person.
+
+#### Scenario: Room for two of three
+- **WHEN** the agenda's room holds two of three marked rows, two tasks of today and a voucher
+- **THEN** the voucher and one task keep their rows, and the line names the other task
+
+### Requirement: The line of the cut marked items is the last to go before the counts
+The line in `raise` SHALL leave the reply before the counts do. One line SHALL name the rows that the engine left out and those that the fit or the hook left out, and the hook SHALL print it.
+
+#### Scenario: The reply has no room for the rows
+- **WHEN** a fitted reply takes the agenda to its counts, and one line more fits
+- **THEN** the marks and `raise_rule` go with the rows, and the line stands beside the counts
+
+#### Scenario: The smallest reply
+- **WHEN** not even the line fits
+- **THEN** the counts stay alone
+
+## MODIFIED Requirements
+
+### Requirement: Two marks go to the nearest days and one is drawn
+Two marks SHALL go to the items whose day is nearest to today, and of two equally near an item that ends and whose last day has not passed SHALL come first, then the one ahead. The third SHALL go to one of the others, drawn by the hash that draws the agreed items of the day.
 
 #### Scenario: A task on every day
 - **WHEN** a plan holds a task for each day, old tasks from last month, and a dated item without a last day that is six days away
@@ -35,16 +66,6 @@ Two marks SHALL go to the items whose day is nearest to today, and of two equall
 - **WHEN** the owner recalls anything on any day until then
 - **THEN** the voucher is marked
 
-#### Scenario: Slipped items
-- **GIVEN** a plan with two tasks due on each day, five items whose day to act by passed more than a week ago and whose last day is two months away, and a voucher in its last week
-- **WHEN** the owner recalls anything
-- **THEN** the voucher is marked, and none of the five takes the third mark
-
-#### Scenario: Two things that end
-- **GIVEN** two items of the first group that are not among the two nearest
-- **WHEN** the owner recalls on different days
-- **THEN** the third mark goes to one of the two on each day
-
 #### Scenario: A voucher that ended yesterday
 - **GIVEN** a plan with one task due on each day, and a voucher that ended yesterday
 - **WHEN** the owner recalls anything
@@ -57,8 +78,6 @@ Two marks SHALL go to the items whose day is nearest to today, and of two equall
 
 ### Requirement: The rule rides with the marked items
 An agenda with a marked item SHALL carry one rule in `raise_rule`. It SHALL ask the agent to name the marked items once in a conversation, also when the person asks about something else, and never in a crisis turn or a session without a person. It SHALL say how to record that a thing is done, not wanted or put off. The Python agenda, the Rust agenda and the prompt hook SHALL give the same marks and the same rule.
-
-When a cut leaves out a marked row, the agenda SHALL carry one line in `raise` that names each marked item that it leaves out, by at most 60 characters of its title and by one day. The words "act by" or "ends" SHALL stand before that day for an item that ends: the day to act by until it has passed, then the last day. Where `raise_rule` is cut too, the line SHALL ask to name them once, and never in a crisis turn or a session without a person. It SHALL leave the reply before the counts do. One line SHALL name the rows that the engine left out and those that the fit or the hook left out, and the hook SHALL print it.
 
 #### Scenario: A question about something else
 - **WHEN** a person asks for a recipe in an app that has the connector alone, and one item is marked
@@ -77,17 +96,9 @@ When a cut leaves out a marked row, the agenda SHALL carry one line in `raise` t
 - **WHEN** no listed item qualifies
 - **THEN** the agenda carries no `raise_rule` and no `raise` line, and the rule of `agreed_undated` stays as it is
 
-#### Scenario: Room for two of three
-- **WHEN** the agenda's room holds two of three marked rows, two tasks of today and a voucher
-- **THEN** the voucher and one task keep their rows, and the line names the other task
-
-#### Scenario: The reply has no room for the rows
-- **WHEN** a fitted reply takes the agenda to its counts, and one line more fits
-- **THEN** the marks and `raise_rule` go with the rows, and the line stands beside the counts
-
-#### Scenario: The smallest reply
-- **WHEN** not even the line fits
-- **THEN** the counts stay alone
+#### Scenario: The reply keeps only the counts
+- **WHEN** a fitted reply takes the agenda to its counts
+- **THEN** the marks and the rule go with the rows, and the counts stay
 
 ### Requirement: A fitted reply keeps the marked rows longest
 A fitted reply SHALL shorten the agenda to the marked rows, `raise_rule` and the agreed follow-ups, then to the marked rows and `raise_rule`, then to its counts with the `raise` line, and only then to its counts. Of the marked rows, one of an item that ends SHALL be cut after the others. An own skill SHALL NOT cost a marked row.
