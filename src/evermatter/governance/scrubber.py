@@ -238,6 +238,25 @@ def _is_structural_field(name: str) -> bool:
         return False
     return lowered in _STRUCTURAL_FIELDS or lowered.endswith(_STRUCTURAL_SUFFIXES)
 
+#: The signs of a key that names its kind in its first letters, and the fewest of them that such a key has.
+_RUN_SIGNS = frozenset(b"abcdefghijklmnopqrstuvwxyz0123456789_-./+=:")
+_RUN_LENGTH = 20
+_RUN = b"x" * _RUN_LENGTH
+_AS_RUN = bytes(ord("x") if sign in _RUN_SIGNS else ord(" ") for sign in range(256))
+
+
+def _runs(lowered: str) -> str:
+    """The unbroken runs of `_RUN_LENGTH` and more signs in the text, one per line. Prose has next to none."""
+    marked = lowered.encode("ascii", "replace").translate(_AS_RUN)
+    runs, at = [], marked.find(_RUN)
+    while at >= 0:
+        end = marked.find(b" ", at)
+        end = len(marked) if end < 0 else end
+        runs.append(lowered[at:end])
+        at = marked.find(_RUN, end)
+    return "\n".join(runs)
+
+
 @dataclass(frozen=True, slots=True)
 class CredentialPattern:
     """One alternative of the credential union, with its prescan contract.
@@ -271,6 +290,14 @@ class CredentialPattern:
     #: condition is what turns the common case from "run the alternation" into
     #: "skip it".
     also_requires: tuple[str, ...] = ()
+    #: A part of the pattern that is cheap to search for and that each match holds, run on the lower-cased text. For a
+    #: form whose words are ordinary English: most texts hold the words and no value behind them.
+    gate: str = ""
+    #: Searched for after all other forms. Its label may stand before another label ("API key: vault/one/api_key=..."),
+    #: and in one search the first label would take the second one and leave the value.
+    last: bool = False
+    #: Whether each match is one run of `_runs`, so that its anchors are looked for in those alone.
+    unbroken: bool = False
 
     def __post_init__(self) -> None:
         if not self.anchors:
@@ -289,6 +316,10 @@ class CredentialPattern:
                 f"credential pattern {self.name!r} carries no sample; its anchor "
                 "claim cannot be verified"
             )
+        if self.unbroken and not all(_runs(sample.lower()) for sample in self.samples):
+            raise ValueError(f"credential pattern {self.name!r}: a sample is no unbroken run")
+        if self.gate and not all(re.search(self.gate, sample.lower()) for sample in self.samples):
+            raise ValueError(f"credential pattern {self.name!r}: its gate does not let each sample through")
         for sample in self.samples:
             lowered = sample.lower()
             if not any(anchor in lowered for anchor in self.anchors):
@@ -310,7 +341,14 @@ _KEY_LABEL = (
     r"(?:access|account|api|auth|client|encryption|master|private|refresh|secret|service|session|signing)"
     r"[ _-]?(?:key|token|secret|password)|secret|password|passwd|token"
 )
-_KEY_VALUE = r"[\"'`*]{0,3}(?![~./])(?=[A-Za-z0-9._~+/-]*[0-9])(?=[A-Za-z0-9._~+/-]*[A-Za-z])[A-Za-z0-9._~+/-]{16,}={0,2}[\"'`*]{0,3}"
+#: A value has a letter beside a digit. A slug or a path of whole words and whole numbers ("gate-2031-north") has none
+#: and stays, and so does a sentence. What follows a further label in the same run goes with it.
+_KEY_RUN = r"[A-Za-z0-9._~+/-]"
+_KEY_VALUE = (
+    rf"[\"'`*]{{0,3}}(?![~./])(?={_KEY_RUN}*(?:[A-Za-z][0-9]|[0-9][A-Za-z])){_KEY_RUN}{{16,}}={{0,2}}"
+    rf"(?:\s?[=:]\s?[\"']?{_KEY_RUN}{{16,}}={{0,2}})*[\"'`*]{{0,3}}"
+)
+_KEY_SIGN = r"[=:|][\"'`*]{0,3}\s*"
 
 #: The credential shapes, one named alternative each. Adding a shape here is
 #: the ONLY way to add one to the scrubber, and the dataclass refuses an entry
@@ -327,6 +365,7 @@ CREDENTIAL_PATTERNS: tuple[CredentialPattern, ...] = (
         pattern=_AUTHORIZATION_BEARER_CANDIDATE_RE.pattern,
         anchors=("as1.",),
         samples=("as1." + "A" * 22 + "." + "A" * 43,),
+        unbroken=True,
     ),
     CredentialPattern(
         name="pem_private_key",
@@ -351,6 +390,7 @@ CREDENTIAL_PATTERNS: tuple[CredentialPattern, ...] = (
         pattern=r"\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b",
         anchors=("akia", "asia", "abia", "acca"),
         samples=("AKIA" + "A" * 16, "ASIA" + "B" * 16),
+        unbroken=True,
     ),
     CredentialPattern(
         name="aws_secret_access_key",
@@ -365,12 +405,14 @@ CREDENTIAL_PATTERNS: tuple[CredentialPattern, ...] = (
         pattern=r"\bgh[pousr]_[A-Za-z0-9]{36,}\b",
         anchors=("ghp_", "gho_", "ghu_", "ghs_", "ghr_"),
         samples=("ghp_" + "A" * 36,),
+        unbroken=True,
     ),
     CredentialPattern(
         name="github_fine_grained_pat",
         pattern=r"\bgithub_pat_[A-Za-z0-9_]{60,}\b",
         anchors=("github_pat_",),
         samples=("github_pat_" + "1A" * 31,),
+        unbroken=True,
     ),
     CredentialPattern(
         name="compact_jwt",
@@ -378,6 +420,7 @@ CREDENTIAL_PATTERNS: tuple[CredentialPattern, ...] = (
         pattern=r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",
         anchors=("eyj",),
         samples=("eyJ" + "A" * 12 + "." + "B" * 12 + "." + "C" * 12,),
+        unbroken=True,
     ),
     CredentialPattern(
         name="bearer_credential",
@@ -414,11 +457,8 @@ CREDENTIAL_PATTERNS: tuple[CredentialPattern, ...] = (
     ),
     CredentialPattern(
         name="labelled_key_phrase",
-        # A label in the words of a console or a settings file: "Access key:", "API key |", "client_secret=". The value
-        # has a letter and a digit and does not start like a path, so a sentence, a slug or a file name after the colon stays.
-        pattern=(
-            rf"(?i:(?:(?<![A-Za-z0-9])(?:{_KEY_LABEL})[\"'`*]{{0,3}}\s*[=:|][\"'`*]{{0,3}}\s*{_KEY_VALUE}))"
-        ),
+        # A label in the words of a console or a settings file: "Access key:", "API key |", "client_secret=".
+        pattern=rf"(?i:(?:(?<![A-Za-z0-9])(?:{_KEY_LABEL})[\"'`*]{{0,3}}\s*{_KEY_SIGN}{_KEY_VALUE}))",
         anchors=("key", "token", "secret", "password", "passwd"),
         samples=(
             "Access key: " + "Ab1" * 7,
@@ -427,75 +467,90 @@ CREDENTIAL_PATTERNS: tuple[CredentialPattern, ...] = (
             "| Secret key | " + "Ab1" * 7 + " |",
         ),
         also_requires=("=", ":", "|"),
+        gate=_KEY_SIGN + _KEY_VALUE,
+        last=True,
     ),
     CredentialPattern(
         name="spoken_key_phrase",
         pattern=rf"(?i:(?:(?<![A-Za-z0-9])(?:{_KEY_LABEL}) is:? {_KEY_VALUE}))",
         anchors=("key is", "token is", "secret is", "password is", "passwd is"),
         samples=("my API key is " + "Ab1" * 7,),
+        gate=" is:? " + _KEY_VALUE,
+        last=True,
     ),
     # A key of these providers names its kind in its first letters, so it needs no label. Each form is the provider's own.
     CredentialPattern(
         name="stripe_key",
-        pattern=r"\b(?:(?:sk|rk)_(?:live|test)|whsec)_[A-Za-z0-9]{16,}\b",
+        pattern=r"\b(?:(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b|whsec_[A-Za-z0-9+/]{16,}={0,2})",
         anchors=("sk_live_", "sk_test_", "rk_live_", "rk_test_", "whsec_"),
-        samples=("sk" + "_test_" + "A1" * 12, "whsec_" + "A1" * 16),
+        samples=("sk" + "_test_" + "A1" * 12, "whsec_" + "A1+/" * 8),
+        unbroken=True,
     ),
     CredentialPattern(
         name="gitlab_token",
         pattern=r"\bgl(?:pat|dt|rt|cbt|ptt|ft|soat|agent|oas|ffct|imt)-[A-Za-z0-9_-]{20,}",
         anchors=("glpat-", "gldt-", "glrt-", "glcbt-", "glptt-", "glft-", "glsoat-", "glagent-", "gloas-", "glffct-", "glimt-"),
         samples=("glpat-" + "A1" * 10,),
+        unbroken=True,
     ),
     CredentialPattern(
         name="package_registry_token",
         pattern=r"\b(?:npm_[A-Za-z0-9]{36}\b|pypi-AgE[A-Za-z0-9_-]{47,}|dckr_pat_[A-Za-z0-9_-]{20,})",
         anchors=("npm_", "pypi-age", "dckr_pat_"),
         samples=("npm_" + "A1" * 18, "pypi-AgE" + "A1" * 30, "dckr_pat_" + "A1" * 12),
+        unbroken=True,
     ),
     CredentialPattern(
         name="model_provider_token",
         pattern=r"\b(?:hf_[A-Za-z0-9]{30,}\b|gsk_[A-Za-z0-9]{40,}\b|xai-[A-Za-z0-9]{40,}\b|r8_[A-Za-z0-9]{36,}\b)",
         anchors=("hf_", "gsk_", "xai-", "r8_"),
         samples=("hf_" + "A1" * 17, "gsk_" + "A1" * 26, "xai-" + "A1" * 40, "r8_" + "A1" * 18),
+        unbroken=True,
     ),
     CredentialPattern(
         name="sendgrid_key",
         pattern=r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{32,}",
         anchors=("sg.",),
         samples=("SG." + "A1" * 11 + "." + "B2" * 21,),
+        unbroken=True,
     ),
     CredentialPattern(
         name="hosting_token",
         pattern=r"\b(?:do[opr]_v1_[a-f0-9]{64}|shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}|dapi[a-f0-9]{32})\b",
         anchors=("doo_v1_", "dop_v1_", "dor_v1_", "shpat_", "shpca_", "shppa_", "shpss_", "dapi"),
         samples=("dop_v1_" + "a1" * 32, "shpat_" + "a1" * 16, "dapi" + "a1" * 16),
+        unbroken=True,
     ),
     CredentialPattern(
         name="workspace_token",
         pattern=r"\b(?:lin_api_[A-Za-z0-9]{32,}\b|ntn_[A-Za-z0-9]{40,}\b|PMAK-[a-f0-9]{24}-[a-f0-9]{34}\b)",
         anchors=("lin_api_", "ntn_", "pmak-"),
         samples=("lin_api_" + "A1" * 20, "ntn_" + "A1" * 23, "PMAK-" + "a1" * 12 + "-" + "a1" * 17),
+        unbroken=True,
     ),
     CredentialPattern(
         name="telegram_bot_token",
-        pattern=r"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])",
+        # Also in the address of a bot, where the word "bot" stands right before the number.
+        pattern=r"(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])",
         anchors=(":aa",),
         samples=("123456789:AA" + "b1C" * 11,),
+        unbroken=True,
     ),
     CredentialPattern(
         # Before `sk_provider_token`, which ends at an underscore and would leave the rest of such a key in the text.
         name="sk_provider_token_with_underscores",
-        pattern=r"\bsk-[A-Za-z0-9-]*_[A-Za-z0-9_-]{20,}",
+        pattern=r"\bsk-(?=[A-Za-z0-9_-]{0,200}[0-9])[A-Za-z0-9_-]{20,}",
         anchors=("sk-",),
         samples=("sk-proj-" + "A1" * 10 + "_" + "B2" * 20,),
         also_requires=("_",),
+        unbroken=True,
     ),
     CredentialPattern(
         name="sk_provider_token",
         pattern=r"\bsk-[A-Za-z0-9-]{20,}\b",
         anchors=("sk-",),
         samples=("sk-proj-" + "A" * 40,),
+        unbroken=True,
     ),
     CredentialPattern(
         name="slack_token",
@@ -511,6 +566,7 @@ CREDENTIAL_PATTERNS: tuple[CredentialPattern, ...] = (
         pattern=r"\bAIza[0-9A-Za-z_-]{35}\b",
         anchors=("aiza",),
         samples=("AIza" + "B" * 35,),
+        unbroken=True,
     ),
 )
 
@@ -579,6 +635,8 @@ def _is_high_entropy_token(value: str) -> bool:
 _ANCHORS: tuple[str, ...] = tuple(
     dict.fromkeys(anchor for spec in CREDENTIAL_PATTERNS for anchor in spec.anchors)
 )
+#: The anchors to look for in the whole text. The others are only in the runs of a text that has one.
+_WORD_ANCHORS = tuple(dict.fromkeys(a for spec in CREDENTIAL_PATTERNS if not spec.unbroken for a in spec.anchors))
 
 
 def _active_alternatives(lowered: str) -> tuple[int, ...]:
@@ -594,7 +652,8 @@ def _active_alternatives(lowered: str) -> tuple[int, ...]:
     granularity where it actually pays.
     """
     # The same derived superset cheaply rejects clean short identifiers.
-    if len(lowered) <= 1024 and not any(anchor in lowered for anchor in _ANCHORS):
+    runs = _runs(lowered) if len(lowered) >= _RUN_LENGTH else ""
+    if len(lowered) <= 1024 and not any(anchor in lowered for anchor in (_ANCHORS if runs else _WORD_ANCHORS)):
         return ()
     seen: dict[str, bool] = {}
 
@@ -609,6 +668,8 @@ def _active_alternatives(lowered: str) -> tuple[int, ...]:
 
     active = []
     for index, spec in enumerate(CREDENTIAL_PATTERNS):
+        if spec.unbroken and not (runs and any(anchor in runs for anchor in spec.anchors)):
+            continue
         # `also_requires` is checked FIRST because it is the narrower, shorter
         # condition. The spec with the most anchors is exactly the one whose
         # anchors are ordinary English (`secret`, `password`, `token`), and it
@@ -617,7 +678,9 @@ def _active_alternatives(lowered: str) -> tuple[int, ...]:
         # from paying for seven sweeps it was always going to fail.
         if spec.also_requires and not any(present(x) for x in spec.also_requires):
             continue
-        if not any(present(anchor) for anchor in spec.anchors):
+        if not spec.unbroken and not any(present(anchor) for anchor in spec.anchors):
+            continue
+        if spec.gate and re.search(spec.gate, lowered) is None:
             continue
         active.append(index)
     return tuple(active)
@@ -677,14 +740,12 @@ def _scrub_explicit(text: str, notice: str = NOTICE) -> tuple[str, int]:
             text, notice
         )
         replacements += authorization_replacements
-    ordinary_indices = tuple(
-        index
-        for index in indices
-        if CREDENTIAL_PATTERNS[index].name != "authorization_bearer"
-    )
-    if ordinary_indices:
+    ordinary = [index for index in indices if CREDENTIAL_PATTERNS[index].name != "authorization_bearer"]
+    for last in (False, True):
+        if not (chosen := tuple(index for index in ordinary if CREDENTIAL_PATTERNS[index].last is last)):
+            continue
         # A callable replacement keeps the notice literal: `subn` reads backslashes in a string as escapes.
-        text, ordinary_replacements = _union_for(ordinary_indices).subn(lambda _match: notice, text)
+        text, ordinary_replacements = _union_for(chosen).subn(lambda _match: notice, text)
         replacements += ordinary_replacements
     return text, replacements
 

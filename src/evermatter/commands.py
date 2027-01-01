@@ -11537,7 +11537,7 @@ def _kept_observation_text(content: Any, context: Any) -> tuple[Any, Any, list[s
     if isinstance(context, str) and context:
         kept_context, _caption, _text, context_warnings = _preserve_module().redact_capture_text(content=context)
         context = context if kept_context is None else kept_context
-        warnings += [warning.replace("from the text", "from the context") for warning in context_warnings]
+        warnings += [warning.replace(" text ", " context ") for warning in context_warnings]
     return content, context, warnings
 
 
