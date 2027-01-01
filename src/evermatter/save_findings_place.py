@@ -19,15 +19,19 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from . import compiled_history, memory_refs, trash_metadata
 from .vault_store import mode
 from .vault_store import read as store_read
-from .vault_store.write import BEGINS_A_LIFE, ENDS_A_LIFE, RESETS_EVERY_LIFE
+from .vault_store.write import (
+    BEGINS_A_LIFE,
+    ENDS_A_LIFE,
+    MOVES_FOLLOWED,
+    RESETS_EVERY_LIFE,
+    moved_to,
+)
 
 if TYPE_CHECKING:
     from .save_audit_saves import Save
 
 log = logging.getLogger(__name__)
 
-#: How many moves of one page are followed.
-_MOVES = 50
 
 
 class Now(NamedTuple):
@@ -140,7 +144,7 @@ def _on_trail(conn: sqlite3.Connection, page: str, since: int | None) -> str | N
     if conn.execute(f"SELECT 1 FROM store_audit WHERE {RESETS_EVERY_LIFE} AND revision > ? LIMIT 1", (since,)).fetchone():  # noqa: S608
         return None
     at = (since, sys.maxsize)
-    for _move in range(_MOVES):
+    for _move in range(MOVES_FOLLOWED):
         end = conn.execute(
             f"SELECT revision, seq, operation FROM store_audit WHERE path = ? AND (revision, seq) > (?, ?) AND {ENDS_A_LIFE} "  # noqa: S608
             "ORDER BY revision, seq LIMIT 1", (page, *at)).fetchone()
@@ -150,12 +154,10 @@ def _on_trail(conn: sqlite3.Connection, page: str, since: int | None) -> str | N
             return None
         if end is None:
             return page
-        # Both rows of a move stand side by side, and the second one names the path that the first one left.
-        moved = is_dated and end[2] == "move" and conn.execute(
-            "SELECT path FROM store_audit WHERE seq = ? AND from_path = ?", (end[1] + 1, page)).fetchone()
+        moved = is_dated and end[2] == "move" and moved_to(conn, page, end[1])
         if not moved:
             return None
-        page, at = moved[0], (end[0], end[1] + 1)
+        page, at = moved, (end[0], end[1] + 1)
     return None
 
 

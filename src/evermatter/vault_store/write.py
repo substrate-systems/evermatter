@@ -1532,6 +1532,15 @@ ENDS_A_LIFE = "(operation = 'delete' OR (operation = 'move' AND from_path IS NUL
 #: life starts after the latest one: the vault ran in file mode in between, so no byte that the
 #: audit trail names from before it is known to be Evermatter's.
 RESETS_EVERY_LIFE = "(path IS NULL AND operation IN ('migrate', 'rollback'))"
+#: How many moves of one page a reader of the trail follows.
+MOVES_FOLLOWED = 50
+
+
+def moved_to(conn: Connection, path: str, seq: int) -> str | None:
+    """The path that the page at ``path`` got when it moved away with the row ``seq`` of the trail. Both rows of a move stand side by
+    side, and the second one names the path that the first one left."""
+    row = conn.execute("SELECT path FROM store_audit WHERE seq = ? AND from_path = ?", (seq + 1, path)).fetchone()
+    return None if row is None else row[0]
 
 
 class _Trail:
