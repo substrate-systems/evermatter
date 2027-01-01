@@ -771,6 +771,9 @@ FACE_INDEX_NAMES = _sqlite_family(FACE_INDEX_PATH)
 # already holds in their place. The folder and suffix are `original_fixity.STORE_DIRNAME` and its kept-copy suffix;
 # tests/test_cell_original_offer.py pins both. cellctl keeps a mirror, as it does for the face index.
 ORIGINAL_KEPT_COPY_NAMES = ("original-fixity/*.kept",)
+# What the comparison of both programs keeps: digests of the owner's requests, which a deletion must reach. So no backup
+# holds them, and a restored cell begins its comparison anew. cellctl keeps a mirror; tests/test_cell_backup.py pins it.
+READ_COMPARISON_NAMES = _sqlite_family(".read-door-shadow.sqlite")
 
 
 _REGISTRY = (
@@ -786,7 +789,7 @@ _REGISTRY = (
     InternalStateDescriptor(
         "read-door-shadow", "read_door_shadow", StatePlacement.EXTERNAL_STATE,
         rebuildable=True,
-        exact=_sqlite_family(".read-door-shadow.sqlite"),
+        exact=READ_COMPARISON_NAMES,
     ),
     InternalStateDescriptor(
         "brief-watermarks", "brief_watermarks", StatePlacement.EXTERNAL_STATE,

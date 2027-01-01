@@ -1606,11 +1606,18 @@ FACE_INDEX_BACKUP_EXCLUDES = tuple(_OLD_STATE_HOME + name for name in _FACE_INDE
 # holds in their place. Mirrors `reserved_paths.ORIGINAL_KEPT_COPY_NAMES`; tests/test_cell_original_offer.py pins it.
 _KEPT_COPY_STATE_NAMES = ("state/*/original-fixity/*.kept",)
 ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES = tuple(_OLD_STATE_HOME + name for name in _KEPT_COPY_STATE_NAMES)
+# The comparison of both read programs holds digests of the owner's requests, which a deletion must reach. Mirrors
+# `reserved_paths.READ_COMPARISON_NAMES`; tests/test_cell_backup.py pins it.
+_READ_COMPARISON_STATE_NAMES = tuple(
+    f"state/*/.read-door-shadow.sqlite{suffix}"
+    for suffix in ("", "-wal", "-shm", "-journal")
+)
+READ_COMPARISON_BACKUP_EXCLUDES = tuple(_OLD_STATE_HOME + name for name in _READ_COMPARISON_STATE_NAMES)
 # Mirrors `cell_backup`, which excludes under `machine_paths.NAME` and `LEGACY_NAME`; cellctl cannot import it.
 STATE_BACKUP_EXCLUDES = tuple(
     home + name
     for home in (_NEW_STATE_HOME, _OLD_STATE_HOME)
-    for name in (*_CATALOGUE_STATE_NAMES, *_FACE_INDEX_STATE_NAMES, *_KEPT_COPY_STATE_NAMES)
+    for name in (*_CATALOGUE_STATE_NAMES, *_FACE_INDEX_STATE_NAMES, *_KEPT_COPY_STATE_NAMES, *_READ_COMPARISON_STATE_NAMES)
 )
 
 
