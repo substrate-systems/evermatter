@@ -886,12 +886,19 @@ the lease to each other when a request needs it. A product backup carries that d
 the vault folder does not. Set the variables below only for a service that you want to run under a coordinator
 you manage. If the vault already has its own database, start your coordinator over that file and keep its vault
 identifier: `evermatter lease status` prints both. Evermatter refuses with `VAULT_STORE_OTHER_COORDINATOR` if it
-cannot verify both. Then set the variables for every process that opens the vault, each chat app's server too. A
-process without them asks for the lease in a way that a service under your coordinator does not answer.
+cannot verify both. Then set the variables for every process that opens the vault, each chat app's server too, and give
+each process an `EVERMATTER_WRITER_LEASE_REPLICA_ID` of its own: two processes with one identifier would both count
+as the holder. One of them saves at a time, and the others refuse saves until it ends. A process without the
+variables asks for the lease in a way that a service under your coordinator does not answer.
 
 With the vault's own coordinator, a save that meets another open chat waits for that chat's requests, usually for
-about one second. After a chat or a command was killed, the next save waits until its lease lapses. No request waits
-longer than 15 seconds: it then says that another process has the vault, and it can be sent again.
+about one second. After a chat or a command was killed, the next save waits until its lease lapses. A save waits at
+most 15 seconds, and as long again when it first takes in a file that you edited by hand. It then says that another
+process has the vault, and it can be sent again.
+
+You can rename or move the vault's folder on the same computer. A copy of it is refused, and the refusal names the
+command that makes it a vault of its own. When the folder that you used last is gone and you open an older copy,
+Evermatter refuses it too, so that old files never replace newer pages. Bring the last folder back, and open that.
 
 One managed service can use the included coordinator locally for collection
 store admission. Set the explicit single-host topology in that service's
@@ -1411,7 +1418,7 @@ one for it:
 2. Close every chat and command that uses the vault, then install the older release.
 3. Run its coordinator, `python -m evermatter.lease_coordinator`, with `EVERMATTER_LEASE_COORDINATOR_DB` set to that
    database, and set the variables of "Single-host writer lease" above, with that vault identifier, for every process
-   that opens the vault.
+   that opens the vault. Give each process a replica identifier of its own.
 
 Pages, Records and Planning then work there through a running server, and a later release accepts the same settings.
 That release saves from one server at a time, and its one-off commands do not save to a vault in the store. A rollback to files is no

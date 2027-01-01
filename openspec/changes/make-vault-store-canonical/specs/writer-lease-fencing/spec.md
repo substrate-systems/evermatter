@@ -190,6 +190,7 @@ On Linux, the commands that create a vault for a person SHALL create it in store
 
 - **WHEN** a creating command cannot put the new vault in store mode, or runs on another platform than Linux without a configured coordinator
 - **THEN** it creates the vault on files and says so in one sentence with the reason
+- **AND** where a deleted vault left its store behind for that folder, it creates nothing and says so
 
 #### Scenario: Another coordinator is configured later
 
@@ -210,7 +211,7 @@ On Linux, the commands that create a vault for a person SHALL create it in store
 
 ### Requirement: A vault with its own coordinator follows its folder
 
-The coordinator database SHALL record the folder that the vault was last opened in. A process that finds a folder whose store claim belongs to another state directory of the same computer SHALL take that state over only when it is the only one with the claim, its recorded folder no longer holds this vault, no process holds its lease, and its store is whole. Otherwise it SHALL refuse and name the owner's command that releases the claim.
+The coordinator database SHALL record the folder that the vault was last opened in. A process whose folder has its store claim in another state directory of the same computer SHALL take that state over only when no other has the claim, its recorded folder no longer holds this vault, no process holds its lease, its store is whole, and the found folder holds no earlier page version. Otherwise it SHALL refuse and name the owner's command that releases the claim.
 
 #### Scenario: The vault's folder is renamed
 
@@ -225,6 +226,18 @@ The coordinator database SHALL record the folder that the vault was last opened 
 - **AND** the refusal says that the pages are in the Markdown files
 - **AND** the first vault keeps its store, and the copy's Records and Planning collections can be used
 
+#### Scenario: An older copy is opened after the last folder is gone
+
+- **WHEN** the folder that the vault was last opened in no longer holds it, and a person opens a copy that holds earlier versions of pages
+- **THEN** the copy is refused, and no page of the store and no file of the copy changes
+- **AND** the refusal names the last folder, the place of the saved pages, and the command that goes on with the copy
+- **AND** the vault opens with its newest pages once the last folder is back
+
+#### Scenario: A renamed folder holds a person's edits
+
+- **WHEN** a person renames the folder and edits a page or adds one before opening the vault
+- **THEN** it opens, and it takes the edits in as any edit by hand
+
 ### Requirement: The vault's folder and its store agree without a server
 
 Each process that saves to such a vault SHALL write the committed pages into the vault's folder before it ends, and the terminal UI soon after each save. Before a process reads or saves, it SHALL take in what a person edited by hand while no process ran. Pages that a killed process did not write SHALL be written by the next process of any kind.
@@ -238,10 +251,11 @@ Each process that saves to such a vault SHALL write the committed pages into the
 
 - **WHEN** a person edits a page's file and then asks for that page
 - **THEN** the answer has the edit
+- **AND** only that take-in asks for the lease, not the read
 
 ### Requirement: Processes that share a vault's own coordinator pass the lease on request
 
-Processes that open a vault through its own coordinator SHALL ask each other for the writer lease when a request needs it. The holder SHALL release it between requests, never while a request of its own runs, and SHALL keep it while no process asks. A request that only reads pages SHALL answer without taking the lease. A request that does not get the lease in its wait SHALL refuse as retryable and keep the person's input. A configured install and a Cloud cell SHALL keep their exclusive holder.
+Processes that open a vault through its own coordinator SHALL ask each other for the writer lease when a request needs it. The holder SHALL release it between requests, never while a request of its own runs, and SHALL keep it while no process asks. A request that only reads pages SHALL answer without it. A request that does not get the lease in its wait SHALL refuse as retryable and keep the person's input. A configured install and a Cloud cell SHALL keep their exclusive holder.
 
 #### Scenario: Two open chats save
 

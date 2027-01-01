@@ -7,6 +7,7 @@ the take-over of a state directory must never do.
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
 import sqlite3
 import sys
@@ -153,6 +154,47 @@ def test_a_vault_that_lost_its_lease_database_continues_after_one_command(instal
     _add_record(install, "rose bed")
 
 
+def test_an_older_copy_never_replaces_newer_pages(install):  # noqa: F811
+    """Defect: with the last folder gone, a copy from an earlier day took the store over, and its files won."""
+    _start(install)
+    last = install.vault
+    page = next(path for path in last.rglob("*.md") if "copper-kettle" in path.name)
+    older = Path(shutil.copytree(last, install.root / "older"))
+    page.write_text(page.read_text() + "\nIt is indigo now.\n")
+    install.save_by_command("green lamp")
+    trash = last.rename(install.root / "trash")
+    install.vault = older
+    before = {path: path.read_bytes() for path in older.rglob("*") if path.is_file()}
+
+    refused = install.command("search_memory", "Where is the green lamp?")
+
+    said = refused.stdout + refused.stderr
+    assert refused.returncode != 0 and "older copy" in said and str(last) in said, said
+    assert {path: path.read_bytes() for path in older.rglob("*") if path.is_file()} == before
+
+    trash.rename(last)
+    install.vault = last
+    _page(install, "green lamp")
+    assert "indigo" in _done(install.command("read_memory", str(page.relative_to(last))))
+    assert "tomato bed" in _records(install)
+
+
+def test_an_older_copy_goes_on_by_itself_after_the_command_that_the_refusal_names(install):  # noqa: F811
+    """Defect: a refusal that names a command which then refuses too."""
+    _start(install)
+    older = Path(shutil.copytree(install.vault, install.root / "older"))
+    install.save_by_command("green lamp")
+    shutil.rmtree(install.vault)
+    install.vault = older
+    refused = install.command("search_memory", "Where is the copper kettle?")
+    assert refused.returncode != 0 and "older copy" in refused.stderr, refused.stderr
+
+    _done(install.command(*shlex.split(refused.stderr.split("`")[1])[1:]))
+
+    _page(install, "copper kettle")
+    install.save_by_command("red chair")
+
+
 # --- what the take-over never does -----------------------------------------------------------
 
 
@@ -168,6 +210,18 @@ def _refused(vault: Path) -> str:
         availability.require_servable(vault)
     assert caught.value.code == availability.STORE_ELSEWHERE
     return caught.value.reason
+
+
+def test_a_renamed_folder_with_a_page_that_a_person_edited_opens(renamed):
+    """Prevents: a check for older copies that also refuses a person's own edit after the rename."""
+    vault, state = renamed
+    page = next(path for path in vault.rglob("*.md") if path.name == "index.md")
+    page.write_text(page.read_text() + "\nA line by hand.\n")
+    page.with_name("by-hand.md").write_text("# A new page by hand\n")
+
+    availability.require_servable(vault)
+
+    assert mode.state(vault) == mode.STORE_MODE and not state.exists()
 
 
 def test_a_folder_that_still_holds_the_vault_keeps_its_state(renamed):

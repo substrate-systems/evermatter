@@ -6,11 +6,15 @@ folder instead, and only for a vault that brought its own coordinator (``embedde
 the folder that it was last opened in, and no other process grants its lease.
 
 A copy is not a move. While the old folder still holds the vault, or anything about the move is unclear, this changes
-nothing and the start refuses as before.
+nothing and the start refuses as before. When the old folder is gone, a copy from an earlier day would look moved, and
+its old files would replace newer pages as if a person had just edited them. The store's audit trail knows the hash of
+every earlier version, so a folder that holds one is refused too. A person's own edits after a rename have hashes that
+the trail does not know, and they come in as always.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import sqlite3
@@ -22,12 +26,25 @@ from pathlib import Path
 from .. import embedded_lease, state_migration, state_paths
 from .. import vault as vault_module
 from ..collection_store import connection, schema
-from . import marker, mode
+from . import marker, mode, ownership
 
 log = logging.getLogger(__name__)
 
 #: How long a start waits for another start that moves the same state directory.
 _LOCK_SECONDS = 30.0
+
+#: Each earlier version of a page: bytes that the store recorded at a path and that are not what its file should hold now.
+#: A path with a queued write or move is left out, because a kill can leave its file behind the store.
+_EARLIER_VERSIONS = """
+    SELECT DISTINCT a.path, a.sha256 FROM store_audit a
+    LEFT JOIN store_pages p ON p.path = a.path
+    LEFT JOIN store_manifest m ON m.path = a.path
+    LEFT JOIN store_held h ON h.path = a.path
+    WHERE a.path IS NOT NULL AND a.sha256 IS NOT NULL
+      AND a.sha256 IS NOT p.sha256 AND a.sha256 IS NOT m.sha256 AND a.sha256 IS NOT h.sha256
+      AND NOT EXISTS (SELECT 1 FROM store_projection_queue q WHERE a.path IN (q.path, q.from_path))
+    ORDER BY a.path
+"""
 
 
 def take_over(vault_root: Path) -> bool:
@@ -57,7 +74,7 @@ def take_over(vault_root: Path) -> bool:
     try:
         with state_migration._migration_lock(source, timeout_seconds=_LOCK_SECONDS):
             if source.is_dir():
-                _move(source, target, root, found)
+                _move(source, target, root, found, own.folder)
     except FileNotFoundError:
         pass  # another start moved it between the search and the lock
     return connection.store_path(root).is_file()
@@ -97,7 +114,7 @@ def _still_there(folder: Path, found: marker.Replica) -> bool:
     return there.store_id in (None, found.store_id)
 
 
-def _move(source: Path, target: Path, root: Path, found: marker.Replica) -> None:
+def _move(source: Path, target: Path, root: Path, found: marker.Replica, last: Path) -> None:
     """With the source's lock held: rebind the state directory to ``root`` and rename it to the new path."""
     database = source / embedded_lease.DATABASE_NAME
     fences = embedded_lease.fenced_vaults(database)
@@ -109,6 +126,8 @@ def _move(source: Path, target: Path, root: Path, found: marker.Replica) -> None
             raise in_use()
         if len(fences) != 1 or not _whole(source, found) or not _discard_fresh(target):
             return
+        if found.state == marker.STORE and (older := _earlier_pages(source, root)):
+            raise older_copy(older, last, source, found.order)
         manifest = state_migration._load_manifest(source)
         if manifest is None:
             return
@@ -134,6 +153,22 @@ def _whole(source: Path, found: marker.Replica) -> bool:
         return False
 
 
+def _earlier_pages(source: Path, root: Path) -> int:
+    """How many pages in the folder ``root`` hold an earlier version than the store in ``source`` saved last."""
+    earlier: dict[str, set[str]] = {}
+    with closing(sqlite3.connect(f"{(source / connection.STORE_FILENAME).as_uri()}?mode=ro", uri=True)) as store:
+        for path, sha256 in store.execute(_EARLIER_VERSIONS):
+            if ownership.classify(path) is ownership.Ownership.PAGE:
+                earlier.setdefault(path, set()).add(sha256)
+    found = 0
+    for path, hashes in earlier.items():
+        try:
+            found += hashlib.sha256((root / path).read_bytes()).hexdigest() in hashes
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+    return found
+
+
 def _discard_fresh(target: Path) -> bool:
     """Remove the empty state that a refused start made at the new path; False when anything else is there."""
     try:
@@ -157,3 +192,17 @@ def in_use() -> connection.CollectionStoreError:
         STORE_ELSEWHERE,
         "This vault's folder has a new name or place, and another Evermatter window or service still has the vault open "
         "under the old one. Close it, or wait ten seconds if it has just ended, then try again.")
+
+
+def older_copy(pages: int, last: Path, state: Path, order: marker.Order) -> connection.CollectionStoreError:
+    """The refusal of a folder from an earlier day, while ``last``, where the vault was last open, no longer holds it."""
+    from .availability import STORE_ELSEWHERE
+
+    claim = marker.LEGACY_CLAIM if order.decision is None else order.decision.id
+    return connection.CollectionStoreError(
+        STORE_ELSEWHERE,
+        f"This folder is an older copy of the vault: {pages} of its pages hold an earlier version than the one saved "
+        f"last. Nothing was changed. The vault was last open in {last}, which does not hold it now. Connect the disk "
+        "that the folder is on, or bring the folder back from the trash or from a newer backup, and open the vault "
+        f"there. Until then the newest pages stay saved in {state}. To go on with this older copy instead, without the "
+        f"newer pages, run `evermatter store-mode release --apply --claim {claim} --why REASON`.")
