@@ -1149,7 +1149,7 @@ class _Publisher:
                     self.diverge("unexpected replica target", foreign=target, leaf=target_leaf)
                 if target is not None and aside is not None:
                     self.diverge("publication aside collision")
-                if target is None and predecessor is not None and aside is None:
+                if target is None and predecessor is not None and aside is None and not self.sole():
                     self.diverge("published predecessor disappeared")
                 if stage is None:
                     if target is None and aside is not None:
@@ -1439,14 +1439,15 @@ class _Publisher:
             try:
                 parent = self.verified_child_directory(self.relative, kb_parent)
                 if parent is None:
-                    if expected is not None:
+                    if expected is not None and not self.sole():
                         self.diverge("published replica disappeared")
                     return None
                 with parent:
                     self.parent = parent
                     installed = self.file(leaf, access="read")
                     if installed is None:
-                        if expected is not None and not self.displaced_predecessor_matches(pending, expected):
+                        if (expected is not None and not self.sole()
+                                and not self.displaced_predecessor_matches(pending, expected)):
                             self.diverge("published replica disappeared")
                         return None
                     with installed:
@@ -1454,6 +1455,8 @@ class _Publisher:
                         if digest not in installed_digests(expected, pending):
                             if digest == _metadata(self.writer).get(schema.META_ADOPTED_FOREIGN_REPLICA):
                                 # Owner adopt-local previewed these bytes; settlement keeps them once the gate is free.
+                                return None
+                            if self.earlier_output():
                                 return None
                             reason = "unexpected replica target"
                             self.bookkeeping({schema.META_REPLICA_DIVERGENCE: _json({
@@ -1548,6 +1551,10 @@ class _Publisher:
                     self.preserve(current, connection.STORE_FILENAME, None,
                                   self.aside(current, connection.STORE_FILENAME, None))
                     self.bookkeeping({schema.META_ADOPTED_FOREIGN_REPLICA: None})
+                elif found != digest and self.earlier_output():
+                    self.preserve(current, connection.STORE_FILENAME, None,
+                                  self.aside(current, connection.STORE_FILENAME, None))
+                    return self.forget_published()
                 elif found != digest:
                     self.diverge(
                         "unexpected replica target",
@@ -1555,8 +1562,36 @@ class _Publisher:
                         leaf=connection.STORE_FILENAME,
                     )
         elif digest is not None:
+            if self.sole():
+                return self.forget_published()
             self.diverge("published replica disappeared")
         return digest, head
+
+    def sole(self):
+        """Whether the replica is only this store's output, which it writes again when it is gone."""
+        from .. import embedded_lease
+
+        return embedded_lease.sole_store(self.root)
+
+    def earlier_output(self):
+        """Whether the installed replica is an older one of this store, as a backup or a sync tool puts back.
+
+        A root that released the vault's claim wrote a later decision into its replica. That one is no older output.
+        """
+        if not self.sole():
+            return False
+        from ..vault_store import marker
+
+        found, here = marker.read_replica(self.root), marker.order(self.metadata)
+        lineage = {entry["instance_id"] for entry in json.loads(self.metadata[schema.META_LINEAGE])}
+        return (found.readable and found.store_id == self.identity["store_id"] and found.instance_id in lineage
+                and found.order.known and here.known
+                and (found.order.n < here.n or found.order.decision == here.decision))
+
+    def forget_published(self):
+        """Record that no replica is published, so the next step publishes one as for a new store."""
+        self.bookkeeping({_DIGEST: None, _PUBLISHED: None})
+        return None, None
 
     def current(self, digest, head):
         if head is not None:

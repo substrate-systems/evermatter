@@ -562,6 +562,14 @@ def peers_of(config: writer_lease.LeaseConfig) -> LeasePeers | None:
     return LeasePeers(local.database, local.replica_id)
 
 
+def sole_store(vault_root: Path) -> bool:
+    """Whether the store on this computer is the only original of the vault: it holds the pages, and the vault brought
+    its own coordinator. What the vault folder holds is then this store's output, or a person's edit."""
+    from .vault_store import mode
+
+    return _LOCAL is not None and mode.store_mode_active(vault_root)
+
+
 def shares_lease() -> bool:
     """Whether this process shares its vault's lease with other local processes."""
     return _LOCAL is not None

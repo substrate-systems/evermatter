@@ -17,6 +17,12 @@ Replace `/path/to/vault` with your Obsidian/markdown vault's absolute path.
 Claude Code launches the container per session and talks MCP over stdio — no
 HTTP port, no OAuth, nothing to keep running in the background.
 
+Use the container for a vault that no Evermatter on the host has opened. A
+vault that `evermatter init` made on a Linux host keeps its pages in a store
+that belongs to that host, and the container refuses it. To use the container
+instead, first return its pages to files on the host:
+`evermatter store-mode rollback --apply --export-to <new folder> --why "use the container"`.
+
 For an always-on remote deployment (mobile/web access via claude.ai), skip to
 [Remote compose deployment](#remote-compose-deployment) below. See
 [deployment.md](deployment.md) for the architecture this container fits into

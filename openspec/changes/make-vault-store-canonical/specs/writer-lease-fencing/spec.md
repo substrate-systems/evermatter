@@ -242,7 +242,7 @@ The coordinator database SHALL record the folder that the vault was last opened 
 
 ### Requirement: The vault's folder and its store agree without a server
 
-Each process that saves to such a vault SHALL write the committed pages into the vault's folder before it ends, and the terminal UI soon after each save. Before a process reads or saves, it SHALL take in what a person edited by hand while no process ran. Pages that a killed process did not write SHALL be written by the next process of any kind.
+Each process that saves to such a vault SHALL write the committed pages into the vault's folder soon after each save. A command and the terminal UI SHALL write what is left before they end. Before a process reads or saves, it SHALL take in what a person edited by hand while no process ran. Pages that a killed process did not write SHALL be written by the next process of any kind.
 
 #### Scenario: A command saves and ends
 
@@ -254,6 +254,25 @@ Each process that saves to such a vault SHALL write the committed pages into the
 - **WHEN** a person edits a page's file and then asks for that page
 - **THEN** the answer has the edit
 - **AND** only that take-in asks for the lease, not the read
+
+#### Scenario: A file is edited while another process holds the lease
+
+- **WHEN** a person edits a page's file, and one open chat is idle while another process that saved last holds the lease
+- **THEN** the chat takes the edit in and answers with it
+
+### Requirement: The store of a vault with its own coordinator stays writable
+
+The store on this computer SHALL be the only original of a vault that brought its own coordinator. A sync tool on the vault's folder SHALL stop no save and no rollback. A published replica that is gone, or an older one of the same store, SHALL be written again. A replica with a later decision of another state root SHALL stop the writers.
+
+#### Scenario: A sync tool is switched on
+
+- **WHEN** a person switches on a sync plugin in the vault, or moves the vault into a synced folder
+- **THEN** pages and Records still save
+
+#### Scenario: The generated folder is deleted
+
+- **WHEN** a person deletes the folder of the published replica, or restores an older one
+- **THEN** the next save succeeds and the replica is published again
 
 ### Requirement: Processes that share a vault's own coordinator pass the lease on request
 

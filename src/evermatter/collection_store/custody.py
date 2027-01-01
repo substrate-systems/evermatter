@@ -141,8 +141,13 @@ def verify(vault_root) -> Custody:
     On a Cloud cell, in-vault evidence is inert: no sync client runs in the cell, and a vault that an owner
     synced elsewhere carries its plugin settings, client markers and conflict copies in. Evidence under the
     state directory, the overlap checks and the host environment still count.
+
+    Nor does a sync tool that a person puts on the folder of a vault whose only original is the store on this computer
+    (`embedded_lease.sole_store`) stop it: the files there are this store's output, an edit that the tool brings is an
+    outside edit, and another computer refuses the vault by the claim in the replica. The live store itself still must
+    not be synced, and a vault does not move into the store in such a folder.
     """
-    from .. import cloud_cell
+    from .. import cloud_cell, embedded_lease
 
     inert = _resolved(vault_root) if cloud_cell.cloud_mode_enabled() else None
     try:
@@ -152,16 +157,18 @@ def verify(vault_root) -> Custody:
         if _overlap(vault, state_root) or _overlap(vault, store_directory):
             return Custody(False, "the live store and the vault overlap")
         evidence = _custody_evidence(vault)
+        sole = embedded_lease.sole_store(vault)
         for root in _configured_roots(evidence):
-            if _overlap(root, vault) or _overlap(root, store_directory):
+            if (not sole and _overlap(root, vault)) or _overlap(root, store_directory):
                 return Custody(False, f"configured sync root {root} overlaps the vault or live store")
         mounts = _windows_mounts()
-        for path in (vault, _resolved(authority.marker_path(vault).parent), store_directory):
+        in_vault = () if sole else (vault, _resolved(authority.marker_path(vault).parent))
+        for path in (*in_vault, store_directory):
             found = (_client_evidence(path, evidence, inert=inert)
                      or _windows_sync_folder(path, mounts, evidence))
             if found is not None:
                 return Custody(False, found)
-        found = None if inert is not None else _vault_application_sync(vault, evidence)
+        found = None if sole or inert is not None else _vault_application_sync(vault, evidence)
         if found is not None:
             return Custody(False, found)
     except (OSError, ValueError) as error:

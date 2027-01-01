@@ -6,6 +6,7 @@ the take-over of a state directory must never do.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -162,6 +163,75 @@ def test_a_vault_that_lost_its_lease_database_continues_after_one_command(instal
     _page(install, "copper kettle")
     install.save_by_command("green lamp")
     _add_record(install, "rose bed")
+
+
+@pytest.mark.parametrize("tool", ["a plugin", "a folder marker", "a synced parent"])
+def test_a_sync_tool_that_is_switched_on_later_stops_no_save(install, tool):  # noqa: F811
+    """Defect: Obsidian Git, Syncthing or a move into a synced folder refused every save, and the rollback too."""
+    _start(install)
+    if tool == "a plugin":
+        (install.vault / ".obsidian").mkdir()
+        (install.vault / ".obsidian" / "community-plugins.json").write_text('["obsidian-git"]')
+    elif tool == "a folder marker":
+        (install.vault / ".stfolder").mkdir()
+    else:
+        synced = install.root / "synced"
+        synced.mkdir()
+        (synced / ".dropbox").write_text("")
+        install.vault = install.vault.rename(synced / "vault")
+
+    install.save_by_command("green lamp")
+    _add_record(install, "rose bed")
+    _page(install, "copper kettle")
+    _done(install.command("store-mode", "rollback", "--vault", str(install.vault), "--apply", "--why", "a sync tool",
+                          "--export-to", str(install.root / "export")))
+    install.save_by_command("walnut chair")
+
+
+@pytest.mark.parametrize("lost", ["the folder", "the file", "an older file"])
+def test_a_lost_replica_is_written_again(install, lost):  # noqa: F811
+    """Defect: a deleted or restored `_Collections` stopped every save for good, and no step that was named helped."""
+    _start(install)
+    replica = next(install.vault.rglob("collections.sqlite"))
+    older = replica.read_bytes()
+    _add_record(install, "herb bed")
+    if lost == "the folder":
+        shutil.rmtree(replica.parent)
+    else:
+        replica.unlink()
+        if lost == "an older file":
+            replica.write_bytes(older)
+
+    install.save_by_command("green lamp")
+    _add_record(install, "rose bed")
+
+    assert replica.is_file() and replica.read_bytes() != older
+    shown = _records(install)
+    assert "herb bed" in shown and "rose bed" in shown
+    _page(install, "copper kettle")
+
+
+def test_a_damaged_replica_is_replaced_by_the_step_that_the_refusal_names(install):  # noqa: F811
+    """Defect: the owner's step answered that the store was busy for as long as the chat was open."""
+    _start(install)
+    next(install.vault.rglob("collections.sqlite")).write_bytes(b"not a database")
+    assert "COLLECTION_STORE_DIVERGED" in install.command("capture_source", "--title", "green lamp", "--content", "Hall.",
+                                                          "--source-kind", "note").stderr
+
+    async def exercise() -> None:
+        async with install.chat("owner") as chat:
+            step = {"operation": "maintenance.adopt_local"}
+            plan = json.loads(await chat._call("inspect_memory", step | {"arguments": {}}))["plan_id"]
+            arguments = {"plan_id": plan, "why": "the file is damaged", "apply": True}
+            for _ in range(20):
+                told = await chat._call("manage_memory", step | {"arguments": arguments})
+                if '"error"' not in told:
+                    break
+                await asyncio.sleep(1)
+            assert '"status":"adopted"' in told.replace(" ", ""), told[:900]
+            await chat.save("walnut chair")
+
+    asyncio.run(exercise())
 
 
 def test_an_older_copy_never_replaces_newer_pages(install):  # noqa: F811
