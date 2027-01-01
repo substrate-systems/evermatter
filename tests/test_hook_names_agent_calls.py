@@ -1,0 +1,199 @@
+"""Every call that a hook puts in front of an agent is one that the agent can make.
+
+The hook recalls over REST, or over the CLI when no lane answers, and prints the reply for an agent that holds the public
+MCP tools. So each call in that text must name a listed tool and fields that the tool takes. A caller that is no hook
+follows the reply over the same door, which takes the grouped calls alone.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from conftest import FIXTURE_VAULT
+from starlette.testclient import TestClient
+from test_activate_context_surface import _run_cli, _surface_server
+from test_skills_context import KB, skills_vault  # noqa: F401 - the second is a fixture
+
+from evermatter import (
+    capabilities,
+    commands,
+    context_views,
+    read_next_action,
+    server_rest,
+    skills_context,
+)
+from evermatter._hooks import evermatter_retrieve_nudge as hook
+from evermatter.command_surface import resolve_command
+from evermatter.public_surface import DOORS, public_surface
+
+HOOKS = Path(hook.__file__).parent
+LISTED = frozenset(public_surface().listed_names(commands.product_commands_for("mcp")))
+#: The names that a grouped call goes by and that no agent's list holds.
+GROUPED_ONLY = frozenset(
+    name for command in commands.PRODUCT_COMMANDS for name in command.callable_names) - LISTED
+CALL = re.compile(r"\b([a-z]+(?:_[a-z]+)+)(\([^()]*\))")
+ATTRIBUTION = {"client": "claude-code", "session": "a-session"}
+TURN = "how should the zeta engine be tuned"
+
+
+def _fields(tool: str) -> set[str]:
+    """The fields of a listed tool. A few commands keep their own fields under their public name."""
+    if tool in public_surface().tools or tool in DOORS.values():
+        return set(public_surface().schema(tool)["properties"])
+    return {param.name for param in resolve_command(tool, commands.PRODUCT_COMMANDS).params}
+
+
+def _assert_callable(text: str) -> int:
+    """Check each call and tool name in `text` against the public list. Returns how many calls it held."""
+    words = set(re.findall(r"[a-z]+(?:_[a-z]+)+", text))
+    assert not words & GROUPED_ONLY, text
+    calls = CALL.findall(text)
+    for tool, arguments in calls:
+        assert tool in LISTED, text
+        keywords = ast.parse(f"{tool}{arguments}", mode="eval").body.keywords
+        assert {keyword.arg for keyword in keywords} <= _fields(tool), text
+    return len(calls)
+
+
+def _prose(packet: dict) -> list[str]:
+    """The texts of the packet that say how to read on, each of which the hook prints."""
+    skills = packet["skills"]
+    texts = [packet["map"]["description"], *(skills.get(key) for key in ("advice", "names_advice", "note"))]
+    move = packet.get("next_action") or {}
+    texts += [(packet.get("turn_slice") or {}).get("description"), move.get("say"), move.get("tool")]
+    return [text for text in texts if text]
+
+
+def _assert_agents_packet(packet: dict) -> None:
+    assert packet["map"]["items"] and packet["skills"]["items"]
+    assert sum(_assert_callable(text) for text in _prose(packet)) >= 2
+    shown, *_ = hook._format_session_context(packet, 8000, "")
+    assert packet["skills"]["advice"] in shown
+    for text in _prose(packet):
+        if text in shown:
+            _assert_callable(text)
+
+
+@pytest.fixture
+def served_vault(skills_vault, monkeypatch) -> Path:  # noqa: F811 - the imported fixture
+    """A vault with skills that the service and the CLI open: it holds the schema contract too."""
+    shutil.copytree(FIXTURE_VAULT / KB / "_Schema", skills_vault / KB / "_Schema", dirs_exist_ok=True)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(skills_vault))
+    return skills_vault
+
+
+@pytest.fixture
+def rest(served_vault, monkeypatch) -> TestClient:
+    return TestClient(_surface_server(monkeypatch).http_app())
+
+
+class _Lane:
+    """The hook's own request, answered by the service's own route."""
+
+    name = "test"
+
+    def __init__(self, client: TestClient) -> None:
+        self.client, self.urls = client, []
+
+    def post(self, url: str, body: bytes, timeout: float, headers: dict | None = None) -> tuple[int, bytes]:
+        self.urls.append(url)
+        reply = self.client.post(
+            url.removeprefix("http://service"), content=body,
+            headers={"Authorization": "Bearer sekret", "Content-Type": "application/json", **(headers or {})})
+        return reply.status_code, reply.content
+
+
+@pytest.mark.parametrize("turn", ["", TURN])
+def test_a_hooks_recall_over_rest_names_calls_the_agent_has(rest, turn) -> None:
+    lane = _Lane(rest)
+    headers = None if turn else hook._SESSION_FETCH_HEADERS
+
+    packet = hook._fetch_packet_via_rest(
+        turn, lane, timeout=60, attribution=ATTRIBUTION, base_url="http://service", max_chars=4000, headers=headers)
+
+    assert lane.urls == ["http://service/api/recall_context"]
+    _assert_agents_packet(packet)
+
+
+def test_a_hooks_recall_over_the_cli_names_calls_the_agent_has(served_vault, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(hook.shutil, "which", lambda name: name)
+
+    def run(argv, **_kwargs):
+        code, out = _run_cli(argv[1:], capsys)
+        return subprocess.CompletedProcess(argv, code, out, "")
+
+    monkeypatch.setattr(hook.subprocess, "run", run)
+
+    _assert_agents_packet(hook._fetch_packet_via_cli(TURN, timeout=60, attribution=ATTRIBUTION, max_chars=4000))
+
+
+def test_each_reader_gets_its_own_spelling_from_the_same_held_map(rest) -> None:
+    """A caller that is no hook can only follow a grouped call: the door it uses has no route for a public tool."""
+    def recall(route: str, **who) -> dict:
+        reply = rest.post(f"/api/{route}", json={"turn": TURN, **who}, headers={"Authorization": "Bearer sekret"})
+        assert reply.status_code == 200, reply.text
+        return reply.json()["data"]
+
+    for _ in range(2):
+        _assert_agents_packet(recall("recall_context", **ATTRIBUTION))
+        for route in ("recall_context", "activate_context"):
+            plain = recall(route)
+            assert "read_memory(path='<ref>')" in plain["map"]["description"]
+            assert "read_memory(path='<ref>')" in plain["skills"]["advice"]
+
+
+def test_every_text_of_the_map_and_the_skills_list_is_spelled_for_the_agent() -> None:
+    """The texts that only some packets carry, such as the note on a list that may be behind."""
+    with capabilities.active_surface(capabilities.for_hook(server_rest.surface(), "activate_context", ATTRIBUTION)):
+        texts = [
+            context_views._map_description(), context_views._slice_empty_description(), skills_context._advice(),
+            skills_context._behind_note(), skills_context._cut_note(), skills_context._names_advice(),
+        ]
+        calls = [capabilities.active_call_text(name, {}) for name in ("activate_context", "read_memory", "search_memory")]
+    assert all(_assert_callable(text) for text in texts)
+    for text in read_next_action.templates(*calls).values():
+        _assert_callable(text)
+
+
+def test_the_hooks_own_texts_name_no_grouped_tool() -> None:
+    """A string with a space in it is prose. The hooks also hold routes and tool names that they match, never print."""
+    checked = 0
+    for path in sorted(HOOKS.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        documentation = {
+            id(node.body[0].value) for node in ast.walk(tree)
+            if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and isinstance(node.body[0], ast.Expr)}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and " " in node.value \
+                    and id(node) not in documentation:
+                named = set(re.findall(r"[a-z]+(?:_[a-z]+)+", node.value)) & GROUPED_ONLY
+                assert not named, (path.name, node.lineno, named)
+                checked += 1
+    assert checked
+
+
+@pytest.mark.parametrize("field", ["path", "ref"])
+def test_read_page_takes_the_name_that_earlier_texts_gave_its_field(field) -> None:
+    served = commands.product_commands_for("mcp")
+
+    def leaf(arguments: dict) -> dict:
+        return public_surface().resolve("read_page", arguments, served, strict=True, passthrough=frozenset())
+
+    assert leaf({field: "A page", "part": "units"}) == leaf({"page": "A page", "part": "units"})
+    assert field not in json.dumps(public_surface().schema("read_page")["properties"]["page"])
+    for both in ({"page": "A page", field: "Another"}, {"path": "A page", "ref": "Another"}):
+        with pytest.raises(Exception, match="not a field of this tool"):
+            leaf(both)
+
+
+def test_the_check_knows_a_grouped_call() -> None:
+    assert resolve_command("read_memory", commands.PRODUCT_COMMANDS) is not None
+    for refused in ("Read it with read_memory(path='<ref>').", "read_page(path='<ref>')", "`ask_memory`"):
+        with pytest.raises(AssertionError):
+            _assert_callable(refused)

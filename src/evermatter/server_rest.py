@@ -747,7 +747,7 @@ def register_rest_facade(
                         # `None` scope is the vault's own shared key (owner); a
                         # CF-Access scope folds into the shared OAuth id space.
                         with (
-                            capabilities.active_surface(surface_descriptor),
+                            capabilities.active_surface(capabilities.for_hook(surface_descriptor, _cmd.name, arguments)),
                             principal_module.request_scope(bound),
                             mcp_request_correlation(access_id) if access_id else nullcontext(),
                             # A header, not a body field: the hook's own session fetch names itself here, and only on

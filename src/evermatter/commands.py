@@ -9012,6 +9012,8 @@ def op_activate_context(
     # `workspace`, `repository` and `repositories` have one other reader: the domain profiles
     # block, which finds the projects they name and touches their domains. None
     # enters the packet, the token or the log, and the repositories reach nothing else.
+    # `client` has one other reader, before this call: a REST or CLI recall that names it gets its calls spelled as
+    # the public tools, because a hook sent it for an agent that holds those (`capabilities.for_hook`).
     # An agent without hooks knows its folder, not its key: an absolute path becomes the key its folder binding holds.
     from . import late_recall, project_binding, read_next_action
     from .vault_store import read as store_read_module

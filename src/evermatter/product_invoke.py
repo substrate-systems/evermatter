@@ -150,7 +150,7 @@ def invoke_prepared(
     else:
         injected = (root,)
 
-    descriptor = cli_surface_descriptor(expose_tier2=expose_tier2)
+    descriptor = capabilities.for_hook(cli_surface_descriptor(expose_tier2=expose_tier2), cmd.name, kwargs)
     if principal is None:
         from .governance.authorization_request import AuthorizationContextUnavailable
 

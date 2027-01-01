@@ -829,7 +829,10 @@ def _rehearse(name: str, arguments: dict[str, Any]) -> tuple[read_door.Attempt, 
     token = read_door.ATTEMPT.set(attempt)
     try:
         with (principal.request_scope(principal.owner_principal(surface="rest" if rest else "mcp")),
-              capabilities.active_surface(server_rest.surface()) if rest else nullcontext()):
+              capabilities.active_surface(capabilities.for_hook(
+                  # Recalls over REST are the hooks', and the engine keeps what it built for their spelling.
+                  server_rest.surface(), command.name, {"client": "evermatter-door-warm-up"},
+              )) if rest else nullcontext()):
             dispatch(command, vault.resolve_vault(), **arguments)
     except Pass as passed:
         return attempt, passed

@@ -492,6 +492,17 @@ class ReadPage(Wire):
         "relationship_after, pending_write_refs.",
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def _page_by_another_name(cls, call: Any) -> Any:
+        """Take `path` or `ref` for `page`: earlier texts of ours named the field so. Beside `page`, each is refused."""
+        if not isinstance(call, Mapping) or "page" in call:
+            return call
+        named = [key for key in ("path", "ref") if key in call]  # nosemgrep: ep-word-set -- other names of one field.
+        if len(named) != 1:
+            return call
+        return {("page" if key == named[0] else key): value for key, value in call.items()}
+
 
 def _page_to_read(value: Any) -> Any:
     """The page name of a read: a save's short id that a caller wrote as a memory reference is that id."""

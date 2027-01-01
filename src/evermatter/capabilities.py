@@ -7,7 +7,7 @@ import json
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from . import operation_entries
@@ -32,7 +32,8 @@ class ActiveSurfaceDescriptor:
     unavailable_reasons: tuple[tuple[str, str], ...] = ()
     compatibility_commands: tuple[str, ...] = ()
     #: How this surface spells a converted command (see `operation_entries.TOOL_SHAPES`).
-    #: Only an MCP surface lists renderings; every other surface keeps the grouped spelling.
+    #: Only an MCP surface lists renderings; every other surface keeps the grouped spelling, but for a hook's
+    #: recall, whose reader holds the MCP tools (`for_hook`).
     tool_shape: str = "grouped"
     #: The exact filtered registry used by discovery and invocation resolution.
     contributing_commands: tuple[Any, ...] = field(default=(), repr=False, compare=False, hash=False)
@@ -135,6 +136,25 @@ def active_surface(descriptor: ActiveSurfaceDescriptor) -> Iterator[None]:
         yield
     finally:
         _ACTIVE_SURFACE.reset(token)
+
+
+def for_hook(descriptor: ActiveSurfaceDescriptor, command: str, arguments: Mapping[str, Any]) -> ActiveSurfaceDescriptor:
+    """The descriptor for one REST or CLI call: a hook's recall is spelled for the agent that reads it.
+
+    A hook recalls over REST or the CLI and puts the reply in front of an agent that holds the MCP tools, so a call
+    that the reply names must be one of those. A hook names its app in `client`. Another
+    caller of these doors follows the reply over the same door, which takes the grouped calls alone.
+    """
+    if command != "activate_context" or not arguments.get("client"):
+        return descriptor
+    from .commands import product_commands_for
+    from .public_surface import public_surface
+
+    served = product_commands_for("mcp", expose_tier2=descriptor.tier2_enabled)
+    return replace(
+        descriptor, tool_shape="public", contributing_commands=served,
+        product_commands=public_surface(FULL_LIST).listed_names(served),
+    )
 
 
 def for_caller(descriptor: ActiveSurfaceDescriptor) -> ActiveSurfaceDescriptor:
