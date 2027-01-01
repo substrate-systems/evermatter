@@ -8,47 +8,71 @@ state, because each of them must stop the run before it writes anything.
 
 from __future__ import annotations
 
-import datetime as dt
 import json
 import os
 import sqlite3
 import sys
-from collections.abc import Iterator
-from contextlib import closing, contextmanager
-from dataclasses import dataclass, replace
+from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote
 
+import _cell_remove
 import pytest
-from test_collection_store_migration import stop_writer
+from _cell_remove import (
+    CAFE,
+    FIRST_SCAN,
+    HARBOUR,
+    KEEPER,
+    KEY,
+    LATER,
+    PHRASE,
+    QUEUE,
+    SCAN,
+    SCAN_ID,
+    SUMMARY,
+    SUMMARY_ID,
+    TIDES,
+    Cell,
+    answered,
+    at_rest,
+    fragment,
+    fresh,
+    holds,
+    opened,
+    queue,
+    raw,
+    settled,
+    stored,
+)
 from test_collection_store_writer import CID
 from test_managed_collections_migration import coordinator_url  # noqa: F401
-from test_sensitivity_lineage import FOLLOW_UP, HEALTH, OWNER, note, reads_as_fresh, settle_lineage
-from test_vault_store_migration import ALPHA, BETA, DIAGRAM, build_indexes, migrate_apply, vault  # noqa: F401
+from test_sensitivity_lineage import FOLLOW_UP, HEALTH, OWNER, note, reads_as_fresh
+from test_vault_store_migration import (  # noqa: F401
+    ALPHA,
+    BETA,
+    DIAGRAM,
+    build_indexes,
+    migrate_apply,
+    vault,
+)
 from test_vault_store_readers import EXTERNAL, restrict_external
-from test_vault_store_rederive import assert_cold_derivation, settle_to_the_end
+from test_vault_store_rederive import assert_cold_derivation
 from test_vault_store_scope_sets import commit
 
 from evermatter import (
     cell_remove_carry,
     compiled_history,
     face_store,
-    generated_fragment_store,
-    memory_refs,
-    registry_history,
     reserved_paths,
-    semantic_index,
     state_families,
     state_migration,
     state_paths,
     unicode_forms,
     write_intake,
 )
-from evermatter import vault as vault_module
 from evermatter.cell_remove_carry import CarryRefused, Code, Folders, Place, Removal
-from evermatter.collection_store import connection, preview, schema
-from evermatter.collection_store.writer import CollectionWriter
-from evermatter.governance import store as governance_store
+from evermatter.collection_store import connection, schema
 from evermatter.governance.principal import request_scope
 from evermatter.record_memory import record_memory
 from evermatter.state_families import Tree
@@ -61,20 +85,10 @@ from evermatter.vault_store import (
     rederive,
     sensitivity_lineage,
     store_guard,
-    write,
 )
 
-KEY = bytes(range(32))
-
-FIRST_SCAN = "Knowledge Base/Sources/First Scan.md"
-SCAN = "Knowledge Base/Sources/Clinic Scan.md"
-SCAN_ID = "00000000-0000-4000-8000-0000000000a1"
-PHRASE = "The scan shows a sprained ankle."
-HARBOUR = "Knowledge Base/Sources/Harbour Scan.md"
-SUMMARY = "Knowledge Base/Notes/Visit Summary.md"
-SUMMARY_ID = "00000000-0000-4000-8000-0000000000a2"
-TIDES = "Knowledge Base/Notes/Tide Table.md"
-LATER = "Knowledge Base/Notes/Later.md"
+#: The fixtures. An import would hide behind the arguments that carry their names.
+cell, label, small = _cell_remove.cell, _cell_remove.label, _cell_remove.small
 
 ITEM = Removal(pages=frozenset({SCAN}), identities=frozenset({SCAN_ID}))
 
@@ -82,157 +96,6 @@ ITEM = Removal(pages=frozenset({SCAN}), identities=frozenset({SCAN_ID}))
 REWRITTEN = frozenset({"store_audit", "store_meta", "store_mode_objects", "item_reference_state", "item_date_state",
                        "sensitivity_retired", "sensitivity_removals", "sensitivity_retired_unknown",
                        "sensitivity_assessments"})
-
-
-# ------------------------------------------------------------------------------------------------------- a store cell
-
-
-@dataclass(frozen=True)
-class Cell:
-    root: Path
-    folders: Folders
-    #: The point of the log before the item's last rows.
-    followed: int
-
-
-@contextmanager
-def opened(root: Path) -> Iterator[CollectionWriter]:
-    """The store's writer, bound as the store thread binds it, and closed at the end, so that the state can move."""
-    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
-        bound = CollectionWriter(root, handle)
-        token = preview._BOUND.set((root.resolve(), bound, False))
-        try:
-            yield bound
-        finally:
-            preview._BOUND.reset(token)
-
-
-def settled(root: Path, bound: CollectionWriter) -> None:
-    """Write every file and run the derivation and the owner passes, until nothing is due."""
-    assert not (unsettled := projector.drain(root, bound)), unsettled
-    derivation.drain(root, bound)
-    settle_to_the_end(root, bound)
-    settle_lineage(root, bound)
-    derivation.drain(root, bound)
-
-
-def scan_page(
-    extra: str, title: str = "Clinic Scan", identity: str = SCAN_ID, text: str = PHRASE,
-) -> bytes:
-    return note(f"title: {title}\ntype: source\nexomem_id: {identity}\nevidence_file: {DIAGRAM}\n{extra}",
-                f"{text} See [[diagram.bin]].\n")
-
-
-def moved_from(path: str) -> str:
-    """The line by which a moved page keeps its old path, so that an old link still leads to it."""
-    return f"moved_from:\n  - path: {path}\n"
-
-
-def kept_history(root: Path, path: str, source: str, wordings: list[str]) -> list[str]:
-    """Write one history entry for each earlier wording of the page, the oldest first. Return their paths."""
-    parent_ref = semantic_index.build_parent_index_state(root, path, source=source).document.parent_ref
-    directory = root / compiled_history.history_dir(parent_ref)
-    directory.mkdir(parents=True)
-    written = []
-    for at, wording in enumerate(wordings):
-        moment = dt.datetime(2026, 1, 1, 0, 0, at, tzinfo=dt.UTC)
-        file = directory / f"{registry_history.version_id(moment, f'{at:08x}')}.json"
-        file.write_text(json.dumps({
-            "version": compiled_history.ENTRY_VERSION, "path": path, "parent_ref": parent_ref,
-            "before_hash": vault_module.content_hash(wording), "prior": {"source": wording},
-            "actor": {"audience": "owner"}, "affected_units": [],
-        }), encoding="utf-8")
-        written.append(file.relative_to(root).as_posix())
-    return written
-
-
-def summary_text(wording: str) -> str:
-    return note(f"title: Visit Summary\ntype: note\nexomem_id: {SUMMARY_ID}\nsources: [\"[[Clinic Scan]]\"]\n",
-                f"{wording}\n").decode()
-
-
-def fragment(root: Path) -> Path:
-    """A generated file of another Source, in the reserved folder that holds them."""
-    return generated_fragment_store.canonical_root(root) / "other-source" / "head.json"
-
-
-@pytest.fixture(params=[HEALTH], ids=["a known class"])
-def label(request) -> str:
-    return request.param
-
-
-@pytest.fixture
-def cell(vault, label) -> Cell:  # noqa: F811
-    """A store cell with an item that shares its original, moved once, and is cited by a page and a Records row; beside
-    it an old citation of another moved page, a grant, a face setting and a held save that have nothing to do with it."""
-    root = vault
-    (root / "Knowledge Base/Sources").mkdir(exist_ok=True)
-    (root / FIRST_SCAN).write_bytes(scan_page(f"{label}\n"))
-    (root / HARBOUR).write_bytes(scan_page("", "Harbour Scan", memory_refs.new_id(), "The harbour at low water."))
-    current = summary_text("The visit went well.")
-    (root / SUMMARY).write_text(current)
-    kept_history(root, SUMMARY, current, [summary_text("The visit is planned."), summary_text("The visit was moved."),
-                                          summary_text("The visit took place.")])
-    fragment(root).parent.mkdir(parents=True)
-    fragment(root).write_text('{"kept": "a generated file of another Source"}\n')
-    build_indexes(root)
-    assert migrate_apply(root) == 0
-
-    with opened(root) as bound:
-        settled(root, bound)
-        move(bound, FIRST_SCAN, SCAN, scan_page(f"{label}\n{moved_from(FIRST_SCAN)}"))
-        # Its new title is another one too, so only the old path answers the old link.
-        move(bound, BETA, TIDES, note(f"title: Tide Table\ntype: note\n{moved_from(BETA)}", "High water at noon.\n"))
-        settled(root, bound)
-        with request_scope(OWNER):
-            bound.append_record(CID, item={"title": "Clinic follow-up"}, item_key=FOLLOW_UP, sources=(SCAN,), why="capture")
-        followed = stored(root, "SELECT max(seq) FROM store_audit")[0][0]
-        commit(bound, {SCAN: scan_page(f"{label}\n{moved_from(FIRST_SCAN)}", text=f"{PHRASE} It heals.")})
-        settled(root, bound)
-
-    with closing(governance_store.open_connection(root)) as grants, grants:
-        grants.execute(
-            "INSERT INTO governance_session_grants (grant_id, authorization_session, audience, purpose, ceiling, paths, "
-            "fingerprints, token_jti, status, prepared_event_id, created_at, expires_at, revoked_at, "
-            "membership_manifest, policy_fingerprint) VALUES ('grant-1', 'session-1', 'external', 'review', 6, ?, '[]', "
-            "'token-1', 'active', NULL, 1.0, 2.0, NULL, '[]', 'policy-1')", (json.dumps([TIDES]),),
-        )
-    with closing(face_store.connect_index(root)) as faces:
-        face_store.record_opt_in(faces, at="2026-01-05T10:00:00+00:00", surface="test")
-    with write_intake._write(root, create=True) as held:
-        held.execute(
-            "INSERT INTO intake (id, command, arguments, principal, surface, state, accepted_at, updated_at, "
-            "next_attempt_at, error_code) VALUES ('held-1', 'create_note', ?, 'principal:owner', 'mcp', 'queued', 1.0, "
-            "1.0, 1.0, 'WRITER_BUSY')", (json.dumps({"title": "Harbour plan", "content": "Count the boats."}),),
-        )
-    return Cell(root, at_rest(root), followed)
-
-
-def move(bound: CollectionWriter, src: str, dst: str, body: bytes) -> None:
-    moves = (write.PageMove(src, dst, body=body),)
-    write.commit(bound, write.StoreChange(write.Origin.GOVERNED, "tidy", moves=moves))
-
-
-def at_rest(root: Path) -> Folders:
-    """The state folders once nothing writes to them and every SQLite log is inside its database."""
-    stop_writer()
-    state = state_paths.vault_state_dir(root)
-    for file in list(state.rglob("*")):
-        if file.is_file() and file.stat().st_size and file.read_bytes()[:16] == b"SQLite format 3\x00":
-            with closing(sqlite3.connect(file)) as conn:
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    return Folders(vault=root, state=state)
-
-
-def fresh(tmp_path: Path) -> Folders:
-    return Folders(vault=tmp_path / "new" / "vault", state=tmp_path / "new" / "state")
-
-
-def answered(source: Folders, removal: Removal) -> Removal:
-    """The removal with each place that still names the item listed as staying. Nothing else may stand in the way."""
-    found = cell_remove_carry.examine(source, removal)
-    assert set(found.blockers) <= {Code.NAMES_ITEM}, CarryRefused(found.blockers)
-    return replace(removal, stays=removal.stays | frozenset(found.blockers.get(Code.NAMES_ITEM, ())))
 
 
 def put_in_place(source: Folders, target: Folders, tmp_path: Path) -> Folders:
@@ -250,15 +113,6 @@ def carried(cell: Cell, tmp_path: Path, removal: Removal = ITEM) -> tuple[Folder
     target = fresh(tmp_path)
     did = cell_remove_carry.carry(cell.folders, target, answered(cell.folders, removal), KEY)
     return put_in_place(cell.folders, target, tmp_path), did
-
-
-def raw(path: Path) -> sqlite3.Connection:
-    return sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
-
-
-def stored(root: Path, sql: str, *arguments) -> list[tuple]:
-    with closing(raw(connection.store_path(root))) as conn:
-        return conn.execute(sql, arguments).fetchall()
 
 
 def rows_of(path: Path) -> dict[str, set[tuple]]:
@@ -283,11 +137,6 @@ def classes_by_item(root: Path) -> dict[str, set[str]]:
                                  "ON s.item_id = i.item_id WHERE i.retired = 0"):
         found.setdefault(key, set()).add(cls)
     return found
-
-
-def holds(folder: Path, text: str) -> list[str]:
-    return sorted(file.relative_to(folder).as_posix() for file in folder.rglob("*")
-                  if file.is_file() and text.encode() in file.read_bytes())
 
 
 def test_everything_but_the_item_survives_and_the_new_cell_starts_and_rebuilds(cell, tmp_path):
@@ -537,33 +386,7 @@ def test_every_file_and_table_of_a_store_cell_has_an_answer(cell, tmp_path):
 
 # ------------------------------------------------------------------------------------------ refusals, on hand-made state
 
-KEEPER = "Knowledge Base/Notes/Keeper.md"
-CAFE = "Knowledge Base/Notes/Café visit.md"
-QUEUE = ".write-intake.sqlite"
 GONE = Removal(pages=frozenset({CAFE}))
-
-
-@pytest.fixture
-def small(tmp_path) -> Folders:
-    """A file-mode vault of two pages, and a state folder with one database that holds a deleted row."""
-    folders = Folders(vault=tmp_path / "vault", state=tmp_path / "state")
-    (folders.vault / CAFE).parent.mkdir(parents=True)
-    (folders.vault / CAFE).write_text("---\ntitle: Café visit\n---\n\nThe bill was high.\n", encoding="utf-8")
-    (folders.vault / KEEPER).write_text("---\ntitle: Keeper\n---\n\nThe keeper reads the tide.\n")
-    folders.state.mkdir()
-    with closing(sqlite3.connect(folders.state / QUEUE)) as conn, conn:
-        conn.execute("PRAGMA secure_delete = OFF")
-        conn.execute("CREATE TABLE intake(id INTEGER PRIMARY KEY AUTOINCREMENT, arguments TEXT)")
-        conn.execute("CREATE TABLE named(intake_id INTEGER REFERENCES intake(id))")
-        conn.executemany("INSERT INTO intake(arguments) VALUES (?)",
-                         [("keep the boats",), ("a row that was deleted",), ("count the nets",), ("the last one",)])
-        conn.execute("DELETE FROM intake WHERE id IN (2, 4)")
-    return folders
-
-
-def queue(folders: Folders, sql: str, *arguments) -> list[tuple]:
-    with closing(sqlite3.connect(folders.state / QUEUE)) as conn, conn:
-        return conn.execute(sql, arguments).fetchall()
 
 
 def refusal(source: Folders, target: Folders, removal: Removal) -> dict[Code, tuple[Place, ...]]:

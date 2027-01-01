@@ -30,7 +30,15 @@ from pathlib import Path
 from types import MappingProxyType
 from urllib.parse import quote
 
-from . import cloud_import, kbdir, layout, reserved_paths, state_families, trash_metadata, unicode_forms
+from . import (
+    cloud_import,
+    kbdir,
+    layout,
+    reserved_paths,
+    state_families,
+    trash_metadata,
+    unicode_forms,
+)
 from .cli_ops import OpError
 from .collection_store import schema
 from .collection_store.connection import STORE_FILENAME
@@ -168,7 +176,7 @@ class Examined:
 # ------------------------------------------------------------------------------------------------------ naming the item
 
 
-class _Names:
+class Names:
     """Finds the item's paths, ids, digests and phrases in text, however a program wrote them."""
 
     def __init__(self, paths: Iterable[str], texts: Iterable[str]) -> None:
@@ -196,6 +204,12 @@ class _Names:
         if isinstance(value, bytes):
             value = value.decode("utf-8", "ignore")
         return isinstance(value, str) and self._pattern.search(_folded(value)) is not None
+
+    def matches(self, text: str) -> tuple[str, ...]:
+        """The names of the item that `text` holds, each once, as they are compared."""
+        if self._pattern is None:
+            return ()
+        return tuple(dict.fromkeys(match[0] for match in self._pattern.finditer(_folded(text))))
 
     def found_in_file(self, path: Path) -> bool:
         """Read in pieces that overlap by more than the longest form, so no form is cut in both pieces."""
@@ -239,12 +253,12 @@ def _text(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def _at_rest(path: Path) -> str:
+def at_rest(path: Path) -> str:
     """A database that nobody writes, opened without a lock file, so that a read-only volume serves it."""
     return f"{path.resolve().as_uri()}?immutable=1"
 
 
-def _is_database(path: Path) -> bool:
+def is_database(path: Path) -> bool:
     with path.open("rb") as stream:
         return stream.read(len(_SQLITE_MAGIC)) == _SQLITE_MAGIC
 
@@ -357,7 +371,7 @@ class _Source:
             ).fetchall())
         return found
 
-    def naming(self, table: str, names: _Names, redacted: Mapping[int, tuple[str, str | None]]) -> Iterator[Place]:
+    def naming(self, table: str, names: Names, redacted: Mapping[int, tuple[str, str | None]]) -> Iterator[Place]:
         """The rows that stay and that name the item. A row of the log counts as it will be written."""
         columns = [name for name, _type, _pk in self.columns(table) if not self.store or (table, name) not in _PAGE_TEXT]
         listed = ", ".join(map(_quoted, columns))
@@ -374,17 +388,38 @@ def _open_beside(path: Path, source: Path) -> sqlite3.Connection:
     """A connection to `path`, which may be `:memory:`, with the old database attached as `live`."""
     conn = sqlite3.connect(path, isolation_level=None, uri=True)
     try:
-        with closing(sqlite3.connect(_at_rest(source), uri=True)) as old:
+        with closing(sqlite3.connect(at_rest(source), uri=True)) as old:
             # Each of these is fixed once the first table exists, and an attached file must have the same encoding.
             for pragma in ("encoding", "page_size", "auto_vacuum"):  # nosemgrep: ep-word-set -- SQLite's own names.
                 conn.execute(f"PRAGMA main.{pragma} = {_text(str(old.execute(f'PRAGMA {pragma}').fetchone()[0]))}")
-        conn.execute("ATTACH DATABASE ? AS live", (_at_rest(source),))
+        conn.execute("ATTACH DATABASE ? AS live", (at_rest(source),))
         # A temporary table names what goes, so it never reaches a disk.
         conn.execute("PRAGMA temp_store = MEMORY")
         return conn
     except BaseException:
         conn.close()
         raise
+
+
+def rows_that_stay(root: Path, place: Place, removal: Removal) -> Iterator[tuple[Place, dict[str, object]]]:
+    """Every row of the database at `place` below `root` that a carry copies as it is, with its values by column. A row
+    of the change log that gets a token keeps no word, so it is left out."""
+    store, redacted = place == Place(Tree.STATE, STORE_FILENAME), frozenset()
+    if store:
+        with closing(sqlite3.connect(at_rest(root / place.path), uri=True)) as live:
+            if live.execute("SELECT 1 FROM sqlite_master WHERE name = 'store_audit'").fetchone():
+                redacted = frozenset(f"[{seq}]" for seq in _redactions(live, removal, b"examine"))
+    with closing(_open_beside(Path(":memory:"), root / place.path)) as conn:
+        source = _Source(conn, place, removal, store=store)
+        for table in source.copied():
+            columns = [name for name, _type, _pk in source.columns(table)]
+            for row, *values in conn.execute(
+                f"SELECT {source.row_key(table)}, {', '.join(map(_quoted, columns))} FROM live.{_quoted(table)} "
+                f"WHERE NOT {source.dropped(table)}"
+            ):
+                if table == "store_audit" and row in redacted:
+                    continue
+                yield source.place(table, row), dict(zip(columns, values, strict=True))
 
 
 # ------------------------------------------------------------------------------------------------------------- examine
@@ -411,7 +446,7 @@ class _Survey:
     classes: list[sensitivity_lineage.CarriedClasses] = field(default_factory=list)
 
 
-def _walk(root: Path, without: Path | None) -> Iterator[tuple[str, os.DirEntry[str]]]:
+def walk(root: Path, without: Path | None) -> Iterator[tuple[str, os.DirEntry[str]]]:
     """Every entry below `root` with its name, in a fixed order. An unreadable folder raises."""
     pending = [("", root)]
     while pending:
@@ -431,7 +466,7 @@ def _walk(root: Path, without: Path | None) -> Iterator[tuple[str, os.DirEntry[s
 def _survey_tree(survey: _Survey, tree: Tree, root: Path, removal: Removal, without: Path | None) -> None:
     examined = survey.examined
     going = {place for place in removal.going if not place.table}
-    for name, entry in _walk(root, without):
+    for name, entry in walk(root, without):
         place, path = Place(tree, name), Path(entry.path)
         if entry.is_dir(follow_symlinks=False):
             if not any(path.iterdir()):
@@ -462,7 +497,7 @@ def _survey_tree(survey: _Survey, tree: Tree, root: Path, removal: Removal, with
             if not name.endswith("-shm") and entry.stat(follow_symlinks=False).st_size:
                 examined.block(Code.LOG_WAITS, place)
         else:
-            database = tree is not Tree.VAULT and _is_database(path)
+            database = tree is not Tree.VAULT and is_database(path)
             survey.files.append(_File(place, path, database, database and place == Place(Tree.STATE, STORE_FILENAME)))
             examined.carried.append(place)
 
@@ -473,20 +508,20 @@ def _exclusive_digests(source: Folders, survey: _Survey, removal: Removal) -> se
     for name in removal.pages:
         path = source.vault / name
         if path.is_file():
-            removed.setdefault(path.stat().st_size, set()).add(_sha256(path))
+            removed.setdefault(path.stat().st_size, set()).add(sha256_of(path))
     removed.pop(0, None)
     for file in survey.files:
         if file.place.tree is Tree.VAULT and (digests := removed.get(file.path.stat().st_size)):
-            digests.discard(_sha256(file.path))
+            digests.discard(sha256_of(file.path))
     return {digest for digests in removed.values() for digest in digests}
 
 
-def _sha256(path: Path) -> str:
+def sha256_of(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def _searched(place: Place) -> bool:
+def searched(place: Place) -> bool:
     """Whether a carried file's text is searched here. The plan searches the text of the owner's own files."""
     if place.tree is not Tree.VAULT:
         return True
@@ -494,17 +529,25 @@ def _searched(place: Place) -> bool:
             or place.path.endswith(trash_metadata.METADATA_SUFFIX))
 
 
-def _names_of(source: Folders, survey: _Survey, removal: Removal) -> _Names:
+def _names_of(source: Folders, survey: _Survey, removal: Removal) -> Names:
     texts = {*removal.names, *removal.identities, *_exclusive_digests(source, survey, removal)}
     staying = {file.place.path for file in survey.files if file.place.tree is Tree.VAULT}
     store = next((file.path for file in survey.files if file.store), None)
     if store is not None:
-        with closing(sqlite3.connect(_at_rest(store), uri=True)) as conn:
+        with closing(sqlite3.connect(at_rest(store), uri=True)) as conn:
             # Another page can live today at a path that the item once had, so that path would name the other page.
             staying |= _stored_paths(conn) - removal.pages
             texts |= redacted_log.earlier_names(conn, removal.pages) - staying
     paths = {name for name in texts if "/" in name and name.endswith(".md")}
-    return _Names(removal.pages | paths, texts - paths)
+    return Names(removal.pages | paths, texts - paths)
+
+
+def _redactions(conn: sqlite3.Connection, removal: Removal, key: bytes) -> dict[int, tuple[str, str | None]]:
+    """The rows of the change log that get a token."""
+    return redacted_log.redactions(
+        conn, {*removal.pages, *removal.names, *redacted_log.earlier_names(conn, removal.pages)},
+        _stored_paths(conn) - removal.pages, key,
+    )
 
 
 def _stored_paths(conn: sqlite3.Connection) -> set[str]:
@@ -512,14 +555,14 @@ def _stored_paths(conn: sqlite3.Connection) -> set[str]:
 
 
 def _examine_database(
-    survey: _Survey, file: _File, vault: Path, removal: Removal, names: _Names, key: bytes,
+    survey: _Survey, file: _File, vault: Path, removal: Removal, names: Names, key: bytes,
 ) -> list[Place]:
     """Check one database, and return the rows in it that name the item."""
     examined, naming = survey.examined, []
     with closing(_open_beside(Path(":memory:"), file.path)) as conn:
         source = _Source(conn, file.place, removal, store=file.store)
         if file.store:
-            with closing(sqlite3.connect(_at_rest(file.path), uri=True)) as live:
+            with closing(sqlite3.connect(at_rest(file.path), uri=True)) as live:
                 unknown = store_guard.unclassified(live)
                 if unknown:
                     examined.block(Code.UNKNOWN_TABLE, *(source.place(table, "") for table in unknown))
@@ -530,10 +573,7 @@ def _examine_database(
                     return []
                 if live.execute("SELECT EXISTS(SELECT 1 FROM store_derivation_queue)").fetchone()[0]:
                     examined.block(Code.WORK_WAITS, source.place("store_derivation_queue", ""))
-                survey.redacted = redacted_log.redactions(
-                    live, {*removal.pages, *removal.names, *redacted_log.earlier_names(live, removal.pages)},
-                    _stored_paths(live) - removal.pages, key,
-                )
+                survey.redacted = _redactions(live, removal, key)
                 examined.redacted = len(survey.redacted)
                 # A binary's digest is also in its custody rows, so nobody changes one here.
                 examined.block(Code.CANNOT_CHANGE, *(
@@ -564,7 +604,7 @@ def _examine_database(
     return naming
 
 
-def _check_changes(source: Folders, survey: _Survey, removal: Removal, names: _Names) -> list[Place]:
+def _check_changes(source: Folders, survey: _Survey, removal: Removal, names: Names) -> list[Place]:
     """Check the files that get new bytes, and return those whose new bytes still name the item."""
     from .vault_store import relationship_files
 
@@ -583,9 +623,9 @@ def _check_changes(source: Folders, survey: _Survey, removal: Removal, names: _N
             )
         except OpError:
             related = True
-        if file.database or related or (place.tree is Tree.VAULT and _is_database(file.path)):
+        if file.database or related or (place.tree is Tree.VAULT and is_database(file.path)):
             examined.block(Code.CANNOT_CHANGE, place)
-        if _searched(place) and names.found_in(body):
+        if searched(place) and names.found_in(body):
             naming.append(place)
     return naming
 
@@ -610,7 +650,7 @@ def _survey(source: Folders, removal: Removal, key: bytes) -> _Survey:
         try:
             if file.database:
                 naming.extend(_examine_database(survey, file, source.vault, removal, names, key))
-            elif file.place not in removal.changed and _searched(file.place) and (
+            elif file.place not in removal.changed and searched(file.place) and (
                 names.found_in_file(file.path) or file.place.tree is Tree.VAULT and _database_names(file.path, names)
             ):
                 naming.append(file.place)
@@ -629,11 +669,11 @@ def _survey(source: Folders, removal: Removal, key: bytes) -> _Survey:
     return survey
 
 
-def _database_names(path: Path, names: _Names) -> bool:
+def _database_names(path: Path, names: Names) -> bool:
     """Whether a row of a database inside the vault names the item. A long value has gaps in the file's own bytes."""
-    if not _is_database(path):
+    if not is_database(path):
         return False
-    with closing(sqlite3.connect(_at_rest(path), uri=True)) as conn:
+    with closing(sqlite3.connect(at_rest(path), uri=True)) as conn:
         tables = [name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL")]
         return any(
             names.found_in(value) for table in tables for row in conn.execute(f"SELECT * FROM {_quoted(table)}") for value in row
@@ -647,7 +687,7 @@ def _check_listed(source: Folders, survey: _Survey, removal: Removal) -> None:
     pages = removal.pages - {place.path for place in gone if place.tree is Tree.VAULT}
     store = next((file.path for file in survey.files if file.store), None)
     if pages and store is not None:
-        with closing(sqlite3.connect(_at_rest(store), uri=True)) as conn:
+        with closing(sqlite3.connect(at_rest(store), uri=True)) as conn:
             pages -= _stored_paths(conn)
     databases = {file.place for file in survey.files if file.database}
     missing |= {place for place in removal.going if place.table and Place(place.tree, place.path) not in databases}
@@ -662,7 +702,7 @@ def _inside(root: Path, filename: object) -> str:
 
 
 @contextmanager
-def _layout_of(vault: Path) -> Iterator[None]:
+def layout_of(vault: Path) -> Iterator[None]:
     """Name paths by the layout of the old vault. The run is a process of its own, so nothing else reads the binding."""
     before = kbdir.bound()
     kbdir.bind(layout.managed_of(vault))
@@ -675,7 +715,7 @@ def _layout_of(vault: Path) -> Iterator[None]:
 def examine(source: Folders, removal: Removal) -> Examined:
     """What a carry would do, and every reason not to run it. It reads the old state and writes nothing."""
     _require_folders(source)
-    with _layout_of(source.vault):
+    with layout_of(source.vault):
         # The tokens are not shown, so this key never meets a carry.
         return _survey(source, removal, b"examine").examined
 
@@ -699,7 +739,7 @@ def carry(source: Folders, target: Folders, removal: Removal, key: bytes) -> Exa
     )]
     if filled:
         raise CarryRefused({Code.TARGET_NOT_EMPTY: filled})
-    with _layout_of(source.vault):
+    with layout_of(source.vault):
         survey = _survey(source, removal, key)
         if survey.examined.blockers:
             raise CarryRefused(survey.examined.blockers)
