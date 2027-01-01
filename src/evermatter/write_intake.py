@@ -2637,12 +2637,13 @@ def background_call(principal: Any, descriptor: Any) -> Iterator[None]:
     The write intake's replay and the import filer both run a command as the owner who asked for it,
     long after that request ended; they share this binding so that neither drifts from the other.
     """
-    from . import capabilities, writer_lease
+    from . import capabilities, write_intake_kept, writer_lease
     from .governance import principal as principal_module
 
     token = _BACKGROUND.set(True)
     try:
         with (
+            write_intake_kept.faults_as_raised(),
             principal_module.request_scope(principal),
             capabilities.active_surface(descriptor) if descriptor is not None else _nothing(),
             principal_module.invocation_scope(),
@@ -3103,6 +3104,8 @@ class OpenReceipt:
                 self._withdraw()
         else:
             self._mark_commit_unconfirmed()
+            if isinstance(error, Exception):
+                error.replay_owed = True  # type: ignore[attr-defined]  # read by `write_intake_kept._unexpected`
 
     def _settle_applied(self, result: Any) -> None:
         now = time.time()

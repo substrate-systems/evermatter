@@ -129,6 +129,16 @@ def no_entry(vault_root: Path, page: Path) -> str:
     return f"The page {relative_posix(page, vault_root)} is missing, so this save has no entry on it."
 
 
+def notices(warnings: object) -> list[str]:
+    """Those of `warnings` that say a list page was missing: what `read_listing` and `no_entry` say.
+
+    For an operation that saves in steps and answers in its own words, so that the person still hears it.
+    """
+    starts = tuple(f"The page {rel} " for rel in _listings())
+    return [text for text in warnings if isinstance(text, str) and text.startswith(starts)] if isinstance(
+        warnings, (list, tuple)) else []
+
+
 def takes_entry(vault_root: Path, page: Path, warnings: list[str]) -> bool:
     """Whether a save of something new adds its entry to this listing.
 

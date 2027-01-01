@@ -186,6 +186,42 @@ def _read(upload_env, monkeypatch, tmp_path, ref: str) -> dict:
     return _call(upload_env, monkeypatch, tmp_path, "read_page", {"page": ref})
 
 
+@pytest.mark.timeout(180)
+@pytest.mark.parametrize("faults", [1, 99])
+def test_a_link_save_that_an_unexpected_error_ends_is_asked_again(upload_env, origin, monkeypatch, tmp_path, faults):
+    """Defect: one short fault before the commit read as a refusal, so the job ended and the link was not saved."""
+    from evermatter import add
+
+    real, tries = add.batch_atomic_write, []
+
+    def flaky(*args, **kwargs):
+        tries.append(1)
+        if len(tries) <= faults:
+            raise OSError("the disk did not answer")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(add, "batch_atomic_write", flaky)
+    origin.serve("/article", ARTICLE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    if faults == 1:
+        assert (len(tries), len(_pages(upload_env[0]))) == (2, 1) and reply["outcome"].startswith("saved"), reply
+    else:
+        assert len(tries) == link_acquisition._CAPTURE_REPLIES and not _pages(upload_env[0])
+        assert "redeem" not in json.dumps(reply).lower(), reply
+
+
+def test_a_link_save_says_that_it_built_a_missing_list_page_again(upload_env, origin, monkeypatch, tmp_path):
+    (upload_env[0] / "Knowledge Base/Sources/index.md").unlink()
+    origin.serve("/article", ARTICLE)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert (upload_env[0] / "Knowledge Base/Sources/index.md").is_file()
+    assert [text for text in reply["warnings"] if "Sources/index.md was missing" in text], reply
+
+
 @_needs_trafilatura
 def test_a_page_address_saves_the_page_text_and_a_link_record(upload_env, origin, monkeypatch, tmp_path):
     origin.serve("/article", ARTICLE)

@@ -912,3 +912,24 @@ def test_an_unexpected_error_before_the_commit_keeps_the_text(new_vault, monkeyp
     redeemed = _mcp_call(mcp, "manage_memory", {
         "operation": "review.redeem_save", "arguments": {"ref": refused["error"]["kept"]["ref"]}})
     assert _code(redeemed) == "done"
+
+
+@pytest.mark.parametrize("held", ["background job", "open receipt"])
+def test_an_error_whose_save_is_asked_again_is_no_final_refusal(held):
+    """Defect: it read as `SAVE_FAILED`, so a job ended at one short fault, and a redeem stood beside a replay."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from evermatter import write_intake, write_intake_kept
+
+    error = RuntimeError("the disk did not answer")
+    if held == "open receipt":
+        receipt = write_intake.OpenReceipt(
+            id="x", vault_root=Path("unused"), origin="o", origin_ttl=1.0, custody=SimpleNamespace(), files=0)
+        receipt.settle(None, error, answered=True)
+    error.nothing_committed = True
+    with write_intake.background_call(None, None) if held == "background job" else nullcontext():
+        assert write_intake_kept._unexpected(error) is error
+    fresh = RuntimeError("the disk did not answer")
+    fresh.nothing_committed = True
+    assert write_intake_kept.commit_answer(write_intake_kept._unexpected(fresh)) is False

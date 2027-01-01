@@ -113,6 +113,11 @@ The reply of a write that builds a listing again SHALL say that the listing was 
 - **WHEN** a merge of tags or folders, a saved workflow contract or an added observation finds `log.md` missing
 - **THEN** it goes on with a new log and its reply says so
 
+#### Scenario: An operation that saves in steps and answers in its own words
+
+- **WHEN** a step of an import run, of the save of a link or of an account refresh builds a listing again
+- **THEN** the reply of the operation says so, and each later reply of the import run says it too
+
 ### Requirement: A missing list of projects is not replaced in silence
 
 A save that names a project and finds `_Schema/project-keys.yaml` missing SHALL put back the newest readable copy from Evermatter's trash, with the project's folder as that copy names it. Without such a copy it SHALL start a new list. In a folder that is known to be a vault the save SHALL go on in both cases, and the reply SHALL ask the owner to check the folder names in the list.

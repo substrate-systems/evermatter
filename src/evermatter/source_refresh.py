@@ -714,7 +714,7 @@ def _invoke(name: str, vault_root: Path, key: str, *, saved: str, **arguments: A
 
     `saved` says what the write keeps, as a clause after "this refresh", for a reply that a later step stops.
     """
-    from . import write_intake, writer_lease
+    from . import needed_pages, write_intake, write_intake_kept, writer_lease
     from .collection_store import ownership
     from .governance.principal import current_principal
 
@@ -723,11 +723,13 @@ def _invoke(name: str, vault_root: Path, key: str, *, saved: str, **arguments: A
     # `legacy` hands back the leaf's own reply: the ids and paths the next step needs, not the person's summary.
     # Never queued: the next step needs this step's reply, so a busy boundary refuses at once (`refresh` answers
     # retry_later) instead of a queued receipt that carries none of it.
-    with ownership.outside_read_scope(), write_intake.never_queued():
+    with ownership.outside_read_scope(), write_intake.never_queued(), write_intake_kept.faults_as_raised():
         reply = writer_lease.invoke_command(command, vault_root, idempotency_key=key,
                                             idempotency_principal_scope=scope, response_detail="legacy", **arguments)
     if saved not in (done := _SAVED.get()):
         _SAVED.set((*done, saved))
+    if isinstance(reply, Mapping):
+        _NOTICES.set(tuple(dict.fromkeys((*_NOTICES.get(), *needed_pages.notices(reply.get("warnings"))))))
     return reply
 
 
@@ -1071,6 +1073,8 @@ def _settled(vault_root: Path, connected: _Connected, job: Mapping[str, Any]) ->
 
 
 #: What this refresh's committed writes keep, so a reply that a later step stops says truly what was saved.
+#: What this refresh's saves said of a list page that was missing (`needed_pages.notices`).
+_NOTICES: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar("source_refresh_notices", default=())
 _SAVED: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar("source_refresh_saved", default=())
 SCHEDULE_OFF = "schedule_off"
 #: The outcomes that count as a successful refresh: the run state's last success, and a schedule's failures reset.
@@ -1159,7 +1163,7 @@ def refresh(vault_root: Path, connection: Any, schedule: Any = None) -> dict[str
     # took before the body: each read proves ownership itself, as a direct call does, and the reply is released on a
     # proof taken after the writes.
     # Bind the same caller to every nested dispatch, including the restrictive default for an unbound call.
-    token = _SAVED.set(())
+    token, noticed = _SAVED.set(()), _NOTICES.set(())
     try:
         with request_scope(principal), ownership.outside_read_scope():
             if cadence is source_schedule.OFF:
@@ -1176,9 +1180,13 @@ def refresh(vault_root: Path, connection: Any, schedule: Any = None) -> dict[str
                     reply = _recorded(vault_root, row, connection) if held else _running(row)
                 if cadence is not None:
                     _schedule(vault_root, row, reply, cadence, owner)
-            return _covered(vault_root, row, reply)
+            reply = _covered(vault_root, row, reply)
+            if notices := _NOTICES.get():
+                reply = {**reply, "warnings": [*(reply.get("warnings") or ()), *notices]}
+            return reply
     finally:
         _SAVED.reset(token)
+        _NOTICES.reset(noticed)
 
 
 def _running(row: connected_sources.Provider) -> dict[str, Any]:

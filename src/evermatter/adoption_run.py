@@ -61,6 +61,7 @@ from . import (
     knowledge_packs,
     lexstore,
     memory_refs,
+    needed_pages,
     note_types,
     rename_journal,
     request_budget,
@@ -207,6 +208,8 @@ _CARRIED_CHUNKS = 8
 # write them and may not have: its log token and the `source_path` of each row it carries, so a settled batch
 # drops exactly those rows and no others.
 _INDEX_OWED = "index_owed"
+# The run-object key for what its saves said of a list page that was missing (`needed_pages.notices`).
+_LIST_NOTICES = "list_notices"
 _RECORD_INTENT = "record_intent"
 # The run-object keys for the audience of a restricted caller that scanned the page, and of one that finished it: the
 # figures of that step hold for this audience only. A step of an unrestricted caller writes neither.
@@ -1736,7 +1739,7 @@ def _refuse_hidden_run(run: dict, hidden: Callable[[str], bool]) -> None:
 # presentation helpers
 # --------------------------------------------------------------------------- #
 # Run-object keys that drive the lifecycle but are not part of what a caller reads.
-_INTERNAL_KEYS = frozenset({"plan_draft", "cursors", "inflight", "scope", "apply_invocations", _NOTE_PRICE, "sources_seal", _SOURCES_READ, _APPLY_PACE, _INDEX_OWED, _RECORD_INTENT, _GENERATION, _SCANNED_FOR, _FINISHED_FOR, _LEFT_TO_OTHERS})  # nosemgrep: ep-word-set -- run-object keys that this module writes, not a vocabulary
+_INTERNAL_KEYS = frozenset({"plan_draft", "cursors", "inflight", "scope", "apply_invocations", _NOTE_PRICE, "sources_seal", _SOURCES_READ, _APPLY_PACE, _INDEX_OWED, _RECORD_INTENT, _LIST_NOTICES, _GENERATION, _SCANNED_FOR, _FINISHED_FOR, _LEFT_TO_OTHERS})  # nosemgrep: ep-word-set -- run-object keys that this module writes, not a vocabulary
 
 
 def _plan_warning_lines(run: dict) -> list[str]:
@@ -1744,7 +1747,13 @@ def _plan_warning_lines(run: dict) -> list[str]:
     lines = [f"{warning['code']}: {warning['reason']}" for warning in (run.get("plan") or {}).get("warnings") or ()]
     if left := run.get(_LEFT_TO_OTHERS):
         lines.append(f"{_files(left)} left this run unfiled: a caller who may not see them moved it on. A new scan of the folder files them.")
-    return lines
+    return [*lines, *(run.get(_LIST_NOTICES) or ())]
+
+
+def _note_lists(run: dict, warnings: Iterable[str]) -> None:
+    """Keep in the run what a save of it said of a missing list page, so that each later reply of the run says it."""
+    if said := needed_pages.notices(list(warnings)):
+        run[_LIST_NOTICES] = list(dict.fromkeys((*(run.get(_LIST_NOTICES) or ()), *said)))
 
 
 def _present(root: Path, run: dict, **extra) -> dict:
@@ -3851,7 +3860,7 @@ def _record_owed(root: Path, store: AdoptionRunStore, run: dict, *, today: dt.da
         run[_RECORD_INTENT] = {"token": token, "sources": _sources_of(owed)}
         store.save_intent(run)
         with call_spans.span("adoption.bookkeeping", {"rows": len(owed)}):
-            adopt_module.record_imports(root, owed, today=today, token=token)
+            _note_lists(run, adopt_module.record_imports(root, owed, today=today, token=token))
     run.pop(_RECORD_INTENT, None)
     run.pop(_INDEX_OWED, None)
 
@@ -4027,6 +4036,7 @@ def _commit_chunk(
                     outcomes[path] = _failed(stuck.code, stuck.reason)
         return landed
     reads.source_counts = committed["source_counts"]
+    _note_lists(run, committed["warnings"])
     return [planned for planned, _item in survivors]
 
 
@@ -5570,10 +5580,11 @@ def finish(
         _record_owed(root, store, run, today=run_date)
         manifest_path = None
         if write_manifest:
-            manifest_path = _write_run_manifest(
+            manifest_path, notices = _write_run_manifest(
                 root, seen, recall=recall, verified_unchanged=verified_unchanged,
                 verified_total=verified_total, today=run_date,
             )
+            _note_lists(run, notices)
         title = recall["query"]
         # A question is ready only once the search finds the page it asks about.
         ready = (
@@ -5629,7 +5640,8 @@ def _write_run_manifest(
     verified_unchanged: int,
     verified_total: int,
     today: dt.date,
-) -> str:
+) -> tuple[str, list[str]]:
+    """Write the report page of a run; its path, and what the save said of a missing list page."""
     from .vault_store import read as store_read
 
     summary = {
@@ -5642,13 +5654,14 @@ def _write_run_manifest(
         "verified_unchanged": verified_unchanged,
         "verified_total": verified_total,
     }
-    writes, rel, _warnings = adopt_module.run_manifest_writes(
+    writes, rel, warnings = adopt_module.run_manifest_writes(
         root, run_id=run["run_id"], summary=summary, today=today
     )
     # A restricted caller may not read the report, so it does not write one again either.
     if not (egress.caller_restricted(root) and store_read.holds_file(root, rel)):
         batch_atomic_write(writes, vault_root=root)
-    return rel
+        return rel, needed_pages.notices(warnings)
+    return rel, []
 
 
 # --------------------------------------------------------------------------- #
@@ -6349,8 +6362,10 @@ def _filing_reply(root: Path, store: AdoptionRunStore, run: dict, *, stop: dict 
     }
     if derived is not None:
         reply["stop"] = derived
+    pages = (run, *_earlier_pages(store, run)) if filing == _DONE else (run,)
+    if notices := list(dict.fromkeys(text for page in reversed(pages) for text in page.get(_LIST_NOTICES) or ())):
+        reply["warnings"] = notices
     if filing == _DONE:
-        pages = (run, *_earlier_pages(store, run))
         finished = next((page for page in pages if page.get("finish")), None)
         # Read now from the stage, as `_unscanned` reads it, so a file put in the stage after the last `finish` is listed.
         residual = _stage_residual(root, run, pages)

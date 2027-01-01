@@ -1109,7 +1109,10 @@ def _settled_write(
         result = dict(pending)
         result.pop("queued_write", None)
         try:
-            result["source"] = _filed(vault_root, view.get("outcome") or {})["source"]
+            filed = _filed(vault_root, view.get("outcome") or {})
+            result["source"] = filed["source"]
+            if filed.get("notices"):
+                result["warnings"] = filed["notices"]
         except RuntimeError:
             pass
         return result
@@ -1144,7 +1147,7 @@ def _reply_for(record: dict[str, Any] | None, result: dict[str, Any] | None, *, 
         reply["source"] = source
     if outcome == SAVED:
         reply["text"] = result["text"]
-    for key in ("reason", "fix", "retry_after_ms", "episodes", "queued_write", "details"):
+    for key in ("reason", "fix", "retry_after_ms", "episodes", "queued_write", "details", "warnings"):
         if result.get(key) is not None:
             reply[key if key != "fix" else "next_step"] = result[key]
     if outcome == STILL_WORKING:
@@ -1240,6 +1243,8 @@ class _Job:
         self.check_unready = False
         #: Whether an earlier call of this job's save, in this run or before a restart, was left without an answer.
         self.unsettled = bool(record.get("save_asked"))
+        #: What this job's save said of a list page that was missing (`needed_pages.notices`).
+        self.notices: list[str] = []
 
     # ----- bookkeeping
 
@@ -1299,6 +1304,8 @@ class _Job:
                 result.setdefault("diagnostics", {})["earlier_save_check"] = "unknown"
             if result is not None and self.unsettled and result.get("queued_write") is not None:
                 result["unconfirmed"] = True
+            if result is not None and self.notices:
+                result["warnings"] = self.notices
             return result
 
     def _stopped(self, principal: Any, stop: _Stop) -> dict[str, Any]:
@@ -1898,6 +1905,7 @@ class _Job:
                     if answer is None:
                         unknown, self.unsettled = error, True
                     continue
+                self.notices = filed.pop("notices", [])
                 if filed.get("source") is not None or (filed.get("queued_write") is not None and not landed):
                     return filed
                 landed = True
@@ -1974,9 +1982,10 @@ def _carried(request: Mapping[str, Any], reservation: Mapping[str, Any] | None) 
 def _filed(vault_root: Path, reply: Any) -> dict[str, Any]:
     """What a capture reply says: the queued-write ref of a save that waits, or the Source page it filed.
 
+    `notices` says that the save met a missing list page; the key is absent otherwise.
     `source` is None when the save landed and the reply names no page: the caller may not see it, or not yet.
     """
-    from . import memory_refs, write_intake
+    from . import memory_refs, needed_pages, write_intake
 
     if reply is None:
         return {"source": None}  # the filter withholds the whole reply when it names a page the caller may not see
@@ -1997,4 +2006,6 @@ def _filed(vault_root: Path, reply: Any) -> dict[str, Any]:
     if not isinstance(ref, str):
         with contextlib.suppress(OSError):
             ref = memory_refs.ref_from_markdown((vault_root / path).read_text(encoding="utf-8"))
-    return {"source": {"path": path, **({"ref": ref} if isinstance(ref, str) else {})}}
+    notices = needed_pages.notices([*(reply.get("warnings") or ()), *(first.get("warnings") or ())])
+    return {"source": {"path": path, **({"ref": ref} if isinstance(ref, str) else {})},
+            **({"notices": notices} if notices else {})}

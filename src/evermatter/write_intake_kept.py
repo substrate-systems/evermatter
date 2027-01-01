@@ -1021,6 +1021,7 @@ INPUT_HELD_UNKNOWN = "Your input is kept: Evermatter holds a copy while the outc
 
 
 _WIRE_CALL: ContextVar[tuple[str, str, dict[str, Any]] | None] = ContextVar("exomem_kept_wire_call", default=None)
+_FAULTS_AS_RAISED: ContextVar[bool] = ContextVar("exomem_kept_faults_as_raised", default=False)
 arrival_session: ContextVar[Session | None] = ContextVar("arrival_session", default=None)
 
 
@@ -1536,15 +1537,32 @@ def _fill_field(command: Any, leaf: Mapping[str, Any], custody: Any, form: Argum
     return PAGE_FILL if version is not None and version.is_required() else None
 
 
+@contextmanager
+def faults_as_raised() -> Iterator[None]:
+    """Leave an unexpected error of the saves inside as it was raised.
+
+    For a caller that decides itself what follows a fault: a background job asks again under the same identity, and
+    an operation in several steps says which of them it kept. `SAVE_FAILED` ends a save for good and tells a person
+    to redeem it, which fits neither.
+    """
+    token = _FAULTS_AS_RAISED.set(True)
+    try:
+        yield
+    finally:
+        _FAULTS_AS_RAISED.reset(token)
+
+
 def _unexpected(error: Exception) -> Exception:
     """The refusal for a save that an unexpected error ended before its commit; any other error as it is.
 
     The dispatch marks an error that no commit preceded (`nothing_committed`). The message names no cause: the
-    error's own text can carry a disk path.
+    error's own text can carry a disk path. An error whose receipt stays open (`replay_owed`) is no refusal: the
+    drainer still runs that save, and a redeem beside it could store it twice.
     """
     from . import cli_ops, write_intake_pins
 
-    if (getattr(error, "nothing_committed", False) is not True or cli_ops.public_refusal(error) is not None
+    if (_FAULTS_AS_RAISED.get() or getattr(error, "replay_owed", False) is True
+            or getattr(error, "nothing_committed", False) is not True or cli_ops.public_refusal(error) is not None
             or write_intake_pins.stored()):
         return error
     log.error("a save ended in an unexpected error before its commit", exc_info=error)
