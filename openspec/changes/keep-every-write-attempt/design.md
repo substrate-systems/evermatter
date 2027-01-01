@@ -480,7 +480,7 @@ It then runs one point lookup on the intake's target index (target collection, t
 
 The reason given for a change of a row or a statement belongs to that change. When the target already holds all that the call asked for, nothing changes, so no reply counts the reason as omitted. A kept row stays listed when a later save lands with another reason.
 
-The later save must give the same names with equal JSON values on the same target. Types, capitals and list order count. A parameter that a call leaves out counts as its default. This includes the recap subject, even when its lookup key folds case. Only fields of a table row may be added, and how a new collection starts. `write_intake_carried.carries` checks the calls. An identical resend or claim uses its existing identity. A page renamed between identical calls can change what that name points to. Repair of that case is deferred.
+The later save must give the same names with equal JSON values on the same target. Types, capitals and list order count. A parameter that a call leaves out counts as its default. This includes the recap subject, even when its lookup key folds case. Fields of a table row may be added, and how a new collection starts. A save that makes a new page or file may also add arguments, such as the summary that the refusal asked for, because it still holds all that the refused one gave. It may not add a content (a text, `passages`, `files` or `adoption`), because the refused call can have left its content to the server, as the text behind a link. `write_intake_carried.carries` checks the calls. An identical resend or claim uses its existing identity. A page renamed between identical calls can change what that name points to. Repair of that case is deferred.
 
 Only one value named by the refusal may change. The row records those names from the error's fields. A place, switch, or whole object cannot change. A list keeps its length and order. A field name alone cannot identify which object in a list holds the refused value. The old value can be a plain number, one ISO date or one run of letters. Other text keeps the same non-empty lines in order. Each line can gain a bullet, a label or link brackets. Long text still needs exact equality past the comparison bound.
 
@@ -498,6 +498,7 @@ An earlier form of this rule recognised some rewordings: a date moved into the t
 - The retry corrected two values, more than one entry of a list, or a value that the refusal did not name.
 - A list has another length, or a batch of edits was sent as separate edits, or the other way round.
 - The place, the title or the address was corrected in a new save and not by the redeem.
+- A new page or Source was refused without any content, and the retry brought it.
 
 An add with `new_collection` that was refused before its collection existed has as its target the title and the values of the natural key that it declares, because no collection id exists yet. An add with another natural-key value does not supersede it. With no such key it has no target. An add that names a collection which does not exist is found by that name and its whole item, once the same item lands under the same name. Where the later add names the collection by its path or id, the row stays. A recap that names no episode has its subject as its target.
 
@@ -603,6 +604,32 @@ One Cloud switch holds the rest. The switch stays off until the gateway sets the
 While the switch is off, no Cloud reply promises settlement in Cloud Home and none names a local command. The `unsettled_writes` block on Cloud names the redeem call for kept rows, for failed rows with `committed: false` and for rows that a redeem left incomplete. For an outcome-unknown row it tells the agent to check once whether the save landed and to tell the person what it found. After that check nothing more is needed from the agent, and the reply says so: "Nothing more is needed from you; it stays listed as not confirmed." The row stays listed as not confirmed until the person settles or dismisses it once the switch is on. Open receipts stay off on Cloud, as in `unify-durable-write-receipts`: a Cloud save that meets `MUTATION_ACKNOWLEDGEMENT_PENDING`, a started request that outlives the ceiling included, gets the bare refusal, and the claim site keeps a later uncommitted refusal (decision 6).
 
 The cost: until the switch is on, only a redeem or a supersede closes a Cloud row. Outcome-unknown rows wait for the person. A scope that reaches its cap keeps nothing new until rows close, and stranded scopes can fill the cell total for good (decision 14).
+
+### 20. The page of a queued save
+
+A queued save keeps the caller's words, and a name can move to another page before the replay. When no save ahead in the queue can have moved it, the save is refused with its text kept. The replay never chooses a page in place of the name.
+
+`Admission.run` starts a lookup of the memory reference of each page field before its first wait, and goes on at once. Only an acceptance takes the result, and waits at most 0.2 s for it before the insert opens; the row keeps it beside the arguments (`page_keys`). A save that never reaches an acceptance never waits: it abandons its lookup, which stops at its next checkpoint. A save that gave up and is sent again names its page anew. In store mode the title comes from the resident corpus, which every commit advances.
+
+The replay reads the name again just before the operation runs. It refuses only when the name leads to one page with another reference than the row keeps. The refusal names the reference that the save meant, which its caller could read when it was sent. It says nothing of the page that has the name now, except that it is another one. The failed row takes no target key, because the key would be that other page.
+
+In every other case the operation runs by name, as without a binding:
+
+- **The name leads to no page, or to several.** The operation gives its own refusal, so a caller learns nothing of a page that it may not see.
+- **A save queued ahead ended after this one was sent, and can have written.** Its caller can mean the page as that save leaves it, such as an edit behind a queued rename or replace. The replay cannot tell such a move from one that came from outside the queue. A save ahead that failed without a write does not count.
+- **No reference was read:** the page has none, the lookup ran out of time, or the name led to a page that the field does not take. An edit by the title of a Source is such a case: it means the note that gets this title.
+
+When the queue cannot be read to tell whether a save ahead ended, the save stays queued and is tried again.
+
+So the binding can only delay a write or turn it into a refusal. Four gaps stay. A lookup that starts late reads a name that moved after the call started. A save behind another save that can have written is not protected, whatever page that one names. The check runs before the writer guard, so a direct save that moves the name between the check and the operation's own reading is not seen. A page that a direct save replaced under the same name refuses an edit that would have gone to its successor.
+
+A lookup has 2 s of its own, longer than any acceptance waits for it. Four workers read, and a save that finds 32 lookups open starts none. A lookup waits for what others hold: the short locks, the single coordinator slot, and the first private-path check after a start. A lookup that gives up there reads its page as withheld.
+
+Rejected: writing to the page behind the kept reference. The queue does not see direct saves or changes from outside, so it cannot tell a name that moved by accident from one that its caller moved, and a wrong guess changes a page without a word. A refusal costs one more call.
+
+Rejected: keeping only the store's revision at the call and deciding at the replay from `store_audit`. The audit holds paths and hashes, not titles or identities, and file mode has no audit.
+
+Rejected: telling from a save's own arguments which names it gives away, so that the binding also holds behind unrelated saves. A revert, a partial edit of a title, a file name with a collision number and a chain of renames all give names that the arguments do not show.
 
 ### Vocabulary
 

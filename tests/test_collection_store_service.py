@@ -74,6 +74,7 @@ from evermatter import (
     reserved_paths,
     save_answer,
     semantic_contract,
+    serving_vault,
     state_migration,
     vault,
     write_intake,
@@ -2793,6 +2794,32 @@ def test_an_import_started_before_a_restart_completes_on_the_restarted_service(s
     restarted = functools.partial(_finish_after_restart, continuation=job["continuation"])
     assert run_host(tmp_path, tmp_path / "state", "restart", restarted, root=root,
                     database=tmp_path / "coordinator.sqlite") == ("complete", 60)
+
+
+def test_a_running_import_writes_nothing_while_the_vault_serves_read_only(service, monkeypatch):
+    """Defect: the mode refuses new calls only, so a job that began before it kept adding rows to the vault."""
+    root = service.root
+    monkeypatch.setattr(capability, "RELEASED", ON)
+    write_source(root, ndjson({"title": f"Imported {i}", "count": i} for i in range(60)), SOURCE)
+    advance, ticked = runtime.StoreServer._import_tick, threading.Event()
+    monkeypatch.setattr(runtime.StoreServer, "_import_tick", lambda self: runtime.IMPORT_IDLE_SECONDS)
+    job = imported(root, mode="start", source_ref=SOURCE, format="ndjson", mapping=MAPPING)
+
+    def observed(self):
+        due = advance(self)
+        ticked.set()
+        return due
+
+    monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
+    monkeypatch.setattr(runtime.StoreServer, "_import_tick", observed)
+    assert ticked.wait(30)
+    held = imported(root, mode="status", continuation=job["continuation"])
+    counted = serving_vault.refresh_drain_counts(root)[1]["running_imports"]
+    monkeypatch.delenv("EVERMATTER_VAULT_READ_ONLY")
+    _until(lambda: imported(root, mode="status", continuation=job["continuation"])["state"] == "complete")
+    assert (held["state"], held["rows"]["imported"]) == ("running", 0)
+    # Zero would tell the operator that the vault is drained and the copy holds every row.
+    assert (counted, serving_vault.refresh_drain_counts(root)[1]["running_imports"]) == (1, 0)
 
 
 def test_import_status_polling_does_not_restart_blocked_summary_publication(service, monkeypatch):
@@ -6266,8 +6293,9 @@ def test_a_committed_active_add_without_the_parent_its_kind_requires_is_refused_
         service, monkeypatch):
     """Defect (2026-12-18): a committed, active item of a kind that takes a parent, sent with no parent while another
     save was open, came back "Queued, not saved yet" and failed at its replay with INVALID_PLAN_RELATION. The kind's
-    parent rule and the add's own values decide that, so it is refused at once; the same add that names a parent
-    still queues, because a save already open may create that parent."""
+    parent rule and the add's own values decide that, so it is refused at once, and so is a parent that is
+    not spelled as a reference; the same add that refers to a parent still queues, because a save already open may
+    create that parent."""
     from evermatter import write_intake
 
     root = service.root
@@ -6278,6 +6306,8 @@ def test_a_committed_active_add_without_the_parent_its_kind_requires_is_refused_
     with pytest.raises(OpError) as direct:
         call(root, "plan_memory", **add)
     assert direct.value.code == "INVALID_PLAN_RELATION"
+    with pytest.raises(OpError, match="parent must be a Planning reference") as by_name:
+        call(root, "plan_memory", **{**add, "item": {**add["item"], "parent": "platform"}})
     try:
         with _store_thread_held_with_intake_on(service, monkeypatch):
             first = _busy_call(root, "plan_memory", "principal:session-a", action="add", collection=RELEASE_PLAN,
@@ -6289,8 +6319,11 @@ def test_a_committed_active_add_without_the_parent_its_kind_requires_is_refused_
             assert "takes an active parent of kind" in refused.value.message
             assert [item["ref"] for item in _queue_listing(root)] == [first["queued_write"]["ref"]]
 
+            with pytest.raises(OpError) as misspelled:
+                _busy_call(root, "plan_memory", "principal:session-b", **{**add, "item": {**add["item"], "parent": "platform"}})
+            assert (misspelled.value.code, misspelled.value.message) == (by_name.value.code, by_name.value.message)
             named = _busy_call(root, "plan_memory", "principal:session-b",
-                               **{**add, "item": {**add["item"], "parent": "platform"}})
+                               **{**add, "item": {**add["item"], "parent": f"evermatter://plan/{RELEASE_PLAN_ID}/{uuid.uuid4()}"}})
             assert named["state"] == "queued"
     finally:
         write_intake.stop(root)
