@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import os
 import signal
+import sqlite3
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import httpx
@@ -187,10 +188,12 @@ class Cell:
         return result["body"]
 
     def save(self, title):
-        name, arguments = "create_note", {
+        self.change("create_note", {
             "title": title, "type": "insight", "unlinked_reason": "standalone",
             "content": f"# {title}\n\n## Observations\n\n- [operating constraint] Measure at noon. #tides\n",
-        }
+        })
+
+    def change(self, name, arguments):
         # A cold store can keep the input. Retry only the same receipt that the service names.
         for _ in range(4):
             response = self.request(name, arguments)
@@ -208,6 +211,33 @@ class Cell:
 
     def saved(self, title):
         self.until(lambda: "Measure at noon" in self.call("read_page", {"page": title}).get("body", ""), 60)
+
+    def compared(self, command="read_memory"):
+        return self.said()["comparison"][command]
+
+    def counts(self, condition, command="read_memory", seconds=60):
+        """What the cell says of a command once ``condition`` holds. It reckons that every few seconds."""
+        found = {}
+
+        def holds():
+            nonlocal found
+            found = self.compared(command)
+            return "compared" in found and condition(found)
+
+        self.until(holds, seconds)
+        return found
+
+    def rows(self, what="*"):
+        with closing(sqlite3.connect(self.stored()[0])) as store:
+            return store.execute(f"SELECT {what} FROM reads ORDER BY id").fetchall()
+
+    def stored(self):
+        return sorted((self.root / "host").rglob(".read-door-shadow.sqlite*"))
+
+    def words(self, *words):
+        """Which of these stand in the files of the comparison or in any log of the cell."""
+        said = b"".join(file.read_bytes() for file in (*self.stored(), self.log, *self.root.glob("logs/*.log")))
+        return [word for word in words if word.encode() in said]
 
     def check_refusals(self):
         for options in ({"login": None, "token": "wrong"}, {"token": None, "key": Ed25519PrivateKey.generate()},
@@ -279,8 +309,9 @@ def test_python_serves_reads_and_saves_without_a_working_engine(tmp_path, built_
 def test_cell_can_withdraw_one_command(tmp_path, built_engine):  # noqa: F811
     cell = Cell(tmp_path, built_engine)
     with cell.serving("on", pages="off"):
-        assert cell.said() == {
-            "attached": True, "reason": None, "commands": {"read_memory": "off", "record_memory": "on"}}
+        said = cell.said()
+        assert (said["attached"], said["reason"], said["commands"]) == (
+            True, None, {"read_memory": "off", "record_memory": "on"})
         cell.read()
         assert cell.implementation() == "python"
         cell.query()
@@ -349,3 +380,160 @@ def test_termination_finishes_the_save_and_reaps_the_child(tmp_path, built_engin
     with cell.serving("off"):
         assert cell.child() is None
         cell.saved("Second sample")
+
+
+# A test holds the engine's part of a comparison while `hold` is there, and plants a wrong title while `wrong` is.
+MEDDLE = """
+import time
+from pathlib import Path
+from evermatter import read_door_serve
+home, serve = Path.home(), read_door_serve.serve_cell
+def meddled(attempt, *given):
+    if attempt.shadow and home.joinpath("hold").exists():
+        home.joinpath("held").touch()
+        deadline = time.monotonic() + 30
+        while home.joinpath("hold").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        attempt.started = time.monotonic()
+    reply = serve(attempt, *given)
+    wrong = attempt.command == "read_memory" and home.joinpath("wrong").exists()
+    return {**reply, "title": "Another page"} if wrong else reply
+read_door_serve.serve_cell = meddled
+"""
+#: What a request or a page of these tests says, and nothing else in the cell.
+WORDS = ("Tide sample", "High water", "Publications ledger", "quarterly-note")
+
+
+@pytest.fixture
+def meddled(tmp_path, built_engine):  # noqa: F811
+    cell = Cell(tmp_path, built_engine)
+    (tmp_path / "sitecustomize.py").write_text(MEDDLE)
+    cell.env["PYTHONPATH"] = str(tmp_path)
+    return cell
+
+
+def test_a_cell_compares_both_programs_on_the_owner_s_reads(tmp_path, built_engine):  # noqa: F811
+    """Catches an engine whose reply differs from Python's for no reason, a read of anybody else that is compared, a word
+    of a request or a page in the store or the log, and rows that outlive the comparison."""
+    cell = Cell(tmp_path, built_engine)
+    with cell.serving("on", pages="shadow", records="shadow"):
+        cell.read(token=TOKEN[::-1], login=None)
+        cell.check_refusals()
+        time.sleep(6)
+        for command in ("read_memory", "record_memory"):
+            said = cell.compared(command)
+            assert (said["compared"], said["not_compared"]) == (0, {}), said
+        cell.read()
+        assert cell.implementation() == "python"
+        pages = cell.counts(lambda said: said["compared"] >= 1)
+        cell.query()
+        assert cell.implementation() == "python"
+        records = cell.counts(lambda said: said["compared"] >= 1, "record_memory")
+        for said in (pages, records):
+            assert said["mode"] == "shadow" and said["equal"] == said["compared"] and not said["different"], said
+            assert said["blocks_a_switch"], "two reads are no firm evidence"
+        assert {(text, length) for text, length in cell.rows("request, length(input)")} == {(None, 16)}
+        assert cell.words(*WORDS) == []
+    digests = [digest for (digest,) in cell.rows("input")]
+    with cell.serving("on", pages="off", records="off"):
+        cell.until(lambda: not cell.rows(), 30)
+        assert cell.compared()["equal"] >= 1
+        cell.read()
+        assert cell.implementation() == "python" and not cell.rows()
+    assert cell.words(*digests, *WORDS) == []
+
+
+@pytest.mark.parametrize("change", ["a save", "a rule that closes the page"])
+def test_a_change_between_the_two_reads_is_no_difference(meddled, change):
+    """Catches a save or a closed page that counts against the engine, and one that the engine still shows."""
+    cell, home = meddled, meddled.root / "host"
+    with cell.serving("on", pages="shadow", records="off"):
+        cell.read()
+        cell.counts(lambda said: said["compared"] >= 1 and said["equal"] == said["compared"])
+        before = len(cell.rows())
+        home.joinpath("held").unlink(missing_ok=True)
+        home.joinpath("hold").touch()
+        assert "High water" in cell.read()
+        cell.until(home.joinpath("held").exists, 30)
+        if change == "a save":
+            cell.change("edit_note", {
+                "note": PAGE, "action": "replace_text", "old_text": "station 0", "new_text": "station zero",
+                "why": "A new measurement", "unlinked_reason": "standalone"})
+        else:
+            governance = cell.root / "vault/Knowledge Base/_Governance"
+            scope = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+            for kind, text in (
+                    ("scopes", f'id: {scope}\nname: Closed\npaths: ["Notes/Insights/**"]\n'),
+                    ("rules", f'id: 01ARZ3NDEKTSV4RRFFQ69G5FB1\nscope_ids: ["{scope}"]\naudience: owner\nceiling: 0\n')):
+                (governance / kind).mkdir(parents=True, exist_ok=True)
+                (governance / kind / "closed.yaml").write_text("governance_version: 1\n" + text)
+        home.joinpath("hold").unlink()
+        cell.until(lambda: any(retry is not None for (retry,) in cell.rows("retry_of")[before:]), 60)
+        time.sleep(6)
+        said = cell.compared()
+        assert said["different"] == 0 and "governance" not in said["blocks_a_switch"], said
+        closed = result_of(cell.request("read_page", {"page": PAGE}))["structuredContent"]
+        assert ("High water" in str(closed)) == (change == "a save"), closed
+        assert cell.words(*WORDS) == []
+
+
+def test_a_served_reply_that_is_wrong_gives_the_command_back(meddled):
+    """Catches a cell that goes on with an engine whose replies are wrong, also after its next start."""
+    cell, home = meddled, meddled.root / "host"
+    with cell.serving("on"):
+        cell.read()
+        assert cell.implementation() == "core"
+        cell.query()
+        assert cell.implementation() == "core"
+        cell.counts(lambda said: said["compared"] >= 1 and said["equal"] == said["compared"])
+        home.joinpath("wrong").touch()
+        # The pause after a sample is over sooner or later, and then the next reply is one.
+        cell.until(lambda: cell.read() and cell.implementation() == "python", 120)
+        said = cell.counts(lambda said: said["withdrawn"] and said["different"])
+        assert said["mode"] == "off" and said["withdrawn"]["since"], said
+        assert "$.reply.title:value" in said["withdrawn"]["classes"], said
+        home.joinpath("wrong").unlink()
+        assert result_of(cell.request("read_page", {"page": PAGE}))["structuredContent"]["title"] == PAGE
+        cell.query()
+        assert cell.implementation() == "core", "the other command goes on"
+        assert "cell_read_withdrawn" in cell.log.read_text() + "".join(
+            file.read_text() for file in cell.root.glob("logs/*.log"))
+    with cell.serving("on"):
+        cell.read()
+        assert cell.implementation() == "python" and cell.compared()["withdrawn"]["classes"]
+        cell.query()
+        assert cell.implementation() == "core"
+        assert cell.words(*WORDS, "Another page") == []
+
+
+def test_an_engine_that_dies_and_a_worker_that_stops_in_a_comparison_cost_nobody_anything(meddled):
+    """Catches a comparison that ends with its engine, and a stop that waits for one or counts half of it."""
+    cell, home = meddled, meddled.root / "host"
+    with cell.serving("on", pages="shadow", records="off"):
+        cell.read()
+        cell.counts(lambda said: said["compared"] >= 1)
+        home.joinpath("held").unlink(missing_ok=True)
+        home.joinpath("hold").touch()
+        cell.read()
+        cell.until(home.joinpath("held").exists, 30)
+        pid = cell.child()
+        os.kill(pid, signal.SIGKILL)
+        home.joinpath("hold").unlink()
+        cell.read()
+        assert cell.implementation() == "python"
+        cell.until(lambda: cell.child() and cell.child() != pid and cell.engine_state() == "healthy")
+        already = cell.compared()["compared"]
+        cell.until(lambda: cell.read() and cell.compared()["compared"] > already, 60)
+        assert cell.compared()["different"] == 0, cell.compared()
+
+        home.joinpath("held").unlink(missing_ok=True)
+        home.joinpath("hold").touch()
+        cell.until(lambda: cell.read() and home.joinpath("held").exists(), 30)
+        rows = len(cell.rows())
+        cell.worker.terminate()
+        time.sleep(0.5)
+        home.joinpath("hold").unlink()
+        cell.worker.wait(timeout=20)
+    assert len(cell.rows()) == rows
+    with cell.serving("on", pages="shadow", records="off"):
+        assert cell.counts(lambda said: said["compared"])["not_compared"].get("stopped") == 1, cell.compared()
