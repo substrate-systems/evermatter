@@ -86,8 +86,9 @@ On a private copy or on an invented library, before and after.
 1. **Real earlier messages,** 40 by lot: a blind judge marks each served line. Bars: at least 40 % of the lines
    bear on the message; at most one reply in four holds lines and none that bears; at most one decoy in ten is marked.
 2. **Nothing lost:** a fixed set of earlier recalls, in the full and in the short form, with the pages gained and lost. Bar: nothing
-   that bore on the question and was shown before is missing.
-3. **Time:** recall's median at the same size, before and after, on a machine that does nothing else meanwhile.
+   that was shown before is missing, except parts that the order of the cut puts before the block.
+3. **Time:** the added step at the 90th percentile under 60 ms on the copy, and recall's median at the same size not above today's by
+   more than 5 %, on a machine that does nothing else meanwhile.
 
 A larger comparison of whole answers was planned here and is not run: it costs many chats, and the change can be taken out by one
 setting (`fitting_lines_max_chars: 0`). A small blind check with invented cases from three unrelated subjects follows the release.
