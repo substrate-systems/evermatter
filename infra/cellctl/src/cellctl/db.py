@@ -179,6 +179,16 @@ async def protected_exports_purged(connection: asyncpg.Connection, cell_id: str)
     return bool(purged)
 
 
+async def cells_under_removal(connection: asyncpg.Connection) -> frozenset[str]:
+    """The cells that an operator's removal of an item holds now (remove-item-from-cloud-cell). None can be, in a
+    control database that predates the flag."""
+    try:
+        records = await connection.fetch("SELECT cell_id FROM exomem_cloud_cells WHERE removal_active")
+    except asyncpg.UndefinedColumnError:
+        return frozenset()
+    return frozenset(record["cell_id"] for record in records)
+
+
 async def has_deletion_grant_column(connection: asyncpg.Connection) -> bool:
     """Whether Substrate's `deletion_grant` column exists and cellctl may read it (automate-cell-storage-deletion
     D1). The information schema lists only the columns that the session's role holds a privilege on."""
