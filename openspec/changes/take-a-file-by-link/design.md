@@ -13,11 +13,11 @@ Two halves are built from this contract: the server (this repository) and the ga
 A link belongs to an upload that is saved as the file arrives:
 
 - `save_source` and `save_evidence` with `upload`;
-- an Evidence upload for one file with a destination (`upload_files`).
+- an Evidence upload with a destination (`upload_files`), and each file of such a batch, as today.
 
-The file of a person's phone has no path that the assistant knows. So `upload.path` becomes optional: `"upload": {}` opens the upload for a file that only the person can reach. Its reply holds the link and the `status` step, and no send step, because there is no path to send from.
+The file of a person's phone has no path that the assistant knows. So `upload.path` becomes optional: `"upload": {}` opens the upload for a file that only the person can reach. Its reply holds the link and the `status` step, and no send step, because there is no path to send from. Where the cell can give no link, because its gateway sends no pass, the call opens nothing. Its answer then gives the Home link, so no upload waits that nothing can send.
 
-An upload whose file only waits for a later call has no link: after the person's send the assistant would have to find and name the file. A file in parts and a batch have none either. For several files the assistant makes one call for each.
+An upload whose file only waits for a later call has no link: after the person's send the assistant would have to find and name the file. A file in parts has none either. For several files to one save the assistant makes one call for each.
 
 ### D2. The link
 
@@ -27,7 +27,7 @@ An upload whose file only waits for a later call has no link: after the person's
 
 The origin is the origin of the upload's `endpoint`. The page, `POST /upload` and the status read are on that one origin. The fragment reaches no request and no server log.
 
-The secret is 64 hexadecimal digits, made by the cell. The server stores only its digest. The pass is made by the gateway. It is opaque to the cell and to the page, has at most 320 lowercase letters and digits, and is encrypted, so its holder reads no id in it. The gateway finds the cell, the login and an end time in it. What is inside is the gateway's choice.
+The secret is 64 hexadecimal digits, made by the cell. The server stores only its digest. The pass is made by the gateway. It is opaque to the cell and to the page, has at most 320 lowercase letters and digits, and is encrypted, so its holder reads no id in it. The gateway finds the cell, the login and an end time in it. What is inside is the gateway's choice. A pass lasts at least 125 minutes from the request that carried it: 60 for the send, 60 for the reads after it, and a margin. Only the cell judges when the link stops taking a file.
 
 The gateway sends a fresh pass with each request to a cell, in the header `Evermatter-Upload-Page`, and removes that header from what a client sends. The cell copies the pass into the link. Without the header the cell gives no link and keeps the Home link of today, so either half can be released first. The route capsule does not change, and an older cell ignores the header.
 
@@ -45,7 +45,7 @@ The reason for a second secret is what an answer shows. The sender's answer name
 
 Alternative: one secret, and a form field that asks for the short answer. Rejected, because the holder of the link chooses the field.
 
-Today the claim deletes the ticket's record. The page's record therefore stands with the upload's status record: the digest of the page secret, the login that opened the upload, the end of the send and the end of the read. Every upload with a link gets a status name, also a Cloud upload with a destination, which has none today.
+Today the claim deletes the ticket's record. The page's record therefore stands with the upload's status record: the digest of the page secret, the login that opened the upload, the end of the send and the end of the read. The upload's own record, with its lane, save call, limit and number of sends, lives until the later of the ticket's and the link's end. The ticket's 15 minutes is a field in it. Today that record is refused, and removed by the next upload, as soon as the ticket ends. Every upload with a link gets a status name, also a Cloud upload with a destination, which has none today.
 
 ### D4. What an answer says
 
@@ -66,7 +66,7 @@ Each answer to a page token is JSON with `state`, `text`, `again` (whether this 
 | `too_large` | 413 | true | Not saved: the file is larger than {limit}. Ask the assistant how to add a larger file. |
 | `busy` | 503 with `Retry-After` | true | Not saved: Evermatter cannot save right now. Try again here in a minute. |
 
-`used` is the answer to a send. A read of a used link gives the state of its file instead.
+`used` and `busy` are answers to a send only. A read of a used link gives the state of its file instead. A read that cannot be answered now gives `unknown`, on both halves, so a page never denies a file that it asks about. A read answers with HTTP 200, and `ended` with 410. The page and the gateway judge by `state`, not by the HTTP code.
 
 Each stored state of an upload has one row:
 
@@ -79,7 +79,7 @@ Each stored state of an upload has one row:
 | saved | `saved` |
 | refused or failed for good | `not_saved`, `again` false |
 | held, waiting for a retry, or kept for a later save | `held` |
-| unknown, or a record that cannot be read now | `unknown` |
+| unknown, a record that cannot be read now, or `arriving` for longer than a send may take | `unknown` |
 | past the end of the read, not found, malformed | `ended` |
 
 Today `arriving` covers the whole time until the save settles. The server adds the step to `saving` when the last byte is stored.
@@ -94,19 +94,20 @@ Today `arriving` covers the whole time until the save settles. The server adds t
 | no room for the file now | there is no room for it right now |
 | every other refusal | Evermatter did not take this file |
 
-No refusal text of today is passed on. Some of them name a tool, the number of files that a login holds, or a stored page. A broken connection is recorded as `TOO_LARGE` today. It gets a code of its own, and the upload stays usable.
+No refusal text of today is passed on. Some of them name a tool, the number of files that a login holds, or a stored page. A broken connection is recorded as `TOO_LARGE` today. It gets a code of its own, and the upload stays usable. Both halves end a send that brings no byte for 60 seconds, so a phone that lost its network does not hold the upload.
 
 **The gateway's own answers** use the same form:
 
 - A pass that it cannot open, or that has ended, or whose login has ended before the send: `ended`.
-- Too many requests, or a cell that does not answer, before a byte was relayed: `busy`.
+- On a send, too many requests, or a cell that does not answer, before a byte was relayed: `busy`.
+- On a read, the same: `unknown`.
 - Once bytes were relayed: what the cell says, also when the login ended meanwhile. Without a readable answer from the cell: `unknown`. Never `ended`, `busy` or `not_saved`.
 
 ### D5. A status read for the page
 
 `GET /upload/send/status` with the page token answers from the same tables. It changes nothing and spends nothing. It works for an hour after the link stops taking a file.
 
-After a lost answer the page reads the status after 2, 5, 10, 20 and 40 seconds, and each minute while the state is `arriving`. When the state is still `saving` or `unknown` after that, it shows the contract file's sentence "Whether it was saved is not known yet. Ask the assistant to check."
+After a lost answer the page reads the status after 2, 5, 10, 20 and 40 seconds, and then each minute while the state is `arriving`, for as long as one send may take. When the state is still `saving` or `unknown` after that, it shows the contract file's sentence "Whether it was saved is not known yet. Ask the assistant to check."
 
 ### D6. A second send
 
@@ -114,7 +115,16 @@ The link keeps at most one file. A send that kept nothing leaves it usable, up t
 
 ### D7. What the page sends
 
-`POST /upload` with `Authorization: Bearer <page token>` and a multipart form: `filename`, then `file`. The page token takes no other field: lane, hold, destination, save call and digest come from the stored upload. The gateway opens the pass, and gives the cell `evermatter-upload-page:<secret>` the way it gives a ticket today, with its proof for the login.
+`POST /upload` with `Authorization: Bearer <page token>` and a multipart form: `filename`, then `file`. The page token takes no other field: lane, hold, destination, save call and digest come from the stored upload. The gateway opens the pass and calls the cell's own route:
+
+| | Send | Status read |
+|---|---|---|
+| Cell route | `POST /upload` | `GET /upload/send/status` |
+| Token | `evermatter-upload-page:<secret>` in the header that carries a ticket today | the same |
+| Proof's `purpose` | `upload`, as today | `upload-page-status`, new |
+| Proof's own field | `ticket_sha256`, the digest of that token | the same |
+
+The cell takes a status read only with the new purpose, and a send only with `upload`. So no proof that travels on a read can spend an upload.
 
 The person may pick a file with another name or type than the assistant expected, such as a photo in another format. The stored original keeps the picked file's name and its real type. The title, kind, reason and destination stay the assistant's. Today an upload bound to a save refuses another file name. That check stays for the ticket in the reply and does not apply to a page token.
 
@@ -130,7 +140,7 @@ The page shows the picked file's name before the send. It names the limit, and i
 
 A link takes a file for 60 minutes, and never longer than the login. The ticket of a shell keeps its 15 minutes. Fifteen minutes is short for a person who must fetch a phone. In the upload's status, `expired` and the remaining time mean the later of the two ends.
 
-A login may hold 16 open tickets. An upload counts there only while its ticket is open. After that it counts as an open link. When a login has 16 open links, the next upload ends the oldest one that received nothing, so a link that nobody opened blocks no upload.
+A login may hold 16 open tickets. An upload counts there for its first 15 minutes, also one without a path. After that it counts as an open link while it has received nothing. When a login has 16 such links, the next one ends the oldest, so a link that nobody opened blocks no upload.
 
 ### D10. What the assistant does
 

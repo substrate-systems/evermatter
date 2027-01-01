@@ -21,7 +21,7 @@ Not in this change: a page that sends a file in parts. A file above one request 
 
 ### Modified Capabilities
 
-- `client-artifact-preservation`: a page link for every one-file ticket, on a personal server and on Cloud; the page's answers, words and status read.
+- `client-artifact-preservation`: a page link for every upload that is saved as it arrives, on a personal server and on Cloud; the page's answers, words and status read.
 
 ## Impact
 
