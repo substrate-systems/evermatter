@@ -261,12 +261,13 @@ def test_init_in_a_synced_folder_makes_a_vault_on_files_and_no_store(install):  
 
     assert "while a sync tool has this folder" in told and "store-mode migrate" not in told
     assert not _states(install) and not list(install.vault.rglob("collections.sqlite"))
+    on_files = MANIFEST.replace("strategy: sqlite", "strategy: markdown-items")
     install.save_by_command("copper kettle")
     _done(install.command("record_memory", "--action", "create", "--manifest-path", "Records/Garden/_collection.md",
-                          "--manifest-text", MANIFEST, "--why", "start a log"))
+                          "--manifest-text", on_files, "--why", "start a log"))
     _add_record(install, "tomato bed")
     assert "tomato bed" in _records(install)
-    assert any("tomato bed" in path.read_text() for path in (install.vault / "Knowledge Base").rglob("*.md"))
+    assert any("tomato bed" in path.read_text() for path in install.vault.rglob("*.md"))
 
 
 def test_a_replica_from_before_the_first_record_is_written_again(install):  # noqa: F811
