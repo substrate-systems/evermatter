@@ -176,6 +176,7 @@ def test_a_group_by_two_columns_gives_the_query_that_answers_it_with_the_callers
     [count_only] = store(("query_records", {"collection": LOANS, "options": {
         "aggregate": {"group_by": ["status", "kind"], "op": "count"}}}))
     [answer] = store(("query_records", _call_in(_message(count_only))))
+    assert "groups" in answer, answer
     assert sum(row["count"] for row in answer["groups"]) == 5 and len(answer["groups"]) == 4
 
 
