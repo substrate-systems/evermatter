@@ -1939,7 +1939,7 @@ async def _hold_ticket_upload(
             upload = form.get("file")
             if not hasattr(upload, "file"):
                 return 400, {"code": "INVALID_UPLOAD", "reason": "multipart field `file` is required"}, True, {}
-            if not await upload_handoff._active(vault_root, ticket["principal"]):
+            if not await upload_handoff._active(vault_root, ticket["principal"], ticket=True):
                 # The cause alone: the refusal's remedy is the spent ticket's, which the caller adds.
                 return 401, {"code": "UPLOAD_HANDOFF_UNAVAILABLE",
                              "reason": upload_handoff.UNAVAILABLE_REASON}, True, {}

@@ -1222,14 +1222,19 @@ def over_ticket(maximum: int, who: principal.RequestPrincipal, *, bound: bool = 
             "and filename, and a larger file is sent in parts")
 
 
-async def _active(root: Path, who: principal.RequestPrincipal) -> bool:
+async def _active(root: Path, who: principal.RequestPrincipal, *, ticket: bool = False) -> bool:
+    """Whether `who` may use an upload now.
+
+    A `ticket` recheck runs when its file arrives, which can be after the issuing access token ended: there the
+    login decides, as it does for an upload in parts.
+    """
     # Audience alone identifies the owner across clients; it cannot identify a session.
     if (not who.resolved or who.surface != "mcp" or not who.issuer_family
             or who.client_binding is None or who.origin_session is None):
         return False
     if not raw_protection._authority(root, who)[0]:
         return False
-    return await auth_sessions.origin_session_active(who)
+    return await auth_sessions.origin_session_active(who, outlive_access_token=ticket)
 
 
 def _require_source_login(state: auth_sessions.OriginLogin) -> None:
@@ -1844,7 +1849,7 @@ async def claim_upload(
                 f"Nothing was kept, and this upload still works for a file of at most {limit:,} bytes", 403) from None
         if admit is not None:
             await admit(who, record)
-    elif not await _active(vault_root, who):
+    elif not await _active(vault_root, who, ticket=True):
         raise _unavailable()
     elif admit_ticket is not None:
         # The ticket's refusals are the ticket holder's own: a refusal for room says no more than that holder may hear.

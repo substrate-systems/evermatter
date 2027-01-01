@@ -1890,13 +1890,15 @@ def _configured_authority(
     return authority
 
 
-async def origin_session_active(who: Any) -> bool:
+async def origin_session_active(who: Any, *, outlive_access_token: bool = False) -> bool:
     """Revalidate origin facts through the authority that verified them.
 
     A live request revalidates its own bearer through the authority that
     verified it, with that authority's stale-grace cache. A delegated
     capability carries no bearer, so it rechecks the binding through the
-    configured authority.
+    configured authority. With ``outlive_access_token`` that recheck is the one
+    of `SessionAuthority.revalidate_login`: the login's refresh family stands in
+    for the access session's own expiry, and every other check stays.
     """
     origin = who.origin_session
     if origin is None:
@@ -1925,7 +1927,8 @@ async def origin_session_active(who: Any) -> bool:
         authority = _configured_authority(client, origin, authoritative_only=True)
         if authority is None:
             return False
-        return await authority.validate_binding(
+        recheck = authority.revalidate_login if outlive_access_token else authority.validate_binding
+        return await recheck(
             session_id=origin.session_id, generation=origin.generation, client_id=client.client_id,
         ) is not None
     except (RuntimeError, ValueError, OSError, SessionStoreUnavailable):
