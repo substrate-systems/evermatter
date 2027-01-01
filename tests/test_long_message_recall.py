@@ -215,22 +215,37 @@ def test_a_later_stage_gets_every_reading_most_telling_first() -> None:
 # The words of a long message.
 
 
-def test_the_words_of_the_question_keep_a_share_beside_a_log_of_rarer_words() -> None:
+def _asked_for(message: str, common: str, turn: str) -> set[str]:
+    """The words of `message` that the search asks for. Those of `common` stand on many pages, all others on one."""
+    def units(text: str) -> list:
+        return list(bm25.token_units(working_set_runtime.content_words(text), query=True))
+
+    often = {stem for unit in units(common) for stem in unit.stems}
+    said = units(message)
+    frequencies = {stem: 40 if stem in often else 1 for unit in said for stem in unit.stems}
+    selected, _counted, _dropped = lexstore.select_query_units(
+        said, frequencies, 1000, working_set_runtime.lexical_term_budget(turn),
+    )
+    assert len(selected) == working_set_runtime.ACTIVATION_LEXICAL_MAX_TERMS
+    return {stem for unit in selected for stem in unit.stems}
+
+
+ORDINARY = "meter depot calibration quote harbour lantern"
+
+
+def test_the_question_keeps_two_words_beside_a_log_of_rarer_words() -> None:
     log = " ".join(f"zq{letter}{other}" for letter in "abcdefgh" for other in "abcdefgh")
-    message = f"{log}\nmeter depot calibration quote harbour lantern"
-    units = bm25.token_units(working_set_runtime.content_words(message), query=True)
-    asked = {stem for unit in units[-6:] for stem in unit.stems}
-    frequencies = {stem: 40 if stem in asked else 1 for unit in units for stem in unit.stems}
+    message = f"{log}\n{ORDINARY}"
+    question = {stem for unit in bm25.token_units(ORDINARY, query=True) for stem in unit.stems}
+    assert not question & _asked_for(message, ORDINARY, ""), "without its places the log takes every one"
+    assert len(question & _asked_for(message, ORDINARY, message)) == 2
 
-    def kept(turn: str) -> set[str]:
-        selected, _counted, _dropped = lexstore.select_query_units(
-            units, frequencies, 1000, working_set_runtime.lexical_term_budget(turn),
-        )
-        assert len(selected) == working_set_runtime.ACTIVATION_LEXICAL_MAX_TERMS
-        return {stem for unit in selected for stem in unit.stems}
 
-    assert not asked & kept(""), "without the shares the log takes every place"
-    assert asked <= kept(message)
+def test_rare_words_in_the_middle_come_before_the_ordinary_words_of_both_ends() -> None:
+    ordinary = [f"{kind}{letter}" for kind in ("harbour", "lantern", "depot", "quote") for letter in "abcdefghijklm"]
+    rare = [f"zq{letter}" for letter in "abcdefghij"]
+    message = " ".join([*ordinary[:26], *rare, *ordinary[26:]])
+    assert set(rare) <= _asked_for(message, " ".join(ordinary), message)
 
 
 def test_a_name_in_the_question_has_a_place_beside_more_names_in_the_log() -> None:

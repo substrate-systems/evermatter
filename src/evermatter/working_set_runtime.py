@@ -1653,8 +1653,8 @@ ACTIVATION_LEXICAL_COMMON_MIN_PAGES = 100
 def lexical_term_budget(turn: str = ""):
     """The activation lexical stage's `lexstore.QueryTermBudget`.
 
-    `turn` is the message whose content words are asked for. One that is read in pieces keeps a share of the
-    units for its last and its first piece; for a shorter one the budget is the same without it.
+    `turn` is the message whose content words are asked for. One that is read in pieces keeps a few
+    places for the words of its last piece; for a shorter one the budget is the same without them.
     """
     from . import lexstore
 
@@ -1663,19 +1663,16 @@ def lexical_term_budget(turn: str = ""):
         max_stems=ACTIVATION_LEXICAL_MAX_STEMS,
         common_fraction=ACTIVATION_LEXICAL_COMMON_FRACTION,
         common_min_pages=ACTIVATION_LEXICAL_COMMON_MIN_PAGES,
-        ends=_end_units(turn),
+        last_units=_last_units(turn),
     )
 
 
-def _end_units(turn: str) -> tuple[int, int]:
-    """How many query units the first and the last piece of `turn` hold, `(0, 0)` for a message of one piece."""
+def _last_units(turn: str) -> int:
+    """How many query units the last piece of a long `turn` holds, 0 for a message of one piece."""
     from . import bm25
 
     texts = turn_pieces.split(turn).texts
-    if len(texts) < 2:
-        return 0, 0
-    last, first = (len(bm25.token_units(content_words(text), query=True)) for text in texts[:2])
-    return first, last
+    return len(bm25.token_units(content_words(texts[0]), query=True)) if len(texts) > 1 else 0
 
 
 def material_term_budget(turn: str = ""):

@@ -966,7 +966,7 @@ def _time_shape(
 
     original = working_set_runtime.lexical_term_budget
     if not bounded:
-        working_set_runtime.lexical_term_budget = lambda: None
+        working_set_runtime.lexical_term_budget = lambda *_: None
     turns: list[_Turn] = []
     cold: list[_Turn] = []
     unavailable = cold_unavailable = 0

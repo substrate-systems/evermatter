@@ -8,7 +8,7 @@ The start alone was read for one reason: an encoding costs time in proportion to
 
 - A message longer than one reading is read in a fixed number of pieces at most: its end first, then its start, then backwards from the end.
 - Each piece keeps its own best finds, and the finds are taken in turn. A pasted log cannot take every place.
-- The words of the last and the first piece keep a share of the word search. A name in the last piece keeps its place beside the names above it.
+- The rarest words of the whole message come first in the word search, and the last piece keeps a few places for its own. A name in the last piece keeps its place beside the names above it.
 - The client's `conversation.focus` is one of the readings.
 - When part of the message was not read by meaning, the reply says so.
 - An earlier message over its bound keeps both its ends, in the server and in the hook.

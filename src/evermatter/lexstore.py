@@ -5284,10 +5284,10 @@ class QueryTermBudget:
     MATCH, once the scope holds at least `common_min_pages` pages and enough
     rarer units remain to corroborate; it still counts toward corroboration
     while the stems of all counted units fit in `max_stems`.
-    `ends` is how many query units the first and the last piece of a long
-    message hold (`turn_pieces`). The rarest units of its last piece then take
-    up to half of `max_units` and those of its first piece up to a quarter
-    before the rest is filled, so a pasted log does not crowd out the question.
+    `last_units` is how many query units the last piece of a long message
+    holds (`turn_pieces`). One place in six is kept for its rarest, in a
+    budget of twelve the two that a page must share to be found by words; all
+    other places go to the rarest units of the message, wherever they stand.
     The numbers are the caller's policy.
     """
 
@@ -5296,7 +5296,7 @@ class QueryTermBudget:
     common_fraction: float
     common_min_pages: int
     common_after_units: int | None = None
-    ends: tuple[int, int] = (0, 0)
+    last_units: int = 0
 
 
 def select_query_units(
@@ -5335,8 +5335,8 @@ def select_query_units(
     rarest first, the one with fewer stems first between equally rare ones,
     while their stems fit in `max_stems`; the first that does not fit keeps
     only its rarest stems in the room left, and the rest are dropped. A long
-    unspaced turn is otherwise a few hundred bigrams. `budget.ends` puts a
-    share of the units at the two ends of a long message before that order.
+    unspaced turn is otherwise a few hundred bigrams. `budget.last_units` keeps
+    a few places for the rarest units at the end of a long message.
     """
     from . import bm25 as bm25_module
 
@@ -5371,14 +5371,13 @@ def select_query_units(
     kept: list[tuple[int, object]] = []
     room = max(0, budget.max_stems)
     rarest_first = sorted(ranked, key=lambda entry: (entry[0], len(entry[2].stems), entry[1]))
-    first, last = budget.ends
-    if last and len(rarest_first) > budget.max_units:
-        # A word said at both places has its first position only, so each end is asked for by its stems.
-        asked = [tuple(unit.stems) for unit in units]
-        for end, share in ((asked[:first], budget.max_units // 4), (asked[-last:], budget.max_units // 2)):
-            held = {distinct[stems][0] for stems in end}
-            own = [entry for entry in rarest_first if entry[1] in held][:share]
-            rarest_first = [*own, *(entry for entry in rarest_first if entry not in own)]
+    if budget.last_units and len(rarest_first) > budget.max_units:
+        # A word that also stands above the last piece has its first position only, so the piece is asked for by stems.
+        held = {distinct[tuple(unit.stems)][0] for unit in units[-budget.last_units:]}
+        share = budget.max_units // 6
+        own = [entry for entry in rarest_first if entry[1] in held][:share]
+        others = [entry for entry in rarest_first if entry not in own]
+        rarest_first = sorted([*others[: budget.max_units - share], *own], key=rarest_first.index)
     for _frequency, position, unit in rarest_first[: max(0, budget.max_units)]:
         if room <= 0:
             break

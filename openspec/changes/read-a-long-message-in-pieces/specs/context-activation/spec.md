@@ -26,12 +26,17 @@ Each piece SHALL keep its own best finds. Recall SHALL take one find of each pie
 
 ### Requirement: The end of a long message keeps its place among the words
 
-The word search SHALL search the whole message. When a message that is read in pieces has more distinct words than the word search can ask for, the words of its last piece SHALL have up to half of the places and those of its first piece up to a quarter, before the other places go to the rarest words. A name that the last piece states SHALL have a place among the named pages, and SHALL come before the names that only the text above it states.
+The word search SHALL search the whole message. When a message that is read in pieces has more distinct words than the word search can ask for, one place in six SHALL be kept for the rarest words of its last piece. Every other place SHALL go to the rarest words of the message, wherever they stand. A name that the last piece states SHALL have a place among the named pages, and SHALL come before the names that only the text above it states.
 
 #### Scenario: Rarer words above the question
 
 - **WHEN** a pasted log holds more rare words than the word search can ask for, and the question below it uses ordinary words
-- **THEN** the words of the question are among those asked for
+- **THEN** two words of the question are among those asked for, which is what a page must share to be found by its words
+
+#### Scenario: A page named in the middle
+
+- **WHEN** a long message of ordinary words names a page in its middle by two rare words
+- **THEN** both words are among those asked for, and the page leads the word search
 
 ### Requirement: A reply says when part of a message was not read by meaning
 
