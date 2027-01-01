@@ -369,13 +369,7 @@ A personal server and a cloud cell SHALL encode recall with `BAAI/bge-m3`, serve
 
 ### Requirement: Find corroborates a BM25-only candidate by word majority
 
-When no semantic, graph or keyword lane corroborates a find candidate, the
-candidate SHALL be retained only when a strict majority of the query's
-whitespace words is present in the page — a word counting as present when
-every one of its required stems occurs — and at least one present word is
-a content word. This gate SHALL apply whether or not the semantic lanes
-produce other candidates; the absence of a semantic hit for one candidate
-SHALL not by itself impose a stricter gate on that candidate.
+When no semantic, graph or keyword lane corroborates a candidate of hybrid search, the candidate SHALL be retained only when a strict majority of the query's whitespace words, at least one of them a content word, is present in the page. A word is present when every one of its required stems occurs. Whether the semantic lanes produce other candidates or miss this one SHALL not change the gate. The BM25 answer of keyword search SHALL be exempt.
 
 #### Scenario: A natural question keeps its page while lanes are live
 
@@ -396,6 +390,12 @@ SHALL not by itself impose a stricter gate on that candidate.
 - **WHEN** the semantic lanes produce candidates and a BM25-only page
   holds a majority of the query's words only among function words
 - **THEN** the page is vetoed
+
+#### Scenario: Keyword search keeps a page below the majority
+
+- **WHEN** a keyword search finds no literal match and BM25 ranks a page that
+  holds less than a majority of the query's words
+- **THEN** the page is retained
 
 ### Requirement: The second reader reads a picture again when the always-read pass kept little of it
 
