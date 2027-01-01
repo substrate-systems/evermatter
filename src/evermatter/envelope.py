@@ -431,10 +431,9 @@ def set_disposition(action_class: str, disposition: str) -> Path:
             f"ENVELOPE_DISPOSITION_OUT_OF_RANGE: {name} accepts {list(RANGES[name])}, "
             f"not {disposition!r}"
         )
-    stored = mode.read_config().get(_CONFIG_KEY)
-    envelope_object = dict(stored) if isinstance(stored, dict) else {}
-    envelope_object[name] = value
-    return _write_envelope(envelope_object)
+    with mode.changed_config() as data:
+        _store_overrides(data, {**_overrides(data), name: value})
+    return mode.config_path()
 
 
 def reset_disposition(action_class: str) -> Path:
@@ -445,30 +444,31 @@ def reset_disposition(action_class: str) -> Path:
             f"UNKNOWN_ACTION_CLASS: {action_class!r} is not a v1 envelope action class. "
             f"Valid: {list(ACTION_CLASSES)}"
         )
-    stored = mode.read_config().get(_CONFIG_KEY)
-    envelope_object = dict(stored) if isinstance(stored, dict) else {}
-    if name not in envelope_object:
+    if name not in _overrides(mode.read_config()):
         # Nothing to clear. Writing anyway would rewrite the shared config file
         # for a no-op, which is exactly the kind of write that races with
         # another process's `mode` change.
         return mode.config_path()
-    envelope_object.pop(name)
-    return _write_envelope(envelope_object)
+    with mode.changed_config() as data:
+        overrides = _overrides(data)
+        overrides.pop(name, None)
+        _store_overrides(data, overrides)
+    return mode.config_path()
 
 
-def _write_envelope(envelope_object: dict[str, str]) -> Path:
-    """Atomic swap into the shared config, mirroring `prominence.write_prominence`.
+def _overrides(data: dict) -> dict[str, str]:
+    stored = data.get(_CONFIG_KEY)
+    return dict(stored) if isinstance(stored, dict) else {}
 
-    Same file, same `schema` key, same read-modify-write — so an envelope write
-    can never drop a `mode` or `prominence` the user already set. An envelope
-    with no overrides left removes the key entirely rather than storing `{}`,
-    because "absent means derived" is the rollback contract and an empty object
-    should not be a second spelling of it.
+
+def _store_overrides(data: dict, overrides: dict[str, str]) -> None:
+    """Put the overrides into the settings of the shared config file.
+
+    An envelope with no overrides left removes the key entirely rather than storing `{}`, because "absent means derived"
+    is the rollback contract and an empty object should not be a second spelling of it.
     """
-    data = mode.read_config()
     data["schema"] = 1
-    if envelope_object:
-        data[_CONFIG_KEY] = envelope_object
+    if overrides:
+        data[_CONFIG_KEY] = overrides
     else:
         data.pop(_CONFIG_KEY, None)
-    return mode.write_config(data)
