@@ -1616,20 +1616,47 @@ def _released_to_words(
         return pending.releasing(view.page_hashes)
 
 
-def _await_warm_catalogue(warming: RetrievalIndexWarming) -> bool:
-    """Wait for a catalogue that is still warming, as long as this request may; True when it is ready to read.
+def _catalogue_warming() -> bool:
+    """Whether the catalogue is not admitted yet in a warm-up that still runs."""
+    from . import readiness
 
-    A request without a time budget waits for nothing, and neither does a refusal of any other kind.
+    return readiness.retrieval_admission()["state"] == "warming"
+
+
+def _required_warm_open() -> bool:
+    """Whether the start still holds every search back: the catalogue warms and the required warm-up has not ended."""
+    from . import readiness
+
+    return _catalogue_warming() and not readiness.required_warm_finished()
+
+
+class _CatalogueStarting(Exception):
+    """A search met a catalogue that `holds_back` names as still starting, and may wait `seconds` for it.
+
+    Internal to `_with_catalog_scope`: it leaves the search's read scopes, so that the wait holds no read view open.
     """
-    from . import foreground_priority, readiness, working_set_runtime
 
-    if warming.status != "warming" or warming.site != "catalog_proof_incomplete":
-        return False
-    seconds = working_set_runtime.first_turn_warm_wait_seconds()
-    if seconds <= 0:
-        return False
-    with foreground_priority.outside_foreground():
-        return readiness.wait("retrieval_catalog", seconds)
+    def __init__(self, holds_back: Callable[[], bool], seconds: float) -> None:
+        super().__init__()
+        self.holds_back = holds_back
+        self.seconds = seconds
+
+
+def _catalogue_still_warming(holds_back: Callable[[], bool], waited: float | None) -> NoReturn:
+    """Refuse a search whose catalogue is still warming, or let it wait first when it has not waited.
+
+    `waited` is None on a search's first read, then the seconds it waited, which the refusal reports. A request
+    without a time budget waits for nothing.
+    """
+    from . import working_set_runtime
+
+    seconds = working_set_runtime.first_turn_warm_wait_seconds() if waited is None else 0.0
+    if seconds > 0:
+        raise _CatalogueStarting(holds_back, seconds)
+    raise RetrievalIndexWarming(
+        site="catalog_proof_incomplete", status="warming",
+        waited_ms=None if waited is None else int(waited * 1000),
+    )
 
 
 def _with_catalog_scope(function):
@@ -1637,15 +1664,18 @@ def _with_catalog_scope(function):
 
     @wraps(function)
     def scoped(vault_root: Path, *args, **kwargs):
-        try:
-            return once(vault_root, *args, **kwargs)
-        except RetrievalIndexWarming as warming:
-            # A search soon after a start waits for the catalogue inside its own time, then reads again.
-            if not _await_warm_catalogue(warming):
-                raise
-        return once(vault_root, *args, **kwargs)
+        from . import working_set_runtime
 
-    def once(vault_root: Path, *args, **kwargs):
+        try:
+            return once(None, vault_root, *args, **kwargs)
+        except _CatalogueStarting as starting:
+            holds_back, seconds = starting.holds_back, starting.seconds
+        # A search soon after a start waits inside its own time, then reads once more. One that may not wait
+        # reads again at once, and its refusal says that it waited for nothing.
+        waited = working_set_runtime.wait_out_start(lambda: not holds_back(), seconds)
+        return once(waited or 0.0, vault_root, *args, **kwargs)
+
+    def once(waited: float | None, vault_root: Path, *args, **kwargs):
         from . import lexstore, readiness, state_paths
         from .vault_store import read as store_read
 
@@ -1679,15 +1709,12 @@ def _with_catalog_scope(function):
             # Initial warm admission precedes catalogue access and repair. A
             # warm that already proved its catalogue reads `unavailable`, not
             # `warming`, and serves the published catalogue below.
-            if (
-                readiness.retrieval_admission()["state"] == "warming"
-                and not readiness.required_warm_finished()
-            ):
+            if _required_warm_open():
                 with _span(
                     values["timings"], "recall_projection", source=find_types.SOURCE_DECLINED
                 ):
                     _set_recall_projection_timing_outcome(values["timings"], "warming")
-                    raise RetrievalIndexWarming(site="catalog_proof_incomplete", status="warming")
+                    _catalogue_still_warming(_required_warm_open, waited)
 
             def select(call_kwargs):
                 pending = _request_pending_coverage(
@@ -1711,12 +1738,10 @@ def _with_catalog_scope(function):
                                 values["timings"], "recall_projection", find_types.SOURCE_DECLINED
                             )
                             lexstore.request_repair(vault_root)
+                            if state != "unavailable":
+                                _catalogue_still_warming(_catalogue_warming, waited)
                             raise RetrievalIndexWarming(
-                                site="catalog_proof_incomplete",
-                                status=(
-                                    "temporarily_unavailable"
-                                    if state == "unavailable" else "warming"
-                                ),
+                                site="catalog_proof_incomplete", status="temporarily_unavailable",
                             )
                     selected_kwargs = dict(
                         call_kwargs, _catalog_admission=admitted, _pending_coverage=pending,

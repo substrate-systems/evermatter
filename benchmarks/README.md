@@ -297,7 +297,7 @@ PYTHONPATH=benchmarks uv run python -m recall_parity reach-stability --private-d
 - Both reach commands report, per arm and over every recall call of the cases file, the no-regression
   gate's inputs: `recall_latency` (client-side p50, p95 and max in milliseconds over successful calls,
   with failed calls counted by kind and given no latency) and `recall_gaps` (the packets with a `missing`
-  entry whose reason is `budget` or `lane_failed`, with their case ids; `lane_truncated` is a cap, not a gap).
+  entry whose reason is `budget`, `lane_failed` or `links_loading`, with their case ids; `lane_truncated` is a cap, not a gap).
 - `reach-stability` selects control cases by ID from two captures of the same cases file. The control
   file can omit the answer keys and select a subset. For each query it reports the share of the base
   arm's served leads that the candidate still serves, both packets' sizes in bytes, both arms' recall

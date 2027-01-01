@@ -1843,13 +1843,6 @@ def task_candidates(
     return ordered, [dict(pair) for pair in dict.fromkeys(tuple(item.items()) for item in missing)], link_targets
 
 
-def _links_loading(vault_root: Path) -> bool:
-    """Whether the graph of links is not read yet because this process is still starting."""
-    from . import epistemic_graph, readiness
-
-    return epistemic_graph.startup_source_proof_pending(vault_root) or readiness.warming_info() is not None
-
-
 def attach_task_links(
     vault_root: Path, candidates: Sequence[dict[str, Any]], *, link_targets: Mapping[str, Any], caller: Any,
     timings: Any = None, target_paths: dict[str, str] | None = None,
@@ -1858,6 +1851,10 @@ def attach_task_links(
 
     `target_paths`, when given, receives each listed link's `target_ref` mapped to its page path.
 
+    The reason is `links_loading` when the graph cannot answer because its own start-up proof is still open, and
+    `lane_failed` for every other lookup that failed. No other part of the start, such as a model that still
+    loads, says anything about the graph.
+
     Links are read only for the leads that projection kept, and only with the time that projection left: a lead
     without its links still serves the turn, but a link lookup that ran first could spend the deadline that
     projection needed and drop every lead. No neighbour page becomes a candidate by itself.
@@ -1865,7 +1862,7 @@ def attach_task_links(
     A link carries `build_why`, not a `why`: the reason reads pages and the allowance serves about one link per
     lead, so the caller builds a link's reason only when it first tries the link (see `context_task._reasoned`).
     """
-    from . import find_types
+    from . import epistemic_graph, find_types
 
     def timed(build: Callable[[], str]) -> Callable[[], str]:
         def run() -> str:
@@ -1880,6 +1877,7 @@ def attach_task_links(
         return ["budget"]
     unread: set[str] = set()
     truncated: set[str] = set()
+    loading = False
     try:
         with find_types.timing_span(timings, "working_set.task_context_links"):
             links = read_connections(
@@ -1887,11 +1885,13 @@ def attach_task_links(
                 by_path=link_targets, visible=caller.visible, per_seed=TASK_LINKS_PER_CANDIDATE,
                 defer_why=True, purpose=caller.purpose, unread=unread, truncated=truncated,
             )
+        loading = (links is None and epistemic_graph.graph_enabled()
+                   and epistemic_graph.startup_source_proof_pending(vault_root))
     except Exception:  # noqa: BLE001 - an unavailable graph does not discard independent recall
         log.debug("task-context links unavailable", exc_info=True)
         links = None
     if links is None:
-        return ["links_loading" if _links_loading(vault_root) else "lane_failed"]
+        return ["links_loading" if loading else "lane_failed"]
     for candidate in candidates:
         listed, omitted = links.get(candidate["source_ref"], ((), 0))
         if target_paths is not None:

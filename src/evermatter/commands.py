@@ -8906,7 +8906,7 @@ def _lost_a_section(node: Any) -> bool:
     if isinstance(node, Mapping):
         if (
             node.get("state") == "unavailable"
-            or node.get("reason") in ("unavailable", "lane_failed")
+            or node.get("reason") in ("unavailable", "lane_failed", "links_loading")
             or node.get("state_available") is False
         ):
             return True

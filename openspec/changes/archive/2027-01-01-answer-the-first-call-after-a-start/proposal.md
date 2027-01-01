@@ -6,7 +6,8 @@ Soon after a server starts, the first recall answers that it searched nothing, t
 
 - A recall with a time budget waits inside it for the first build of the activation index and of the context catalogue.
 - A search with a time budget waits inside it for a retrieval catalogue that is still warming, then reads once more.
-- Links that are not loaded during start-up are reported as loading, not as a failed read.
+- Only some of the request workers may wait this way, so calls that need no warm-up are still served.
+- Links that the graph's start-up proof holds back are reported as loading, not as a failed read.
 
 ## Capabilities
 
@@ -17,4 +18,4 @@ Soon after a server starts, the first recall answers that it searched nothing, t
 
 ## Impact
 
-A first call after a start can take longer, never longer than the wait its own budget allows, and answers where it returned nothing. Calls without a budget, and a warm process, behave as before.
+A first call after a start can take longer, never longer than the wait its own budget allows, and answers where it returned nothing if the start ends within that wait. Calls without a budget, and a warm process, behave as before.

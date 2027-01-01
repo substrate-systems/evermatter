@@ -55,8 +55,10 @@ never be read by ordinary recall lanes, and SHALL never be treated as canonical 
 #### Scenario: Missing index is built or reported, never faked
 - **WHEN** `activate_context` is called and no index exists for the vault
 - **THEN** the unmanaged runtime builds it inline within the request budget, while a
-  managed runtime schedules a single-flight background build and returns a packet with
-  `abstained: true` and `abstention.reason = "index_warming"` for that request only
+  managed runtime schedules a single-flight background build, waits for it within the
+  request's warm-up allowance unless too many reads already wait and, when it has not
+  landed, returns a packet with `abstained: true` and
+  `abstention.reason = "index_warming"` for that request only
 
 #### Scenario: Structured items stay out of recall
 - **WHEN** a Planning item or Records item exists in the vault
@@ -2061,3 +2063,19 @@ When a `task_context` lead is a collection manifest that declares `capture.metho
 #### Scenario: A failure on the method page costs only the method
 - **WHEN** projecting the declared page fails transiently
 - **THEN** the packet is served with its leads and without the method
+
+### Requirement: Links Still Loading Are Not A Failed Read
+
+While the graph of links cannot answer because its own start-up proof is pending, a recall SHALL report the missing reason `links_loading`, and say that links between notes are still loading without calling the search incomplete. Its `positions` block SHALL report `partial` with the same reason, because a page that only a link names was not read. Every other failed link lookup SHALL stay a failed read, whatever else the process still loads.
+
+#### Scenario: First recall before the graph is proven
+
+- **WHEN** a recall reaches a lead while the start-up proof of the graph is pending
+- **THEN** the reply serves what it found and says that links between notes are still loading
+- **AND** it does not say that part of memory could not be read
+- **AND** its `positions` block reports `partial` with the reason `links_loading`, never `empty`
+
+#### Scenario: A graph that fails while optional models load
+
+- **WHEN** the lookup of a lead's links fails, the graph's start-up proof is not pending and an optional model still loads
+- **THEN** the recall reports the missing reason `lane_failed` and says that part of memory could not be read

@@ -473,6 +473,22 @@ def test_a_turn_whose_link_lookup_failed_reports_the_positions_it_read_as_partia
     assert packet["positions"] == {"state": "partial", "items": [], "overflow_refs": [], "omitted": 0, "reason": "lane_failed"}
 
 
+def test_a_turn_whose_links_are_still_loading_reports_the_positions_it_read_as_partial(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While the graph waits for its start-up proof, the linked page that holds the position is not read. The block
+    said `empty`, as if the pages the turn reaches held no position."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    _lead_linking_to_a_long_page(vault, "- [preference] I prefer a slow cool below 600 degrees for celadon (2026-03-02) ^slow-cool\n")
+    _ready(vault)
+    epistemic_graph.require_startup_source_proof(vault)
+
+    packet = _activate(vault, turn=TURN, max_chars=8000)
+
+    assert {"role": "task_context", "reason": "links_loading"} in packet["task_context"]["missing"]
+    assert packet["positions"] == {"state": "partial", "items": [], "overflow_refs": [], "omitted": 0, "reason": "links_loading"}
+
+
 def test_a_turn_whose_link_reasons_could_not_be_read_reports_the_positions_it_read_as_partial(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

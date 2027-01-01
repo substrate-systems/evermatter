@@ -366,6 +366,59 @@ def first_turn_warm_wait_seconds() -> float:
     return max(0.0, min(FIRST_TURN_WARM_WAIT_SECONDS, budget.seconds / 4, budget.remaining() / 2))
 
 
+_START_WAITERS_LOCK = threading.Lock()
+_start_waiters = 0
+_START_POLL_SECONDS = 0.05
+
+
+def _start_waiter_cap() -> int:
+    """How many requests may park in `wait_out_start` at once: half of what parked saves may hold.
+
+    Each parked request holds one of the process's sync workers, and saves that wait already hold up to half of
+    them (`writer_lease._capture_waiter_cap`). Reads count on their own, so a waiting read never takes the place of
+    a save, and both together leave a quarter of the workers for calls that need no warm-up. With fewer than four
+    workers no read waits.
+    """
+    from . import writer_lease
+
+    return writer_lease._capture_waiter_cap() // 2  # noqa: SLF001 - the two caps share one pool
+
+
+def wait_out_start(
+    over: Callable[[], bool], seconds: float, *, begin: Callable[[], None] | None = None,
+) -> float | None:
+    """Park this read until `over()`, at most `seconds`, and return the seconds it waited.
+
+    None means that it may not park and has to answer with what there is: it has no time to wait, it holds a
+    boundary that other requests need, or `_start_waiter_cap()` reads already wait. `begin` runs once, after the
+    read has its place and before it waits.
+    """
+    global _start_waiters
+    if seconds <= 0 or foreground_priority._holds_a_boundary():  # noqa: SLF001 - a writer may queue on it
+        return None
+    cap = _start_waiter_cap()
+    with _START_WAITERS_LOCK:
+        if _start_waiters >= cap:
+            return None
+        _start_waiters += 1
+    started = time.monotonic()
+    try:
+        if begin is not None:
+            begin()
+        # What this read waits for is its own work, so that work does not yield to it.
+        with foreground_priority.outside_foreground():
+            while not over():
+                left = started + seconds - time.monotonic()
+                if left <= 0:
+                    break
+                # Polled, not one long wait: a start can end without the event that a single wait would watch.
+                time.sleep(min(left, _START_POLL_SECONDS))
+    finally:
+        with _START_WAITERS_LOCK:
+            _start_waiters -= 1
+    return time.monotonic() - started
+
+
 def background_build_state(vault_root: Path) -> dict[str, object]:
     """The state of the build in a vault's background slot, for a warming diagnostic."""
     return _BUILD_RECORD.state(Path(vault_root).absolute(), ready=False)
@@ -3386,26 +3439,25 @@ def build_and_wait(root: Path, schedule: Callable[[], None], ready: Callable[[],
 
     A request holds its index refreshes back so that no build rewrites what it reads. An empty sidecar gives it
     nothing to read, and a build held back would leave its first recall with no answer, so a request that waits
-    dispatches this one at once.
+    dispatches this one at once. A request that may not wait (`wait_out_start`) only schedules the build.
     """
-    if seconds <= 0:
+
+    def dispatch() -> None:
+        held = _DEFERRED_BUILDS.set(None)
+        try:
+            schedule()
+        finally:
+            _DEFERRED_BUILDS.reset(held)
+
+    def over() -> bool:
+        if ready():
+            return True
+        with _CACHE_LOCK:
+            return Path(root).absolute() not in _BUILDS  # the build ended, landed or not
+
+    if wait_out_start(over, seconds, begin=dispatch) is None:
         schedule()
         return False
-    held = _DEFERRED_BUILDS.set(None)
-    try:
-        schedule()
-    finally:
-        _DEFERRED_BUILDS.reset(held)
-    deadline = time.monotonic() + seconds
-    # The build is this request's own work, so it does not yield to it.
-    with foreground_priority.outside_foreground():
-        while time.monotonic() < deadline:
-            if ready():
-                return True
-            with _CACHE_LOCK:
-                if Path(root).absolute() not in _BUILDS:
-                    break
-            time.sleep(0.05)
     return ready()
 
 
