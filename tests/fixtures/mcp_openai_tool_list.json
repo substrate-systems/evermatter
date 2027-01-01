@@ -1654,7 +1654,7 @@
     },
     "cancel_uploads": {
       "title": "Cancel waiting uploads",
-      "description": "Drop files that you sent in this session and that were never saved.",
+      "description": "Drop files that you sent in this session and that were never saved, or end an unused upload and its link.",
       "inputSchema": {
         "properties": {
           "uploads": {
@@ -1664,7 +1664,7 @@
             "maxItems": 16,
             "minItems": 1,
             "type": "array",
-            "description": "Values that upload_files returned."
+            "description": "Values that upload_files returned, or an upload's status name."
           },
           "detail": {
             "enum": [

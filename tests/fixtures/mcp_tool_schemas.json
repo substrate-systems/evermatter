@@ -224,11 +224,11 @@
     }
   },
   "cancel_uploads": {
-    "description": "Delete waiting files you sent in this session that were never saved. Saved files stay. The reply gives an outcome for each.",
+    "description": "Delete waiting files you sent in this session, or end an unused upload and its link. Saved files stay. Each gets an outcome.",
     "inputSchema": {
       "properties": {
         "uploads": {
-          "description": "The upload values that upload_files returned for files still waiting.",
+          "description": "Values that upload_files returned, or an upload's `status` name.",
           "items": {
             "type": "string"
           },

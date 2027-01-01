@@ -35,7 +35,7 @@ Most Evermatter tools only read your memory. These tools change something in you
 - `save_episode` (Save episode): Save a recap of this conversation: what was worked on, decided, left open or said.
 - `upload_files` (Upload files): Send files, or an archive to import, into your memory; can send data to or fetch data from outside your memory.
 - `download_files` (Download files): Get the original files of pages back.
-- `cancel_uploads` (Cancel waiting uploads): Drop files that you sent in this session and that were never saved; can overwrite, supersede or delete content.
+- `cancel_uploads` (Cancel waiting uploads): Drop files that you sent in this session and that were never saved, or end an unused upload and its link; can overwrite, supersede or delete content.
 - `add_record` (Add record): Add one row to a collection: something that happened or is tracked, such as a purchase.
 - `edit_record` (Edit record): Change columns of one row; can overwrite, supersede or delete content.
 - `add_plan_item` (Add plan item): Add a task, goal or commitment to a plan.

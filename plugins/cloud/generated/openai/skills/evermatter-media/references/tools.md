@@ -103,6 +103,8 @@ send it. Pass a file that the app holds in `files`, and a text file that you rea
    device that has the file, and pick the file there. The link takes one file, and it works for a limited time.
 3. When the person says that the file is sent, do the reply's `status` step. The file is kept only when that
    step reads `saved`. When its answer holds `next`, do that step too: a picture's meaning is part of the save.
+4. When the person wants the link to stop working and no file came by it, call
+   `cancel_uploads(uploads=["<the reply's status name>"])`.
 
 When the reply holds a `home_url` and no `page`, no upload was opened. Give the person that Home page: they choose
 "Add files" there, and the file is kept only when the filing reads `done`. A file that is

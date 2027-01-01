@@ -35,6 +35,11 @@ def test_the_reference_that_server_replies_name_says_how_a_file_is_kept_without_
                   "with the handle in `files`", 'observe_transfer(action="import_handoff")', "`home_url`", "`browser`"):
         assert route in text
     assert "not kept yet" in text and "nothing was kept" in text and "Never pass `upload={path}`" in text
+    # The person can send what the assistant cannot, so the link comes first and Home where a reply has no link.
+    link, home = (text.index(f"## Give the person {way}") for way in ("a link", "the Home link"))
+    assert link < home and "`upload={}`" in text[link:home] and "reply's `page` link" in text[link:home]
+    assert "reads `saved`" in text[link:home] and "When the reply holds no `page`" in text[link:home]
+    assert "`cancel_uploads(uploads=" in text[link:home] and "releases only a file that already arrived" not in text
     # The gateway puts the Home link in the browser route; `open_import` holds an import that is not finished.
     assert "link in `open_import`" not in text + flat("references/importing.md")
     assert not any(upload_block.holds_block(path.read_text(encoding="utf-8")) for path in EDITION.rglob("*.md"))
@@ -70,6 +75,16 @@ def test_a_stored_file_comes_back_by_its_link_and_the_replys_fetch_values_are_ne
 def test_every_place_that_names_a_file_with_no_handle_leads_to_that_reference(name: str) -> None:
     # Each of these places sent the reader to an uploader that this edition no longer has.
     assert re.search(r"\]\([\w./-]*upload-block\.md\)", flat(name))
+
+
+def test_no_skill_says_that_a_send_without_a_destination_saves_on_arrival() -> None:
+    # `upload_files` keeps a small Source only after a second call, so a skill that named it alone promised too much.
+    for name in ("capture", "ingest", "media"):
+        text = (ROOT / f"src/evermatter/_scaffold/_Schema/workflow-skills/evermatter-{name}/SKILL.md").read_text(
+            encoding="utf-8")
+        assert "`upload={}`" in text and "upload_files" not in text and "on arrival" not in text
+    assert "with an empty `upload`" in flat("references/tools.md")
+    assert "upload={})` and give the user its `page` link" in flat("SKILL.md")
 
 
 def planted(package: Path, name: str, content: str | bytes) -> Path:
@@ -247,7 +262,7 @@ def test_the_readme_tells_what_the_plugin_runs_reads_and_sends() -> None:
     assert {path.suffix for path in EDITION.rglob("*") if path.is_file()} == {".md", ".json", ".yaml", ".png", ""}
     # With silent saving on, the skills keep a file without being asked, so the readme may not say "only when you ask".
     assert "without being asked" in runs
-    assert "not kept yet" in runs and "Evermatter Home page" in runs
+    assert "not kept yet" in runs and "Evermatter Home page" in runs and "a page where you pick the file" in runs
     for gone in ("upload that the connection opens", "upload script", "/plugin "):
         assert gone not in readme
     assert "only through that admitted MCP connection" in readme

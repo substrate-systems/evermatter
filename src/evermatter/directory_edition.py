@@ -3,9 +3,9 @@
 Claude's plugin directory accepts scripts only from Verified organizations. It also refuses a plugin that installs a
 package, or that reads a credential which it could send away. So this edition ships text alone: no script, no shell
 command, no environment variable and no upload ticket or key to use. An assistant with this edition keeps text in the
-call itself and an attached file through its handle. The person adds every other file on their Home page. The edition
-also leaves out what only a personal server, a hook or the local command line can do, because it connects to
-Evermatter Cloud alone.
+call itself and an attached file through its handle. The person sends every other file: on the page of a link that the
+save's reply gives, or on their Home page. The edition also leaves out what only a personal server, a hook or the local
+command line can do, because it connects to Evermatter Cloud alone.
 
 The directory's policy also bars a plugin that pulls its behavioural instructions from elsewhere. The rules ship in this
 edition's skills, so it drops the scaffold's fallback that reads them from the server, and says what the server's
@@ -123,16 +123,31 @@ Take the first route that fits the file.
 2. **A file that the client gave you a handle for.** Call `save_source` or `save_evidence` with the handle in `files`,
    up to eight in one call. On Evermatter Cloud, `upload_files` takes no handle.
 3. **Every other file**: a binary file with no handle, a file on a disk, or text that is too long for a call. You
-   cannot send it. The person adds it on their Evermatter Home page, as the next section says.
+   cannot send it, but the person can, by a link as the next section says.
 
-Never pass `upload={path}`, and never call `upload_files`. Both only open an upload for an uploader that this plugin
-does not have. Never encode a file as text to get round this.
+Never pass `upload={path}`, and never call `upload_files`. Both open an upload for an uploader that this plugin does
+not have. Never encode a file as text to get round this.
+
+## Give the person a link
+
+1. Make the link now, in the same turn: a link that you only offer keeps nothing. Call `save_source` or
+   `save_evidence` with an empty `upload`, written `upload={}`, and the save's usual arguments.
+2. In the same answer, give the person the reply's `page` link and say that the file is not kept yet. They open it on
+   the device that has the file, and pick the file there. The link takes one file, and it works for a limited time.
+3. When the person says that the file is sent, do the reply's `status` step. The file is kept only when that step
+   reads `saved`. When its answer holds `next`, do that step too.
+4. When the person wants the link to stop working and no file came by it, call
+   `cancel_uploads(uploads=["<the reply's status name>"])`.
+
+When the reply holds no `page`, no upload was opened. Then, and for a file that the link's page finds too large, give
+the person the Home link.
 
 ## Give the person the Home link
 
 1. Say plainly that the file is not kept yet, and that this plugin cannot send it.
-2. Call `observe_transfer(action="import_handoff")`. In `routes`, take the `home_url` of the entry whose `kind` is
-   `browser`. Skip the `cli` entry: it needs a program that this plugin does not ship.
+2. Take the `home_url` of the save's reply. Without one, call `observe_transfer(action="import_handoff")`. In
+   `routes`, take the `home_url` of the entry whose `kind` is `browser`. Skip the `cli` entry: it needs a program that
+   this plugin does not ship.
 3. Give the person that link. It opens their
    """ + file_routes.ON_HOME + """ the file.
 4. When they say that they added it, follow [importing](importing.md) from step 2 of its flow. Say that the file is
@@ -142,12 +157,12 @@ If the call fails, say that the file is not kept, and that the person can add it
 
 ## A reply that carries `send` values
 
-A reply with `send` values means that an upload was opened and nothing was kept.
+A reply with `send` values means that an upload was opened for an uploader, and nothing was kept.
 
 1. Do not say that the file is saved.
 2. Do not use the values, show them or write an uploader for them.
-3. Keep the file by a route of "Keep a file" above.
-4. Leave the open upload alone. It ends by itself. `cancel_uploads` releases only a file that already arrived.
+3. When the reply also holds a `page` link, give the person that one and make no second call. Else keep the file by a
+   route of "Keep a file" above, and leave the open upload alone: it ends by itself.
 """
 _NO_HANDLE = """## Keep a file that has no file handle
 
@@ -157,11 +172,13 @@ This plugin cannot send a file from a disk. It has no upload block and runs no c
 `upload={path}`, and never call `upload_files`. [The upload-block reference](upload-block.md) says what to do instead:
 
 - Send a text file or your own report as text, whole and unchanged.
-- For any other file, say that it is not kept yet and give the person their Home link. They add it there.
+- For any other file, call `save_source` or `save_evidence` with an empty `upload`. In the same answer, give the person
+  the reply's `page` link and say that the file is not kept yet. They pick the file there.
+- When the reply holds no `page` link, give the person their Home link. They add the file there.
 - When a reply carries `send` values, nothing was kept.
 
 A chat app often sends a re-encoded copy of a photo without its camera metadata. When the capture time or place
-matters, ask the person to add the original file on their Home page.
+matters, give the person a link for the original file.
 
 """
 _NO_SESSIONS = """## Authorization sessions
@@ -227,8 +244,9 @@ WHAT_RUNS = """## What runs, reads and sends
   that your client attaches to a save. It goes because you ask, or, while silent saving is on in your Evermatter
   settings, without being asked: a receipt that you share, for example, or a report that it writes for you.
 - **Does not send:** a file that your client cannot attach. The assistant tells you that the file is not kept yet, and
-  gives you the link to your Evermatter Home page, where you add it yourself. The tools below that open an upload serve
-  other Evermatter editions. One of those, on the project's GitHub page, can send such a file itself.
+  gives you a link to a page where you pick the file and send it yourself, or the link to your Evermatter Home page,
+  where you add it. `upload_files` in the list below serves other Evermatter editions. One of those, on the project's
+  GitHub page, can send such a file itself.
 - **Writes:** nothing on your machine by itself. The assistant can keep working notes in your client's own files.
 
 """
@@ -271,10 +289,10 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
          "Write, change, move or delete an owner skill only when"),
         (r"With no file handle, call\n`save_evidence\(scope=\.\.\., category=\.\.\., upload=\{\}\)` and give the user its "
          r"`page` link\.",
-         "With no file handle, this\nplugin cannot send the file: [upload block](references/upload-block.md) says how it is "
-         "kept."),
+         "With no file handle, call\n`save_evidence(scope=..., category=..., upload={})` and give the user its `page` "
+         "link. Where the reply has\nnone, [upload block](references/upload-block.md) says how the file is kept."),
         (r"`save_evidence`, `upload_files`, `cancel_uploads`, `download_files`,",
-         "`save_evidence`, `observe_transfer`, `download_files`,"),
+         "`save_evidence`, `observe_transfer`, `cancel_uploads`, `download_files`,"),
         (r"\[upload block\]\(references/upload-block\.md\) to send a file;",
          "[upload block](references/upload-block.md) for a file with no file handle;"),
         # Only a hook reports a checkpoint controller, and this edition ships none.
@@ -399,8 +417,8 @@ _WORKFLOW_REWRITES = (
 _SINGLE_REWRITES = {
     "evermatter-media": (
         (r"If `read_instructions` says this client's tool list", "If a server reply says this client's tool list"),
-        (r"for proof; `upload_files` when you hold no file handle\.",
-         "for proof. With no file handle, follow [the upload-block reference](../evermatter/references/upload-block.md)."),
+        (r"With no file handle, use `upload=\{path\}` or `upload=\{\}` in place of `files` \(\[tools\]\([^)]*\)\)\.",
+         "With no file handle, follow [the upload-block reference](../evermatter/references/upload-block.md)."),
         # Evermatter Cloud lists no tool that searches videos.
         (r" Also when they ask, with no link, what a video, a channel .*? does not answer\.", ""),
         (r", or asks what public videos say about a subject\.", "."),
@@ -409,11 +427,12 @@ _SINGLE_REWRITES = {
     "evermatter-capture": (
         (r"For a goal you offer as a profile line, follow the timing in the profiles block before saving automatically\.",
          _GOAL_TIMING),
-        (r"in the turn it arrives, or `upload_files\(lane=\"evidence\", \.\.\.\)` when you hold no file handle, and put",
+        (r"in the turn it arrives, with `upload=\{path\}` or `upload=\{\}` in place of `files` when you hold no file handle "
+         r"\(\[tools\]\([^)]*\)\), and put",
          "in the turn it arrives, or [the route for a file with no handle](../evermatter/references/upload-block.md), and put"),
     ),
     "evermatter-ingest": (
-        (r"With no file handle, `upload_files\(lane=\"source\", \.\.\.\)` sends the bytes and saves them on arrival\. Never "
+        (r"With no file handle, use `upload=\{path\}` or `upload=\{\}` on the same save \(\[tools\]\([^)]*\)\)\. Never "
          r"retype a file\.",
          "With no file handle, follow [the upload-block reference](../evermatter/references/upload-block.md). Never shorten "
          "or reword a file's text."),
