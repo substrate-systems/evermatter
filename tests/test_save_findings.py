@@ -30,12 +30,11 @@ from test_save_audit import (  # noqa: F401
     room,
     spoil,
 )
-from test_save_audit_asked import FIRST, HEMP, KEPT, LINES, NOTE, SWAP, key_of, page, short_named
+from test_save_audit_asked import FIRST, HEMP, KEPT, LINES, NOTE, key_of, page, short_named
 from test_save_audit_scopes import passed
 from test_save_check import _history, checked, edited, switched_on  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
-from test_write_intake_notice import _login, signed_logins  # noqa: F401
 
 from evermatter import (
     compiled_history,
@@ -52,7 +51,6 @@ from evermatter import (
 )
 from evermatter import vault as vault_module
 from evermatter.collection_store import preview, runtime
-from evermatter.governance import lifecycle
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.vault_store import read, write
 
@@ -491,12 +489,14 @@ def test_a_long_request_is_read_with_the_tool_of_the_assistant_first(stored, wri
         assert ("confirm_url" in prepared) is (missing is None) and ("command" in prepared) is (missing is not None)
 
 
-def _no_finding(root, writer) -> str:  # noqa: F811
-    """A wrong new page whose finding was lost with the record, so that only what was asked is kept."""
-    token = _new(root, writer)[0]
-    checked(root)
-    save_check._write(root, save_check._read(root) | {"found": []})
-    return token
+def test_the_status_promises_no_assistant_while_the_vault_has_a_rule(stored, writer):  # noqa: F811
+    """Catches an owner whom the status sends to an assistant that may not read the save, or give a link for it."""
+    token, path = edited(stored, writer, lines=(FIRST, HEMP))
+    assert "Your assistant shows that" in checked(stored)["summary"]
+    _shut(stored, "Private")
+    under_a_rule = save_check.status(stored)["summary"]
+    assert "No assistant shows them" in under_a_rule and "confirm it at the link" not in under_a_rule
+    assert all(each in under_a_rule for each in (token, path, "`evermatter save-core request`", "`evermatter save-core seen`"))
 
 
 def _pageless(cls, save=_new):
@@ -512,37 +512,6 @@ def _pageless(cls, save=_new):
         save_check._write(root, record | {"found": [kept | {"beside": []}], "stuck": stuck, "ran_out": ["1" * 32, "2" * 32, *stuck]})
         return token
     return leave_it
-
-
-def _titled_row(root, writer) -> tuple[str, str]:  # noqa: F811
-    """A wrong save of a row whose request names the collection by its title."""
-    token, reference, _step = _row(root, writer)
-    journal = save_audit.journals_of(root) / f"{token}.jsonl"
-    journal.write_text(journal.read_text("utf-8").replace(json.dumps(MOORINGS), json.dumps("Work")), "utf-8")
-    return token, reference
-
-
-def _another_page(root, writer) -> str:  # noqa: F811
-    """A save that changed a page of an open folder, although its request names a page of a closed one."""
-    closed = "Knowledge Base/Closed/Heron.md"
-    commit(writer, "create_note", closed, page(LINES, KEPT.format(identity=short_named(40))))
-    token, _path = edited(root, writer, lines=(FIRST, HEMP), args=SWAP | {"note": closed})
-    checked(root)
-    return token
-
-
-def _unknown_page(root, writer) -> str:  # noqa: F811
-    """A save whose outcome in the store cannot be read, and whose finding names no page."""
-    token = _pageless(save_check.CHECK_FAILED)(root, writer)
-    spoil(writer, ("UPDATE store_meta SET value = '{' WHERE key = ?", (save_settle.RESULT + token,)))
-    return token
-
-
-def _unread_record(root, writer) -> str:  # noqa: F811
-    token = _changed(root, writer)[0]
-    checked(root)
-    save_check._record_path(root).write_text("{", "utf-8")
-    return token
 
 
 def _answers(root, token: str, who=WHO) -> list[object]:
@@ -561,84 +530,8 @@ def _answers(root, token: str, who=WHO) -> list[object]:
     return said
 
 
-CLOSED = {
-    "check failed": (_pageless(save_check.CHECK_FAILED), "Notes"),
-    "check ran out": (_pageless(save_check.CHECK_RAN_OUT), "Notes"),
-    "the hold": (_pageless(save_check.CHECKS_HOLD), "Notes"),
-    "no finding": (_no_finding, "Notes"),
-    "an earlier text": (_pageless(save_check.CHECK_FAILED, _changed), "Notes"),
-    "another page": (_another_page, "Closed"),
-    "an unknown page": (_unknown_page, "Closed"),
-    "an unread record": (_unread_record, "Notes"),
-    "a row": (_pageless(save_check.CHECK_FAILED, _row), "Records"),
-    "a row by its title": (_pageless(save_check.CHECK_FAILED, _titled_row), "Records"),
-}
-
-
-@pytest.mark.parametrize("case", CLOSED)
-def test_a_save_of_a_page_that_a_rule_closes_answers_as_one_that_is_not_there(stored, writer, case):  # noqa: F811
-    """Catches a finding that names no page, so that nothing compares its save with the rule that closes the page, and the whole
-    text of that page is read out in a chat."""
-    leave_it, closed = CLOSED[case]
-    token = leave_it(stored, writer)
-    assert isinstance(_answers(stored, token)[0], dict)
-    save_findings._file(stored, "checks-asked").unlink(missing_ok=True)
-    (stored / "Knowledge Base" / "_access.yaml").write_text(f"excluded:\n  - {closed}\n", encoding="utf-8")
-    assert _answers(stored, token) == _answers(stored, "0" * 32)
-    assert not save_findings._file(stored, "checks-asked").exists()
-
-
-@pytest.mark.parametrize("case", [case for case in CLOSED if case not in ("another page", "an unknown page", "an unread record")])
-def test_a_rule_for_another_folder_hides_no_save_from_its_owner(stored, writer, case):  # noqa: F811
-    """Catches an owner who can read and close nothing from a chat any more, because one folder of the vault is closed."""
-    token = CLOSED[case][0](stored, writer)
-    (stored / "Knowledge Base" / "_access.yaml").write_text("excluded:\n  - Private\n", encoding="utf-8")
-    shown, prepared = _answers(stored, token)
-    assert shown["stored_text"]["request"] and prepared["prepared"]["confirm_url"]
-
-
-@pytest.mark.parametrize(("save", "closed"), [
-    (_changed, "Notes"), (_pageless(save_check.CHECK_FAILED), "Notes"), (_another_page, "Closed"), (_row, "Records"),
-    (_changed, "Private"), (_row, "Private"),
-], ids=["a page", "a finding without a page", "another page", "a row", "a page and a rule elsewhere", "a row and a rule elsewhere"])
-def test_the_notice_names_nothing_that_a_rule_closes(stored, writer, monkeypatch, save, closed):  # noqa: F811
-    """Catches a reply that names a page of a closed folder, or quotes what its save was asked for, where the reading of that save
-    answers nothing, and a notice that looks up pages on every reply."""
-    from evermatter import save_findings_review
-
-    looked, sees = [], save_findings_review._sees
-    monkeypatch.setattr(save_findings_review, "_sees", lambda *args: looked.append(args[2].token) or sees(*args))
-    left = save(stored, writer)
-    token = left if isinstance(left, str) else left[0]
-    checked(stored)
-    asked = json.dumps(save_findings.request(stored, token)["request"], ensure_ascii=False)
-
-    open_line, = save_findings.said(stored, WHO).lines
-    assert asked in open_line and looked == []  # no rule, no look-up
-
-    def tell(**form) -> save_findings.Said:
-        monkeypatch.setattr(save_findings, "_told", {})
-        save_findings._file(stored, save_findings.TOLD_STEM).unlink(missing_ok=True)
-        return save_findings.said(stored, WHO, **form)
-
-    (stored / "Knowledge Base" / "_access.yaml").write_text(f"excluded:\n  - {closed}\n", encoding="utf-8")
-    if closed == "Private":
-        assert tell().lines == (open_line,) and looked == [token]
-        assert save_findings.said(stored, WHO) == ((), ()) and looked == [token]  # nothing is due, so nothing is looked up
-        return
-    told = tell()
-    line, = told.lines
-    assert told.without_names == told.lines and "cannot vouch for 1 of its saves" in line and "`evermatter status`" in line
-    assert "Knowledge Base" not in line and "Moorings" not in line and token not in line and asked not in line
-    assert save_findings.said(stored, WHO) == save_findings.said(stored, WHO, brief=True) == ((), ())
-    assert tell(brief=True).lines == (line,)
-    # Each form was looked up once, however many replies came.
-    assert looked == [token] * 2
-
-
 #: What another page has that lies where the page of a wrong save was.
 OTHER = page(("The other page.",), KEPT.format(identity=short_named(50)))
-SHUT, OPEN = "Knowledge Base/Closed/Bell zero.md", "Knowledge Base/Notes/Bells/Bell zero.md"
 
 
 def _later(writer, *, by_hand: bool = False, **change) -> None:  # noqa: F811
@@ -656,11 +549,6 @@ def _puts(writer, path: str, body: bytes = OTHER, *, by_hand: bool = False) -> N
     _later(writer, puts=(write.PagePut(path, body),), by_hand=by_hand)
 
 
-def _erased(_root, writer, path, monkeypatch) -> None:  # noqa: F811
-    _later(writer, deletes=(write.PageDelete(path),))
-    monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda _root: frozenset({path}))
-
-
 def _swapped(root, writer, path, place) -> None:  # noqa: F811
     """A person's own editor puts the page to another place and writes another one over it, which no move tells."""
     with read.snapshot(root) as view:
@@ -669,28 +557,9 @@ def _swapped(root, writer, path, place) -> None:  # noqa: F811
     _puts(writer, path, by_hand=True)
 
 
-#: How the page of a save leaves its place for one that its owner's assistant may not read, or for none.
-LEFT = {
-    "closed": lambda _root, store, path, _patch: _moves(store, path, SHUT),
-    "closed by hand": lambda _root, store, path, _patch: _moves(store, path, SHUT, by_hand=True),
-    "closed over an open folder": lambda _root, store, path, _patch: _moves(store, path, OPEN, SHUT),
-    "swapped by hand": lambda root, store, path, _patch: _swapped(root, store, path, SHUT),
-    "deleted": lambda _root, store, path, _patch: _later(store, deletes=(write.PageDelete(path),)),
-    "erased": _erased,
-}
-
-
-def _aside(root, writer) -> str:  # noqa: F811
-    """A save that changed another page than the one that its request names."""
-    commit(writer, "create_note", HERON, page(LINES, KEPT.format(identity=short_named(40))))
-    return edited(root, writer, lines=(FIRST, HEMP), args=SWAP | {"note": HERON})[0]
-
-
-BELL, HERON = "Knowledge Base/Notes/Bell 0.md", "Knowledge Base/Notes/Heron.md"
-#: Each a save and the page that it is about: a changed page, a new one, one of a finding that names no page, and the page that the
-#: request names where the save changed another one.
-SAVES = {"changed": (_changed, BELL), "new": (_new, GAMMA), "no page named": (_pageless(save_check.CHECK_FAILED, _changed), BELL),
-         "asked for another": (_aside, HERON)}
+BELL, OPEN = "Knowledge Base/Notes/Bell 0.md", "Knowledge Base/Notes/Bells/Bell zero.md"
+#: Each a save and the page that it is about: a changed page, a new one, and one of a finding that names no page.
+SAVES = {"changed": (_changed, BELL), "new": (_new, GAMMA), "no page named": (_pageless(save_check.CHECK_FAILED, _changed), BELL)}
 
 
 def _made(root, writer, save: str) -> tuple[str, str]:  # noqa: F811
@@ -712,33 +581,7 @@ def _at_the_page(root, link: str) -> dict:
         return save_findings_review.preview(root, parse_qs(urlsplit(link).query)["link"][0], details=True)["finding"]
 
 
-@pytest.mark.parametrize(("save", "left"), [*(("changed", left) for left in LEFT), *((save, "closed") for save in SAVES if save != "changed")])
-def test_another_page_at_the_old_place_opens_no_save_of_a_page_that_left(stored, writer, monkeypatch, left, save):  # noqa: F811
-    """Catches a save that is judged by its page's old path: that page lies in a closed folder now or is gone, a new one took its
-    place, and a chat, a notice or the page of a link shows the whole text of the first one."""
-    from evermatter import commands
-    from evermatter.cli_ops import OpError
-
-    token, path = _made(stored, writer, save)
-    link = _answers(stored, token)[1]["prepared"]["confirm_url"]
-    LEFT[left](stored, writer, path, monkeypatch)
-    if left != "swapped by hand":
-        _puts(writer, path)
-    _shut(stored, "Closed")
-
-    with pytest.raises(OpError) as refused:
-        _at_the_page(stored, link)
-    save_findings._file(stored, "checks-asked").unlink()
-    line, = save_findings.said(stored, WHO).lines
-    with request_scope(WHO):
-        listed = commands.op_review_memory(stored, mode="queued-write")
-    assert _answers(stored, token) == _answers(stored, "0" * 32)
-    assert "cannot vouch for 1 of its saves" in line
-    for told in (line, repr(listed), str(refused.value), refused.value.remediation):
-        assert path not in told and token not in told and FIRST not in told and "revert" not in told
-
-
-#: How a page gets a new name in folders that are open to its owner's assistant.
+#: How a page gets a new name.
 RENAMED = {
     "renamed": lambda _root, store, path: _moves(store, path, OPEN),
     "renamed by hand": lambda _root, store, path: _moves(store, path, OPEN, by_hand=True),
@@ -747,11 +590,11 @@ RENAMED = {
 }
 
 
-@pytest.mark.parametrize(("save", "renamed", "rule"), [
-    ("changed", "renamed", "Closed"), ("changed", "renamed by hand", None), ("changed", "swapped by hand", "Closed"),
-    ("new", "renamed twice", "Closed"), ("no page named", "renamed", None),
+@pytest.mark.parametrize(("save", "renamed"), [
+    ("changed", "renamed"), ("changed", "renamed by hand"), ("changed", "swapped by hand"), ("new", "renamed twice"),
+    ("no page named", "renamed"),
 ])
-def test_a_renamed_page_is_read_and_closed_and_named_by_its_new_name(stored, writer, save, renamed, rule):  # noqa: F811
+def test_a_renamed_page_is_read_and_closed_and_named_by_its_new_name(stored, writer, save, renamed):  # noqa: F811
     """Catches a save that its owner cannot read any more because its page has a new name, and an assistant that is sent to correct
     or revert the other page that lies at the old one."""
     token, path = _made(stored, writer, save)
@@ -759,29 +602,17 @@ def test_a_renamed_page_is_read_and_closed_and_named_by_its_new_name(stored, wri
     RENAMED[renamed](stored, writer, path)
     if renamed != "swapped by hand":
         _puts(writer, path)
-    if rule:
-        _shut(stored, rule)
 
     line, = save_findings.said(stored, WHO).lines
     seen = _at_the_page(stored, link)
     shown, prepared = _answers(stored, token)
     assert shown["stored_text"]["request"] == json.loads(seen["request"]) and prepared["prepared"]["confirm_url"]
     assert shown["stored_text"]["earlier_text"].keys() == seen["earlier_text"].keys() == ({OPEN} if save != "new" else set())
-    for told in (line, shown["user_summary"], seen["happened"], prepared["for_the_person"]):
+    for told in (line, shown["user_summary"], dict(seen["facts"])["Found"], prepared["for_the_person"]):
         assert (f'stored the page "{OPEN}" other than asked' in told) is (save != "no page named")
     # The request keeps the old name, so whoever sends it again hears where the page is.
     for told in (line, shown["next_step"]):
         assert f'"{path}" is now "{OPEN}"' in told and ("put that version back" in told) is (save != "new")
-
-
-def test_a_page_that_left_a_closed_folder_opens_no_save_that_names_the_folder(stored, writer):  # noqa: F811
-    """Catches a rule that is asked only about the place where the page lies now, so that a chat reads out a request that names a
-    place in the closed folder."""
-    token, path = _made(stored, writer, "changed")
-    _moves(writer, path, "Knowledge Base/Elsewhere/Bell.md")
-    assert _answers(stored, token)[0]["stored_text"]["request"]
-    _shut(stored, "Notes")
-    assert _answers(stored, token) == _answers(stored, "0" * 32)
 
 
 def test_a_page_that_is_gone_sends_nobody_to_the_other_one_at_its_place(stored, writer):  # noqa: F811
@@ -794,21 +625,6 @@ def test_a_page_that_is_gone_sends_nobody_to_the_other_one_at_its_place(stored, 
         assert f'Change nothing at "{path}"' in told and "put that version back" not in told and "correct it" not in told
 
 
-def test_a_request_by_title_or_reference_follows_its_page(stored, writer):  # noqa: F811
-    """Catches a renamed page whose save answers as one that is not there, because its request does not name it by its path."""
-    token, path = _made(stored, writer, "changed")
-    _moves(writer, path, OPEN)
-    _puts(writer, path)
-    _shut(stored, "Closed")
-    journal = save_audit.journals_of(stored) / "held" / f"{token}.jsonl"
-    named = json.dumps({"note": path})[1:-1]
-    text = journal.read_text("utf-8")
-    assert named in text
-    for name in ("Bell 0", "Bell log", memory_refs.memory_ref("00000000-0000-4000-8000-000000000001")):
-        journal.write_text(text.replace(named, json.dumps({"note": name})[1:-1]), "utf-8")
-        assert _answers(stored, token)[0]["stored_text"]["request"]["note"] == name
-
-
 def test_a_new_page_that_its_owner_changed_by_hand_still_opens_its_save(stored, writer):  # noqa: F811
     """Catches a save that its owner cannot read any more because they put its page right in their own editor."""
     save_route.switch(["create_note"], "on")
@@ -817,37 +633,16 @@ def test_a_new_page_that_its_owner_changed_by_hand_still_opens_its_save(stored, 
                       leaf={"ref": ref})
     checked(stored)
     _puts(writer, GAMMA, page(LINES, KEPT.format(identity=short_named(3))), by_hand=True)
-    _shut(stored, "Closed")
     shown, prepared = _answers(stored, token)
     assert shown["stored_text"]["request"] and prepared["prepared"]["confirm_url"] and "Change nothing at" not in shown["next_step"]
 
 
 def test_a_link_opens_in_a_vault_without_a_rule_when_the_result_left_the_store(stored, writer):  # noqa: F811
-    """Catches a signed-in page that takes its owner for an app with limits, and then refuses every save whose pages it cannot tell."""
-    from evermatter.cli_ops import OpError
-
+    """Catches a page that refuses its owner a save because nothing says any more where its pages are."""
     token, _path = _made(stored, writer, "changed")
     link = _answers(stored, token)[1]["prepared"]["confirm_url"]
     spoil(writer, ("DELETE FROM store_meta WHERE key = ?", (save_settle.RESULT + token,)))
     assert _at_the_page(stored, link)["request"]
-    _shut(stored, "Closed")
-    with pytest.raises(OpError):
-        _at_the_page(stored, link)
-
-
-def test_a_signed_login_reads_no_wrong_save_while_a_folder_is_closed(stored, writer, signed_logins):  # noqa: F811
-    """Pins the limit that the design names: a login of a chat app may see no stored text while any folder is closed, and hears only
-    that there is a save. The owner on the machine still reads and closes it."""
-    token, path = _made(stored, writer, "changed")
-    sender = _login("login-a")
-    assert isinstance(_answers(stored, token, sender)[0], dict)
-    _shut(stored, "Private")
-    line, = save_findings.said(stored, sender).lines
-    assert "cannot vouch for 1 of its saves" in line and path not in line
-    codes = [answer[0] for answer in _answers(stored, token, sender)]
-    assert codes == [answer[0] for answer in _answers(stored, "0" * 32, sender)] == ["QUEUED_WRITE_NOT_FOUND"] * 2
-    shown, prepared = _answers(stored, token)
-    assert shown["stored_text"]["request"] and prepared["prepared"]["confirm_url"]
 
 
 def test_the_person_hears_that_this_kind_of_save_stays_in_the_older_way(stored, writer):  # noqa: F811
@@ -857,7 +652,8 @@ def test_the_person_hears_that_this_kind_of_save_stays_in_the_older_way(stored, 
     token, _path = _made(stored, writer, "changed")
     says = save_findings_review.KIND_STAYS
     first = _answers(stored, token)[1]
-    assert says in first["for_the_person"] and says in _at_the_page(stored, first["prepared"]["confirm_url"])["closing"]
+    assert says in first["for_the_person"]
+    assert ("This kind of save", f"Stays {says}") in _at_the_page(stored, first["prepared"]["confirm_url"])["facts"]
     save_route.switch(["edit_note"], "on")
     second = _answers(stored, token)[1]
     assert says not in second["for_the_person"]

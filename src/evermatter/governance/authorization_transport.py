@@ -1149,7 +1149,7 @@ class AuthorizationSessionMiddleware(Middleware):
         # Render both refusals before the cutoff, so neither waits on rendering after it.
         refusals = {
             error.code: (error, await mcp_read_refusal(context, arguments, error, self.surface_descriptor))
-            for error in (write_intake._receipt_unavailable(), write_intake.status_unavailable())
+            for error in (write_intake._receipt_unavailable(ref=arguments.get("ref")), write_intake.status_unavailable())
         }
         with exact_receipt_trace(arguments, started=started) as trace:
             try:

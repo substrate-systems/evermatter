@@ -111,7 +111,8 @@ def _form(action: str, txn_id: str, csrf_token: str) -> str:
 
 
 def _finding_form(finding: dict[str, Any], txn_id: str, csrf_token: str) -> HTMLResponse:
-    """What stands against a save that its check found wrong (`save_findings_review`), and what closing it does."""
+    """What stands against a save that its check found wrong, and what closing it does, as labels and values
+    (`save_findings_review.preview`)."""
     title = "Review a save"
     texts = [("What was asked", finding["request"]),
              *((f"Earlier text of {name}", text) for name, text in finding["earlier_text"].items())]
@@ -120,15 +121,12 @@ def _finding_form(finding: dict[str, Any], txn_id: str, csrf_token: str) -> HTML
         f'<pre style="white-space: pre-wrap; overflow-wrap: anywhere">{escape(text)}</pre></details>'
         for label, text in texts if text is not None
     )
+    facts = "".join(f"<dt>{escape(label)}</dt><dd>{escape(value)}</dd>" for label, value in finding["facts"])
     content = f"""
     <main class="container">
       <h1>{title}</h1>
       <div style="text-align: left; overflow-wrap: anywhere">
-        <p>{escape(finding["happened"])}</p>
-        <p>{escape(finding["closing"])}</p>
-        {f'<p>{escape(finding["later"])}</p>' if finding["later"] else ""}
-        <dl><dt>Reason</dt><dd>{escape(finding["why"])}</dd></dl>
-        {"" if finding["request"] else "<p>The request cannot be read any more.</p>"}
+        <dl>{facts}</dl>
         {stored}
       </div>
       {_form(finding["action"], txn_id, csrf_token)}

@@ -1,19 +1,20 @@
 """Where the pages of a save with a finding are now (OpenSpec change `move-the-evermatter-core-to-rust`, D12).
 
-The path of a page does not say that. The page can have moved to a closed folder while another one took its place, and whoever goes
-by the path then reads out the text of the first one, or sends somebody to correct the second one. So each page is followed along the
-store's trail from its save on. Where the trail does not tell, because a person's own editor or a deletion came in between, the page's id
-tells, if exactly one page has it. Where neither tells, the page has no place.
+The path of a page does not say that. The page can have moved while another one took its place, and whoever goes by the path then sends
+somebody to correct the other one. So each page is followed along the store's trail from its save on. Where the trail does not tell,
+because a person's own editor or a deletion came in between, the page's id tells, if exactly one page has it. Where neither tells, the
+page has no place.
+
+This says what to call a page. It never says who may read one (`save_findings.may_read`).
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import sqlite3
 import sys
 from collections.abc import Iterable
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import compiled_history, memory_refs, trash_metadata
@@ -33,14 +34,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-
 class Now(NamedTuple):
-    """What the store says now of one save."""
+    """What the store says now of the pages of one save."""
 
-    token: str
-    #: The save as its result has it, None where the store does not say it any more, and the collections whose rows it saved.
-    save: Save | None = None
-    collections: frozenset[str] = frozenset()
     #: The present path of each page by the path that the save, its findings or its journal name, None where that cannot be told. An
     #: old path that the save itself gave up is there only if the page moved again.
     where: dict[str, str | None] = {}
@@ -77,14 +73,14 @@ def is_page(path: str) -> bool:
 
 def look(vault: Path, token: str, findings: list[dict[str, Any]], earlier: dict[str, str]) -> Now:
     """Where the pages of a save are now, all from one state of the store. A vault without a store has no trail, so nothing is said of
-    them there."""
+    them there. Somebody whom `save_findings.may_read` refuses gets none of it."""
     pages = {page for each in findings for page in (each["page"], *each.get("beside", ())) if page} | {*earlier}
     try:
         if not mode.store_mode_for_reads(vault):
-            return Now(token)
+            return Now()
         root = vault.resolve()
         with store_read.snapshot(root, join_request=False) as view:
-            save, collections = _stored(view.connection, token)
+            save = _stored(view.connection, token)
             ids = {page: memory_refs.identity_from_markdown(text) for page, text in earlier.items()}
             moved: dict[str, str] = {}
             if save is not None:
@@ -98,35 +94,23 @@ def look(vault: Path, token: str, findings: list[dict[str, Any]], earlier: dict[
                 place = _on_trail(view.connection, start, save and save.revision) or _by_id(view.connection, root, ids.get(page))
                 if start == page or place != start:
                     where[page] = place
-            return Now(token, save, collections, where)
-    except Exception as error:  # noqa: BLE001 - what cannot be looked up has no place, and a reason would tell of the save
+            return Now(where)
+    except Exception as error:  # noqa: BLE001 - what cannot be looked up has no place, and its reason can name a page
         log.info("the pages of a save could not be told (%s)", type(error).__name__)
-        return Now(token, where=dict.fromkeys(filter(is_page, pages)))
+        return Now(dict.fromkeys(filter(is_page, pages)))
 
 
-def stayed(vault: Path, page: str, since: int | None, *, is_unchanged: bool) -> bool:
-    """Whether the page at ``page`` lay there at the revision ``since`` too, and with ``is_unchanged`` has had its text since then."""
-    with store_read.snapshot(vault.resolve(), join_request=False) as view:
-        return _on_trail(view.connection, page, since) == page and not (is_unchanged and view.connection.execute(
-            "SELECT 1 FROM store_audit WHERE path = ? AND revision > ? LIMIT 1", (page, since or 0)).fetchone())
-
-
-def _stored(conn: sqlite3.Connection, token: str) -> tuple[Save | None, frozenset[str]]:
-    """The save as the store keeps its result, and the collections whose rows it saved, by their ids where the result has them."""
+def _stored(conn: sqlite3.Connection, token: str) -> Save | None:
+    """The save as the store keeps its result, None where the store does not say it any more or Python finished the save."""
     from . import save_audit_saves, save_settle
 
     kept = conn.execute("SELECT value FROM store_meta WHERE key = ?", (save_settle.RESULT + token,)).fetchone()
     if kept is None:
-        return None, frozenset()
-    raw = kept[0].encode() if isinstance(kept[0], str) else bytes(kept[0])
+        return None
     try:
-        if (save := save_audit_saves._read_result(token, raw)) is None:  # noqa: SLF001
-            return None, frozenset()  # Python finished this save
-        rows = {intent["row_saved"] for intent in json.loads(raw).get("intents", ()) if "row_saved" in intent}
+        return save_audit_saves._read_result(token, kept[0].encode() if isinstance(kept[0], str) else bytes(kept[0]))  # noqa: SLF001
     except save_audit_saves._DAMAGED:  # noqa: SLF001
-        return None, frozenset()
-    identity = save.leaf.get("collection_id")
-    return save, frozenset({identity} if rows and isinstance(identity, str) else rows)
+        return None
 
 
 def _on_trail(conn: sqlite3.Connection, page: str, since: int | None) -> str | None:
@@ -168,11 +152,3 @@ def _by_id(conn: sqlite3.Connection, root: Path, identity: str | None) -> str | 
     claimants = memory_refs._pending_claimants(conn, root, [identity])  # noqa: SLF001
     owners = memory_refs._owners_at(conn, root, [identity], claimants)[identity]  # noqa: SLF001
     return owners[0] if len(owners) == 1 else None
-
-
-def names_of(pages: Iterable[str], earlier: dict[str, str]) -> set[str]:
-    """The titles and file names, as keys, by which a request can have meant one of these pages before its save."""
-    from .vault import title_key, title_key_from_bytes
-
-    titles = (title_key_from_bytes(text.encode(), page) for page, text in earlier.items())
-    return {*map(title_key, (PurePosixPath(page).stem for page in pages if is_page(page))), *filter(None, titles)}

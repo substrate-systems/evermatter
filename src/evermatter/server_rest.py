@@ -838,7 +838,7 @@ def register_rest_facade(
                         except write_intake_access.StatusUnavailable:
                             raise write_intake.status_unavailable() from None
                         if result is None:
-                            raise write_intake._receipt_unavailable()
+                            raise write_intake._receipt_unavailable(ref=body.get("ref"))
                         outcome = "ok"
                         return observe_after_send(
                             result, lambda duration_ms: _log_rest_success(tool=_cmd.name, duration_ms=duration_ms),

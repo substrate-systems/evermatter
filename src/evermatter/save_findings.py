@@ -14,6 +14,9 @@ The status keeps a finding until the owner closes it, through the assistant (`sa
 save-core seen`: no program can tell from a later change whether the page is right now. Both ways end in `close`. That closes
 what the owner was told of the save, and a finding that comes later is a new one. The notice tells of it three times at most,
 and from then on only the status has it. A save that no check could judge is told once, and not as a wrong one.
+
+The request, the earlier text, the names of the pages and the link that closes a finding leave the process only for a caller whom
+`may_read` lets read them.
 """
 
 from __future__ import annotations
@@ -22,7 +25,6 @@ import datetime as dt
 import hashlib
 import json
 import logging
-import math
 import os
 import shutil
 import threading
@@ -56,7 +58,7 @@ KEPT, PART = ".jsonl", ".part"
 #: How often replies tell of one finding in one form, and how long after one the next one does. Of a save that no check could
 #: judge they tell once.
 TELLINGS, TOLD_AGAIN_SECONDS = 3, 600.0
-#: The forms: what to do, for a reply without room the page alone, and for a caller who may not see stored details the count.
+#: The forms: what to do, for a reply without room the page alone, and for a caller who may not read the kept text the count.
 FULL, BRIEF, GENERAL = "full", "brief", "general"
 #: How many wrong saves one reply tells of, and how much of a request it quotes.
 SAID_SAVES, SAID_REQUEST_CHARS = 3, 2_000
@@ -76,19 +78,44 @@ REMADE_ENTRY = (
     "then a reader whose access is limited can find the page without the right to it, or miss it with that right. That work needs the "
     "running service. It goes on without a page that it cannot derive: the status then names that page as left out or counts a failed "
     "derivation, and a save that changes the page has its entry made anew.")
-#: How the owner reads a save and closes it, in words that hold for every save: through the assistant, or on the machine.
-READ_BY_NAME = (
-    f"Your assistant shows that and the earlier text when you give it {context_refs.SCHEME}://{NAMESPACE} and the name of a save, and "
-    "`evermatter save-core request` with the name prints both on the machine of the service")
+#: What a reference that names nothing gets, and everybody who may not read what it names (`may_read`).
+NOT_HERE = (
+    "this save is not available here",
+    "Check the reference. Only the owner with full access reads or closes what a check found in a save, and only in a vault without "
+    "an access rule or an erased page. On the machine of the service `evermatter status` names each such save, `evermatter save-core "
+    "request` shows it, and `evermatter save-core seen` closes it.")
 _told: dict[str, list[int]] = {}
-#: The saves that a rule withheld from the notice, by what stood against each, and when that was looked up.
-_closed: dict[str, int] = {}
 _LOCK = threading.Lock()
 
 
 def names_one(ref: Any) -> bool:
     """Whether ``ref`` is spelled like the reference of a save with a finding. That says nothing of whether there is one."""
     return context_refs.parse_ref(ref, NAMESPACE) is not None
+
+
+def may_read(vault: Path, who: Any) -> bool:
+    """Whether ``who`` may have the kept text of a wrong save: its request, its earlier text, the names of its pages and the link
+    that closes it. Only the owner whom nothing limits, and only in a vault without any rule.
+
+    The pages of the save are not asked. What the store says now does not tell who could read the text when it was kept: the save
+    can have lost the tag that closed its page, and the page can have left its closed folder.
+    """
+    from . import write_intake
+
+    # The strict check has the answer of `egress.caller_restricted` in it, so that is not asked again.
+    return (write_intake.receipt_eligible(who) and who.read_view is None
+            and write_intake._stored_details_admitted(vault, who, is_strict=True))  # noqa: SLF001
+
+
+def in_apps(vault: Path) -> bool:
+    """Whether the rules of this vault let the owner read the kept text in an app. What cannot be looked up says no."""
+    from .governance.principal import owner_principal
+
+    try:
+        return may_read(vault, owner_principal(surface="library"))
+    except Exception:  # noqa: BLE001 - the status and the page need an answer, and no is the safe one
+        log.warning("the rules of the vault could not be read for a wrong save", exc_info=True)
+        return False
 
 
 def gives_link() -> bool:
@@ -100,15 +127,25 @@ def gives_link() -> bool:
     return person_parts_on() and _service_base() is not None
 
 
-def close_by(tokens: Collection[str] = ()) -> str:
+def read_by_name(*, is_in_apps: bool) -> str:
+    """How the owner reads the request and the earlier text, in words that hold for every save."""
+    on_machine = "`evermatter save-core request` with the name"
+    if is_in_apps:
+        return (f"Your assistant shows that and the earlier text when you give it {ref_for('')} and the name of a save, and {on_machine} "
+                "prints both on the machine of the service")
+    return (f"{on_machine} of a save prints that and the earlier text on the machine of the service. No assistant shows them, because "
+            "the vault has an access rule or an erased page")
+
+
+def close_by(tokens: Collection[str] = (), *, is_in_apps: bool) -> str:
     """How the owner closes the findings of the saves in ``tokens``, or in words that hold for every save without them."""
     on_machine = f"`evermatter save-core seen {' '.join(tokens)}`" if tokens else "`evermatter save-core seen` with the name"
-    if gives_link():
+    if is_in_apps and gives_link():
         named = " and ".join(map(ref_for, tokens)) or "that reference"
         return (f"ask your assistant to dismiss {named} and confirm it at the link that you get, or run {on_machine} on the machine of "
                 "the service")
     return (f"run {on_machine} on the machine of the service. An assistant gives a link for that only where the service has a public "
-            "address (EVERMATTER_BASE_URL)")
+            "address (EVERMATTER_BASE_URL) and the vault has no access rule and no erased page")
 
 
 def ref_for(token: str) -> str:
@@ -274,6 +311,7 @@ def said(vault_root: Path, who: Any, *, brief: bool = False, carries: Callable[[
     reads it. ``carries`` says whether the reply has a place for a notice; where it has none, nothing counts as told.
     """
     from . import write_intake
+    from .save_findings_place import look
 
     if not save_audit.enabled():
         return Said()  # no save goes to the core here
@@ -283,16 +321,14 @@ def said(vault_root: Path, who: Any, *, brief: bool = False, carries: Callable[[
         if (not findings or write_intake.unverified_acceptance() or not write_intake._unsettled_scopes(who)  # noqa: SLF001
                 or not carries()):
             return Said()
-        may_see = write_intake._stored_details_admitted(vault_root, who)  # noqa: SLF001
+        may_see = may_read(vault, who)
         form = GENERAL if not may_see else BRIEF if brief else FULL
-        named, closed = _by_rule(vault, who, findings, form) if may_see else (dict.fromkeys(findings), [])
-        told = _tell(vault, findings, form, SAID_SAVES if may_see else None, among=named)
-        nameless: tuple[str, ...] = ()
-        if closed and (of_closed := _tell(vault, findings, GENERAL, None, among=closed)):
-            nameless = (_nameless(len(closed), is_last=all(of_closed.values())),)
+        told = _tell(vault, findings, form, SAID_SAVES if may_see else None)
         if not told:
-            return Said(nameless, nameless)
-        general = (_nameless(len(findings), is_last=form == GENERAL and all(told.values())),)
+            return Said()
+        general = (f"{PREFIX}Evermatter cannot vouch for {len(findings)} of its saves. Tell the person; `evermatter status` on the "
+                   "machine of the service names each and says what was stopped for it."
+                   + (" No later reply says this again." if form == GENERAL and all(told.values()) else ""),)
         if form == GENERAL:
             return Said(general, general)
         if (delivery := write_intake._RECEIPT_DELIVERY.get()) is not None:  # noqa: SLF001
@@ -300,57 +336,16 @@ def said(vault_root: Path, who: Any, *, brief: bool = False, carries: Callable[[
         with _LOCK:
             before = _told_before(vault)
         if not any(_is_due(before, GENERAL, token, each) for token, each in findings.items()):
-            general = nameless
-        now = {token: named[token] or _look(vault, token, findings[token]) for token in told}
+            general = ()
+        now = {token: look(vault, token, findings[token], _journal(vault, token)[1]) for token in told}
         if form == BRIEF:
-            return Said((*(f"{PREFIX}{_wrong(now[token].named(findings[token]))}. Call read_page: the notice of its reply says what was "
-                         "asked and what to do." for token in told), *nameless), general)
-        named_lines = (_instruction(vault, token, findings[token], now[token], is_last=is_last) for token, is_last in told.items())
-        return Said((*named_lines, *nameless), general)
+            return Said(tuple(f"{PREFIX}{_wrong(now[token].named(findings[token]))}. Call read_page: the notice of its reply says what "
+                              "was asked and what to do." for token in told), general)
+        return Said(tuple(_instruction(vault, token, findings[token], now[token], is_last=is_last) for token, is_last in told.items()),
+                    general)
     except Exception:  # noqa: BLE001 - a notice must never cost the reply that carries it
         log.warning("the notice of a wrong save could not be made", exc_info=True)
         return Said()
-
-
-def _nameless(count: int, *, is_last: bool) -> str:
-    return (f"{PREFIX}Evermatter cannot vouch for {count} of its saves. Tell the person; `evermatter status` on the machine of the "
-            f"service names each and says what was stopped for it.{' No later reply says this again.' if is_last else ''}")
-
-
-def _look(vault: Path, token: str, findings: list[dict[str, Any]]) -> Now:
-    from .save_findings_place import look
-
-    return look(vault, token, findings, _journal(vault, token)[1])
-
-
-def _by_rule(vault: Path, who: Any, findings: dict[str, list[dict[str, Any]]], form: str) -> tuple[dict[str, Now | None], list[str]]:
-    """The due saves that a reply may tell of by name, each with where its pages are if that was looked up, and those whose pages a
-    rule withholds from the caller (`save_findings_review`).
-
-    Without such a rule nothing is compared. With one, only a save that is due to be told is, and the answer that it is withheld
-    holds for as long as a telling does. That it may be named is looked up for each telling, because its page can have moved.
-    """
-    from .save_findings_review import withheld_by_rule
-
-    with _LOCK:
-        due = _due(_told_before(vault), form, findings)
-    if not due or (withheld := withheld_by_rule(vault, who)) is None:
-        return dict.fromkeys(due), []
-    named: dict[str, Now | None] = {}
-    closed: list[str] = []
-    for token in due:
-        key, now_ms = f"{vault} {_key(form, token, findings[token])}", _now_ms()
-        if not 0 <= now_ms - _closed.get(key, -math.inf) < TOLD_AGAIN_SECONDS * 1000:
-            if len(named) == SAID_SAVES:
-                continue
-            now = _look(vault, token, findings[token])
-            if not withheld(now, findings[token], *_journal(vault, token)):
-                _closed.pop(key, None)
-                named[token] = now
-                continue
-            _closed[key] = now_ms
-        closed.append(token)
-    return named, closed
 
 
 class Unreadable(RuntimeError):
@@ -388,13 +383,15 @@ def _told_before(vault: Path) -> dict[str, list[int]]:
     return {key: max(told.get(key, [0, 0]), _told.get(key, [0, 0])) for key in told.keys() | _told.keys()}
 
 
-def _tell(vault: Path, findings: dict[str, list[dict[str, Any]]], form: str, most: int | None, *,
-          among: Collection[str]) -> dict[str, bool]:
-    """Which of the saves ``among`` these a reply tells of now in this ``form``, each with whether that is the last time. It keeps
-    that."""
+def _tell(vault: Path, findings: dict[str, list[dict[str, Any]]], form: str, most: int | None) -> dict[str, bool]:
+    """Which of these saves a reply tells of now in this ``form``, each with whether that is the last time. It keeps that.
+
+    A brief line sends its reader to a full one, so it stays away when none would come.
+    """
     with _LOCK:
         told = _told_before(vault)
-        due = [token for token in _due(told, form, findings) if token in among][:most]
+        due = [token for token, each in findings.items()
+               if _is_due(told, form, token, each) and (form != BRIEF or _is_due(told, FULL, token, each))][:most]
         tellings = {token: told.get(_key(form, token, findings[token]), [0, 0])[0] + 1 for token in due}
         _count(vault, findings, {_key(form, token, findings[token]): [times, _now_ms()] for token, times in tellings.items()})
     return {token: times == _tellings(findings[token]) for token, times in tellings.items()}
@@ -408,12 +405,6 @@ def _untell(vault: Path, findings: dict[str, list[dict[str, Any]]], form: str, t
         nameless = [_key(GENERAL, token, each) for token, each in findings.items() if _is_due(told, GENERAL, token, each)]
         _count(vault, findings, {key: [max(0, told.get(key, [0, 0])[0] - 1), 0] for key in keys}
                | {key: [told.get(key, [0, 0])[0] + 1, _now_ms()] for key in nameless})
-
-
-def _due(told: dict[str, list[int]], form: str, findings: dict[str, list[dict[str, Any]]]) -> list[str]:
-    """The saves that are due in this ``form``. A brief line sends its reader to a full one, so it stays away when none would come."""
-    return [token for token, each in findings.items()
-            if _is_due(told, form, token, each) and (form != BRIEF or _is_due(told, FULL, token, each))]
 
 
 def _is_due(told: dict[str, list[int]], form: str, token: str, findings: list[dict[str, Any]]) -> bool:

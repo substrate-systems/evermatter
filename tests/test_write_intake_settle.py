@@ -42,7 +42,7 @@ from evermatter import (
 )
 from evermatter import write_intake_kept as kept
 from evermatter.cli_ops import OpError
-from evermatter.governance import authorization_transport, connector_boundary, egress
+from evermatter.governance import authorization_transport, connector_boundary
 from evermatter.governance.authorization_request import AuthorizationContextUnavailable
 from evermatter.governance.principal import local_owner_principal, request_scope
 
@@ -1128,7 +1128,7 @@ def test_a_finding_that_comes_after_the_link_stays_open(vault: Path, monkeypatch
     shown = write_intake_settle.preview(vault, link, details=True)["finding"]
     done = write_intake_settle.confirm(vault, link)
 
-    assert "later check found something more" in shown["later"] and "stays open" in done["user_summary"]
+    assert ("Found later", "Stays open") in shown["facts"] and "stays open" in done["user_summary"]
     assert _open_classes(vault) == [_LATER] and save_findings.held(vault) == [token]
 
 
@@ -1184,7 +1184,7 @@ def _refusals(vault: Path, who, ref: str) -> list[tuple]:
     return said
 
 
-@pytest.mark.parametrize("who", ["restricted login", "read view", "session", "another audience", "page withheld"])
+@pytest.mark.parametrize("who", ["restricted login", "read view", "session", "another audience", "a rule of the vault"])
 def test_a_caller_with_limited_access_does_not_learn_that_a_save_was_wrong(vault, signed_logins, monkeypatch, who):
     """Defect: a login that may not see a page learns its name, its text, or only that something is wrong with it."""
     monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
@@ -1204,7 +1204,7 @@ def test_a_caller_with_limited_access_does_not_learn_that_a_save_was_wrong(vault
         caller = replace(owner, audience_id="invented-reader")
     else:
         caller = owner
-        monkeypatch.setattr(egress, "visible_page_filter", lambda _root, **_more: lambda page: page != _MEADOW)
+        (vault / "Knowledge Base" / "_access.yaml").write_text("excluded:\n  - Elsewhere\n", encoding="utf-8")
     missing = save_findings.ref_for("0" * 32)
 
     told = _refusals(vault, caller, ref)
@@ -1212,6 +1212,8 @@ def test_a_caller_with_limited_access_does_not_learn_that_a_save_was_wrong(vault
     assert told == _refusals(vault, caller, missing) == _refusals(vault, caller, save_findings.ref_for("not a save"))
     assert "meadow" not in repr(told) and "stands against" not in repr(told)
     assert not save_findings._file(vault, "checks-asked").exists() and _open_classes(vault) == [_WRONG]
+    save_check._record_path(vault).write_text("{", "utf-8")  # the refusal says nothing of a record that cannot be read either
+    assert _refusals(vault, caller, ref) == told
 
 
 def test_a_signed_owner_reads_a_wrong_save_and_gets_a_link(vault, signed_logins, monkeypatch):
@@ -1245,9 +1247,9 @@ def test_a_save_whose_checks_never_ended_is_let_go_with_words_of_its_own(vault: 
     shown = write_intake_settle.preview(vault, _link(prepared), details=True)["finding"]
     done = write_intake_settle.confirm(vault, _link(prepared))
 
-    for said in (prepared["for_the_person"], f"{shown['happened']} {shown['closing']}"):
-        assert "makes every save in its older way" in said and "lets one save go without a check" in said
-        assert "put right" not in said
+    said = prepared["for_the_person"]
+    assert "makes every save in its older way" in said and "lets one save go without a check" in said and "put right" not in said
+    assert ("You confirm", "This save goes without a check") in shown["facts"] and "put right" not in repr(shown["facts"])
     assert shown["action"] == "Let this save go without a check" and "usual way again" in done["user_summary"]
     record = save_check._read(vault)
     save_check._let_go(vault, record)

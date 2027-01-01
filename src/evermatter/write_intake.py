@@ -5466,13 +5466,16 @@ def render_unsettled_writes(block: dict[str, Any] | None, result: Any) -> Any:
 # --------------------------------------------------------------------------- reads and owner operations
 
 
-def _stored_details_admitted(root: Path, who: RequestPrincipal | None, *, record: bool = True) -> bool:
+def _stored_details_admitted(
+    root: Path, who: RequestPrincipal | None, *, record: bool = True, is_strict: bool = False,
+) -> bool:
     """Stored display text carries no disclosure proof for a restricted login.
 
     `record` marks the reply's delivery as carrying stored details, so its final login check follows. A caller
     that only decides what it may clear passes False: it puts no stored text in the reply.
+    `is_strict` asks the rules of the vault for a caller without a login session too.
     """
-    if who is None or who.administrative_ingress or who.origin_session is None:
+    if not is_strict and (who is None or who.administrative_ingress or who.origin_session is None):
         return True
     from . import state_paths
     from .governance import policy
@@ -5855,15 +5858,17 @@ class _ReceiptUnavailable(OpError):
     """The receipt is missing or this request cannot disclose it."""
 
 
-def _receipt_unavailable(*, write: bool = False, lookup: bool = False) -> _ReceiptUnavailable:
+def _receipt_unavailable(*, write: bool = False, lookup: bool = False, ref: Any = None) -> _ReceiptUnavailable:
+    from . import save_findings
+
     # Only an exact lookup can race its own save's acceptance, so only it suggests a retry.
     retry = "If the save was sent moments ago, retry shortly. Otherwise check" if lookup else "Check"
-    return _ReceiptUnavailable(
-        "QUEUED_WRITE_NOT_FOUND", "this queued save is unavailable",
+    message, fix = save_findings.NOT_HERE if save_findings.names_one(ref) else (
+        "this queued save is unavailable",
         f"{retry} the reference. Only the login that sent a save can read it, and signing in again "
         "does not restore access. The local owner can also check it.",
-        details={"committed": None} if write else None,
     )
+    return _ReceiptUnavailable("QUEUED_WRITE_NOT_FOUND", message, fix, details={"committed": None} if write else None)
 
 
 @dataclass(frozen=True)
@@ -5909,10 +5914,10 @@ def authoritative_receipt_read_request(command: str, arguments: Mapping[str, Any
             and receipt_eligible(principal) and write_intake_access.needs_authoritative_release(principal))
 
 
-def reference_unavailable(started_at: float | None, *, lookup: bool = True) -> _ReceiptUnavailable:
+def reference_unavailable(started_at: float | None, *, lookup: bool = True, ref: Any = None) -> _ReceiptUnavailable:
     """A padded not-found refusal; `lookup` is False where the reference came from a stored row."""
     _pad_reference_refusal(started_at)
-    return _receipt_unavailable(lookup=lookup)
+    return _receipt_unavailable(lookup=lookup, ref=ref)
 
 
 def _unchecked_reference(delivery: ReceiptDelivery | None) -> _StatusUnavailable:
@@ -6017,12 +6022,12 @@ def _name_receipt(error: _StatusUnavailable, intake_id: str, title: str | None, 
     return error
 
 
-def _require_login(state: auth_sessions.OriginLogin, *, write: bool, accepted: bool = True) -> None:
+def _require_login(state: auth_sessions.OriginLogin, *, write: bool, accepted: bool = True, ref: Any = None) -> None:
     """Refuse an invalid login like a missing receipt and an unconfirmed one as retryable."""
     if state is auth_sessions.OriginLogin.VALID:
         return
     if state is auth_sessions.OriginLogin.NOT_VALID:
-        raise _receipt_unavailable(write=write)
+        raise _receipt_unavailable(write=write, ref=ref)
     raise status_unavailable(write=write, accepted=accepted)
 
 
