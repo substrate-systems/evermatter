@@ -16,7 +16,7 @@ use crate::protocol::{Reason, Record};
 
 use super::asked::Asked;
 use super::map::length;
-use super::{day, map, slice, units, work, Recall};
+use super::{because, day, map, slice, units, work, Recall};
 
 /// The parts in the order in which they run. Each one runs after those that it needs.
 const ORDER: &[&str] = &[
@@ -26,6 +26,7 @@ const ORDER: &[&str] = &[
     "standing_rules",
     "task_context",
     "positions",
+    "because",
     "domain_profiles",
     "recurrence",
     "skills",
@@ -136,7 +137,7 @@ impl Entry {
 }
 
 fn entries() -> impl Iterator<Item = &'static Entry> {
-    [&map::PART, &slice::PART].into_iter().chain(units::PARTS).chain(work::PARTS).chain(day::PARTS)
+    [&map::PART, &slice::PART, &because::PART].into_iter().chain(units::PARTS).chain(work::PARTS).chain(day::PARTS)
 }
 
 fn entry(name: &str) -> Option<&'static Entry> {

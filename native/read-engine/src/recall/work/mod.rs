@@ -19,7 +19,7 @@ use crate::protocol::{Reason, Record};
 use super::parts::{Draft, Entry};
 use super::Recall;
 
-pub use corpus::{Corpora, Load as WordLoad, Stand};
+pub use corpus::{Corpora, Load as WordLoad, Stand, TEXT};
 pub use methods::Rules as WordRules;
 pub use routing::{Claims, Vocabulary as ClaimWords};
 

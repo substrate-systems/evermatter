@@ -7127,6 +7127,12 @@ def page_eligibility_rows(
     return get_store(vault_root).page_eligibility_rows(wanted)
 
 
+def page_stems(vault_root: Path, rel_paths: Iterable[str]) -> dict[str, frozenset[str]]:
+    """The stemmed words that the full-text table holds of each page, by path; no entry for a page it cannot answer for."""
+    wanted = sorted({str(rel) for rel in rel_paths})
+    return get_store(vault_root).page_stems(wanted) if wanted and _catalog_usable() else {}
+
+
 def page_catalogue_kept() -> bool:
     """Whether the configuration keeps the page catalogue, and with it the duplicate index, at all.
 
@@ -15497,6 +15503,22 @@ class LexicalStore:
         except sqlite3.Error as error:
             self._note_query_failure(error, "lexical page-row probe declined (%s)")
             return dict.fromkeys(rel_paths, None)
+
+    def page_stems(self, rel_paths: list[str]) -> dict[str, frozenset[str]]:
+        """The stemmed words of each page, by path, in one read by key."""
+        if self._sidecar_unreadable():
+            return {}
+        try:
+            with self._query_connection() as conn:
+                if not self._schema_is_current(conn):
+                    return {}
+                return {
+                    path: frozenset(stemmed.split())
+                    for path, stemmed in self._stemmed_texts(conn, "in_kb", rel_paths).items()
+                }
+        except sqlite3.Error as error:
+            self._note_query_failure(error, "lexical page-stem read declined (%s)")
+            return {}
 
     def catalogue_current(self) -> bool:
         """Whether derived rows are current for duplicate lookup. Read-only, no DDL.
