@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -9,7 +10,7 @@ from test_activate_context_maps import _activate
 from test_context_catalogue import _built
 from test_working_set_state import _write_collection, _write_item
 
-from evermatter import context_views
+from evermatter import context_views, working_set, working_set_state
 
 CID = "12345678-1234-4234-8234-123456789012"
 MANIFEST = "  natural_key: [code]\n  fields:\n" + "".join(
@@ -47,8 +48,10 @@ def line(vault: Path) -> dict:
             "state": {"statement": "day: 2026-05-09 · subject: Pine", "source": "records", "path": path}}
 
 
-def _state(vault: Path, turn: str, line: dict) -> dict | None:
-    (state,) = context_views._list_states(vault, [line], turn)  # noqa: SLF001
+def _state(vault: Path, turn: str, line: dict, *, uncut: bool = False) -> dict | None:
+    """The line's state in a reply that the connector cuts afterwards, or in an `uncut` packet."""
+    with nullcontext() if uncut else working_set.named_size(None):
+        (state,) = context_views._list_states(vault, [line], turn)  # noqa: SLF001
     return state
 
 
@@ -72,6 +75,13 @@ def test_more_rows_than_the_line_holds_are_counted(vault: Path, line: dict) -> N
     statement = _state(vault, "Lemon again today", line)["statement"]
     assert statement.startswith("6 rows of this list name it, 5 of them shown: ")
     assert "number 6." in statement and "number 1." not in statement
+
+
+def test_a_packet_that_nobody_cuts_holds_the_newest_named_rows_that_fit_and_counts_the_rest(vault: Path, line: dict) -> None:
+    statement = _state(vault, "I'm binding Juniper for the exhibition.", line, uncut=True)["statement"]
+    assert len(statement) <= working_set_state.STATEMENT_MAX_CHARS
+    shown = statement.count("code: ")
+    assert shown and statement.startswith(f"3 rows of this list name it, {shown} of them shown: (1) code: c ")
 
 
 @pytest.mark.parametrize("turn", ["what's newest in my bindery log?", "BINDERY LOG please"])

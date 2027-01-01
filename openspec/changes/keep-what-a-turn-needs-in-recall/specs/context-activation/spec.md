@@ -58,8 +58,8 @@ it left out.
 ### Requirement: A packet that nobody cuts keeps the smaller bounds
 The shipped bounds of the rules in force and of the record rows, 8000 characters each, SHALL hold only in a compact
 connector reply, which is cut to its size after it is compiled. In every other packet the rules SHALL take at most 2400
-characters, the record rows at most 2000, and the named rows on a list's line at most 200. A bound that the vault's own
-file sets SHALL hold in every packet.
+characters, the record rows at most 2000, and a list's line at most 200, which then says how many of the named rows it
+shows. A bound that the vault's own file sets SHALL hold in every packet.
 
 #### Scenario: The prompt hook meets many long rules
 - **WHEN** a turn reaches more long rules than the prompt hook has room for

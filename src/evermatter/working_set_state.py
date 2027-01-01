@@ -591,19 +591,24 @@ def named_rows(
     if not found:
         return None
     lines = [_statement_from(row, fields, state_fields=(), limit=NAMED_ROW_CHARS) for row in found[:NAMED_ROWS]]
-    if len(found) == 1:
-        statement = lines[0] if date_column else f"{UNORDERED_ROW} · {lines[0]}"
-    else:
+
+    def statement(shown: int) -> str:
+        if len(found) == 1:
+            return lines[0] if date_column else f"{UNORDERED_ROW} · {lines[0]}"
         head = f"{len(found)} rows of this list name it"
         if len(rows) >= _SUBJECT_ROWS:
             head = f"{head}, counted in {_SUBJECT_ROWS} rows only"
-        if len(found) > NAMED_ROWS:
-            head = f"{head}, {NAMED_ROWS} of them shown"
-        statement = f"{head}: " + " | ".join(f"({number}) {line}" for number, line in enumerate(lines, 1))
+        if len(found) > shown:
+            head = f"{head}, {shown} of them shown"
+        return f"{head}: " + " | ".join(f"({number}) {line}" for number, line in enumerate(lines[:shown], 1))
+
+    said = statement(len(lines))
     if not working_set.cut_later():
-        # Nobody cuts this packet afterwards, so the line keeps the length of every other state.
-        statement = bounded_statement(statement)
-    return statement, str(found[0].get(date_column) or "") if date_column else ""
+        # Nobody cuts this packet afterwards, so the line keeps the length of every other state: the newest rows that fit
+        # it whole, or the start of the newest one.
+        said = next((text for shown in range(len(lines), 0, -1) if len(text := statement(shown)) <= STATEMENT_MAX_CHARS),
+                    bounded_statement(statement(1)))
+    return said, str(found[0].get(date_column) or "") if date_column else ""
 
 
 def _written_names(value: Any) -> list[str]:
