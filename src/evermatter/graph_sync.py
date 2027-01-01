@@ -15,13 +15,13 @@ import secrets
 import sqlite3
 import threading
 import time
-import unicodedata
 from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
+from . import unicode_forms
 from .kbdir import managed_split
 
 if TYPE_CHECKING:
@@ -259,7 +259,7 @@ def relative_path_fault(value: str) -> PathFault | None:
         stem = part.split(".", 1)[0].rstrip(" .").casefold()
         if stem in _WINDOWS_RESERVED_NAMES:
             return PathFault(part, "Windows reserves this name")
-        composed = unicodedata.normalize("NFC", part)
+        composed = unicode_forms.normalize("NFC", part)
         if composed != part:
             changed = next((a for a, b in zip(part, composed, strict=False) if a != b), part[len(composed):][:1])
             return PathFault(part, "the name must be in composed Unicode form (NFC)", changed)
