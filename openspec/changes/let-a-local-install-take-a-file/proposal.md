@@ -14,14 +14,18 @@ Three parts, each released on its own:
 
 ## Impact
 
-- `upload_handoff.py`, `held_uploads.py`, `server.py`, and one new module for the listener. `server_transfer.py` keeps its routes.
+- `upload_handoff.py`, `held_uploads.py`, `file_routes.py`, `server.py`, and one new module for the listener. `server_transfer.py` keeps its routes.
 - The refusal that says a connection cannot take a file by its path stays for the callers that have no way yet: REST, library calls and the command line.
 - The `upload` field's description, `references/tools.md`, `references/upload-block.md` and `docs/capture-original-files.md`.
 - It replaces the earlier draft of a copy line for stdio.
 
+## Known limit
+
+On a computer that several people use, another user can see the ticket in the list of running commands while a send runs. With it they can put a wrong file in place of the right one and learn where it was stored. They can read no other page. A local install has no upload today, so this is new there. The document on local installs says so.
+
 ## Non-goals
 
-- A file above one request on a local HTTP server. Files in parts are for the owner's own login, and the service key is not one. The server names the limit, as it does today.
+- A file above one request. Files in parts need a login that outlives the process, and neither local caller has one. The server names the limit, as it does today.
 - `upload_files` and imports over stdio. They hand out a file to use later, and a stdio server can end before that.
 - A server in a container or on another machine whose loopback address the sender cannot reach. The reply says that the file is not kept.
 - A sign-in for local installs.

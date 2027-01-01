@@ -3,13 +3,14 @@
 ## 1. Before the build
 
 - [ ] 1.1 Pass the strict gate and an independent critic.
-- [ ] 1.2 From the usual shell of each target client, request an address on `127.0.0.1`, and note whether it connects and whether the person can allow it. Settle the copy line by the result.
+- [ ] 1.2 From the usual shell of each target client, request an address on `127.0.0.1`, and note whether it connects and whether the person can allow it: Claude Code, Codex, Claude Desktop, Cursor and Gemini CLI. Settle the copy line by the result.
 
 ## 2. Part 1: local HTTP server
 
 - [ ] 2.1 Issue and claim an upload of the service key, for the saves with `upload`.
 - [ ] 2.2 Name the server's own loopback address in the upload.
-- [ ] 2.3 Test a REST, a library and a command-line caller, a changed key, a restart before the send and one while a file waits.
+- [ ] 2.3 Test a REST, a library and a command-line caller, a changed key, a restart before the send, and a held file that is saved by its handle before and after a restart.
+- [ ] 2.3a Refuse a file above one request and a session for parts. Leave `upload_files` out of the step for a client without a shell, in the reply and in the file guide.
 - [ ] 2.4 Save a picture through the real server and a real shell, and compare the stored bytes with the original.
 
 ## 3. Part 2: stdio
@@ -17,8 +18,8 @@
 - [ ] 3.1 Refuse before the ticket where this process cannot commit.
 - [ ] 3.2 Start the listener with the first open upload, from an empty context, and stop it after the last one. Write nothing to standard output.
 - [ ] 3.3 Refuse a foreign `Host` and `Origin`, a request without a token of this process, and every other path. Test that no request to it is a proven stdio request.
-- [ ] 3.4 Answer saved or refused, never kept for later.
-- [ ] 3.5 Save a PDF, a picture and a file in parts through a real stdio process, on a file-mode and a store-mode vault. Check the port during the parts and after the last upload.
+- [ ] 3.4 Answer saved, not saved or not known. Keep nothing for later: neither `admit_arrival` nor `write_intake_kept.keep_exit` runs for such an upload. Leave `upload_files` out of the step for a client without a shell.
+- [ ] 3.5 Save a PDF and a picture through a real stdio process, on a file-mode and a store-mode vault. Check the port during the send and after the last upload.
 
 ## 4. Texts
 
@@ -27,7 +28,7 @@
 
 ## 5. Part 3: the page
 
-- [ ] 5.1 Serve the page and its status read on the listener, after `take-a-file-by-link` serves its personal page.
+- [ ] 5.1 Serve the page and its status read on the local HTTP server and on the listener, after `take-a-file-by-link` serves its personal page.
 - [ ] 5.2 Send a file from a real browser, and refuse one from a page under another name.
 - [ ] 5.3 On Windows, save a file without `sh` through the page, and look for a prompt of the firewall. Do the second on macOS too, or name it as not checked.
 

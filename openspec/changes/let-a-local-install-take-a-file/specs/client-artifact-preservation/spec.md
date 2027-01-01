@@ -1,3 +1,95 @@
+## MODIFIED Requirements
+
+### Requirement: A complete upload waits for a temporary refusal to clear
+
+For a one-request Source or Evidence ticket that a verified login asked for and that carries a save, the service SHALL retry eligible temporary refusals for up to 23 hours from arrival, leaving an hour before even the earliest successful claim can expire. One session SHALL keep the verified bytes, issuing authority, save arguments, arrival key and status name. The save SHALL stay out of the write queue.
+
+#### Scenario: A complete file qualifies for a session
+
+- **WHEN** the worker may act for the sender, the login has fewer than eight live arrivals and the disk has room above its floor
+- **THEN** the service makes the part durable and publishes the session before the first save
+- **AND** the first save, every retry and cancellation take the same session lock
+- **AND** the service extends the ticket status, links or copies the part and flushes it before publishing one durable live record
+- **AND** a stop before publication leaves the original hold and at most an orphan part that the sweep can remove or the next admission can replace
+- **AND** a readable live record admits the session even if the directory sync reports an error after the rename
+
+#### Scenario: The file arrives while the store is busy
+
+- **WHEN** the service takes responsibility for the retry
+- **THEN** HTTP 202 and the `waiting` status say in one sentence that the file arrived, it is not saved yet and the service will retry automatically until the stated deadline
+- **AND** neither tells the sender to send or redeem the file
+- **AND** the service keeps the verified bytes before the first save and throughout each retry, even if the temporary hold expires or cannot be restored
+- **AND** neither the first refusal nor a retry creates a redeemable save or a separate pin
+- **AND** if the hold quota or free space prevents a retry, the service tries again until the deadline
+- **AND** the service saves it without a further request and the status reads `saved`
+
+#### Scenario: The service restarts or the sender repeats the upload
+
+- **WHEN** the service restarts with a save pending
+- **THEN** one session resumes the save under the same authority checks as an upload in parts
+- **AND** a stop while waiting for the store leaves the save free to run when the store is ready
+- **AND** for files covered by duplicate lookup, sending the same file with a new ticket before or after the save creates no second Source
+- **AND** protected Sources skip duplicate lookup, so a new ticket can store another copy
+
+#### Scenario: The save outcome is uncertain
+
+- **WHEN** a running attempt has no confirmed outcome, including after a stop or a failed outcome write
+- **THEN** the service repeats only the same call under the original key, with the same handle and arguments and the same separate key for a renamed Evidence file
+- **AND** the writer replays a completed result or a proven commit without a second write, even for a protected Source
+- **AND** an automatic retry never replaces an unknown claim, including after a stop during the save itself
+- **AND** without proof the status reads `unknown` with instructions to check again or discard the waiting copy
+- **AND** the session keeps the part, its slot and reserved space until resolution, cancellation, loss of authority or the original deadline
+
+#### Scenario: A waiting session wakes
+
+- **WHEN** a timer or restart wakes a session
+- **THEN** the live session record alone decides whether another save may run
+- **AND** a failed timer read schedules another read with the usual back-off, capped at the last known deadline while it is still ahead
+- **AND** a stale status or a failed status write cannot authorize an attempt
+- **AND** a missing or expired ticket status cannot hide a session receipt or stop a retry
+- **AND** a recovered receipt answers the send as saved, even when the first reply was uncertain
+- **AND** an unreadable session asks the sender to check again before it reveals any held file
+- **AND** a ticket outside this path stays readable if the session directory cannot be read
+
+#### Scenario: A refusal needs a manual remedy
+
+- **WHEN** a refused save needs a held file or a kept save for redemption
+- **THEN** the worker durably ends retries with the intended intake reference before keeping the save
+- **AND** the kept row alone owns its pin and is visible, redeemable and dismissible immediately
+- **AND** after a stop a saved receipt or an applied row counts as saved, a kept row supplies the remedy, and otherwise the worker verifies the hold or rebuilds it from the part for a fresh hour
+- **AND** the worker moves the record into receipts before publishing the held file, removing the part or releasing its reserved space
+- **AND** after a stop beyond the move the existing sweep removes the leftover part and its reservation
+- **AND** the worker checks the original deadline before rebuilding a hold and ends an unverifiable retirement as unknown at that deadline, removing its private bytes
+- **AND** the private hold stays unavailable until retirement and is removed on success or cancellation
+
+#### Scenario: The sender cancels a waiting copy
+
+- **WHEN** the issuing login passes the status name to `cancel_uploads` while the file waits
+- **THEN** the service records cancellation before removing the part and releasing its space
+- **AND** cancellation cannot undo a save that already committed or deny an uncertain save
+- **AND** a different login gets the same answer for a busy upload and an absent one
+- **AND** a busy lock gives no acknowledgement of cancellation and no restart revives a cancelled session
+
+#### Scenario: A retry can no longer run
+
+- **WHEN** the personal server finds the issuing login ended, the deadline arrives or a failure ends the retries
+- **THEN** the session checks the original save's replay evidence and releases its bytes
+- **AND** proof of a commit or a stored result reads as saved, and only proof that nothing committed permits a failure to say the file was not saved
+- **AND** if the outcome is still uncertain, including on cancellation, the status says "It may not have been saved; look for it before you send it again."
+- **AND** a person sending again and uploads in parts retain their existing retry rules
+
+#### Scenario: A Cloud cell resumes the save
+
+- **WHEN** the cell has no login to check in the background
+- **THEN** it checks the stored binding and current access as it does for an upload in parts
+
+#### Scenario: The service cannot take over
+
+- **WHEN** the sender lacks authority for a background save, the separate arrival limit is full, disk space runs out or admission fails before publication
+- **THEN** the original one-request save runs with its ordinary hold, kept save and reply
+- **AND** no session, part or automatic retry remains
+- **AND** arrived files take no open upload slots, even when five files arrive together
+
 ## ADDED Requirements
 
 ### Requirement: A local owner can save a file by its path without a sign-in
@@ -10,11 +102,17 @@ A save with `upload` SHALL issue the upload where the call is a proven stdio req
 - **WHEN** the assistant calls `save_evidence` with the path of a picture and runs the send step
 - **THEN** the picture is stored with its exact bytes under the given scope and category
 
-#### Scenario: The file arrived and the server restarts
+#### Scenario: The store is busy on a local HTTP server
 
-- **GIVEN** a local HTTP server that holds an arrived file, because its store was busy
-- **WHEN** the server restarts
-- **THEN** it saves the file, and the status of the upload names the saved page
+- **GIVEN** a file that arrived while the store was busy
+- **WHEN** the send is answered
+- **THEN** the answer says that the file is not saved yet, is held for one hour, and is saved by calling the save again with the handle it names
+- **AND** that call saves it, also after a restart within the hour
+
+#### Scenario: A file above one request
+
+- **WHEN** the file is larger than one request
+- **THEN** it is refused with the limit, and no session for parts is opened
 
 #### Scenario: The service key was changed
 
@@ -28,7 +126,7 @@ A save with `upload` SHALL issue the upload where the call is a proven stdio req
 
 ### Requirement: A stdio server takes bytes at a loopback address while an upload is open
 
-While an upload of a stdio server is open, the server SHALL listen on `127.0.0.1` at a port that the system picks, and the upload SHALL name that address. An upload is open until its send has its answer and its session for parts has settled, or until it has ended unused. Without an open upload, a stdio server SHALL listen on no port.
+While an upload of a stdio server is open, the server SHALL listen on `127.0.0.1` at a port that the system picks, and the upload SHALL name that address. An upload is open until its send has its answer or it has ended unused, and one with a page also until the page has read the outcome, at most 60 minutes. Without an open upload, a stdio server SHALL listen on no port.
 
 #### Scenario: A PDF over stdio
 
@@ -36,14 +134,9 @@ While an upload of a stdio server is open, the server SHALL listen on `127.0.0.1
 - **THEN** one Source holds the PDF's exact bytes
 - **AND** the reply of the send names the saved page
 
-#### Scenario: A file in parts
-
-- **WHEN** the file is larger than one request and its ticket is used for a session
-- **THEN** the port stays open until the last part is in and the session has its result
-
 #### Scenario: The last upload ends
 
-- **WHEN** the last open upload is answered or has ended
+- **WHEN** the last open upload is answered or has ended, and no page waits for its outcome
 - **THEN** the port is closed
 
 #### Scenario: The listener cannot start
@@ -51,14 +144,19 @@ While an upload of a stdio server is open, the server SHALL listen on `127.0.0.1
 - **WHEN** no port can be opened
 - **THEN** the save is refused with the reason and no upload is issued
 
-### Requirement: A stdio send is saved or refused
+### Requirement: A stdio send keeps no file for later
 
-A stdio server SHALL answer a send only when the file is saved or refused, and SHALL NOT promise to save it later. When it cannot save, it SHALL delete the bytes, say that the file is not saved, and leave the ticket usable until its time ends. A server whose process cannot commit to the vault SHALL refuse the save before it issues a ticket.
+A stdio server SHALL answer a send when the save has an outcome, and SHALL NOT promise to save the file later. When it is proven that nothing was written, the server SHALL delete the bytes, say that the file is not saved, and leave the ticket usable until its time or its sends end. When the outcome is not known, it SHALL say so and point to the status of the upload, and the ticket SHALL stay used. A server whose process cannot commit to the vault SHALL refuse the save before it issues a ticket.
 
 #### Scenario: The store stays busy
 
 - **WHEN** a file arrives over stdio and the store does not become free in time
 - **THEN** the answer says that the file is not saved and to send it again, and no copy stays on disk
+
+#### Scenario: The outcome of the save is not known
+
+- **WHEN** the save may have been written and this cannot be proven
+- **THEN** the answer says that it is not known yet and names the status to read, and does not ask for a second send
 
 #### Scenario: Another server holds the vault
 
@@ -68,7 +166,7 @@ A stdio server SHALL answer a send only when the file is saved or refused, and S
 
 ### Requirement: The loopback listener answers only its own senders
 
-The listener SHALL refuse a request whose `Host` is not its own address and port, and one whose `Origin` is present and not its own. Apart from the upload's page, it SHALL require a ticket, a session secret or a page token that this process issued. It SHALL refuse the general upload key and SHALL serve neither the tools nor the REST routes. A request to it SHALL NOT count as a stdio request.
+The listener SHALL refuse a request whose `Host` is not its own address and port, and one whose `Origin` is present and not its own. Apart from the upload's page, it SHALL require a ticket or a page token that this process issued. It SHALL refuse the general upload key and SHALL serve neither the tools nor the REST routes. A request to it SHALL NOT count as a stdio request.
 
 #### Scenario: A page under another name
 
@@ -82,13 +180,28 @@ The listener SHALL refuse a request whose `Host` is not its own address and port
 
 ### Requirement: A local send that cannot connect is told plainly
 
-For a send to a loopback address that could not connect, the shipped text SHALL say that the shell may be in a sandbox. It SHALL tell the assistant to ask once for the command outside it where the client offers that, and else to say that the file is not kept. The upload SHALL still take the file until it ends.
+After a send to a loopback address that could not connect, the shipped text SHALL tell the assistant to read the status of the upload and to go by it where the file arrived or the upload has ended. Where nothing arrived, the assistant SHALL ask once for the command outside the sandbox, where the client offers that. Else it SHALL give the link to the upload's page, where there is one, or say that the file is not kept.
+
+#### Scenario: The answer was lost
+
+- **GIVEN** a send that stored the file and ended without its answer
+- **WHEN** the assistant reads the status
+- **THEN** it tells the person that the file is saved
 
 #### Scenario: The sandbox blocks the address
 
-- **GIVEN** a shell that cannot reach `127.0.0.1` and a client with no way to allow it
+- **GIVEN** a shell that cannot reach `127.0.0.1`, a client with no way to allow it, and a server without the page
 - **WHEN** the send step fails to connect
 - **THEN** the assistant says that the file is not kept, and does not say to try again later
+
+### Requirement: A local reply names no step that the install refuses
+
+In the reply of a local upload and in the file guide that a local install serves, the step for a client without a shell SHALL name no call that the install refuses. Where the install has no page for the file, the step SHALL say that the file is not kept.
+
+#### Scenario: A chat app without a shell, before the page exists
+
+- **WHEN** the assistant reads the step for a client without a shell
+- **THEN** the step does not name `upload_files`, and says that the file is not kept
 
 ### Requirement: The person can send a local file from a page
 
