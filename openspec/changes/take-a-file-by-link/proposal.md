@@ -6,11 +6,12 @@ The goal: in any app with the connector, the file is saved, or the person gets o
 
 ## What changes
 
-- Every ticket for one file gets a `page` link: a Source upload, an Evidence upload that saves on arrival, and each ticket of a batch. A Cloud cell gives the link when its gateway serves the page.
-- The link carries a page token of its own. It opens the same upload as the ticket in the reply, but its answers say only what became of the file. They name no title, no path, no hash and no earlier copy.
+- Every upload of one file that is saved as it arrives gets a `page` link: a Source, and an Evidence file with a destination. A Cloud cell gives the link when its gateway serves the page.
+- A save call can open an upload without a path, for a file that only the person can reach, such as a photo on a phone.
+- The link carries a secret of its own. It opens the same upload as the ticket in the reply, but its answers say only what became of the file. They name no title, no path, no hash and no earlier copy. On Cloud the link also carries an encrypted pass, by which the gateway finds the cell and the login.
 - The server writes the words that the page shows. The personal page and the Cloud page show that text unchanged, so the same state reads the same everywhere.
 - The page can read what became of its file, also after the send's answer was lost.
-- A reload of the page keeps the link usable.
+- A reload of the page keeps the link usable, and the link takes a file for an hour.
 - Every ticket reply that holds a status name has a `status` step, also on Cloud and also for a file in parts.
 - A send that the client or the person refused stays refused. The assistant does not send the same file another way on its own.
 
@@ -24,10 +25,10 @@ Not in this change: a page that sends a file in parts. A file above one request 
 
 ## Impact
 
-Server: `upload_handoff.py`, `server_transfer.py`, `file_routes.py`, the skill's upload reference. Gateway: the page on Cloud, one relayed send and one relayed status read. The ticket, its lane, its limits and the shell send stay as they are. No stored data changes form.
+Server: `upload_handoff.py`, `server_transfer.py`, `file_routes.py`, the skill's upload reference. Gateway: the page on Cloud, the pass, one relayed send and one relayed status read. The ticket, its lane, its limits and the shell send stay as they are. No stored data changes form.
 
 The closest existing parts are the personal send page and the private status record. The gaps are Source tickets, Cloud, answers that name stored paths, and a page that loses its ticket on reload.
 
 ## Order
 
-`name-a-way-on-without-the-skill` is released first. It puts one step after every send step, and that step names the person's Home page on Evermatter Cloud, or a page that files Evidence only on a personal server. This change replaces that way with the link of the same ticket, for each ticket that has one. Where a ticket has no link, the step of that change stays as it is. That change is archived before this one, so that this one modifies the requirements "The way on is the Home page on Cloud" and "The way on is the ticket's page on a personal server" in the canonical specification.
+`name-a-way-on-without-the-skill` is released first. It puts one step after every send step, and that step names the person's Home page on Evermatter Cloud, or a page that files Evidence only on a personal server. This change replaces that way with the link of the same ticket, for each ticket that has one. Where a ticket has no link, the step of that change stays as it is. That change is archived before this one, so that this one can then modify the requirements "The way on is the Home page on Cloud" and "The way on is the ticket's page on a personal server" in the canonical specification.
