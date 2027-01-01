@@ -35,11 +35,17 @@ def edges(corpus: SemanticCorpusContext | None, path: str, *, created: bool = Fa
     """The (narrower page, broader page) pairs of live profile pages that the page at `path` states.
 
     With `created`, also those that other pages already stated about it, which named no page until now. Only a
-    relation between pages counts: one line that refines another line says nothing about the domains.
+    relation between pages counts: one line that refines another line says nothing about the domains. A page that the
+    writer may not see counts as a page that is not there.
     """
-    if corpus is None:
+    from . import semantic_contract
+
+    page = None if corpus is None else corpus.pages.get(path)
+    if corpus is None or page is None:
         return []
-    facts = [*corpus.outbound.get(path, ()), *(corpus.inbound.get(path, ()) if created else ())]
+    outbound, inbound, _ = semantic_contract.writer_view_relations(page, corpus)
+    visible = semantic_contract.writer_visible(corpus)
+    facts = [*outbound, *(inbound if created else ())]
     pairs = dict.fromkeys(
         (fact.logical_source_path, fact.resolved_target_path.split("#", 1)[0])
         for fact in facts
@@ -48,6 +54,7 @@ def edges(corpus: SemanticCorpusContext | None, path: str, *, created: bool = Fa
         and fact.canonical_relation
         and fact.source_kind == fact.target_kind == "file"
         and corpus.registry.has(fact.canonical_relation, BEHAVIOUR)
+        and visible(fact.logical_source_path) and visible(fact.resolved_target_path.split("#", 1)[0])
     )
     if not pairs:
         return []

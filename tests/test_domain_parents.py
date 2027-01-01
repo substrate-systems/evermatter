@@ -6,11 +6,15 @@ domain the other domain as parent in the registry, and the reply says what happe
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from test_governance_egress import _external, _reset_caches
+from test_working_set_withheld_twins import _withhold
 
 from evermatter import commands, source_taxonomy
+from evermatter.governance.principal import request_scope
 
 KB = "Knowledge Base"
 PROFILES = f"{KB}/Notes/Profiles"
@@ -66,6 +70,20 @@ def _builds_on(vault: Path, line: str = BUILDS_ON, path: str = NARROW) -> str:
     return " ".join(result["warnings"])
 
 
+def _create_word_games(vault: Path, relations: str = "") -> str:
+    """Create the profile of a further domain as an agent does, and return what the reply says beside the result."""
+    page = {
+        "title": "Word games", "note_type": "profile", "status": "active", "topics": ["word-games"],
+        "content": f"- [rule] Words only, no pictures. ^words\n{relations}",
+    }
+    preview = commands.op_remember(vault, **page, validate_only=True)
+    result = commands.op_remember(
+        vault, **page, draft_id=preview["draft_id"], draft_hash=preview["draft_hash"],
+        draft_token=preview["draft_token"],
+    )
+    return " ".join(result["warnings"])
+
+
 def test_a_profile_that_builds_on_another_gives_its_domain_that_parent(profiles: Path) -> None:
     said = _builds_on(profiles)
 
@@ -80,20 +98,11 @@ def test_a_profile_that_builds_on_another_gives_its_domain_that_parent(profiles:
 
 
 def test_a_new_profile_for_a_new_domain_registers_it_below_the_profile_it_builds_on(profiles: Path) -> None:
-    page = {
-        "title": "Word games", "note_type": "profile", "status": "active", "topics": ["word-games"],
-        "content": f"- [rule] Words only, no pictures. ^words\n\n## Relations\n\n{BUILDS_ON}\n",
-    }
-    preview = commands.op_remember(profiles, **page, validate_only=True)
-
-    result = commands.op_remember(
-        profiles, **page, draft_id=preview["draft_id"], draft_hash=preview["draft_hash"],
-        draft_token=preview["draft_token"],
-    )
+    said = _create_word_games(profiles, f"\n## Relations\n\n{BUILDS_ON}\n")
 
     taxonomy = source_taxonomy.load_taxonomy(profiles)
     assert taxonomy.domain_ancestors("word-games") == ("games",)
-    assert "`word-games` now has the parent `games`" in " ".join(result["warnings"])
+    assert "`word-games` now has the parent `games`" in said
 
 
 def test_a_domain_with_another_parent_keeps_it_and_the_reply_says_so(profiles: Path) -> None:
@@ -144,3 +153,28 @@ def test_every_layout_of_an_entry_takes_a_parent_and_keeps_the_rest(entry: str) 
     assert source_taxonomy.stated_parent(updated, key) == "games"
     for line in text.splitlines():
         assert line.partition("#")[2] in updated  # the owner's comments stay
+
+
+def test_a_page_that_the_writer_may_not_see_changes_nothing_in_the_reply(profiles: Path) -> None:
+    """Catches a hidden page of the same name: it made the relation ambiguous, and the reply then said nothing."""
+    hidden = f"{KB}/Notes/Insights/Word games.md"
+    (profiles / hidden).write_text(_page("Chess", "chess"), encoding="utf-8")
+    (profiles / BROAD).write_text(_page("Games", "games") + "- refines [[Word games]]\n", encoding="utf-8")
+    _withhold(profiles, hidden, ceiling=0)
+    _reset_caches()
+
+    with request_scope(replace(_external(), administrative_ingress=True)):
+        said = _create_word_games(profiles, f"\n## Relations\n\n- depends_on [[{PROFILES}/board-games]]\n")
+
+    assert "`games` did not get `word-games` as its parent, because only the owner" in said, said
+
+
+def test_the_domain_of_a_hidden_profile_stays_unnamed(profiles: Path) -> None:
+    """Catches a reply that names the domain of a page which the writer links by its path and may not see."""
+    _withhold(profiles, BROAD, ceiling=0)
+    _reset_caches()
+
+    with request_scope(replace(_external(), administrative_ingress=True)):
+        said = _builds_on(profiles)
+
+    assert "`games`" not in said and "parent" not in said, said
