@@ -61,6 +61,7 @@ from . import (
     sensitivity_classes,
     source_taxonomy,
     temporal,
+    text_scripts,
 )
 from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, AsrFacts
 from .capture_metadata import CaptureFacts
@@ -1210,11 +1211,10 @@ def preserve(
         if top_held and not raw_protection and effect_admitted(top_index):
             current_top, top_guard = read_guarded_text(vault_root, top_index)
             new_top, _trim_note = indexes._prepend_recent_activity(
-                with_newline(current_top, "\n"),
+                current_top,
                 date_iso=date_iso,
                 summary=activity_summary,
             )
-            new_top = with_newline(new_top, document_newline(current_top))
             # Evidence writes don't change Notes/Entities counts, but keeping
             # the sub-index refresh in the path makes drift impossible to
             # accumulate from any write op (cheap walk; no-op if already-fresh).
@@ -2060,10 +2060,67 @@ def preserved_notes(content: str) -> str:
     return notes.removeprefix("## Preserved notes\n").strip()
 
 
+def _may_cut(text: str, at: int) -> bool:
+    """Whether a run without spaces may end before `text[at]`: after a full stop or a letter of a script without spaces.
+
+    Not after a numeral, 万 and ๑ included, because the rest of it would make another number. Not before a mark that
+    belongs to the letter. The table holds Korean too, which has spaces.
+    """
+    last = text[at - 1]
+    # nosemgrep: ep-lexical-intent -- two punctuation marks that end a sentence, a closed set that never decides meaning.
+    if last in _FULL_STOPS:
+        return True  # The sentence before it is whole, so no cut goes back into it.
+    return (
+        text_scripts.is_scriptio_continua(last)
+        and unicodedata.category(last) in ("Lo", "Mn", "Mc")
+        and not last.isnumeric()
+        and text_scripts.letter_script(last) != "Hang"
+        and not unicodedata.category(unicodedata.normalize("NFKD", text[at])[0]).startswith("M")
+    )
+
+
+#: The full stops of scripts without spaces. One ends an address.
+_FULL_STOPS = "\u3002\uff61"
+_RUN_END_RE = re.compile(rf"[\s{_FULL_STOPS}]")
+#: A sign that an address has and that a sentence without spaces has not.
+_ADDRESS_SIGN_RE = re.compile(r"[/@]|(?<=\w)\.(?=\w)")
+
+
+def _address_at(text: str, start: int, most: int) -> int:
+    """Where the address begins that the cut at `most` could part, in the run that begins at `start`; `most` without
+    one. An address ends at a space or a full stop of these scripts, so the search begins after the last one."""
+    start = max(start, *(text.rfind(stop, start, most) + 1 for stop in _FULL_STOPS))
+    run_end = _RUN_END_RE.search(text, most)
+    sign = _ADDRESS_SIGN_RE.search(text, start, run_end.start() if run_end else len(text))
+    if sign is None:
+        return most
+    begin = sign.start()
+    if begin > start and not text[begin - 1].isascii():
+        # The name before the sign is in this script, and nothing shows where the sentence ends and the name begins.
+        return start
+    while begin > start and text[begin - 1].isascii():
+        begin -= 1
+    return min(begin, most)
+
+
+def whole_words(text: str, most: int) -> str:
+    """The first `most` characters of a longer text, without the part of a word at their end; empty when they hold no
+    whole word. A part of an address or a number would show another one. A script without spaces may be cut after a
+    letter outside both."""
+    if text[most].isspace():
+        return text[:most].strip()
+    start = most
+    while start and not text[start - 1].isspace():
+        start -= 1
+    end = _address_at(text, start, most)
+    while end > start and not _may_cut(text, end):
+        end -= 1
+    return text[:end].strip()
+
+
 def cut_between_words(text: str, most: int) -> str:
-    """The start of a text that is longer than `most` characters. A cut inside an address would show another address."""
-    kept = text[:most] if text[most].isspace() else text[: max(text.rfind(" ", 0, most), text.rfind("\n", 0, most), 0)]
-    return kept.strip() or text[:most]
+    """`whole_words`, or the first `most` characters of a text that has no place for a cut."""
+    return whole_words(text, most) or text[:most]
 
 
 def low_confidence_block(words: str) -> str:

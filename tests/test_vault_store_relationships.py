@@ -1897,9 +1897,27 @@ def test_an_observation_relation_the_registry_does_not_know_is_refused_before_it
     refusal = commands.declared_refusal_before_queueing(command, observe, served)
 
     assert refusal is not None and str(refusal) == str(committed.value)
+    assert "'no_such_relation_kind' is not known here" in str(refusal) and ", such as " in str(refusal)
     assert commands.declared_refusal_before_queueing(
         command, {**observe, "relations": [{"kind": "evidenced_by", "target": f"exomem://memory/{photo_id}"}]}, served,
     ) is None
+
+
+def test_a_relation_that_does_not_fit_says_which_ends_it_takes():
+    """Failure caught: a refusal that names neither the relation nor its rule, so the writer guesses again."""
+    from evermatter import observe_memory, relation_registry
+
+    registry = relation_registry.core_registry()
+    definition = replace(registry.core["supports"], source_kinds=frozenset({"claim"}), projects=frozenset({"harbour"}))
+    found = relation_registry.RelationResolution(
+        raw="supports", canonical="supports", parent=None, status="scope_violation", definition=definition,
+    )
+    refusal = observe_memory._unfit_relation(registry, "supports", found)
+
+    assert refusal.startswith(
+        "the relation 'supports' does not fit these ends: it starts at a unit of kind claim, belongs to certain projects;"
+    )
+    assert "harbour" not in refusal
 
 
 def test_an_observation_the_registry_or_a_profile_page_refuses_is_refused_before_it_queues_on_a_served_store(

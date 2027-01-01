@@ -11657,7 +11657,11 @@ def _writer_resolver_snapshot(
     # serves the cache; a whole-vault build runs far longer, and the store or corpus route below answers without
     # waiting for it. Without a budget the writer waits for that build: in file mode its next route is a disk
     # build, a second whole-vault resolver beside the one in flight.
-    peek_seconds = _WRITER_RESOLVER_PEEK_SECONDS if request_budget.current() is not None else None
+    # A bulk pass waits for it too, up to its deadline: no caller waits on its reply.
+    budget = request_budget.current()
+    peek_seconds = None if budget is None else _WRITER_RESOLVER_PEEK_SECONDS
+    if budget is not None and foreground_priority.in_bulk():
+        peek_seconds = max(peek_seconds, budget.remaining())
     # A fixed phase label; its one field names the route taken, a count.
     with call_spans.span("writer.resolver_snapshot", {}) as measured:
         for _attempt in range(attempts):

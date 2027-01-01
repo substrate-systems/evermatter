@@ -26,7 +26,7 @@ use super::conversation::{self, Conversation, Heard, Origins, TURN};
 use super::reach::{self, Contacts, Hits, Reach};
 use super::resolve::{self, candidates, places, resolve, says_title, scopes, Evidence, Lanes, Names, Status};
 use super::slice::{Leads, Match};
-use super::tokens::{name, run, tokens_again, tokens_of};
+use super::tokens::{name, tokens_again, tokens_of};
 use super::trail::Trail;
 use super::turn::{Language, Turn};
 use super::work::{ClaimWords, Claims};
@@ -180,10 +180,6 @@ pub struct Basis<'a> {
 impl Basis<'_> {
     /// The leads of a turn that says something. `written` is the turn as the person wrote it.
     pub fn leads(&self, written: &str, turn: &Turn) -> Result<Leads, Reason> {
-        // What a turn that only points back means is in the worker's memory of the session.
-        if turn.referential {
-            return Err(Reason::NotPorted);
-        }
         let (near, semantic) = self.near()?;
         let subject = self.language.subject(written);
         let owners = scopes(turn, self.language);
@@ -218,9 +214,6 @@ impl Basis<'_> {
         let resolution = resolve(reached, &turn.tokens, turn, self.language, &self.rules.resolution)?;
         leads.intent = Some(resolution.status);
         let Some(focus) = &focus else { return Ok(leads) };
-        if focus.referential {
-            return Err(Reason::NotPorted);
-        }
         let subject = self.language.subject(&self.conversation.focus);
         let owners = scopes(focus, self.language);
         let reach = Reach::new(self.reader, self.pages, self.language, &self.rules.reach, &subject, &owners).over(self.words);
@@ -254,14 +247,14 @@ impl Basis<'_> {
         // The pages that the words which name no anchor name beside those that the turn reached.
         let mut beside = Vec::new();
         let mut contacts = Contacts::new();
-        if resolution.status == "resolved" {
+        if resolution.status == "resolved" && !turn.referential {
             // Where the vector alone drew the pages in, one other page that the words name may take their place. It does
             // when the turn finds a unit on it, and which units those are is not ported.
             if resolution.yields() {
                 let (_, named) = reach.domains(&reach.groups("", &mut Contacts::new())?, &HashSet::new());
                 let drawn = |path: &str| resolution.anchors.iter().any(|item| item.status == Status::Resolved && item.row.path == path);
                 if let [(path, _)] = &named[..] {
-                    if !drawn(path) && self.may_lead(turn, reach, path, None)? {
+                    if !drawn(path) && self.may_lead(turn, reach, path, None, &[])? {
                         return Err(Reason::NotPorted);
                     }
                 }
@@ -281,6 +274,13 @@ impl Basis<'_> {
                 if !meant.is_empty() {
                     return Ok(leads);
                 }
+            }
+            // The map slice has neither attribution nor continuity refs, so heat supplies no referent.
+            // A cue can still reach the conversation above, but never names a page by retrieval.
+            if turn.referential {
+                list(&resolution, &senses, &origins, &mut leads);
+                senses_of(&resolution, &origins, &mut leads);
+                return Ok(leads);
             }
             let groups = reach.groups("", &mut contacts)?;
             let (domains, named) = reach.domains(&groups, &HashSet::new());
@@ -352,28 +352,35 @@ impl Basis<'_> {
                 pages.retain(|(path, _)| !affected.contains(path) || still.contains(path));
             }
         }
-        for (path, _) in pages {
-            if !self.may_lead(turn, reach, &path, contacts.get(&path))? {
+        for (path, _) in &pages {
+            if !self.may_lead(turn, reach, path, contacts.get(path), &pages)? {
                 continue;
             }
-            let mut indexed = self.anchors.rows.iter().rev().filter(|row| row.path == path && row.kind != PLAN);
+            let mut indexed = self.anchors.rows.iter().rev().filter(|row| row.path == *path && row.kind != PLAN);
             let title = match indexed.next().map(|row| &row.title).filter(|title| !title.is_empty()) {
                 Some(title) => title.clone(),
-                None => reach.title(&path)?,
+                None => reach.title(path)?,
             };
             let said = !title.is_empty() && says_title(turn, &title, self.language, &self.rules.resolution);
             let (matched, evidence) = match said {
                 true => (Match::Resolved, Evidence::LEXICAL_OVERLAP.and(Evidence::RETRIEVAL)),
                 false => (Match::Carried, Evidence::RETRIEVAL),
             };
-            leads.add(&path, matched, evidence, origins.of(&path, ""));
+            leads.add(path, matched, evidence, origins.of(path, ""));
         }
         Ok(())
     }
 
     /// `_carry_admission`: a page that only the words of an owner's clause found leads with a unit that holds the owner
     /// and the property together, and with nothing else.
-    fn may_lead(&self, turn: &Turn, reach: &Reach, path: &str, found: Option<&BTreeSet<(usize, usize)>>) -> Result<bool, Reason> {
+    fn may_lead(
+        &self,
+        turn: &Turn,
+        reach: &Reach,
+        path: &str,
+        found: Option<&BTreeSet<(usize, usize)>>,
+        pages: &[(String, f64)],
+    ) -> Result<bool, Reason> {
         if reach.scopes.is_empty() {
             return Ok(true);
         }
@@ -387,18 +394,37 @@ impl Basis<'_> {
         if !found.iter().all(|at| reach.scopes.iter().any(|scope| scope.holds(*at))) {
             return Ok(true);
         }
-        // Whose unit it is follows from the unit's relations and categories, which are not ported.
         let units: bool = self
             .reader
             .conn
             .prepare_cached("SELECT EXISTS (SELECT 1 FROM semantic_units WHERE parent_path = ? AND form = 'rich')")
             .and_then(|mut statement| statement.query_row([path], |row| row.get(0)))
             .map_err(self.reader.fail(Reason::StoreError))?;
-        if units { Err(Reason::NotPorted) } else { Ok(false) }
+        if !units {
+            return Ok(false);
+        }
+        // A relation cannot prove the subject unless a name ends at the possessive in a clause that found this page.
+        // Python looks among index anchors and the titles of this batch alone, never the whole catalogue.
+        let owner = |written: &str| {
+            places(&turn.tokens, &tokens_again(&name(written))).into_iter().filter(|&span| whole(span)).any(|(_, end)| {
+                reach.scopes.iter().any(|scope| scope.after == end && found.iter().any(|at| scope.holds(*at)))
+            })
+        };
+        // A possible owner still needs the worker's relation and category registries.
+        for row in self.anchors.rows.iter().filter(|row| !row.path.is_empty()) {
+            if owner(&row.title) || row.aliases.iter().any(|alias| owner(alias)) {
+                return Err(Reason::NotPorted);
+            }
+        }
+        for (other, _) in pages {
+            if owner(&self.pages.page(other)?.title) {
+                return Err(Reason::NotPorted);
+            }
+        }
+        Ok(false)
     }
 
-    /// `_carried_links`: an anchor that a carried page links and that one of its served units names is listed too. Which
-    /// units those are is not ported, so a page that names such an anchor anywhere refuses.
+    /// `_carried_links` sees only served unit text. Page pointers carry no text and context is never part of a mention.
     fn none_named_in(&self, leads: &Leads) -> Result<(), Reason> {
         let fail = self.reader.fail(Reason::StoreError);
         let pages: Vec<&str> = leads.leads.iter().map(|lead| lead.reference.as_str()).collect();
@@ -410,24 +436,23 @@ impl Basis<'_> {
             for (at, row) in linked {
                 self.unmoved(row)?;
                 for name in [&row.title].into_iter().chain(&row.aliases).chain(self.names.short(at)) {
-                    names.push(apart(name)?);
+                    names.push(tokens_of(name)?);
                 }
             }
             if names.is_empty() {
                 continue;
             }
-            let mut texts = vec![self.pages.page(page)?.body_norm.clone()];
+            // Refuse stale derivations before using the absence of a mention. Python serves whole units, so
+            // `_first_mention` compares token windows even in scripts without spaces, never embedded names.
+            self.pages.page(page)?;
             let mut statement = self
                 .reader
                 .conn
-                .prepare_cached("SELECT content, COALESCE(context, '') FROM semantic_units WHERE parent_path = ?")
+                .prepare_cached("SELECT content FROM semantic_units WHERE parent_path = ?")
                 .map_err(&fail)?;
             let mut rows = statement.query([page]).map_err(&fail)?;
             while let Some(row) = rows.next().map_err(&fail)? {
-                texts.extend([row.get(0).map_err(&fail)?, row.get(1).map_err(&fail)?]);
-            }
-            for text in texts {
-                let text = apart(&text)?;
+                let text = tokens_of(&row.get::<_, String>(0).map_err(&fail)?)?;
                 if names.iter().any(|name| !places(&text, name).is_empty()) {
                     return Err(Reason::NotPorted);
                 }
@@ -556,12 +581,6 @@ impl Basis<'_> {
         listed.truncate(reach.most_pages());
         Ok(listed.into_iter().map(|(rank, _)| window[rank].0.clone()).collect())
     }
-}
-
-/// The words of a text in which none can hold another without a space around it.
-fn apart(text: &str) -> Result<Vec<String>, Reason> {
-    let words = tokens_of(text)?;
-    if words.iter().any(|word| run(word)) { Err(Reason::NotPorted) } else { Ok(words) }
 }
 
 /// `_listed_anchors`: a page that only a ranking reached is no lead. Returns the paths of the anchors that are.

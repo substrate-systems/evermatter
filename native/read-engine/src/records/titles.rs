@@ -466,8 +466,9 @@ fn reach(query: &Query, listed: Listed, by_names: bool) -> Result<Reach, Reason>
         return Ok(Reach::Incomplete(title));
     }
     let stored = match Stored::open(query.conn, &id, &encoding).map_err(|error| query.failed(error))? {
-        Some(stored @ Stored::Native(_)) => stored,
-        Some(Stored::Document) => return Ok(Reach::Incomplete(title)),
+        // No projection holds the values of documents, so only the index of row names finds them.
+        Some(Stored::Document) if !by_names => return Ok(Reach::Incomplete(title)),
+        Some(stored) => stored,
         None => {
             let published = "SELECT 1 FROM query_projection_mappings WHERE collection_id=?1 AND state='ready' \
                              UNION ALL SELECT 1 FROM typed_encoding_mappings WHERE collection_id=?1 AND state='ready'";

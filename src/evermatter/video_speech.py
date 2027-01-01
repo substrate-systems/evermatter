@@ -7,7 +7,6 @@ reader, so its release, its withheld spans and its record of the release hold he
 from __future__ import annotations
 
 import logging
-import re
 from pathlib import Path
 from typing import Any
 
@@ -57,9 +56,12 @@ def in_window(vault_root: Path, video: str, start: float | None, end: float | No
 def _in_window(vault_root: Path, video: str, start: float | None, end: float | None) -> dict[str, Any]:
     page = originals.sidecar_key(video)
     start = start or 0.0
-    if egress.release_level_for(vault_root, page, record=False) != egress.LEVEL_FULL:
-        return {}
-    stored = markdown_lf(read_guarded_text(vault_root, Path(vault_root) / page)[0])
+    try:
+        if egress.release_level_for(vault_root, page, record=False) != egress.LEVEL_FULL:
+            return {}
+        stored = markdown_lf(read_guarded_text(vault_root, Path(vault_root) / page)[0])
+    except FileNotFoundError:
+        return {}  # A video without a page is an ordinary state. A missing part of its transcript is not, and is logged.
     at, own = _places(vault_root, page, stored, start)
     if at is None:
         return {}
@@ -82,8 +84,8 @@ def _in_window(vault_root: Path, video: str, start: float | None, end: float | N
         elif left > 0:
             shown["text"] = line.text
             if len(line.text) > left:
-                # No part of a word: half a password would pass the filter that masks a whole one.
-                shown["text"] = re.sub(r"[!-~]+\Z", "", line.text[:left]).rstrip()
+                # Half a password would pass the filter that masks a whole one.
+                shown["text"] = preserve.whole_words(line.text, left)
             left -= len(line.text)
             if not shown["text"]:
                 break
