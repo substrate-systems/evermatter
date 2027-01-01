@@ -52,7 +52,10 @@ class Door:
 
         if self._initialise:  # a copy of a real vault is served as it is
             # Store-mode init migrates the new vault, which only the owner may do.
-            with principal_module.library_scope():
+            # Without the plan list of a new vault: with any collection in the store the release gate acts on each item, and
+            # then the engine hands some reads back. A case that is about a collection makes one of its own.
+            no_list = patch("evermatter.planning.write_first_collection", lambda _root: None)
+            with principal_module.library_scope(), no_list:
                 init_module.init_vault(self._vault, vault_layout=self._layout)
         os.environ["EVERMATTER_VAULT_PATH"] = str(self._vault)
         # The service loads a dotenv file at build time; a scoreboard run must read none.
