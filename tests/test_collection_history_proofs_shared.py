@@ -28,6 +28,17 @@ def verified(service, monkeypatch):  # noqa: F811
         return real(conn, txn, **kwargs)
 
     monkeypatch.setattr(history, "verify_event", counted)
+
+    # A reader that opens while a commit of an idle step is in flight shares nothing, and would count as a fault here.
+    ask = governance.KeptProjections.clock
+
+    def settled(self, conn):
+        ends = time.monotonic() + 30
+        while (clock := ask(self, conn)) is None and time.monotonic() < ends:
+            time.sleep(0.005)
+        return clock
+
+    monkeypatch.setattr(governance.KeptProjections, "clock", settled)
     return seen
 
 
