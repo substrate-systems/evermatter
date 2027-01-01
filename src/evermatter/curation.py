@@ -3272,7 +3272,8 @@ def _without_neighbours(item: Mapping[str, Any]) -> Mapping[str, Any]:
 
 
 #: The arguments of a step that name pages as a link does, by path, title or reference. A facet is one when its
-#: registry declares it, and a unit's relations sit in its observation. Every other page argument is a checked path.
+#: registry declares it, and a unit's relations sit in its observation. The value that an `edit` step writes stays as
+#: its author typed it; the other page arguments are checked paths.
 # nosemgrep: ep-word-set -- the writers' own argument names, fixed by their schemas.
 _LINK_ARGUMENTS: Final[Mapping[str, tuple[str, ...]]] = {
     "create-note": ("sources", "bridge_of"),
