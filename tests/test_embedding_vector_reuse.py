@@ -432,6 +432,28 @@ def test_a_service_save_of_a_short_page_does_not_load_the_long_one_it_replaces(l
     assert [len(units) for _chunks, units in held] == [1]
 
 
+def test_the_overlap_check_and_a_published_read_hold_only_the_texts_they_need(live, monkeypatch) -> None:
+    vault, target, encoder = live
+    monkeypatch.setattr(embeddings, "_chunks_for_page", lambda *_a, **_k: ["alpha", "beta", "gamma"])
+    target.write_text(_source(["- [config_rule] Keep WAL enabled ^obs-aaaa1111"]), encoding="utf-8")
+    assert embeddings.upsert_after_write_status(vault, [target]).status == "completed"
+    index = embeddings.get_embedding_index(vault)
+    held = []
+    read = index.stored_text_vectors_with_space
+
+    def recorded(*args, **kwargs):
+        chunks, units, space = read(*args, **kwargs)
+        held.append((set(chunks), set(units)))
+        return chunks, units, space
+
+    monkeypatch.setattr(index, "stored_text_vectors_with_space", recorded)
+    encoder.calls.clear()
+    assert embeddings.published_generation_vectors(vault, PAGE, chunks=["beta"]).shape[0] == 1
+    corpus_aware._best_cosine_per_file(vault, title="Reuse", body="alpha", chunks=["alpha"], published_path=PAGE)
+    assert held == [({"beta"}, set()), ({"alpha"}, set())]
+    assert encoder.calls == []
+
+
 def test_service_refuses_title_expansion_before_encoding_or_publication(live, monkeypatch) -> None:
     vault, target, encoder = live
     target.write_text(_source(["- [config_rule] Keep WAL enabled #sqlite ^obs-aaaa1111"]), encoding="utf-8")

@@ -65,7 +65,7 @@ irm https://raw.githubusercontent.com/substrate-systems/evermatter/main/scripts/
 
 On Linux and Windows the line installs `uv`, installs Evermatter, and walks you through `evermatter setup`,
 which wires up **every agent client on the machine** — Claude Code and Codex both
-get the MCP server, all ten skills, and the capture/retrieve hooks.
+get the MCP server, all eleven skills, and the capture/retrieve hooks.
 
 Safe to run again later — it skips whatever's already done. If it can't prompt
 you interactively (e.g. run from another script), it prints the exact command to
