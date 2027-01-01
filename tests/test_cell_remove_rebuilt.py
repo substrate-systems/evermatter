@@ -21,6 +21,7 @@ from _cell_remove import (  # noqa: F401 -- `vault` and `label` are fixtures tha
     cell,
     fresh,
     label,
+    number,
     put,
     put_file,
 )
