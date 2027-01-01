@@ -31,7 +31,7 @@ Most Evermatter tools only read your memory. These tools change something in you
 - `edit_note` (Edit note): Change a note with one action; can overwrite, supersede or delete content.
 - `supersede_note` (Supersede note): Replace a changed conclusion and keep the old note linked and readable; can overwrite, supersede or delete content.
 - `save_source` (Save source): Keep original material unchanged; while silent saving is on, also keep each file that you show, without being asked; can send data to or fetch data from outside your memory.
-- `save_evidence` (Save evidence): Keep proof unchanged in the turn it arrives: text with a name, files (in ChatGPT an attached file goes here), or upload; can send data to or fetch data from outside your memory.
+- `save_evidence` (Save evidence): Keep proof unchanged in the turn it arrives: text with a name, files for everything attached to the chat, or upload; can send data to or fetch data from outside your memory.
 - `save_episode` (Save episode): Save a recap of this conversation: what was worked on, decided, left open or said.
 - `upload_files` (Upload files): Send files, or an archive to import, into your memory; can send data to or fetch data from outside your memory.
 - `download_files` (Download files): Get the original files of pages back.

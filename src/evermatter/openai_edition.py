@@ -90,8 +90,8 @@ def _whole(words: str, new: str = "") -> tuple[str, str, bool]:
 _PASSAGES: dict[str, tuple[tuple[str, str] | tuple[str, str, bool], ...]] = {  # nosemgrep: ep-word-dict -- passages of this package's own scaffold files.
     "SKILL.md": (
         ("With no file handle, call\n`upload_files(lane=\"evidence\", scope=..., category=...)` and give the user its `page` link.",
-         "In ChatGPT an attached file always\ngoes in `files` of `save_evidence` or `save_source`. For a file on your own disk, use `upload={path}` of the same "
-         "two tools."),
+         "A file attached to the chat always\ngoes in `files` of `save_evidence` or `save_source`, by the path or name you see. For a file on a computer where you run\n"
+         "shell commands, use `upload={path}` of the same two tools."),
         ("Use `inspect_memory(operation=\"connections.suggest_links\", arguments={\"path\": \"<page path>\"})` (or "
          "`\"draft_title\"` and `\"draft_body\"` for an unsaved draft) when useful",
          "Use `find_linked_pages(show=\"related\", page=\"<page path>\")` on a saved page when useful"),
@@ -469,8 +469,8 @@ _PASSAGES: dict[str, tuple[tuple[str, str] | tuple[str, str, bool], ...]] = {  #
     ),
     "evermatter-capture/SKILL.md": (
         (", or `upload_files(lane=\"evidence\", ...)` when you hold no file handle,",
-         " (in ChatGPT an attached file always goes in `files`), or `save_evidence(upload={path}, ...)` for a file on your "
-         "own disk,"),
+         " for everything attached to the chat, or `save_evidence(upload={path}, ...)` for a file on a computer where you "
+         "run shell commands,"),
         ("Keep identity, health and financial documents in full and name their classes in `sensitivity`; keep an authenticator "
          "(a payment card number, a security code, a password, a secret key or token, or a login code) only when the person asks "
          "to keep it",
@@ -480,7 +480,8 @@ _PASSAGES: dict[str, tuple[tuple[str, str] | tuple[str, str, bool], ...]] = {  #
     ),
     "evermatter-ingest/SKILL.md": (
         ("With no file handle, `upload_files(lane=\"source\", ...)` sends the bytes and saves them on arrival.",
-         "In ChatGPT an attached file always goes in `files`. A file on your own disk goes in `upload={path}`."),
+         "A file attached to the chat always goes in `files`, by the path or name you see. A file on a computer where you run "
+         "shell commands goes in `upload={path}`."),
         ("repeated with its `continuation` until", "repeated with the reply's `continuation` in `more` until"),
         ("For a video link, first follow [Save a video by its address](references/tools.md#save-a-video-by-its-address): "
          "`save_source`", "For a video link, `save_source`"),
@@ -499,8 +500,8 @@ _PASSAGES: dict[str, tuple[tuple[str, str] | tuple[str, str, bool], ...]] = {  #
     ),
     "evermatter-media/SKILL.md": (
         ("`upload_files` when you hold no file handle.",
-         "`upload={path}` of the same two tools for a file on your own disk. In ChatGPT an attached file always goes in "
-         "`files`."),
+         "`upload={path}` of the same two tools for a file on a computer where you run shell commands. A file attached to the "
+         "chat always goes in `files`."),
         ("Declare one on the first processing with `manage_memory(operation=\"media.process\", arguments={\"path\": ..., "
          "\"language\": <code>})`.",
          "Declare one on the first processing with `transcribe_recording(recording=..., run=\"first\", "

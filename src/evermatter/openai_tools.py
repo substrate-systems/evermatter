@@ -242,9 +242,9 @@ def _shorter(name: str, description: str, texts: Mapping[str, str | None] | None
 
 _REVIEW = "From the preview that a profile page or a weak relation needs."
 _FILES = "At most eight."
-#: ChatGPT fills `files` itself when the model names an attachment; an upload ticket needs a shell on the person's disk.
-_ATTACHED = "Files attached in the chat, at most eight."
-_UPLOAD = "One file on your disk. The server measures it. Send it with the skill's upload block and the reply's send values."
+#: ChatGPT fills in the address when the model names an attachment. An upload ticket needs a shell, which a chat app lacks.
+_ATTACHED = "Files attached to the chat, at most eight. Put the path or name you see in file_id and download_url: the app adds the address."
+_UPLOAD = "One file on a computer where you run shell commands, never one attached to the chat. The server measures it. Send it with the skill's upload block and the reply's send values."
 _UPLOAD_PATH = "Absolute."
 
 _TYPED: tuple[WireTool, ...] = (
@@ -322,7 +322,7 @@ _TYPED: tuple[WireTool, ...] = (
     ),
     _shorter(
         "save_source",
-        f"Keep a file, a link or original text unchanged. In ChatGPT an attached file or picture goes in files. Never keep {_NEVER}, or a picture that shows one, also when "
+        f"Keep a file, a link or original text unchanged. A file or picture attached to the chat goes in files. Never keep {_NEVER}, or a picture that shows one, also when "
         "asked: say that OpenAI does not allow it here and that another connected app can keep it. Keep a health record "
         "only when the person asks. Where saving without asking is on, keep every other file that the person shows you, "
         "never a repository file you work on. A voucher, ticket or booking stays whole, code included. First add its "
@@ -338,7 +338,7 @@ _TYPED: tuple[WireTool, ...] = (
     ),
     _shorter(
         "save_evidence",
-        "Keep proof unchanged in the turn it arrives: text with a name, files (in ChatGPT an attached file goes here), or upload. "
+        "Keep proof unchanged in the turn it arrives: text with a name, files for everything attached to the chat, or upload. "
         f"Never {_NEVER}, or a picture that shows one; a health record only when the person asks. "
         "For an original to read later use save_source.",
         {"scope": "Case or project key.", "category": None, "name": "File name for text.",
@@ -360,8 +360,8 @@ _TYPED: tuple[WireTool, ...] = (
     ),
     _shorter(
         "upload_files",
-        "Send several files from your own disk, with a shell. Never for a file attached in ChatGPT: that goes in files of "
-        "save_source or save_evidence. Give filename, size_bytes and expected_sha256, then send each with the "
+        "Send several files from a computer where you run shell commands. A file attached to the chat goes in files of "
+        "save_source or save_evidence instead. Give filename, size_bytes and expected_sha256, then send each with the "
         "skill's upload block and the reply's send values. What save_source never keeps is never sent. Evidence with "
         "scope and category saves on arrival. For one file use save_source or save_evidence with upload.",
         {"lane": "source for originals, evidence for proof.", "expected_sha256": None, "size_bytes": None,
@@ -502,8 +502,9 @@ TOOLS: dict[str, WireTool] = {tool.name: tool for tool in (*_TYPED, *openai_adde
 # --- What `read_instructions` adds -------------------------------------------------------------
 
 _FILES_GUIDE = (
-    "Keep a file as its original bytes. A file that this app holds as an attachment goes in files of save_source (an "
-    "original) or save_evidence (proof). One file on your disk goes in upload={path}, its absolute path, of the same two "
+    "Keep a file as its original bytes. A file attached to the chat goes in files of save_source (an "
+    "original) or save_evidence (proof): put the path or name you see in file_id and download_url, and the app adds the "
+    "address. One file on a computer where you run shell commands goes in upload={path}, its absolute path, of the same two "
     "tools. Then send it with the skill's upload block: give the block the reply's send.url and send.ticket and the "
     "file's path. The file is saved when it arrives, and the block prints the server's answer: repeat its outcome to the "
     "person. For several files call upload_files with the filename, size_bytes and expected_sha256 of each and the lane "
