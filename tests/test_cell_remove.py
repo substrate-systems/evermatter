@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 from contextlib import closing
 from dataclasses import replace
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from evermatter.cell_remove import Block, NotApproved, Plan
 from evermatter.cell_remove_carry import Folders
 from evermatter.cell_remove_places import SHORT_ID, PlaceKind
 from evermatter.cell_remove_request import (
+    REQUEST_FILE,
     Answer,
     Request,
     Speeds,
@@ -166,6 +168,34 @@ def test_an_answered_plan_is_offered_and_its_run_gets_the_same_plan(folders):
     assert (again.goes, again.also_named, again.blockers) == (
         made.settled.goes, made.settled.also_named, made.settled.blockers)
     assert replace(again.removal, phrases=made.settled.removal.phrases) == made.settled.removal
+
+
+def test_the_operators_script_writes_requests_that_the_cell_takes(folders, tmp_path, monkeypatch):
+    """The two sides share no code. Defect: an operator writes ids by hand, or a field that the cell does not know."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "infra/scripts"))
+    import cloud_removal_request as script
+
+    def taken(request: dict) -> Request:
+        (tmp_path / REQUEST_FILE).write_text(json.dumps(request))
+        return read_request(tmp_path)
+
+    disks = [{"name": "one", "serving": True, "key": script.OWN_KEY, "local": False, "bytes": 1000}]
+    first = script.first(
+        case="case-1", account="account-1", cell="cell-1", repository="repository-1", note=NOTE, recipient=OPERATOR,
+        disks=disks, custody={"node_swap": "inactive", "node_core_policy": "controlled"}, speeds=(600, 60, 10),
+        start=date(2027, 2, 1), window="08:00 to 12:00", retired=[], free_bytes=None)
+    opened = cell_remove.plan(folders, taken(first))
+    ask(folders, *(f"{each.id[:SHORT_ID]}: it may stay" for each in opened.asked))
+    second = script.after(first, cell_remove.operators_part(opened), None)
+    made = cell_remove.operators_part(cell_remove.plan(folders, taken(second)))
+    at = datetime(2027, 1, 20, tzinfo=UTC)
+    since, goes, ends = script.approve(made, digest=made["digest"], at=at, second_factor=False, running=None)
+    assert (since, ends) == (at.isoformat(), datetime(2027, 1, 27, tzinfo=UTC).isoformat())
+    approved = cell_remove.approved(folders, taken(script.to_apply(second, made, goes, disks)))
+    assert approved.digest == made["digest"]
+
+    with pytest.raises(NotApproved):  # a disk that came after the plan
+        cell_remove.approved(folders, taken(script.to_apply(second, made, goes, [*disks, {**disks[0], "name": "two", "serving": False}])))
 
 
 def test_an_open_line_offers_no_digest_and_its_run_stops(folders):

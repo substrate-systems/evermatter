@@ -5,13 +5,15 @@ release. docs/runbooks/cloud-item-removal.md says when to run each step and what
 Each command is one step of a run. A run keeps its state in a private folder, and a step starts only after the step before
 it has finished. No step prints a word of the account.
 
-    plan CELL_ID --request FILE       list what goes, and fetch both parts of the plan
-    accept RUN_ID --case FILE --recipient AGE
-                                      write the case that the account holder approved
+    plan CELL_ID --note REF --recipient AGE --start DAY --window TEXT --speeds S,S,S [--after RUN_ID]
+                                      list what goes, and fetch both parts of the plan
+    approve RUN_ID --digest SHA --at TIME --asked-at TIME --requester ID [--second-factor]
+                                      record the approval of the account holder; the wait starts
+    accept RUN_ID --recipient AGE     after the wait: write the case
     read-back RUN_ID --file FILE      prove that the operator's store holds the cases as they are now
     stop RUN_ID                       stop the cell; from here on its volume is the way back
     keep RUN_ID                       take a stopped backup, for the case that the disk is lost
-    apply RUN_ID --request FILE       write the clean copy to a new volume and prove it
+    apply RUN_ID                      write the clean copy to a new volume and prove it
     clean-backup RUN_ID               back up the clean copy
     swap RUN_ID                       give the cell the new volume
     start RUN_ID                      start the cell with its routes closed
@@ -47,6 +49,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -55,6 +58,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "cellctl/src"), str(HERE.parent / "key-custodian/src")]
 
 import cloud_removal_cases as cases  # noqa: E402 -- the path above makes it importable
+import cloud_removal_request as requests  # noqa: E402
 import cloud_restore_manifests as restore  # noqa: E402
 from cellctl import item_removal, manifests  # noqa: E402
 from cellctl.manifests import CellManifestSpec  # noqa: E402
@@ -63,6 +67,8 @@ STATE = Path("/var/lib/evermatter-item-removal")
 FIELD_MANAGER = "cloud-item-removal"
 RUN_ID = re.compile(r"[0-9a-f]{8}")
 CELL_CLAIM = "cell-data"
+#: The files of a plan in the folder of its run. The first is encrypted to the account holder.
+PARTS = ("owner.age", "operator.json", "request.json")
 RESTORED = "restored"  # the claim that the clean backup is restored to, for one comparison
 #: A cell on a node's own disk has no volume key of its own, so its remains cannot be made unreadable. Only a cell that an
 #: operator made to be thrown away may run here.
@@ -94,6 +100,12 @@ class Run:
     kept_point: str = ""
     clean_point: str = ""
     older: list[str] = field(default_factory=list)
+    asked_at: str = ""
+    approved_at: str = ""
+    requester: str = ""
+    wait_from: str = ""
+    wait_ends: str = ""
+    approved_goes: list[str] = field(default_factory=list)  # what goes in the plan from whose approval the wait runs
     case: str = ""
     recipient: str = ""
     clean_at: str = ""
@@ -194,22 +206,36 @@ def mark(run: Run, state: str, **values: str) -> None:
     export(run)
 
 
-def accept(_cluster: Cluster, run: Run, case: str, recipient: str) -> None:
-    """The account holder approved the plan and the wait is over. The case is there before anything of the cell changes."""
-    given = json.loads(case)
-    if given.keys() != {*_CASE, "request_digest", "wait_ends_at"}:
-        raise Stop("the case file has other fields than the runbook names")
-    if cases.moment(given["wait_ends_at"]) > dt.datetime.now(dt.UTC):
-        raise Stop(f"the wait of this case ends at {given['wait_ends_at']}")
-    if not re.fullmatch(r"[0-9a-f]{64}", given["request_digest"]):
-        raise Stop("the digest of the request is not a SHA-256")
+def part_of(run: Run, name: str) -> dict:
+    return json.loads((run.folder / name).read_text(encoding="utf-8"))
+
+
+def approve(_cluster: Cluster, run: Run, digest: str, at: str, asked_at: str, requester: str, second_factor: bool) -> None:
+    """The approval came by a mail whose sender is proven, as the runbook says. Nothing of the cell changes."""
+    when = cases.moment(at)
+    if not cases.moment(asked_at) <= when <= dt.datetime.now(dt.UTC):
+        raise Stop("the approval is older than the request, or lies ahead")
+    running = (run.wait_from, run.approved_goes) if run.wait_from else None
+    run.wait_from, run.approved_goes, run.wait_ends = requests.approve(
+        part_of(run, "operator.json"), digest=digest, at=when, second_factor=second_factor, running=running)
+    run.asked_at, run.approved_at, run.requester = asked_at, at, str(uuid.UUID(requester))
+    print(f"the wait ends at {run.wait_ends}; tell the account's address what was approved")
+
+
+def accept(_cluster: Cluster, run: Run, recipient: str) -> None:
+    """The wait is over. The case is there before anything of the cell changes."""
+    if cases.moment(run.wait_ends) > dt.datetime.now(dt.UTC):
+        raise Stop(f"the wait of this case ends at {run.wait_ends}")
+    request, part = part_of(run, "request.json"), part_of(run, "operator.json")
+    values = {
+        "case_id": request["case"], "tenant_id": request["account"], "requester_id": run.requester,
+        "item_id": part["item"].rsplit("/", 1)[-1], "requested_at": run.asked_at, "approved_at": run.approved_at}
     columns = ", ".join(_CASE)
     typed = ", ".join(f"(:'{name}')::{kind}" for name, kind in _CASE.items())
     cases.sql(f"INSERT INTO exomem_cloud_removal_cases (cell_id, reason_code, state, accepted_at, request_digest, {columns}) "
               f"VALUES (:'cell', 'owner_request', 'accepted', now(), decode(:'digest', 'hex'), {typed}) "
-              "ON CONFLICT (case_id) DO NOTHING;",
-              cell=run.cell, digest=given["request_digest"], **{name: given[name] for name in _CASE})
-    run.case, run.recipient = given["case_id"], recipient
+              "ON CONFLICT (case_id) DO NOTHING;", cell=run.cell, digest=part["binding"], **values)
+    run.case, run.recipient = request["case"], recipient
     export(run)
 
 
@@ -433,12 +459,48 @@ def begin(cluster: Cluster, cell: str) -> Run:
     return run
 
 
-def plan(cluster: Cluster, run: Run, request: str) -> None:
+def disks(cluster: Cluster, run: Run) -> tuple[list[dict], dict, str]:
+    """The disks of the cell, what cellctl reports about their keys and the node, and the account."""
+    row = json.loads(cases.sql("SELECT json_build_object('account', tenant_id, 'custody', custody_observation) "
+                               "FROM exomem_cloud_cells WHERE cell_id = :'cell';", cell=run.cell))
+    custody = row["custody"] or {}
+    classes = json.loads(cluster.kubectl("get", "storageclass", "-o", "json"))["items"]
+    found = requests.volumes(
+        json.loads(cluster.kubectl("get", "pv", "-o", "json"))["items"], namespace=run.namespace, serving=run.old_volume,
+        own_claims=[item_removal.name_of(what, run.run) for what in ("scratch", "clean", RESTORED)], custody=custody,
+        local_classes=[each["metadata"]["name"] for each in classes if each["provisioner"] == LOCAL_PROVISIONER])
+    return found, custody, row["account"]
+
+
+def ask(cluster: Cluster, run: Run, earlier: Run | None, **given: object) -> None:
+    """Write the request of this run's plan. After an earlier plan it goes on with its case, its lines and its wait."""
+    found, custody, account = disks(cluster, run)
+    if next(each for each in found if each["serving"])["local"] != (given["free_bytes"] is not None):
+        raise Stop("give --free-gib for a cell on a node's own disk, and for no other")
+    store = _store(restore.platform_settings(restore._cellctl(cluster.kubeconfig)), run)
+    request = requests.first(
+        case=part_of(earlier, "request.json")["case"] if earlier else str(uuid.uuid4()), account=account, cell=run.cell,
+        repository=store["repo"], disks=found, custody=custody, **given)
+    if earlier is not None:
+        if earlier.cell != run.cell or earlier.done not in ("planned", "approved"):
+            raise Stop("the earlier run is not a plan of this cell that nothing was done with")
+        run.wait_from, run.approved_goes = earlier.wait_from, earlier.approved_goes
+        request = requests.after(request, part_of(earlier, "operator.json"), run.approved_goes if run.wait_from else None)
+    (run.folder / "request.json").write_text(json.dumps(request), encoding="ascii")
+
+
+def drop(_cluster: Cluster, run: Run) -> None:
+    """A plan that nobody carries out. Nothing of the cell changed, and its disks went with the plan."""
+    for part in PARTS:
+        (run.folder / part).unlink(missing_ok=True)
+
+
+def plan(cluster: Cluster, run: Run) -> None:
     """Both parts are in the memory of the pod. They come out through one short opening, and the pod ends."""
     document = item_removal.render_job(run.spec(), "plan", run.run, bucket_name="", endpoint="", data_claim=CELL_CLAIM)
     scratch = make_claim(cluster, run, "scratch")
     try:
-        with job(cluster, run, document, {"request.json": request}) as name:
+        with job(cluster, run, document, {"request.json": (run.folder / "request.json").read_text()}) as name:
             def line() -> str:
                 status = (cluster.get("job", name, run.namespace) or {}).get("status", {})
                 up = status.get("ready") or status.get("failed") or status.get("succeeded")
@@ -451,7 +513,7 @@ def plan(cluster: Cluster, run: Run, request: str) -> None:
             # The opening can run a command in a pod and can read nothing, so the pod is found before it.
             pod = pods_named(cluster, run, name)[0]["metadata"]["name"]
             with opening(run) as execute:
-                for part in ("owner.age", "operator.json"):
+                for part in PARTS[:2]:
                     path = run.folder / part
                     path.write_bytes(execute(pod, "cat", f"{item_removal.OUT_DIR}/{part}"))
                 execute(pod, "touch", f"{item_removal.OUT_DIR}/fetched")
@@ -500,6 +562,10 @@ def stop(cluster: Cluster, run: Run) -> None:
     """cellctl is paused only for the time in which the cell stops. The flag then keeps it away from this cell alone."""
     restore.check_outside_backup_window(cluster.kubeconfig)
     restore.check_idle(cluster.kubeconfig, run.cell)
+    if volume_of(cluster, run, CELL_CLAIM) != run.old_volume:
+        raise Stop("the cell serves from another volume than at the plan; make a new plan")
+    # The cell may have got a new release since the plan, and every Job of the run has to be that one.
+    run.image, run.placement = restore.runtime_of(cluster.get("statefulset", "cell", run.namespace))
     deployment = restore._cellctl(cluster.kubeconfig)
     replicas = deployment["spec"]["replicas"]
     if not replicas:
@@ -534,10 +600,13 @@ def keep(cluster: Cluster, run: Run) -> None:
     run.kept_point = back_up(cluster, run, CELL_CLAIM)
 
 
-def apply(cluster: Cluster, run: Run, request: str) -> None:
+def apply(cluster: Cluster, run: Run) -> None:
+    request = requests.to_apply(part_of(run, "request.json"), part_of(run, "operator.json"), run.approved_goes,
+                                disks(cluster, run)[0])
     for what in ("scratch", "clean"):
         make_claim(cluster, run, what)
-    print(json.dumps(phase(cluster, run, "apply", claim=CELL_CLAIM, files={"request.json": request})))
+    print(json.dumps(phase(cluster, run, "apply", claim=CELL_CLAIM,
+                           files={"request.json": json.dumps(request)})))
     run.new_volume = volume_of(cluster, run, item_removal.name_of("clean", run.run))
 
 
@@ -622,8 +691,7 @@ def destroy(cluster: Cluster, run: Run) -> None:
         raise Stop("the cell does not serve from the clean volume")
     handle = handle_of(cluster, run.old_volume) if cluster.get("pv", run.old_volume) else ""
     destroy_volume(cluster, run.old_volume)
-    for part in ("owner.age", "operator.json"):
-        (run.folder / part).unlink(missing_ok=True)
+    drop(cluster, run)
     mark(run, "live_removed")
     print(f"check that the provider no longer lists the volume {handle or '(already gone)'}")
 
@@ -677,7 +745,9 @@ class Step:
 
 #: Each step, the states that it may start from, and the state that it leaves. A step that stopped can run again.
 STEPS = {
-    "accept": Step(accept, ("planned",), "accepted"),
+    "approve": Step(approve, ("planned",), "approved"),
+    "drop": Step(drop, ("planned", "approved"), "dropped"),
+    "accept": Step(accept, ("approved",), "accepted"),
     "stop": Step(stop, ("accepted",), "stopped"),
     "keep": Step(keep, ("stopped",), "kept"),
     "apply": Step(apply, ("kept",), "applied"),
@@ -694,7 +764,17 @@ STEPS = {
     "back": Step(back, ("stopped", "kept", "applied", "backed-up", "swapped", "started", "verified"), "back"),
 }
 #: The files that the operator gives to a step, by the name of the option.
-FILES = {"plan": ("request",), "apply": ("request",), "accept": ("case",), "close": ("versions", "uploads")}
+FILES = {"close": ("versions", "uploads")}
+
+
+#: The words that the operator gives to a step, by the name of the option.
+TEXTS = {"plan": ("note", "recipient", "window"), "approve": ("digest", "at", "asked-at", "requester"),
+         "accept": ("recipient",)}
+
+
+def speeds(text: str) -> tuple[int, int, int]:
+    fixed, gib, pages = map(int, text.split(","))
+    return fixed, gib, pages
 
 
 def take(cluster: Cluster, run: Run, name: str, **more: str) -> None:
@@ -720,7 +800,7 @@ def leftovers(cluster: Cluster, run: Run) -> list[str]:
     serving = volume_of(cluster, run, CELL_CLAIM)
     left += [f"volume {volume}" for volume in (run.old_volume, run.new_volume)
              if volume and volume != serving and cluster.get("pv", volume)]
-    return left + [f"file {part}" for part in ("owner.age", "operator.json") if (run.folder / part).exists()]
+    return left + [f"file {part}" for part in PARTS if (run.folder / part).exists()]
 
 
 def main(argv: list[str]) -> int:
@@ -732,8 +812,19 @@ def main(argv: list[str]) -> int:
         command.add_argument("cell" if name == "plan" else "run")
         for option in FILES.get(name, ()):
             command.add_argument(f"--{option}", type=Path, required=True)
-        if name == "accept":
-            command.add_argument("--recipient", required=True, help="the operator's public age key")
+        for option in TEXTS.get(name, ()):
+            command.add_argument(f"--{option}", required=True)
+        if name == "plan":
+            command.add_argument("--start", type=dt.date.fromisoformat, required=True, help="the day on which the run may start")
+            command.add_argument("--speeds", type=speeds, required=True,
+                                 help="seconds for a run, for each GiB and for each thousand pages, as the runbook gives them")
+            command.add_argument("--after", help="the run of the plan that this one replaces")
+            command.add_argument("--retired", action="append", default=[], metavar="KIND=DAY",
+                                 help="a volume of this cell that was deleted earlier and could not be destroyed for sure")
+            command.add_argument("--free-gib", type=int, help="the free room of the node, for a cell on a node's own disk")
+        if name == "approve":
+            command.add_argument("--second-factor", action="store_true",
+                                 help="the account had an active second factor seven days before the request")
         if name == "read-back":
             command.add_argument("--file", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -748,14 +839,23 @@ def main(argv: list[str]) -> int:
     cluster = Cluster(args.kubeconfig)
     try:
         more = {option: getattr(args, option).read_text(encoding="utf-8") for option in FILES.get(args.step, ())}
-        if args.step == "accept":
-            more["recipient"] = args.recipient
+        more |= {option.replace("-", "_"): getattr(args, option.replace("-", "_")) for option in TEXTS.get(args.step, ())}
+        if args.step == "approve":
+            more["second_factor"] = args.second_factor
         if args.step == "plan":
             run = begin(cluster, args.cell)
             print(f"run={run.run}")
-            plan(cluster, run, **more)
+            earlier = load(args.after) if args.after else None
+            ask(cluster, run, earlier, **more, start=args.start, speeds=args.speeds,
+                free_bytes=None if args.free_gib is None else args.free_gib * 2**30,
+                retired=[tuple(each.split("=", 1)) for each in args.retired])
+            plan(cluster, run)
             run.done = "planned"
             run.save()
+            if earlier is not None:  # only now, because a plan that fails leaves the earlier one in force
+                drop(cluster, earlier)
+                earlier.done = "replaced"
+                earlier.save()
         elif args.step == "status":
             run = load(args.run)
             print(f"run={run.run} at={run.done} exported={'read back' if run.read_back == run.exported else 'not read back'}")

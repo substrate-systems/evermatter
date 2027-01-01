@@ -71,6 +71,15 @@ class Cluster(tool.Cluster):
         self.objects[kind, name]["spec"].update(patch["spec"])
 
     def kubectl(self, *args, **more):
+        if args[:2] == ("get", "pv"):
+            return json.dumps({"items": [
+                {"metadata": each["metadata"], "spec": {
+                    **each["spec"], "storageClassName": "a-class", "capacity": {"storage": "5Gi"}, "claimRef": {
+                        "namespace": NAMESPACE, "name": next((claim for (of, claim), held in self.objects.items()
+                                                              if of == "pvc" and held["spec"]["volumeName"] == name), "")}}}
+                for (kind, name), each in self.objects.items() if kind == "pv"]})
+        if args[:2] == ("get", "storageclass"):
+            return json.dumps({"items": [each for (kind, _), each in self.objects.items() if kind == "storageclass"]})
         if "scale" in args and "statefulset" in args:
             count = int(args[-1].split("=")[1])
             self.objects["statefulset", "cell"].update(spec={"replicas": count}, status={"readyReplicas": count})
@@ -85,6 +94,9 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(tool, "until", lambda found, what, seconds, pause=5: found() or pytest.fail(what))
 
     def sql(statement, **values):
+        if "custody_observation" in statement:
+            return json.dumps({"account": "t", "custody": {
+                "volume": "per-cell-key", "node_swap": "inactive", "node_core_policy": "controlled"}})
         if statement.startswith("SELECT"):
             return ""
         statements.append(("case" if "removal_cases" in statement else statement.split(" SET ")[1].split(" ")[0], values))
@@ -109,18 +121,32 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(tool, "said", lambda _c, _r, name: next(points) if name.startswith("cell-backup") else "{}")
     monkeypatch.setattr(tool, "last_line", lambda _c, _r, name: json.dumps(
         {"older": [POINT["old"], POINT["kept"]]} if "older" in name else {}))
+    return cluster, planned(cluster), statements
+
+
+PLAN = {"note": "evermatter://memory/note", "recipient": "age1", "window": "08:00 to 12:00",
+        "start": tool.dt.date(2027, 2, 1), "speeds": (600, 60, 10), "retired": [], "free_bytes": None}
+ITEM = "6f1c1d5e-0000-4000-8000-000000000001"
+
+
+def planned(cluster, earlier=None, **changes):
+    """A run whose plan is there, as `plan` leaves it after it has fetched both parts."""
     run = tool.begin(cluster, CELL)
+    tool.ask(cluster, run, earlier, **PLAN)
+    (run.folder / "operator.json").write_text(json.dumps({
+        "item": f"evermatter://memory/{ITEM}", "binding": "4" * 64, "digest": "5" * 64, "lines": [{"id": "a"}], "open": 0,
+        "goes": [{"id": "g"}], "wait_again": earlier is None, "blocks": {}, **changes}))
     run.done = "planned"
-    return cluster, run, statements
+    return run
 
 
-CASE = {"case_id": "c", "tenant_id": "t", "requester_id": "r", "item_id": "i", "requested_at": "2026-12-01T00:00:00Z",
-        "approved_at": "2026-12-02T00:00:00Z", "request_digest": "4" * 64, "wait_ends_at": "2026-12-09T00:00:00Z"}
+APPROVE = {"digest": "5" * 64, "at": "2026-12-02T00:00:00Z", "asked_at": "2026-12-01T00:00:00Z",
+           "requester": "6f1c1d5e-0000-4000-8000-000000000002", "second_factor": False}
 EMPTY = {"versions": "{}", "uploads": "{}"}
 
 
 def go(cluster, run, *names):
-    given = {"apply": {"request": "{}"}, "accept": {"case": json.dumps(CASE), "recipient": "age1"}, "close": EMPTY}
+    given = {"approve": APPROVE, "accept": {"recipient": "age1"}, "close": EMPTY}
     for name in names:
         tool.take(cluster, run, name, **given.get(name, {}))
         if run.exported != run.read_back:
@@ -133,7 +159,7 @@ def states(statements) -> list[str]:
     return [values["state"] for name, values in statements if name == "case" and "state" in values]
 
 
-TO_VERIFIED = ("accept", "stop", "keep", "apply", "clean-backup", "swap", "start", "verify")
+TO_VERIFIED = ("approve", "accept", "stop", "keep", "apply", "clean-backup", "swap", "start", "verify")
 
 
 def routed(cluster) -> bool:
@@ -164,7 +190,7 @@ def test_a_whole_run_leaves_the_cell_on_the_clean_volume_alone(world):
     assert cluster.ran == ["cell-backup", "apply", "cell-backup", "verify", "cell-restore", "restored", "older", "prune"]
 
 
-@pytest.mark.parametrize("steps", range(2, len(TO_VERIFIED) + 1))
+@pytest.mark.parametrize("steps", range(3, len(TO_VERIFIED) + 1))
 def test_every_step_before_the_opening_has_a_way_back(world, steps):
     """Defect: a run that stopped leaves the cell on a half-made volume, or a copy of the account behind."""
     cluster, run, statements = world
@@ -221,7 +247,8 @@ def test_a_cell_on_a_nodes_own_disk_is_refused_unless_it_is_disposable(world, mo
 def test_nothing_starts_before_the_store_has_shown_the_case(world, tmp_path):
     """Defect: a recovery of the control database forgets the case, and an older backup brings the item back."""
     cluster, run, _statements = world
-    tool.take(cluster, run, "accept", case=json.dumps(CASE), recipient="age1")
+    tool.take(cluster, run, "approve", **APPROVE)
+    tool.take(cluster, run, "accept", recipient="age1")
     with pytest.raises(tool.Stop):
         tool.take(cluster, run, "stop")
     with pytest.raises(tool.Stop):
@@ -236,8 +263,60 @@ def test_nothing_starts_before_the_store_has_shown_the_case(world, tmp_path):
 def test_a_run_waits_for_the_end_of_the_wait(world):
     cluster, run, statements = world
     with pytest.raises(tool.Stop):
-        tool.take(cluster, run, "accept", case=json.dumps({**CASE, "wait_ends_at": "2999-01-01T00:00:00Z"}), recipient="age1")
-    assert not statements and run.done == "planned"
+        tool.take(cluster, run, "approve", **{**APPROVE, "digest": "6" * 64})
+    yesterday = (tool.dt.datetime.now(tool.dt.UTC) - tool.dt.timedelta(hours=25)).isoformat()
+    tool.take(cluster, run, "approve", **{**APPROVE, "at": yesterday})
+    with pytest.raises(tool.Stop):
+        tool.take(cluster, run, "accept", recipient="age1")
+    assert not statements and run.done == "approved"
+
+
+def test_a_second_factor_shortens_the_wait(world):
+    cluster, run, _statements = world
+    yesterday = (tool.dt.datetime.now(tool.dt.UTC) - tool.dt.timedelta(hours=25)).isoformat()
+    tool.take(cluster, run, "approve", **{**APPROVE, "at": yesterday, "second_factor": True})
+    tool.take(cluster, run, "accept", recipient="age1")
+    assert run.done == "accepted"
+
+
+@pytest.mark.parametrize("more_goes", [False, True])
+def test_the_wait_goes_on_over_a_new_plan_only_when_nothing_more_goes(world, more_goes):
+    """Defect: a worthless note is approved, and after its wait the words of other pages are put into the plan."""
+    cluster, run, _statements = world
+    tool.take(cluster, run, "approve", **APPROVE)
+    later = planned(cluster, run, wait_again=more_goes, goes=[{"id": "g"}, {"id": "h"}] if more_goes else [])
+    request = tool.part_of(later, "request.json")
+    assert request["case"] == tool.part_of(run, "request.json")["case"] and request["approved_goes"] == ["g"]
+    at = "2026-12-31T00:00:00+00:00"
+    tool.take(cluster, later, "approve", **{**APPROVE, "at": at})
+    assert later.wait_from == (at if more_goes else "2026-12-02T00:00:00+00:00")
+    assert later.approved_goes == (["g", "h"] if more_goes else ["g"])
+
+
+def test_a_dropped_plan_leaves_nothing(world):
+    cluster, run, _statements = world
+    (run.folder / "owner.age").write_text("x")
+    tool.take(cluster, run, "drop")
+    assert [each.name for each in run.folder.iterdir()] == ["run.json"]
+
+
+def test_every_disk_of_the_cell_is_on_the_list():
+    """Defect: a disk that an earlier move left behind still holds the item, and nobody hears of it."""
+    def disk(name, namespace=NAMESPACE, claim="cell-data", of="own", handle=""):
+        return {"metadata": {"name": name}, "spec": {
+            "storageClassName": of, "capacity": {"storage": "5Gi"}, "claimRef": {"namespace": namespace, "name": claim},
+            "csi": {"volumeHandle": handle or name}}}
+
+    found = tool.requests.volumes(
+        [disk("serving"), disk("left"), disk("other-cell", "exo-cell-b"), disk("mine", claim="scratch"), disk("node", of="disk"),
+         disk("known", handle="h1")],
+        namespace=NAMESPACE, serving="serving", own_claims=["scratch"], local_classes=["disk"],
+        custody={"volume": "per-cell-key", "retained_volumes": [{"volume_id": "h1"}, {"volume_id": "h2"}, {"volume_id": None}]})
+    assert [(each["name"], each["serving"], each["key"], each["local"]) for each in found] == [
+        ("known", False, "per-cell-key", False), ("left", False, "per-cell-key", False), ("node", False, "unknown", True),
+        ("serving", True, "per-cell-key", False), ("h2", False, "unknown", False),
+        ("a volume without a name", False, "unknown", False)]
+    assert {each["bytes"] for each in found} == {5 * 2**30, 0}
 
 
 def test_a_step_that_stopped_while_the_routes_opened_goes_on_and_not_back(world, monkeypatch):
@@ -260,6 +339,7 @@ def test_a_step_that_stopped_while_the_routes_opened_goes_on_and_not_back(world,
 def test_a_case_stays_open_while_an_older_copy_or_a_copy_of_the_run_is_left(world):
     cluster, run, statements = world
     go(cluster, run, *TO_VERIFIED, "open", "check-backup", "list-points", "retire-points", "destroy")
+    assert not any((run.folder / part).exists() for part in tool.PARTS)
     (run.folder / "owner.age").write_text("x")
     with pytest.raises(tool.Stop):
         go(cluster, run, "close")
