@@ -1015,7 +1015,7 @@ def _packed_excerpts(tmp_path: Path, stamps: list[str]) -> list[str]:
     """The excerpts that are packed of a page with one unit for each stamp, in this order."""
     rel = "Knowledge Base/Entities/Places/North light.md"
     units = "".join(
-        f"## Claim\n- occurred_at: {stamp}\n\nThe lamp was checked in round {number}.\n\n"
+        f"## Timeline event\n- occurred_at: {stamp}\n\nThe lamp was checked in round {number}.\n\n"
         for number, stamp in enumerate(stamps, start=1)
     )
     _write(tmp_path, rel, f"---\ntype: entity\n---\n# North light\n\n{units}")
