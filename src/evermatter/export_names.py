@@ -18,6 +18,9 @@ _DIGEST_BYTES = 64
 _SCAN_BYTES = 1024 * 1024
 #: A SHA-256 as text. It is a fixed encoding, not a word of any language.
 _DIGEST = re.compile(rb"(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])")
+# A checksum covers 8 of every 8th byte, so a window without 8 such digits in a row holds none. This is a quick look
+# that skips almost all of a recording.
+_DIGEST_SAMPLE = re.compile(rb"[0-9A-Fa-f]{8}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,7 +46,9 @@ def _mentions(member: Member, wanted: frozenset[str]) -> set[str]:
         kept = b""
         while block := handle.read(_SCAN_BYTES):
             window = kept + block
-            found.update(digest for match in _DIGEST.finditer(window) if (digest := match.group().decode().lower()) in wanted)
+            if _DIGEST_SAMPLE.search(window[::8]):
+                found.update(digest for match in _DIGEST.finditer(window)
+                             if (digest := match.group().decode().lower()) in wanted)
             kept = window[-(_DIGEST_BYTES + 1):]
     return found
 
