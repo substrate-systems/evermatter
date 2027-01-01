@@ -1,6 +1,6 @@
 # Tasks
 
-Each part ships alone. A and C are on `main` on 29 December 2026, and B follows A. B is built only in the shape of the design: one block, one commit, no link rewriting. B changes stored text in both directions, so it gets two blind reviews.
+Each part ships alone. A comes first, C needs nothing from it, and B follows A. B is built only in the shape of the design: one block, one commit, no link rewriting. B changes stored text in both directions, so it gets two blind reviews.
 
 Each part's PR adds one file under `user-notes/`, as `user-notes/README.md` says, and keeps the skill text generic. Tests use invented names only.
 

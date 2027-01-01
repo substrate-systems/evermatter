@@ -44,6 +44,8 @@ As today, the first row with a fit decides. When all fits in it lead to one page
 
 **A second person with the old name.** The old path stays reserved, and `create_entity` is refused there today, even with an accepted `distinct`. It will take the next free numbered file name and keep the title.
 
+**Not `supersede_note` with `by`.** That call says that a conclusion changed: the old note keeps its name, its links and its id, and it takes no entity page and no draft. Two pages about one thing have nothing that changed. The merge works for every kind of page that it does not refuse, leads each old name to the kept page, and can be taken back. So the skill names one route for each case.
+
 **Name check.** It ignores a page outside the scanned corpus. The name index keeps such pages for the egress guard. A merged page is no recall anchor while the kept page is live.
 
 **The way back.** An undo restores exactly what stood before the merge, apart from sensitivity classes, an id that the merge gave, and text written later. So only the latest merge that the kept page took part in, as kept or as merged page, can be undone. For an earlier one the answer names the later ones and gives the undo call of the latest. If the archived page of the merge or of a later one is gone, nothing changes and the answer says so.
