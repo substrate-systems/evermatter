@@ -27,6 +27,7 @@ from test_recall_parity import (  # noqa: E402
     at_one_time,
     built_engine,  # noqa: F401
     call,
+    compiled_at,
     coordinator_url,  # noqa: F401
     difference,
     engine,  # noqa: F401
@@ -91,7 +92,7 @@ TURNS = (
     "slipway winter rules",
     {"turn": "What are the slipway winter rules?", "conversation": {"focus": "crate number 3"}},
     # The map leaves the turn's pages no room for a line, so nobody looks for their rules.
-    {"turn": "What are the slipway winter rules?", "max_chars": 500},
+    compiled_at("What are the slipway winter rules?", 500),
     "Thanks!",
 )
 
@@ -231,7 +232,7 @@ FIRINGS = (
     {"turn": "Which glaze firing schedule suits the kiln?", "conversation": {"focus": "celadon cones"}, "initiator": " "},
     {"turn": "Thanks!", "initiator": "studio-agent"},
     # No block names a next step, and the rules in force were not read: the step to search comes behind every block.
-    *({"turn": "Which glaze firing schedule suits the kiln this week?", "max_chars": size} for size in (500, 600, 800)),
+    *(compiled_at("Which glaze firing schedule suits the kiln this week?", size) for size in (500, 600, 800)),
 )
 
 

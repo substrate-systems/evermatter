@@ -30,6 +30,7 @@ from test_collection_store_writer import manifest_path
 from test_read_page_parity import call
 from test_recall_parity import (
     built_engine,  # noqa: F401
+    compiled_at,
     coordinator_url,  # noqa: F401
     engine,  # noqa: F401
     packets,  # noqa: F401
@@ -612,7 +613,7 @@ class _Owed(list):
             *({"turn": turn, "max_chars": 12_000} for turn in (
                 "Did Ivel get the loan?", self.method, "What has Quin borrowed?", "How is Mara these days?",
                 "Who owes me what?")),
-            *({"turn": turn, "max_chars": chars} for turn in (self.turn, self.everyone)
+            *(compiled_at(turn, chars) for turn in (self.turn, self.everyone)
               for chars in (900, 1_500, 2_000, 3_000, 4_500)),
         ]
         super().__init__([*self.first, self.turn])
@@ -714,8 +715,9 @@ class _Conversation(list):
         self.seen = seen
 
     def __iter__(self) -> Iterator[dict[str, Any]]:
-        for chars in (500, 900, 2_000, 40_000):
-            yield {"turn": self.turn, "max_chars": chars}
+        for chars in (500, 900, 2_000):
+            yield compiled_at(self.turn, chars)
+        yield {"turn": self.turn, "max_chars": 40_000}
         token = self.seen[-1]["packet"]["continuity"]
         yield {"turn": self.turn, "continuity": token}
         for name in (capture_carrier.PACKET_KEY, capture_carrier.SCOPES_KEY):
@@ -786,7 +788,7 @@ class _Told(list):
             yield {"turn": self.turn, "max_chars": 16_000}
         for self.told in (None, first):
             for chars in range(1_000, 6_000, 400):
-                yield {"turn": self.turn, "max_chars": chars}
+                yield compiled_at(self.turn, chars)
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)

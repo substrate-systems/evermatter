@@ -414,6 +414,12 @@ def recall_frame(root: Path, args: dict) -> dict:
     return frame
 
 
+def compiled_at(turn: str, chars: int) -> dict[str, Any]:
+    """A recall whose packet has no more room than this. The packet of a compact recall is compiled at the ceiling and cut
+    later, so no part of it meets a small size."""
+    return {"turn": turn, "max_chars": chars, "response_detail": "full"}
+
+
 def engine_recall(engine_client, root: Path, args: dict) -> read_engine_client.EngineReply:
     """Ask the engine what the connector asks it for this call of a client.
 

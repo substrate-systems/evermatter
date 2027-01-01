@@ -30,6 +30,7 @@ from test_recall_parity import (  # noqa: E402
     at_one_time,
     behind,
     built_engine,  # noqa: F401
+    compiled_at,
     difference,
     engine,  # noqa: F401
     engine_recall,
@@ -810,7 +811,8 @@ def test_a_turn_that_names_thirty_pages_counts_what_it_leaves_out(engine, tmp_pa
     titles = [f"Tallow works {at}" for at in range(100, 130)]
     pages = {f"Knowledge Base/Products/{title.lower().replace(' ', '-')}.md": page(at, title, "Candles.", "note")
              for at, title in enumerate(titles)}
-    packet, reply = told(engine, tmp_path, monkeypatch, packets, coordinator_url, pages, {"turn": ", ".join(titles)})
+    packet, reply = told(engine, tmp_path, monkeypatch, packets, coordinator_url, pages,
+                         compiled_at(", ".join(titles), 6_000))
     shown = packet["turn_slice"]
     assert len(shown["items"]) + shown["overflow"] == 24
     assert reply["turn_slice"]["overflow"] == shown["overflow"]
