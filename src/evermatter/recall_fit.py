@@ -188,6 +188,8 @@ class _Part(NamedTuple):
     shorter: tuple[Any, ...] = ()
     #: Whether it may leave, after its one line.
     leaves: bool = True
+    #: Whether it only says that the caller holds the thing already.
+    held: bool = False
 
 
 class _Folding:
@@ -248,9 +250,10 @@ class _Folding:
         return [part for part in self.parts if part.block == name and key in (None, part.key)]
 
     def _compose(self) -> Fitted:
-        # The text on how to use a rule, and the meanings of categories, are not something left out of memory.
+        # The text on how to use a rule, the meanings of categories and a profile that the caller holds already are
+        # nothing that was left out of memory.
         cut = list(dict.fromkeys(part.block for part in self.parts
-                                 if self._level(part) and part.key not in ("about", "category_definitions")))
+                                 if self._level(part) and part.key not in ("about", "category_definitions") and not part.held))
         trimmed: dict[str, Any] = {}
         for name, value in self.packet.items():
             kept = self._kept(name, value)
@@ -521,13 +524,14 @@ def _parts(name: str, block: Any, rest: str) -> list[_Part]:
     parts = []
     for key in _LISTS.get(name, ()):
         for place, item in enumerate(block[key] if isinstance(block.get(key), list) else ()):
+            held = name == _PROFILES and not item.get("lines")
             why = "belongs" if place in found or (name == _PROFILES and _selected(item)) else reason
             if name in _ROWS and (item.get("matched") or {}).get("title"):
                 why = "named"
-            elif name == _PROFILES and not item.get("lines") or name == "skills" and key == "items":
+            elif held or name == "skills" and key == "items":
                 why = "general"
             shorter = _rows(item) if name in _ROWS else _profile(item) if name == _PROFILES else _line(item)
-            parts.append(_Part(name, key, place, recall_choice.rank(item, why), shorter))
+            parts.append(_Part(name, key, place, recall_choice.rank(item, why), shorter, held=held))
     if name == _LEADS and (block.get("methods") or {}).get("items"):
         # The leads are read by the owner's approaches for the task, all as one part.
         parts.append(_Part(name, "methods", 0, recall_choice.RANKS.index(("close",))))

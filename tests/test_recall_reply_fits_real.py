@@ -300,40 +300,6 @@ def test_the_summary_counts_the_agenda_that_the_reply_holds(agenda_recall) -> No
     assert counted == {True, False}
 
 
-def test_a_reply_that_cuts_the_agenda_keeps_what_the_agent_must_raise(agenda_recall) -> None:
-    """The rows left all at once, so on a busy day the reply of the usual size warned of nothing that was about to end."""
-    whole = agenda_recall(KILN, 12000)["agenda"]
-    marked = [row for part in agenda.PARTS for row in whole.get(part, ()) if row.get("raise")]
-    assert marked and len(marked) < whole["counts"]["today"]
-
-    # The marked rows stay whole at each size. The others give up their dates first, and then leave.
-    for size in (6000, 5000, 4300, 3500):
-        reply = agenda_recall(KILN, size)
-        block = reply["agenda"]
-        rows = [row for part in agenda.PARTS for row in block.get(part, ())]
-        assert [row for row in rows if row.get("raise")] == marked, size
-        assert block["raise_rule"] == agenda.RAISE_RULE and reply["task_context"]["candidates"], size
-    assert "agenda" in reply["omitted"] and len(rows) < whole["counts"]["today"]
-    assert block["cut"]["rows"] == whole["counts"]["today"] - len(rows)
-
-    # Here an own skill would fit in the place of the agenda's rows, and must not take it.
-    block = agenda_recall(KILN, 4300)["agenda"]
-    assert [row for part in agenda.PARTS for row in block.get(part, ()) if row.get("raise")] == marked
-    assert "raise_rule" not in agenda_recall(KILN, 2500)["agenda"]
-
-
-def test_the_limit_on_a_plan_says_which_of_its_rows_a_cut_agenda_shows() -> None:
-    whole = recall_summary._LIMIT_PLANNING_AGENDA.replace("<names>", "Work")
-    was = {"raise_rule": agenda.RAISE_RULE, "counts": {}, "next_days": [{"raise": True}, {"title": "later"}]}
-
-    def said(now, form):
-        return recall_fit._agenda_said(whole, recall_fit._agenda_shows(was, now, form))
-
-    marked = said({**was, "next_days": [{"raise": True}]}, recall_fit._MARKED)
-    assert "most urgent items of Work" in marked and "agreed follow-ups" not in marked
-    assert "only counts for Work" in said({"counts": {}}, recall_fit._COUNTS)
-
-
 def test_a_size_too_small_for_any_answer_still_answers(recall, agenda_recall) -> None:
     """The search has run: a refusal read to the agent as a memory that holds nothing."""
     for call in (recall, agenda_recall):

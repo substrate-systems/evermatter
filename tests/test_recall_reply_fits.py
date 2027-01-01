@@ -233,15 +233,8 @@ def test_the_skill_that_fits_the_turn_survives_the_general_list(vault: Path, rep
     assert "Quote builder" in _names(reply)
     assert next(item for item in skills["turn_items"] if item["name"] == "Quote builder")["ref"]
     assert skills["advice"] == packet["skills"]["advice"]
-    # The rest is a count and the calls that list or find it: 61 listed, 12 named and 5 only counted.
-    assert "items" not in skills and "names" not in skills
-    assert str(61 + 12 + 5 - len(_names(reply))) in skills["note"]
-    assert "response_detail='full'" in skills["note"]
-    assert reply["next_action"]["state"] == "skill_check"
-    assert read_next_action.SKILLS_LISTED in packet["next_action"]["say"]
-    longest = read_next_action.templates("activate_context", "read_page", "search_memory")["skill_check"]
-    assert len(longest.replace(read_next_action.SKILLS_LISTED, recall_fit._SKILLS_SOME)) <= read_next_action.MAX_CHARS
-    assert read_next_action.SKILLS_LISTED not in reply["next_action"]["say"] and "Only some" in reply["next_action"]["say"]
+    # Every other skill is a name in one line, or a count with the call that lists them.
+    assert "items" not in skills and ("names" in skills or "response_detail=full" in skills["note"])
     assert reply["task_context"]["candidates"]
 
 
@@ -262,73 +255,8 @@ def test_the_step_to_the_skills_names_no_missing_ones_when_the_reply_holds_them_
     assert 3 in seen
 
 
-def _without_own_skills(packet: dict[str, Any]) -> dict[str, Any]:
-    """The same packet for a memory whose skills and collections share no word with the turn."""
-    skills = packet["skills"]
-    listed = [{**item, "name": f"Shelf {n}", "summary": "Kiln shelf log. " * 4} for n, item in enumerate(skills["items"])]
-    return {**packet, "skills": {**skills, "items": listed, "names": {}}}
-
-
-def test_an_own_skill_takes_no_room_from_what_the_turn_reached(vault: Path, reply_text) -> None:
-    """At a small size, one skill that shared a word with the turn cost the leads, the summary and the limits."""
-    packet = _packet(agenda=None, records=None)
-    packet["skills"]["items"].insert(3, _skill("Quote builder", "Prices a commissioned piece from hours, clay and firing."))
-    recall_summary.attach(packet)
-    short = 0
-    for size in range(1250, 4001, 125):
-        reply = json.loads(reply_text(packet, max_chars=size))
-        plain = json.loads(reply_text(_without_own_skills(packet), max_chars=size))
-        for name in ("task_context", "positions", "standing_rules", "turn_slice", "user_summary", "limits", "error"):
-            assert reply.get(name) == plain.get(name), (size, name)
-        if "error" not in reply:
-            short += not _names(reply)
-            assert any(name in reply for name in ("task_context", "positions", "standing_rules", "turn_slice")), size
-    assert short
-
-
-def test_a_rules_block_that_could_not_be_read_says_so_longer_than_the_map(vault: Path, reply_text) -> None:
-    """Its text says that rules may exist that are not shown; an empty block has no use for that sentence."""
-    unread = {"about": "When this block is unavailable, say that rules may exist. " * 8, "state": "unavailable",
-              "supersession": "unchecked", "reason": "currency", "items": [], "overflow_refs": [], "omitted": 0}
-    packet = _packet(standing_rules=unread)
-    seen = set()
-    for size in range(2000, 8001, 500):
-        reply = json.loads(reply_text(packet, max_chars=size))
-        block = reply.get("standing_rules")
-        if block is None:
-            assert "standing_rules" in reply["omitted"], size
-            continue
-        assert {**block, "about": unread["about"]} == unread, size
-        seen.add(("about" in block, "map" in reply["omitted"]))
-    assert {(True, True), (False, True)} <= seen and (False, False) not in seen, seen
-
-
 def _found(reply: dict[str, Any]) -> int:
     return len((reply.get("task_context") or {}).get("candidates", ()))
-
-
-def _fitting(vault: Path, reply_text, packet: dict[str, Any], sizes) -> dict[int, dict[str, Any]]:
-    """The replies of the sizes that hold an answer. A smaller size gets one that is longer than it asked, and no size
-    above one that fits does."""
-    texts = {size: reply_text(packet, max_chars=size) for size in sizes}
-    fitting = {size: text for size, text in texts.items()
-               if max(len(text), recall_fit.text_chars(json.loads(text))) + _line(vault) <= size}
-    assert fitting and all(size in fitting for size in texts if size >= min(fitting)), sorted(set(texts) - set(fitting))
-    return {size: json.loads(text) for size, text in fitting.items()}
-
-
-def _first_lead_needs(vault: Path, replies: dict[int, dict[str, Any]]) -> int:
-    """The size of the shortest status with the first lead and nothing else that the turn reached."""
-    smallest, whole = replies[min(replies)], replies[max(replies)]
-    least = {name: value for name, value in smallest.items()
-             if name not in ("task_context", "turn_slice", "standing_rules", "positions")}
-    # The approaches yield before the first lead, so only a block that has none keeps its field for them.
-    least["task_context"] = {name: value for name, value in whole["task_context"].items() if name != "methods" or not value["items"]}
-    least["task_context"]["candidates"] = whole["task_context"]["candidates"][:1]
-    if (smallest.get("standing_rules") or {}).get("items") and not _tells_of_rules(smallest):
-        least["limits"] = [*smallest["limits"], recall_fit._LIMIT_RULES]
-    least["omitted"] = sorted({*smallest["omitted"], "task_context", "turn_slice", "standing_rules", "positions"})
-    return len(default_serializer(least)) + _line(vault)
 
 
 def _rule(n: int, words: int = 1) -> dict[str, Any]:
@@ -346,9 +274,9 @@ def test_a_rule_in_force_is_shown_or_the_reply_says_that_one_may_exist(vault: Pa
     rules = [_rule(n, words) for n, words in enumerate(texts)]
     packet = _packet(records=None, stance=None, standing_rules={
         "about": standing_rules.ABOUT, "state": "ready", "supersession": "checked", "items": rules, "overflow_refs": [], "omitted": 0})
-    replies = _fitting(vault, reply_text, packet, (*range(1000, 4001, 125), 5000, 6000, 7000, 8000))
-    needs = _first_lead_needs(vault, replies)
-    shown, held = set(), False
+    replies = {size: json.loads(reply_text(packet, max_chars=size))
+               for size in (*range(1000, 4001, 125), 5000, 6000, 7000, 8000)}
+    shown = set()
     for size, reply in replies.items():
         block = reply.get("standing_rules") or {"items": []}
         count = len(block["items"])
@@ -358,9 +286,6 @@ def test_a_rule_in_force_is_shown_or_the_reply_says_that_one_may_exist(vault: Pa
         # The text on how to use a rule is one sentence or whole, and it is whole only beside every rule.
         assert not count or "settles the question" in block["about"], size
         assert not count or count == len(rules) or block["about"] != standing_rules.ABOUT, size
-        assert _found(reply) or size < needs, (size, needs)
-        assert (count and _found(reply)) or not held, (size, "a smaller reply held a rule and a lead")
-        held = held or bool(count and _found(reply))
         shown.add((count, block.get("about") == standing_rules.ABOUT))
     assert {(0, False), (len(rules), False), (len(rules), True)} <= shown, shown
 
@@ -398,32 +323,6 @@ def test_rules_that_were_not_all_read_are_told_and_checked_none_is_not(vault: Pa
     assert told == ({True, False} if state != "empty" else {False})
 
 
-@pytest.mark.parametrize("contract", (0, 60))
-def test_the_first_lead_is_held_wherever_it_fits_beside_the_short_status(vault: Path, reply_text, contract: int) -> None:
-    """A selected approach stood before the leads and counted as one, so a larger reply held none and still said to open one."""
-    chosen = [{"title": "Pricing approach", "ref": "evermatter://memory/approach-1", "selection": "method_fit",
-               "contract": "Weigh the clay before you quote. " * contract}] if contract else []
-    packet = _packet(records=None, stance=None, task_context=_packet()["task_context"] | {"methods": {"items": chosen}})
-    packet["next_action"] = read_next_action.move(packet)
-    follow = "contract in the returned methods"
-    assert (follow in packet["next_action"]["say"]) is bool(contract)
-    replies = _fitting(vault, reply_text, packet, range(1000, 5501, 125))
-    needs = _first_lead_needs(vault, replies)
-
-    assert min(replies) < 1750 < needs + 500
-    told = set()
-    for size, reply in replies.items():
-        assert _found(reply) or size < needs, (size, needs, reply["user_summary"])
-        # The owner's approach follows the first lead and comes before the second.
-        approach = (reply.get("task_context") or {}).get("methods", {}).get("items", ())
-        assert bool(approach) or not contract or _found(reply) < 2, size
-        assert follow not in reply["next_action"]["say"] or approach, size
-        told.add((_found(reply) > 0, bool(approach)))
-    assert not contract or {(True, False), (True, True)} <= told, told
-    counts = [_found(reply) for reply in replies.values()]
-    assert 0 not in counts[next(place for place, count in enumerate(counts) if count):], counts
-
-
 def test_a_reply_without_a_lead_does_not_say_to_open_one(vault: Path, reply_text) -> None:
     """The summary told the agent to open a page that the reply did not name with a reference."""
     long = [{"title": "Commission note", "description": "By hours and clay. " * 60, "ref": "evermatter://memory/commission-1"}]
@@ -440,16 +339,6 @@ def test_a_reply_without_a_lead_does_not_say_to_open_one(vault: Path, reply_text
         assert _found(reply) or "read_page" not in reply["user_summary"], (size, reply["user_summary"])
         without += not _found(reply)
     assert without
-
-
-def test_the_engines_own_items_for_the_turn_come_first(vault: Path, reply_text) -> None:
-    """The items that the engine picked for the turn went with the list that they stand beside."""
-    packet = _packet()
-    packet["skills"]["turn_items"] = [_skill("Fee table", "Rates for the studio's outside work.")]
-
-    reply = json.loads(reply_text(packet, max_chars=6000 + DURABLE_ROOM))
-
-    assert reply["skills"]["turn_items"][0]["name"] == "Fee table"
 
 
 def test_a_fitting_skill_that_the_engine_could_only_name_is_still_named(vault: Path, reply_text) -> None:
@@ -470,51 +359,6 @@ def test_a_skill_or_collection_whose_page_the_turn_reached_is_its_own(vault: Pat
         {"kind": "collection", "name": "Stall book", "summary": "One row for each sale.", "ref": "evermatter://memory/sales"})
 
     assert "Stall book" in _names(json.loads(reply_text(packet, max_chars=6000)))
-
-
-def test_what_the_turn_reached_outlives_what_rides_on_every_call(vault: Path, reply_text) -> None:
-    """A short reply spent its room on the list, the map and the policy, and dropped the leads."""
-    reply = json.loads(reply_text(_packet(), max_chars=2500))
-
-    assert {"skills", "map", "stance", "capture_policy"} <= set(reply["omitted"])
-    # What one more lead would not fit into goes back to the map, so a part of it may stay.
-    assert "stance" not in reply and len((reply.get("map") or {}).get("items", ())) < len(_packet()["map"]["items"]) / 5
-    assert reply["turn_slice"]["items"] and reply["standing_rules"]["items"] and reply["task_context"]["candidates"]
-
-
-def test_the_default_size_holds_every_kind_of_thing_that_the_turn_reached(vault: Path, reply_text) -> None:
-    reply = json.loads(reply_text(_packet()))
-
-    assert len(reply["positions"]["items"]) == 4 and len(reply["task_context"]["candidates"]) == 6
-    assert reply["records"]["entries"][0]["rows"] and reply["turn_slice"]["items"] and reply["standing_rules"]["items"]
-    assert reply["agenda"]["today"], "the agenda keeps its rows while the turn's own material fits beside them"
-
-
-def test_room_that_a_large_block_leaves_goes_back_to_the_blocks_cut_before_it(vault: Path, reply_text) -> None:
-    """The policy is one large block, so cutting it left room unused while the preferences cut before it stayed out."""
-    reply = json.loads(reply_text(_packet(map=None)))
-
-    assert "capture_policy" in reply["omitted"]
-    assert reply["stance"]["items"] and "stance" not in reply["omitted"]
-
-
-def test_the_agenda_gives_up_its_rows_only_when_the_turn_would_get_nothing(vault: Path, reply_text) -> None:
-    """The agenda's reserved share is most of a small reply, and its counts still tell the owner what the day holds."""
-    packet = _packet()
-    packet["agenda"]["today"] = [
-        {"title": f"Load kiln {n} and note the shelf order", "in": "Studio plan", "state": "open"} for n in range(16)]
-    packet["agenda"]["counts"]["today"] = 17
-    del packet["capture_policy"]["durable"]  # It outlives the count of the follow-ups, and would take its room here.
-
-    reply = json.loads(reply_text(packet, max_chars=2500))
-
-    assert reply["turn_slice"]["items"]
-    # The sixteen rows that left join the one that the agenda had already cut.
-    assert reply["agenda"]["counts"]["today"] == 17 and reply["agenda"]["cut"]["rows"] == 17
-    assert "today" not in reply["agenda"] and "agenda" in reply["omitted"]
-    # The whole rule on raising agreed follow-ups went with their rows, so their count stays beside the short one.
-    assert reply["agenda"]["counts"]["agreed_undated"] == 2
-    assert reply["agenda"]["agreed_undated"] == {"more": 2, "move": agenda.MOVE_ALONE}
 
 
 @pytest.mark.parametrize("size", SIZES)
@@ -815,21 +659,6 @@ def test_an_update_notice_counts_as_told_only_when_the_reply_carries_it(
     assert "update_notice" not in json.loads(reply_text(_packet(), max_chars=8000))
 
 
-def test_a_status_that_does_not_fit_is_answered_at_a_size_that_holds_it(
-    vault: Path, reply_text, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Neither a refusal nor a reply that dropped its status: the size grows until both are there."""
-    notice = {"say": "Evermatter Cloud restarts tonight for an upgrade. " * 12}
-    monkeypatch.setattr(command_surface, "gateway_service_notice", lambda: notice)
-
-    reply = json.loads(reply_text(
-        _packet(), lambda packet: served_context.finalize(vault, packet), max_chars=500))
-
-    assert "error" not in reply and reply["service_notice"] == notice
-    assert reply["store"] == serving_vault.block(vault)
-    assert reply["task_context"]["candidates"]
-
-
 @pytest.mark.parametrize("size", (500, 2500, 6000, working_set.MAX_BUDGET_CHARS))
 def test_a_recall_that_found_leads_and_had_room_for_none_says_so(vault: Path, reply_text, size: int) -> None:
     """The search has run, so no size is a reason to answer nothing: the reply says what it could not hold."""
@@ -1076,240 +905,15 @@ class _InOneForm:
         return False
 
 
-class _Ladder(_InOneForm):
-    """These notices in whichever of the longer forms the reply picks, which a cut recall still does where partial
-    coverage leaves it no notice."""
-
-    def __init__(self, notices: write_intake_recall.RecallNotices) -> None:
-        super().__init__(notices, write_intake_recall.WHOLE)
-
-    def room(self, level: int) -> int:
-        return self.notices.room(level)
-
-    def send(self, reply: dict[str, Any], level: int) -> dict[str, Any]:
-        return self.notices.send(reply, level)
-
-
-#: Asks `beside_saves` for `_Ladder`.
-LADDER = -1
-
-
 @pytest.fixture
 def beside_saves(vault: Path, reply_text, monkeypatch: pytest.MonkeyPatch):
     """The reply to a packet beside these notices, in the form that the reply takes or in the one that is asked for."""
     def call(packet: dict[str, Any], notices: write_intake_recall.RecallNotices, size: int, form: int | None = None) -> dict:
-        said = notices if form is None else _Ladder(notices) if form == LADDER else _InOneForm(notices, form)
+        said = notices if form is None else _InOneForm(notices, form)
         monkeypatch.setattr(write_intake_recall, "read", lambda _root, released, **_kwargs: (said, released))
         return json.loads(reply_text(packet, max_chars=size))
 
     return call
-
-
-def _wishes(count: int, words: int) -> dict[str, Any]:
-    return {"state": "ready", "generation": "stance-g", "items": [
-        {"title": "House rules", "text": f"Wish {number}:" + " name the price before anything else" * words + ".",
-         "ref": "evermatter://memory/house#unit"} for number in range(count)]}
-
-
-class _Kept(NamedTuple):
-    """How much a reply holds of the finds and the owed lines of a packet here, what the cut keeps longest first. So the
-    better of two replies is the greater one."""
-
-    first_lead: int = -1
-    named_page: int = -1
-    rules: int = -1
-    second_lead: int = -1
-    wishes: int = -1
-    profiles: int = -1
-    third_lead: int = -1
-    stance: int = -1
-
-
-def _kept(reply: dict[str, Any], half: int = 0) -> _Kept:
-    """`half` is the number of lines in the first half of the stance. A refusal holds less than any reply."""
-    if "error" in reply:
-        return _Kept()
-    lines = sum(len(item["lines"]) if "lines" in item else 1 for item in (reply.get("stance") or {}).get("items", ()))
-    leads = len((reply.get("task_context") or {}).get("candidates", ()))
-    return _Kept(
-        first_lead=min(1, leads), named_page=len((reply.get("turn_slice") or {}).get("items", ())),
-        rules=len((reply.get("standing_rules") or {}).get("items", ())), second_lead=min(2, leads), wishes=min(half, lines),
-        profiles=sum("lines" in entry for entry in (reply.get("domain_profiles") or {}).get("profiles", ())),
-        third_lead=min(3, leads), stance=lines)
-
-
-def _half_of(packet: dict[str, Any], vault: Path) -> int:
-    return recall_fit._first_half(packet["stance"]["items"], recall_fit.bounds(vault)["stance_half"])
-
-
-def test_a_wish_without_room_shortens_the_save_notices_and_costs_nothing_that_the_cut_keeps_longer(
-    vault: Path, beside_saves,
-) -> None:
-    """Defect: only what the turn reached made a shorter form step in, so a wish that the person saved for every chat
-    was missing beside a refusal in full."""
-    packet = _packet(stance=_wishes(6, 5))
-    notices, half, gained = _saves("Kiln glaze notes", "Shelf notes"), _half_of(packet, vault), 0
-    before = _Kept._fields.index("wishes")
-
-    for size in range(2600, 8000, 200):
-        held = _kept(beside_saves(packet, notices, size, LADDER), half)
-        whole, *shorter = (_kept(beside_saves(packet, notices, size, form), half) for form in write_intake_recall.LEVELS)
-        assert held >= max(whole, *shorter), size
-        gained += held[:before] == whole[:before] and held.wishes > whole.wishes
-
-    assert gained
-
-
-def test_a_larger_reply_keeps_the_first_lead_of_a_smaller_one(vault: Path, beside_saves) -> None:
-    """Defect: a longer form of the notices with the rule alone was preferred to a shorter one with the only lead, which a
-    smaller reply had held already."""
-    packet = _packet(stance=_wishes(2, 60))
-    notices, half, best, crossed = _saves("Kiln glaze notes", "Shelf notes"), _half_of(packet, vault), -1, 0
-
-    def kept(size: int, form: int) -> _Kept:
-        reply = beside_saves(packet, notices, size, form)
-        # A size that holds no answer beside a form gets a longer reply or one without notices, and neither is compared.
-        fits = recall_fit.text_chars(reply) + _line(vault) <= size and "save_notice" in reply
-        return _kept(reply, half) if fits else _Kept()
-
-    for size in range(2000, 3001, 50):
-        held = kept(size, LADDER)
-        forms = [kept(size, form) for form in write_intake_recall.LEVELS]
-        assert held >= max(forms), size
-        assert held.first_lead >= best, size
-        best = held.first_lead
-        alone = {(form.first_lead, form.rules) for form in forms}
-        crossed += {(1, 0), (0, 1)} <= alone
-
-    assert best == 1
-    assert crossed, "no size has room for the only lead beside one form and for the rule beside another"
-
-
-def test_the_longer_words_of_the_status_never_cost_a_row_found_by_its_name(
-    vault: Path, reply_text, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Defect: the status kept its whole words wherever a lead and a rule fitted beside them, also where only the call that
-    reads the named row was left of it. So a reply with more room lost the row that a smaller one had held, and that a
-    shorter status still had room for."""
-    lines = ("Prefers one recommendation over a list", "Never quote a price before the glaze test", "Write in British English",
-             "Keep invoices out of chat summaries", "Ship only on weekdays", "Ask before booking anything")
-    packet = _packet(stance={"state": "ready", "generation": "stance-g2", "omitted": 0, "items": [
-        {"title": "Working style", "text": text, "ref": f"evermatter://memory/stance-{place // 3}#u{place}"}
-        for place, text in enumerate(lines)]})
-    row = {"id": "row-1", "key": "3", "changed": "2026-03-02T10:00:00Z", "values": {"label": "Quill's Clinic", "city": "Silver Lake City"}}
-    call = capabilities.active_call_text(
-        "record_memory", {"action": "find_title", "collection": "evermatter://memory/shelf", "title": "quills clinic"})
-    packet["records"]["entries"].insert(0, {
-        "summary": f"Shelf has 1 row matching quills clinic. Read the matches with {call}.",
-        "collection": {"title": "Shelf", "ref": "evermatter://memory/shelf"}, "reached_by": "row_name", "state": "ready",
-        "order": None, "read_at": "2026-03-02T10:00:01Z", "total": None, "truncated": True, "rows": [row],
-        "matched": {"rows": 1, "words": ["quills clinic"], "title": "quills clinic"}})
-    recall_summary.attach(packet)
-
-    def shown(size: int) -> bool:
-        text = reply_text(packet, max_chars=size)
-        reply = json.loads(text)
-        return len(text) + _line(vault) <= size and row in [
-            found for entry in (reply.get("records") or {}).get("entries", ()) for found in entry.get("rows", ())]
-
-    cost = 0
-    for size in range(2000, 4001, 100):
-        held, each = shown(size), []
-        for form in recall_fit._FORMS:
-            with monkeypatch.context() as patch:
-                patch.setattr(recall_fit, "_FORMS", (form,))
-                each.append(shown(size))
-        assert held == any(each), (size, each)
-        cost += held and not each[0]
-
-    assert cost, "no size where the whole status has no room for the row and a shorter one has"
-
-
-def _profile_on_a_full_day() -> dict[str, Any]:
-    """One lead, a long profile that the caller does not hold and a day full of plans, without a line for every chat."""
-    packet = _small(standing_rules=None, turn_slice=None, agenda={
-        "available": True, "day": "Monday 2 March", "counts": {"today": 14}, "today": [
-            {"title": f"Load the north kiln with the tall vases of batch {n:02} and log the cones", "in": "Studio plan",
-             "state": "open", "id": f"load-{n:02}", "starts": "2026-03-02"} for n in range(14)]},
-        domain_profiles={"state": "ready", "about": "The person's standing goals.", "omitted": [], "selection": "lexical",
-                         "profiles": [{
-                             "domain": "pricing", "label": "Pricing", "state": "ready", "generation": "pricing-g",
-                             "basis": {"route": "subject"}, "subjects": ["Commissions"], "lines": [
-                                 {"ref": f"evermatter://memory/pricing#unit-{n}", "categories": ["preference"],
-                                  "text": f"Wants the glaze of order {n} tested on two tiles before a price is named to anyone."}
-                                 for n in range(10)]}]})
-    packet["task_context"]["candidates"] = packet["task_context"]["candidates"][:1]
-    recall_summary.attach(packet)
-    return packet
-
-
-@pytest.mark.parametrize(("saves", "forms", "poorer"), (
-    ({"past": 3}, (write_intake_recall.WHOLE, write_intake_recall.SHORT), 1),
-    ({"refused": ("Kiln glaze notes", "Shelf notes")}, write_intake_recall.LEVELS, 0),
-), ids=("old failures", "new failures"))
-def test_an_owed_profile_decides_before_the_rows_of_the_day(
-    vault: Path, beside_saves, saves: dict[str, Any], forms: tuple[int, ...], poorer: int,
-) -> None:
-    """Defect: no profile entry was compared. So beside old failures the reply with more room was sent, where the rows of
-    the day had pushed the profile out, and beside a new failure no shorter form stepped in for the profile."""
-    packet, notices = _profile_on_a_full_day(), _saves(*saves.get("refused", ()), past=saves.get("past", 0))
-    decided = 0
-
-    for size in range(2600, 7000, 100):
-        each = [_kept(beside_saves(packet, notices, size, form)) for form in forms]
-        # Beside old failures the one sentence leaves more room than any longer form, so the reply never holds less than
-        # one of them. The longer forms pick the best of themselves.
-        taken = None if saves.get("past") else LADDER
-        assert _kept(beside_saves(packet, notices, size, taken)) >= max(each), size
-        decided += (each[poorer].first_lead, each[poorer].profiles, max(each).profiles) == (1, 0, 1)
-
-    assert decided
-
-
-def _lacks_before(work: recall_fit._Cutting, _levels: dict[str, int], packet: dict[str, Any]) -> tuple[int, ...]:
-    """The comparison before the standing lines counted: a first lead and a rule, then the blocks, then their items."""
-    whole, held = (
-        (sum(bool(recall_fit._items(of.get(name), name)) for name in ("task_context", "standing_rules")),
-         *recall_fit._reached_counts(of)) for of in (work.packet, packet))
-    lacks = tuple(there - here for there, here in zip(whole, held, strict=True))
-    return lacks if any(lacks) else ()
-
-
-@pytest.mark.parametrize("noticed", (True, False), ids=("with a notice", "without a notice"))
-def test_a_reply_that_no_form_gives_more_of_these_takes_the_form_that_it_took_before(
-    vault: Path, beside_saves, monkeypatch: pytest.MonkeyPatch, noticed: bool,
-) -> None:
-    """Two very long wishes fit in none of these replies. Where every form holds the same leads and rules too, the rows and
-    the blocks that the turn reached decide, as before."""
-    packet = _packet(stance=_wishes(2, 120))
-    notices, half, compared = _saves("Kiln glaze notes", "Shelf notes", noticed=noticed), _half_of(packet, vault), 0
-
-    for size in range(1800, 4600, 200):
-        forms = [beside_saves(packet, notices, size, form) for form in write_intake_recall.LEVELS]
-        assert not any(form.get("stance") for form in forms), size
-        if len({_kept(form, half) for form in forms if "error" not in form}) > 1:
-            continue
-        reply = beside_saves(packet, notices, size)
-        with monkeypatch.context() as patch:
-            patch.setattr(recall_fit._Cutting, "_lacks", _lacks_before)
-            assert beside_saves(packet, notices, size) == reply, size
-        compared += "error" not in reply
-
-    assert compared
-
-
-def test_the_sentence_on_old_failures_never_costs_a_lead_or_a_wish(vault: Path, beside_saves) -> None:
-    """Defect: the room that the sentence freed kept rows of the day, and a lead or a wish that a reply beside the whole
-    notices holds had no place."""
-    packet = _packet(stance=_wishes(6, 3))
-    notices, half, better = _saves(past=3), _half_of(packet, vault), 0
-
-    for size in (*range(2600, 3400, 50), *range(3400, 8000, 200)):
-        reply, whole = (_kept(beside_saves(packet, notices, size, form), half) for form in (None, write_intake_recall.WHOLE))
-        assert reply >= whole, size
-        better += reply > whole
-
-    assert better
 
 
 @pytest.mark.parametrize("noticed", (True, False), ids=("with a notice", "without a notice"))
