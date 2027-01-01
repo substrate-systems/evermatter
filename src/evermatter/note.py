@@ -300,18 +300,14 @@ def _plan_navigation(root: Path, entries: Sequence[_NavigationEntry]) -> _Naviga
         top_text, top_guard, rebuilt = needed_pages.read_listing(root, top_index)
         if rebuilt is not None:
             warnings.append(rebuilt)
-        new_top = top_text
-        for entry in entries:
-            new_top, _ = indexes._prepend_recent_activity(
-                new_top, date_iso=entry.render_date, summary=entry.activity_summary
-            )
         sub_writes, counted_top = indexes.compute_subindex_writes(
             root,
-            top_index_text=new_top,
+            top_index_text=top_text,
+            top_index_activity=((entry.render_date, entry.activity_summary) for entry in entries),
             pending_paths=[entry.rel_path_no_ext for entry in entries],
             include_unchanged=True,
         )
-        writes.append(PlannedWrite(top_index, counted_top or new_top, guard=top_guard))
+        writes.append(PlannedWrite(top_index, counted_top or top_text, guard=top_guard))
         writes.extend(sub_writes)
     try:
         log_plan = plan_log_entries(
@@ -898,7 +894,7 @@ def _legacy_note(
 
     if top_index.exists():
         new_top, trim_note = indexes._prepend_recent_activity(
-            top_index.read_text(encoding="utf-8"),
+            top_index.read_bytes().decode("utf-8"),
             date_iso=date_iso,
             summary=activity_summary,
         )

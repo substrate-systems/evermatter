@@ -1988,7 +1988,9 @@ def _outcome(writer, attempt, *, metadata=None):
                 "diverged", reason=f"foreign preservation pending: {error.code}"
             )
         return PublicationResult("retry_pending", reason=error.code, stopped=_stopped(error))
-    except (_Retry, TimeoutError, held_fs.HeldFsError, OSError, sqlite3.OperationalError) as error:
+    except (_Retry, TimeoutError, held_fs.HeldFsError, OSError, sqlite3.OperationalError, OpError) as error:
+        if isinstance(error, OpError) and error.code != connection.STORE_BUSY:
+            raise
         if schema.META_REPLICA_DIVERGENCE in (metadata() if metadata else _metadata(writer)):
             return PublicationResult("diverged", reason=f"foreign preservation pending: {error}")
         return PublicationResult("retry_pending", reason=_reason(error), stopped=_stopped(error))

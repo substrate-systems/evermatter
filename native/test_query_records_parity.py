@@ -64,7 +64,7 @@ from evermatter import (
     structured_collections,
 )
 from evermatter import server as server_module
-from evermatter.collection_store import connection, ownership, served_import
+from evermatter.collection_store import connection, ownership, served_import, typed_storage
 from evermatter.collection_store import runtime as store_runtime
 from evermatter.governance import egress, lifecycle
 from evermatter.governance.principal import owner_principal, request_scope
@@ -1660,6 +1660,43 @@ def test_a_title_search_by_row_names_reads_each_kind_of_register_as_python_does(
             patched.setattr(lifecycle, "tombstoned_paths", lambda _root: frozenset({withdrawn}))
             assert await asker.agree({"title": "Quay"}) == "governance"
         assert await asker.agree({"title": "Quay"}, principal=lambda who: {**who, "is_owner": False}) == "not_owner"
+
+    ask(scenario)
+
+
+def test_a_title_finds_rows_of_every_format_that_a_store_may_hold(ask, vault_root, names_at_rest, monkeypatch):  # noqa: F811
+    """A collection keeps the row format that it was made with until it is migrated. The engine reads documents and the
+    present cells, and leaves the cells of the first format to Python."""
+    migrate = typed_storage.migrate_batch
+
+    async def older(client, encoding: str, path: str, manifest: str, rows: list[dict]) -> None:
+        def installed(conn, collection_id, fields, **kwargs):
+            return "ready" if encoding == "json-v1" else migrate(conn, collection_id, fields, **{**kwargs, "encoding": encoding})
+
+        with monkeypatch.context() as before:
+            before.setattr(typed_storage, "migrate_batch", installed)
+            await collection(client, path, manifest, rows)
+            await published(vault_root)
+
+    async def scenario(client, asker):
+        await collection(client, CHARTED_AT, CHARTS, [{"edition": "First", "name": "Quay"}])
+        signals = with_a_list_in_the_key(SIGNALS)
+        rows = [{"edition": "First", "name": "Quay", "tags": ["b", "a"], "sheet": 4, "checked": "2030-05-01"},
+                {"edition": "Second", "name": "QUAY", "tags": [], "remark": "Pale"}]
+        await older(client, "json-v1", SIGNALLED_AT, signals, rows)
+        await read_names(vault_root)
+        for named in ({}, {"collection": "Signals"}):
+            found = await asker.compare({"title": "Quay", **named}, f"documents {named}")
+            assert found["coverage"] == "complete", found
+            assert titles_of(found) == ["Quay"] * (1 if named else 2) + ["QUAY"], found
+        assert (await asker.compare({"title": "Gannet"}, "a miss"))["coverage"] == "complete"
+        # No projection holds a title that no name stands for, so the reply says that it was not looked for.
+        assert "Signals" in (await asker.compare({"title": "!!!"}, "signs"))["summary"]
+
+        await older(client, "typed-v1", PILOTS, LINKS, [{"pilot": "Quay"}])
+        await read_names(vault_root)
+        found = await asker.left({"title": "Quay"}, "title_names")
+        assert found["coverage"] == "complete" and len(found["matches"]) == 4, found
 
     ask(scenario)
 
