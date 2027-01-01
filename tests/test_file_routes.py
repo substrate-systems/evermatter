@@ -58,7 +58,7 @@ def _way_on(reply: dict) -> dict:
     # Defect: one step told an app without the skill how to send the file, and the next that it cannot send it.
     described = "a way to the web" in steps[at]["text"]
     assert ("no Evermatter skill here" in steps[at + 1]["text"]) is not described, steps[at + 1]
-    assert ("nor by its own web request" in steps[at + 1]["text"]) is described, steps[at + 1]
+    assert ("nor its own web request" in steps[at + 1]["text"]) is described, steps[at + 1]
     return steps[at + 1]
 
 
