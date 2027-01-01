@@ -469,7 +469,9 @@ class Asker:
                        f"over REST: {args}")
         elif flat.status == "served":
             data = oracle.get("data") or {}
-            known = {"page_unported": data.get("withheld"), "projected_links": "links_without_page" in data}
+            # The door cannot word the refusal of a field over REST, so the engine hands the call back as a bad frame.
+            known = {"page_unported": data.get("withheld"), "projected_links": "links_without_page" in data,
+                     "bad_frame": "column_note" in data}
             assert not oracle["success"] or known.get(served.reason), (args, served.reason, oracle)
 
     async def compare_over_rest(self, args: dict, shape: str) -> dict:
@@ -852,10 +854,13 @@ def test_a_child_row_shows_the_columns_that_its_table_declares_and_no_other_cell
             await asker.compare({"collection": VOYAGED, "options": {"aggregate": aggregate}}, aggregate)
         # A column of the child rows is none of the collection, and what reads the rows themselves stays with Python.
         for args in (
-            {"columns": ["port"]}, {"columns": ["stops", "goods"]}, {"filters": [{"column": "port", "value": "Mole"}]},
+            {"columns": ["port"]}, {"columns": ["goods", "port"]}, {"filters": [{"column": "port", "value": "Mole"}]},
             {"columns": ["child_index"]}, {"options": {"aggregate": "sum:hours"}},
         ):
             assert await asker.refusal({"collection": VOYAGED, **args}) == "INVALID_RECORD_QUERY_FIELD", args
+        beside, _ = await asker.both({"collection": VOYAGED, "columns": ["stops", "goods"]})
+        assert beside["column_note"].startswith("There is no column 'goods' that you can read"), beside
+        assert beside["rows"] and all("goods" not in row for row in beside["rows"]), beside
         for args in (
             {"filters": [{"column": "stops", "op": "exists"}]}, {"sort_by": "cargo"}, {"options": {"aggregate": "profile"}},
         ):
