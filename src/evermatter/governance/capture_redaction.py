@@ -155,5 +155,5 @@ def warning(field: str, removed: tuple[str, ...]) -> str:
     said = f"Removed {what} from the {field} before saving. Tell the person; the kept text shows where it was."
     from . import kept_secrets
 
-    # ChatGPT may not keep one, so it is not sent there.
-    return said if field != "text" or kept_secrets.chatgpt_calls() else f"{said} {kept_secrets.ROUTE}"
+    # An app of OpenAI's may not keep one, so it is not sent there.
+    return said if field != "text" or not kept_secrets.may_ask_to_keep() else f"{said} {kept_secrets.ROUTE}"

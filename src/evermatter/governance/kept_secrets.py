@@ -238,21 +238,21 @@ def settle_refused_call(error: Exception, arguments: Mapping[str, Any]) -> None:
     """What the refusal of a public call that asks to keep a secret says and leaves behind.
 
     The option belongs in one place of one tool. Anywhere else the refusal names that place, and leaves no copy of the
-    text, because the agent sends it again there. A call with the option in its place is kept to be finished, except in
-    ChatGPT, where no secret waits either.
+    text, because the agent sends it again there. A call with the option in its place is kept to be finished, except
+    from an app that cannot send the option, where no secret waits either.
     """
     if not _asked(arguments):
         return
-    in_chatgpt = chatgpt_calls()
+    offered = may_ask_to_keep()
     command, leaf = getattr(error, "command", None), getattr(error, "kept_leaf", None)
     in_place = (
         isinstance(leaf, Mapping) and _sent(leaf).get("keep_secret") not in (None, False)
         and "keep_secret" in inspect.signature(command.leaf).parameters
     )
-    if in_place and not in_chatgpt:
+    if in_place and offered:
         return
     error.nothing_to_keep = True  # type: ignore[attr-defined]
-    if not in_place and not in_chatgpt:
+    if not in_place and offered:
         error.message = f"{error.message} {ROUTE}"  # type: ignore[attr-defined]
         error.args = (f"{error.code}: {error.message}",)  # type: ignore[attr-defined]
 
@@ -360,6 +360,13 @@ def chatgpt_calls() -> bool:
     from .. import command_surface, privacy_log
 
     return privacy_log.client_family(command_surface.mcp_caller_identity()["client_name"]) == "chatgpt"
+
+
+def may_ask_to_keep() -> bool:
+    """Whether the calling app can send the option: not ChatGPT, and no app that gets the tool list for OpenAI's directory."""
+    from .. import capabilities
+
+    return not chatgpt_calls() and capabilities.current_tool_list() != capabilities.OPENAI_LIST
 
 
 def chatgpt_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
