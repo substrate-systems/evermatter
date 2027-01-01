@@ -1065,7 +1065,7 @@ fn number(text: &str) -> Result<bool, Reason> {
 }
 
 /// `urllib.parse.unquote`, or none for escapes that spell no text.
-pub(crate) fn unquoted(text: &str) -> Option<String> {
+fn unquoted(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
