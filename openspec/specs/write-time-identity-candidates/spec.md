@@ -114,6 +114,7 @@ Write-advisory fingerprints SHALL dismiss a name, and a dismissed name SHALL als
 The `undeclared_referents` family SHALL be quietable.
 The block SHALL be withheld when `structural_suggestions` is `off`, and when `proactive_capture` resolves to `off`, as it does at `light`.
 A name that matches only a page the writer may not see SHALL be listed exactly as a name with no page.
+A curation plan stores text and records no author, so the receipt of a plan step that a restricted caller runs SHALL carry neither this block nor `entity_candidate`.
 The compact response projection SHALL carry the block, so that a hookless client receives it through MCP egress.
 
 #### Scenario: A first link to a new name is named at once
@@ -160,3 +161,8 @@ The compact response projection SHALL carry the block, so that a hookless client
 
 - **WHEN** a hookless client calls a durable writer over MCP with compact response detail, and the write newly links an unpaged name
 - **THEN** the compact response that passed MCP egress carries the block with the name and its route
+
+#### Scenario: A restricted caller runs a stored plan
+
+- **WHEN** a restricted caller applies or resumes a curation plan whose step newly links a name without a page
+- **THEN** the page is saved with its link, and the receipt carries neither `undeclared_referents` nor `entity_candidate`

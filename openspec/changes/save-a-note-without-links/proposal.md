@@ -9,7 +9,7 @@ A person should have to say something once. Today a new or changed note is refus
 - **The reply says that the page is saved.** When the page has no link at all, it adds `not_linked_yet` and one optional next step: how to add a link to the saved page. It never says to send the page again or to ask the person.
 - **A "no link applies" decision becomes optional.** An incomplete one no longer refuses a save: the page saves without the decision, with one warning. A decision for other content is still refused. A complete one for a page without an id of its own is dropped in the same way, because it is stored under that id.
 - **BREAKING for a caller that waits for the refusal:** `RELATION_DISPOSITION_MISSING` and `RELATION_DISPOSITION_STALE` are warnings on a saved page. The codes stay.
-- **A move, its undo and a recovery name what they disconnect.** The preview and the reply warn of each page whose last connection the operation takes, over the pages that the caller may see.
+- **A move and its undo name what they disconnect.** The preview and the reply warn of the pages whose last connection the operation takes, over the pages that the caller may see: their number, and the names of up to three. A recovery warns of a recovered page that has no connection itself.
 - The guidance to agents says to save first.
 
 This reverses the part of `land-every-valid-save` that made this refusal name what to write, so that a corrected retry lands. The design says what stays of it.
