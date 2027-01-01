@@ -40,19 +40,6 @@ fn without_links(text: &str) -> Option<String> {
     found.then_some(out)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_link_goes_whole_and_an_outer_one_after_its_inner() {
-        assert_eq!(unlinked("a [[b|c]] d"), "a d");
-        assert_eq!(unlinked("[[a [[b]] c]] kept"), "kept");
-        assert_eq!(unlinked("[[[b]] x"), "[ x");
-        assert_eq!(unlinked("[[]] [[open"), "[[]] [[open");
-    }
-}
-
 /// `working_set_state.bounded_statement`: at most `limit` characters, a shortened line says that it goes on, and it is
 /// never a part of a link.
 pub(crate) fn bounded_statement(text: &str, limit: usize) -> String {
@@ -73,4 +60,17 @@ pub(crate) fn bounded_statement(text: &str, limit: usize) -> String {
         _ => cut.as_str(),
     };
     format!("{} …", kept.trim_end_matches(crate::fold::is_space))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_goes_whole_and_an_outer_one_after_its_inner() {
+        assert_eq!(unlinked("a [[b|c]] d"), "a d");
+        assert_eq!(unlinked("[[a [[b]] c]] kept"), "kept");
+        assert_eq!(unlinked("[[[b]] x"), "[ x");
+        assert_eq!(unlinked("[[]] [[open"), "[[]] [[open");
+    }
 }
