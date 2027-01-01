@@ -335,6 +335,8 @@ class OperationEntry:
     queued_arguments: tuple[str, ...] = ()
     #: A refused save of this write keeps its input (`write_intake`); None keeps today's refusal.
     custody: Custody | None = None
+    #: The optional field that a read is about. A read with one required field is about that one and declares none.
+    main_field: str | None = None
 
     @property
     def kind(self) -> str:
@@ -351,6 +353,8 @@ class OperationEntry:
             raise ValueError(f"only a row list can carry a release proof: {self.action}")
         if self.queued_arguments and not self.release_proof:
             raise ValueError(f"queued arguments belong to a row list with a release proof: {self.action}")
+        if self.main_field is not None and (self.effect != "read" or self.main_field not in self.fields - self.required):
+            raise ValueError(f"only a read names a main field, among its optional ones: {self.action}")
         paths = [constraint.path for constraint in self.constraints]
         if any(path[0] not in self.fields for path in paths):
             raise ValueError(f"constraint outside the accepted fields: {self.action}")
@@ -435,7 +439,24 @@ class Rendering:
                 raise ValueError(f"conflicting raw field {leaf!r}; use alias {wire!r}")
             if wire in fields:
                 result[leaf] = result.pop(wire)
-        return result
+        return self._main_field_named(kind, result) if self.read_only else result
+
+    def _main_field_named(self, kind: str, fields: dict[str, Any]) -> dict[str, Any]:
+        """`fields` of a read with its main field under the right name, when the caller gave that one another name.
+
+        An agent that asks for a saved row by `receipt_id` means its `ref`. A read changes nothing, and the value
+        decides what it finds, so a single text under a name that no operation here takes is taken for the main
+        field. Two such names, a name of another operation, or any other value leave the call to its refusal.
+        """
+        variants = [variant for variant in self.variants if variant.kind == kind]
+        mains = {variant.main_field or (next(iter(variant.required)) if len(variant.required) == 1 else None)
+                 for variant in variants}
+        main = mains.pop() if len(mains) == 1 else None
+        known = set().union(*(variant.fields for variant in self.variants))
+        unknown = [name for name in fields if name not in known]
+        if main is None or main in fields or len(unknown) != 1 or not isinstance(fields[unknown[0]], str):
+            return fields
+        return {main if name == unknown[0] else name: value for name, value in fields.items()}
 
     def wire_fields(self, fields: Mapping[str, Any]) -> dict[str, Any]:
         """Translate grouped fields without overwriting an existing alias argument."""
@@ -660,6 +681,7 @@ def _entry(
     release_proof: bool = False,
     queued_arguments: tuple[str, ...] = (),
     custody: Custody | None = None,
+    main_field: str | None = None,
 ) -> OperationEntry:
     return OperationEntry(
         action=action,
@@ -681,6 +703,7 @@ def _entry(
         release_proof=release_proof,
         queued_arguments=queued_arguments,
         custody=custody,
+        main_field=main_field,
     )
 
 
@@ -748,8 +771,8 @@ RECORDS = CommandOperations(
         ),
     ),
     entries=(
-        _entry("describe", READ_RECORDS, ("collection",), effect="read"),
-        _entry("inspect", READ_RECORDS, ("collection",), effect="read"),
+        _entry("describe", READ_RECORDS, ("collection",), effect="read", main_field="collection"),
+        _entry("inspect", READ_RECORDS, ("collection",), effect="read", main_field="collection"),
         _entry(
             "validate", READ_RECORDS,
             ("collection", "manifest_path", "manifest_text", "scaffold"), ("manifest_text",),
@@ -911,7 +934,7 @@ PLANS = CommandOperations(
         ),
     ),
     entries=(
-        _entry("inspect", READ_PLANS, ("collection",), effect="read"),
+        _entry("inspect", READ_PLANS, ("collection",), effect="read", main_field="collection"),
         _entry(
             "validate", READ_PLANS, ("collection", "manifest_path", "manifest_text"),
             ("manifest_text",), effect="read",
@@ -1012,8 +1035,8 @@ def _literal(field: str, value: bool | str | None, omitted: bool = False, *, imp
     return LiteralConstraint(tuple(field.split(".")), value, allow_omitted=omitted, implied=implied)
 
 
-def _row(action, tool, fields=None, required=(), *, kind=None, constraints=(), destructive=False, verb=None, idempotent=False, queues_when_busy=True, receipted=False, accepted_before_dispatch=False, custody=None):
-    return (action, tool, fields, required, kind, constraints, destructive, verb, idempotent, queues_when_busy, receipted, accepted_before_dispatch, custody)
+def _row(action, tool, fields=None, required=(), *, kind=None, constraints=(), destructive=False, verb=None, idempotent=False, queues_when_busy=True, receipted=False, accepted_before_dispatch=False, custody=None, main_field=None):
+    return (action, tool, fields, required, kind, constraints, destructive, verb, idempotent, queues_when_busy, receipted, accepted_before_dispatch, custody, main_field)
 
 
 # Fields remain grouped by the leaf job that owns them. Conditional values are closed API
@@ -1117,7 +1140,7 @@ _REMAINING = {
         _row("upkeep", "read_review", ("categories", "limit")),
         _row("plan-progress", "read_review", ("path", "limit")),
         _row("write-advisory-result", "read_review", ("ref",), ("ref",)),
-        _row("queued-write", "read_review", ("ref", "limit")),
+        _row("queued-write", "read_review", ("ref", "limit"), main_field="ref"),
         _row("procedure_approvals", "read_review", ("limit",)),
         _row(held_operation.LIST_MODE, held_operation.REVIEW_TOOL, ("limit",)),
         _row("vocabulary", "read_review", ("limit", "continuation", "state", "path", "query", "family"),
@@ -1125,8 +1148,9 @@ _REMAINING = {
         _row("vocabulary", "triage_memory", ("path", "query", "family", "ref"), ("path", "query", "family"), kind="question", verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
     )),
     "connect_memory": ("operation", (
-        _row("suggest-links", "read_connections", ("path", "draft_title", "draft_body", "limit", "scope")),
-        _row("suggest-relations", "read_connections", ("path", "draft_title", "draft_body", "include_model_suggestions", "limit")),
+        _row("suggest-links", "read_connections", ("path", "draft_title", "draft_body", "limit", "scope"), main_field="path"),
+        _row("suggest-relations", "read_connections",
+             ("path", "draft_title", "draft_body", "include_model_suggestions", "limit"), main_field="path"),
         _row("context", "read_connections", ("path", "query", "unit_ref", "categories", "kinds", "depth", "relation_types", "node_types", "max_nodes", "max_edges", "traversal_profile", "limit", "max_body_chars", "entity_family")),
         _row("graph-context", "read_connections", ("path", "query", "unit_ref", "categories", "kinds", "depth", "relation_types", "node_types", "max_nodes", "max_edges", "traversal_profile", "limit", "max_body_chars", "entity_family")),
         _row("inbound-links", "read_connections", ("target", "path", "continuation", "limit")),
@@ -1492,7 +1516,8 @@ def _maintenance_rows():
                          ("curation_action", *fields_by_action[action]),
                          kind=f"curation-{action}", constraints=(_literal("curation_action", action, implied=True),),
                          destructive=destructive,
-                         verb=None if read else "restored" if action == "revert" else "updated" if destructive else "saved"))
+                         verb=None if read else "restored" if action == "revert" else "updated" if destructive else "saved",
+                         main_field="run_id" if read and fields_by_action[action] == ("run_id",) else None))
     return "mode", tuple(rows)
 
 
@@ -1515,7 +1540,7 @@ def register_operations(command: str, parameters: Iterable[Any] | None = None) -
     available = frozenset(p.name for p in parameters if p.name != selector and p.name != "response_detail")
     signature_required = frozenset(p.name for p in parameters if p.required and p.name != selector)
     entries = []
-    for action, tool, fields, required, kind, constraints, destructive, verb, idempotent, queues_when_busy, receipted, early, custody in rows:
+    for action, tool, fields, required, kind, constraints, destructive, verb, idempotent, queues_when_busy, receipted, early, custody, main_field in rows:
         fields = (available if retain else frozenset(required) | frozenset(item.path[0] for item in constraints)) if fields is None else frozenset(fields)
         # Singletons retain their exact required fields from the original signature.
         required = signature_required if selector is None else frozenset(required)
@@ -1523,7 +1548,7 @@ def register_operations(command: str, parameters: Iterable[Any] | None = None) -
         entries.append(_entry(action, tool, fields, required, effect=effect,
                               constraints=constraints, public_kind=kind, destructive=destructive, outcome_verb=verb,
                               idempotent=idempotent, queues_when_busy=queues_when_busy, receipted=receipted,
-                              accepted_before_dispatch=early, custody=custody))
+                              accepted_before_dispatch=early, custody=custody, main_field=main_field))
     specs = []
     for name in dict.fromkeys(entry.rendering for entry in entries):
         variants = [entry for entry in entries if entry.rendering == name]
