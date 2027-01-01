@@ -1,0 +1,29 @@
+## Why
+
+An app that has only the connector cannot send a file from a disk. It has no shell, or its sandbox has no network, or it has no Evermatter skill. A personal server has a page for this case, but only for an Evidence ticket. A Source upload has no page, and a Cloud cell has none at all. There the person gets their Home page, where one file becomes an import and the assistant's title, kind and reason are lost.
+
+The goal: in any app with the connector, the file is saved, or the person gets one link that takes this one file, on a computer or a phone.
+
+## What changes
+
+- Every ticket for one file gets a `page` link: a Source upload, an Evidence upload that saves on arrival, and each ticket of a batch. A Cloud cell gives the link when its gateway serves the page.
+- The link carries a page token of its own. It opens the same upload as the ticket in the reply, but its answers say only what became of the file. They name no title, no path, no hash and no earlier copy.
+- The server writes the words that the page shows. The personal page and the Cloud page show that text unchanged, so the same state reads the same everywhere.
+- The page can read what became of its file, also after the send's answer was lost.
+- A reload of the page keeps the link usable.
+- Every ticket reply that holds a status name has a `status` step, also on Cloud and also for a file in parts.
+- A send that the client or the person refused stays refused. The assistant does not send the same file another way on its own.
+
+Not in this change: a page that sends a file in parts. A file above one request still has no link; the reply says so and names what takes it.
+
+## Capabilities
+
+### Modified Capabilities
+
+- `client-artifact-preservation`: a page link for every one-file ticket, on a personal server and on Cloud; the page's answers, words and status read.
+
+## Impact
+
+Server: `upload_handoff.py`, `server_transfer.py`, `file_routes.py`, the skill's upload reference. Gateway: the page on Cloud, one relayed send and one relayed status read. The ticket, its lane, its limits and the shell send stay as they are. No stored data changes form.
+
+The closest existing parts are the personal send page and the private status record. The gaps are Source tickets, Cloud, answers that name stored paths, and a page that loses its ticket on reload.
