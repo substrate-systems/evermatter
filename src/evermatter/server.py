@@ -862,13 +862,16 @@ class _ExactReceiptTrace:
     monitor: Any = None
     hosted: bool = False
     finished: bool = False
+    #: What the count of calls knows of this one. A receipt refused before its tool ran has none yet.
+    seen: Any = None
+    vault_root: Path | None = None
 
     def finish(self, *, refusal: Exception | None) -> None:
         """Publish only what the transport can release, including a refusal before dispatch.
 
         `refusal` is the error that the transport answered with, or None when it delivered the receipt.
         """
-        from . import call_ledger, call_spans
+        from . import call_ledger, call_outcomes, call_spans
         from .command_surface import _log_tool_failure, _log_tool_success, mcp_request_id
         from .governance.authorization_transport import submit_exact_observation
 
@@ -904,6 +907,7 @@ class _ExactReceiptTrace:
                 request_id=request_id, tool=tool, outcome="ok" if delivered else "refused",
                 duration_ms=duration_ms, total_ms=total_ms, error_code=refusal.code if refusal else None,
                 arguments=self.arguments, spans=self.spans, background=True,
+                seen=self.seen or call_outcomes.Seen(self.vault_root, tool, self.arguments),
             )
         finally:
             call_spans.MCP_CALL_TOKEN.reset(reset)
@@ -915,8 +919,8 @@ _EXACT_RECEIPT_TRACE: ContextVar[_ExactReceiptTrace | None] = ContextVar(
 
 
 @contextmanager
-def exact_receipt_trace(arguments: dict, *, started: float):
-    trace = _ExactReceiptTrace(arguments, started)
+def exact_receipt_trace(arguments: dict, *, started: float, vault_root: Path | None = None):
+    trace = _ExactReceiptTrace(arguments, started, vault_root=vault_root)
     reset = _EXACT_RECEIPT_TRACE.set(trace)
     try:
         yield trace
@@ -941,7 +945,21 @@ class CallTraceMiddleware(Middleware):
         self.traffic_monitor = traffic_monitor
 
     async def on_call_tool(self, context: MiddlewareContext, call_next):
-        from . import call_ledger, request_budget, write_intake
+        from . import call_outcomes, read_door
+
+        with call_outcomes.watching(
+            self.vault_root, _extract_tool_name(context.message), _extract_tool_args(context.message),
+        ) as seen:
+            try:
+                return await self._traced(context, call_next)
+            except asyncio.CancelledError:
+                # The caller left before an answer, so no row below was reached.
+                if not read_door.in_door():
+                    call_outcomes.add(self.vault_root, _counted(seen, replied=False))
+                raise
+
+    async def _traced(self, context: MiddlewareContext, call_next):
+        from . import call_ledger, call_outcomes, request_budget, write_intake
         from .command_surface import (
             _emit_tool_diagnostics,
             current_activation_result,
@@ -987,6 +1005,7 @@ class CallTraceMiddleware(Middleware):
         receipt_trace = _EXACT_RECEIPT_TRACE.get()
         if receipt_trace is not None and exact_reference:
             receipt_trace.monitor, receipt_trace.hosted = self.traffic_monitor, self.hosted
+            receipt_trace.seen = call_outcomes.current()
             with mcp_request_context(request_id, tool=tool_name, arguments=receipt_trace.arguments) as call_token:
                 receipt_trace.call_token = call_token
                 try:
@@ -1206,6 +1225,21 @@ def _leading_error_code(error: BaseException) -> str:
     return type(error).__name__
 
 
+def _counted(
+    seen: Any, *, client_name: str | None = None, refusal: str | None = None, replied: bool = True,
+) -> dict[str, str] | None:
+    """What the count of calls holds of this one. The service's own probes are no calls of a client's."""
+    from . import call_outcomes
+    from .command_surface import mcp_caller_identity
+    from .recall_canary import CANARY_CLIENT_NAME
+
+    client_name = client_name or mcp_caller_identity()["client_name"]
+    if client_name == CANARY_CLIENT_NAME:
+        return None
+    return call_outcomes.labels(
+        seen, client=call_outcomes.client_of(client_name), refusal=refusal, replied=replied)
+
+
 def _record_ledger_row(
     *,
     request_id: str,
@@ -1219,9 +1253,10 @@ def _record_ledger_row(
     activation_result: dict[str, object] | None = None,
     refusal_holder: dict[str, object] | None = None,
     background: bool = False,
+    seen: Any = None,
 ) -> None:
-    """Append one call-ledger row. Never raises into the call path."""
-    from . import call_ledger, call_spans, read_door, request_budget
+    """Count the call and append one call-ledger row. Never raises into the call path."""
+    from . import call_ledger, call_outcomes, call_spans, read_door, request_budget
     from .command_surface import (
         _emit_tool_diagnostics,
         current_rendering,
@@ -1237,6 +1272,7 @@ def _record_ledger_row(
     started = time.perf_counter()
     call_token = call_spans.MCP_CALL_TOKEN.get()
     passed = read_door.PASSED.get()
+    counted = None
     identity: dict[str, str | None] = {}
     fields = None
     try:
@@ -1244,6 +1280,10 @@ def _record_ledger_row(
         if read_door.asked_again():
             # The shadow repeats a read. Its row counts as the service's own probe, not as the client's use.
             identity = {**identity, "client_name": CANARY_CLIENT_NAME}
+        counted = _counted(
+            seen or call_outcomes.current(), client_name=identity.get("client_name"),
+            refusal=error_code if outcome in ("refused", "error") else None,
+        )
         try:
             features = mcp_protocol_features()
         except Exception:  # noqa: BLE001 - a missing census must not lose the row
@@ -1294,7 +1334,8 @@ def _record_ledger_row(
         from .latency_watch import deep_flag
 
         attempt.intents.append({
-            "kind": "call", "request_id": request_id, "row": fields, "facts": call_ledger.pop_call_facts(call_token),
+            "kind": "call", "counted": counted, "request_id": request_id, "row": fields,
+            "facts": call_ledger.pop_call_facts(call_token),
             "watch": {
                 "tool": tool, "client": identity.get("client_name"), "deep": deep_flag(arguments),
                 "total_ms": total_ms, "spans": spans, "surface": "mcp", "outcome": outcome,
@@ -1302,6 +1343,8 @@ def _record_ledger_row(
             },
         })
         return
+    if (watched := seen or call_outcomes.current()) is not None:
+        call_outcomes.add(watched.root, counted)
 
     def record() -> None:
         started = time.perf_counter()

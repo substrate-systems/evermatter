@@ -785,6 +785,12 @@ _REGISTRY = (
         rebuildable=True,
         exact=_sqlite_family(".served-context.sqlite"),
     ),
+    # A diagnostic, as the served context is: a restored vault starts its totals anew.
+    InternalStateDescriptor(
+        "call-outcomes", "call_outcomes", StatePlacement.EXTERNAL_STATE,
+        rebuildable=True,
+        exact=_sqlite_family(".call-outcomes.sqlite"),
+    ),
     InternalStateDescriptor(
         "read-door-shadow", "read_door_shadow", StatePlacement.EXTERNAL_STATE,
         rebuildable=True,

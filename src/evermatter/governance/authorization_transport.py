@@ -1151,7 +1151,7 @@ class AuthorizationSessionMiddleware(Middleware):
             error.code: (error, await mcp_read_refusal(context, arguments, error, self.surface_descriptor))
             for error in (write_intake._receipt_unavailable(), write_intake.status_unavailable())
         }
-        with exact_receipt_trace(arguments, started=started) as trace:
+        with exact_receipt_trace(arguments, started=started, vault_root=self.vault_root) as trace:
             try:
                 result = await write_intake_access.bounded_reference_response(principal, prepare_reference, entered=entered)
             except write_intake_access.StatusUnavailable:

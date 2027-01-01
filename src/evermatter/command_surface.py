@@ -1320,6 +1320,7 @@ def bind_vault(
                             "This app may only read your memory, so nothing was saved. "
                             "To let it save, connect it again and allow it to write.")},
                     )
+                from . import call_outcomes
                 from .collection_store import connection
                 from .collection_store.governance import _StaleQueryHistoryProjection
 
@@ -1331,7 +1332,8 @@ def bind_vault(
                         owed.clear()
                         call_spans.mark("command.leaf_start")
                         leaf_cpu_ns = time.thread_time_ns()
-                        result = invoke_command(
+                        result = call_outcomes.run(
+                            invoke_command,
                             command,
                             *injected,
                             mutation_request_id=request_id,

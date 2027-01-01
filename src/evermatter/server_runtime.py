@@ -21,6 +21,7 @@ from typing import Any
 import anyio
 
 from . import (
+    call_outcomes,
     env_compat,
     fastmcp_env,
     folder_settings,
@@ -223,6 +224,7 @@ def initialize_runtime(
         # The projected content boundary stays closed while owner repair serves.
         log.warning("governed projected retrieval is unavailable")
     _start_metrics_persistence()
+    call_outcomes.publish(vault_root)
     base_url = os.environ.get("EVERMATTER_BASE_URL", "").strip().rstrip("/")
     return ServerRuntime(
         vault_root=vault_root,

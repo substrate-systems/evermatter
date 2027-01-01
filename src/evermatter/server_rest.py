@@ -26,12 +26,14 @@ from starlette.responses import JSONResponse, Response
 from starlette.types import Receive, Scope, Send
 
 from . import (
+    call_outcomes,
     capabilities,
     cf_access,
     cli_ops,
     edit_operations,
     hook_cadence_carrier,
     local_ingress,
+    query_log,
     request_budget,
     runtime_resources,
     semantic_authoring,
@@ -77,6 +79,8 @@ class _RecallRow:
         self.arguments: dict[str, Any] = {}
         self.principal_kind: str | None = None
         self.error_code: str | None = None
+        #: What the count of calls holds of this one.
+        self.counted: dict[str, str] | None = None
 
     def called_by(self, principal: principal_module.RequestPrincipal) -> None:
         """Note the kind of caller. Only the owner's hook decides about the mark, so no other caller's header is kept."""
@@ -111,7 +115,8 @@ class _RecallRow:
         if self.attempt is not None and self.attempt.served:
             # The ledger is one hash chain, so only the worker appends to it, once this reply has left.
             self.attempt.leave(
-                "call", request_id=end["request_id"], row=row, facts=facts, watch=_watched(_RECALL, **end))
+                "call", counted=self.counted, request_id=end["request_id"], row=row, facts=facts,
+                watch=_watched(_RECALL, **end))
 
     def write(self, **end: Any) -> None:
         from . import call_ledger
@@ -121,7 +126,7 @@ class _RecallRow:
 
     def fields(self, *, outcome: str, duration_ms: float, request_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
         """What the ledger takes for this call, and the facts that the call noted. It asks for them once."""
-        from . import call_ledger, call_spans, query_log, read_door
+        from . import call_ledger, call_spans, read_door
 
         spans, facts = call_spans.pop_call_spans(self.token), call_ledger.pop_call_facts(self.token)
         if self.passed is not None:
@@ -552,7 +557,8 @@ def register_rest_facade(
             entered = time.monotonic()
             row = _RecallRow(request, exposed_name, (param.name for param in _cmd.params)) if _cmd.name == _RECALL else None
             # Everything the handler does with a restricted refusal happens inside its floor.
-            with ExitStack() as receipt_scope, row.collecting() if row else nullcontext():
+            with (ExitStack() as receipt_scope, row.collecting() if row else nullcontext(),
+                  call_outcomes.watching(vault_root, _cmd.name)):
                 async with projection_timing.surface_refusal_floor():
                     try:
                         response = await _handler(request, _cmd, entered, receipt_scope, row)
@@ -577,6 +583,13 @@ def register_rest_facade(
                     return gate
             else:
                 principal_scope = None
+
+            async def unavailable() -> Response:
+                call_outcomes.add(vault_root, call_outcomes.labels(
+                    call_outcomes.current(), client=call_outcomes.OTHER, refusal="AUTHORIZATION_SESSION_UNAVAILABLE"))
+                await run_in_threadpool(_observe_rest, _cmd.name, outcome="refused")
+                return _rest_err("AUTHORIZATION_SESSION_UNAVAILABLE", "authorization session is unavailable", 400)
+
             log_scope = (
                 "local"
                 if local_grant is not None
@@ -592,20 +605,10 @@ def register_rest_facade(
                 or "cell_id" in request.query_params
                 or "authorization_session_id" in request.query_params
             ):
-                await run_in_threadpool(_observe_rest, _cmd.name, outcome="refused")
-                return _rest_err(
-                    "AUTHORIZATION_SESSION_UNAVAILABLE",
-                    "authorization session is unavailable",
-                    400,
-                )
+                return await unavailable()
             request_carrier = authorization_transport.current_request_authorization_carrier()
             if request_carrier is None or request_carrier.is_invalid:
-                await run_in_threadpool(_observe_rest, _cmd.name, outcome="refused")
-                return _rest_err(
-                    "AUTHORIZATION_SESSION_UNAVAILABLE",
-                    "authorization session is unavailable",
-                    400,
-                )
+                return await unavailable()
             # Accepted under the `x-evermatter-` spelling too; writers flip in a
             # later release.
             request_id = (
@@ -618,7 +621,20 @@ def register_rest_facade(
             from . import read_door
 
             in_door, unrecorded = read_door.ATTEMPT.get() is not None, _unrecorded()
-            outcome = "error"
+            outcome, refused_with = "error", None
+            seen = call_outcomes.current()
+
+            def count_call() -> None:
+                # A REST call names itself in one field alone, which the person's own hook sends.
+                sent = seen.sent or (row.arguments if row is not None else {})
+                client = call_outcomes.client_of(query_log.declared_client(sent.get("client")))
+                found = call_outcomes.labels(
+                    seen, client=client, refusal=refused_with, replied=outcome in ("ok", "abstained"))
+                if row is not None:
+                    row.counted = found
+                if not unrecorded:
+                    call_outcomes.add(vault_root, found)
+
             observation_deferred = False
             exact_receipt = False
             signed = False
@@ -637,6 +653,7 @@ def register_rest_facade(
             def observe_after_send(response: JSONResponse, log: Callable[[float], None]) -> JSONResponse:
                 nonlocal observation_deferred
                 duration_ms = (time.perf_counter() - t0) * 1000
+                count_call()
 
                 def record() -> None:
                     log(round(duration_ms, 2))
@@ -662,9 +679,10 @@ def register_rest_facade(
                 return response
 
             async def refuse(exc: Exception, fallback_code: str) -> JSONResponse:
-                nonlocal outcome
+                nonlocal outcome, refused_with
                 outcome = "refused"
                 error = cli_ops.error_dict(exc)
+                refused_with = str(error.get("code") or fallback_code)
                 if row is not None:
                     row.error_code = str(error.get("code") or fallback_code)
                 defer = exact_receipt or protected_delivery or signed and isinstance(
@@ -763,7 +781,8 @@ def register_rest_facade(
                             if check is not None:
                                 check()
                             try:
-                                result = invoke_command(
+                                result = call_outcomes.run(
+                                    invoke_command,
                                     _cmd,
                                     *injected,
                                     idempotency_key=request.headers.get("idempotency-key"),
@@ -1020,6 +1039,7 @@ def register_rest_facade(
                             return observe_after_send(response, log_success)
                         except request_budget.ReadBudgetExhausted as stopped:
                             if check is None:
+                                count_call()
                                 return stopped_response(_cmd, stopped)
                             from .reclassify_source import preview_warming
 
@@ -1044,6 +1064,7 @@ def register_rest_facade(
                 if not send_receipt:
                     receipt_scope.close()
                 if not observation_deferred:
+                    count_call()
                     ended = {
                         "outcome": outcome, "duration_ms": (time.perf_counter() - t0) * 1000, "request_id": request_id,
                     }

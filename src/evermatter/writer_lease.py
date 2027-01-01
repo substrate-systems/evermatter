@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, get_args
 from filelock import ReadWriteLock, Timeout
 
 from . import (
+    call_outcomes,
     call_spans,
     context_refs,
     durable_write,
@@ -10092,6 +10093,8 @@ class LeaseManager:
 
         # The stored outcome, before the mover's view drops what its caller may not see.
         stored_result = result
+        if not write_intake.intake_replay_running():
+            call_outcomes.note_save(command, stored_result)
         result = caller_view(result)
         from .command_surface import outcome_verb_of
         from .governance import scrubber as governance_scrubber

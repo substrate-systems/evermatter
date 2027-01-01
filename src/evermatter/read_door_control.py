@@ -197,6 +197,7 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
     """Record one thing a door-served request left to record, through the function the worker's own read calls."""
     from . import (
         call_ledger,
+        call_outcomes,
         command_surface,
         latency_watch,
         local_ingress,
@@ -237,6 +238,7 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
                     root, intent["paths"], intent["reason"], attribution=working_set_heat.Attribution(client=label))
             elif kind == "call":
                 row = intent["row"]
+                call_outcomes.add(root, intent.get("counted"))
                 call_ledger.record_call(**row, facts=intent["facts"])
                 latency_watch.observe(**intent["watch"])
                 if intent["watch"]["surface"] == "rest":

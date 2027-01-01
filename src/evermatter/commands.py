@@ -1005,7 +1005,8 @@ def op_bootstrap(
             f"got {profile!r}"
         )
     if section is not None:
-        if section not in bootstrap_core_module.accepted_sections():
+        if (section not in bootstrap_core_module.accepted_sections()
+                and not section.startswith(f"{bootstrap_core_module.CALL_COUNTS_SECTION}:")):
             raise ValueError(
                 "bootstrap: section must be one of "
                 f"{', '.join(bootstrap_core_module.accepted_sections())}, got {section!r}"
@@ -1023,6 +1024,11 @@ def op_bootstrap(
         from . import release_notes as release_notes_module
 
         return release_notes_module.payload()
+    if section is not None and section.partition(":")[0] == bootstrap_core_module.CALL_COUNTS_SECTION:
+        # The owner's totals of this service's own calls: no vault content, no reference payload.
+        from . import call_outcomes
+
+        return call_outcomes.payload(vault_root, section)
 
     session_requested = profile == "session"
     session_unavailable: str | None = None

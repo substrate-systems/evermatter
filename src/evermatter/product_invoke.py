@@ -17,6 +17,7 @@ impossible for every surface built on the seam.
 from __future__ import annotations
 
 import os
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -155,13 +156,15 @@ def invoke_prepared(
         from .governance.authorization_request import AuthorizationContextUnavailable
 
         raise AuthorizationContextUnavailable
-    with capabilities.active_surface(descriptor), principal_module.request_scope(
-        principal
-    ):
+    from . import call_outcomes
+
+    # A command that needs no vault yet is not counted: its count would lay down the state of a vault that is not there.
+    counting = nullcontext() if allows_uninitialized_vault(cmd.name, kwargs) else call_outcomes.command_line(root, cmd)
+    with capabilities.active_surface(descriptor), principal_module.request_scope(principal), counting:
         # An in-process caller loses no reply, so with no key it still waits out ordinary
         # contention; no key is minted, and so nothing is stored for a later call to replay.
-        return invoke_command(
-            cmd, *injected, idempotency_key=idempotency_key, absorb_unkeyed=True, **kwargs
+        return call_outcomes.run(
+            invoke_command, cmd, *injected, idempotency_key=idempotency_key, absorb_unkeyed=True, **kwargs
         )
 
 

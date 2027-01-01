@@ -46,6 +46,10 @@ SNAPSHOT_FILENAME = "metrics-snapshot.json"
 _Key = tuple[str, tuple[tuple[str, str], ...]]
 
 
+#: Counters whose totals another store holds (`call_outcomes`). A snapshot can be older than that store.
+_HELD_ELSEWHERE = frozenset({"evermatter_tool_outcomes_total"})
+
+
 def _restored_name(name: str) -> str:
     # A snapshot written by the release before the rename names its series `exomem_*`; it keeps its counts.
     return f"evermatter_{name.removeprefix('exomem_')}" if name.startswith("exomem_") else name
@@ -76,6 +80,11 @@ class MetricsRegistry:
                 self._counters[key] = self._counters.get(key, 0) + int(value)
         except Exception:  # noqa: BLE001 - metrics must never break the caller
             log.debug("metrics inc_counter failed", exc_info=True)
+
+    def raise_to(self, name: str, labels: Mapping[str, Any] | None, value: int) -> None:
+        key = (name, _label_key(labels))
+        with self._lock:
+            self._counters[key] = max(self._counters.get(key, 0), int(value))
 
     def observe(self, name: str, value: Any, labels: Mapping[str, Any] | None = None) -> None:
         try:
@@ -140,6 +149,8 @@ class MetricsRegistry:
                 for entry in data.get("counters") or []:
                     if not isinstance(entry, Mapping):
                         continue
+                    if entry.get("name") in _HELD_ELSEWHERE:
+                        continue
                     key = (_restored_name(str(entry.get("name"))), _label_key(entry.get("labels")))
                     # Add, never assign: after a rollback one snapshot holds a series under both names.
                     self._counters[key] = self._counters.get(key, 0) + int(entry.get("value", 0))
@@ -184,6 +195,13 @@ def inc_counter(name: str, labels: Mapping[str, Any] | None = None, value: int =
     if metrics_disabled():
         return
     _REGISTRY.inc(name, labels, value)
+
+
+def raise_counter(name: str, labels: Mapping[str, Any] | None, value: int) -> None:
+    """Lift a counter to a total that another store holds; a counter never falls."""
+    if metrics_disabled():
+        return
+    _REGISTRY.raise_to(name, labels, value)
 
 
 def observe_duration_ms(name: str, value_ms: Any, labels: Mapping[str, Any] | None = None) -> None:

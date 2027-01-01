@@ -116,7 +116,9 @@ _PASSTHROUGH = ("due_state", "latency")
 #: payload, so the index (a map of reference bytes) does not list them.
 ACTIVITY_SECTION = "activity"
 WHATS_NEW_SECTION = "whats_new"
-LIVE_SECTIONS = (ACTIVITY_SECTION, WHATS_NEW_SECTION)
+#: The owner's totals of calls. It also takes a day or a range after a colon (`call_outcomes.payload`).
+CALL_COUNTS_SECTION = "call_counts"
+LIVE_SECTIONS = (ACTIVITY_SECTION, WHATS_NEW_SECTION, CALL_COUNTS_SECTION)
 
 
 def accepted_sections() -> tuple[str, ...]:

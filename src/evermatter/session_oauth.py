@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import math
 import secrets
 import time
 from pathlib import Path
@@ -36,7 +38,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 from starlette.routing import Route
 from typing_extensions import override
 
-from . import local_ingress, write_intake_confirmation, write_intake_settle
+from . import call_outcomes, local_ingress, write_intake_confirmation, write_intake_settle
 from .auth_sessions import (
     ACCESS_TOKEN_TTL_SECONDS,
     READ_SCOPE,
@@ -74,6 +76,13 @@ class _ReviewTransaction(BaseModel):
     owner_id: int | None = None
 
 
+#: How long a request waits for its sign-in's registration, once for each client of a process, and how long a
+#: registration that could not be read stays unknown.
+_REGISTRATION_SECONDS = 0.25
+_UNKNOWN_CLIENT_SECONDS = 60.0
+_MAX_REGISTERED_CLIENTS = 256
+
+
 class EvermatterSessionAccessToken(AccessToken):
     """An access token this install's durable session authority validated.
 
@@ -90,6 +99,8 @@ class EvermatterSessionAccessToken(AccessToken):
     _login_family: str | None = PrivateAttr(default=None)
     # Whether the person approved this session for writes too (`load_access_token`).
     _may_write: bool = PrivateAttr(default=True)
+    # The client that the sign-in's registration proves, for the count of calls alone (`call_outcomes`).
+    _registered_client: str | None = PrivateAttr(default=None)
 
 
 class SessionStoreUnavailableMiddleware:
@@ -150,6 +161,8 @@ class EvermatterSessionOAuthProxy(OAuthProxy):
             keep_last_known(self._cimd_manager, self._stored_client_record)
         self._session_authority = session_authority
         self._github_cleanup_transport = github_cleanup_transport
+        #: client id -> (the client its registration names, when to ask again), for the count of calls.
+        self._registered_clients: dict[str, tuple[str | None, float]] = {}
         #: Set only on a supervisor-owned worker: arms the local-ingress gate.
         self._local_verifier = local_verifier
         self._review_vault_root = review_vault_root
@@ -274,7 +287,30 @@ class EvermatterSessionOAuthProxy(OAuthProxy):
         verified._verifier = self._session_authority
         verified._login_family = record.family_id
         verified._may_write = not record.reads_only
+        verified._registered_client = await self._registered_client(record.client_id)
         return verified
+
+    async def _registered_client(self, client_id: str) -> str | None:
+        """Which client this sign-in's registration names. It never fails a sign-in, and a slow store leaves it unknown."""
+        now = time.monotonic()
+        known = self._registered_clients.get(client_id)
+        if known is not None and now < known[1]:
+            return known[0]
+        found, lasts = None, _UNKNOWN_CLIENT_SECONDS
+        try:
+            async with asyncio.timeout(_REGISTRATION_SECONDS):
+                stored = await self._client_store.get(key=client_id)
+            if stored is not None:
+                document = stored.cimd_document
+                found = call_outcomes.registered_client(
+                    client_id, (document.redirect_uris if document is not None else stored.redirect_uris) or ())
+                lasts = math.inf
+        except Exception:  # noqa: BLE001 - a count of calls never decides a sign-in
+            logger.debug("a sign-in's registration could not be read for the count of calls", exc_info=True)
+        if len(self._registered_clients) >= _MAX_REGISTERED_CLIENTS:
+            self._registered_clients.clear()
+        self._registered_clients[client_id] = (found, now + lasts)
+        return found
 
     def _presented_on_mcp_path(self) -> bool:
         """Whether the bearer under validation came with a request to the MCP endpoint.
