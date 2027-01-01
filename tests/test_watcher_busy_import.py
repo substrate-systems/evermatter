@@ -162,7 +162,8 @@ def test_a_rename_that_met_a_busy_store_stays_one_rename(stored, watched):
     watching.run_until_idle()
 
     assert watching.moved == {renamed: BETA}
-    assert rows(stored, "SELECT path FROM store_audit WHERE operation = 'move'") == [(renamed,)]
+    moved = rows(stored, "SELECT path, from_path FROM store_audit WHERE operation = 'move' ORDER BY seq")
+    assert moved == [(BETA, None), (renamed, BETA)], "one move, which the audit names at both paths"
     assert read.owned_bytes(stored, copy) == body
     assert not read.page_exists(stored, BETA)
     assert watching.asks[1] == Ask(
