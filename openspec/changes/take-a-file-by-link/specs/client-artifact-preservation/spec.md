@@ -110,7 +110,7 @@ A link whose ticket has ended and that received nothing SHALL be counted apart f
 
 ### Requirement: An unused upload can be ended
 
-`cancel_uploads` SHALL take the status name of an upload that received no whole file, and SHALL end its link and its ticket together. It SHALL end an upload in parts that still waits for bytes, and free its place, unless a part is being written at that moment. Its answer SHALL say in one plain sentence that the upload was ended before a file arrived. Only the login that opened the upload SHALL be able to end it. While a file is arriving, the call SHALL end nothing and SHALL say so. It SHALL NOT call a saved file ended.
+`cancel_uploads` SHALL take the status name of an upload that received no whole file, and SHALL end its link and its ticket together. It SHALL end an upload in parts that still waits for bytes, and free its place. Its answer SHALL say plainly that the upload was ended before a file arrived. Only the login that opened the upload SHALL be able to end it. While bytes are arriving, the call SHALL end nothing and SHALL say so. It SHALL NOT call a saved file ended.
 
 #### Scenario: The link went to the wrong chat
 
@@ -188,7 +188,12 @@ The reason in a page's text SHALL come from a closed list, and SHALL name no too
 
 ### Requirement: The page reads what became of its file
 
-`GET /upload/send/status` with the page token SHALL answer with the same table, without changing the upload, until 75 minutes after the link's end, so that the result of a send that began in the link's last minute can still be read. A read that cannot be answered now SHALL say `unknown`, never that the file is not saved. An unknown, a malformed and an ended token SHALL get one answer. After an answer that was lost, the page SHALL read the status again for a bounded time, and SHALL then say that it is not known yet.
+`GET /upload/send/status` with the page token SHALL answer with the same table, without changing the upload, until 75 minutes after the link's end. A read that cannot be answered now SHALL say `unknown`, never that the file is not saved. An unknown, a malformed and an ended token SHALL get one answer. After an answer that was lost, the page SHALL read the status again for a bounded time, and SHALL then say that it is not known yet.
+
+#### Scenario: The send began in the last minute of the link
+
+- **WHEN** a send that began in the link's last minute runs for one hour, and its answer is lost
+- **THEN** the page can still read its result for 15 minutes
 
 #### Scenario: The answer of the send is lost
 

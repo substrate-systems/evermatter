@@ -28,7 +28,7 @@ When the resolver reports the publisher's caption track (`subtitles`), the comma
 
 ### Requirement: A file Source takes a supplied transcript
 
-`save_source` SHALL accept supplied transcriptions for file Sources and validate them as Evidence does. It SHALL store an accepted transcription with `extracted_by: client-transcription`. Each save SHALL keep a transcription whole: text that is longer than one page SHALL continue on part pages. A transcription above 2,000,000 characters SHALL be refused before anything is stored, and the refusal SHALL name the limit and how to keep the text. The tool surface SHALL state no other limit for the text. A call that is larger than one request may be SHALL get an answer that says that nothing was saved, names the size, and says how to send the text.
+`save_source` SHALL accept supplied transcriptions for file Sources and validate them as Evidence does. It SHALL store an accepted transcription with `extracted_by: client-transcription`. Each save SHALL keep a transcription whole: text that is longer than one page SHALL continue on part pages.
 
 #### Scenario: A supplied transcript is stored
 - **WHEN** `save_source` receives a file and a valid transcription for it
@@ -38,6 +38,12 @@ When the resolver reports the publisher's caption track (`subtitles`), the comma
 - **WHEN** a save receives a file and a transcription that is longer than one page holds
 - **THEN** the file's page and its part pages hold the text character for character
 - **AND** a search for its last line finds the file's page
+
+## ADDED Requirements
+
+### Requirement: A supplied transcript has one limit
+
+A transcription above 2,000,000 characters SHALL be refused before anything is stored, and the refusal SHALL name the limit and how to keep the text. The tool surface SHALL state no other limit for the text. A call that is larger than one request may be SHALL get an answer that says that nothing was saved, names the size, and says how to send the text.
 
 #### Scenario: A transcription is above the limit
 - **WHEN** a save receives a transcription above 2,000,000 characters

@@ -51,7 +51,7 @@ The value SHALL cover the refresh family, client, issuer, audience, session gene
 
 ### Requirement: An upload ticket outlives the access token that asked for it
 
-When the file of a ticket or a link arrives, the service SHALL recheck the login that asked for it. The active login SHALL stand in for the end of its access token until the ticket or the link expires. A record that names no login SHALL end with its access session, with one exception: a ticket of an earlier release that is sent in parts SHALL keep the rule of that release, which asks only that the login is still open. A renewal that gives up writing SHALL NOT end a ticket or a link issued before; they live at most 15 minutes and one hour. Delegated downloads SHALL keep the end of the access token as their own.
+When the file of a ticket or a link arrives, the service SHALL recheck the login that asked for it. The active login SHALL stand in for the end of its access token until the ticket or the link expires. A record that names no login SHALL end with its access session. A renewal that gives up writing SHALL NOT end a ticket or a link issued before; they live at most 15 minutes and one hour. Delegated downloads SHALL keep the end of the access token as their own.
 
 #### Scenario: The access token ends before the file arrives
 
@@ -67,11 +67,6 @@ When the file of a ticket or a link arrives, the service SHALL recheck the login
 
 - **WHEN** the access session of a ticket that names no login ends before the file arrives in one request
 - **THEN** the service refuses the file and holds nothing
-
-#### Scenario: A ticket of an earlier release is sent in parts
-
-- **WHEN** a ticket that names no login opens an upload in parts after its access token ended, and its login is still open
-- **THEN** the service takes the file, as the earlier release did
 
 #### Scenario: The session store cannot be read
 
@@ -92,6 +87,15 @@ On a personal server, opening an upload in parts SHALL end an older upload in pa
 
 - **WHEN** a login with every slot taken opens an upload of a file that none of them carries
 - **THEN** it is refused with `UPLOAD_SESSION_QUOTA`, and every open upload stays
+
+### Requirement: A ticket of an earlier release keeps its rule when it is sent in parts
+
+A ticket of an earlier release names no login. When it is sent in parts, the service SHALL ask only that the login is still open, as that release did. This is the one exception to the rule that a record with no login ends with its access session.
+
+#### Scenario: A ticket of an earlier release is sent in parts
+
+- **WHEN** a ticket that names no login opens an upload in parts after its access token ended, and its login is still open
+- **THEN** the service takes the file, as the earlier release did
 
 ## MODIFIED Requirements
 
