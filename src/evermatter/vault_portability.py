@@ -168,8 +168,6 @@ def _is_temporary_or_lock(path: str, parts: tuple[str, ...]) -> bool:
               or basename in {"lock", "mutation.guard"}))
         or basename.startswith(".~")
         or basename in {".ds_store", "thumbs.db"}
-        # Unfinished uploads. At the root of the vault no other rule names this folder.
-        or (bool(parts) and parts[0].casefold() == reserved_paths.UPLOAD_STAGE_DIRNAME.casefold())
     )
 
 
@@ -326,7 +324,7 @@ _CLASSIFICATION_RULES = (
     _ClassificationRule(
         "secrets-and-credentials",
         ArtifactClass.DISPOSABLE_RUNTIME,
-        "Credentials, keys, and session material are never portable vault content.",
+        "The program's credentials, keys, and session material are never portable vault content.",
         _is_secret_or_credential,
     ),
     _ClassificationRule(
@@ -768,7 +766,10 @@ def _iter_live_members(vault_root: Path) -> Iterator[ArchiveMember]:
             if normalized != relative:
                 _refuse_unnormalized_name(vault_root)
             classification = classify_artifact(normalized)
-            if classification.artifact_class is ArtifactClass.DISPOSABLE_RUNTIME:
+            # Unfinished uploads at the root of the vault have no rule of their own. A rule would also refuse
+            # an archive of an earlier release that holds one, so only the walk leaves them out.
+            unfinished = normalized.partition("/")[0].casefold() == reserved_paths.UPLOAD_STAGE_DIRNAME.casefold()
+            if unfinished or classification.artifact_class is ArtifactClass.DISPOSABLE_RUNTIME:
                 # Still reject links and unsupported entries in excluded locations.
                 _reject_unsafe_entry(source, "vault exports accept regular files only")
                 continue
