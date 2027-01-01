@@ -238,10 +238,17 @@ def test_the_records_rows_that_cite_the_source_are_on_the_list(service, browser)
          why="entered in error")
     assert still(service, ROWS)["left"] == [entry]
 
-    with closing(sqlite3.connect(connection.store_path(service))) as conn, conn:
-        conn.execute("DROP TRIGGER items_never_deleted")  # the product deletes no row; here a collection is gone
+    # The product deletes no row. Here a collection is gone, and comes back, so that the store closes as it was.
+    with closing(sqlite3.connect(connection.store_path(service), isolation_level=None)) as conn:
+        ((guard,),) = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'items_never_deleted'")
+        rows = conn.execute("SELECT * FROM item_rows").fetchall()
+        conn.execute("DROP TRIGGER items_never_deleted")
         conn.execute("DELETE FROM item_rows")
-    nothing_stays(service)
+        try:
+            nothing_stays(service)
+        finally:
+            conn.executemany(f"INSERT INTO item_rows VALUES ({', '.join('?' * len(rows[0]))})", rows)
+            conn.execute(guard)
 
 
 def test_records_count_source_attribution_and_current_reference_links(service, browser):  # noqa: F811
