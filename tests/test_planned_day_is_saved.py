@@ -81,6 +81,26 @@ def test_a_store_plan_saves_them_too_and_the_busy_check_agrees(store_vault, item
     assert (state(row), reply["planning_left_out"]) == (stored, said)
 
 
+@pytest.mark.parametrize(("item", "stored", "said"), SENT)
+@pytest.mark.parametrize("title", [TITLE, "Return the library's atlas", "Sing at the choir's rehearsal"])
+def test_the_busy_check_of_a_file_plan_agrees_with_its_save(file_vault, title, item, stored, said):
+    create_plan(file_vault)
+    sent = {"title": title, **item}
+    arguments = {"action": "add", "collection": PLAN, "item": sent, "why": WHY}
+
+    assert plans.value_refusal(file_vault, arguments, request_budget.RequestBudget(seconds=30)) is None
+
+    reply = plan_memory(file_vault, "add", collection=PLAN, item=sent, why=WHY)
+    (row,) = rows(file_vault)
+    assert (row["title"], state(row), reply["planning_left_out"]) == (title, stored, said)
+
+
+def test_a_left_out_value_with_a_comma_is_quoted_as_it_was_sent(file_vault):
+    create_plan(file_vault)
+    said = add(file_vault, status="planned", horizon="this week, maybe", **DAY)["planning_left_out"]
+    assert said.startswith("Saved with its day. 'planned' and 'this week, maybe' were left out: ")
+
+
 def test_a_due_day_counts_as_a_day(store_vault):  # noqa: F811
     root, writer = store_vault
     with preview_store(root, writer.handle):

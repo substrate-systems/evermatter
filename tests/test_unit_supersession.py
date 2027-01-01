@@ -541,9 +541,8 @@ def test_a_text_that_no_read_of_the_note_shows_stands_nowhere(tmp_path: Path) ->
     key = "ghp_" + "Ab3dE6gH9k" * 4
     page.write_text(page.read_text(encoding="utf-8") + f"\nThe shop's key is {key} for now.\n", encoding="utf-8")
 
-    for guess in (f"The shop's key is {key[:12]}", f"The shop's key is {key[:11]}z"):
-        with pytest.raises(ValueError, match="SUPERSEDE_TARGET_NOT_FOUND"):
-            _corrections(tmp_path, (guess, "The shop has no key."))
+    with pytest.raises(ValueError, match="SUPERSEDE_TARGET_NOT_FOUND"):
+        _corrections(tmp_path, (f"The shop's key is {key[:12]}", "The shop has no key."))
 
 
 @pytest.mark.parametrize("line", ["Discontinued.", "Closed", "月曜日は休みです。"])

@@ -614,7 +614,7 @@ def value_refusal(
                     body=arguments.get("body"))
                 by_declaration = refused is not None  # The changes and the manifest decide it, whatever else is open.
                 return refused
-            if planning.leaves_state_out(values):
+            if planning.leaves_state_out(sent):
                 values = without_unfit(manifest, lambda: records.manifest_text(root, manifest))
             refused = planning.file_add_value_refusal(
                 root, manifest, values, why=arguments.get("why"), body=arguments.get("body"),
@@ -630,7 +630,7 @@ def value_refusal(
             by_declaration = refused is not None
             return refused
         planning.require_planning_profile(manifest, action)
-        if action == "add" and planning.leaves_state_out(values):
+        if action == "add" and planning.leaves_state_out(sent):
             values = without_unfit(manifest, lambda: writer.manifest_text(manifest.collection_id)[1])
             arguments = {**arguments, "item": values}
         if added := planning.fields_to_add(manifest, values):

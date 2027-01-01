@@ -254,7 +254,6 @@ def sensor_gate(signals: TickSignals) -> Decision:
     The operator's posture only. The child is a separate CPU-only process at
     the lowest priority with its own CPU, judgement and memory budgets, so quiet
     mode, the foreground, a settling vault, graph debt, an index backlog and the
-    tick's own CPU budget do not stop it. Pressure is not read: it measures GPU
-    headroom, and the child never uses the GPU.
+    tick's own CPU budget do not stop it.
     """
     return _posture_hold(signals) or Decision(True, "ready", 0, 0.0)

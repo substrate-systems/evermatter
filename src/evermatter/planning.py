@@ -110,6 +110,7 @@ def default_dated(schema: collections.ItemSchema) -> collections.DatedDeclaratio
 #: What an add with a day may leave out (`without_unfit_state`), the value that says least about the promise first: of
 #: two equally small sets, the one that comes first in this order goes.
 _STATE_FIELDS = ("horizon", STATUS_FIELD, COMMITMENT_FIELD)
+_STARTS_AS_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 #: The one type of both window fields: `_date` reads them as calendar dates, so a plan that lacks them gains this.
 WINDOW_FIELD_TYPE = "date"
@@ -274,8 +275,12 @@ def without_unfit_state(
 
 
 def leaves_state_out(item: object) -> bool:
-    """Whether an add's item names a value that `without_unfit_state` may leave out, so that no other add reads the plan."""
-    return isinstance(item, Mapping) and any(name in item for name in _STATE_FIELDS)
+    """Whether an add's item may be one that `without_unfit_state` changes, so that no other add reads the plan for it.
+
+    It names a planning value and holds some date. Which of its fields hold the day, only the plan can say.
+    """
+    return isinstance(item, Mapping) and any(name in item for name in _STATE_FIELDS) and any(
+        isinstance(value, dt.date) or (type(value) is str and _STARTS_AS_DATE.match(value)) for value in item.values())
 
 
 def _names_a_day(manifest: collections.CollectionManifest, item: Mapping[str, Any]) -> bool:
@@ -315,7 +320,8 @@ def _left_out_text(
         reason = f"{reason}, and a parent item" if needs else (
             f"{reason}; outside the inbox the item also needs a parent item" if reason
             else f"{'it needs' if len(left_out) == 1 else 'they need'} a parent item")
-    named = " and ".join(", ".join(_shown(name, item[name]) for name in item if name in left_out).rsplit(", ", 1))
+    *others, last = [_shown(name, item[name]) for name in item if name in left_out]
+    named = f"{', '.join(others)} and {last}" if others else last
     return f"Saved with its day. {named} {'was' if len(left_out) == 1 else 'were'} left out: {reason}"
 
 
