@@ -22,6 +22,7 @@ from evermatter import (
     edit,
     find,
     freshness,
+    page_names,
     picture_pointers,
     read_door,
     writer_lease,
@@ -87,6 +88,27 @@ def test_a_duplicate_title_keeps_the_stored_link(vault: Path) -> None:
     body = f"See [[{first}]].\n"
 
     assert _view(vault, body).text == body
+
+
+def test_a_duplicate_title_keeps_the_stored_link_of_the_page_whose_file_has_that_name(vault: Path) -> None:
+    # `[[Alpha Title]]` writes back to the first page by its file name, but a read by that title finds two pages.
+    first = _page(vault, "Alpha Title", "Alpha Title")
+    body = f"See [[{first}]].\n"
+    assert _view(vault, body).text == "See [[Alpha Title]].\n", "control: one page has the title"
+    second = _page(vault, "alpha-two", "alpha title")
+    body = f"See [[{first}]] and [[{second}#Part|the other]].\n"
+
+    assert _view(vault, body).text == body
+    with pytest.raises(page_names.AmbiguousTitle):
+        page_names.resolve_page(vault, "Alpha Title", resolver_for=lambda: WikilinkResolver(vault))
+
+
+def test_a_withheld_page_of_the_same_title_does_not_change_the_link(vault: Path) -> None:
+    first = _page(vault, "Alpha Title", "Alpha Title")
+    second = _page(vault, "alpha-two", "Alpha Title")
+    body = f"See [[{first}]].\n"
+
+    assert _view(vault, body, visible=lambda path: path != f"{second}.md").text == "See [[Alpha Title]].\n"
 
 
 def test_a_title_that_is_another_pages_stem_keeps_the_stored_link(vault: Path) -> None:

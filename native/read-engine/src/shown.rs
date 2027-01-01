@@ -193,7 +193,13 @@ impl<'a> Links<'a> {
             }
             let back = self.resolve(&page_key(&title).0)?;
             decided.extend(back.paths().iter().cloned());
-            if back != Found::One(path) {
+            if back != Found::One(path.clone()) {
+                continue;
+            }
+            // A file name can settle the link while several pages have the title.
+            let titled = self.titled(&title)?;
+            decided.extend(titled.iter().cloned());
+            if titled.iter().any(|other| *other != path) {
                 continue;
             }
             pieces.push_str(&body[cursor..start + 2]);

@@ -13647,9 +13647,10 @@ def render_title_links(
     `[[Notes/Insights/slug#Part|alias]]` shows as `[[Display Title#Part|alias]]`. A link keeps its
     stored bytes unless its target resolves to one page that `visible` admits, the page's title
     holds none of the characters a link cannot carry, and `[[Title]]` written back resolves, by the
-    same order and stem priority as a write (`normalize_wikilink`), to that same page. A duplicate
-    title, a title that is another page's filename stem, and a withheld page therefore stay as
-    stored, and a withheld page's title is never read. So does a link to a Source that a correction
+    same order and stem priority as a write (`normalize_wikilink`), to that same page. No other page
+    that `visible` admits may have the title either: a filename can settle what the link means, but a
+    reader who asks for the title finds several pages. A duplicate title, a title that is another
+    page's filename stem, and a withheld page therefore stay as stored, and a withheld page's title is never read. So does a link to a Source that a correction
     replaced: its title can hold what the replacement leaves out. And so does a link to a page that the
     access rules exclude, for the owner too: the resolver holds its title, and the exclusion covers it.
     Skips code, fences and origin carriers, as a write does. The cost is one pass over the body and
@@ -13683,6 +13684,15 @@ def render_title_links(
         admits = indexable()
         return admits is not None and not admits(path)
 
+    counted = functools.cache(lambda: _counted_view(vault_root, keep if visible is not None else None))
+
+    def shared(title: str, path: str) -> bool:
+        key = title_key(title)
+        titled = wikilink_candidates(
+            resolver.candidates_by_key, resolver.titles.get(key, ()), title_key=key, visible=counted(),
+        )
+        return any(each.path != path for each in titled)
+
     def shown(target: str) -> str | None:
         if target not in shown_by_target:
             shown_by_target[target] = None
@@ -13696,7 +13706,10 @@ def render_title_links(
                 # A writer reads the link through the same masking, so it must come out whole.
                 whole = [found.group(0) for found in _rewritable_wikilinks(link)] == [link]
                 written_back = resolve(title) if whole else None
-                if written_back is not None and written_back.path == candidate.path:
+                if (
+                    written_back is not None and written_back.path == candidate.path
+                    and not shared(title, candidate.path)
+                ):
                     shown_by_target[target] = title + split_wikilink_target(target)[1]
         return shown_by_target[target]
 

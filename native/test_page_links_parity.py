@@ -59,6 +59,9 @@ TARGETS = {
     # Each has a file name of its own and the title of the other, so the title names neither.
     "berth-a": page("Plain.", title="Same berth"),
     "berth-b": page("Plain.", title="same BERTH"),
+    # The file name of the first leads to it, but its title is also the title of the second.
+    "groyne": page("Plain.", title="Groyne"),
+    "second-groyne": page("Plain.", title="Groyne"),
     "low": page("Plain.", title='"Low #1"'),
     # A title that is another page's file name would lead there.
     "moon": page("Plain.", title="tide-table"),
@@ -79,6 +82,7 @@ LINKING = {
 - [[{INSIGHTS}/tide-table]] [[Notes/Insights/tide-table.md]] [[/{INSIGHTS}/tide-table.md]] [[Tide table]] [[tide TABLE]]
 - [[Harbour/spit]] [[spit]] [[Spit of land]] [[HARBOUR/SPIT]] [[TIDE-TABLE]] [[tide-table.MD]]
 - [[twin]] [[Harbour/twin]] [[berth-a]] [[Same berth]] [[low]] [[moon]] [[nowhere]] [[Nowhere/twin]]
+- [[{INSIGHTS}/groyne]] [[groyne]] [[groyne#Low|x]] [[second-groyne]]
 - [[old-berth]] [[{INSIGHTS}/old-berth]] [[Notes/Insights/old-berth.md]]
 - [[taken]] [[{INSIGHTS}/taken]] [[kept]] [[Notes/Insights/kept]]
 - [[dated.v2]] [[Höhe]] [[höhe]] [[Ho\u0308he]] [[#Rules]] [[|x]] [[a|b|c]] [[tide-table|]]
@@ -135,6 +139,7 @@ def test_a_page_with_links_reads_as_python_shows_it(vault_root, engine, monkeypa
                 same_reply(expected, await served(name), name)
             shown = (await oracle("rules"))["body"]
             assert "- [[Tide table]] [[Tide table|the table]] [[Tide table#Low water]] ![[Tide table]]" in shown
+            assert f"- [[{INSIGHTS}/groyne]] [[groyne]] [[groyne#Low|x]] [[second-groyne]]\n" in shown
             assert "[[New berth]]" in shown and "[[First tenant]]" in shown and "[[Settled]]" in shown
             assert (await oracle("heading"))["title"] == "About [[Tide table|tides]]"
 

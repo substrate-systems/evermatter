@@ -61,9 +61,13 @@ def served_cases() -> list[Any]:
 
     pages = {"No last line end": SOUND + "\nThe end", "Left out ending": SOUND,
              "Taken name": f"{SOUND}\n## Decision\n- id: lamp\n\nHang the lamp\n",
+             "Sand watch": SOUND + "\nStart at [[groyne]] today.\n",
              "Lone return": SOUND + "\nThe oak\ris dry.\n\n## After"}
     puts = [Edit(title, new=written(title, text)) for title, text in pages.items()]
     puts.append(Edit("Blank in the tags", new=written("Blank in the tags", SOUND, "sources:\ntags:\n- harbor\n\n- quay side")))
+    # The file name of the first page leads to it, but the second has its title too.
+    puts += [Edit(name, new=written(name, SOUND).replace(f"title: {name}", "title: Groyne"))
+             for name in ("groyne", "second-groyne")]
     return [
         # The new note brings the index pages up to the pages of the other writer.
         Case("put", (Step(ANOTHER, {}, READ, meanwhile=tuple(puts)),
@@ -77,6 +81,10 @@ def served_cases() -> list[Any]:
                       looked("Left out ending"))),
         Case("name", (edit("Taken name", "replace_text", "DUPLICATE_SEMANTIC_ANCHOR", old_text="Hang the lamp", new_text="Hang the lamp ^plank"),
                       looked("Taken name"))),
+        Case("shared title", (edit("Sand watch", "replace_text", "STRING_NOT_FOUND", old_text="Start at [[Groyne]] today.",
+                                   new_text="Start at dusk."),
+                              edit("Sand watch", "replace_text", old_text="Start at [[groyne]] today.", new_text="Start at dusk."),
+                              looked("Sand watch"))),
         Case("lone return", (edit("Lone return", "replace_section", heading="After", new_text="Words."), looked("Lone return"))),
     ]
 
@@ -142,6 +150,14 @@ def test_a_field_is_set_only_where_the_path_names_a_file(twins) -> None:
     python, engine = (twins[side]["path", 1]["says"] for side in ("python", "engine"))
     assert engine == python
     assert twins["told"]["path", 1] == twins["told"]["path", 2] == []
+
+
+def test_a_link_to_a_page_that_shares_its_title_is_edited_as_it_is_stored(twins) -> None:
+    """A person edits a line with a link to one of two pages of the same title. The page shows the stored link, so an edit
+    that quotes the shared title finds nothing. Catches an engine that takes the title for the name of one page."""
+    for step in range(3):
+        assert twins["engine"]["shared title", step]["says"] == twins["python"]["shared title", step]["says"]
+        assert twins["told"]["shared title", step] == []
 
 
 def test_a_section_behind_a_lone_carriage_return_is_replaced(twins) -> None:

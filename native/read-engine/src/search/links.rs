@@ -169,11 +169,23 @@ impl<'a> Links<'a> {
             // The title of a replaced Source can hold what its successor leaves out.
             if !title.is_empty() && !title.contains(TITLE_REFUSED) && !self.silence.covers(&path) {
                 let back = self.page(&title)?;
-                shown = back.filter(|back| back.path == path).map(|_| format!("{title}{anchor}"));
+                if back.is_some_and(|back| back.path == path) && !self.shared(&title, &path)? {
+                    shown = Some(format!("{title}{anchor}"));
+                }
             }
         }
         self.shown.insert(target.to_owned(), shown.clone());
         Ok(shown)
+    }
+
+    /// Whether another page has the title too, so that a reader who asks for it finds several. A waiting page of that
+    /// name has already refused, when the title was resolved.
+    fn shared(&self, title: &str, path: &str) -> Result<bool, Reason> {
+        let key = fold::title_key(title).ok_or(Reason::PageUnported)?;
+        if self.loose()?.is_some_and(|loose| loose.at("title_key", &key).iter().any(|other| other != path)) {
+            return Err(Reason::PageUnported);
+        }
+        Ok(self.pages("title_key", &key)?.iter().any(|other| other.path != path))
     }
 
     fn page(&self, page: &str) -> Result<Option<Page>, Reason> {

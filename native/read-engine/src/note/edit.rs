@@ -223,7 +223,7 @@ impl Writer<'_, '_> {
         })
     }
 
-    /// What a link's target reads as: its page's title, where that title leads back to the page.
+    /// What a link's target reads as: its page's title, where that title leads back to the page and to no other.
     fn title(&self, target: &str) -> Result<Option<String>, Refusal> {
         let Some(path) = self.page(target)? else { return Ok(None) };
         let title = "SELECT title FROM pages WHERE path = ? AND in_vault = 1";
@@ -235,6 +235,9 @@ impl Writer<'_, '_> {
         let link = format!("[[{title}]]");
         let is_link = !title.is_empty() && !title.contains(MARKS) && live(&link).first() == Some(&(0..link.len()));
         if !is_link || self.page(title)?.as_ref() != Some(&path) || self.is_withheld(&path)? {
+            return Ok(None);
+        }
+        if self.names.titled(title)?.iter().any(|other| *other != path) {
             return Ok(None);
         }
         Ok(Some(format!("{title}{}", target.find('#').map_or("", |at| &target[at..]))))
