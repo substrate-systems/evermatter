@@ -58,6 +58,7 @@ from evermatter import (  # noqa: E402
     clip_index,
     clip_query,
     embedding_backend,
+    embedding_index,
     embeddings,
     find,
     index_paths,
@@ -71,7 +72,9 @@ from evermatter import (  # noqa: E402
     recall_migration,
     recall_space,
 )
-from evermatter.vault_store import vectors  # noqa: E402
+from evermatter.collection_store import connection, preview  # noqa: E402
+from evermatter.vault_store import media as store_media  # noqa: E402
+from evermatter.vault_store import redacted_log, vectors, write  # noqa: E402
 
 pytestmark = pytest.mark.timeout(400)
 
@@ -842,5 +845,56 @@ def test_the_engine_ranks_pictures_by_what_they_show_as_python_does(vault_root, 
             row = await compared(client, engine_client, vault_root, log, {"query": query, "limit": 40})
             [ranked] = [hit["signals"].get("clip_rank") for hit in row["top_k"] if hit["path"] == f"{folder}/{names[0]}.md"] or [None]
             assert (ranked == 1) == there, query
+
+    owners_searches(scenario)
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_the_log_rows_of_a_removed_item_leave_no_page_behind(vault_root, owners_searches, monkeypatch):  # noqa: F811
+    """The removal of an item puts a token where the log named it (`redacted_log`). Catches an engine or a Python that takes
+    such a row for a page without a vector or for a new store, and then waits, counts it or hands every search back."""
+
+    async def scenario(client, engine_client, log):
+        texts = pages()
+        for path, text in texts.items():
+            await asyncio.to_thread(save, vault_root, path, text)
+        gone = f"{INSIGHTS}/Log 9.md"
+        await asyncio.to_thread(
+            store_media.on_store_thread, vault_root,
+            lambda: write.commit(preview.bound_writer(vault_root), write.StoreChange(
+                write.Origin.GOVERNED, "test", deletes=(write.PageDelete(gone),))),
+        )
+        await settled(vault_root, [path for path in texts if path != gone])
+        await embedded(vault_root)
+        # The server's own thread would follow the log again while the searches are compared.
+        monkeypatch.setattr(vectors, "drain", lambda *args, **options: vectors.Drained(blocked="held by the test"))
+
+        store = connection.store_path(vault_root)
+        with closing(sqlite3.connect(store, timeout=30, isolation_level=None)) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = redacted_log.redactions(conn, [gone], frozenset(texts) - {gone}, bytes(32))
+            assert len(rows) >= 2, "the log must name the page for this check to mean anything"
+            [(name, guard)] = conn.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name = 'store_audit_append_only_update'"
+            ).fetchall()
+            conn.execute(f"DROP TRIGGER {name}")
+            conn.executemany(
+                "UPDATE store_audit SET path = ?, from_path = ?, sha256 = NULL, reason = ? WHERE seq = ?",
+                [(token, earlier, redacted_log.REASON, seq) for seq, (token, earlier) in rows.items()],
+            )
+            conn.execute(guard)
+            conn.execute("COMMIT")
+        # The index has followed the log up to the row before the first token, so both read every token.
+        sidecar = store.parent / read_engine_search_state.search_frame_state(vault_root)["vectors"]["sidecar"]["file"]
+        with closing(sqlite3.connect(sidecar, timeout=30)) as conn, conn:
+            conn.execute("UPDATE meta SET value = ? WHERE key = ?", (str(min(rows) - 1), embedding_index.STORE_CURSOR_SEQ))
+        find.clear_cache()
+
+        await warmed(client, engine_client, vault_root)
+        for query in SEARCHES:
+            row = await compared(client, engine_client, vault_root, log, {"query": query})
+            assert gone not in {hit["path"] for hit in row["top_k"]}
+            notice = (await python_search(client, {"query": query})).get("notice") or ""
+            assert "still being indexed" not in notice, "no page waits for a vector"
 
     owners_searches(scenario)
