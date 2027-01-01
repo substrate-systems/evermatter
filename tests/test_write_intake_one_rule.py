@@ -215,7 +215,7 @@ EXAMPLES: dict[tuple[str, str], list[dict[str, Any]]] = {
     }],
     ("record_memory", "update"): _either(
         {**_SNAPSHOT, **_ITEM, **_BESIDE, "changes": FIELDS, "delete_fields": ["owner", "price"],
-         "refresh_presentation": True, "corrects": "t-1"},
+         "refresh_presentation": True, "corrects": "t-1", "body": BODY},
         {"item_key": ITEM}, {"item_id": f"{ITEM}.1"}),
     ("record_memory", "retract"): _either({**_SNAPSHOT, **_ITEM}, {"item_key": ITEM}, {"item_id": f"{ITEM}.1"}),
     ("record_memory", "bulk_upsert"): [{
