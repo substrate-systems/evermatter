@@ -14,6 +14,11 @@ authorize a live rollout.
   A download returns the descriptor and a `next_step` command, never a link or blob.
 - It serves one private `POST /upload` route. The route requires the cell bearer,
   then a gateway proof bound to the exact ticket, before it claims the ticket.
+- It serves one private `GET /upload/send/status` route for the page that lets a person send one file by a link. The
+  route requires a gateway proof with the purpose `upload-page-status`, bound to the page token. A send by the page
+  uses `POST /upload` with the `upload` proof. A cell gives a link only when the gateway sends a pass in the
+  `Evermatter-Upload-Page` header of the MCP request. `infra/contracts/upload-page-v1.json` holds the routes, the
+  header, the proofs and every answer.
 - It refuses the route with status 503 and `VAULT_READ_ONLY` while the cell
   serves read-only, and leaves the ticket unspent. Either
   `EVERMATTER_VAULT_READ_ONLY` or `EVERMATTER_CLOUD_READ_ONLY` turns the mode on.
