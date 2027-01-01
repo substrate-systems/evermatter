@@ -87,6 +87,9 @@ class _SteadyBudget(request_budget.RequestBudget):
     def remaining(self) -> float:
         return self.seconds
 
+#: The lists that every vault has. A folder without any page counts as not connected, and takes no save.
+LISTS = {f"{KB}/index.md": "# Knowledge Base\n", f"{KB}/log.md": "# Log\n"}
+
 
 @pytest.fixture(autouse=True)
 def _steady_twins(monkeypatch: pytest.MonkeyPatch, granted_writer: None) -> None:
@@ -108,7 +111,7 @@ def _stage(tmp_path: Path, way: str, hidden: str, *, absent: bool = False) -> Pa
     """A vault with the stage, whose hidden files are closed to the guest by a rule or to everyone by the access file."""
     names, globs = HIDDEN[hidden]
     ruled = ",".join(f"_Imports/*/{glob}" for glob in globs) if way == "rule" else "Notes/Nowhere/**"
-    vault = _materialize(tmp_path / ("without" if absent else "with") / "vault", {}, "external", ruled)
+    vault = _materialize(tmp_path / ("without" if absent else "with") / "vault", LISTS, "external", ruled)
     assert stage_takeout(vault, {path: data for path, data in MEMBERS.items() if not absent or path not in names}) == IMPORT_ID
     if way == "excluded":
         excluded = "".join(f"  - {json.dumps(f'{STAGE}/{name}')}\n" for name in names)
@@ -449,7 +452,7 @@ def test_a_file_stays_hidden_once_the_owner_has_filed_it(way: str, tmp_path: Pat
     told = []
     for absent in (False, True):
         ruled = "_Imports/*/box/marmot plan.md,Sources/**/*armot*" if way == "rule" else "Notes/Nowhere/**"
-        vault = _materialize(tmp_path / ("without" if absent else "with") / "vault", {}, "external", ruled)
+        vault = _materialize(tmp_path / ("without" if absent else "with") / "vault", LISTS, "external", ruled)
         members = {"box/open.md": page("Open", "garden"), "box/other.md": page("Other", "garden")}
         assert stage_takeout(vault, members if absent else {**members, "box/marmot plan.md": page("Marmot plan", "private")}) == IMPORT_ID
         for path in (vault / STAGE / "box").iterdir():
@@ -472,7 +475,7 @@ def test_a_file_stays_hidden_once_the_owner_has_filed_it(way: str, tmp_path: Pat
 
 def _two_filed_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, list[str]]:
     monkeypatch.delenv(connector_boundary.CONFIG_ENV)
-    vault = _materialize(tmp_path / "vault", {}, "external", "Notes/Nowhere/**")
+    vault = _materialize(tmp_path / "vault", LISTS, "external", "Notes/Nowhere/**")
     members = {f"{folder}/{name}.md": f"# {name}\n\nWords of {name}.\n".encode() for folder, name in
                (("one", "alder"), ("one", "birch"), ("two", "cedar"), ("two", "douglas"))}
     assert stage_takeout(vault, members) == IMPORT_ID
@@ -549,7 +552,7 @@ def test_a_filed_file_whose_page_was_removed_by_hand_stays_in_the_import_only_wh
 
 
 def test_a_guest_hears_of_no_import_whose_whole_stage_is_hidden(tmp_path: Path) -> None:
-    vault = _materialize(tmp_path / "vault", {}, "external", "_Imports/**")
+    vault = _materialize(tmp_path / "vault", LISTS, "external", "_Imports/**")
     assert stage_takeout(vault, dict(MEMBERS)) == IMPORT_ID
     _reset()
     with request_scope(GUEST):

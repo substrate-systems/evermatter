@@ -54,6 +54,8 @@ def _build_server(
         REPO_ROOT / "src" / "evermatter" / "_scaffold" / "_Schema",
         vault / "Knowledge Base" / "_Schema",
     )
+    # A folder without any page counts as not connected, and takes no save.
+    (vault / "Knowledge Base" / "index.md").write_text("# Knowledge Base\n", encoding="utf-8")
     initialize_vault_state_offline(vault, source="tool surface fixture")
     monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))

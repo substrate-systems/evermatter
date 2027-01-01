@@ -1557,13 +1557,14 @@ def _unexpected(error: Exception) -> Exception:
 
     The dispatch marks an error that no commit preceded (`nothing_committed`). The message names no cause: the
     error's own text can carry a disk path. An error whose receipt stays open (`replay_owed`) is no refusal: the
-    drainer still runs that save, and a redeem beside it could store it twice.
+    drainer still runs that save, and a redeem beside it could store it twice. An error with a code of its own is a
+    refusal that its operation did not translate, so it keeps that code.
     """
     from . import cli_ops, write_intake_pins
 
     if (_FAULTS_AS_RAISED.get() or getattr(error, "replay_owed", False) is True
             or getattr(error, "nothing_committed", False) is not True or cli_ops.public_refusal(error) is not None
-            or write_intake_pins.stored()):
+            or isinstance(getattr(error, "code", None), str) or write_intake_pins.stored()):
         return error
     log.error("a save ended in an unexpected error before its commit", exc_info=error)
     refusal = cli_ops.OpError(

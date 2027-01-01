@@ -933,3 +933,12 @@ def test_an_error_whose_save_is_asked_again_is_no_final_refusal(held):
     fresh = RuntimeError("the disk did not answer")
     fresh.nothing_committed = True
     assert write_intake_kept.commit_answer(write_intake_kept._unexpected(fresh)) is False
+
+
+def test_an_error_with_a_code_of_its_own_is_not_called_unexpected():
+    """Defect: a save into a protected Evidence folder answered that Evermatter met an unexpected error."""
+    from evermatter import preserve, write_intake_kept
+
+    refused = preserve.PreserveError("READONLY_PROTECTED", [], "the folder is protected")
+    refused.nothing_committed = True
+    assert write_intake_kept._unexpected(refused) is refused
