@@ -2099,7 +2099,8 @@ def _tool_refs(name: str, arguments) -> list[str]:
     tool = name.rsplit("__", 1)[-1] if "__" in name else name
     ref = ""
     if tool.endswith(_READ_TOOL_SUFFIX):
-        ref = arguments.get("page")
+        # `read_page` takes `path` and `ref` as other names of `page`, and never two of them.
+        ref = next((arguments[name] for name in ("page", "path", "ref") if arguments.get(name)), "")
         # The ref scheme is a protocol token; a title or a page id names no ref.
         ref = ref if isinstance(ref, str) and ref.lower().startswith(_REF_SCHEMES) else ""
     elif tool.endswith(_ANCHOR_TOOL_SUFFIXES):
