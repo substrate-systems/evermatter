@@ -375,7 +375,9 @@ async def _run(args: argparse.Namespace) -> int:
                 if mailbox_gib is not None:
                     pool_gib = drill_cluster.pool_gib_for(mailbox_gib)
                 if args.item_removal:
-                    pool_gib = drill_cluster.pool_gib_for(release_rollout.CELL_GIB)
+                    # The cell has the size that the control database gives it. A run adds a clean volume and a scratch
+                    # volume, and a backup a snapshot and a copy, each of that size. The disk behind the pool is sparse.
+                    pool_gib = large_import.MAX_POOL_GIB
                 node_storage, node = drill_cluster.prepare_node_storage(run_id, workdir, pool_gib)
         with stage(report, "substrate_source"):
             source = substrate.fetch_source(args.cache, args.substrate_commit)
