@@ -499,6 +499,7 @@ def test_a_turn_near_to_every_profile_selects_none_and_one_that_stands_out_bring
 
 def test_the_profiles_that_did_not_come_are_named_once_and_a_name_opens_its_profile(profiles_vault, monkeypatch) -> None:
     """Defect: a person's profile that the selection missed left no trace, so the agent could not ask for it."""
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(profiles_vault))
     _set_budgets(profiles_vault, profile_lexical_floor=100)
 
     first = _over_mcp(monkeypatch, turn=GENERAL_TURN)
