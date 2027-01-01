@@ -21,6 +21,7 @@ from test_record_words import world as world  # noqa: F401
 from test_records_digest import lead, packet_of
 
 from evermatter import (
+    capabilities,
     commands,
     memory_refs,
     read_next_action,
@@ -30,6 +31,7 @@ from evermatter import (
     record_word_recall,
     records_digest,
     records_rows,
+    server_rest,
 )
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance.principal import owner_principal, request_scope
@@ -66,7 +68,9 @@ def recalled(root, turn: str, *items, focus: str = "", **packet) -> tuple[dict, 
     """The packet as recall leaves it for these leads, and the cuts that the next step may use."""
     out = packet_of(*items, **packet)
     with request_scope(owner_principal()):
-        cuts = records_digest.for_packet(root, out, turn=turn, focus=focus)
+        # `query` runs the call of an entry as the grouped command takes it.
+        with capabilities.active_surface(server_rest.surface()):
+            cuts = records_digest.for_packet(root, out, turn=turn, focus=focus)
         recall_summary.attach(out)
     return out, cuts
 
