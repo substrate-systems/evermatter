@@ -1641,7 +1641,7 @@ def test_a_source_reply_names_the_send_that_holds_the_file(upload_env, tmp_path,
             attachments, send, without_block, save = reply["next"]
             assert "files" in attachments["text"] and "save_source" in attachments["text"]
             # An app that can send neither with the skill nor by itself still gets a text file in, as `content`.
-            assert "neither with the Evermatter skill nor" in without_block["text"]
+            assert "neither with the skill nor" in without_block["text"]
             assert "`content` of save_source" in without_block["text"]
             url, request = send_request(reply["send"], original, lane=reply["lane"])
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=receiver)) as http:

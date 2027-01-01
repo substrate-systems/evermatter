@@ -16,12 +16,13 @@ _WHO = "No shell, no network or no Evermatter skill here?"
 _REFUSED = "A send that the client or the person refused is not this case."
 #: The same beside a send step that describes the request: an app with a shell or the web can send the file, so this
 #: step is not for it.
-_WHO_DESCRIBED = ("Only for an app that can send a file neither with the Evermatter skill nor with a request of its own to the "
-                  "web.")
+_WHO_DESCRIBED = ("Only if this app can send neither with the skill nor by its own web request, and nobody refused the "
+                  "send.")
 
 
 def _cannot(described: bool) -> str:
-    return f"{f'{_WHO_DESCRIBED} Do' if described else f'{_WHO} Then do'} not look for a sender. {_REFUSED}"
+    no_search = "Then do not look for a sender."
+    return f"{_WHO_DESCRIBED} {no_search}" if described else f"{_WHO} {no_search} {_REFUSED}"
 
 
 def status_read() -> str:

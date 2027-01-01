@@ -58,7 +58,7 @@ def _way_on(reply: dict) -> dict:
     # Defect: one step told an app without the skill how to send the file, and the next that it cannot send it.
     described = "a way to the web" in steps[at]["text"]
     assert ("no Evermatter skill here" in steps[at + 1]["text"]) is not described, steps[at + 1]
-    assert ("nor with a request of its own" in steps[at + 1]["text"]) is described, steps[at + 1]
+    assert ("nor by its own web request" in steps[at + 1]["text"]) is described, steps[at + 1]
     return steps[at + 1]
 
 
@@ -225,8 +225,8 @@ def test_the_plugin_without_a_block_and_the_replies_use_the_same_words():
 
 def test_the_way_on_stays_short():
     """A reply carries this step for every client, also the one that can send, so it stays within a few sentences."""
-    steps = [file_routes.no_send_step(lane, home=home, picture=True)
-             for lane in ("source", "evidence", "import") for home in (None, HOME_URL)]
-    steps += [file_routes.page_step(), file_routes.batch_page_step()]
+    steps = [file_routes.no_send_step(lane, home=home, picture=True, described=described)
+             for lane in ("source", "evidence", "import") for home in (None, HOME_URL) for described in (False, True)]
+    steps += [file_routes.page_step(), *(file_routes.batch_page_step(described=described) for described in (False, True))]
 
     assert max(len(step["text"]) for step in steps) <= 630
