@@ -1398,14 +1398,11 @@ def stream_planned_archive(
         check_member_limits(len(snapshots) + 1, member.size, total_bytes, effective_limits)
         snapshots.append(_SourceSnapshot(_normalized_relative_path(member.path), Path(), member.size, member.sha256,
                                          classify_artifact(member.path).artifact_class.value, None, member.write))
-    # Names add records to the manifest. A vault whose manifest they would push over its limit leaves without them.
-    for candidate in (_with_original_names(snapshots, effective_limits), snapshots):
-        candidate.sort(key=lambda snapshot: snapshot.path)
-        check_path_collisions(snapshot.path for snapshot in candidate)
-        manifest = _build_manifest(candidate, context, __version__, armed_requirement)
-        if len(_canonical_json(manifest)) <= effective_limits.max_manifest_bytes:
-            break
-    _write_export_archive(sink, candidate, manifest)
+    snapshots = _with_original_names(snapshots, effective_limits)
+    snapshots.sort(key=lambda snapshot: snapshot.path)
+    check_path_collisions(snapshot.path for snapshot in snapshots)
+    manifest = _build_manifest(snapshots, context, __version__, armed_requirement)
+    _write_export_archive(sink, snapshots, manifest)
     return manifest
 
 

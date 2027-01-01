@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import io
 import json
@@ -272,8 +271,11 @@ def test_names_never_push_the_manifest_over_its_limit(tmp_path, monkeypatch) -> 
     with zipfile.ZipFile(tmp_path / "roomy" / "export.zip") as archive:
         longest = archive.getinfo(vault_portability.MANIFEST_NAME).file_size
 
-    monkeypatch.setattr(vault_portability, "PortabilityLimits", functools.partial(
-        vault_portability.PortabilityLimits, max_manifest_bytes=longest - 1))
+    class Tight(vault_portability.PortabilityLimits):
+        def __init__(self, **given) -> None:
+            super().__init__(**{"max_manifest_bytes": longest - 1} | given)
+
+    monkeypatch.setattr(vault_portability, "PortabilityLimits", Tight)
     (tmp_path / "tight").mkdir()
     archived, _size, _planned = _staged_export(tmp_path / "tight", pages)
 
