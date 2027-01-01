@@ -62,7 +62,7 @@ The rewrite follows the shape of the existing `backfill-ids` job and commits thr
 3. The job is resumable and idempotent, and it writes a receipt.
 4. A rollback is the same job in reverse: it renames `evermatter_id` back to `exomem_id` through the same path. It keeps no copies, and it skips and lists any note edited since the rewrite, so no edit is lost.
 
-A personal vault runs the job when its owner asks. On Cloud, the operator's run is the request: the operator runs the job after the Cloud host move, one cell at a time, under a production grant, after a notice to that cell's users. The order gives users one disruption at a time.
+A personal vault runs the job when its owner asks. On Cloud, the operator's run is the request: the operator runs the job one cell at a time, a sample cell first, under a production grant. No notice goes out, and the run does not wait for the Cloud host move: the rewrite changes one hidden key line per note and leaves dates and order as they were, so it disrupts nobody (owner's decision on the notice, 2027-01-01).
 
 A break-glass exec in the serving pod calls a cell-local socket as the serving user. The socket checks the peer's user ID and the request's cell ID. It starts the existing maintenance job in the serving process, where the writer lease and read-only guard apply. A start takes a completed preview from the same cell and direction. The operator reads progress and totals. The operator command returns no paths, note content or detailed job errors. The vault's public tools still refuse a Cloud rewrite start.
 
@@ -143,7 +143,7 @@ These stay, each for a named reason.
 ## Risks / Trade-offs
 
 - **Users' own queries.** Obsidian queries, templates and plugins that a user wrote against `exomem_id` stop matching after the rewrite. The preview lists the notes that contain them, and the release notes say so.
-- **Sync churn.** A vault under git or a sync service sees one change to every note. The job runs only on request, so a personal vault's owner chooses the moment. A Cloud user learns the moment from the notice.
+- **Sync churn.** A vault under git or a sync service sees one change to every note. The job runs only on request, so a personal vault's owner chooses the moment.
 - **Branch conflicts.** The package rename conflicts with every open branch, so it lands in an announced freeze window.
 
 ## Removal
