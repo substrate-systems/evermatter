@@ -360,6 +360,25 @@ def test_only_a_canonical_cloud_gateway_actor_can_match_a_home_app(
     assert seen["app_id"] == expected
 
 
+@pytest.mark.parametrize("asking", ["12345678-1234-4234-8234-123456789abc", None, "not-a-grant"])
+def test_only_the_grant_that_asks_has_its_reads_left_out_of_the_list(cell, asking):
+    """The owner looks around on the settings page; what their other app recalled must still be in the list."""
+    page_id, other_id = "12345678-1234-4234-8234-123456789abc", "87654321-4321-4321-8321-cba987654321"
+
+    async def scenario(client):
+        for app_id, name in ((other_id, "ChatGPT"), (page_id, "exomem-cloud-home")):
+            await _call(client, "ask_memory", {"query": "upload"}, oauth_client=name, app_id=app_id)
+        return await _call(client, "read_instructions", HOME_ACTIVITY, oauth_client="exomem-cloud-home", app_id=asking)
+
+    after = cell(scenario)
+
+    listed = [(event["app_id"], event["action"]) for event in after["events"]]
+    if asking == page_id:
+        assert listed == [(other_id, "recalled")] and after["own_reads_left_out"] is True
+    else:
+        assert listed == [(page_id, "recalled"), (other_id, "recalled")] and "own_reads_left_out" not in after
+
+
 def test_home_keeps_two_grants_of_one_client_family_separate(cell):
     """An app's feedback must count its own saves, not another grant's same-family saves."""
     first_id = "12345678-1234-4234-8234-123456789abc"
