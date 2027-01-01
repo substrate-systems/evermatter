@@ -25,10 +25,16 @@ from .published_admission import admission_of
 log = logging.getLogger(__name__)
 
 MAX_COUNTERPARTS = 4
-#: Bound extra graph work before the context packet allocates lines.
-REPLACEMENT_EDGE_LIMIT = 64
-REPLACEMENT_SOURCE_LIMIT = 32
+#: Guards against a runaway only: a lookup past one of them ends the same way each time, so its lines stay unchecked.
+REPLACEMENT_EDGE_LIMIT = 4096
+REPLACEMENT_SOURCE_LIMIT = 1024
+#: A lookup's first time limit. One that runs out of it gets twice the time at the next recall, up to
+#: `REPLACEMENT_LONGEST` times this limit, so a lookup that needs longer ends instead of failing each time.
 REPLACEMENT_SECONDS = 0.1
+REPLACEMENT_LONGEST = 32
+#: For each vault whose lookup ran out of time: how many times the first limit the next one gets, and how many lines
+#: the one that ran out asked about.
+_LONGER: dict[Path, tuple[int, int]] = {}
 
 
 def reader_view(root: Path, purpose: str | None = None) -> Callable[[str], bool] | None:
@@ -88,6 +94,7 @@ def discover(
         deadline = budget.deadline if budget else time.monotonic() + request_budget.ACTIVATION_DOOR_BUDGET_SECONDS
     elif budget is not None:
         deadline = min(deadline, budget.deadline)
+    allowed = deadline - time.monotonic()
 
     def check_deadline() -> None:
         if time.monotonic() >= deadline:
@@ -140,7 +147,7 @@ def discover(
                         return result("unavailable")
                     conn = index._open_read_snapshot(prove=epistemic_graph.SINGLE_FLIGHT)
                     if conn is not None:
-                        deadline = time.monotonic() + REPLACEMENT_SECONDS
+                        deadline = time.monotonic() + allowed
             if conn is None:
                 return result("unavailable")
             instance = conn.execute("SELECT value FROM main.graph_meta WHERE key = 'instance'").fetchone()
@@ -338,13 +345,20 @@ def replaced_units(
 ) -> frozenset[str] | None:
     """The exact replaced keys, or None when the current graph cannot prove coverage in time.
 
-    `seconds` replaces `REPLACEMENT_SECONDS` for a running service. A one-shot reader that proves an inherited graph
-    first starts its lookup again with `REPLACEMENT_SECONDS`.
+    `seconds` is the least time that the lookup gets. A lookup that ran out of time leaves the next one of its vault
+    more, until one that asks about as many lines ends within the first limit again. A one-shot reader has no next
+    lookup, so it gets the longest time at once.
     """
     if not predecessors:
         return frozenset()
+    vault, began = Path(root), time.monotonic()
+    times, lines = _LONGER.get(vault, (1, 0)) if readiness.runtime_managed() else (REPLACEMENT_LONGEST, 0)
     found = discover(root, (), replacement_nodes=predecessors,
-                     deadline=time.monotonic() + (REPLACEMENT_SECONDS if seconds is None else seconds))
+                     deadline=began + max(REPLACEMENT_SECONDS * times, seconds or 0.0))
+    if found["status"] == "budget_exhausted":
+        _LONGER[vault] = (min(times * 2, REPLACEMENT_LONGEST), max(lines, len(predecessors)))
+    elif len(predecessors) >= lines and time.monotonic() - began <= REPLACEMENT_SECONDS:
+        _LONGER.pop(vault, None)
     if found.get("replaced") is None:
         # The caller decides whether it serves its lines unchecked or not at all; the status names the cause: time, graph currency or a cut lookup.
         log.warning("replacement coverage unproven: %s", found["status"])

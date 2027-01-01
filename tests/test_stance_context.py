@@ -522,6 +522,33 @@ def test_supporting_links_do_not_spend_replacement_coverage(stance_vault):
     assert [item["text"] for item in after["items"]] == ["Unrelated operating rule."]
 
 
+def test_many_pages_that_replace_one_rule_still_retire_it(stance_vault):
+    """Catches a count that leaves a withdrawn rule unchecked at every recall, for as long as its pages exist."""
+    _page(stance_vault, "global", "stance: true\n", body="## Claim\n- id: old\n\nOld operating rule.\n")
+    for report in range(70):
+        _page(stance_vault, f"inspection-{report}", "", body=(
+            "## Claim\n- id: new\n- relations: supersedes: [[Notes/Insights/global#old]]\n\n"
+            f"New operating rule, reading {report}.\n"
+        ))
+    assert _stance(stance_vault)["state"] == "empty"
+
+
+def test_a_lookup_that_needs_longer_than_its_first_time_limit_ends(stance_vault, monkeypatch):
+    """Catches a running service that gives each lookup the same short time, so that one which needs longer never ends."""
+    _page(stance_vault, "global", "stance: true\n", body="## Claim\n- id: old\n\nOld operating rule.\n")
+    _page(stance_vault, "inspection", "", body=(
+        "## Claim\n- id: new\n- relations: supersedes: [[Notes/Insights/global#old]]\n\nNew operating rule.\n"))
+    assert _stance(stance_vault)["state"] == "empty"
+    monkeypatch.setattr(unit_corrections.readiness, "runtime_managed", lambda: True)
+    monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 0.0001)
+    monkeypatch.setattr(unit_corrections, "REPLACEMENT_LONGEST", 2 ** 18)
+    monkeypatch.setattr(unit_corrections, "_LONGER", {})
+    first = _stance(stance_vault)
+    assert first["items"] and first["unchecked"] == session_units.UNCHECKED_LINES
+    later = [_stance(stance_vault)["state"] for _recall in range(18)]
+    assert later[-1] == "empty"
+
+
 def test_fresh_cli_uses_existing_graph_for_current_stance(stance_vault):
     _page(stance_vault, "global", "stance: true\n", body=(
         "## Claim\n- id: old\n\nOld operating rule.\n\n"

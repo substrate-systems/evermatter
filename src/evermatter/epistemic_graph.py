@@ -18931,7 +18931,7 @@ class GraphView:
         for size, in sizes:
             self._check()
             summary_bytes += size or 0
-            if summary_bytes > runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES:
+            if summary_bytes > runtime_resources.SEMANTIC_PREPARATION_BYTES:
                 return None
         self.prefetch(paths)
         by_source: dict[str, list[dict[str, Any]]] = {}
@@ -18990,13 +18990,12 @@ class GraphView:
         if not authors:
             return frozenset()
         snapshot = store_read.snapshot_for_connection(self.conn)
-        batch = snapshot.prefetch(authors) if snapshot is not None else nullcontext()
+        batch = (
+            snapshot.prefetch(authors, max_bytes=runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES)
+            if snapshot is not None else nullcontext()
+        )
         replaced: set[str] = set()
         with batch:
-            if snapshot is not None:
-                total_bytes = sum(meta.size for meta in snapshot.page_metas(authors).values())
-                if total_bytes > runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES:
-                    return None
             for path, (source_hash, edges) in authors.items():
                 try:
                     with runtime_resources.semantic_preparation(
