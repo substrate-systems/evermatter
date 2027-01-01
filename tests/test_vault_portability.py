@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from evermatter import __version__, reserved_paths, state_migration, state_paths
+from evermatter import __version__, init, kbdir, layout, reserved_paths, state_migration, state_paths
 from evermatter import vault_portability as portability
 
 CREATED_AT = "2026-07-12T12:00:00+00:00"
@@ -697,6 +697,30 @@ def test_archive_verification_enforces_configured_resource_limits(tmp_path: Path
         )
 
     assert _error_code(exc) == "RESOURCE_LIMIT_EXCEEDED"
+
+
+@pytest.mark.parametrize("vault_layout", list(kbdir.Layout))
+def test_a_new_vault_of_each_layout_exports_and_restores_in_a_process_that_bound_none(tmp_path, vault_layout) -> None:
+    """The documented script runs outside the service, so nothing has resolved the vault before it."""
+    vault = tmp_path / "source"
+    init.init_vault(vault, vault_layout=vault_layout)
+    base = vault if vault_layout is kbdir.Layout.ROOT else vault / "Knowledge Base"
+    _write(base / "Evidence/Case/talk.key", b"presentation")
+    _write(base / ".review-state.json", json.dumps({"schema_version": 1, "records": {"review": "dismissed"}}))
+    kbdir.unbind()
+
+    exported = portability.export_quiesced_vault(vault, tmp_path / "artifacts", context=_context())
+    assert kbdir.bound().layout is kbdir.Layout.NESTED
+    prepared = portability.prepare_restore(
+        exported.archive_path, tmp_path / "staging",
+        context=_context(operation_id="operation-restore-001", lifecycle_state="restore-staging"))
+    result = portability.publish_prepared_restore(prepared, tmp_path / "restored")
+
+    assert result.state == "published"
+    restored = tmp_path / "restored" / base.relative_to(vault)
+    for name in ("Evidence/Case/talk.key", ".review-state.json"):
+        assert (restored / name).read_bytes() == (base / name).read_bytes()
+    assert layout.of(tmp_path / "restored") is vault_layout
 
 
 def test_restore_round_trip_publishes_before_rebuild_and_preserves_canonical_bytes(

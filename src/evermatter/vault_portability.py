@@ -27,6 +27,7 @@ from typing import Any, BinaryIO
 from . import (
     __version__,
     archive_members,
+    kbdir,
     reserved_paths,
     restore_journal,
     state_migration,
@@ -36,7 +37,7 @@ from . import (
 from .governance import connector_boundary
 from .governance.principal import effective_principal
 from .held_fs import vault_name_key
-from .kbdir import is_managed_root_name, managed_join, managed_root_rel, managed_split
+from .kbdir import Layout, is_managed_root_name, managed_join, managed_root_rel, managed_split
 
 MANIFEST_NAME = "exomem-manifest.json"
 MANIFEST_SCHEMA_VERSION = 1
@@ -93,8 +94,17 @@ class _ClassificationRule:
     matcher: Callable[[str, tuple[str, ...]], bool]
 
 
+def _in_either_layout(relative: str) -> tuple[str, str]:
+    """The path of a managed file in a vault of each folder layout.
+
+    An archive does not say which layout this process must bind, so a rule that reads the bound one could refuse
+    or drop a file that the export had kept.
+    """
+    return managed_join(relative, layout=Layout.NESTED), relative
+
+
 def _is_review_state(path: str, _parts: tuple[str, ...]) -> bool:
-    return path == managed_join(".review-state.json")
+    return path in _in_either_layout(".review-state.json")
 
 
 def _is_graph_commit_receipt(path: str, _parts: tuple[str, ...]) -> bool:
@@ -103,10 +113,8 @@ def _is_graph_commit_receipt(path: str, _parts: tuple[str, ...]) -> bool:
     Anchoring avoids allowing a similarly named directory to override the
     normal secret and unregistered-hidden-state fail-closed rules.
     """
-    return re.fullmatch(
-        re.escape(managed_join(".graph-commit-receipts/")) + r"[0-9a-f]{24}\.json",
-        path,
-    ) is not None
+    return any(re.fullmatch(re.escape(folder) + r"[0-9a-f]{24}\.json", path)
+               for folder in _in_either_layout(".graph-commit-receipts/"))
 
 
 # The program's own folders at the root of a vault. They are fixed file locations, not words that a person wrote.
@@ -500,6 +508,23 @@ class _SourceSnapshot:
 
 def _fail(code: str, reason: str, *, limit: str | None = None) -> None:
     raise PortabilityError(code, reason, limit=limit)
+
+
+@contextmanager
+def _bound_to(vault: Path) -> Iterator[None]:
+    """Bind the folder layout of the exported vault, which a script outside the service has not resolved."""
+    from . import layout
+
+    former = kbdir.bound()
+    try:
+        managed = layout.managed_of(vault)
+    except layout.LayoutError:  # The export never needed a readable layout record, and its bytes can still leave.
+        managed = former
+    kbdir.bind(managed)
+    try:
+        yield
+    finally:
+        kbdir.bind(former)
 
 
 @contextmanager
@@ -1211,7 +1236,7 @@ def _publish_export(
         if stat.S_ISLNK(output_stat.st_mode) or not stat.S_ISDIR(output_stat.st_mode):
             _fail("UNSAFE_ARTIFACT_ROOT", "artifact root must be a regular directory")
 
-    with drained_store(source_root, output_root) as drained:
+    with _bound_to(source_root), drained_store(source_root, output_root) as drained:
         return _publish_drained_export(
             source_root, output_root, drained, context=context, release=release, limits=effective_limits,
             mutation_guard=mutation_guard, enumerate_members=enumerate_members, artifact_prefix=artifact_prefix)
@@ -1316,7 +1341,7 @@ def stream_quiesced_vault(
     effective_limits = limits or PortabilityLimits()
     _validate_limits(effective_limits)
     source_root = Path(vault_root).absolute()
-    with drained_store(source_root, scratch or Path(tempfile.gettempdir())) as drained:
+    with _bound_to(source_root), drained_store(source_root, scratch or Path(tempfile.gettempdir())) as drained:
         return _stream_drained(source_root, sink, drained, context=context, limits=effective_limits)
 
 
@@ -1870,10 +1895,10 @@ def _verify_required_scaffold(records: Iterable[Mapping[str, Any]]) -> None:
     paths = {str(record["path"]) for record in records}
     # The schema is accepted at either location: `<managed root>/_Schema/` for an
     # archive taken before #488, `.exomem/schema/` for one taken after.
-    if not any(managed_split(path) is not None for path in paths) or not any(
-        path.startswith(managed_join("_Schema/")) or path.startswith(".exomem/schema/")
-        for path in paths
-    ):
+    # A vault whose root is the managed root holds the record of that layout.
+    managed = f"_Schema/{reserved_paths.LAYOUT_RECORD_NAME}" in paths or any(
+        managed_split(path) is not None for path in paths)
+    if not managed or not any(path.startswith((*_in_either_layout("_Schema/"), ".exomem/schema/")) for path in paths):
         _fail("INVALID_VAULT_STRUCTURE", "archive does not contain the required vault scaffold")
 
 
