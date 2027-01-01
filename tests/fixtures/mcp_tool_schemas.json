@@ -975,6 +975,7 @@
             "faces.set",
             "faces.name",
             "faces.delete",
+            "voice_prints.answer",
             "pack.install",
             "pack.upgrade",
             "pack.disable",

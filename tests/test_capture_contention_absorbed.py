@@ -361,3 +361,58 @@ def test_an_unkeyed_write_that_committed_is_not_run_again_when_it_ends_busy(
         writer_lease.invoke_command(stub, vault, absorb_unkeyed=True)
 
     assert runs == [1]
+
+
+_TEXT = "Nine coils of zebra rope.\n"
+
+
+def _save_text(writer, vault: Path, name: str) -> dict:
+    if name == "capture_source":
+        injected = (vault, schema_module.load_source_schema(vault))
+        kwargs = {"title": "Rope tally", "source_kind": "session", "content": _TEXT}
+    else:
+        injected, kwargs = (vault,), {"scope": "Pier", "category": "logs", "filename": "rope.txt", "content": _TEXT}
+    return writer.invoke(_command(name), injected, kwargs, implicit_idempotency_scope="principal:test")
+
+
+def _copies(vault: Path) -> list[Path]:
+    return [path for path in vault.rglob("*") if path.suffix in {".md", ".txt"} and _TEXT.strip() in path.read_text("utf-8")]
+
+
+@pytest.mark.parametrize("name", ["capture_source", "preserve_evidence"])
+def test_a_text_that_meets_a_held_vault_is_saved_once(vault: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Both commands take the boundary in their own leaf. A refusal there saves nothing, and a retry saves one copy."""
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
+    writer, holder = _managers(vault.parent / "state")
+    with _Contention(monkeypatch, holder, vault, refusals=10**6) as contention:
+        with pytest.raises(OpError) as raised:
+            _save_text(writer, vault, name)
+        contention.release.set()
+    assert (raised.value.code, raised.value.details["committed"]) == ("MUTATION_BUSY", False)
+    assert _copies(vault) == []
+    _save_text(writer, vault, name)
+    _save_text(writer, vault, name)
+    assert len(_copies(vault)) == 1
+
+
+def test_a_text_of_evidence_is_judged_with_the_vault_held(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a check of the text, or of where it goes, that another save can overtake before the write."""
+    other, writer = _managers(vault.parent / "state")
+    judged, real = [], commands._evidence_text
+
+    def overtakes() -> bool:
+        try:
+            with other.mutation_guard(vault, request_id="other", operation="semantic edit"):
+                return True
+        except OpError as error:
+            assert error.code == "MUTATION_BUSY"
+            return False
+
+    def seen(root, **kwargs):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            judged.append(pool.submit(overtakes).result(timeout=_OBSERVE_SECONDS))
+        return real(root, **kwargs)
+
+    monkeypatch.setattr(commands, "_evidence_text", seen)
+    _save_text(writer, vault, "preserve_evidence")
+    assert judged == [False]

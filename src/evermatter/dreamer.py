@@ -226,9 +226,9 @@ def write_setting(value: str) -> Path:
     value = str(value or "").strip().lower()
     if value not in policy.SETTINGS:
         raise ValueError(f"unknown dreamer setting: {value!r} (expected one of {policy.SETTINGS})")
-    data = mode.read_config()
-    data[CONFIG_KEY] = value
-    return mode.write_config(data)
+    with mode.changed_config() as data:
+        data[CONFIG_KEY] = value
+    return mode.config_path()
 
 
 def note_disposition(cid: str, fingerprint: str) -> None:
