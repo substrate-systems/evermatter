@@ -25,12 +25,14 @@ from typing import Any, NamedTuple
 from . import (
     agenda,
     capabilities,
+    context_catalogue,
     domain_profiles,
     prominence,
     read_next_action,
     recall_summary,
     stance,
     working_set,
+    working_set_state,
 )
 
 _log = logging.getLogger(__name__)
@@ -53,6 +55,8 @@ _POLICY, _RULES, _LEADS, _STANCE, _PROFILES = "capture_policy", "standing_rules"
 _KNOWN, _MEANINGS = f"{_PROFILES}.unchanged", f"{_PROFILES}.category_definitions"
 _LATER, _AGREED, _DETAILS, _COUNTED = "agenda.later", f"agenda.{agenda.AGREED_UNDATED}", "agenda.details", "limits.counted"
 _DURABLE = f"{_POLICY}.{prominence.CAPTURE_DURABLE_KEY}"
+#: The lines of the map that carry a row of a list which the message names: finds, not part of the general map.
+_MAP, _FOUND = "map", "map.found"
 #: The optional parts in the order they yield, first to go first. A block that this names nowhere goes before all of
 #: them. What rides on every call goes before what the turn reached: the owner reads the first again on any call.
 _STEPS: tuple[tuple[str, str | int], ...] = (
@@ -65,7 +69,8 @@ _STEPS: tuple[tuple[str, str | int], ...] = (
     # An own skill only shares words or a page with the turn, so it costs nothing that the turn reached.
     ("skills", _GONE), (_RULES, _USE),
     # The count of the follow-ups is worth a later lead, and no row of the agenda, no owed line and no third lead.
-    ("records", _GONE), ("subject_records", _GONE), ("positions", _GONE), (_LEADS, 3), (_AGREED, _GONE), (_LATER, _GONE),
+    ("records", _GONE), ("subject_records", _GONE), (_FOUND, _GONE), ("positions", _GONE), (_LEADS, 3), (_AGREED, _GONE),
+    (_LATER, _GONE),
     # A profile is of this very subject, and the first lines of the stance are for every chat. So the half of the stance
     # that gives way to the profile comes on the next call, which owes no profile. A line reads without its meaning, and
     # an item for the day without its dates and its plan. Where durable material is found is a hint for the agent.
@@ -81,7 +86,7 @@ _WANTED = (*_STEPS[_STEPS.index((_STANCE, _HALF)):], ("records", _LEAD))
 #: dates of the day. Beside them stand every lead but the fourth on and a rule block that holds a rule (`_needed`).
 _NEEDED = frozenset({  # nosemgrep: ep-word-set -- closed wire fields of the activation reply.
     "records", "subject_records", "positions", "relevant_due_refs", "anchors", "ambiguity", "turn_slice",
-    _STANCE, _PROFILES, _DETAILS, _COUNTED,
+    _STANCE, _PROFILES, _DETAILS, _COUNTED, _FOUND,
 })
 
 
@@ -306,7 +311,9 @@ class _Cutting:
                      if entry.get("lines") and entry.get("state") != recall_summary._UNCHANGED]  # noqa: SLF001
         #: How many of the owed profiles a reply keeps to hold every one that the message itself selected.
         self.picked = max((level for level, place in enumerate(self.owed, 1) if _selected(self.profiles[place])), default=0)
-        parts = (*self.named, _KNOWN, _MEANINGS, _LATER, _AGREED, _DETAILS, _COUNTED, _DURABLE)
+        #: The places in the map of the lines that carry a row of a list.
+        self.found = _found_in_map(packet.get(_MAP)) if _MAP in self.named else []
+        parts = (*self.named, _KNOWN, _MEANINGS, _LATER, _AGREED, _DETAILS, _COUNTED, _DURABLE, _FOUND)
         self.full = {part: level for part in parts if (level := self._fullest(part))}
         ordered = {part for part, _ in _STEPS}
         self.steps: list[tuple[str, str | int]] = [(name, _GONE) for name in self.named if name not in ordered] + [
@@ -327,6 +334,11 @@ class _Cutting:
                 kept.insert(1, ("subject_records", _GONE))
             place = self.steps.index((_LEADS, 2)) + 1 if (_LEADS, 2) in self.steps else len(self.steps)
             self.steps[place:place] = kept
+        if self.found:
+            # A row on a list's line is the same find as the first rows of a reached collection, and stays as long.
+            self.steps.remove((_FOUND, _GONE))
+            place = self.steps.index((_LEADS, 2)) + 1 if (_LEADS, 2) in self.steps else len(self.steps)
+            self.steps.insert(place, (_FOUND, _GONE))
         if named:
             # A row that the message names by its title is worth every owed line and every lead but the first, and
             # its call goes last of all.
@@ -357,6 +369,10 @@ class _Cutting:
             return max(len(self.own), 1) + 1
         if part == _PROFILES:
             return len(self.owed)
+        if part == _FOUND:
+            return len(self.found)
+        if part == _MAP and self.found:
+            return len(block["items"]) - len(self.found)
         if part == _KNOWN:
             return int(_PROFILES in self.named and (not self.owed or len(self.owed) < len(self.profiles)))
         if part == _MEANINGS:
@@ -407,8 +423,8 @@ class _Cutting:
         # The call that reads the row is not the row: the turn named it, so the longer words of the status do not take its room.
         named = self.by_name and levels["records"] > 1
         # The same holds for the first rows of a collection that the words reached: a form of the status that keeps them
-        # holds more than one that gives them up for its agenda.
-        few = bool(self.few) and levels["records"] > 0
+        # holds more than one that gives them up for its agenda. A list's line with a row of it is the same find.
+        few = (bool(self.few) and levels["records"] > 0) or levels.get(_FOUND, 0) > 0
         # What the message selected binds the answer: a form of the status that gives up its rows for it holds more.
         selected = bool(self.picked) and levels.get(_PROFILES, 0) >= self.picked
         return bool(reached) + lead + (_RULES in reached) + named + few, lead, named, selected
@@ -592,12 +608,23 @@ class _Cutting:
             return less if form == _WHOLE else _agenda_in(less, form)
         if name == _PROFILES and name in self.named:
             return self._profiles(block, levels)
+        if name == _MAP and self.found:
+            return self._map(block, levels)
         if name not in self.full or levels[name] == self.full[name]:
             return block
         if name == _POLICY and levels[name] == 1 and levels.get(_DURABLE):
             key = prominence.CAPTURE_DURABLE_KEY
             return {**self._at(name, block, 1), key: block[key]}
         return self._at(name, block, levels[name]) if levels[name] else None
+
+    def _map(self, block: Mapping[str, Any], levels: Mapping[str, int]) -> Mapping[str, Any] | None:
+        """The map with its first general lines and its first lines that carry a row, each in its own place."""
+        general, found = levels.get(_MAP, 0), levels.get(_FOUND, 0)
+        others = [place for place in range(len(block["items"])) if place not in self.found]
+        places = {*others[:general], *self.found[:found]}
+        if len(places) == len(block["items"]):
+            return block
+        return {**block, "items": [block["items"][place] for place in sorted(places)]} if places else None
 
     def _profiles(self, block: Mapping[str, Any], levels: Mapping[str, int]) -> dict[str, Any] | None:
         """The profiles block with its first owed entries, and each entry that it had to give up named in `omitted`."""
@@ -866,6 +893,14 @@ def _items(block: Any, name: str) -> list[tuple[str, int]]:
         # The leads are read by the owner's approaches for the task, but none of those is a lead.
         items.insert(1, _APPROACHES)
     return items
+
+
+def _found_in_map(block: Any) -> list[int]:
+    """The places in the map of the lists whose line carries a row: the turn named the list or a value in a row."""
+    items = block.get("items") if isinstance(block, Mapping) else None
+    return [place for place, item in enumerate(items or ())
+            if item.get("kind") == context_catalogue.KIND_COLLECTION
+            and (item.get("state") or {}).get("source") == working_set_state.RECORDS]
 
 
 def _selected(entry: Mapping[str, Any]) -> bool:

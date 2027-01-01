@@ -75,6 +75,10 @@ named value of a row other than its state. Otherwise the line SHALL keep its tit
 - **WHEN** a turn names values that rows of the list hold
 - **THEN** the line shows those rows whole, newest first and at most five, and says how many there are when more than one
 
+#### Scenario: The cut drops the map
+- **WHEN** a reply must be cut and drops the general lines of the map
+- **THEN** a line that carries a row of a named list stays as long as the first rows of a reached collection do
+
 #### Scenario: Only the list is named
 - **WHEN** a turn holds the list's title and no value of a row
 - **THEN** the line keeps the newest row

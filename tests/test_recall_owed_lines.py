@@ -1684,3 +1684,22 @@ def test_a_profile_that_the_message_selected_goes_before_the_days_rows(route: st
         assert all(reply["agenda"]["counts"]["today"] == 6 for reply in lines_before_rows if "agenda" in reply)
     else:
         assert not lines_before_rows, "a profile that only a working subject brought cost a row of the day"
+
+
+def _list_line(n: int, row: str | None) -> dict[str, Any]:
+    line = {"title": f"Log {n}", "ref": f"evermatter://memory/log-{n}", "kind": "collection"}
+    return line | ({"state": {"source": "records", "statement": row, "as_of": "2026-03-01"}} if row else {})
+
+
+def test_a_list_line_with_a_named_row_outlives_the_rest_of_the_map() -> None:
+    """The map is a general list and goes early. A line of it that carries a row the turn named is a find."""
+    row = "code: q · entry: The two guests eat no fish."
+    items = [_list_line(n, None) for n in range(12)] + [_list_line(12, row)]
+    packet = _packet(map={"description": "The map of topics.", "items": items}, task_context=_leads(6))
+    replies = [reply for _, reply in _cuts(packet)]
+    shown = [[item["title"] for item in (reply.get("map") or {}).get("items", ())] for reply in replies]
+
+    assert any(titles == ["Log 12"] for titles in shown), "no size kept the named row without the general lines"
+    assert all("Log 12" in titles for reply, titles in zip(replies, shown, strict=True) if _leads_of(reply) > 2), (
+        "a later lead took the room of the named row")
+    assert all("map" in reply["omitted"] for reply, titles in zip(replies, shown, strict=True) if len(titles) < 13)
