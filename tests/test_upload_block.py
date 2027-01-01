@@ -1001,6 +1001,7 @@ def test_a_cloud_ticket_copied_with_a_mistake_says_so_and_the_exact_one_still_sa
 @needs_shell
 def test_a_wrong_digit_in_the_gateways_part_of_a_cloud_ticket_leaves_the_exact_one_usable(
         session_cell, monkeypatch, tmp_path):  # noqa: F811
+    """The double refuses it with an empty answer, so the block cannot tell, and the text then reads the status."""
     file = tmp_path / "recording.bin"
     file.write_bytes(b"recording bytes\n")
     with _cloud(session_cell, monkeypatch, tmp_path) as cell:
@@ -1009,9 +1010,11 @@ def test_a_wrong_digit_in_the_gateways_part_of_a_cloud_ticket_leaves_the_exact_o
         at = ticket.rindex(":") - 20
         wrong = ticket[:at] + ("1" if ticket[at] == "0" else "0") + ticket[at + 1:]
         rc, output = cell.sandbox.send({"send": {**reply["send"], "ticket": wrong}}, file)
-        assert (rc, output.strip()) == (NOT_KEPT, "Not kept this time: Evermatter refused this send.")
+        assert (rc, output.strip()) == (NOT_KEPT, NOT_KNOWN)
+        assert not _stored(cell.vault, b"recording bytes\n")
         rc, output = cell.sandbox.send(reply, file)
     assert rc == TOOK and _body(output)["outcome"] == SAVED, output
+    assert "When it says that no file has arrived, compare your copies" in " ".join(built().split())
 
 
 @needs_shell

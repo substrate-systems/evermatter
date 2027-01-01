@@ -78,11 +78,13 @@ repeat that sentence.
   refusal then says to ask `upload_files` again with the file's `size_bytes` and name, which gets a ticket for parts.
   Exit 4 is only for a server that refused every route the upload has.
 - When the block says that a value was not copied exactly or that Evermatter refused this send, or the answer's
-  `reason` begins with "no usable upload handoff", compare your `URL` and `TICKET` with the reply, character for character, before you follow the `outcome`.
-  If they differ, run the command once more with exact copies: a wrong copy does not use up the upload. If they were
-  exact, or the second run is refused too, follow the `outcome`, or ask for a new upload. Never repeat more than once.
+  `reason` begins with "no usable upload handoff", compare your `URL` and `TICKET` with the reply, character for
+  character, before you follow the `outcome`. If they differ, run the command once more with exact copies: a wrong
+  copy does not use up the upload. If they were exact, or the second run is refused too, follow the `outcome`, or ask
+  for a new upload. Never repeat more than once.
 - On exit 1 with "Whether it was saved is not known yet." or "it may have been saved", read `inspect_memory` with
-  `operation` `uploads.status` and the `status` name from the reply's `diagnostics`.
+  `operation` `uploads.status` and the `status` name from the reply's `diagnostics`. When it says that no file has
+  arrived, compare your copies in the same way.
 - Before you say that the file is kept because that status says so, compare its `hash`, or the `hash` in its
   `receipt`, with your file's SHA-256. When they differ, tell the person that your file is not kept and that something
   else used the upload, and call the save again. With no `hash` there, say that you cannot tell.
