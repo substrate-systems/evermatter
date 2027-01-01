@@ -130,7 +130,10 @@ def cell(vault, monkeypatch):
     monkeypatch.setattr(cell_read_engine, "_why_not",
                         lambda *_: None if cloud_cell.read_engine_enabled() else "switched_off")
     monkeypatch.setattr(cell_read_compare, "STATUS_SECONDS", 0.0)
-    # A worker that has just started still writes to its store, and a pair then counts as moved. Two tests say when it moves.
+    # A cell's container always has a limit of memory. A test machine without one would rest every comparison.
+    monkeypatch.setattr(media_brakes, "read_cell", lambda **_: media_brakes.CellMemory(
+        anon=0, max=4 << 30, high=None, pressure_avg10=0.0))
+    # A worker that has just started still writes to its store, and a pair then counts as moved. Some tests say when it moves.
     monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("store", 0, 0),))
     monkeypatch.setenv(cloud_cell.READ_ENGINE_ENV, "on")
     for name in ("RECORD_MEMORY", "READ_MEMORY"):
