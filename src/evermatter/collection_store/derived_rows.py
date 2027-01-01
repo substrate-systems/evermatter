@@ -218,9 +218,14 @@ def ordered_key_refused(location, encodes: bool) -> collections.CollectionError 
                       "This collection, its import log and its sources stay as they are."})
 
 
+def tables_prefix(collection_id: str) -> str:
+    """How the name of every table starts that holds only rows of this collection."""
+    return f"cq_{uuid.UUID(collection_id).hex}_"
+
+
 def _undo_table(collection_id: str) -> str:
-    """The open member's pre-images; its name starts with the collection's ``cq_<hex>_``, so ``_drop`` removes it."""
-    return f"cq_{uuid.UUID(collection_id).hex}_undo"
+    """The open member's pre-images, in a table of the collection, so ``_drop`` removes it."""
+    return f"{tables_prefix(collection_id)}undo"
 
 
 def _json(value: Any) -> str:

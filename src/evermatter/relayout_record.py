@@ -21,7 +21,7 @@ import hashlib
 import json
 import stat
 import threading
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from sqlite3 import Connection
@@ -132,6 +132,30 @@ def with_relayout(
         ],
     }
     return vault.yaml.safe_dump(document, sort_keys=False).encode("utf-8")
+
+
+def without_pages(previous: bytes, identities: Collection[str], paths: Collection[str]) -> bytes | None:
+    """The record without the lines of these pages, or None when it has no line of them.
+
+    A line without an id is theirs when both its paths are among `paths`. A record that cannot be read raises `OpError`.
+    """
+    from . import memory_refs
+
+    document = _document(previous)
+    if document is None:
+        raise OpError("RELAYOUT_RECORD_INVALID", "Repair the relayout record before removing a page from it.")
+    dropped = False
+    for relayout in document["relayouts"].values():
+        rows = relayout.get("rows") if isinstance(relayout, dict) else None
+        if not isinstance(rows, list):
+            continue
+        kept = [row for row in rows if not isinstance(row, dict) or not (
+            memory_refs.normalize_id(row["exomem_id"]) in identities if row.get("exomem_id") is not None
+            else _clean(row.get("old_path")) in paths and _clean(row.get("new_path")) in paths
+        )]
+        dropped |= len(kept) != len(rows)
+        relayout["rows"] = kept
+    return vault.yaml.safe_dump(document, sort_keys=False).encode("utf-8") if dropped else None
 
 
 def _document(text: str | bytes | None) -> dict | None:

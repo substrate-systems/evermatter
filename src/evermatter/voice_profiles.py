@@ -25,12 +25,13 @@ from evermatter.speaker_attribution import Profile
 from . import reserved_paths, state_paths
 
 DEFAULT_THRESHOLD = 0.40
+FILENAME = ".voice_profiles.json"
 _STORE_READ_LIMIT = 16 * 1024 * 1024
 
 
 def voice_profiles_path(vault_root: Path) -> Path:
     """Per-machine voice-profile store, beside the embedding sidecars (operational infra)."""
-    return state_paths.vault_state_dir(vault_root) / ".voice_profiles.json"
+    return state_paths.vault_state_dir(vault_root) / FILENAME
 
 
 def load_store(
@@ -79,13 +80,18 @@ def load_profiles(
     return profiles
 
 
+def encoded(store: dict[str, dict[str, Any]]) -> bytes:
+    """The bytes of the store's file."""
+    return json.dumps(store, indent=2, sort_keys=True).encode("utf-8")
+
+
 def _write_store(
     path: Path,
     store: dict[str, dict[str, Any]],
     *,
     vault_root: Path | None = None,
 ) -> None:
-    encoded = json.dumps(store, indent=2, sort_keys=True).encode("utf-8")
+    body = encoded(store)
     if vault_root is not None and path == voice_profiles_path(vault_root):
         state_paths.ensure_vault_state_dir(vault_root)
         with reserved_paths._subsystem_authority_scope("voice_profiles"):
@@ -93,11 +99,11 @@ def _write_store(
                 vault_root,
                 path,
                 "voice-profile-store",
-                encoded,
+                body,
             )
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(encoded)
+    path.write_bytes(body)
 
 
 def save_profile(
