@@ -492,6 +492,20 @@ def test_a_login_s_new_upload_replaces_its_abandoned_one_of_the_same_file(
     assert (status["state"], status["receipt"]["hash"]) == ("saved", hashlib.sha256(data).hexdigest()), status
 
 
+def test_an_earlier_version_s_ticket_in_parts_asks_only_for_an_open_login(  # noqa: F811
+        upload_env, login, clock, small_requests):  # noqa: F811
+    data = bytes(range(150))
+    ticket = login.ticket(data, size_bytes=len(data), filename="recording.bin", destination=_DESTINATION)
+    assert _strip_login(login.vault, upload_handoff._SOURCE_TICKET_STORE) == 1
+    clock[0] = login.record.expires_at + 1
+
+    with _listening(upload_env[-1]) as listener:
+        session = _Session(listener, ticket)
+        assert session.open().status_code == 201
+        session.send(data)
+        session.until("committed")
+
+
 @pytest.fixture
 def parts(upload_env, login, small_requests, monkeypatch):  # noqa: F811
     """An open upload in parts of `login`, with its data and its status name."""

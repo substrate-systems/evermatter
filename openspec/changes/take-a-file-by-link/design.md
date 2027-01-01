@@ -178,6 +178,7 @@ A send that the client or the person refused stays refused. The assistant offers
 - Whether the browser inside each chat app opens the camera and the file list is not tested yet. The "Copy link" button is the way out.
 - A file above the size of one request has no way by link. The page names the limit, and the assistant names what takes a larger file. On Cloud that is the person's Home page, which files a file of any size that the server has room for, so no text gives a number for it. There the assistant's title, kind and reason are lost. On a personal server only an app with a shell and the skill sends such a file, so the goal is not reached there.
 - After a rollback to a release without the link, the older server reads only the end of the whole record, so a ticket that is still open then lives 60 minutes instead of 15.
+- After the same rollback the older server shows the login that owns an upload the private fields that are new here, in the answer to a status call: a digest that names the login, when the send began, whether every byte has come, and whether the agent gave a title. None of them is a secret, and no other login sees them. The older server also knows only the access token that asked for the upload, so after a renewal the login no longer reaches the files that wait there. They end after their hour, and the person sends them again.
 
 ## Rollout
 
