@@ -328,6 +328,33 @@ def test_adopting_a_held_upload_stores_its_exact_bytes(cell, tmp_path, capsys, l
     assert (vault / receipt["stored_path"]).read_bytes() == ORIGINAL
 
 
+def test_an_evidence_upload_with_a_place_has_no_status_here_and_the_description_does_not_call_it_unsaved(cell):
+    """Defect: the description called a file without a status not saved, and this ticket saves its file on arrival."""
+    from evermatter import upload_handoff
+
+    key, app, _ = cell
+
+    async def prepare(client):
+        return await _tool(client, "upload_files", {
+            "lane": "evidence", "scope": "harbour", "category": "tables",
+            "expected_sha256": hashlib.sha256(ORIGINAL).hexdigest()}, _mcp_origin(key, LOGIN_A))
+
+    reply = _run(app, prepare)
+    assert reply["saves_to"] and "status" not in reply and "diagnostics" not in reply, reply
+    with httpx.Client(transport=_Gateway(key, app)) as client:
+        def send():
+            return client.post(
+                reply["send"]["url"], headers={"Authorization": "Bearer " + reply["send"]["ticket"]},
+                files={"file": ("tides.txt", ORIGINAL, "text/plain")}, data={"hold": "1", "lane": "evidence"})
+
+        first, again = send(), send()
+    assert first.status_code == 201 and first.json()["stored_path"], first.text
+    # The refusal cannot say that the file was saved, so the description must not pass it on as the outcome.
+    assert again.status_code == 401 and again.json()["outcome"].startswith("Not sent"), again.text
+    unclear = upload_handoff.send_request_help()["answer"]["unclear"]
+    assert "already used" in unclear and "`saves_to`" in unclear and "not known" in unclear
+
+
 def test_a_refused_adoption_leaves_the_held_upload_to_retry(cell, tmp_path, capsys):
     key, app, vault = cell
     handle = _hold_through_the_cli(key, app, tmp_path, capsys, "evidence")

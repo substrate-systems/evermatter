@@ -97,10 +97,11 @@ def guide(*, home: str | None) -> dict:
         "guide": (
             "The upload block sends a file from a disk. It is part of the packaged Evermatter skill, and no server "
             "reply carries it. With a shell and that skill, load the skill and read its upload-block reference. With "
-            "the connector alone, do not look for it and write no sender. Take the first of these that fits, "
+            "the connector alone, do not look for it. Take the first of these that fits, "
             "but not for a send that the client or the person refused: that file stays unsent. "
             "1. This app holds a file handle: pass it in `files` of save_source, or of save_evidence for proof. "
             f"2. A text file that you have read: pass the whole text unchanged in {_AS_TEXT['source']}, or in "
             f"{_AS_TEXT['evidence']}. "
-            f"3. Any other file: {other}"),
+            "3. Any other file, where you can reach the web: ask for its upload, and topic `uploads.request` describes the "
+            f"request that sends it. 4. Else: {other}"),
     }

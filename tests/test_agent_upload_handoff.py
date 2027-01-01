@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import re
 import time
 from contextlib import contextmanager
 from dataclasses import replace
@@ -1525,6 +1526,89 @@ def test_an_operator_can_finish_cancellations_without_a_launcher_deadline(upload
     ]) == 0
     assert json.loads(capsys.readouterr().out) == {"success": True, "data": {"completed": 0}}
     assert state_migration.HELD_UPLOAD_CANCELLATION_COMPATIBILITY_ID not in state_migration.recorded_descriptor_ids(vault)
+
+
+@pytest.mark.parametrize("tool, arguments, held", [
+    ("save_source", {"title": "Trip photo", "source_kind": "other"}, None),
+    ("save_evidence", {"scope": "Trip", "category": "Photos"}, None),
+    ("upload_files", {"lane": "evidence", "scope": "Trip", "category": "Photos"}, False),
+    ("upload_files", {"lane": "source"}, True),
+])
+def test_the_described_upload_request_is_the_one_that_each_ticket_takes(
+        upload_env, tmp_path, monkeypatch, tool, arguments, held):
+    """Defect: the reply sent such a client to the skill's upload block, so its picture was never kept."""
+    from fastmcp import Client
+
+    from evermatter import server
+    _, who, *_, receiver = upload_env
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: who)
+    picture = tmp_path / "harbour.jpg"
+    picture.write_bytes(b"\xff\xd8\xff\xe0 invented picture")
+    digest = hashlib.sha256(picture.read_bytes()).hexdigest()
+    after_upload_files = held is not None
+    arguments = {**arguments, **({"expected_sha256": digest} if after_upload_files else {"upload": {"path": str(picture)}})}
+
+    async def run():
+        async with Client(server.build_server(require_auth=False)) as client:
+            reply = (await client.call_tool(tool, arguments)).structured_content
+            [send] = [step for step in reply["next"] if step["step"] == "send"]
+            topic = re.search(r"read_instructions\(topic='([^']+)'\)", send["text"]).group(1)
+            described = (await client.call_tool("read_instructions", {"topic": topic})).structured_content["request"]
+            assert described["method"] == "POST" and list(described["headers"]) == ["Authorization"]
+            values = {"lane": arguments.get("lane"), "hold": "1"}
+            fields = {name: values[name] for name in described["fields"] if name in values} if after_upload_files else {}
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=receiver)) as http:
+                return await http.post(
+                    reply["send"]["url"], headers={"Authorization": "Bearer " + reply["send"]["ticket"]},
+                    data=fields, files={"file": (picture.name, picture.read_bytes(), "image/jpeg")})
+
+    sent = asyncio.run(run())
+    answer = sent.json()
+    assert sent.status_code == 201, sent.text
+    if held is None:
+        assert "saved" in answer["outcome"].lower() and "not" not in answer["outcome"].lower(), answer
+    else:
+        assert bool(answer.get("file")) is held and bool(answer.get("stored_path")) is not held, answer
+
+
+def test_what_the_upload_description_says_of_an_answer_is_true(upload_env):
+    """Defect: it sent an agent to `reason`, so a used ticket whose file was saved read as a failure."""
+    from evermatter import upload_handoff
+
+    answers = upload_handoff.send_request_help()["answer"]
+    data = b"tide table\n"
+    saving = _prepare(upload_env, data, lane="evidence", destination={"scope": "harbour", "category": "tables"})
+    first = _post(upload_env, saving, data, filename="tides.txt", lane="evidence")
+    assert first.status_code == 201 and first.json()["stored_path"], first.text
+    again = _post(upload_env, saving, data, filename="tides.txt", lane="evidence")
+    assert again.status_code == 401 and "may have been saved" in again.json()["outcome"], again.text
+    assert "already used" in answers["unclear"] and "uploads.status" in answers["unclear"]
+
+    # A form header written by hand has no boundary. The file is small, and the ticket still works.
+    held = _prepare(upload_env)
+
+    async def without_boundary():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=upload_env[-1]), base_url="https://capture.example") as http:
+            return await http.post("/upload", content=b"exact original\n", headers={
+                "Authorization": "Bearer " + held["token"], "Content-Type": "multipart/form-data"})
+
+    broken = asyncio.run(without_boundary())
+    assert broken.status_code == 413 and broken.json()["code"] == "TOO_LARGE" and broken.json()["outcome"], broken.text
+    assert "TOO_LARGE" in answers["too_large"] and "boundary" in answers["too_large"]
+    sent = _post(upload_env, held)
+    assert sent.status_code == 201 and sent.json()["file"], sent.text
+
+
+def test_an_upload_that_one_request_cannot_take_does_not_name_the_described_request(upload_env):
+    from evermatter import upload_handoff, upload_sessions
+
+    large = _prepare(upload_env, size_bytes=upload_sessions.ticket_request_max_bytes() + 1)
+    assert large["resumable"] and upload_handoff.SEND_TOPIC not in json.dumps(large)
+    assert upload_handoff.SEND_TOPIC not in json.dumps(_prepare(upload_env, lane="import"))
+    assert upload_handoff.SEND_TOPIC in json.dumps(_prepare(upload_env))
+    # A send that someone refused never goes out by this description either.
+    assert "refused" in upload_handoff.send_request_help()
 
 
 def test_a_source_reply_names_the_send_that_holds_the_file(upload_env, tmp_path, monkeypatch):

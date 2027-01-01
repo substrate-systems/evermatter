@@ -880,18 +880,73 @@ def _public_call(command: str) -> tuple[str, dict]:
     return operation_entries.spell_call(command, {}, "public")
 
 
+#: The read_instructions topic that describes the send as an HTTP interface.
+SEND_TOPIC = "uploads.request"
+
+
+def send_request_help() -> dict:
+    """The request that a one-request ticket takes, for an agent that has no skill and so no upload block.
+
+    An interface and no command: a reader of the packaged text sees all of it, it is the same for every caller, and it
+    holds no value of a ticket. An agent with the skill uses the block, so no reply carries this text.
+    """
+    return {
+        "topic": SEND_TOPIC,
+        "use": ("Only for a client without the Evermatter skill. Where the skill is installed, use its upload block, which "
+                "also sends a large file in parts."),
+        "request": {
+            "method": "POST",
+            "address": "the reply's `send.url`; follow no redirect",
+            "headers": {"Authorization": "the word Bearer, a space and the reply's `send.ticket`"},
+            "body": "multipart/form-data, encoded by the client's own form support, which also writes the header with its boundary",
+            "fields": {
+                "file": "the file's bytes, with its file name",
+                "lane": "after upload_files only: the lane that you asked for",
+                "hold": "after upload_files only: 1",
+                "filename": "after upload_files only, and only if you gave a filename there: the same name",
+            },
+        },
+        "answer": {
+            "outcome": ("The sentence for the person, whether the file is saved or refused; `reason` and `code` are only for "
+                        "you. Where `unclear` applies, settle that first."),
+            "stored_path": "The file is saved as Evidence.",
+            "file": ("The file is held and not saved yet. Do the step in the `next` beside it; with none there, pass this value "
+                     "in `files` of the save that the upload reply's `next` names."),
+            "unclear": ("The file may be saved after no answer, a server error with no `outcome`, an answer that is not JSON or "
+                        "has none of these fields, a `save.state` of `unknown`, or the refusal of a ticket that was already "
+                        "used. Send and save nothing yet. Read inspect_memory operation uploads.status with the upload "
+                        "reply's `diagnostics.status` or `status`. If the reply has neither but has `saves_to`, look for the "
+                        "file in the memory, and if it is not there say that the outcome is not known. With none of the "
+                        "three, the file was only to be held, so it is not saved."),
+            "too_large": ("The code TOO_LARGE also comes for a form without its boundary. Check the file's size before you call "
+                          "it too large."),
+        },
+        "refused": ("A send that the client or the person refused stays refused: send neither the file nor its text in another "
+                    "way, and say at most how the person can add it."),
+        "limits": ("Send each ticket's file once, only to that reply's own address. The ticket is a secret: show it to nobody, "
+                   "but a `page` link that a reply gives for the person is theirs. One request usually takes up to 100 MB; "
+                   "`max_bytes` can name the larger limit for parts. Ask for several files one by one, each with a call of its "
+                   "own. A larger file, a reply with `resumable` and an import need the skill's block, and some servers "
+                   "take no larger file: take the reply's next step instead."),
+    }
+
+
+#: The end of a send step whose request an app without the skill can make by itself.
+_DESCRIBED = (f"With no such skill but a way to the web, read_instructions(topic='{SEND_TOPIC}') describes the request "
+              "that sends it. Without both, take the next step instead.")
+
 #: Where the packaged block lives, named for an agent that has not loaded the skill: a place to read, never a command.
 _BLOCK_PLACE = "the upload block in the Evermatter skill's upload-block reference; load the skill first if it is not loaded"
 
 
-def _send_step(what: str, *, lane: bool = True) -> dict:
+def _send_step(what: str, *, lane: bool = True, described: bool = False) -> dict:
     """The send step of every ticket lane: the packaged upload block sends the file, and no text here is a command.
 
     The block's arguments are the reply's `send` values and the caller's own words: the file's path and, for a call
     to a tool that takes a lane, the lane and the file's name that the caller asked for. No lane or name of the reply is named,
     so no server text reaches the caller's shell as a word of the run command. A save-bound ticket (`lane` false) takes
     no lane. The step names where the block lives, because an agent that has not loaded the skill otherwise writes its
-    own send.
+    own send. `described` is for one file in one request, whose send `SEND_TOPIC` describes to an app without the skill.
     """
     words = ("`send.url`, `send.ticket`, the file's path, and the lane and file name that you asked for in this call"
              if lane else "`send.url`, `send.ticket` and the file's path, and no lane or file name")
@@ -900,7 +955,7 @@ def _send_step(what: str, *, lane: bool = True) -> dict:
         "text": (f"Send {what} once with {_BLOCK_PLACE}. Give it {words}. "
                  f"A send that keeps nothing leaves this upload usable for up to {MAX_SENDS} sends; a send that "
                  f"fails after the file arrives uses it up. Tell the person only the outcome that the block prints. "
-                 f"With no shell or no such skill, take the next step instead."),
+                 + (_DESCRIBED if described else "With no shell or no such skill, take the next step instead.")),
     }
 
 
@@ -1078,7 +1133,7 @@ def _bound_reply(
     return {
         "outcome": outcome_sentence("The file is not kept yet."),
         "send": _send(endpoint, credential),
-        "next": [_send_step("the file", lane=False), file_routes.no_send_step(lane, home=home, picture=picture)],
+        "next": [_send_step("the file", lane=False, described=True), file_routes.no_send_step(lane, home=home, picture=picture)],
         "diagnostics": {
             "status": status, "lane": lane, "upload_url": endpoint, "ttl_seconds": ttl, "max_bytes": cap,
             "filename": filename, "hold": True, "committed": False,
@@ -1160,7 +1215,7 @@ def _destination_steps(way_on: dict) -> list[dict]:
 
     `way_on` is the step for a client that cannot send: the ticket's page, or what else keeps the file.
     """
-    step = _send_step("the file")
+    step = _send_step("the file", described=True)
     return [{**step, "text": step["text"] + " The server saves the file as Evidence on arrival and returns its "
                                             "stored_path, hash and `cite` wikilink."}, way_on]
 
@@ -1172,7 +1227,7 @@ def _file_steps(lane: str, home: str | None) -> list[dict]:
     # The public tool that carries the command which commits this lane's hold; it raises when none does.
     tool, _ = operation_entries.spell_call(held_uploads.LANE_COMMANDS[lane], {}, "public")
     return [
-        _send_step("the file"),
+        _send_step("the file", described=True),
         file_routes.no_send_step(lane, home=home),
         {"step": "save", "tool": tool,
          "text": "Pass the `file` that the send returns in `files`. Check each saved row's `hash` against "
