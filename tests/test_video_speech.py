@@ -127,12 +127,12 @@ def test_a_line_longer_than_a_read_leads_to_the_page_that_goes_on_there(vault: P
     assert reply["spoken_truncated"] is True and "spoken_next_sec" not in reply
     assert long["timestamp_sec"] == 60.0 and long["text"].startswith("long long") and "read_memory" in long["read_with"]
     assert ("offset" in long["read_with"]) is bool(before)
-    assert _said(video_speech.in_window(vault, VIDEO, 2_700.0, 3_600.0))[-1] == (2_700.0, "The end.")
+    assert video_speech.in_window(vault, VIDEO, 2_700.0, 3_600.0)["spoken"][-1] == {"timestamp_sec": 2_700.0, "text": "The end."}
 
 
 def test_the_first_line_of_a_window_comes_whole_when_it_fits_a_read(vault: Path) -> None:
     """Defect: beside the earlier line it did not fit, and the read lost every word."""
-    long = "w" + " word" * 6_530
+    long = "w" + " word" * 6_540  # fits, and leaves no room for the next line
     _saved(vault, f"[0:00] {'early ' * 80}\n[1:00] {long}\n[2:00] The end.")
     reply = video_speech.in_window(vault, VIDEO, 60.0, 180.0)
     assert _said(reply)[1:] == [(60.0, long)] and reply["spoken_next_sec"] == 120.0
