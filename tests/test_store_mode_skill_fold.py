@@ -220,8 +220,9 @@ def test_an_imported_skill_is_offered_on_the_next_recall(served):
 def test_a_fold_that_fails_lands_on_the_derivation_retry(served, monkeypatch):
     """Contention during schema preparation keeps the intent queued for retry."""
     root, writer = served
-    monkeypatch.setattr(cc, "NAMED_FOLD_BUSY_MS", 0)
-    with closing(sqlite3.connect(cc.sidecar_path(root))) as locked, locked:
+    # No wait for this lock alone: the retry below waits as usual for a background fold that writes at that moment.
+    with (monkeypatch.context() as at_once, closing(sqlite3.connect(cc.sidecar_path(root))) as locked, locked):
+        at_once.setattr(cc, "NAMED_FOLD_BUSY_MS", 0)
         locked.execute("DROP INDEX entries_stance")
         locked.execute("BEGIN IMMEDIATE")
         _create_skill(root, writer)
