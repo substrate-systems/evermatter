@@ -147,6 +147,21 @@ def test_every_start_prints_the_whole_profile_from_one_request_that_names_only_t
     assert 0 <= int(row["ready_ms"]) < 5000
 
 
+def test_a_start_with_profiles_switched_off_still_says_that_the_access_file_cannot_be_read(monkeypatch, capsys) -> None:
+    _service(monkeypatch, packet=_packet(), profile={"state": "off", "access_warning": "the access file could not be read"})
+
+    assert _profile_start(monkeypatch, capsys) == "- access rules: the access file could not be read\n"
+    assert "the access file could not be read" not in _prompt(monkeypatch, capsys)
+
+
+def test_a_long_warning_leaves_the_profile_its_room(monkeypatch, capsys) -> None:
+    _service(monkeypatch, profile={**_reply(), "access_warning": "a rule is wrong " * 9000})
+
+    text = _profile_start(monkeypatch, capsys)
+
+    assert len(text) <= hook.HOOK_CONTEXT_MAX_CHARS and all(goal in text for goal in GOALS)
+
+
 @pytest.mark.parametrize("reply", [{"state": "none", "profiles": []}, {"state": "unavailable", "profiles": []}, None])
 def test_a_start_says_that_the_access_file_cannot_be_read(monkeypatch, capsys, reply) -> None:
     # Failure caught: the start said that no profile was found, and nobody learned that the access rules were not in force.
@@ -430,6 +445,9 @@ def test_an_old_start_and_a_helper_get_no_late_profile(monkeypatch, capsys) -> N
     event = {"session_id": SESSION, "cwd": "/tmp"}
 
     assert hook._owed_session_profile({**event, "agent_id": "a1"}, 9000) == ""
+    with monkeypatch.context() as switched_off:
+        switched_off.setenv("EVERMATTER_RETRIEVE_NUDGE_DISABLE", "1")
+        assert hook._owed_session_profile(event, 9000) == ""
     monkeypatch.setattr(hook, "_OWED_PROFILE_MAX_AGE_SECONDS", -1.0)
     assert hook._owed_session_profile(event, 9000) == ""
 

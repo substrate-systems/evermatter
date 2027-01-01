@@ -48,7 +48,7 @@ from . import (
     working_set_currency,
 )
 from .cli_ops import OpError, find_or_create_note_steps, target_unavailable
-from .governance import egress
+from .governance import egress, scrubber
 from .kbdir import managed_form
 from .mutation_timings import MutationTimings, write_timings_enabled
 from .vault_store import mode as store_mode
@@ -475,6 +475,7 @@ def observe_memory(
                 existing_anchors,
                 historical_names=historical_names,
                 by_view=egress.stored_values_by_view(vault_root),
+                vault_root=vault_root,
             )
             if span is not None
             else _resolved_claim(
@@ -1758,7 +1759,7 @@ def _said_by(claim: _ClaimText, text: str) -> bool:
 def _span_claim_target(
     body: str, span: str, document: Any, existing_anchors: set[str | None],
     *, historical_names: unit_anchors.NameReservations | None = None,
-    by_view: Callable[[list[Any]], list[Any]] | None = None,
+    by_view: Callable[[list[Any]], list[Any]] | None = None, vault_root: Path | None = None,
 ) -> _ResolvedClaim:
     """The claim an exact span names: a unit it sits in, or the list item it converts.
 
@@ -1789,8 +1790,11 @@ def _span_claim_target(
         # A hand-written anchor can hold a space, so it arrives here as a text.
         named = document.resolve_fragment(span.strip()).unit
         matches = [_ClaimText(span, None, named)] if named is not None else []
-    if not matches and by_view is None and span.strip() and span.strip() in body:
-        # Only a caller that reads the whole note is told that the text stands there.
+    if (
+        not matches and vault_root is not None and span.strip() and span.strip() in body
+        # Only a caller that reads this text in the note is told that it stands there: a masked value is not confirmed.
+        and not egress.caller_restricted(vault_root) and span.strip() in scrubber.scrub_text(body)[0]
+    ):
         raise ObserveMemoryError(
             "SUPERSEDE_TARGET_NOT_A_CLAIM",
             "this text stands in a part of the note that is no line of its own, such as a paragraph, a heading, a code "

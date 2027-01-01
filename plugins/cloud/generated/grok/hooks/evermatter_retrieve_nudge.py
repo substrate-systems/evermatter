@@ -2764,6 +2764,8 @@ def _owed_session_profile(data: object, max_chars: int) -> str:
     try:
         if not isinstance(data, dict) or data.get("agent_id") is not None or _inject_mode() != _MCP_MODE:
             return ""
+        if os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE"):
+            return ""
         session_id = str(data.get("session_id") or data.get("sessionId") or "")
         if not session_id or not (kept := _read_activation_value(_printed_profiles_path(session_id))):
             return ""
@@ -6601,6 +6603,10 @@ def _fetch_session_profile(data: dict, deadline: float, held: dict) -> tuple[int
     return status, reply if isinstance(reply, dict) else None, time.monotonic()
 
 
+#: The service's warning about the access file is one or two sentences; a longer one is cut, so the profile keeps its room.
+_ACCESS_WARNING_MAX_CHARS = 800
+
+
 class _AskedProfile(NamedTuple):
     """One answered, late or failed request for the session's profile."""
 
@@ -6634,12 +6640,12 @@ def _ask_session_profile(data: dict, started: float, budget: float, max_chars: i
     if ended == "answered":
         outcome = "no_path" if status == 404 else "failed"
         if reply is not None:
+            # Without it, a start would say "no profile" while the owner's access file cannot be read.
+            warning = _cut_at_word(" ".join(str(reply.get("access_warning") or "").split()), _ACCESS_WARNING_MAX_CHARS)
+            above = f"- access rules: {warning}\n" if warning else ""
             if reply.get("state") == "off":
-                return None
+                return _AskedProfile(above, "off", {}, [], ready_ms, True) if warning else None
             try:
-                # Without it, a start would say "no profile" while the owner's access file cannot be read.
-                warning = " ".join(str(reply.get("access_warning") or "").split())
-                above = f"- access rules: {warning}\n" if warning else ""
                 text, outcome, counts, domains = _format_session_profile(reply, max_chars - _client_size(above))
                 text, warned = above + text, bool(warning)
             except Exception:  # noqa: BLE001 - a malformed reply prints nothing

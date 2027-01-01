@@ -535,6 +535,17 @@ def test_a_text_that_is_no_line_of_its_own_says_where_it_stands(tmp_path: Path, 
     assert page.read_bytes() == before
 
 
+def test_a_guessed_part_of_a_masked_value_gets_the_same_answer_as_a_wrong_one(tmp_path: Path) -> None:
+    """Defect: "this text stands in the note" confirmed the start of a key that a read of the page masks."""
+    page = _compact_entity_page(tmp_path)
+    key = "ghp_" + "Ab3dE6gH9k" * 4
+    page.write_text(page.read_text(encoding="utf-8") + f"\nThe shop's key is {key} for now.\n", encoding="utf-8")
+
+    for guess in (f"The shop's key is {key[:12]}", f"The shop's key is {key[:11]}z"):
+        with pytest.raises(ValueError, match="SUPERSEDE_TARGET_NOT_FOUND"):
+            _corrections(tmp_path, (guess, "The shop has no key."))
+
+
 @pytest.mark.parametrize("line", ["Discontinued.", "Closed", "月曜日は休みです。"])
 def test_a_line_without_a_space_is_found_by_its_text(tmp_path: Path, line: str) -> None:
     """Defect: a value without a space was only read as a unit id."""
