@@ -367,13 +367,13 @@ def answers(root: Path, purpose: str | None = None) -> Callable[[str, Any], dict
 
 
 def _due_rows(root: Path, paths: list[str], purpose: str | None) -> dict[str, Any]:
-    """The first due row of each of these pages, in the order in which they are served, and the commit they cover."""
+    """Every due row of these pages, in the order in which they are served, and the commit they cover."""
     from . import due_state, read_door_state, review_ids, review_state
     from .governance import egress
 
     held = read_door_state.due(root, paths)
     if held is None:
-        return {"covers": None, "rows": []}
+        return {"covers": None, "rows": [], "most": due_state.RELEVANT_DUE_MAX}
     payload, covers = held
     rows = due_state.served_entries(
         root, paths=frozenset(paths), recover=False, purpose=purpose, payload=payload)
@@ -381,12 +381,10 @@ def _due_rows(root: Path, paths: list[str], purpose: str | None) -> dict[str, An
         # That reader also returns nothing when it cannot read one of these. An error here says so.
         review_state.ReviewStateStore(root).load_shared()
         egress.release_walk_filter(root, purpose=purpose)
-    first: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        first.setdefault(row["path"], {
-            "path": row["path"], "ref": row["ref"], "fingerprint": row["fingerprint"], "id": review_ids.item_id(row),
-            "category": row["category"], "due_since": row["due_since"]})
-    return {"covers": covers, "rows": [*first.values()]}
+    return {"covers": covers, "rows": [
+        {"path": row["path"], "ref": row["ref"], "fingerprint": row["fingerprint"], "id": review_ids.item_id(row),
+         "category": row["category"], "due_since": row["due_since"]}
+        for row in rows], "most": due_state.RELEVANT_DUE_MAX}
 
 
 #: The rules of each part, by the part's name in the engine: the frame's ``state.recall.parts``.

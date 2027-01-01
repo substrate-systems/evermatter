@@ -100,6 +100,8 @@ pub struct Leads {
     pub evidence: Vec<(&'static str, String)>,
     /// How the words of the turn itself resolve, when the agent's focus takes their place (`intent_resolution`).
     pub intent: Option<&'static str>,
+    /// Whether the turn names more pages than are listed here.
+    pub cut: bool,
 }
 
 /// The state of the turn's own words, for the part that closes the packet.
@@ -139,7 +141,7 @@ fn slice(
     leads: impl FnOnce() -> Result<Leads, Reason>,
     mut state: impl FnMut(&Row) -> Result<Option<State>, Reason>,
 ) -> Result<Slice, Reason> {
-    let Leads { mut leads, evidence, intent } = if reserve > 0 { leads()? } else { Leads::default() };
+    let Leads { mut leads, evidence, intent, cut } = if reserve > 0 { leads()? } else { Leads::default() };
     leads.sort_by_key(|lead| lead.matched);
     let mut seen = HashSet::new();
     let rows: Vec<(Arc<Row>, &Lead)> = leads
@@ -199,6 +201,10 @@ fn slice(
     if name == "ready" && overflow > 0 {
         block.push(("overflow".to_owned(), J::Int(overflow as i64)));
         chars += length(&hidden(overflow)) + 1;
+    }
+    if name == "ready" && cut {
+        // No count, because nobody made one.
+        block.push(("more_named".to_owned(), J::Bool(true)));
     }
     for (lane, said) in &evidence {
         block.push(((*lane).to_owned(), J::str(said)));

@@ -6,7 +6,7 @@
 //! have to come from the store before Python's own core can go.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use super::super::anchors::Anchor;
 use super::super::asked::Asked;
 use super::super::parts::{Draft, Part};
+use super::super::pyjson;
 use super::super::Recall;
 use super::records::reach::{leads, text};
 use crate::json::J;
@@ -28,19 +29,16 @@ const WAIT: Duration = Duration::from_millis(150);
 const FOLLOWED: usize = 1024;
 
 /// The pages that the turn reached, each with the reference of the lead that reached it.
-#[derive(Default)]
-struct Reached {
-    /// The leads' own pages. What is due on one of them goes first.
-    leads: BTreeMap<String, String>,
-    linked: BTreeMap<String, String>,
-}
+type Reached = BTreeMap<String, String>;
 
 #[derive(Deserialize)]
 struct Answer {
     /// The commit that the due state covers. None when the door holds no whole one.
     covers: Option<Covers>,
-    /// The first row of each page, in the order in which Python serves them.
+    /// Every row of these pages, the longest overdue first.
     rows: Vec<Row>,
+    /// The most of them that one packet carries. It counts the others.
+    most: usize,
 }
 
 #[derive(Deserialize)]
@@ -57,7 +55,7 @@ struct Row {
     reference: String,
     fingerprint: J,
     id: J,
-    category: J,
+    category: String,
     due_since: J,
 }
 
@@ -70,8 +68,8 @@ pub fn admit(_asked: &Asked, _sent: Option<&Value>) -> Result<Box<dyn Part>, Rea
 
 impl Part for Due {
     fn begin(&self, recall: &Recall, draft: &mut Draft) -> Result<(), Reason> {
-        let reached = Reached::of(recall, draft);
-        let paths: Vec<&String> = reached.linked.keys().chain(reached.leads.keys()).collect();
+        let reached = reached(recall, draft);
+        let paths: Vec<&String> = reached.keys().collect();
         if paths.is_empty() {
             return Ok(());
         }
@@ -93,57 +91,89 @@ impl Part for Due {
         if !answer.covers.map_or(Ok(false), |covers| covers.reach(recall))? {
             return Err(Reason::DueStateBehind);
         }
-        let due = [&reached.leads, &reached.linked]
-            .into_iter()
-            .find_map(|pages| answer.rows.iter().find_map(|row| Some((row, pages.get(&row.path)?))));
-        let Some((row, lead)) = due else {
+        let due = || answer.rows.iter().filter_map(|row| Some((row, reached.get(&row.path)?)));
+        // The door releases the reply by the pages of its records, so a page that is only counted has one too.
+        for (row, _) in due() {
+            let revision = recall.revision(&row.path)?;
+            let (path, unit) = (row.path.clone(), row.reference.clone());
+            draft.records.push(Record { path, unit, revision, fragment: String::new(), whole: false });
+        }
+        let items: Vec<J> = due()
+            .take(answer.most)
+            .map(|(row, lead)| {
+                J::obj([
+                    ("ref", J::str(row.reference.as_str())),
+                    ("fingerprint", row.fingerprint.clone()),
+                    ("id", row.id.clone()),
+                    ("category", J::str(row.category.as_str())),
+                    ("due_since", row.due_since.clone()),
+                    ("anchor", J::str(lead.as_str())),
+                ])
+            })
+            .collect();
+        if items.is_empty() {
             return Ok(());
-        };
-        let revision = recall.revision(&row.path)?;
-        let (path, unit) = (row.path.clone(), row.reference.clone());
-        draft.records.push(Record { path, unit, revision, fragment: String::new(), whole: false });
-        let item = J::obj([
-            ("ref", J::str(row.reference.as_str())),
-            ("fingerprint", row.fingerprint.clone()),
-            ("id", row.id.clone()),
-            ("category", row.category.clone()),
-            ("due_since", row.due_since.clone()),
-            ("anchor", J::str(lead.as_str())),
-        ]);
-        draft.put("relevant_due_refs", J::Arr(vec![item]))
+        }
+        draft.put("relevant_due_refs", J::Arr(items))?;
+        match more(due().skip(answer.most).map(|(row, lead)| (lead.as_str(), row.category.as_str())))? {
+            Some(more) => draft.put("relevant_due_more", more),
+            None => Ok(()),
+        }
     }
 }
 
-impl Reached {
-    /// `due_state.relevant_material` and `_lead_neighbourhoods`: a packet in the maps mode names its leads in the turn
-    /// slice alone.
-    fn of(recall: &Recall, draft: &Draft) -> Reached {
-        let mut reached = Reached::default();
-        if draft.get("abstained") == Some(&J::Bool(true)) {
-            return reached;
+/// `due_state.more_due`: what a packet says of the due items that it does not carry.
+fn more<'r>(rows: impl Iterator<Item = (&'r str, &'r str)>) -> Result<Option<J>, Reason> {
+    let mut counts: Vec<((&str, &str), i64)> = Vec::new();
+    for key in rows {
+        match counts.iter_mut().find(|(known, _)| *known == key) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((key, 1)),
         }
-        for item in leads(draft) {
-            let resolved = [text(item, "status"), text(item, "match")].contains(&Some("resolved"));
-            let Some(lead) = text(item, "ref").filter(|lead| resolved && !lead.is_empty()) else {
-                continue;
-            };
-            let path = text(item, "path").unwrap_or_default();
-            let last = |named: &dyn Fn(&Anchor) -> bool| {
-                recall.anchors.rows.iter().rev().find(|row| named(row))
-            };
-            let row = last(&|row| row.reference.as_deref() == Some(lead))
-                .or_else(|| last(&|row| !path.is_empty() && row.path == path));
-            for page in row.into_iter().flat_map(|row| &row.neighbourhood) {
-                reached.linked.entry(page.clone()).or_insert_with(|| lead.to_owned());
-            }
-            if !path.is_empty() {
-                reached.leads.insert(path.to_owned(), lead.to_owned());
-            }
-        }
-        // A lead's own page is named for that lead, also when another lead links it.
-        reached.linked.retain(|page, _| !reached.leads.contains_key(page));
-        reached
     }
+    let total: i64 = counts.iter().map(|(_, count)| count).sum();
+    if total == 0 {
+        return Ok(None);
+    }
+    let categories: BTreeSet<&str> = counts.iter().map(|((_, category), _)| *category).collect();
+    let categories = pyjson::sorted(&J::Arr(categories.into_iter().map(J::str).collect()))?;
+    let (items, them) = if total > 1 { ("items", "them") } else { ("item", "it") };
+    let say = format!(
+        "{total} more due {items} on what this message reached: \
+         list_review_items with categories {categories} shows {them}."
+    );
+    let counts = counts.into_iter().map(|((anchor, category), count)| {
+        J::obj([("anchor", J::str(anchor)), ("category", J::str(category)), ("count", J::Int(count))])
+    });
+    Ok(Some(J::obj([("say", J::Str(say)), ("items", J::Arr(counts.collect()))])))
+}
+
+/// `due_state.relevant_material` and `_lead_neighbourhoods`: a packet in the maps mode names its leads in the turn
+/// slice alone.
+fn reached(recall: &Recall, draft: &Draft) -> Reached {
+    let (mut own, mut linked) = (Reached::new(), Reached::new());
+    if draft.get("abstained") == Some(&J::Bool(true)) {
+        return own;
+    }
+    for item in leads(draft) {
+        let resolved = [text(item, "status"), text(item, "match")].contains(&Some("resolved"));
+        let Some(lead) = text(item, "ref").filter(|lead| resolved && !lead.is_empty()) else {
+            continue;
+        };
+        let path = text(item, "path").unwrap_or_default();
+        let last = |named: &dyn Fn(&Anchor) -> bool| recall.anchors.rows.iter().rev().find(|row| named(row));
+        let row = last(&|row| row.reference.as_deref() == Some(lead))
+            .or_else(|| last(&|row| !path.is_empty() && row.path == path));
+        for page in row.into_iter().flat_map(|row| &row.neighbourhood) {
+            linked.entry(page.clone()).or_insert_with(|| lead.to_owned());
+        }
+        if !path.is_empty() {
+            own.insert(path.to_owned(), lead.to_owned());
+        }
+    }
+    // A lead's own page is named for that lead, also when another lead links it.
+    linked.extend(own);
+    linked
 }
 
 impl Covers {

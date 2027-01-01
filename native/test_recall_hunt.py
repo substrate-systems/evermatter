@@ -818,6 +818,36 @@ def test_a_turn_that_names_thirty_pages_counts_what_it_leaves_out(engine, tmp_pa
     assert reply["turn_slice"]["overflow"] == shown["overflow"]
 
 
+#: Each subject is two words that no other page says.
+SUBJECTS = ("kelvane throughput", "quillon vantry", "tarnmoor lattice", "brasken ferrule", "ostrel plinth", "wexlow gantry",
+            "moorhen spindle", "caldrin trellis", "velmar ratchet", "sorrick mullion", "dunvale capstan", "harrock bevel",
+            "pellwick sluice", "thornby gimbal")
+
+
+@ONE
+@pytest.mark.parametrize(("turn", "copies", "named", "more"), [
+    # The subjects of one list, of which one has two pages: it is listed, and the others are carried.
+    (f"Compare {SUBJECTS[0]}, {SUBJECTS[1]}, {SUBJECTS[2]} and {SUBJECTS[3]}.", {1: 2}, 5, False),
+    # More subjects than searches of their own, and more pages than one list shows.
+    (" ".join(f"What did we decide about the {one}?" for one in SUBJECTS), dict.fromkeys(range(5), 4), 12, True),
+], ids=["list", "many"])
+def test_a_turn_that_names_many_subjects_loses_none(  # noqa: F811
+        engine, tmp_path, monkeypatch, packets, coordinator_url, turn, copies, named, more):
+    """A turn names many subjects. The engine joined their words into few searches, listed the pages of the last ones only,
+    and did not say that it left any out."""
+    names = [(one, copy) for at, one in enumerate(SUBJECTS) for copy in range(copies.get(at, 1))]
+    pages = {f"Knowledge Base/Notes/Insights/paper-{at}.md": page(at, f"Paper {at}", f"The {one} changed in week {copy}.")
+             for at, (one, copy) in enumerate(names)}
+    pages |= {f"Knowledge Base/Notes/Insights/pine-{at}.md": page(100 + at, f"Pine {at}", "Resin runs down the tree.")
+              for at in range(110)}
+    packet, reply = told(engine, tmp_path, monkeypatch, packets, coordinator_url, pages, compiled_at(turn, 20_000))
+    shown = packet["turn_slice"]
+    assert len(shown["items"]) + shown.get("overflow", 0) >= named
+    assert bool(shown.get("more_named")) is more
+    assert reply["turn_slice"] == shown
+    assert reply.get("limits") == packet.get("limits")
+
+
 @ONE
 def test_a_page_without_a_date_does_not_come_before_one_with_an_odd_date(engine, tmp_path, monkeypatch, packets, coordinator_url):  # noqa: F811
     """Two pages each hold a preference; one has no `updated`, the other says `updated: soon`. To Python neither has a

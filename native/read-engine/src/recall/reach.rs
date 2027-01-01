@@ -8,6 +8,7 @@
 mod population;
 
 use std::cell::OnceCell;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -43,6 +44,9 @@ pub struct Rules {
     most_stems: usize,
     common_fraction: f64,
     common_least_pages: i64,
+    /// The larger budget, for a turn whose phrases hold more words than `most_units` (`material_term_budget`).
+    more_units: usize,
+    more_stems: usize,
     /// How many pages the anchors' lane returns.
     evidence: usize,
     fetch: usize,
@@ -50,10 +54,12 @@ pub struct Rules {
     rare_least: usize,
     least_rare: usize,
     window: usize,
+    /// How many phrases are searched each on its own.
     most_phrases: usize,
+    /// How many pages are carried, and how many are listed without being carried.
     most_pages: usize,
     least_pages: usize,
-    most_anchors: usize,
+    most_named: usize,
     /// The folders whose pages are raw material, with their end.
     raw: Vec<String>,
     navigation: Vec<String>,
@@ -300,7 +306,7 @@ struct Ask<'q> {
     /// Leave out generated lists and raw material.
     kept: bool,
     /// Ask for the turn's rarest words only, once this many of them are left.
-    bounded: Option<usize>,
+    bounded: Option<(usize, Budget)>,
 }
 
 /// The stems that a query ranks by and what a page must hold, None when no page can. `rarest` gives the words of a query
@@ -308,14 +314,14 @@ struct Ask<'q> {
 fn asked(
     ask: &Ask,
     test: impl Fn(&[Unit]) -> Test,
-    rarest: impl FnOnce(usize) -> Result<(Vec<Unit>, Vec<Unit>), Reason>,
+    rarest: impl FnOnce(usize, &Budget) -> Result<(Vec<Unit>, Vec<Unit>), Reason>,
 ) -> Result<Option<(Vec<String>, Test)>, Reason> {
     let stems: Vec<String> = ask.units.iter().flat_map(|unit| unit.stems.iter().cloned()).collect();
     if stems.is_empty() || ask.limit == 0 {
         return Ok(None);
     }
-    let Some(least) = ask.bounded else { return Ok(Some((stems, test(ask.units)))) };
-    let (kept, counted) = rarest(least)?;
+    let Some((least, budget)) = &ask.bounded else { return Ok(Some((stems, test(ask.units)))) };
+    let (kept, counted) = rarest(*least, budget)?;
     let mut seen = HashSet::new();
     let stems: Vec<String> =
         kept.into_iter().flat_map(|unit| unit.stems).filter(|stem| seen.insert(stem.clone())).collect();
@@ -359,6 +365,15 @@ pub struct Reach<'a> {
 pub struct Titled {
     pub window: Hits,
     pub named: Hits,
+    /// Whether the window ended at a page that the turn names, so that a later one may be named too.
+    pub more: bool,
+}
+
+/// What `named_uncarried` gives: the pages that the phrases name and the packet does not carry, and whether some are
+/// left out.
+pub struct Uncarried {
+    pub pages: Vec<String>,
+    pub cut: bool,
 }
 
 impl<'a> Reach<'a> {
@@ -407,7 +422,7 @@ impl<'a> Reach<'a> {
                 said(&words.join(" "))?.into_iter().flat_map(|unit| unit.stems).collect()
             }
         };
-        let ask = Ask { units: &units, limit: limit.min(paths.len()), among: Some(paths), kept: false, bounded: Some(2) };
+        let ask = Ask { units: &units, limit: limit.min(paths.len()), among: Some(paths), kept: false, bounded: Some((2, self.rules.budget())) };
         self.ranked(&ask, |units| {
             Test::Words(2, counted(units.iter().filter(|unit| unit.stems.iter().all(|stem| !dropped.contains(stem)))))
         })
@@ -479,15 +494,15 @@ impl<'a> Reach<'a> {
     fn ranked(&self, ask: &Ask, test: impl Fn(&[Unit]) -> Test) -> Result<Hits, Reason> {
         if let (Some(words), None) = (&self.words, ask.among) {
             return words.read(self.reader, self.rules, |corpus| {
-                let rarest = |least| {
+                let rarest = |least, budget: &Budget| {
                     let frequency = |stem: &str| Ok(corpus.frequency(stem) as i64);
-                    select(ask.units, &self.rules.budget(), least, frequency, || Ok(corpus.len() as i64))
+                    select(ask.units, budget, least, frequency, || Ok(corpus.len() as i64))
                 };
                 let Some((stems, test)) = asked(ask, test, rarest)? else { return Ok(Vec::new()) };
                 Ok(self.best(corpus, ask, &stems, &test))
             });
         }
-        let Some((stems, test)) = asked(ask, test, |least| self.select(ask.units, least))? else { return Ok(Vec::new()) };
+        let Some((stems, test)) = asked(ask, test, |least, budget| self.select(ask.units, budget, least))? else { return Ok(Vec::new()) };
         let mut sql = "SELECT fts.rowid, bm25(fts) FROM fts WHERE fts MATCH ?".to_owned();
         let mut values = vec![Value::Text(any(&stems))];
         if let Some(among) = ask.among {
@@ -523,21 +538,21 @@ impl<'a> Reach<'a> {
     }
 
     /// `select` over the whole scope.
-    fn select(&self, units: &[Unit], least: usize) -> Result<(Vec<Unit>, Vec<Unit>), Reason> {
+    fn select(&self, units: &[Unit], budget: &Budget, least: usize) -> Result<(Vec<Unit>, Vec<Unit>), Reason> {
         // Counted without a read of each hit's row in `pages`.
         let holding = "SELECT COUNT(*) FROM fts \
                        WHERE fts MATCH ? AND +fts.rowid NOT IN (SELECT rowid FROM pages WHERE in_kb < 1)";
         select(
             units,
-            &self.rules.budget(),
+            budget,
             least,
             |stem| self.count(holding, vec![Value::Text(any(&[stem.to_owned()]))]),
             || self.count("SELECT COUNT(*) FROM pages p WHERE p.in_kb = 1", Vec::new()),
         )
     }
 
-    /// `rare_turn_terms`: the stems that few pages in use hold, each with whether one does.
-    fn rare(&self, stems: &[String]) -> Result<Vec<(String, bool)>, Reason> {
+    /// `rare_turn_terms`: the stems that few pages in use hold, each with those pages.
+    fn rare(&self, stems: &[String]) -> Result<Vec<(String, HashSet<String>)>, Reason> {
         let cap = self.rare_cap()?;
         let limit = cap + self.rules.fetch;
         let (clause, kept) = self.kept();
@@ -571,7 +586,8 @@ impl<'a> Reach<'a> {
                 }
             }
             if held <= cap {
-                rare.push((stem.clone(), held > 0));
+                let pages = if held > 0 { carried.into_iter().collect() } else { HashSet::new() };
+                rare.push((stem.clone(), pages));
             }
         }
         Ok(rare)
@@ -636,15 +652,34 @@ impl<'a> Reach<'a> {
         let together = occurrences(&sentences, &telling, &telling, self.rules.window);
         let paired = if telling.len() >= self.rules.least_rare { together.as_slice() } else { &[] };
         let pairs: BTreeSet<Pair> = paired.iter().map(|(.., pair)| pair.clone()).collect();
-        let mut phrases = self.phrases(&sentences, paired);
-        if phrases.len() > self.rules.most_phrases {
-            phrases = vec![pairs.iter().cloned().collect()];
-        }
+        // Two words that no page holds together name nothing. So they ask nothing, and they do not join the phrases on
+        // both sides of them.
+        let holders: HashMap<&str, &HashSet<String>> = rare.iter().map(|(stem, pages)| (stem.as_str(), pages)).collect();
+        let held: Vec<Occurrence> = paired
+            .iter()
+            .filter(|(.., (one, other))| !holders[one.as_str()].is_disjoint(holders[other.as_str()]))
+            .cloned()
+            .collect();
+        let phrases = self.phrases(&sentences, &held);
+        // The budget keeps the rarest words of the query, and with more words than it holds the last phrases would not
+        // rank their pages.
+        let words: HashSet<&String> = phrases.iter().flatten().flat_map(|(one, other)| [one, other]).collect();
+        let budget = match words.len() <= self.rules.most_units {
+            true => self.rules.budget(),
+            false => Budget { most_units: self.rules.more_units, most_stems: self.rules.more_stems, ..self.rules.budget() },
+        };
         let units = said(&self.language.content(self.turn)?)?;
         let fetch = self.fetch_size()?;
+        let mut searches: Vec<(Vec<Pair>, usize)> = phrases.into_iter().map(|phrase| (phrase, fetch)).collect();
+        if searches.len() > self.rules.most_phrases {
+            // Past the runaway bound the last phrases share one search, which holds as many rows as their own would have.
+            let shared = searches.split_off(self.rules.most_phrases - 1);
+            let rows = fetch * shared.len();
+            searches.push((shared.into_iter().flat_map(|(phrase, _)| phrase).collect(), rows));
+        }
         let mut groups = Vec::new();
-        for phrase in phrases {
-            let ask = Ask { units: &units, limit: fetch, among: None, kept: true, bounded: Some(1) };
+        for (phrase, fetch) in searches {
+            let ask = Ask { units: &units, limit: fetch, among: None, kept: true, bounded: Some((1, budget)) };
             let found = self.ranked(&ask, |_| Test::Groups(phrase.iter().map(both).collect()))?;
             let full = found.len() >= fetch;
             let hits = self.current_hits(found)?;
@@ -734,7 +769,7 @@ impl<'a> Reach<'a> {
         &self,
         sentences: &[Sentence],
         stems: &[String],
-        rare: &[(String, bool)],
+        rare: &[(String, HashSet<String>)],
         strict: &BTreeSet<Pair>,
         contacts: &mut Contacts,
     ) -> Result<Vec<Hits>, Reason> {
@@ -763,8 +798,8 @@ impl<'a> Reach<'a> {
         }
         let groups = self.titled(sentences, stems, titles, &together, true, contacts)?;
         let lettered = |stem: &&String| stem.chars().any(letter);
-        let lone: Vec<&String> = rare.iter().filter(|(_, held)| *held).map(|(stem, _)| stem).filter(lettered).collect();
-        let unseen = rare.iter().filter(|(_, held)| !*held).map(|(stem, _)| stem).filter(lettered).count();
+        let lone: Vec<&String> = rare.iter().filter(|(_, held)| !held.is_empty()).map(|(stem, _)| stem).filter(lettered).collect();
+        let unseen = rare.iter().filter(|(_, held)| held.is_empty()).map(|(stem, _)| stem).filter(lettered).count();
         let words = stems.iter().filter(lettered).count();
         if groups.is_empty() && lone.len() == 1 && 2 * unseen <= words {
             return self.beside(sentences, lone[0], &current, &together, contacts);
@@ -938,9 +973,10 @@ impl<'a> Reach<'a> {
             }
         }
         if seen.len() < 2 {
-            return Ok(Titled { window: Vec::new(), named: Vec::new() });
+            return Ok(Titled { window: Vec::new(), named: Vec::new(), more: false });
         }
-        let ask = Ask { units: &units, limit: self.fetch_size()?, among: None, kept: true, bounded: Some(2) };
+        let limit = self.fetch_size()?;
+        let ask = Ask { units: &units, limit, among: None, kept: true, bounded: Some((2, self.rules.budget())) };
         let window = self.ranked(&ask, |units| Test::Words(2, counted(units)))?;
         let sentences = placed(self.turn)?;
         let mut named = Vec::new();
@@ -949,23 +985,19 @@ impl<'a> Reach<'a> {
                 named.push((path.clone(), *score));
             }
         }
-        Ok(Titled { window, named })
+        let more = window.len() >= limit && named.last() == window.last();
+        Ok(Titled { window, named, more })
     }
 
     fn names(&self, sentences: &[Sentence], title: &str) -> Result<bool, Reason> {
         names(sentences, title, self.rules.window, None)
     }
 
-    /// `named_domains`: the pages that a phrase names alone, best first, and every page that a phrase names.
-    pub fn domains(&self, groups: &[Hits], exclude: &HashSet<&str>) -> (Hits, Hits) {
+    /// `named_domains`: the pages that a phrase names alone, best first.
+    pub fn domains(&self, groups: &[Hits], exclude: &HashSet<&str>) -> Hits {
         let mut alone: BTreeMap<&str, f64> = BTreeMap::new();
-        let mut every: BTreeMap<&str, f64> = BTreeMap::new();
         for group in groups {
             let live: Vec<&(String, f64)> = group.iter().filter(|(path, _)| !exclude.contains(path.as_str())).collect();
-            for (path, score) in &live {
-                let known = every.entry(path).or_insert(*score);
-                *known = known.max(*score);
-            }
             if let [(path, score)] = live.as_slice() {
                 if *score > self.rules.least_score {
                     let known = alone.entry(path).or_insert(*score);
@@ -973,19 +1005,47 @@ impl<'a> Reach<'a> {
                 }
             }
         }
-        let best = |scores: BTreeMap<&str, f64>, most: usize| -> Hits {
-            let mut hits: Hits = scores.into_iter().map(|(path, score)| (path.to_owned(), score)).collect();
-            hits.sort_by(|one, other| other.1.total_cmp(&one.1).then_with(|| one.0.cmp(&other.0)));
-            hits.truncate(most);
-            hits
-        };
-        (best(alone, self.rules.most_pages), best(every, self.rules.most_anchors))
+        let mut hits: Hits = alone.into_iter().map(|(path, score)| (path.to_owned(), score)).collect();
+        hits.sort_by(better);
+        hits.truncate(self.rules.most_pages);
+        hits
+    }
+
+    /// `named_uncarried`: every phrase gives its best page before any phrase gives its second, so a subject with many
+    /// pages never takes the places of a subject with one.
+    pub fn uncarried(&self, groups: &[Hits], exclude: &HashSet<&str>) -> Uncarried {
+        let ranked: Vec<Hits> = groups
+            .iter()
+            .map(|group| {
+                let mut hits: Hits = group.iter().filter(|(path, _)| !exclude.contains(path.as_str())).cloned().collect();
+                hits.sort_by(better);
+                hits
+            })
+            .collect();
+        let mut pages: Vec<String> = Vec::new();
+        for turn in 0..ranked.iter().map(Vec::len).max().unwrap_or_default() {
+            let mut round: Hits = ranked.iter().filter_map(|hits| hits.get(turn)).cloned().collect();
+            round.sort_by(better);
+            for (path, _) in round {
+                if !pages.contains(&path) {
+                    pages.push(path);
+                }
+            }
+        }
+        let cut = pages.len() > self.rules.most_named;
+        pages.truncate(self.rules.most_named);
+        Uncarried { pages, cut }
     }
 
     /// How many pages a listing shows.
-    pub fn most_pages(&self) -> usize {
-        self.rules.most_pages
+    pub fn most_named(&self) -> usize {
+        self.rules.most_named
     }
+}
+
+/// The better page first, then by path.
+fn better(one: &(String, f64), other: &(String, f64)) -> Ordering {
+    other.1.total_cmp(&one.1).then_with(|| one.0.cmp(&other.0))
 }
 
 /// The first `limit` pages of the scope among `sql`'s rows that hold what `test` asks. `kept` leaves pages out.

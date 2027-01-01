@@ -844,8 +844,11 @@ def _promised(title: str, check: str = "", *, ident: str = "", links: tuple[str,
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
 def test_what_is_due_on_a_reached_page_is_pythons(vault_root, engine, tmp_path, monkeypatch, packets):  # noqa: F811
-    """Catches a due item that is named for a page that the turn did not reach, one of a linked page that hides the one of
-    the lead itself, and an answer of the worker that is late, missing or old and reads as if nothing were due."""
+    """Catches a due item that is named for a page that the turn did not reach, one that is neither told nor counted, one
+    that stands before a longer overdue one, and an answer of the worker that is late, missing or old and reads as if
+    nothing were due."""
+    # Few pages then show what a reply says of the items that it does not carry.
+    monkeypatch.setattr(due_state, "RELEVANT_DUE_MAX", 2)
     notes = "Knowledge Base/Notes/Insights"
     pages = {
         f"{PEOPLE}/Orrin Vale.md": _promised("Orrin Vale", "2025-06-01", ident=key(301), kind="entity"),
@@ -856,6 +859,7 @@ def test_what_is_due_on_a_reached_page_is_pythons(vault_root, engine, tmp_path, 
         f"{notes}/unrelated-rope.md": _promised("Unrelated rope", "2024-02-01"),
         f"{notes}/pier-rope.md": _promised("Pier rope", "2024-03-01", ident=key(303), links=("Orrin Vale", "Tessa Wren")),
         f"{notes}/mast-rope.md": _promised("Mast rope", "2024-05-01", links=("Tessa Wren", "Ulla Marsh")),
+        f"{notes}/keel-rope.md": _promised("Keel rope", "2024-07-01", links=("Tessa Wren",)),
     }
     module, seen, refused = sys.modules["test_recall_parity"], {}, {}
     engine_recall, answers = module.engine_recall, read_engine_recall_day.answers
@@ -895,13 +899,16 @@ def test_what_is_due_on_a_reached_page_is_pythons(vault_root, engine, tmp_path, 
     with request_scope(owner_principal(surface="mcp")):
         served = same_parts(vault_root, engine, tmp_path, packets, pages, turns)
     due = [[(item["due_since"], item["anchor"]) for item in packet.get("relevant_due_refs", [])] for packet in served]
-    assert [len(items) for items in due] == [1, 1, 1, 1, 0], due
     # An item's reference says nothing of its page, so its day tells which page it is of.
-    assert due[0][0][0] == "2025-06-01" and key(301) in due[0][0][1], "the lead's own item goes first"
-    assert due[1][0][0] == "2024-03-01" and "Tessa Wren" in due[1][0][1]
-    assert due[2][0][0] == "2024-05-01" and key(302) in due[2][0][1]
+    assert [[day for day, _ in items] for items in due] == [
+        ["2024-03-01", "2025-06-01"], ["2024-03-01", "2024-05-01"], ["2024-05-01"], ["2024-03-01", "2024-05-01"], []]
+    assert all(key(301) in anchor for _, anchor in due[0]) and "Tessa Wren" in due[1][0][1] and key(302) in due[2][0][1]
+    counted = [[(item["category"], item["count"]) for item in packet.get("relevant_due_more", {}).get("items", [])]
+               for packet in served]
+    assert [[count for _, count in items] for items in counted] == [[], [1], [], [1], []], counted
     # The door decides the release of a reply by the pages that its records name.
     assert f"{PEOPLE}/Orrin Vale.md" in seen[turns[0]] and f"{notes}/pier-rope.md" in seen[turns[1]]
+    assert f"{notes}/keel-rope.md" in seen[turns[1]], "a page that is only counted is released by nobody"
     assert refused == {"late": "due_rows_late", "no answer": "due_rows_late"} | dict.fromkeys(
         ("no whole due state", "a page behind", "a row behind", "another store"), "due_state_behind")
     asks = read_engine_client.probe(engine[1])["asks"]

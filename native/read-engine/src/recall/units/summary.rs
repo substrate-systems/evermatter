@@ -59,6 +59,7 @@ struct Summary {
 enum Cause {
     OutOfTime,
     DidNotFit,
+    MoreNamed,
     Unavailable,
     RulesOff,
     ProfilesUnread,
@@ -147,11 +148,18 @@ impl Summary {
         let records_missing = missing.iter().any(|entry| text(entry, "role") == RECORDS);
         let mut fired: Vec<(Cause, String)> = Vec::new();
 
+        let slice = |key: &str| truthy(block("turn_slice").and_then(|slice| slice.get(key)));
         let out_of_time = reasons.contains("task_lookup_budget");
         if out_of_time {
             fired.push((Cause::OutOfTime, self.say("_LIMIT_OUT_OF_TIME")?.to_owned()));
-        } else if reasons.contains("task_candidates_truncated") || self.no_room.iter().any(|one| reasons.contains(one.as_str())) {
+        } else if reasons.contains("task_candidates_truncated")
+            || slice("overflow")
+            || self.no_room.iter().any(|one| reasons.contains(one.as_str()))
+        {
             fired.push((Cause::DidNotFit, self.say("_LIMIT_DID_NOT_FIT")?.to_owned()));
+        }
+        if slice("more_named") {
+            fired.push((Cause::MoreNamed, self.say("_LIMIT_MORE_NAMED")?.to_owned()));
         }
 
         let (mut unread, mut rules_off, mut unlisted): (Vec<&str>, bool, bool) = (Vec::new(), false, false);

@@ -272,7 +272,7 @@ def _reach(root: Path) -> dict[str, Any]:
     from .kbdir import managed_join
     from .vocabulary import registry
 
-    budget = working_set_runtime.lexical_term_budget()
+    budget, larger = working_set_runtime.lexical_term_budget(), working_set_runtime.material_term_budget()
     basis = lifecycle_statuses.Basis(root)
     spellings = {
         text
@@ -284,6 +284,8 @@ def _reach(root: Path) -> dict[str, Any]:
         "most_stems": budget.max_stems,
         "common_fraction": budget.common_fraction,
         "common_least_pages": budget.common_min_pages,
+        "more_units": larger.max_units,
+        "more_stems": larger.max_stems,
         "evidence": commands.ACTIVATE_RETRIEVAL_LIMIT,
         "fetch": working_set.RETRIEVAL_CARRY_FETCH,
         "least_score": working_set.RETRIEVAL_CARRY_MIN_SCORE,
@@ -293,7 +295,7 @@ def _reach(root: Path) -> dict[str, Any]:
         "most_phrases": working_set.RETRIEVAL_CARRY_MAX_PHRASES,
         "most_pages": working_set.RETRIEVAL_CARRY_MAX_DOMAINS,
         "least_pages": working_set.RETRIEVAL_CARRY_MIN_PAGES,
-        "most_anchors": working_set.RETRIEVAL_NAMED_MAX,
+        "most_named": working_set.RETRIEVAL_NAMED_MAX,
         "raw": sorted(managed_join(f"{folder}/") for folder in working_set_index._RAW_MATERIAL_FOLDERS),
         "navigation": sorted(find_corpus.NAVIGATION_BASENAMES),
         "not_carried": sorted(registry.token(text) for text in spellings if not basis.classify(text).carryable),

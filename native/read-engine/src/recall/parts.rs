@@ -85,6 +85,7 @@ const PLACES: &[&str] = &[
     "upkeep",
     "records",
     "relevant_due_refs",
+    "relevant_due_more",
     "owner_page",
     "vocabulary_delta",
     "notice",

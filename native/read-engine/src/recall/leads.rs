@@ -23,7 +23,7 @@ use crate::store::Control;
 use super::anchors::{Anchor, Anchors};
 use super::band::{self, Scores};
 use super::conversation::{self, Conversation, Heard, Origins, TURN};
-use super::reach::{self, Contacts, Hits, Reach};
+use super::reach::{self, Contacts, Hits, Reach, Uncarried};
 use super::resolve::{self, candidates, places, resolve, says_title, scopes, Evidence, Lanes, Names, Status};
 use super::slice::{Leads, Match};
 use super::tokens::{name, tokens_again, tokens_of};
@@ -201,6 +201,7 @@ impl Basis<'_> {
             leads: Vec::new(),
             evidence: vec![("lexical_evidence", "available".to_owned()), ("semantic_evidence", semantic.to_owned())],
             intent: None,
+            cut: false,
         };
         let focus = self.conversation.focus(self.language)?;
         if !self.refresh {
@@ -246,20 +247,23 @@ impl Basis<'_> {
         let mut carried_nothing = false;
         // The pages that the words which name no anchor name beside those that the turn reached.
         let mut beside = Vec::new();
+        let mut uncarried = Vec::new();
         let mut contacts = Contacts::new();
         if resolution.status == "resolved" && !turn.referential {
             // Where the vector alone drew the pages in, one other page that the words name may take their place. It does
             // when the turn finds a unit on it, and which units those are is not ported.
             if resolution.yields() {
-                let (_, named) = reach.domains(&reach.groups("", &mut Contacts::new())?, &HashSet::new());
+                let named = reach.uncarried(&reach.groups("", &mut Contacts::new())?, &HashSet::new()).pages;
                 let drawn = |path: &str| resolution.anchors.iter().any(|item| item.status == Status::Resolved && item.row.path == path);
-                if let [(path, _)] = &named[..] {
+                if let [path] = &named[..] {
                     if !drawn(path) && self.may_lead(turn, reach, path, None, &[])? {
                         return Err(Reason::NotPorted);
                     }
                 }
             }
-            beside = self.beside(&resolution, reach, &mut contacts)?;
+            let named = self.beside(&resolution, reach, &mut contacts)?;
+            (beside, uncarried) = (named.0, named.1.pages);
+            leads.cut = named.1.cut;
         } else if resolution.status == "unresolved" {
             // What the turn points back at comes before the pages that its words find.
             let silent = !resolution.anchors.iter().any(|anchor| anchor.evidence.has(Evidence::WORDED));
@@ -283,7 +287,9 @@ impl Basis<'_> {
                 return Ok(leads);
             }
             let groups = reach.groups("", &mut contacts)?;
-            let (domains, named) = reach.domains(&groups, &HashSet::new());
+            let domains = reach.domains(&groups, &HashSet::new());
+            let named = reach.uncarried(&groups, &domains.iter().map(|(path, _)| path.as_str()).collect());
+            leads.cut = named.cut;
             if !domains.is_empty() {
                 self.carried(turn, reach, halves, domains, &contacts, &origins, &mut leads)?;
                 self.none_named_in(&leads)?;
@@ -291,11 +297,14 @@ impl Basis<'_> {
                 if leads.leads.is_empty() {
                     list(&resolution, &HashSet::new(), &origins, &mut leads);
                 }
+                for path in &named.pages {
+                    leads.add(path, Match::Named, Evidence::RETRIEVAL, origins.of(path, ""));
+                }
                 return Ok(leads);
             }
-            if !named.is_empty() {
+            if !named.pages.is_empty() {
                 // `_named_anchors` stand for the anchors here.
-                for (path, _) in named {
+                for path in named.pages {
                     let matched = if senses.contains(path.as_str()) { Match::Ambiguous } else { Match::Named };
                     leads.add(&path, matched, Evidence::RETRIEVAL, origins.of(&path, ""));
                 }
@@ -307,26 +316,29 @@ impl Basis<'_> {
         let listed = list(&resolution, &senses, &origins, &mut leads);
         if resolution.status != "resolved" && carried_nothing {
             let titled = reach.listing()?;
-            let named: Vec<&String> = titled
-                .named
-                .iter()
-                .map(|(path, _)| path)
-                .filter(|path| !listed.contains(path.as_str()))
-                .take(reach.most_pages())
-                .collect();
+            let mut named: Vec<&String> =
+                titled.named.iter().map(|(path, _)| path).filter(|path| !listed.contains(path.as_str())).collect();
+            leads.cut = named.len() > reach.most_named() || titled.more;
+            named.truncate(reach.most_named());
             for path in &named {
                 let matched = if senses.contains(path.as_str()) { Match::Ambiguous } else { Match::Named };
                 leads.add(path, matched, Evidence::LEXICAL_OVERLAP.and(Evidence::RETRIEVAL), origins.of(path, ""));
             }
             senses_of(&resolution, &origins, &mut leads);
             if resolution.anchors.is_empty() && named.is_empty() && !turn.content.is_empty() {
-                for path in self.related(&titled.window, reach)? {
+                let (related, cut) = self.related(&titled.window, reach)?;
+                leads.cut |= cut;
+                for path in related {
                     leads.add(&path, Match::Related, Evidence::RETRIEVAL.and(Evidence::VECTOR_BAND), TURN);
                 }
             }
             return Ok(leads);
         }
         self.carried(turn, reach, halves, beside, &contacts, &origins, &mut leads)?;
+        for path in &uncarried {
+            let matched = if senses.contains(path.as_str()) { Match::Ambiguous } else { Match::Named };
+            leads.add(path, matched, Evidence::RETRIEVAL, origins.of(path, ""));
+        }
         senses_of(&resolution, &origins, &mut leads);
         Ok(leads)
     }
@@ -475,8 +487,13 @@ impl Basis<'_> {
         Ok(used)
     }
 
-    /// `_named_beside`: the pages that the words which name no resolved anchor name.
-    fn beside(&self, resolution: &resolve::Resolution, reach: &Reach, contacts: &mut Contacts) -> Result<Hits, Reason> {
+    /// `_named_beside`: the pages that the words which name no resolved anchor name, carried and only listed.
+    fn beside(
+        &self,
+        resolution: &resolve::Resolution,
+        reach: &Reach,
+        contacts: &mut Contacts,
+    ) -> Result<(Hits, Uncarried), Reason> {
         let mut consumed: BTreeSet<&str> = BTreeSet::new();
         let mut exclude: HashSet<&str> = HashSet::new();
         for anchor in resolution.anchors.iter().filter(|anchor| anchor.status == Status::Resolved) {
@@ -486,7 +503,11 @@ impl Basis<'_> {
         }
         let consumed: Vec<&str> = consumed.into_iter().collect();
         let groups = reach.groups(&consumed.join(" "), contacts)?;
-        Ok(reach.domains(&groups, &exclude).0)
+        let carried = reach.domains(&groups, &exclude);
+        exclude.extend(carried.iter().map(|(path, _)| path.as_str()));
+        exclude.extend(resolution.anchors.iter().map(|anchor| anchor.row.path.as_str()).filter(|path| !path.is_empty()));
+        let uncarried = reach.uncarried(&groups, &exclude);
+        Ok((carried, uncarried))
     }
 
     /// `signature_evidence`: the anchors whose own words lie nearer to the turn than chance brings them.
@@ -539,20 +560,21 @@ impl Basis<'_> {
         })
     }
 
-    /// `related_pages`: the pages of the window whose text lies nearer to the turn than chance brings a row.
-    fn related(&self, window: &[(String, f64)], reach: &Reach) -> Result<Vec<String>, Reason> {
+    /// `related_pages`: the pages of the window whose text lies nearer to the turn than chance brings a row, and whether
+    /// some are left out.
+    fn related(&self, window: &[(String, f64)], reach: &Reach) -> Result<(Vec<String>, bool), Reason> {
         // The worker reads the pages with the vector that the anchors' reading made, and makes none for them.
         let Some(meaning) = self.meaning.filter(|meaning| meaning.encoded()) else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), false));
         };
         if window.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), false));
         }
         let control = self.reader.control;
         let mut read = |at: usize| meaning.exact(at, control);
         let mut scores = Scores { rough: meaning.scores()?, loose: f64::from(ROUNDING), exact: &mut read };
         let Some(cleared) = self.rules.band.cleared(&mut scores)? else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), false));
         };
         // Each page by its best row.
         let mut pages: BTreeMap<usize, f32> = BTreeMap::new();
@@ -567,7 +589,7 @@ impl Basis<'_> {
         best.sort_by(|one, other| other.1.total_cmp(&one.1).then(one.0.cmp(&other.0)));
         let mut listed: Vec<(usize, f32)> = Vec::new();
         for page in best {
-            if listed.len() > reach.most_pages() {
+            if listed.len() > reach.most_named() {
                 break;
             }
             if reach.current(&window[page.0].0)? {
@@ -578,8 +600,9 @@ impl Basis<'_> {
         if listed.windows(2).any(|pair| pair[0].1 - pair[1].1 <= 2.0 * NEAR) {
             return Err(Reason::VectorLane);
         }
-        listed.truncate(reach.most_pages());
-        Ok(listed.into_iter().map(|(rank, _)| window[rank].0.clone()).collect())
+        let cut = listed.len() > reach.most_named();
+        listed.truncate(reach.most_named());
+        Ok((listed.into_iter().map(|(rank, _)| window[rank].0.clone()).collect(), cut))
     }
 }
 
