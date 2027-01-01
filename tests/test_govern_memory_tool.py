@@ -1745,6 +1745,29 @@ def test_undo_restores_archive_and_expires_stale_dependent_grant(vault: Path) ->
     assert status == "expired"
 
 
+def test_undo_refuses_a_named_change_that_is_not_the_latest(vault: Path) -> None:
+    """Undo takes back the latest change, so a call that names an earlier one writes nothing."""
+    from evermatter.governance import policy
+    from evermatter.governance.tool import GovernanceError, op_govern_memory
+
+    _committed_policy(vault)
+    earlier = _propose(vault, ceiling=2)
+    op_govern_memory(vault, operation="commit", principal=owner_principal(), proposal_id=earlier["proposal_id"])
+    latest = _propose(vault, ceiling=3)
+    op_govern_memory(vault, operation="commit", principal=owner_principal(), proposal_id=latest["proposal_id"])
+
+    def ceiling() -> int:
+        return next(rule for rule in policy.load(vault).rules if rule.id == RULE_ID).ceiling
+
+    with pytest.raises(GovernanceError, match="UNDO_NOT_LATEST"):
+        op_govern_memory(vault, operation="undo", principal=owner_principal(), proposal_id=earlier["proposal_id"])
+    assert ceiling() == 3
+    op_govern_memory(vault, operation="undo", principal=owner_principal(), proposal_id=latest["proposal_id"])
+    assert ceiling() == 2
+    op_govern_memory(vault, operation="undo", principal=owner_principal(), proposal_id=earlier["proposal_id"])
+    assert ceiling() == 1
+
+
 def test_orphan_marker_blocks_without_creating_a_sidecar(vault: Path) -> None:
     from evermatter.governance import policy
 

@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Protocol, TypeVar
 
 from .. import held_fs, mutation_lock, request_budget, reserved_paths, vault
 from ..collection_store import preview, runtime
+from ..governance import artifact_census
 from . import mode, ownership, read, relationship_files, relationships, write
 
 if TYPE_CHECKING:
@@ -759,10 +760,10 @@ class Projector:
                 if body is None:
                     return  # a commit changed the page meanwhile; its intent comes up next pass
                 installed = self._with_authority(
-                    lambda check: _publish(
+                    lambda check: self._placed(facts.path, _publish(
                         filesystem, facts.path, body, disk, check,
                         allocation_root=self._root if facts.intent and facts.intent.media_allocation else None,
-                    ),
+                    )),
                     after=remember_block,
                 )
             related = self._project_relation_file(filesystem, intent, artifact, report)
@@ -946,6 +947,11 @@ class Projector:
         self._hold_edit(filesystem, report, facts, store_revision=store_revision)
         return False
 
+    def _placed(self, rel: str, installed: OnDisk) -> OnDisk:
+        """Name a page's file as it appears, while the pass still holds the boundary, to the creates that look for it."""
+        artifact_census.note_placed(self._root, [rel])
+        return installed
+
     def _project_move(
         self, filesystem: held_fs.HeldFilesystem, facts: Facts, report: PassReport
     ) -> None:
@@ -1000,7 +1006,8 @@ class Projector:
             and new_disk is None
         ):
             renamed = self._with_authority(
-                lambda check: _rename(filesystem, old.path, intent.path, old_disk, check, in_place=in_place)
+                lambda check: self._placed(
+                    intent.path, _rename(filesystem, old.path, intent.path, old_disk, check, in_place=in_place))
             )
             self._with_authority(
                 lambda check: _move_parts(filesystem, old.path, intent.path, check)
@@ -1954,6 +1961,7 @@ def _publish(
     allocation_root: Path | None = None,
     sha256: str | None = None,
     rename_new: bool = False,
+    permissions: int | None = None,
     after_install: Callable[[held_fs.StableIdentity], None] | None = None,
 ) -> OnDisk:
     """Write ``body`` to a new file, or replace ``existing`` only while it is still that exact file.
@@ -1962,6 +1970,7 @@ def _publish(
     rename and makes the temporary durable before it. A create-only install uses a hard link or,
     with ``rename_new``, a no-replace rename. This flushes the file's folder
     after the install, and the folder above each folder that it made, before it returns.
+    A new file takes ``permissions``, or the held filesystem's default mode.
 
     ``check`` runs after the bytes are staged, at the publication's last hook before it installs
     them: ``validate_existing`` before a replacement, ``before_install`` before a create-only install.
@@ -1991,7 +2000,7 @@ def _publish(
                         expected_sha256=None if existing is None else existing.sha256,
                         rename_new=rename_new,
                         validate_existing=None if existing is None else (lambda _held: check()),
-                        prepare=None if existing is None else _keep_permissions(existing.permissions),
+                        prepare=_keep_permissions(permissions if existing is None else existing.permissions),
                         before_install=check if existing is None else None,
                     )
             except OpError as refused:
@@ -2109,15 +2118,20 @@ def move_into_custody(vault_root: Path, rel: str, custody: str) -> None:
     Nothing is copied and then removed, so no write is lost: a write through a descriptor that was
     open before the move lands in the moved file.
     """
+    with held_fs.acquire(anchor(Path(vault_root))).require() as filesystem:
+        take_into_custody(filesystem, rel, custody)
+
+
+def take_into_custody(filesystem: held_fs.HeldFilesystem, rel: str, custody: str) -> None:
+    """``move_into_custody`` for a caller that moves many files and holds the vault's filesystem."""
     old_folder, old_leaf = _split(rel)
     new_folder, new_leaf = _split(custody)
-    with held_fs.acquire(anchor(Path(vault_root))).require() as filesystem:
-        with _parent(filesystem, old_folder, access="mutate").require() as old_parent:
-            with filesystem.file(old_parent, old_leaf, access="mutate").require() as file:
-                opened, created = _open_creating(filesystem, new_folder)
-                with opened.require() as new_parent:
-                    _retrying(lambda: filesystem.rename(file, new_parent, new_leaf, replace=False))
-                    _flush_above(filesystem, created)
+    with _parent(filesystem, old_folder, access="mutate").require() as old_parent:
+        with filesystem.file(old_parent, old_leaf, access="mutate").require() as file:
+            opened, created = _open_creating(filesystem, new_folder)
+            with opened.require() as new_parent:
+                _retrying(lambda: filesystem.rename(file, new_parent, new_leaf, replace=False))
+                _flush_above(filesystem, created)
 
 
 def _move_parts(

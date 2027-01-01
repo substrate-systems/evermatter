@@ -33,6 +33,7 @@ from .. import (
     document_containers,
     find_corpus,
     held_fs,
+    kbdir,
     layout,
     memory_refs,
     note_types,
@@ -53,9 +54,9 @@ _ASSIGNMENT_UNSET = object()
 #: The frontmatter fields `markdown_subject` reads, through `ParsedPage`
 #: and `find_corpus.all_projects`. A stored summary keeps these for membership.
 FRONTMATTER_INPUTS = ("type", "project", "projects", "tags", "classes", *memory_refs.IDENTITY_KEYS)  # nosemgrep: ep-word-set -- the closed frontmatter fields this kernel reads
-#: What a memoized answer depends on besides the page: the policy and, in `root`, the areas that its
-#: path selectors are read with. The first part of every memo key below.
-_SelectorKey = tuple[str, "layout.Areas | None"]
+#: What a memoized answer depends on besides the page: the policy and, in `root`, the areas that its path selectors are
+#: read with and the folder that the vault was moved out of. The first part of every memo key below.
+_SelectorKey = tuple[str, "layout.Areas | None", str]
 #: The last part of a `_MEMO` and `_SNAPSHOT_MEMO` key is the page's effective classes, which move without a byte change.
 _MEMO: OrderedDict[
     tuple[_SelectorKey, str, int, int, bool, str, frozenset[str] | None, tuple[str, ...] | None], frozenset[str]
@@ -69,8 +70,8 @@ _PATH_MEMO: OrderedDict[
 
 
 def _selector_key(policy: Policy) -> _SelectorKey:
-    """The policy's fingerprint with the areas its path selectors are read with, which move without a policy edit."""
-    return policy.fingerprint, layout.selector_areas()
+    """The policy's fingerprint with what its path selectors are read with, which moves without a policy edit."""
+    return policy.fingerprint, layout.selector_areas(), kbdir.bound().former
 
 
 class MembershipUnresolved(Exception):
@@ -142,17 +143,25 @@ def _kb_relative(rel_path: str) -> str:
     return _relative_to_kb(rel_path)
 
 
-def _relative_to_kb(rel_path: str, translated_for: layout.Layout | None = None) -> str:
+def _relative_to_kb(rel_path: str, reading: layout.Reading | None = None) -> str:
     rel = rel_path.replace("\\", "/").strip("/")
-    below = managed_split_parts(rel.split("/"), key=str.casefold, layout=translated_for)
+    below = managed_split_parts(rel.split("/"), key=str.casefold, layout=_layout_of(reading))
     return rel if below is None else "/".join(below)
 
 
-def _matches_paths(patterns: tuple[str, ...], rel_path: str, translated_for: layout.Layout | None = None) -> bool:
-    if translated_for is None:
-        patterns = layout.read_selectors(patterns)
-    kb_rel = _relative_to_kb(rel_path, translated_for)
-    return any(fnmatch.fnmatchcase(rel_path, p) or fnmatch.fnmatchcase(kb_rel, p) for p in patterns)
+def _layout_of(reading: layout.Reading | None) -> layout.Layout | None:
+    return None if reading is None else reading.layout
+
+
+def _matches_paths(patterns: tuple[str, ...], rel_path: str, reading: layout.Reading | None = None) -> bool:
+    return _globs_match(layout.read_selectors(patterns, reading), rel_path, reading)
+
+
+def _globs_match(read: tuple[str, ...], rel_path: str, reading: layout.Reading | None) -> bool:
+    if not read:
+        return False
+    kb_rel = _relative_to_kb(rel_path, reading)
+    return any(fnmatch.fnmatchcase(rel_path, p) or fnmatch.fnmatchcase(kb_rel, p) for p in read)
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,39 +288,54 @@ def prefetch_classes(vault_root: Path | None, rel_paths: Iterable[str], policy: 
 
 @lru_cache(maxsize=128)
 def _normalized_refs(
-    values: tuple[str, ...], dirname: str, translated_for: layout.Layout | None = None,
+    values: tuple[str, ...], dirname: str, reading: layout.Reading | None = None,
 ) -> frozenset[str]:
     # `dirname` is unused in the body; it keys the cache, so a renamed root normalizes afresh.
     # Cache only configured selector data; current subject and authorization decisions stay fresh.
     normalized: set[str] = set()
     for v in values:
         normalized.add(v)
-        normalized.add(_relative_to_kb(v, translated_for))
+        normalized.add(_relative_to_kb(v, reading))
     return frozenset(normalized)
 
 
-def _matches_refs(values: tuple[str, ...], rel_path: str, translated_for: layout.Layout | None = None) -> bool:
-    if not values:
+def _matches_refs(values: tuple[str, ...], rel_path: str, reading: layout.Reading | None = None) -> bool:
+    return bool(values) and _refs_match(layout.read_selectors(values, reading), rel_path, reading)
+
+
+def _refs_match(read: tuple[str, ...], rel_path: str, reading: layout.Reading | None) -> bool:
+    if not read:
         return False
-    dirname = managed_root_rel(layout=translated_for)
-    kb_rel = _relative_to_kb(rel_path, translated_for)
-    authored = layout.read_selectors(values) if translated_for is None else values
-    normalized = _normalized_refs(authored, dirname, translated_for)
-    return rel_path in normalized or kb_rel in normalized
+    normalized = _normalized_refs(read, managed_root_rel(layout=_layout_of(reading)), reading)
+    return rel_path in normalized or _relative_to_kb(rel_path, reading) in normalized
 
 
 def path_selector_matches(
-    patterns: tuple[str, ...], rel_path: str, translated_for: layout.Layout | None = None,
+    patterns: tuple[str, ...], rel_path: str, reading: layout.Reading | None = None,
 ) -> bool:
     """Whether a `paths` or `exclude_paths` value in `patterns` selects `rel_path`, by the rule that scope membership applies."""
-    return _matches_paths(patterns, rel_path, translated_for)
+    return _matches_paths(patterns, rel_path, reading)
 
 
 def ref_selector_matches(
-    values: tuple[str, ...], rel_path: str, translated_for: layout.Layout | None = None,
+    values: tuple[str, ...], rel_path: str, reading: layout.Reading | None = None,
 ) -> bool:
     """Whether a path form in a `refs` or `exclude_refs` value list names `rel_path`, by the rule that scope membership applies."""
-    return _matches_refs(values, rel_path, translated_for)
+    return _matches_refs(values, rel_path, reading)
+
+
+def other_path_matches(
+    patterns: tuple[str, ...], rel_path: str, reading: layout.Reading | None = None,
+) -> bool:
+    """Whether a `paths` or `exclude_paths` value in `patterns` selects `rel_path` at the place that its reading leaves out (`layout.other_places`)."""
+    return _globs_match(layout.other_places(patterns, reading), rel_path, reading)
+
+
+def other_ref_matches(
+    values: tuple[str, ...], rel_path: str, reading: layout.Reading | None = None,
+) -> bool:
+    """Whether a path form in a `refs` or `exclude_refs` value list names `rel_path` at the place that its reading leaves out."""
+    return _refs_match(layout.other_places(values, reading), rel_path, reading)
 
 
 def _glob_below(pattern: str, folder: str) -> bool | None:
@@ -352,39 +376,41 @@ def ref_selector_below(values: tuple[str, ...], folder: str) -> bool | None:
     return None if any(value.startswith(form) for value in named for form in forms) else False
 
 
-def _scope_matches(scope: Scope, subject: MetadataSubject, translated_for: layout.Layout | None = None) -> bool:
+def _named(values: tuple[str, ...], candidates: tuple[str, ...]) -> bool:
+    return any(value.lower() in candidates for value in values)
+
+
+def _refs_name(values: tuple[str, ...], subject: MetadataSubject, reading: layout.Reading | None) -> bool:
+    # A policy may name a subject's reference in either scheme.
+    return bool(values) and (_matches_refs(values, subject.path, reading) or not {
+        context_refs.stored(value) for value in values
+    }.isdisjoint(map(context_refs.stored, subject.refs)))
+
+
+def _scope_matches(scope: Scope, subject: MetadataSubject, reading: layout.Reading | None = None) -> bool:
     if scope.sensitivity:
         # A class scope holds no other selector (`policy._sensitivity_keys`).
         return scope.id in class_scopes_of(scope, subject.sensitivity)
-
-    def semantic(values, candidates):
-        return any(value.lower() in candidates for value in values)
-
-    def refs(values):
-        # A policy may name a subject's reference in either scheme.
-        return bool(values) and (_matches_refs(values, subject.path, translated_for) or not {
-            context_refs.stored(value) for value in values
-        }.isdisjoint(map(context_refs.stored, subject.refs)))
-
     positive = (
-        _matches_paths(scope.paths, subject.path, translated_for)
-        or semantic(scope.projects, subject.projects)
-        or semantic(scope.tags, subject.tags)
-        or semantic(scope.types, subject.types)
-        or semantic(scope.classes, subject.classes)
-        or refs(scope.refs)
+        _matches_paths(scope.paths, subject.path, reading)
+        or _named(scope.projects, subject.projects)
+        or _named(scope.tags, subject.tags)
+        or _named(scope.types, subject.types)
+        or _named(scope.classes, subject.classes)
+        or _refs_name(scope.refs, subject, reading)
     )
-    if not positive:
-        return False
-    excluded = (
-        _matches_paths(scope.exclude_paths, subject.path, translated_for)
-        or semantic(scope.exclude_projects, subject.projects)
-        or semantic(scope.exclude_tags, subject.tags)
-        or semantic(scope.exclude_types, subject.types)
-        or semantic(scope.exclude_classes, subject.classes)
-        or refs(scope.exclude_refs)
+    return positive and not _excluded(scope, subject, reading)
+
+
+def _excluded(scope: Scope, subject: MetadataSubject, reading: layout.Reading | None = None) -> bool:
+    return (
+        _matches_paths(scope.exclude_paths, subject.path, reading)
+        or _named(scope.exclude_projects, subject.projects)
+        or _named(scope.exclude_tags, subject.tags)
+        or _named(scope.exclude_types, subject.types)
+        or _named(scope.exclude_classes, subject.classes)
+        or _refs_name(scope.exclude_refs, subject, reading)
     )
-    return not excluded
 
 
 def class_scopes_of(scope: Scope, classes: tuple[str, ...] | None) -> frozenset[str]:
@@ -395,10 +421,50 @@ def class_scopes_of(scope: Scope, classes: tuple[str, ...] | None) -> frozenset[
 
 
 def evaluate_metadata_selectors(
-    subject: MetadataSubject, policy: Policy, translated_for: layout.Layout | None = None,
+    subject: MetadataSubject, policy: Policy, reading: layout.Reading | None = None,
 ) -> frozenset[str]:
     """The scopes whose selectors match `subject`; the residual scope selects nothing here."""
-    return frozenset(key for key, scope in policy.scopes.items() if _scope_matches(scope, subject, translated_for))
+    return _read_scopes(subject, policy, reading) | _other_place_scopes(
+        policy, subject.path, lambda scope: _excluded(scope, subject, reading), reading)
+
+
+def _read_scopes(
+    subject: MetadataSubject, policy: Policy, reading: layout.Reading | None = None,
+) -> frozenset[str]:
+    """The scopes that select `subject` with each path value read at its one place of now (`layout.read_selectors`)."""
+    return frozenset(key for key, scope in policy.scopes.items() if _scope_matches(scope, subject, reading))
+
+
+def _other_place_scopes(
+    policy: Policy, rel_path: str, excluded: Callable[[Scope], bool], reading: layout.Reading | None = None,
+) -> frozenset[str]:
+    """The scopes whose `paths` or `refs` hold `rel_path` at a place that `_read_scopes` does not read.
+
+    That is the other place of a value `Notes/<X>/...` (`layout.other_places`) and, for a page that stayed in the folder
+    that the vault was moved out of, each place that its old path names (`layout.former_places`). A caller adds them to a
+    set that is complete without them. So the residual scope and every scope of the page stay, and one more can only
+    lower its level. An exclude that names the other place too keeps the page out of the addition, so a page that such a
+    scope lets out stays out when a registry changes. For a page in the former folder, an exclude is read against the
+    path of now alone, which can only keep more of them in. A scope that serves a read view admits what is in it, so it keeps
+    its one place.
+    """
+    if not policy.scopes or layout.reading_areas(reading) is None:
+        return frozenset()
+    former = layout.former_places(rel_path) if reading is None else ()
+
+    def holds(scope: Scope) -> bool:
+        return (
+            other_path_matches(scope.paths, rel_path, reading) or other_ref_matches(scope.refs, rel_path, reading)
+            or any(_path_ref_matches(scope, place) or other_path_matches(scope.paths, place)
+                   or other_ref_matches(scope.refs, place) for place in former)
+        )
+
+    return frozenset(
+        key for key, scope in policy.scopes.items()
+        if (scope.paths or scope.refs) and scope.serves_view is None and holds(scope) and not excluded(scope)
+        and not other_path_matches(scope.exclude_paths, rel_path, reading)
+        and not other_ref_matches(scope.exclude_refs, rel_path, reading)
+    )
 
 
 def _complete(
@@ -422,18 +488,19 @@ def _complete(
 
 def evaluate_metadata(subject: MetadataSubject, policy: Policy) -> frozenset[str]:
     """An item's membership from established identity metadata, including residual completion."""
-    return _complete(policy, evaluate_metadata_selectors(subject, policy))
+    return _complete(policy, _read_scopes(subject, policy)) | _other_place_scopes(
+        policy, subject.path, lambda scope: _excluded(scope, subject))
 
 
-def _path_ref_excludes(scope: Scope, rel_path: str, translated_for: layout.Layout | None = None) -> bool:
+def _path_ref_excludes(scope: Scope, rel_path: str, reading: layout.Reading | None = None) -> bool:
     return (
-        bool(scope.exclude_paths) and _matches_paths(scope.exclude_paths, rel_path, translated_for)
-    ) or (bool(scope.exclude_refs) and _matches_refs(scope.exclude_refs, rel_path, translated_for))
+        bool(scope.exclude_paths) and _matches_paths(scope.exclude_paths, rel_path, reading)
+    ) or (bool(scope.exclude_refs) and _matches_refs(scope.exclude_refs, rel_path, reading))
 
 
-def _path_ref_matches(scope: Scope, rel_path: str, translated_for: layout.Layout | None = None) -> bool:
-    return (bool(scope.paths) and _matches_paths(scope.paths, rel_path, translated_for)) or (
-        bool(scope.refs) and _matches_refs(scope.refs, rel_path, translated_for)
+def _path_ref_matches(scope: Scope, rel_path: str, reading: layout.Reading | None = None) -> bool:
+    return (bool(scope.paths) and _matches_paths(scope.paths, rel_path, reading)) or (
+        bool(scope.refs) and _matches_refs(scope.refs, rel_path, reading)
     )
 
 
@@ -526,24 +593,29 @@ def markdown_subject(page: ParsedPage) -> MarkdownSubject:
 def evaluate_subject(
     root: Path | None, subject: MarkdownSubject, policy: Policy,
     assigned: frozenset[str] | None | object = _ASSIGNMENT_UNSET,
-    *, translated_for: layout.Layout | None = None, public_storage: bool | None = None,
+    *, reading: layout.Reading | None = None, public_storage: bool | None = None,
 ) -> frozenset[str]:
-    """The page's scopes. A planner can supply a policy already translated for another layout."""
-    if translated_for is None:
+    """The page's scopes. A planner supplies the `reading` of a layout that the vault does not have now."""
+    if reading is None:
         # Before the empty policy: a batch of stored pages then sends this page to the chain that asks who reads it.
         _require_current_place(subject.path)
     if policy.empty or not policy.scopes:
         return frozenset()
     if assigned is _ASSIGNMENT_UNSET:
         assigned = _registry_assignment(root, subject.path, policy)
-    matched = _evaluate_markdown_scopes(subject, policy, translated_for) | (assigned or frozenset())
+    matched = _evaluate_markdown_scopes(subject, policy, reading) | (assigned or frozenset())
+    # Malformed frontmatter excludes by path alone, as `_evaluate_markdown_scopes` reads it.
+    other = _other_place_scopes(
+        policy, subject.path,
+        lambda scope: _excluded(scope, subject, reading) if subject.frontmatter_valid
+        else _path_ref_excludes(scope, subject.path, reading), reading)
     if policy.residual_scope_id is None or matched - policy.class_scope_ids:
-        return matched
+        return matched | other
     return _complete(
         policy, matched,
         classified=(assigned is not None or public_storage) if public_storage is not None else
         _classified_by_registry(root, subject.path, assigned, policy),
-    )
+    ) | other
 
 
 def subject_inputs(root: Path, policy: Policy) -> tuple:
@@ -551,7 +623,8 @@ def subject_inputs(root: Path, policy: Policy) -> tuple:
 
     The page-admission scope-set memo keys on this tuple: an input that `evaluate_subject` gains goes here.
     The policy's scopes follow its fingerprint; registry assignment follows the connector requirement,
-    the managed root folder name and the root; a path selector follows the areas it is read with.
+    the managed root folder name and the root; a path selector follows the areas it is read with, and a page that a
+    move left behind follows the folder that the vault was moved out of.
     """
     from . import connector_boundary  # imports this module, so it loads on use
 
@@ -559,7 +632,7 @@ def subject_inputs(root: Path, policy: Policy) -> tuple:
     inputs = (str(root), policy.fingerprint, managed_root_rel(), hashlib.sha256(requirement.encode()).hexdigest(),
               layout.selector_areas())
     # Only a vault that moved has a former folder, so no other vault derives its rows again.
-    return (*inputs, former) if (former := layout.former_folder()) else inputs
+    return (*inputs, former) if (former := kbdir.bound().former) else inputs
 
 
 def _page_membership(
@@ -574,8 +647,9 @@ def _page_membership(
 
 
 def _evaluate_markdown_scopes(
-    subject: MarkdownSubject, policy: Policy, translated_for: layout.Layout | None = None,
+    subject: MarkdownSubject, policy: Policy, reading: layout.Reading | None = None,
 ) -> frozenset[str]:
+    """`_read_scopes` of a page, whose metadata can be malformed. A page's registry instance follows this set alone."""
     # Before any other reason, so that the order of the scopes never decides whether the caller learns that the
     # classes are unproven.
     of_class = class_scopes(policy, subject.sensitivity)
@@ -587,16 +661,16 @@ def _evaluate_markdown_scopes(
             # Only identity selectors require valid identity; legacy IDs must
             # not block unrelated path or metadata membership.
             raise MembershipUnresolved("malformed governed identity leaves membership unresolved")
-        return evaluate_metadata_selectors(subject, policy, translated_for)
+        return _read_scopes(subject, policy, reading)
 
     matched = set(of_class)
     for scope_id, scope in policy.scopes.items():
-        if scope.sensitivity or _path_ref_excludes(scope, subject.path, translated_for):
+        if scope.sensitivity or _path_ref_excludes(scope, subject.path, reading):
             continue
         if any(memory_refs.parse_memory_ref(ref) is not None
                for ref in (*scope.refs, *scope.exclude_refs)):
             raise MembershipUnresolved("malformed frontmatter leaves canonical identity unresolved")
-        if _path_ref_matches(scope, subject.path, translated_for):
+        if _path_ref_matches(scope, subject.path, reading):
             matched.add(scope_id)
             continue
         if _needs_frontmatter(scope):
@@ -626,7 +700,7 @@ def evaluate_path_selectors(
     return _complete(
         policy, matched, classified=_classified_by_registry(vault_root, rel_path, assigned, policy),
         directory=lambda: known_directory or _is_directory(vault_root, rel_path),
-    )
+    ) | _other_place_scopes(policy, rel_path, lambda scope: _path_ref_excludes(scope, rel_path))
 
 
 def prospective_scopes(
@@ -676,14 +750,14 @@ def _semantic_scope_matches(scope: Scope, companion: companions.BoundCompanion) 
 
 
 def _binary_selectors(
-    path: str, policy: Policy, assigned: frozenset[str] | None, translated_for: layout.Layout | None = None,
+    path: str, policy: Policy, assigned: frozenset[str] | None, reading: layout.Reading | None = None,
 ) -> tuple[set[str], list[tuple[str, Scope]]]:
     matched = set(assigned or ())
     undecided = []
     for scope_id, scope in policy.scopes.items():
-        if _path_ref_excludes(scope, path, translated_for):
+        if _path_ref_excludes(scope, path, reading):
             continue
-        if _path_ref_matches(scope, path, translated_for):
+        if _path_ref_matches(scope, path, reading):
             matched.add(scope_id)
         elif _needs_frontmatter(scope):
             undecided.append((scope_id, scope))
@@ -695,20 +769,22 @@ def _match_companion(undecided: list[tuple[str, Scope]], companion: companions.B
 
 
 def evaluate_binary_subject(
-    path: str, policy: Policy, *, assigned: frozenset[str] | None, translated_for: layout.Layout,
+    path: str, policy: Policy, *, assigned: frozenset[str] | None, reading: layout.Reading,
     inherited: frozenset[str], classified_registry: bool, companion: Callable[[], companions.BoundCompanion],
 ) -> frozenset[str]:
     """Evaluate a planned binary from explicit registry membership and byte-bound provenance."""
     if policy.empty or not policy.scopes:
         return frozenset()
-    matched, undecided = _binary_selectors(path, policy, assigned, translated_for)
+    matched, undecided = _binary_selectors(path, policy, assigned, reading)
     if undecided:
         try:
             matched |= _match_companion(undecided, companion())
         except companions.CompanionClassificationError as error:
             if assigned is None or error.reason != "descriptor_missing":
                 raise MembershipUnresolved(error.reason) from error
-    return _complete(policy, frozenset(matched) | inherited, classified=assigned is not None or classified_registry)
+    return _complete(
+        policy, frozenset(matched) | inherited, classified=assigned is not None or classified_registry,
+    ) | _other_place_scopes(policy, path, lambda scope: _path_ref_excludes(scope, path, reading), reading)
 
 
 def evaluate_path_only(
@@ -731,11 +807,11 @@ def evaluate_path_only(
     that no limit binds, each scope that could name the page counts instead, so a damaged page does not keep a file
     from its owner.
     """
-    outcome = _path_only_outcome(
+    outcome = _with_other_places(_path_only_outcome(
         vault_root, rel_path, policy, proposed_companion=proposed_companion, artifact_copy=artifact_copy,
         resolve_bytes=resolve_bytes, include_possible_scopes=include_possible_scopes, unproven=unproven,
         undecided_page_names_all=undecided_page_names_all,
-    )
+    ), rel_path, policy, resolve_bytes=resolve_bytes, include_possible_scopes=include_possible_scopes)
     # A writer's proposed file is new material: a label must not stop it from being kept (`connector_boundary`).
     if not policy.class_scope_ids or proposed_companion is not None:
         return outcome
@@ -765,6 +841,38 @@ def _file_class_scopes(
         return class_scopes(policy, sensitivity_lineage.file_classes(root, rel_path))
     except MembershipUnresolved:
         return unproven
+
+
+def _with_other_places(
+    outcome: MembershipOutcome, rel_path: str, policy: Policy, *, resolve_bytes: bool, include_possible_scopes: bool,
+) -> MembershipOutcome:
+    """`outcome` with the scopes that hold the item at another place (`_other_place_scopes`).
+
+    Without the item's bytes, a scope whose exclude reads metadata is only possible, as `_path_only_outcome` decides it.
+    """
+    if outcome.reason == _PLACE_UNPROVEN:
+        return outcome
+    found = _other_place_scopes(policy, rel_path, lambda scope: _path_ref_excludes(scope, rel_path)) - outcome.scope_ids
+    undecided = frozenset() if resolve_bytes else frozenset(
+        key for key in found if _exclude_needs_metadata(policy.scopes[key]))
+    if undecided and outcome.state == "classified":
+        outcome = MembershipOutcome(
+            "unresolved", outcome.scope_ids, "metadata_required",
+            possible_scope_ids=outcome.scope_ids if include_possible_scopes else None,
+        )
+    return replace(
+        outcome, scope_ids=outcome.scope_ids | (found - undecided),
+        subjects=tuple(scopes | (found - undecided) for scopes in outcome.subjects),
+        possible_scope_ids=None if outcome.possible_scope_ids is None else outcome.possible_scope_ids | found,
+    ) if found else outcome
+
+
+def _exclude_needs_metadata(scope: Scope) -> bool:
+    """Whether an exclude of `scope` reads the metadata or the identity of an item, so its path alone does not decide it."""
+    return bool(
+        scope.exclude_projects or scope.exclude_tags or scope.exclude_types or scope.exclude_classes
+        or any(memory_refs.parse_memory_ref(ref) is not None for ref in scope.exclude_refs)
+    )
 
 
 def _path_only_outcome(
@@ -869,14 +977,7 @@ def _path_only_outcome(
             )
             if not (positive or _needs_frontmatter(scope) or identity_positive):
                 continue
-            semantic_exclusion = bool(
-                scope.exclude_projects or scope.exclude_tags or scope.exclude_types
-                or scope.exclude_classes
-                or any(
-                    memory_refs.parse_memory_ref(ref) is not None for ref in scope.exclude_refs
-                )
-            )
-            if not positive or semantic_exclusion:
+            if not positive or _exclude_needs_metadata(scope):
                 missing_metadata = True
                 if possible is not None:
                     possible.add(scope_id)
@@ -1047,7 +1148,7 @@ def has_page_beside(root: Path, rel_path: str) -> bool:
         return False
     names = dict.fromkeys((rel_path, reserved_paths.open_spelling(rel_path), unicodedata.normalize("NFD", rel_path)))
     return any(
-        read.page_exists(root, place) if read.serves(root, place) else _may_be_there(Path(root) / place)
+        read.page_exists(root, place) if find_corpus.stores_page(root, place) else _may_be_there(Path(root) / place)
         for name in names for place in page_places(name))
 
 
@@ -1277,6 +1378,9 @@ def may_inherit(rel_path: str) -> bool:
     """Whether `inheritance_edge` can give the page at `rel_path` a parent, whatever the page says; pure."""
     from .. import extraction_parts, scene_frames
 
+    # A walk asks this of every page. A folder name that ends in a suffix has it in the path, so most pages end here.
+    if extraction_parts.FOLDER_SUFFIX not in rel_path and scene_frames.FRAMES_DIR_SUFFIX not in rel_path.casefold():
+        return False
     page = Path(rel_path)
     return (page.parent.name.casefold().endswith(scene_frames.FRAMES_DIR_SUFFIX)
             or extraction_parts.source_page_for(page) is not None)

@@ -51,6 +51,7 @@ from . import (
     capture_metadata,
     document_identity,
     evidence_title,
+    header_links,
     indexes,
     media_capacity,
     memory_refs,
@@ -60,6 +61,7 @@ from . import (
     sensitivity_classes,
     source_taxonomy,
     temporal,
+    text_scripts,
 )
 from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, AsrFacts
 from .capture_metadata import CaptureFacts
@@ -74,6 +76,7 @@ from .vault import (
     DefiniteNoEffect,
     FrontmatterError,
     PathGuard,
+    PathGuardError,
     PlannedWrite,
     PreparedBinaryContent,
     _is_reparse,
@@ -92,7 +95,9 @@ from .vault import (
     respell_new_path,
     with_newline,
     yaml_flow_list,
+    yaml_json,
     yaml_scalar,
+    yaml_text,
 )
 
 if TYPE_CHECKING:
@@ -230,7 +235,7 @@ def _render_adoption_receipt_lines(receipt: Mapping[str, object]) -> list[str]:
             rendered = (
                 str(value)
                 if isinstance(value, int)
-                else json.dumps(str(value), ensure_ascii=True)
+                else yaml_json(str(value), ascii_only=True)
             )
         lines.append(f"  {field}: {rendered}")
     return lines
@@ -1138,7 +1143,15 @@ def preserve(
                 container_metadata = container_plan.metadata()
                 sidecar_md = document_containers.annotate(sidecar_md, "document_container", container_metadata)
                 writes.extend(container_plan.writes)
-            sidecar_ref = memory_refs.ref_from_markdown(sidecar_md)
+            try:
+                # The check that `create_note` makes.
+                sidecar_fields = parse_frontmatter(sidecar_md, strict=True)[0]
+            except FrontmatterError as error:
+                raise PreserveError(
+                    error.code, [], f"draft frontmatter is invalid: {error.reason}; nothing was stored"
+                ) from error
+            sidecar_id = memory_refs.read_identity(sidecar_fields).id
+            sidecar_ref = memory_refs.memory_ref(sidecar_id) if sidecar_id else None
             writes.insert(
                 0 if raw_protection else len(writes),
                 PlannedWrite(
@@ -1154,7 +1167,7 @@ def preserve(
                         vault_root,
                         sidecar_path,
                         pieces,
-                        inherited=parse_frontmatter(sidecar_md)[0],
+                        inherited=sidecar_fields,
                         date_iso=stamp_iso,
                     ).writes
                 )
@@ -1198,11 +1211,10 @@ def preserve(
         if top_held and not raw_protection and effect_admitted(top_index):
             current_top, top_guard = read_guarded_text(vault_root, top_index)
             new_top, _trim_note = indexes._prepend_recent_activity(
-                with_newline(current_top, "\n"),
+                current_top,
                 date_iso=date_iso,
                 summary=activity_summary,
             )
-            new_top = with_newline(new_top, document_newline(current_top))
             # Evidence writes don't change Notes/Entities counts, but keeping
             # the sub-index refresh in the path makes drift impossible to
             # accumulate from any write op (cheap walk; no-op if already-fresh).
@@ -1317,6 +1329,9 @@ def preserve(
     except _NativePrepared:
         raise
     except Exception as e:
+        if isinstance(e, PathGuardError) and e.code == "PATH_VARIANT_EXISTS":
+            # The batch wrote nothing: another spelling of the folder stands on disk where the file needs one.
+            raise PreserveError(e.code, [], e.reason) from e
         if privacy_log.content_private_logging_enabled():
             log.error(
                 "hosted preserve failed code=HOSTED_PRESERVE_FAILED artifact_written=%s",
@@ -1725,7 +1740,7 @@ def _render_sidecar(
     if media_type:
         lines.append(f"media_type: {media_type}")
     if evidence_file:
-        lines.append(f"evidence_file: {evidence_file}")
+        lines.append(f"evidence_file: {yaml_text(evidence_file)}")
     if extracted_by:
         lines.append(f"extracted_by: {extracted_by}")
     lines.extend(_part_field_lines(parts))
@@ -1805,14 +1820,14 @@ def _render_sidecar(
         lines.append(f"  size: {transcription_of['size']}")
         lines.append(f"  content_type: {yaml_scalar(transcription_of['content_type'] or '')}")
     if parent_media:
-        lines.append(f"parent_media: {parent_media}")
+        lines.append(f"parent_media: {yaml_text(parent_media)}")
     if frame_ts is not None:
         lines.append(f"frame_ts: {frame_ts}")
     tags = [label.lower(), *family_tags(scope, category)]
     if parent_media:
         tags.append("scene-frame")
     # Tags remain strings even when YAML would otherwise parse a date or boolean.
-    lines.append("tags: [" + ", ".join(yaml_scalar(tag) for tag in tags) + "]")
+    lines.append("tags: " + yaml_flow_list(tags))
     lines.append("ingested_into: []")
     lines.append("---")
     lines.append("")
@@ -2033,6 +2048,81 @@ def _extraction_end(content: str, start: int, *, lowered: bool = False) -> tuple
     return len(content), _END_OF_FILE
 
 
+def preserved_notes(content: str) -> str:
+    """The notes that follow the extracted text of a page, without their title; empty when the page has none."""
+    heading = extracted_heading_at(content)
+    if heading == -1:
+        return ""
+    end, mark = _extraction_end(content, heading + len(_EXTRACTED_HEADING))
+    if mark not in (_END_NOTES_SENTINEL, _END_LEGACY_NOTES):
+        return ""
+    notes = content[end:].lstrip("\n").removeprefix(SIDECAR_PRESERVED_NOTES_SENTINEL).lstrip("\n")
+    return notes.removeprefix("## Preserved notes\n").strip()
+
+
+def _may_cut(text: str, at: int) -> bool:
+    """Whether a run without spaces may end before `text[at]`: after a full stop or a letter of a script without spaces.
+
+    Not after a numeral, 万 and ๑ included, because the rest of it would make another number. Not before a mark that
+    belongs to the letter. The table holds Korean too, which has spaces.
+    """
+    last = text[at - 1]
+    # nosemgrep: ep-lexical-intent -- two punctuation marks that end a sentence, a closed set that never decides meaning.
+    if last in _FULL_STOPS:
+        return True  # The sentence before it is whole, so no cut goes back into it.
+    return (
+        text_scripts.is_scriptio_continua(last)
+        and unicodedata.category(last) in ("Lo", "Mn", "Mc")
+        and not last.isnumeric()
+        and text_scripts.letter_script(last) != "Hang"
+        and not unicodedata.category(unicodedata.normalize("NFKD", text[at])[0]).startswith("M")
+    )
+
+
+#: The full stops of scripts without spaces. One ends an address.
+_FULL_STOPS = "\u3002\uff61"
+_RUN_END_RE = re.compile(rf"[\s{_FULL_STOPS}]")
+#: A sign that an address has and that a sentence without spaces has not.
+_ADDRESS_SIGN_RE = re.compile(r"[/@]|(?<=\w)\.(?=\w)")
+
+
+def _address_at(text: str, start: int, most: int) -> int:
+    """Where the address begins that the cut at `most` could part, in the run that begins at `start`; `most` without
+    one. An address ends at a space or a full stop of these scripts, so the search begins after the last one."""
+    start = max(start, *(text.rfind(stop, start, most) + 1 for stop in _FULL_STOPS))
+    run_end = _RUN_END_RE.search(text, most)
+    sign = _ADDRESS_SIGN_RE.search(text, start, run_end.start() if run_end else len(text))
+    if sign is None:
+        return most
+    begin = sign.start()
+    if begin > start and not text[begin - 1].isascii():
+        # The name before the sign is in this script, and nothing shows where the sentence ends and the name begins.
+        return start
+    while begin > start and text[begin - 1].isascii():
+        begin -= 1
+    return min(begin, most)
+
+
+def whole_words(text: str, most: int) -> str:
+    """The first `most` characters of a longer text, without the part of a word at their end; empty when they hold no
+    whole word. A part of an address or a number would show another one. A script without spaces may be cut after a
+    letter outside both."""
+    if text[most].isspace():
+        return text[:most].strip()
+    start = most
+    while start and not text[start - 1].isspace():
+        start -= 1
+    end = _address_at(text, start, most)
+    while end > start and not _may_cut(text, end):
+        end -= 1
+    return text[:end].strip()
+
+
+def cut_between_words(text: str, most: int) -> str:
+    """`whole_words`, or the first `most` characters of a text that has no place for a cut."""
+    return whole_words(text, most) or text[:most]
+
+
 def low_confidence_block(words: str) -> str:
     """The section that holds `words`, from its sentinel to its last line."""
     return f"{SIDECAR_LOW_CONFIDENCE_SENTINEL}\n{LOW_CONFIDENCE_OCR_HEADING}\n\n{words}\n"
@@ -2135,7 +2225,7 @@ def render_sidecar_renamed(
     """
     content = map_extracted_text(before, rewrite)
     content = _set_frontmatter_field(content, "speakers", yaml_flow_list(speakers))
-    content = _set_frontmatter_field(content, "speaker_names", json.dumps(speaker_names, ensure_ascii=False))
+    content = _set_frontmatter_field(content, "speaker_names", yaml_json(speaker_names))
     if speaker_verification is not None:
         content = _set_frontmatter_field(content, "speaker_verification", speaker_verification)
     return content
@@ -2396,7 +2486,7 @@ def set_speech_tracks_pin(content: str, tracks: Sequence[Track] | None) -> str:
         return _remove_frontmatter_fields(content, lambda key: key == _SPEECH_TRACKS_FIELD)
     from .speech_tracks import as_data
 
-    return _set_frontmatter_field(content, _SPEECH_TRACKS_FIELD, json.dumps(as_data(tracks), ensure_ascii=False))
+    return _set_frontmatter_field(content, _SPEECH_TRACKS_FIELD, yaml_json(as_data(tracks)))
 
 
 class _OneLineDumper(yaml.SafeDumper):
@@ -2533,7 +2623,7 @@ def render_sidecar_extraction(
             content = _set_frontmatter_field(content, "speakers", yaml_flow_list(labels))
     if speaker_names:
         content = _set_frontmatter_field(
-            content, "speaker_names", json.dumps(speaker_names, ensure_ascii=False)
+            content, "speaker_names", yaml_json(speaker_names)
         )
     if names_not_carried:
         content = _set_frontmatter_field(content, "speaker_names_not_carried", yaml_flow_list(names_not_carried))
@@ -2572,7 +2662,7 @@ def set_prior_extractions(content: str, links: Sequence[str]) -> str:
     """
     if not links:
         return content
-    listed = ", ".join(json.dumps(f"[[{link}]]", ensure_ascii=False) for link in links)
+    listed = ", ".join(map(header_links.link_value, links))
     return _set_frontmatter_field(content, "prior_extractions", f"[{listed}]")
 
 
@@ -2597,7 +2687,7 @@ def _one_line(value: object) -> str:
     if isinstance(value, list) and all(isinstance(item, str) for item in value):
         return yaml_flow_list(value)
     if isinstance(value, (dict, list)):
-        return json.dumps(value, ensure_ascii=False, default=str)
+        return yaml_json(value, default=str)
     return yaml_scalar(value)
 
 
@@ -2985,6 +3075,9 @@ def commit_media_sidecar_writes(
             "GOVERNANCE_CATALOG_PUBLICATION_UNCERTAIN",
             str(error),
         ) from error
+    from . import due_state
+
+    due_state.refresh_rewritten_pages(vault_root, [write.path for write in writes])
     return written
 
 

@@ -38,10 +38,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sys
 import threading
 import time
 import weakref
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -343,8 +344,6 @@ class _Renewal:
     """One turn's part of the walk."""
 
     walk: _Walk
-    #: The audit seq that the sidecar is level with: a row past it is a save, which goes first.
-    level_seq: int
     #: Where the walk stands once this turn's pages are handled; None at its end.
     reaches: str | None
     #: The pages of the plan's work that are only renewed, each with its stamped basis.
@@ -363,12 +362,34 @@ class _Plan:
     reuse: dict[str, list[str]] = field(default_factory=dict)
     #: Where the cursor goes once every page above is handled; None for a retry of owed pages.
     cursor: tuple[int, int] | None = None
+    #: The audit seq that this plan follows: a row past it is a save, which the next plan puts first.
+    #: None for a census, which goes by path.
+    level_seq: int | None = None
     #: The audit read stopped at its limit, so more rows may follow the cursor.
     more_audit: bool = False
     #: A retry took as many owed pages as one turn may, so more may be owed.
     retry_full: bool = False
     #: The renewal of rows of another parser version, when this turn goes on with it.
     renewal: _Renewal | None = None
+
+
+def owe(vault_root: Path, paths: Sequence[str]) -> None:
+    """Owe new rows for pages whose derived units changed while their bytes stayed the same.
+
+    A stamp proves a page by its bytes alone, so a derivation that reads the same bytes into other units, as
+    a raised category limit does, leaves rows that the stamp still proves. Marking the stamp owed is the
+    drain's own per-page debt: readers withhold those rows and the retry turn embeds the page again. A page
+    with no stamp needs nothing: the drain has not embedded it yet. Call it before the derivation commits,
+    so a kill between the two leaves the debt and at worst one page embedded twice, never a page without it.
+    """
+    from .. import embeddings
+
+    index = embeddings.get_embedding_index(vault_root)
+    if not paths or not index.path.exists():
+        return
+    owed = {rel: stamp._replace(owed=True) for rel, stamp in index.store_stamps(paths).items() if not stamp.owed}
+    if owed:
+        index.record_store_stamps(owed)
 
 
 def needs_vectors(stamp: StoreStamp | None, sha256: str) -> bool:
@@ -410,7 +431,8 @@ def drain(
         blocked = embeddings.backend_unavailable() if plan.work else None
         if blocked is not None:
             return Drained(blocked=blocked)
-        return _carry_out(vault_root, index, plan, stop, pages, publication)
+        with runtime_resources.parser_preparation(0) as waiting:
+            return _carry_out(vault_root, index, plan, stop, pages, publication, waiting)
 
 
 def _plan(vault_root: Path, index: EmbeddingIndex, audit_rows: int) -> _Plan:
@@ -427,15 +449,20 @@ def _plan(vault_root: Path, index: EmbeddingIndex, audit_rows: int) -> _Plan:
         ).fetchall()
         if not rows:
             return _level_plan(index, view, seq)
-        plan = _Plan(cursor=(rows[-1][1], rows[-1][0]), more_audit=len(rows) == audit_rows)
+        plan = _Plan(
+            cursor=(rows[-1][1], rows[-1][0]), level_seq=rows[-1][0], more_audit=len(rows) == audit_rows
+        )
         named: dict[str, None] = {}
         for _seq, _revision, path, from_path in rows:
+            named.pop(path, None)  # a page saved again counts from its last save
             named[path] = None
             if from_path is not None:
                 # The new path inherits what the old one had, itself moved or not.
                 plan.reuse[path] = [from_path, *plan.reuse.pop(from_path, [])]
         stamps = index.store_stamps(named)
         _file_pages(plan, view, named, stamps)
+        # The last page saved goes first: a long recording saved before it can take minutes.
+        plan.work.reverse()
         return plan
 
 
@@ -457,7 +484,7 @@ def _level_plan(index: EmbeddingIndex, view: read.StoreSnapshot, seq: int) -> _P
     page that fails for good would otherwise keep every other page from its renewal. The walk's turns
     follow each other without a poll between them, so owed pages that all failed sit out a poll.
     """
-    plan = _Plan()
+    plan = _Plan(level_seq=seq)
     walk = _walk_due(index)
     owed: list[str] = []
     outdated: list[tuple[str, str]] = []
@@ -479,7 +506,7 @@ def _level_plan(index: EmbeddingIndex, view: read.StoreSnapshot, seq: int) -> _P
         else:
             plan.work.append(path)
     if walk is not None and after is not None:
-        plan.renewal = _Renewal(walk, seq, reaches)
+        plan.renewal = _Renewal(walk, reaches)
         for path, basis in outdated:
             meta = view.page_meta(path)
             if meta is not None and basis == _basis(meta) and embeddable(path):
@@ -507,7 +534,7 @@ def _advance_walk(walk: _Walk, reached: str | None, failed: bool) -> None:
 
 
 def _save_waits(vault_root: Path, level_seq: int) -> bool:
-    """Whether the audit trail goes past the seq that the sidecar is level with."""
+    """Whether the audit trail goes past the seq that the turn's plan follows."""
     with read.snapshot(vault_root) as view:
         return _audit_head(view) > level_seq
 
@@ -536,17 +563,19 @@ def _carry_out(
     stop: threading.Event | None,
     pages: int,
     publication: int,
+    waiting: runtime_resources.SemanticPreparation,
 ) -> Drained:
+    """Prepare and publish the planned pages. `waiting` holds the reservation of rows not yet published."""
     from .. import foreground_priority, semantic_drain
 
     embedded = owed = 0
+    long_page = False
     batch: list[tuple[str, StoreStamp, ParentRows]] = []
     handled = 0
     renewal = plan.renewal
     renewing = renewal.pages if renewal is not None else {}
     reached = renewal.walk.after if renewal is not None else None
     renewal_failed = False
-
     def flush() -> None:
         nonlocal embedded, owed, renewal_failed
         if not batch:
@@ -568,38 +597,57 @@ def _carry_out(
             index.record_store_stamps(failed)
             owed += len(failed)
             renewal_failed = renewal_failed or len(failed) < len(batch)
+        # Not reached when the debt cannot be recorded either: the pages stay in the batch for the next flush,
+        # and the last one raises, so the cursor never passes a page that has neither rows nor a debt.
         batch.clear()
+        waiting.release()
 
     gone: list[str] = []
-    for rel in foreground_priority.yielding_in_bulk(plan.work):  # a request runs ahead of each page
-        if handled >= pages or (stop is not None and stop.is_set()):
-            break
-        if rel in renewing:
-            if _save_waits(vault_root, renewal.level_seq):
+    try:
+        for rel in foreground_priority.yielding_in_bulk(plan.work):  # a request runs ahead of each page
+            if handled >= pages or (stop is not None and stop.is_set()):
                 break
-            reached = rel
-        handled += 1
-        result = _prepare(vault_root, index, rel, plan.reuse.get(rel, ()), renewing.get(rel))
-        if result is None:
-            gone.append(rel)
-            continue
-        stamp, rows = result
-        if rows is None and stamp.owed and rel in renewing:
-            # Not owed, for the same reason. A page over the budget would only fail again.
-            renewal_failed = renewal_failed or not stamp.parked
-        elif rows is None and stamp.owed:
-            index.record_store_stamps({rel: stamp})
-            owed += 1
-        elif rows is None:
-            # Not admitted to recall: no rows, and a stamp so that the page is not examined again.
-            index.purge_paths_if_present([rel])
-            index.record_store_stamps({rel: stamp})
-        else:
-            if batch and batch[0][2].producer != rows.producer:
-                flush()
-            batch.append((rel, stamp, rows))
-            if len(batch) >= publication:
-                flush()
+            save_first = (long_page or rel in renewing) and plan.level_seq is not None
+            if save_first and _save_waits(vault_root, plan.level_seq):
+                break
+            if rel in renewing:
+                reached = rel
+            handled += 1
+            long_page = False
+            # The pages prepared before a transcript, a save among them, do not wait for its topics.
+            result = _prepare(
+                vault_root, index, rel, plan.reuse.get(rel, ()), renewing.get(rel), waiting=waiting, before_topics=flush
+            )
+            if result is None:
+                gone.append(rel)
+                continue
+            stamp, rows = result
+            if rows is None and stamp.owed and rel in renewing:
+                # Not owed, for the same reason. A page over the budget would only fail again.
+                renewal_failed = renewal_failed or not stamp.parked
+            elif rows is None and stamp.owed:
+                index.record_store_stamps({rel: stamp})
+                owed += 1
+            elif rows is None:
+                # Not admitted to recall: no rows, and a stamp so that the page is not examined again.
+                index.purge_paths_if_present([rel])
+                index.record_store_stamps({rel: stamp})
+            else:
+                other_model = bool(batch) and batch[0][2].producer != rows.producer
+                if other_model:
+                    with waiting.set_apart(_rows_bytes(rows)):
+                        flush()
+                batch.append((rel, stamp, rows))
+                long_page = rows.scored_in_batches
+                result = rows = None  # else a published page would stay alive while the next one is prepared
+                # Under the small reserve, waiting rows never keep a page that fits its own budget from
+                # being prepared. So a page that goes over it is published at once.
+                over = waiting.reserved > runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES
+                if long_page or len(batch) >= publication or over or other_model:
+                    flush()
+    except foreground_priority.BulkCancelled:
+        flush()  # The pages finished before the stop: a long one took minutes, and its rows are right.
+        raise
     flush()
     finished = handled == len(plan.work)
     purged = 0
@@ -629,12 +677,35 @@ def _carry_out(
     )
 
 
+#: What the record of one statement takes beside its text and vector.
+_STATEMENT_RECORD_BYTES = 4096
+
+
+def _rows_bytes(rows: ParentRows) -> int:
+    """The bound on one page's prepared rows and its text, with the copy of each row that publication makes."""
+    state, unit_vectors, _mtime = rows.unit
+    _path, chunks, vectors, _ = rows.replacement or ("", [], unit_vectors[:0], 0.0)
+    text_bytes = sum(len(chunk.encode("utf-8")) for chunk in chunks)
+    text_bytes += sum(len(unit.content.encode("utf-8")) for unit in state.occurrences)
+    # Every chunk repeats the title, and one wide character in it widens the whole chunk in memory.
+    held_text = sum(sys.getsizeof(chunk) for chunk in chunks) + sum(sys.getsizeof(unit.content) for unit in state.occurrences)
+    return (
+        2 * (vectors.nbytes + unit_vectors.nbytes) + text_bytes + held_text
+        + _STATEMENT_RECORD_BYTES * len(state.occurrences)
+        + runtime_resources.text_in_memory(state.body)
+        + runtime_resources.sections_in_memory(state.body)
+    )
+
+
 def _prepare(
     vault_root: Path,
     index: EmbeddingIndex,
     rel: str,
     reuse_from: Sequence[str],
     stamped: str | None = None,
+    *,
+    waiting: runtime_resources.SemanticPreparation,
+    before_topics: Callable[[], None],
 ) -> tuple[StoreStamp, ParentRows | None] | None:
     """One page's rows from its stored bytes, and the stamp that goes with them.
 
@@ -642,6 +713,8 @@ def _prepare(
     attempt failed on these bytes, and a parked one that they exceed the preparation budget; with a
     plain stamp, that recall policy does not admit them. `stamped` is the basis that a renewed page's
     stored rows were cut from: while the page still has it, only its statement rows are prepared.
+    `waiting` takes over the reservation for the rows, which stay in memory until they are published.
+    `before_topics` runs before a timed transcript's topics are encoded, which can take minutes.
     """
     from .. import embeddings
 
@@ -664,7 +737,7 @@ def _prepare(
             stamp = StoreStamp(_basis(page.meta), revision)
             if not recall_policy.admits_markdown_content(vault_root, rel, page.body):
                 return stamp, None
-            preparation.hold(page.body)
+            preparation.hold(page.body, vectors=True)
             rows = embeddings.parent_rows_from_source(
                 vault_root,
                 index,
@@ -674,10 +747,13 @@ def _prepare(
                 preparation=preparation,
                 reuse_from=reuse_from,
                 statements_only=stamp.sha256 == stamped,
+                before_topics=before_topics,
             )
+            preparation.hand_over(waiting, _rows_bytes(rows))
     except runtime_resources.PreparationBudgetExceeded:
         # These bytes can never fit the bulk budget, so a retry would fail the same way on every turn.
-        # The page stays owed, so the failure stays visible, but parked: tried again when it changes.
+        # The page stays owed, so the failure stays visible, but parked: tried again when it changes, or
+        # once under a build that admits more (`embedding_index.PARKED_ATTEMPTS`).
         log.warning("store-mode vectors for %s fail until it changes: it exceeds the preparation budget", rel)
         return stamp._replace(owed=True, parked=True), None
     except Exception as error:  # noqa: BLE001 - a page that fails is owed, not skipped

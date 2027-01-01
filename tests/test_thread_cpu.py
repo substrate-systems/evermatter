@@ -197,7 +197,9 @@ def test_the_exit_record_keeps_a_fixed_number_of_exits_and_says_partial_when_one
 
     sample = run_command(body)["sample"]
 
-    assert {entry["label"] for entry in sample["threads"]} == {"helper-c", "helper-d"}
+    # A server thread that an earlier test left running is counted too, and says nothing about the exit record.
+    helpers = {entry["label"] for entry in sample["threads"] if entry["label"].startswith("helper-")}
+    assert helpers == {"helper-c", "helper-d"}
     assert sample["coverage"] == "partial"
 
 

@@ -69,7 +69,8 @@ def test_open_world_hint_matches_external_download_capability(
     open_world = {n for n, a in ann.items() if a and a.get("openWorldHint") is True}
     # upload_files fetches attached file handles for Evidence with a destination, so it is open-world too.
     # The write door serves records.refresh_source and records.deliver_list, which call a provider's API.
-    assert open_world == {"save_source", "save_evidence", "upload_files", "manage_memory"}
+    # search_public_transcripts searches a public site.
+    assert open_world == {"save_source", "save_evidence", "upload_files", "manage_memory", "search_public_transcripts"}
 
 
 def test_read_only_hint_matches_the_effect_each_public_tool_declares(
@@ -86,14 +87,15 @@ def test_read_only_hint_matches_the_effect_each_public_tool_declares(
 def test_destructive_hint_marks_the_tools_that_can_overwrite_or_revert(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """An edit replaces content and `manage_memory` carries the reverts, repairs and schema changes.
+    """An edit replaces content, a cancel deletes a waiting file, and `manage_memory` carries the reverts, repairs and
+    schema changes.
 
     This pins the set so a registry edit cannot quietly drop the hint from one of them, or add it to the
     tools that only create, dismiss or connect.
     """
     ann = _live_annotations(_build_server(monkeypatch, tmp_path))
     assert {name for name, a in ann.items() if a["destructiveHint"]} == {
-        "edit_note", "supersede_note", "edit_record", "edit_plan_item", "manage_memory",
+        "edit_note", "supersede_note", "edit_record", "edit_plan_item", "cancel_uploads", "manage_memory",
     }
 
 

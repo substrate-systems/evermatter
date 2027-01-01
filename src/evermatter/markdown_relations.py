@@ -28,7 +28,8 @@ _CANONICAL_RE = re.compile(
     r"(?P<link>\[\[[^\[\]\n]+\]\])\s*$"
 )
 _LEGACY_RE = re.compile(
-    r"^\s*[-*+]\s+(?P<rel>[a-z][a-z0-9_.-]{1,80})\s*(?P<colon>:?)[ \t]+"
+    # The white space before the link is read once: after a colon, or as the end of the space behind the relation.
+    r"^\s*[-*+]\s++(?P<rel>[a-z][a-z0-9_.-]{1,80}+)\s*+(?P<colon>:?)(?:(?<=:)[ \t]+|(?<=[ \t]))"
     r"(?P<link>\[\[[^\]\n]+\]\])",
     re.IGNORECASE,
 )
@@ -239,11 +240,6 @@ def _normalize_heading(value: str) -> str:
 def is_relations_heading(title: str) -> bool:
     """Whether a heading titled `title` opens the relation section."""
     return _normalize_heading(title) == _normalize_heading(RELATIONS_HEADING)
-
-
-def heading_title(text: str) -> str:
-    """Title of a heading given with or without its `#` markers."""
-    return next((title for _line, _level, title in iter_headings([text])), text.strip())
 
 
 def heading_key(title: str) -> str:

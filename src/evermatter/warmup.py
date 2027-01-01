@@ -26,7 +26,6 @@ old blocking boot, the rollback lever for deployments.
 
 from __future__ import annotations
 
-import gc
 import logging
 import os
 import threading
@@ -34,7 +33,7 @@ import time
 from contextlib import nullcontext
 from pathlib import Path
 
-from . import foreground_priority, runtime_resources
+from . import foreground_priority, runtime_heap, runtime_resources
 
 log = logging.getLogger(__name__)
 
@@ -479,9 +478,11 @@ def _settle_heap() -> None:
     pause that can take a whole interactive budget. Frozen objects are still freed when their last
     reference goes; only a cycle among them waits for an unfreeze, as with the startup freeze in
     `server.run`.
+
+    The collection stops every thread, so it first gives way to a request in flight.
     """
-    gc.collect()
-    gc.freeze()
+    foreground_priority.yield_to_foreground()
+    runtime_heap.collect_and_freeze()
 
 
 def warm_store_reads(vault_root: Path) -> None:
@@ -529,7 +530,6 @@ def warm_store_reads(vault_root: Path) -> None:
         # Two fixed vocabularies that a first find with a query and a relation filter would build.
         find_policy.prime()
         relation_registry.load_registry(root)
-        foreground_priority.yield_to_foreground()
         # The first read after this pass would otherwise pay the full collection that walks its memos.
         _settle_heap()
 

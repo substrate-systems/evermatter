@@ -12,7 +12,7 @@ from typing import Any
 
 import yaml
 
-from .. import durable_write
+from .. import bounded_yaml, durable_write
 
 
 class GovernanceError(RuntimeError):
@@ -63,7 +63,7 @@ def canonical_documents(documents: Any) -> dict[str, str]:
         if not isinstance(raw_content, str):
             raise GovernanceError("INVALID_GOVERNANCE_PROPOSAL", "policy YAML must be text")
         try:
-            parsed = yaml.safe_load(raw_content)
+            parsed = bounded_yaml.safe_load(raw_content)
         except yaml.YAMLError as exc:
             raise GovernanceError("INVALID_GOVERNANCE_PROPOSAL", "invalid policy YAML") from exc
         if not isinstance(parsed, dict):

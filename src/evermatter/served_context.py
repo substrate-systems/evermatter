@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import memory_refs, read_door, sidecar_store, state_paths, vault_skills
+from . import memory_refs, read_door, recall_delivery, sidecar_store, state_paths, vault_skills
 from .governance import principal, raw_protection
 
 log = logging.getLogger(__name__)
@@ -21,6 +21,12 @@ log = logging.getLogger(__name__)
 SIDECAR_NAME = ".served-context.sqlite"
 # Engineering bounds from the served-context-record contract, not vault vocabulary.
 INSERT_TIMEOUT_SECONDS = 0.025
+# The row of a recall that the read door served is written after its reply left: no caller waits for the write. One write
+# may make two inserts, and each waits this long at most for another writer of the file. The comparison of that reply
+# waits for the row longer than both together.
+DOOR_INSERT_TIMEOUT_SECONDS = 1.0
+DOOR_ROW_SECONDS = 3.0
+_DOOR_ROW_POLL_SECONDS = 0.02
 SERVED_CONTEXT_RETENTION_DAYS = 30
 SERVED_CONTEXT_MAX_ROWS = 100_000
 _SCHEMA = """CREATE TABLE IF NOT EXISTS served_context (
@@ -47,11 +53,11 @@ def sidecar_path(root: Path) -> Path:
     return state_paths.vault_state_dir(root) / SIDECAR_NAME
 
 
-def _connect(root: Path) -> sqlite3.Connection:
+def _connect(root: Path, timeout: float | None = None) -> sqlite3.Connection:
     path = sidecar_path(root)
     sidecar_store.ensure_sidecar_parent(path)
     new = not path.exists()
-    connection = sqlite3.connect(path, timeout=INSERT_TIMEOUT_SECONDS)
+    connection = sqlite3.connect(path, timeout=INSERT_TIMEOUT_SECONDS if timeout is None else timeout)
     try:
         if new:
             connection.execute("PRAGMA journal_mode=WAL")
@@ -210,37 +216,126 @@ def _recorded_refs(values: dict[str, Any]) -> Iterator[str]:
 
 
 def append(root: Path, packet: dict[str, Any], *, session: str | None = None, purpose: str | None = None) -> str | None:
-    """One best-effort insert, no retries or propagated failures; retention runs elsewhere. The read door writes no
-    state, so it leaves the row to its worker."""
+    """One best-effort insert, no retries or propagated failures; retention runs elsewhere."""
+    row = _described(root, packet, session=session, purpose=purpose)
+    return None if row is None else _insert(root, row, packet)
+
+
+def _described(
+    root: Path, packet: dict[str, Any], *, session: str | None, purpose: str | None,
+) -> dict[str, Any] | None:
+    """The row of one reply but for what the reply holds, which is not fixed before the reply is fitted."""
     try:
         from . import skills_context
         from .context_views import CallerView
 
         who = principal.effective_principal()
         view = CallerView.current(root, purpose=purpose)
-        values = metadata(packet)
-        row = {
+        return {
             "identifier": uuid.uuid4().hex, "at": time.time(), "audience": who.audience_id, "view": view.binding,
-            "session": session, "purpose": purpose, "values": values,
-            "offered": skills_context.offered_refs(root, view, packet["skills"]) if values["skills_generation"] else None,
+            "session": session, "purpose": purpose,
+            "offered": (skills_context.offered_refs(root, view, packet["skills"])
+                        if metadata(packet)["skills_generation"] else None),
         }
     except Exception:  # noqa: BLE001 - a private record must never fail a read or expose row fields in logs
         return None
+
+
+def _insert(root: Path, row: dict[str, Any], packet: dict[str, Any]) -> str | None:
+    """Insert `row` with what `packet` holds. The read door writes no state, so it leaves the row to its worker."""
+    try:
+        values = metadata(packet)
+    except Exception:  # noqa: BLE001 - as above
+        return None
+    row = {**row, "values": values, "offered": row["offered"] if values["skills_generation"] else None}
     if (attempt := read_door.ATTEMPT.get()) is not None:
+        if attempt.shadow or attempt.sampled:
+            attempt.context_receipt = row
         attempt.leave("served_context", **row)
     elif not read_door.asked_again():
-        return record(root, **row)
+        if (identifier := record(root, **row)) is None:
+            return None
+        if read_door.marking():
+            read_door.context_receipt(_receipt_mark(identifier, values, persisted=True))
+    elif read_door.marking():
+        read_door.context_receipt(_receipt_mark(row["identifier"], values, persisted=False))
     return row["identifier"]
+
+
+#: What a packet says when its row was not written, and the fields that name and describe the row.
+_UNRECORDED = "served_context_unrecorded"
+_RECEIPT = ("served_context_id", "served_context_evidence")  # nosemgrep: ep-word-set -- the packet's own field names
+
+
+def _receipt_mark(identifier: str, values: dict[str, Any], *, persisted: bool) -> str:
+    digest = read_door.mark({"kind": "served_context", "values": values})
+    return f"{read_door.CONTEXT_RECEIPT}{identifier}:{int(persisted)}:{digest}"
+
+
+_JSON_COLUMNS = ("stance_refs", "slice_refs", "upkeep", "task_context", "positions", "skills_turn_refs", "standing_rules")
+_VALUE_COLUMNS = ("map_generation", "map_unchanged", "stance_state", "slice_state", "next_action_state", "skills_generation")
+
+
+def comparison_receipt(root: Path, identifier: Any, evidence: list[str], *,
+                       attempt: read_door.Attempt | None = None) -> bool:
+    """Verify that this id belongs to this reply's receipt, and read the row back when it was written.
+
+    The row of an ``attempt`` that the door served may still be on its way. The worker's own row is there before its reply
+    leaves, but for a moment the file cannot be read, while another writer closes it. So each is waited for. A row that
+    never comes, or that says something else, verifies nothing.
+    """
+    if not isinstance(identifier, str) or not identifier:
+        return False
+    if attempt is not None:
+        expected = attempt.context_receipt
+        if expected is None or expected["identifier"] != identifier:
+            return False
+        witness = _receipt_mark(identifier, expected["values"], persisted=not attempt.shadow)
+    else:
+        prefix = read_door.CONTEXT_RECEIPT + identifier + ":"
+        found = [mark for mark in evidence if mark.startswith(prefix)]
+        if len(found) != 1:
+            return False
+        witness = found[0]
+    if witness.startswith(f"{read_door.CONTEXT_RECEIPT}{identifier}:0:"):
+        return True
+    until = time.monotonic() + DOOR_ROW_SECONDS
+    while (row := _row(root, identifier)) is None:
+        if time.monotonic() >= until:
+            return False
+        time.sleep(_DOOR_ROW_POLL_SECONDS)
+    try:
+        if attempt is not None and (row["principal"], row["view"]) != (expected["audience"], expected["view"]):
+            return False
+        values = {**{key: row[key] for key in _VALUE_COLUMNS}, **{key: json.loads(row[key]) for key in _JSON_COLUMNS}}
+        values["map_unchanged"] = bool(values["map_unchanged"])
+        return witness == _receipt_mark(identifier, values, persisted=True)
+    except ValueError:
+        return False
+
+
+def _row(root: Path, identifier: str) -> sqlite3.Row | None:
+    """The row with this id, or None while it is not there or cannot be read."""
+    try:
+        with closing(sqlite3.connect(sidecar_path(root).as_uri() + "?mode=ro", uri=True,
+                                     timeout=INSERT_TIMEOUT_SECONDS)) as connection:
+            connection.row_factory = sqlite3.Row
+            return connection.execute("SELECT * FROM served_context WHERE id = ?", (identifier,)).fetchone()
+    except (OSError, sqlite3.Error):
+        return None
 
 
 def record(
     root: Path, *, identifier: str, at: float, audience: str, view: str, session: str | None, purpose: str | None,
-    values: dict[str, Any], offered: list[str] | None,
+    values: dict[str, Any], offered: list[str] | None, timeout: float | None = None,
 ) -> str | None:
-    """Insert the row of one reply that `append` described, here or in the read door. Its identifier, or None."""
+    """Insert the row of one reply that `append` described, here or in the read door. Its identifier, or None.
+
+    `timeout` is how long another writer of the file is waited for: a caller's own time, unless it says otherwise.
+    """
     try:
         session_key = _existing_session_key(root, session)
-        with closing(_connect(root)) as connection, connection:
+        with closing(_connect(root, timeout)) as connection, connection:
             if offered is not None:
                 try:
                     # Once per generation: a repeated one costs this probe. A failed insert leaves the row, which the
@@ -273,45 +368,6 @@ def record(
     return identifier
 
 
-def restate(root: Path, identifier: object, packet: dict[str, Any] | None) -> None:
-    """Make a row describe only what the reply delivered, after the connector cut the reply to its size.
-
-    `packet` is the released packet less what the reply left out; None means that nothing was delivered, and the row
-    goes. Best effort, as `append` is: an audit write never fails the read.
-    """
-    if not isinstance(identifier, str) or not identifier:
-        return
-    values = None if packet is None else metadata(packet)
-    if (attempt := read_door.ATTEMPT.get()) is not None:
-        # The worker writes a door's row, so it amends that row too. A recall that delivers nothing goes to the worker,
-        # and leaves no row to take back.
-        if values is not None:
-            attempt.leave("restated", identifier=identifier, values=values)
-        return
-    amend(root, identifier=identifier, values=values)
-
-
-def amend(root: Path, *, identifier: str, values: dict[str, Any] | None) -> None:
-    """Give a row the `values` of what the reply delivered, or take the row out when that was nothing."""
-    try:
-        with closing(_connect(root)) as connection, connection:
-            if values is None:
-                connection.execute("DELETE FROM served_context WHERE id = ?", (identifier,))
-                return
-            connection.execute(
-                "UPDATE served_context SET map_generation = ?, map_unchanged = ?, stance_state = ?, stance_refs = ?,"
-                " slice_state = ?, slice_refs = ?, next_action_state = ?, upkeep = ?, task_context = ?, positions = ?,"
-                " skills_generation = ?, skills_turn_refs = ?, standing_rules = ? WHERE id = ?",
-                (values["map_generation"], int(values["map_unchanged"]), values["stance_state"],
-                 json.dumps(values["stance_refs"]), values["slice_state"], json.dumps(values["slice_refs"]),
-                 values["next_action_state"], json.dumps(values["upkeep"]), json.dumps(values["task_context"]),
-                 json.dumps(values["positions"]), values["skills_generation"], json.dumps(values["skills_turn_refs"]),
-                 json.dumps(values["standing_rules"]), identifier),
-            )
-    except Exception:  # noqa: BLE001 - a private record must never fail a read or expose row fields in logs
-        log.debug("served context not restated", exc_info=True)
-
-
 def record_invocation(root: Path, *, ref: str, audience: str, binding: str) -> None:
     """One best-effort row for a read of a skill's `SKILL.md`: no retries, and a failed insert never fails the read."""
     try:
@@ -325,16 +381,53 @@ def record_invocation(root: Path, *, ref: str, audience: str, binding: str) -> N
 
 
 def finalize(root: Path, packet: dict[str, Any], *, session: str | None = None, purpose: str | None = None) -> None:
-    """Record only after terminal egress; a repeated postfilter preserves its single row."""
+    """Record only after terminal egress; a repeated postfilter preserves its single row.
+
+    The connector still fits the reply to its caller's size. There the packet gets its id before that, and the row holds
+    what the fitted reply kept.
+    """
     if ("map" not in packet or packet.get("abstained") or "served_context_id" in packet
-            or "served_context_unrecorded" in packet.get("diagnostics", ())):
+            or _UNRECORDED in packet.get("diagnostics", ())):
         return
-    identifier = append(root, packet, session=session, purpose=purpose)
+    queue = recall_delivery.holding()
+    if queue is None:
+        _name(packet, append(root, packet, session=session, purpose=purpose))
+        return
+    row = _described(root, packet, session=session, purpose=purpose)
+
+    def insert(fitted: dict[str, Any]) -> None:
+        if row is None or _insert(root, row, fitted) is None:
+            _name(fitted, None)
+
+    queue.hold("served_context_id", insert, attach=lambda released: _name(released, row and row["identifier"]))
+
+
+def _name(packet: dict[str, Any], identifier: str | None) -> None:
+    """Give the packet the id of its row, or the note that it has none."""
     if identifier is not None:
         packet["served_context_id"] = identifier
         packet["served_context_evidence"] = _composition_evidence()
     else:
-        packet.setdefault("diagnostics", []).append("served_context_unrecorded")
+        packet.pop("served_context_id", None)
+        packet.pop("served_context_evidence", None)
+        noted = packet.setdefault("diagnostics", [])
+        if _UNRECORDED not in noted:
+            noted.append(_UNRECORDED)
+        read_door.context_receipt(read_door.RECEIPT_UNWRITTEN)
+
+
+def without_receipt(reply: dict[str, Any]) -> dict[str, Any]:
+    """A copy of a packet or a reply less all that ``finalize`` put into it."""
+    bare = {name: value for name, value in reply.items() if name not in _RECEIPT}
+    for name in ("diagnostics", "notes"):
+        held = bare.get(name)
+        if isinstance(held, dict):
+            bare[name] = without_receipt(held)
+        elif isinstance(held, list) and _UNRECORDED in held:
+            bare[name] = [note for note in held if note != _UNRECORDED]
+        if name in bare and not bare[name]:
+            del bare[name]
+    return bare
 
 
 def _composition_evidence() -> dict[str, str]:

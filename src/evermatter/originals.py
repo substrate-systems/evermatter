@@ -5,7 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Iterator, Mapping
+import re
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -133,6 +134,25 @@ def bound_path(fields: dict[str, object]) -> str | None:
 
 #: A page with one of these fields describes a stored original. Without one it still may: older writers set none.
 _DESCRIBING_FIELDS = (*SCALAR_POINTERS, GOVERNANCE_COMPANION, "original_filename", "binary_sha256", "media_type", "parent_media")  # nosemgrep: ep-word-set -- closed card-schema field names, not vocabulary.
+
+
+#: A header that holds none of these can neither name a stored copy nor describe or bind an original.
+_NAMING_FIELDS = (*_DESCRIBING_FIELDS, *sorted(CUSTODY_FIELDS), "binary_size", NESTED_PATH_KEY)  # nosemgrep: ep-word-set -- closed card-schema field names, not vocabulary.
+#: The escapes with which a quoted YAML key can spell a letter or join two lines, so that a plain search misses the key.
+_KEY_ESCAPE = re.compile("\\\\[xuU\r\n\x85\u2028\u2029]")
+
+
+def refused_header_names_none(text: str) -> bool:
+    """Whether a page whose header the custody parser refused can still be shown to name no original.
+
+    It reads the header's text, because there are no fields to read. Only an absence proves anything: a field name
+    anywhere in the text, an escape that could spell one, or a header with no certain end leaves the page unproven.
+    """
+    from .vault import refused_header
+
+    header = refused_header(text)
+    return (header is not None and _KEY_ESCAPE.search(header) is None
+            and not any(field in header for field in _NAMING_FIELDS))
 
 
 def describes_original(fields: Mapping[str, object]) -> bool:
@@ -687,9 +707,10 @@ def digest_addressed(vault: Path, path: str | Path, *, snapshot: OriginalSnapsho
 
 def evicted(vault: Path, path: str | Path) -> bool:
     """Whether a path names an evicted original; an unbound vault and a note never do."""
-    if binding_for(vault) is None:
+    # The note first: removing one must not depend on a media store configuration that can be read.
+    if is_note_path(Path(path).as_posix()) or binding_for(vault) is None:
         return False
-    return not is_note_path(Path(path).as_posix()) and original_state(vault, path).state == "evicted"
+    return original_state(vault, path).state == "evicted"
 
 
 def names_stored_copy(vault: Path, relative: str) -> bool:
@@ -724,6 +745,7 @@ def companion_paths(relative: str) -> tuple[str, ...]:
 
 def companion_candidates(
     vault: Path, relative: str, *, companions: Mapping[str, bytes] | None = None,
+    visible: Callable[[str], bool] | None = None,
 ) -> Iterator[tuple[str, bytes]]:
     """Each companion candidate of this original that exists, as its path and bytes.
 
@@ -734,6 +756,8 @@ def companion_candidates(
     from . import reserved_paths
 
     for companion in companion_paths(relative):
+        if visible is not None and not visible(companion):
+            continue
         if companions is not None:
             if (held := companions.get(companion)) is not None:
                 yield companion, held
@@ -749,6 +773,7 @@ def companion_candidates(
 
 def bound_companion(
     vault: Path, relative: str, *, companions: Mapping[str, bytes] | None = None,
+    visible: Callable[[str], bool] | None = None,
 ) -> tuple[str, dict[str, object], bytes] | None:
     """Return the first companion candidate whose pointer fields all name this original.
 
@@ -762,7 +787,7 @@ def bound_companion(
 
     if access.holds_access_rules(vault, relative):
         return None
-    for companion, data in companion_candidates(vault, relative, companions=companions):
+    for companion, data in companion_candidates(vault, relative, companions=companions, visible=visible):
         fields, _body, marker = parse_frontmatter(data.decode("utf-8"), custody=True)
         if marker is not None and bound_path(fields) == relative:
             return companion, fields, data

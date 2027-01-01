@@ -227,6 +227,8 @@ def test_publish_temporary_witness_survives_an_exception_after_native_install(tm
 
     custody = vault._ArtifactCustody(held_fs.TemporaryCustody(reserve, bind, release), verified)
     monkeypatch.setattr(held_fs, "publish_bytes", lose_result)
+    monkeypatch.setattr(type(workspace.held_filesystem), "link",
+                        lambda *args: pytest.fail("a witnessed file must never have a second name"))
     try:
         with pytest.raises(RuntimeError, match="installation result lost"):
             workspace.replace_artifact(artifact, root / "source.md", vault_root=root, custody=custody)
@@ -243,6 +245,7 @@ def test_publish_temporary_witness_survives_an_exception_after_native_install(tm
             os.replace(other, installed)
             assert workspace.bind_installed_after_error(artifact, installed) is None
         else:
+            # On Windows a file installed through a second name changed its version after the witness was taken.
             assert workspace.bind_installed_after_error(artifact, installed) is not None
             artifact.installation_witness = None
             assert workspace.bind_installed_after_error(artifact, installed) is None

@@ -21,7 +21,17 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote
 
-from . import call_spans, context_refs, item_keys, memory_refs, query_compat, reserved_paths, vault
+from . import (
+    bounded_yaml,
+    call_spans,
+    context_refs,
+    item_keys,
+    memory_refs,
+    query_compat,
+    request_side,
+    reserved_paths,
+    vault,
+)
 from .collection_profiles import RECORDS_PROFILE, profile_for
 from .kbdir import (
     Layout,
@@ -37,7 +47,7 @@ from .kbdir import bound as bound_managed_root
 from .planning_values import PlanningValues, Unavailable
 
 if TYPE_CHECKING:
-    from .governance.artifact_census import VaultListing
+    from .governance.artifact_census import FollowedFiles, VaultListing
 
 log = logging.getLogger(__name__)
 
@@ -141,10 +151,10 @@ MAX_VAULT_OWNER_VALUES = 32
 MAX_VAULT_OWNER_CHARS = 200
 #: The manifest key that names who acts on a row and until when the owner put it off (`parse_follow_up`).
 FOLLOW_UP_KEY = "follow_up"
-#: A reader serves the owner value as stored, so the owner role takes the same one-string types as `dated.state`.
-#: A link is left out: its value names a page that a reader would have to resolve.
-_FOLLOW_UP_OWNER_TYPES = _DATED_STATE_TYPES
-_FOLLOW_UP_NOTE_TYPES = ("string",)
+#: The field types that each role of `follow_up` takes. A reader serves the owner value as stored, so that role takes the
+#: same one-string types as `dated.state`. A link is left out: its value names a page that a reader would have to resolve.
+FOLLOW_UP_ROLE_TYPES = MappingProxyType(
+    {"owner": _DATED_STATE_TYPES, "deferred_until": _DATED_DATE_TYPES, "deferral_note": ("string",)})
 # A link is left out: its value names a page the caller may not be able to read, and the row's own ref rides with it.
 _SUBJECT_SHOW_TYPES = tuple(sorted(_NON_LINK_SCALAR_TYPES))
 _MUTABLE_FILENAME_FIELDS = frozenset(
@@ -594,7 +604,8 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
                 "who acts on a row and until when the owner put it off. owner names a declared string or enum "
                 "field; deferred_until names an optional declared date or datetime field; deferral_note names an "
                 "optional declared string field and needs deferred_until. The agenda census serves these values "
-                "with each row. No collection type supplies a default: each collection declares its own. A plan "
+                "with each row. No collection type supplies a default: each collection declares its own, and a write "
+                "that puts an item off to deferred_until declares it in a plan that names no such field. A plan "
                 "may also declare vault_owner, the owner values that name the vault's owner, and "
                 "vault_owner_default: true, which makes a row with no owner value theirs; recall then lists "
                 "their agreed items that have no date. vault_owner: [] says no item of the plan is theirs"
@@ -920,6 +931,13 @@ item_schema:
       type: date
     window_end:
       type: date
+    owner:
+      type: string
+    deferred_until:
+      type: date
+    deferral_note:
+      type: string
+follow_up: {{owner: owner, deferred_until: deferred_until, deferral_note: deferral_note}}
 ---
 
 {"The store holds one row per intended item and publishes a bounded summary page." if store else "One ordinary Markdown file per intended outcome, initiative or work item."}
@@ -1949,7 +1967,7 @@ def discover_collections_with_errors(
     reject_duplicates: bool = True,
     ownership_proof=None,
     semantic_profile: str | None = None,
-    listing: VaultListing | None = None,
+    listing: VaultListing | FollowedFiles | None = None,
     title: str | None = None,
 ) -> tuple[tuple[CollectionManifest, ...], tuple[UnreadableManifest, ...]]:
     """Discover releasable manifests AND the ones this sweep could not read.
@@ -2069,6 +2087,28 @@ def _with_file_manifests(root, writer, proof, stored, store_errors, authorize_pa
     return tuple(manifests), tuple(unreadable)
 
 
+def _declarations_key(vault_root: Path) -> tuple[str, str]:
+    return ("collection declarations", str(Path(vault_root).resolve()))
+
+
+def declarations_look_up(vault_root: Path) -> request_side.LookUp:
+    """The walk that finds every file declaration, for the thread that sends the create of a collection."""
+    from .governance import artifact_census
+
+    return request_side.LookUp(
+        _declarations_key(vault_root),
+        lambda: artifact_census.follow_files(Path(vault_root), MANIFEST_FILENAME),
+        # A walk can be long, and it reads no page: a snapshot held through it would only keep the store's log.
+        snapshot=False,
+    )
+
+
+def handed_declarations(vault_root: Path) -> FollowedFiles | None:
+    """The listing that this request's sending thread handed over (`declarations_look_up`), or None: walk then."""
+    files = request_side.sent(_declarations_key(vault_root))
+    return files if files is not None and files.is_whole(vault_root) else None
+
+
 def discover_served(
     vault_root: Path, *, authorize_path: Callable[[str], bool] | None = None
 ) -> tuple[tuple[CollectionManifest, ...], tuple[UnreadableManifest, ...]]:
@@ -2102,7 +2142,7 @@ def discover_file_manifests(
     authorize: Callable[[str], bool],
     unreadable: list[UnreadableManifest],
     *,
-    listing: VaultListing | None = None,
+    listing: VaultListing | FollowedFiles | None = None,
     max_raw_candidates: int = _MAX_DISCOVERY_CANDIDATES,
     max_candidates: int = _MAX_DISCOVERY_CANDIDATES,
 ) -> list[CollectionManifest]:
@@ -2165,7 +2205,7 @@ def discover_legacy_trackers(
     authorize_path: Callable[[str], bool] | None = None,
     max_raw_candidates: int = 4_096,
     accounted_paths: Container[str] = frozenset(),
-    listing: VaultListing | None = None,
+    listing: VaultListing | FollowedFiles | None = None,
     owned_paths: Callable[[tuple[str, ...]], frozenset[str]] | None = None,
 ) -> tuple[tuple[LegacyCollection, ...], bool]:
     """Discover bounded exact-Records-layer tracker manifests without parsing items.
@@ -2431,6 +2471,28 @@ def schema_natural_key(schema: ItemSchema, values: Mapping[str, Any]) -> str:
         values,
         field_types={name: spec.type for name, spec in schema.fields.items()},
     )
+
+
+def require_writable_paths(manifest: CollectionManifest) -> None:
+    """Refuse a new collection whose manifest path or `storage.source` no file can be published at on this machine.
+
+    Only a create asks this. An existing collection at such a path still parses, so it can be read and changed.
+    """
+    from . import graph_sync
+    from .collection_store import views
+
+    for name, path in (("manifest_path", manifest.path), ("storage.source", manifest.storage.source)):
+        # A view of the source lies in it, as each view of the manifest's folder lies beside the manifest.
+        view = f"{path}/view" if name == "storage.source" else path
+        fault = views.publication_fault(view)
+        if fault is None and name == "manifest_path" and "\\" in path:
+            part = next(part for part in path.split("/") if "\\" in part)
+            fault = graph_sync.PathFault(part, "every later call reads this character as a folder separator", "\\")
+        if fault is not None:
+            raise CollectionError(
+                "INVALID_COLLECTION_PATH", f"{name} cannot be used: {fault.sentence()}. Choose another name for it",
+                {"field": name, "part": fault.part, **({"character": fault.character} if fault.character else {})},
+            )
 
 
 def require_same_representation(current: CollectionManifest, proposed: CollectionManifest) -> None:
@@ -3630,7 +3692,7 @@ def _profile_owned_audit_name(text: str) -> str | None:
     if closing is None:
         return None
     try:
-        document = vault.yaml.compose(text[opening.end() : opening.end() + closing.start()])
+        document = bounded_yaml.compose(text[opening.end() : opening.end() + closing.start()])
     except vault.yaml.YAMLError:
         return None
     if not isinstance(document, vault.yaml.nodes.MappingNode):
@@ -3660,7 +3722,7 @@ def _validate_audit_source(
     if closing is None:
         return None
     try:
-        document = vault.yaml.compose(text[opening.end() : opening.end() + closing.start()])
+        document = bounded_yaml.compose(text[opening.end() : opening.end() + closing.start()])
     except vault.yaml.YAMLError as error:
         raise CollectionError(
             "INVALID_COLLECTION_MANIFEST", "manifest requires valid frontmatter"
@@ -3712,7 +3774,7 @@ def _manifest_stable_hash(text: str) -> str:
     end = start + closing.start()
     frontmatter = text[start:end]
     try:
-        document = vault.yaml.compose(frontmatter)
+        document = bounded_yaml.compose(frontmatter)
     except vault.yaml.YAMLError:
         return hashlib.sha256(text.encode("utf-8")).hexdigest()
     if not isinstance(document, vault.yaml.nodes.MappingNode):
@@ -4601,7 +4663,8 @@ def parse_follow_up(value: object, schema: ItemSchema, *, derived: bool = False,
         raise refuse("owner", "is required: name the field that holds who acts on a row, or set "
                      "vault_owner_default: true in a plan whose rows with no owner are the vault owner's", None,
                      "a declared string or enum field, or vault_owner_default: true")
-    owner = role(value["owner"], "owner", kinds=_FOLLOW_UP_OWNER_TYPES) if value.get("owner") is not None else None
+    owner = (role(value["owner"], "owner", kinds=FOLLOW_UP_ROLE_TYPES["owner"])
+             if value.get("owner") is not None else None)
     if listed and owner is None:
         raise refuse("vault_owner", "needs follow_up.owner: name the field whose values it lists", listed,
                      "follow_up.owner naming a declared string or enum field")
@@ -4612,10 +4675,8 @@ def parse_follow_up(value: object, schema: ItemSchema, *, derived: bool = False,
                      unknown_values[0], f"values of {owner}: {', '.join(map(str, choices))}")
     if listed is not None and len(set(listed)) != len(listed):
         raise refuse("vault_owner", "names a value twice; list each value once", listed, "distinct values")
-    until = (role(value["deferred_until"], "deferred_until", kinds=_DATED_DATE_TYPES)
-             if value.get("deferred_until") is not None else None)
-    note = (role(value["deferral_note"], "deferral_note", kinds=_FOLLOW_UP_NOTE_TYPES)
-            if value.get("deferral_note") is not None else None)
+    until, note = (role(value[name], name, kinds=FOLLOW_UP_ROLE_TYPES[name]) if value.get(name) is not None else None
+                   for name in ("deferred_until", "deferral_note"))
     if note is not None and until is None:
         raise _dated_error("deferral_note", "needs follow_up.deferred_until: a note with no date says nothing about "
                            "when to come back", note, "follow_up.deferred_until naming a declared date or datetime "

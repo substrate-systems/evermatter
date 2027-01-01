@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from . import (
+    bounded_yaml,
     call_spans,
     context_refs,
     memory_refs,
@@ -30,7 +31,7 @@ from . import (
 )
 from . import structured_collections as collections
 from .collection_profiles import PROFILES, profile_for
-from .governance import egress
+from .governance import egress, scrubber
 from .query_compat import DEFAULT_DATE_COLUMN
 
 _MARKER = re.compile(rb"<!--\s*exomem-record-id:\s*([0-9a-fA-F-]{36})\s*-->")
@@ -1725,7 +1726,7 @@ def frontmatter_entry_spans(yaml_text: str) -> dict[str, tuple[int, int]]:
     quoted scalar's span stops at its last byte.
     """
     try:
-        document = vault.yaml.compose(yaml_text)
+        document = bounded_yaml.compose(yaml_text)
     except vault.yaml.YAMLError as error:
         raise FrontmatterSpliceError("INVALID_FRONTMATTER", "frontmatter is invalid") from error
     if document is None:
@@ -1746,7 +1747,7 @@ def frontmatter_entry_spans(yaml_text: str) -> dict[str, tuple[int, int]]:
 
 def frontmatter_string_spans(yaml_text: str) -> dict[tuple[str | int, ...], tuple[str, int, int]]:
     """The locators, values and exact spans of the block's string scalars."""
-    document = vault.yaml.compose(yaml_text, Loader=vault.yaml.SafeLoader)
+    document = bounded_yaml.compose(yaml_text, Loader=vault.yaml.SafeLoader)
     spans: dict[tuple[str | int, ...], tuple[str, int, int]] = {}
     seen: set[int] = set()
 
@@ -1851,7 +1852,7 @@ def splice_frontmatter_fields(
     expected_keys = [name for name in spans if name not in set(delete_fields)]
     expected_keys += [name for name in changes if name not in spans]
     try:
-        spliced = vault.yaml.compose(updated_yaml)
+        spliced = bounded_yaml.compose(updated_yaml)
     except vault.yaml.YAMLError as error:
         raise FrontmatterSpliceError(
             "INVALID_FRONTMATTER", "spliced frontmatter is not valid YAML"
@@ -1906,8 +1907,8 @@ def _block_sequence(text: str, key: str) -> tuple[int, int, str, Any, Any] | Non
     end = match.end(1) + len(vault.frontmatter_line_break(text, match))
     yaml_text = text[start:end]
     try:
-        document = vault.yaml.compose(yaml_text)
-        fields = vault.yaml.safe_load(yaml_text)
+        document = bounded_yaml.compose(yaml_text)
+        fields = bounded_yaml.safe_load(yaml_text)
     except vault.yaml.YAMLError as error:
         raise FrontmatterSpliceError("INVALID_FRONTMATTER", "frontmatter is invalid") from error
     if not isinstance(document, vault.yaml.nodes.MappingNode):
@@ -1922,7 +1923,7 @@ def _block_sequence(text: str, key: str) -> tuple[int, int, str, Any, Any] | Non
 
 def _reparsed(yaml_text: str, expected: Any, key: str) -> None:
     try:
-        parsed = vault.yaml.safe_load(yaml_text)
+        parsed = bounded_yaml.safe_load(yaml_text)
     except vault.yaml.YAMLError as error:
         raise FrontmatterSpliceError(
             "INVALID_FRONTMATTER", "spliced frontmatter is not valid YAML"
@@ -2066,7 +2067,7 @@ def _yaml_head_scalar(transition_id: str) -> str:
     YAML claims. That reasoning is what produced the bug.
     """
     try:
-        if vault.yaml.safe_load(f"v: {transition_id}")["v"] == transition_id:
+        if bounded_yaml.safe_load(f"v: {transition_id}")["v"] == transition_id:
             return transition_id
     except (vault.yaml.YAMLError, KeyError, TypeError):
         pass
@@ -2103,7 +2104,7 @@ def render_manifest_audit_head(
     audit_node = collections._validate_audit_source(text, profile.manifest_audit_property)
     try:
         parsed, _body, marker = vault.parse_frontmatter(bom + text, strict=True)
-        document = vault.yaml.compose(frontmatter)
+        document = bounded_yaml.compose(frontmatter)
     except (vault.FrontmatterError, vault.yaml.YAMLError) as error:
         raise collections.CollectionError(
             "INVALID_COLLECTION_MANIFEST", "manifest requires valid frontmatter"
@@ -4337,15 +4338,17 @@ def _validate_query_projection_fields(
         if raw is None:
             continue
         if type(raw) is not str or not raw or raw.split(".", 1)[0] not in allowed:
-            shown = raw if type(raw) is str else type(raw).__name__
-            raise collections.CollectionError(
-                "INVALID_RECORD_QUERY_FIELD",
-                f"query field {shown[:64]!r} is not available in the safe projection",
-            )
+            raise undeclared_field(raw if type(raw) is str else type(raw).__name__)
     # After every name passed, so a withheld name still reads as an absent one whichever argument holds it.
     for raw in requested:
         if type(raw) is str and "." in raw:
             _refuse_a_link_path(manifest, raw, typed_follows=typed_follows)
+
+
+def undeclared_field(name: str) -> collections.CollectionError:
+    """The refusal of a query that names a field which the collection does not declare."""
+    return collections.CollectionError(
+        "INVALID_RECORD_QUERY_FIELD", f"query field {name[:64]!r} is not available in the safe projection")
 
 
 def _refuse_a_link_path(manifest: collections.CollectionManifest, raw: str, *, typed_follows: bool) -> None:
@@ -4490,10 +4493,7 @@ def _encode_continuation(payload: dict[str, Any]) -> str:
     # alphanumeric runs as possible credentials. Continuations are opaque,
     # round-tripping product identifiers, so bound every run below that
     # heuristic without weakening the scrubber or changing the signed bytes.
-    encoded = "~".join(
-        compact[index : index + _CURSOR_CHUNK_CHARS]
-        for index in range(0, len(compact), _CURSOR_CHUNK_CHARS)
-    )
+    encoded = scrubber.in_segments(compact, _CURSOR_CHUNK_CHARS)
     checksum = hashlib.sha256(_CURSOR_DOMAIN + raw).hexdigest()
     token = f"{_CURSOR_VERSION}.{encoded}.{checksum}"
     if len(token.encode("utf-8")) > _MAX_TOKEN_ENVELOPE_BYTES:
@@ -4630,7 +4630,7 @@ def _render_query(
     output_format: str,
 ) -> str:
     generated_at = dt.datetime.now(tz=dt.UTC).isoformat().replace("+00:00", "Z")
-    query_json = json.dumps(query, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    query_json = vault.yaml_json(query, sort_keys=True, separators=(",", ":"))
     source_hashes = {version.path: version.hash for version in source_versions}
     if output_format == "json":
         return json.dumps(
@@ -4652,7 +4652,7 @@ def _render_query(
             "---",
             f"collection_id: {collection_id}",
             f"snapshot: {snapshot}",
-            "source_hashes: " + json.dumps(source_hashes, ensure_ascii=False, sort_keys=True),
+            "source_hashes: " + vault.yaml_json(source_hashes, sort_keys=True),
             f"query: {query_json}",
             f"generated_at: {generated_at}",
             "derived: true",

@@ -36,7 +36,7 @@ PR_TIER_JOBS = (
 )
 
 #: Wall-clock session caps, enforced by pytest in each parallel worker lane.
-CORE_SESSION_TIMEOUT = 1400
+CORE_SESSION_TIMEOUT = 1800
 HARNESS_SESSION_TIMEOUT = 1320
 HARNESS_MODULES_FILE = ROOT / "tests" / "harness_modules.txt"
 NIGHTLY_OWNED_MODULE = "tests/test_latency_gate.py"
@@ -105,12 +105,13 @@ def test_pr_tier_lanes_have_time_bounds_and_versioned_timing_evidence(
     workflow = _workflow()
     job = workflow["jobs"][job_id]
 
-    assert job["timeout-minutes"] == 30
+    assert job["timeout-minutes"] == (40 if tier == "core" else 30)
     run_step = _run_step(job)
     # Aggregate case durations overlap across workers; enforce the wall-clock caps directly.
     session_timeout = CORE_SESSION_TIMEOUT if tier == "core" else HARNESS_SESSION_TIMEOUT
     assert f"--session-timeout={session_timeout}" in run_step["run"]
-    assert session_timeout < job["timeout-minutes"] * 60
+    # Room for the checkout, the setup and the last test, so that pytest stops first and reports.
+    assert session_timeout + 300 <= job["timeout-minutes"] * 60
     assert "--durations=50" in run_step["run"]
     assert "--durations-min=1" in run_step["run"]
     assert (
@@ -122,7 +123,7 @@ def test_pr_tier_lanes_have_time_bounds_and_versioned_timing_evidence(
     junit_step = next(
         step for step in job["steps"] if step.get("name") == "Upload test timing evidence"
     )
-    assert junit_step["uses"] == "actions/upload-artifact@v4"
+    assert junit_step["uses"].startswith("actions/upload-artifact@")
     assert junit_step["if"] == "always()"
     assert junit_step["with"]["name"] == (
         f"{tier}-py${{{{ matrix.python-version }}}}-shard-${{{{ matrix.shard }}}}-junit"
@@ -175,7 +176,9 @@ def test_pr_tier_lanes_use_isolated_shards(
     # The tier suites share the environment the lean lane always had: full
     # history for the benchmark contract receipts, the pinned Bun runtime,
     # the bounded bubblewrap install, and a current lockfile.
-    checkout = next(step for step in job["steps"] if step.get("uses") == "actions/checkout@v4")
+    checkout = next(
+        step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")
+    )
     assert checkout["with"]["fetch-depth"] == 0
     assert any(step.get("name") == "Install pinned Bun runtime" for step in job["steps"])
     assert any(
@@ -215,7 +218,7 @@ def test_nightly_full_runs_store_and_upload_refreshed_durations(
     durations_step = next(
         step for step in job["steps"] if step.get("name") == "Upload refreshed test durations"
     )
-    assert durations_step["uses"] == "actions/upload-artifact@v4"
+    assert durations_step["uses"].startswith("actions/upload-artifact@")
     assert durations_step["with"]["name"] == (
         f"test-durations-{tier}-py${{{{ matrix.python-version }}}}"
         "-shard-${{ matrix.shard }}"
@@ -947,8 +950,43 @@ def _guard_scope_decision(tmp_path: Path, changed: str) -> dict[str, str]:
     ("path", "native"),
     [("native/crate/src/lib.rs", "true"), ("benchmarks/read_conformance/cli.py", "true"), ("src/runtime.py", "false")],
 )
-def test_only_crate_and_scoreboard_changes_add_a_rust_build_to_pull_requests(tmp_path: Path, path: str, native: str) -> None:
+def test_a_change_that_can_alter_the_engines_replies_builds_it_on_a_pull_request(tmp_path: Path, path: str, native: str) -> None:
     assert _guard_scope_decision(tmp_path, path)["native"] == native
+
+
+def _engine_test_runner():
+    spec = importlib.util.spec_from_file_location("engine_run_tests", ROOT / "native/run_tests.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_every_engine_test_module_is_in_one_part() -> None:
+    """Catches a new module that no job runs, one that two jobs run, and one in a folder or under a name that is missed."""
+    runner = _engine_test_runner()
+    found = {path for form in ("test_*.py", "*_test.py") for path in (ROOT / "native").rglob(form)}
+    placed = [module for part in runner.PARTS for module in runner.modules(part)]
+    placed += [f"native/test_{name}.py" for name in runner.IN_NO_PART]
+    assert sorted(placed) == sorted(path.relative_to(ROOT).as_posix() for path in found), "name it native/test_NAME.py, in one part"
+
+
+def test_each_part_has_an_engine_job_and_runs_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a part without a job, and a call that leaves out a module or a test."""
+    runner = _engine_test_runner()
+    job = _workflow()["jobs"]["read-engine-tests"]
+    assert sorted(job["strategy"]["matrix"]["part"]) == sorted(runner.PARTS)
+
+    # A test of the debug build's clock runs once, on that build.
+    monkeypatch.setenv("EVERMATTER_READ_ENGINE_DEBUG_BINARY", "debug-build")
+    for part in runner.PARTS:
+        named = [word for _, call in runner.commands(part) for word in call if word.startswith("native/")]
+        clock = [node for node in runner.TIMED if node.split("::", 1)[0] in runner.modules(part)]
+        assert sorted(named) == sorted([*runner.modules(part), *clock])
+        left_out = [word for _, call in runner.commands(part) for word in call if word.startswith("--deselect=")]
+        assert left_out == [f"--deselect={node}" for node in clock]
+        assert [call for added, call in runner.commands(part) if added.get("EVERMATTER_READ_ENGINE_BINARY") == "debug-build"] == (
+            [["-p", "conftest", *clock]] if clock else [])
 
 
 def _package_modules(node: ast.ImportFrom, name: str) -> Path:
@@ -966,6 +1004,14 @@ def test_a_change_to_what_the_engine_embeds_or_its_frame_is_built_from_builds_th
             needed.add((source.parent / embedded).resolve())
     embedded_pack = ROOT / "src/evermatter/vocabulary/packs/core/note-types.yaml"
     assert embedded_pack in needed, "the engine embeds the note types; the search above no longer finds it"
+    # The frame of a recall carries the words that this module takes from a pack.
+    words = (ROOT / "src/evermatter/working_set_anaphora.py").read_text(encoding="utf-8")
+    sent_packs = re.findall(r'\bpack_text\("([^"]+)"\)', words)
+    assert sent_packs, "the words of a recall come from a pack; the search above no longer finds it"
+    needed |= {embedded_pack.with_name(name) for name in sent_packs}
+    # The frame of a page read and of a records query carries values of these, and the words that they give a refusal.
+    needed |= {ROOT / "src/evermatter" / f"{name}.py" for name in (
+        "collection_store/title_lookup", "kbdir", "record_formats", "row_name_index")}
 
     # The function that sends the frame, and each module of the package that it takes a part of the frame from.
     door = ast.parse((ROOT / "src/evermatter/read_door_serve.py").read_text(encoding="utf-8"))
@@ -983,6 +1029,43 @@ def test_a_change_to_what_the_engine_embeds_or_its_frame_is_built_from_builds_th
     prefixes = _load_change_scope().NATIVE_PATHS
     paths = {path.relative_to(ROOT.resolve()).as_posix() for path in needed}
     assert sorted(path for path in paths if not path.startswith(prefixes)) == [], "add these to NATIVE_PATHS"
+
+
+def test_a_change_to_either_reader_of_the_shared_link_cases_builds_the_engine() -> None:
+    """Catches a change to the worker's reader of links that no build of the engine's reader is compared with."""
+    prefixes = _load_change_scope().NATIVE_PATHS
+    for path in ("src/evermatter/preview_links.py", "tests/fixtures/preview_links.json"):
+        assert (ROOT / path).is_file() and path.startswith(prefixes), path
+
+
+def _imported_modules(path: Path) -> set[str]:
+    """Each module of the package that the file at ``path`` imports anywhere, by its place in the repository."""
+    found = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if not isinstance(node, ast.ImportFrom) or not (node.level or (node.module or "").split(".")[0] == "evermatter"):
+            continue
+        base = path.parents[node.level - 1] if node.level else ROOT / "src"
+        parent = base.joinpath(*(node.module or "").split("."))
+        for name in node.names:
+            places = (parent / f"{name.name}.py", parent / name.name / "__init__.py", parent.with_suffix(".py"))
+            found |= {place.relative_to(ROOT).as_posix() for place in places if place.is_file()}
+    return found
+
+
+def test_a_change_to_an_access_rule_that_the_engines_tests_use_builds_the_engine() -> None:
+    """Catches a module that decides access beside those of NATIVE_PATHS, and that the engine's own tests already use."""
+    package = ROOT / "src/evermatter"
+    # These three answer whether a page may be read. A module that they and the engine's tests both use holds a part of
+    # the rule, but for the modules below: those find, name or parse a file and refuse nobody.
+    deciders = [package / "access.py", package / "governance/membership.py", package / "governance/page_admission.py"]
+    no_rule = {f"src/evermatter/{name}.py" for name in (
+        "context_refs", "extraction_parts", "note_types", "preserve", "scene_frames", "state_paths", "vault",
+        "vault_store/read")}
+    shared = set().union(*map(_imported_modules, deciders)) & set().union(
+        *map(_imported_modules, (ROOT / "native").rglob("*.py")))
+    prefixes = _load_change_scope().NATIVE_PATHS
+    missing = {module for module in shared if not module.startswith(prefixes)}
+    assert missing == no_rule, "add a module that decides access to NATIVE_PATHS, and another one to no_rule"
 
 
 def test_a_pull_request_that_changes_no_test_still_runs_the_guard_modules(tmp_path: Path) -> None:
@@ -1174,7 +1257,9 @@ def test_change_scope_runs_everything_for_unknown_history_and_non_pr_events(
 def test_change_scope_compares_the_merge_commit_with_its_base(job_id: str) -> None:
     """A checkout of the PR head would compare only its last commit."""
     job = _workflow()["jobs"][job_id]
-    checkout = next(step for step in job["steps"] if step.get("uses") == "actions/checkout@v4")
+    checkout = next(
+        step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")
+    )
     assert "ref" not in checkout["with"]
     assert checkout["with"]["fetch-depth"] in (0, 2)
     scope = next(
@@ -1269,6 +1354,10 @@ def test_superseded_feedback_runs_cancel_and_one_stable_gate_covers_both_tiers()
     assert gate["steps"][0]["env"]["RESULTS"] == "${{ toJSON(needs) }}"
     full_ci = " ".join(str(gate["steps"][0]["env"]["FULL_CI"]).split())
     assert full_ci == "${{ needs.scope.outputs.full == 'true' }}"
+    # The same words start the engine's jobs, so a job that was asked for and skipped is red.
+    asked = "needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'"
+    assert gate["steps"][0]["env"]["ENGINE_CI"] == f"${{{{ {asked} }}}}"
+    assert [_workflow()["jobs"][job]["if"] for job in ("read-engine-build", "read-engine-tests")] == [asked, asked]
     assert "release-please" not in full_ci
 
 
@@ -1283,16 +1372,20 @@ def test_main_failing_issue_runs_only_for_pushes_to_main_and_writes_only_issues(
 
 
 @pytest.mark.parametrize(
-    "full_ci,results,failures",
+    "full_ci,engine_ci,results,failures",
     [
-        (False, {"core-tests": "success", "retrieval-quality": "skipped"}, []),
-        (True, {"core-tests": "success", "retrieval-quality": "success"}, []),
-        (True, {"core-tests": "success", "retrieval-quality": "skipped"}, ["retrieval-quality"]),
-        (False, {"build": "failure", "core-tests": "cancelled"}, ["build", "core-tests"]),
+        (False, False, {"core-tests": "success", "retrieval-quality": "skipped"}, []),
+        (True, True, {"core-tests": "success", "retrieval-quality": "success"}, []),
+        (True, True, {"core-tests": "success", "retrieval-quality": "skipped"}, ["retrieval-quality"]),
+        (False, False, {"build": "failure", "core-tests": "cancelled"}, ["build", "core-tests"]),
+        (False, False, {"read-engine-build": "skipped", "read-engine-tests": "skipped"}, []),
+        (False, True, {"read-engine-build": "success", "read-engine-tests": "success", "docker": "skipped"}, []),
+        (False, True, {"read-engine-build": "skipped", "read-engine-tests": "skipped"}, ["read-engine-build", "read-engine-tests"]),
+        (False, True, {"read-engine-build": "success", "read-engine-tests": "skipped"}, ["read-engine-tests"]),
     ],
 )
 def test_required_gate_reports_every_dependency_that_blocks_the_selected_tier(
-    full_ci: bool, results: dict[str, str], failures: list[str]
+    full_ci: bool, engine_ci: bool, results: dict[str, str], failures: list[str]
 ) -> None:
     """The stable required check must identify every failed job, preserving its verdict."""
     step = _workflow()["jobs"]["gate"]["steps"][0]
@@ -1302,6 +1395,7 @@ def test_required_gate_reports_every_dependency_that_blocks_the_selected_tier(
             **os.environ,
             "RESULTS": json.dumps({job: {"result": state} for job, state in results.items()}),
             "FULL_CI": json.dumps(full_ci),
+            "ENGINE_CI": json.dumps(engine_ci),
         },
         capture_output=True,
         text=True,
@@ -1517,7 +1611,7 @@ def test_the_job_with_the_engine_s_pypi_identity_runs_only_code_named_by_its_has
     handed = next(step for step in keep["steps"] if "upload-artifact" in step.get("uses", ""))
     assert publish["steps"][0]["with"]["name"] == handed["with"]["name"]
     [install] = [step["run"] for step in keep["steps"] if "pip install" in step.get("run", "")]
-    assert "--require-hashes" in install and re.search(r"packaging==[\d.]+ --hash=sha256:[0-9a-f]{64}", install)
+    assert install.split()[-2:] == ["-r", ".release-tools/infra/scripts/release-packaging.txt"]
 
 
 def test_an_engine_file_on_pypi_that_is_not_the_release_s_copy_fails_the_run() -> None:
@@ -1532,6 +1626,59 @@ def test_an_engine_file_on_pypi_that_is_not_the_release_s_copy_fails_the_run() -
         env={"PATH": os.environ["PATH"], "DIFFERS": "a.whl b.whl", "TAG": "v1.2.3"}, capture_output=True, text=True,
     )
     assert result.returncode == 1 and result.stdout.startswith("::error::") and "a.whl b.whl" in result.stdout
+
+
+def test_each_action_is_pinned_to_a_commit() -> None:
+    """A tag can move to other code, and the job would run it."""
+    # The project's own action. One of its jobs may write to pull requests, but none to code, commit statuses or releases.
+    own = {("ci.yml", job, "Artexis10/engineering-practices@v1") for job in ("quality", "quality-report")}
+    github, found, moving = ROOT / ".github", 0, set()
+    for path in sorted({*github.glob("workflows/*.y*ml"), *github.rglob("action.y*ml")}):
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for name, group in (document.get("jobs") or {"runs": document["runs"]}).items():
+            for entry in (group, *group.get("steps", ())):
+                found += "uses" in entry
+                # A local action outside `.github` is one that this test does not read.
+                if "uses" in entry and not re.search(r"^\./\.github/|@[0-9a-f]{40}$|@sha256:[0-9a-f]{64}$", entry["uses"]):
+                    moving.add((path.name, name, entry["uses"]))
+    assert found
+    assert moving <= own
+
+
+def test_the_release_scripts_install_only_the_wheel_that_the_lock_pins() -> None:
+    """Catches a requirement that pip would also fill with other bytes, or with a build from source."""
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    [packaging] = [package for package in lock["package"] if package["name"] == "packaging"]
+    [wheel] = packaging["wheels"]
+    lines = (ROOT / "infra/scripts/release-packaging.txt").read_text(encoding="utf-8").splitlines()
+    assert [line for line in lines if not line.startswith("#")] == [
+        "--require-hashes", "--only-binary :all:", f"packaging=={packaging['version']} --hash={wheel['hash']}"]
+
+
+def test_the_registry_job_unpacks_no_publisher_with_another_checksum(tmp_path: Path) -> None:
+    """The job can publish in the project's name, so the tool that it downloads has a fixed checksum."""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/release-please.yml").read_text(encoding="utf-8"))["jobs"]
+    [fetch] = [step for step in jobs["publish-mcp-registry"]["steps"] if step.get("name") == "Install mcp-publisher"]
+
+    # The step itself, with a download that brings a tool other than the one that its checksum names.
+    tools, work = tmp_path / "bin", tmp_path / "work"
+    tools.mkdir()
+    work.mkdir()
+    (work / "mcp-publisher").write_text("another tool", encoding="utf-8")
+    subprocess.run(["tar", "-czf", tmp_path / "other.tar.gz", "-C", work, "mcp-publisher"], check=True)
+    (work / "mcp-publisher").unlink()
+    curl = tools / "curl"
+    curl.write_text(f"""#!/bin/sh
+while [ "$1" != -o ]; do shift; done
+cp '{tmp_path / "other.tar.gz"}' "$2"
+""", encoding="utf-8")
+    curl.chmod(0o755)
+    result = subprocess.run(
+        ["bash", "-e", "-c", fetch["run"]], cwd=work, capture_output=True, text=True,
+        env={**fetch["env"], "PATH": f"{tools}:{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path)},
+    )
+    assert result.returncode != 0
+    assert not list(work.iterdir())
 
 
 def test_the_two_pypi_jobs_never_share_an_environment() -> None:

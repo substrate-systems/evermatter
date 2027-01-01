@@ -17,6 +17,7 @@ from uuid import UUID
 import yaml
 from yaml.constructor import ConstructorError
 
+from . import bounded_yaml
 from .kbdir import managed_root
 from .vault import (
     PathGuard,
@@ -208,7 +209,7 @@ _UniqueKeySafeLoader.add_constructor(
 
 def _safe_load_mapping(source: str) -> Any:
     """Parse workflow YAML through SafeLoader without last-key-wins semantics."""
-    return yaml.load(source, Loader=_UniqueKeySafeLoader)
+    return bounded_yaml.load(source, Loader=_UniqueKeySafeLoader)
 
 
 @dataclass(frozen=True)
@@ -1153,7 +1154,7 @@ def _recovered_top_level_key(source: str) -> str | None:
     if closing < 0:
         return None
     try:
-        document = yaml.compose(source[4:closing], Loader=yaml.SafeLoader)
+        document = bounded_yaml.compose(source[4:closing], Loader=yaml.SafeLoader)
     except yaml.YAMLError:
         return None
     if not isinstance(document, yaml.MappingNode):

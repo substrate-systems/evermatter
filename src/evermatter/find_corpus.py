@@ -779,6 +779,7 @@ def corpus_pages(
     *,
     keep: Callable[[str, bytes | None], bool],
     replaced: source_corrections.Silence | None = None,
+    on_unreadable: Callable[[], None] | None = None,
 ) -> Iterable[ParsedPage]:
     """Parse admitted corpus sources without a query or a file probe per stored page.
 
@@ -797,8 +798,11 @@ def corpus_pages(
         try:
             page = source.parse(file_page)
         except OSError:
-            continue
-        if page is not None and not replaced.covers_page(page):
+            page = None
+        if page is None:
+            if on_unreadable is not None:
+                on_unreadable()
+        elif not replaced.covers_page(page):
             yield page
 
 
@@ -1454,7 +1458,7 @@ def _parse_page_after_checkpoint(
 
     fm_match = FRONTMATTER_PATTERN.match(text)
     frontmatter_valid = True
-    frontmatter_limit_hit = False
+    frontmatter_limit = None
     if fm_match:
         # Hot path: every page-cache miss parses here (warm-up walks the
         # whole vault through it). libyaml loader via the vault seam.
@@ -1472,7 +1476,7 @@ def _parse_page_after_checkpoint(
                 log.warning("YAML parse error in %s: %s", path, e)
             frontmatter = {}
             frontmatter_valid = False
-            frontmatter_limit_hit = isinstance(e, FrontmatterWorkLimit)
+            frontmatter_limit = (e.cause, e.fix) if isinstance(e, FrontmatterWorkLimit) else None
         body = fm_match.group(2)
         # The FRONTMATTER_PATTERN consumes the closing `\n---\n` but not the
         # blank line that conventionally follows. Strip a single leading `\n`
@@ -1519,7 +1523,7 @@ def _parse_page_after_checkpoint(
         mtime=mtime,
         snapshot_hash=hashlib.sha256(content).hexdigest(),
         frontmatter_valid=frontmatter_valid,
-        frontmatter_limit_hit=frontmatter_limit_hit,
+        frontmatter_limit=frontmatter_limit,
         vault_root=vault_root,
     )
 
