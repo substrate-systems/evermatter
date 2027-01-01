@@ -743,13 +743,21 @@ def refuse_near_key(registry: ProjectRegistry, key: str) -> None:
 
 
 def _told_apart(vault_root: Path, held: tuple[str, str], new: str) -> bool:
-    """Whether an access rule may judge a page of the `held` project (key, folder) otherwise than one of `new`."""
+    """Whether an access rule may judge a page of the `held` project (key, folder) otherwise than one of `new`.
+
+    The folders are those of every note type that a project files, also the vault's own types.
+    """
+    from . import layout, note_types
     from .governance import membership
 
-    parent = project_folder_parent(vault_root)
-    above = "" if parent is None else parent.relative_to(vault_root).as_posix()
-    left, right = (f"{above}/{name}/" if above else "" for name in (held[1].strip("/"), _title_case_slug(new)))
-    return membership.told_apart(vault_root, (left, right), (held[0].lower(), new.lower()))
+    lay = layout.of(vault_root)
+    above = [] if lay is layout.Layout.ROOT else [
+        (kb_root(vault_root) / str(layout.area_folder(kind, lay))).relative_to(vault_root).as_posix()
+        for kind in note_types.Basis(vault_root, owner_local=True).filed_by("project")
+    ]
+    names = held[1].strip("/"), _title_case_slug(new)
+    return membership.told_apart(
+        vault_root, [(f"{area}/{names[0]}/", f"{area}/{names[1]}/") for area in above], (held[0].lower(), new.lower()))
 
 
 def meant_keys(vault_root: Path, keys: Iterable[str]) -> list[str]:

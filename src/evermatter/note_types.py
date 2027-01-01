@@ -957,6 +957,12 @@ class Basis:
         """
         return name in (self._extension() or shipped_registry()).held
 
+    def filed_by(self, partition: str) -> tuple[NoteType, ...]:
+        """Every type, shipped or the vault's own, whose folder `partition` splits."""
+        own = self._extension()
+        known = {**{kind.key: kind for kind in shipped()}, **(dict(own.types) if own is not None else {})}
+        return tuple(kind for kind in known.values() if kind.partition == partition and kind.folder)
+
     def keys(self, predicate: Predicate) -> tuple[str, ...]:
         """Every type key the predicate selects, for a query over stored type keys.
 

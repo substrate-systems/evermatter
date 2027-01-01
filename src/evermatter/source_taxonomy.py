@@ -523,7 +523,7 @@ class SourceTaxonomy:
                 if close not in self.kinds:
                     continue
                 folders = (f"{above}/{self.kinds[close].path_label}/", f"{above}/{resolution.path_label}/")
-                if membership.told_apart(vault_root, folders):
+                if membership.told_apart(vault_root, [folders]):
                     raise KindTypoError(resolution.key, close)
         return resolution
 

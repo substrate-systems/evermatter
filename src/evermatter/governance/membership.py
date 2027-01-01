@@ -16,6 +16,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import re
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -413,34 +414,66 @@ def _excluded(scope: Scope, subject: MetadataSubject, reading: layout.Reading | 
     )
 
 
-def told_apart(vault_root: Path, folders: tuple[str, str], projects: tuple[str, str] | None = None) -> bool:
+def _states_after(pattern: str, text: str) -> frozenset[int]:
+    """The places in `pattern` that `fnmatchcase` may stand at once it has read `text`.
+
+    Two texts that leave the same places match the same names from there on, whatever follows them.
+    """
+    parts = re.findall(r"\[!?\]?[^\]]*\]|.", pattern, re.DOTALL)
+
+    def passed(places: set[int]) -> set[int]:
+        for place in sorted(places):
+            while place < len(parts) and parts[place] == "*":
+                place += 1
+                places.add(place)
+        return places
+
+    places = passed({0})
+    for letter in text:
+        places = passed({
+            place if parts[place] == "*" else place + 1
+            for place in places if place < len(parts)
+            and (parts[place] == "*" or parts[place] == letter or fnmatch.fnmatchcase(letter, parts[place]))
+        })
+    return frozenset(places)
+
+
+def _paths_tell_apart(patterns: tuple[str, ...], left: str, right: str) -> bool:
+    """Whether a path pattern may match a page below `left` and not the page of that name below `right`, or the reverse."""
+    return any(
+        _states_after(pattern, one) != _states_after(pattern, other)
+        for pattern in layout.read_selectors(patterns)
+        for one, other in ((left, right), (below_form(left), below_form(right)))
+    )
+
+
+def told_apart(vault_root: Path, folders: Iterable[tuple[str, str]], projects: tuple[str, str] | None = None) -> bool:
     """Whether an access rule may judge a page of one name otherwise than a page of the other.
 
-    `folders` are the two folders that the names give, each ending with ``/``; `projects` are the two project keys. The
-    answer is True in doubt: a policy that cannot be trusted, or a pattern that covers only a part of one folder.
+    `folders` are the pairs of folders that the two names give, each ending with ``/``; `projects` are the two project
+    keys. The answer is True in doubt: a policy that cannot be trusted, or a rule for a part of each folder.
     """
     from .. import access
     from . import policy as policy_module
 
-    fingerprint, tiers, closed = access._policy_state(vault_root)
+    _fingerprint, tiers, closed = access._policy_state(vault_root)
     policy = policy_module.load(vault_root)
     if closed or policy.blocked:
         return True
-    left, right = folders
-    if any(access.matches_below(tiers[tier], left) != access.matches_below(tiers[tier], right)
-           for tier in (access.TIER_EXCLUDED, access.TIER_READONLY)):
+    scopes = tuple(policy.scopes.values())
+    if projects is not None and any(
+        _named(values, projects[:1]) != _named(values, projects[1:])
+        for scope in scopes for values in (scope.projects, scope.exclude_projects)
+    ):
         return True
-    for scope in policy.scopes.values():
-        if projects is not None and any(
-            _named(values, projects[:1]) != _named(values, projects[1:])
-            for values in (scope.projects, scope.exclude_projects)
-        ):
+    for left, right in folders:
+        below = [(access.matches_below(tiers[tier], left), access.matches_below(tiers[tier], right))
+                 for tier in (access.TIER_EXCLUDED, access.TIER_READONLY)]
+        below += [(ref_selector_below(values, left), ref_selector_below(values, right))
+                  for scope in scopes for values in (scope.refs, scope.exclude_refs)]
+        if any(one is None or one != other for one, other in below):
             return True
-        if any(path_selector_below(values, left) != path_selector_below(values, right)
-               for values in (scope.paths, scope.exclude_paths)):
-            return True
-        if any(ref_selector_below(values, left) != ref_selector_below(values, right)
-               for values in (scope.refs, scope.exclude_refs)):
+        if any(_paths_tell_apart(values, left, right) for scope in scopes for values in (scope.paths, scope.exclude_paths)):
             return True
     return False
 
