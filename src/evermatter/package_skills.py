@@ -351,10 +351,9 @@ def _write_generated(path: Path, payload: dict) -> None:
 
 
 def _package_version() -> str:
-    try:
-        return install_info.installed_version()
-    except PackageNotFoundError:
-        return "0+unknown"
+    """The release that the plugin's manifest names: the checkout's own, never that of an older installed package."""
+    release = release_version()
+    return "0+unknown" if release == RELEASE_PLACEHOLDER else release
 
 
 def _plugin_manifest() -> dict:
