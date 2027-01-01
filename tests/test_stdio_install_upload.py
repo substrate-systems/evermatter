@@ -37,7 +37,10 @@ from evermatter import (
 )
 from evermatter.cli_ops import OpError
 from evermatter.governance import principal
-from evermatter.governance.authorization_transport import _StdioAuthorizationRequest, is_stdio_request
+from evermatter.governance.authorization_transport import (
+    _StdioAuthorizationRequest,
+    is_stdio_request,
+)
 from evermatter.vault_store import mode
 
 OWNER = principal.owner_principal(surface="mcp")

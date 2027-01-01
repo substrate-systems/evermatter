@@ -135,7 +135,8 @@ class _Listener:
             raise PortUnavailable(str(error)) from error
         self.address = f"http://127.0.0.1:{self._socket.getsockname()[1]}"
         self._server = _Server(uvicorn.Config(
-            self._answer, http=_Connection, ws="none", lifespan="off", proxy_headers=False, server_header=False,
+            # uvicorn does not recognise a bound method as an ASGI 3 application by itself.
+            self._answer, interface="asgi3", http=_Connection, ws="none", lifespan="off", proxy_headers=False, server_header=False,
             reset_contextvars=True, timeout_graceful_shutdown=_STOP_SECONDS,
             # Logging is process-wide: a log config here would rerun dictConfig, whose access log goes to standard output.
             log_config=None,
