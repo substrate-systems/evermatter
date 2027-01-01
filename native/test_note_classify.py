@@ -265,6 +265,10 @@ class _Asked:
             if reply.reason != save_protocol.UNPLACED:
                 break
             reply = ask(token=save_protocol.new_token(), state=self.state(reply.unplaced))
+        for _ in range(0 if state is not None else 20):  # a slow machine holds a save back, and the route asks again too
+            if reply.reason not in {"deadline", "boundary_busy", "turn_busy"}:
+                break
+            reply = ask(token=save_protocol.new_token(), state=self.state())
         return reply
 
 
@@ -564,7 +568,8 @@ def test_after_a_death_the_same_request_classifies_once_and_can_be_taken_back(ha
                 back = _by_owner(harbor, **revert)["pointer_write"]
             else:
                 pointer_write.load_record(harbor.root, named)
-                assert asked(revert).status == "saved", point
+                undone = asked(revert)
+                assert undone.status == "saved", (point, undone.reason)
                 back = _leaf(harbor, token=None)["pointer_write"]
             assert _page(harbor, page) == old, point
             _by_owner(harbor, path=page, revert_record=back, reason="An invented third look")

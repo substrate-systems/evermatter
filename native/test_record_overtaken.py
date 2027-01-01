@@ -173,6 +173,7 @@ class Between(calls.Both):
         if digest != await asyncio.to_thread(read_engine_client.governance_digest, self.root):
             self.moved[name] = "policy_change"
         with capabilities.active_surface(PUBLIC):
+            await asyncio.to_thread(stands.look_again)  # as the route does, right before it asks the engine
             if not await asyncio.to_thread(stands):
                 self.moved[name] = "change_beside_the_store"
         self.keep(name)

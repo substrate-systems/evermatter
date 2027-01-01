@@ -59,6 +59,7 @@ Refusal = Literal[
     "linking_pages",
     "links_behind",
     "log_rotation",
+    "looked_before",
     "memory_grant",
     "move_pending",
     "name_rule",

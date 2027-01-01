@@ -178,10 +178,10 @@ def _status(vault, reply: dict, who) -> dict:
 
 
 @pytest.mark.parametrize(("arguments", "steps"), [
-    ({"lane": "evidence"}, ["attachments", "send", "save"]),
-    ({"lane": "evidence", "scope": "Case", "category": "Recordings"}, ["attachments", "send", "status"]),
-    ({"lane": "import"}, ["send", "import"]),
-    ({"lane": "source", "hold": True}, ["attachments", "send", "save"]),
+    ({"lane": "evidence"}, ["attachments", "send", "no_send", "save"]),
+    ({"lane": "evidence", "scope": "Case", "category": "Recordings"}, ["attachments", "send", "no_send", "status"]),
+    ({"lane": "import"}, ["send", "no_send", "import"]),
+    ({"lane": "source", "hold": True}, ["attachments", "send", "no_send", "save"]),
 ], ids=["evidence", "evidence-saved-on-arrival", "import", "source-held"])
 def test_a_file_past_the_old_100_mib_limit_is_ticketed_in_parts_not_refused(upload_env, arguments, steps):  # noqa: F811
     """Catches a lane that still refuses a file above one request instead of sending it in parts."""

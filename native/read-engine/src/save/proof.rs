@@ -369,6 +369,7 @@ fn commit_a_plan() {
     let mut frame: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
     let grant: Grant = serde_json::from_value(frame["grant"].take()).unwrap();
     let store: StoreRef = serde_json::from_value(frame["store"].take()).unwrap();
+    let looked_at = frame["save"].as_object_mut().and_then(|save| save.remove("looked_at")).and_then(|at| at.as_u64());
     let save = frame["save"].take();
     let mut proof: Proof = serde_json::from_value(save.clone()).unwrap();
     let _ = POINT.set(proof.point.clone());
@@ -393,6 +394,7 @@ fn commit_a_plan() {
         turn_ns,
         // The plan is Python's, and it holds as long as no page that it read has changed.
         planned_at: Point::of(&held).expect("its point"),
+        looked_at,
         again: &|store| match &anew {
             Some(anew) => plan(serde_json::from_value(anew.clone()).expect("a plan"), store),
             None => Err(Refusal::Conflict),

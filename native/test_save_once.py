@@ -32,6 +32,7 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
 import pytest
 import test_record_saves as record_saves
@@ -428,7 +429,7 @@ def test_a_save_that_both_writers_refuse_leaves_its_key_to_the_corrected_one(mon
     refused = save_protocol.SaveReply(save_protocol.REFUSED, "invented_reason")
     monkeypatch.setattr(save_route, "is_on", lambda _command: True)
     monkeypatch.setattr(public_surface, "spelled", lambda _command, arguments: ("add_observation", dict(arguments)))
-    monkeypatch.setattr(save_route, "_request", lambda *_a, **_k: claims.ask_core("key", T) and (route, {}, lambda: True))
+    monkeypatch.setattr(save_route, "_request", lambda *_a, **_k: claims.ask_core("key", T) and (route, {}, mock.Mock(return_value=True)))
     monkeypatch.setattr(save_route, "_ask", lambda *_a: refused)
 
     def leaf(_root: Path, text: str) -> str:
@@ -464,7 +465,7 @@ def test_a_core_that_grants_and_then_hangs_in_each_save_is_left_alone(monkeypatc
         return waiting
 
     replies = [save_protocol.SaveReply(save_protocol.UNSETTLED, "engine_timeout")] * save_route._SILENCES
-    monkeypatch.setattr(save_route, "_request", lambda *_a, **_k: (route, {}, lambda: True))
+    monkeypatch.setattr(save_route, "_request", lambda *_a, **_k: (route, {}, mock.Mock(return_value=True)))
     monkeypatch.setattr(save_route, "_ask", lambda *_a: replies.pop())
     monkeypatch.setattr(save_settle, "settle", lambda _root, token, _made: save_settle.Settled(token, saved=False))
     manager = SimpleNamespace(idempotency=SimpleNamespace(core_refused=lambda _key: None))

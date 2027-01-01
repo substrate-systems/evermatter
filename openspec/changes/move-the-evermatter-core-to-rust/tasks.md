@@ -195,6 +195,7 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: `native/test_saves_right_after.py`: no difference for a right save of each kind, and one for the same save with one other value in its request.
 - [ ] Run drawn, invented saves through both programs on a copy of a large vault, once for each command, with a bounded time. Explain every difference before the command is switched on.
 - [ ] In the same run, time one check of a save on that copy and read the memory of its process, before the first command is switched on. Until then the 60 seconds and the 1 GiB of a check are provisional.
+- [ ] In the same run, time each command in both programs, alone and beside other saves, count the saves that came back with `deadline` or `looked_before`, and read how long the other saves wait and the age of the oldest file that is not written yet. A command with a higher median or 95th percentile than Python's, alone or beside other saves, stays `off`.
 - [ ] Change the shared config file under one lock, and read the switch back.
 - [ ] Show the switches, the saves of each program, the reasons, the added time and what a rebuild left out in the plain `evermatter status`.
 - [ ] Say in `docs/release.md` what to do before a release without save rebuild is installed.

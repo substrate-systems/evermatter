@@ -1573,9 +1573,9 @@ def op_bootstrap(
         ),
     }
     if listed("record_memory"):
-        contract_tool, contract_arguments = operation_entries.spell_call(
-            "record_memory", {"action": "describe"}, tool_shape
-        )
+        contract_route = operation_entries.call_route("record_memory", {"action": "describe"}, tool_shape)
+        if "args" in contract_route:
+            contract_route["arguments"] = contract_route.pop("args")
         records_contract = {
             "available": True,
             "route": operation_entries.route(
@@ -1598,7 +1598,7 @@ def op_bootstrap(
                 "collection_versions": [1],
                 "semantic_profiles": ["planning", "records"],
             },
-            "contract_route": {"tool": contract_tool, "arguments": contract_arguments},
+            "contract_route": contract_route,
             "agent_workflow": ["describe", "validate", "create", "inspect", "append"],
             "maintenance_workflow": ["validate", "revise"],
             "recovery_workflow": ["inspect", "rebaseline"],
@@ -1639,7 +1639,7 @@ def op_bootstrap(
                 "Resolve one compatible collection before append or update; if none fits and the "
                 "identity, type and scope are clear, call add_record with new_collection under "
                 "silent capture to create the minimal collection from the row; under advisory "
-                "capture propose it, then records.create once confirmed. "
+                "capture propose it, then create it once confirmed. "
                 "A passing mention gets no collection. "
                 "A recorded outcome never closes Planning automatically; propose or perform "
                 "a guarded transition only with explicit user intent."
@@ -3527,6 +3527,7 @@ def op_find(
     failed: list[str] = []
     dimension_check: dict[str, int] = {}
     partial_coverage: list[str] = []
+    pages_waiting: list[int | None] = []
     dimension_groups: list[dimension_display_module.GroupRequest] = []
     released_to_words: set[str] = set()
     group_blocks: list[dict[str, Any]] | None = None
@@ -3634,6 +3635,7 @@ def op_find(
                         dimension_check_out=dimension_check,
                         dimension_groups_out=dimension_groups,
                         partial_coverage_out=partial_coverage,
+                        pages_waiting_out=pages_waiting,
                         unit_listing=unit_listing,
                         # A pack reads the graph edges of its hits.
                         released_out=None if pack else released_to_words,
@@ -3654,7 +3656,7 @@ def op_find(
                 # report the timings and trace of that search alone.
                 widening, unit_listing.tiering, unit_listing.tiers = None, None, None
                 widening_note = f"Related categories were not added because {unlisted}."
-                for collected in (degraded, failed, partial_coverage, dimension_groups):
+                for collected in (degraded, failed, partial_coverage, pages_waiting, dimension_groups):
                     collected.clear()
                 released_to_words.clear()
                 dimension_check.clear()
@@ -3936,6 +3938,7 @@ def op_find(
         and budget_block is None
         and dimension_block is None
         and partial_coverage_marker is None
+        and not pages_waiting
         and group_blocks is None
         and registry_lag is None
     ):
@@ -3971,6 +3974,9 @@ def op_find(
         out["dimension_check"] = dimension_block
     if partial_coverage_marker is not None:
         out["partial_coverage"] = partial_coverage_marker
+    if pages_waiting:
+        # Ranked by their words only until the drain made their vectors; None when the caller may not know how many.
+        out["pages_waiting"] = {"count": pages_waiting[0]}
     if group_blocks is not None:
         out["dimension_groups"] = group_blocks
     if registry_lag is not None:
@@ -6454,6 +6460,17 @@ def _evidence_text(
     return _EvidenceText(content, description, redaction_warnings, raw_protection, checked_sensitivity, digest)
 
 
+def _evidence_boundary(vault_root: Path) -> AbstractContextManager[object]:
+    """One hold of the mutation boundary for the checks, the lookup and the write of an Evidence text, which a caller that
+    already holds the boundary re-enters. A vault that is busy says so before anything of the call is read.
+    Only a call through the dispatcher takes it here, as `_registry_save_boundary` says."""
+    from .writer_lease import active_manager, active_mutation_request_id
+
+    if (request_id := active_mutation_request_id()) is None:
+        return nullcontext()
+    return active_manager().mutation_guard(vault_root, request_id=request_id, operation="preserve_evidence")
+
+
 def op_preserve(
     vault_root: Path,
     scope: str,
@@ -6502,13 +6519,8 @@ def op_preserve(
     """
     preserve_module = _preserve_module()
     from . import evidence_reuse
-    from .writer_lease import active_manager, active_mutation_request_id
 
-    # One hold of the mutation boundary for the checks, the lookup and the write, which a caller that already holds the
-    # boundary re-enters. A vault that is busy says so before anything of the call is read.
-    with active_manager().mutation_guard(
-        vault_root, request_id=active_mutation_request_id(), operation="preserve_evidence", holder_kind="command",
-    ):
+    with _evidence_boundary(vault_root):
         text = _evidence_text(
             vault_root, scope=scope, category=category, filename=filename, content=content, description=description,
             raw_protection=raw_protection, sensitivity=sensitivity,
@@ -8548,6 +8560,15 @@ _SEARCH_NOTICE_WORDS_ONLY = (
 _SEARCH_HIT_DROPPED = ("scope", "parent_ref")
 
 
+def _pages_waiting_notice(count: int | None) -> str:
+    """The sentence for pages that only their words can match yet; without a number when `count` is unknown."""
+    if count is None:
+        return _SEARCH_NOTICE_RECENT
+    if count == 1:
+        return "1 saved page is still being indexed and may be missing from these results."
+    return f"{count} saved pages are still being indexed and may be missing from these results."
+
+
 def _search_notice(envelope: Mapping[str, Any]) -> str | None:
     """The one sentence that says these results may be incomplete, or None when they are not."""
     from .vault_store.read import PARSER_PASS_LANE
@@ -8574,6 +8595,8 @@ def _search_notice(envelope: Mapping[str, Any]) -> str | None:
     partial = envelope.get("partial_coverage") or ()
     if envelope.get("dimension_check") or find_module.PARTIAL_DIMENSION_SCAN in partial:
         return _SEARCH_NOTICE_DIMENSION
+    if waiting := envelope.get("pages_waiting"):
+        return _pages_waiting_notice(waiting["count"])
     if find_module.STATEMENTS_WITHOUT_VECTOR in partial:
         return _SEARCH_NOTICE_WORDS_ONLY
     return None
@@ -8759,7 +8782,7 @@ def _listing_summary(shown: int, envelope: Mapping[str, Any]) -> str:
 def _agent_search_reply(result: list | dict, *, internals: bool, vault_root: Path) -> dict:
     """Shape a search result for the agent: a summary, the hits, and one notice when partial.
 
-    Index, warming, budget, dimension-check and partial-coverage state become a `notice` sentence; a
+    Index, warming, budget, dimension-check, waiting-page and partial-coverage state become a `notice` sentence; a
     dimension check that dropped hits after the limit also leads the summary with its count. A caller that asked
     for timings or an explanation asked to see retrieval internals, so those raw blocks stay
     beside them.
@@ -8798,7 +8821,7 @@ def _agent_search_reply(result: list | dict, *, internals: bool, vault_root: Pat
     dimension_check = envelope.get("dimension_check")
     # Read before the internals leave the envelope: stored pages are still being re-read during a parser pass.
     during_parser_pass = PARSER_PASS_LANE in (envelope.get("degraded") or ())
-    for internal in ("warming", "degraded", "budget", "dimension_check", "partial_coverage", "lag"):
+    for internal in ("warming", "degraded", "budget", "dimension_check", "partial_coverage", "pages_waiting", "lag"):
         if internals:
             continue
         envelope.pop(internal, None)
@@ -16398,9 +16421,9 @@ def op_observe_transfer(
 
     1. import_handoff: the open import (one at a time) and the ways to send files, as ordered
        routes. A cli route takes a folder or a zip file with the skill's Cloud import steps; it
-       needs a shell, the age tool and a browser sign-in. A browser route uses the Home link in
-       a desktop browser: folders only, in one page visit; phones cannot upload folders. Files
-       attached in a chat or on a phone go through save_evidence or save_source.
+       needs a shell, the age tool and a browser sign-in. A browser route is the Home link:
+       the person chooses "Add files" there and picks photos, files, folders or zips; a phone
+       sends no folder. Keep a file attached in a chat with save_evidence or save_source.
     2. status: the latest import, or the one import_id names, and the export. Check again until
        the import reads done.
     3. To file an import, call manage_memory with imports.file on the path that status gives as
@@ -22452,6 +22475,14 @@ CLOUD_SURFACE_EXCLUSIONS = MappingProxyType(
                 lifted_when="the cell selects the frame or image-view engine",
             ),
             SurfaceExclusion(
+                command="manage_faces",
+                reason=(
+                    "Evermatter Cloud recognises people in pictures only on a server that its operator enables, and "
+                    "the list is the same on all."
+                ),
+                lifted_when="every Cloud server recognises people in pictures",
+            ),
+            SurfaceExclusion(
                 command="approve_procedure",
                 reason=(
                     "An approval is checked with a key that the owner keeps and backs up "
@@ -22850,9 +22881,12 @@ def _unavailable_route_reason(tool: str) -> str:
     return reasons.get(tool, "No route for this action is exported by the active surface.")
 
 
-def _spelled_route(route: dict, tool_shape: str) -> dict:
-    """A stored route call, spelled as the surface of this shape lists it."""
-    tool, args = operation_entries.spell_call(route["tool"], route.get("args", {}), tool_shape)
+def _spelled_route(route: dict, tool_shape: str) -> dict | None:
+    """A stored route call, spelled as the surface of this shape lists it. None when the caller's list leaves it out."""
+    try:
+        tool, args = operation_entries.spell_call(route["tool"], route.get("args", {}), tool_shape)
+    except operation_entries.LeftOutOperation:
+        return None
     return {**route, "tool": tool, "args": args} if "args" in route else {**route, "tool": tool}
 
 
@@ -22892,7 +22926,10 @@ def simple_action_catalog(
             ],
         }
         primary_route = _spelled_route(definition["route"], tool_shape)
-        if available_tools is None or primary_route["tool"] in available_tools:
+        if primary_route is None:
+            out[action]["available"] = False
+            out[action]["unavailable_reason"] = f"This needs {operation_entries.ANOTHER_APP}."
+        elif available_tools is None or primary_route["tool"] in available_tools:
             out[action]["route"] = primary_route
         else:
             out[action]["available"] = False
@@ -22908,7 +22945,7 @@ def simple_action_catalog(
         ):
             if key in definition:
                 spelled = _spelled_route(definition[key], tool_shape)
-                if available_tools is None or spelled["tool"] in available_tools:
+                if spelled is not None and (available_tools is None or spelled["tool"] in available_tools):
                     out[action][key] = spelled
 
     packs = (selected_packs or {}).get("packs") or []

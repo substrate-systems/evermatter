@@ -69,6 +69,8 @@ COMMANDS = (  # nosemgrep: ep-word-set -- the wire's closed set of commands
 SAVED, ANSWERED, REFUSED, UNSETTLED = "saved", "answered", "refused", "unsettled"
 #: The refusal of a save that needs pages whose places the state does not have.
 UNPLACED = "unplaced"
+#: The refusal of a save that waited behind another one, so the look at the files beside the store no longer counts.
+LOOKED_BEFORE = "looked_before"
 #: How many random ids a save gets. One that needs more is refused, and Python serves it.
 IDS = 32
 #: Makes the moves that the core names, each before a point of `time.monotonic`, and says how much of them stands and
@@ -176,8 +178,12 @@ class SaveClient(read_engine_client.ReadEngineClient):
         confirm: Callable[[int], str | None] | None = None,
         place: Place | None = None,
         write_root: Path | None = None,
+        looked_at: int | None = None,
     ) -> SaveReply:
         """Ask for one save. The caller has written ``token`` into the save's claim before this.
+
+        ``looked_at`` is the commit generation at which the caller looked at the files beside the store. The core refuses
+        with `LOOKED_BEFORE`, before it does any work in its turn, once a writer has committed since.
 
         The core asks about the targets under ``write_root`` before it stages anything and again if it replans.
         The core asks ``confirm`` inside its transaction, right before the commit, with the grant's fencing token. It
@@ -198,6 +204,7 @@ class SaveClient(read_engine_client.ReadEngineClient):
                         "connector_boundary": None, **(digests or {})},
             "state": state or {},
             "given": vars(given),
+            **({} if looked_at is None else {"looked_at": looked_at}),
         }
         # Nothing was sent when one of these two fails.
         try:
@@ -226,7 +233,7 @@ class SaveClient(read_engine_client.ReadEngineClient):
             reply = _read(answer, token)
         except (EngineFailure, OSError) as failure:
             reason = getattr(failure, "reason", "engine_exit")
-            self._fail(connection, reason)
+            self._lost(connection, reason)
             return SaveReply(UNSETTLED, reason)
         self._checkin(connection)
         return reply
@@ -276,7 +283,7 @@ class SaveClient(read_engine_client.ReadEngineClient):
             except (EngineFailure, OSError) as failure:
                 self._drop_grant()
                 reason = getattr(failure, "reason", "engine_exit")
-                self._fail(None, reason)  # the other connections reached the same process
+                self._lost(None, reason)  # the other connections reached the same process
                 return reason
             return None if answer.get("status") == "ok" else str(answer.get("reason"))
 
@@ -284,6 +291,16 @@ class SaveClient(read_engine_client.ReadEngineClient):
         """End the grant without waiting. `ReadEngineClient.close_store` is the one that proves no save is left."""
         with self._grant_turn:
             self._drop_grant()
+
+    def _lost(self, connection: read_engine_client._Connection | None, reason: str) -> None:
+        """End what a call held. A message that cannot be sent says nothing against the core, so the others keep theirs."""
+        if reason != "bad_frame":
+            self._fail(connection, reason)
+            return
+        if connection is not None:
+            connection.close()
+        with self._lock:
+            self._counts[reason] += 1
 
     def _drop_grant(self) -> None:
         connection, self._grant = self._grant, None

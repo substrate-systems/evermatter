@@ -275,6 +275,24 @@ Before a save command switches to `on`, one bounded run SHALL compare both progr
 - **WHEN** the check on the copy needs more time or more memory than a check may take
 - **THEN** no save command switches on before the check or its bounds have changed
 
+### Requirement: A save command is no slower for the person than Python
+
+A command SHALL stay `off` when the median or the 95th percentile of its time for the person is higher with the core than with Python, alone or beside other saves.
+
+#### Scenario: A command is slower with the core
+
+- **WHEN** the run on the copy shows a higher median for the saves of a command with the core than with Python
+- **THEN** that command stays `off`, and the others can switch on
+
+### Requirement: The run before a switch shows what the others wait for
+
+The bounded run before a save command switches to `on` SHALL time the command in both programs, alone and while other saves run. It SHALL count the saves that the core gave back because their time was over or because others had committed. It SHALL read how long the other saves wait and the age of the oldest file that is not written yet.
+
+#### Scenario: Saves overlap during the run
+
+- **WHEN** several saves run at once on the copy
+- **THEN** the result names the wait of the others, the saves that came back and the age of the oldest unwritten file, for each program
+
 ### Requirement: The check of a save compares what it stored
 
 The check SHALL compare the text or the row that a save by the core stored with what Python's rules give for the same request, and SHALL report a difference with its save.

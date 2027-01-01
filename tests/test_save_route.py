@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import io
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -15,6 +17,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
 import pytest
 from pydantic import BaseModel
@@ -30,6 +33,7 @@ from evermatter import (
     held_uploads,
     metrics,
     mode,
+    mutation_lock,
     public_surface,
     read_engine_client,
     resource_status,
@@ -462,6 +466,163 @@ def test_python_saves_a_page_where_nobody_can_take_the_census_of_the_folders(
     (notes / "Alias").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
     assert [why(command) for why in (before_the_page,) for command in GATED] == [
         "folders_unsafe", "the core is asked", *["folders_unsafe"] * 3]
+
+
+class Walks(list):
+    """The walks of a vault, and its commit generation."""
+
+    generation = 1
+
+
+@pytest.fixture
+def watched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], tuple[Any, Walks]]:
+    """The check of the files of a save of a page or a row, and the walks that it makes."""
+    from evermatter import save_state_notes, save_state_records
+    from evermatter.governance import artifact_census
+
+    registry = vault.kb_root(tmp_path) / "_Schema/invented.yaml"
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text("entries: {}\n", encoding="utf-8")
+    walks, walk = Walks(), artifact_census.vault_listing
+    monkeypatch.setattr(artifact_census, "vault_listing", lambda *a, **k: walks.append(a) or walk(*a, **k))
+    monkeypatch.setattr(writer_lease, "commit_mark", lambda _root: SimpleNamespace(generation=walks.generation))
+    return lambda of: ({"page": save_state_notes, "row": save_state_records}[of].watch(tmp_path), walks)
+
+
+@pytest.mark.parametrize("of", ["page", "row"])
+def test_the_files_of_a_save_are_walked_before_the_core_holds_the_store(watched, tmp_path: Path, of: str) -> None:
+    """Catches a walk of the whole vault while every other writer waits for the save, and a save that no longer hears that
+    a file or a registry changed beside the store."""
+    beside = vault.kb_root(tmp_path) / ("Loose.md" if of == "page" else "Records/Odd shelf/_collection.md")
+    beside.parent.mkdir(parents=True, exist_ok=True)
+    stands, walks = watched(of)
+    stands.look_again()
+    looked = len(walks)
+    assert stands() and len(walks) == looked, "the core waited for a walk"
+
+    walks.generation = 2  # a writer of the vault committed, so only a walk can tell
+    assert stands() and len(walks) == looked + 1
+    stands.look_again()
+    looked = len(walks)
+    assert stands() and len(walks) == looked
+
+    registry = vault.kb_root(tmp_path) / "_Schema/invented.yaml"
+    kept = registry.read_bytes()
+    registry.write_bytes(kept + b"# another\n")
+    assert not stands() and len(walks) == looked, "a changed registry is found without a walk"
+    registry.unlink()
+    assert not stands()
+
+    stands, _ = watched(of)
+    beside.write_text("---\ntitle: Loose\n---\n", encoding="utf-8")
+    stands.look_again()
+    assert not stands(), "a file that another program put there before the core was asked"
+
+
+@pytest.mark.parametrize("of", ["page", "row"])
+@pytest.mark.parametrize("folder", ["_Schema", "_Schema/packs"])
+def test_a_new_registry_shows_after_the_look_at_the_files(watched, tmp_path: Path, of: str, folder: str) -> None:
+    """Catches a row or a page that is stored under rules that somebody had replaced before its commit."""
+    folder = vault.kb_root(tmp_path) / folder
+    folder.mkdir(exist_ok=True)
+    stands, _ = watched(of)
+    assert stands.look_again() and stands()
+    (folder / "another.yaml").write_text("entries: {}\n", encoding="utf-8")
+    assert not stands()
+
+
+@pytest.mark.parametrize(("others", "asked", "walks_inside"), [(0, 1, 0), (1, 2, 0), (2, 3, 0), (9, 3, 1)])
+def test_a_save_that_waited_behind_others_looks_at_the_files_outside_its_turn(
+    watched, others: int, asked: int, walks_inside: int,
+) -> None:
+    """Catches a walk of the vault that every other writer waits for when several people save at once, and a save that is
+    sent round for as long as others save."""
+    stands, walks = watched("page")
+    asks, inside = [], 0
+
+    def save(*_: object, budget_ms: int, looked_at: int | None = None, **_others: object) -> save_protocol.SaveReply:
+        nonlocal inside
+        asks.append(budget_ms)
+        walks.generation += len(asks) <= others  # the save that had the turn before this one
+        if looked_at not in (None, walks.generation):
+            return save_protocol.SaveReply(save_protocol.REFUSED, save_protocol.LOOKED_BEFORE)
+        before = len(walks)
+        assert stands()
+        inside = len(walks) - before
+        return save_protocol.SaveReply(save_protocol.SAVED, None)
+
+    route = SimpleNamespace(client=SimpleNamespace(save=save))
+    reply = save_route._ask(route, "add_observation", {}, "a token", {"state": {}}, None, None, stands)
+    assert (reply.status, len(asks), inside) == (save_protocol.SAVED, asked, walks_inside)
+    assert max(asks) <= save_route.BUDGET_MS
+
+
+def test_what_follows_an_earlier_save_waits_for_the_next_one(watched, tmp_path: Path) -> None:
+    """Catches a second save of one person that is sent round by the writing of the first one's files, which moves the commit
+    generation at each step, until the vault is walked inside its turn."""
+    from evermatter.vault_store import projector
+
+    stands, _ = watched("page")
+
+    def save(*_: object, **__: object) -> save_protocol.SaveReply:
+        with pytest.raises(projector.BoundaryBusy), projector._holding_boundary(tmp_path, "the next step"):
+            pass
+        return save_protocol.SaveReply(save_protocol.SAVED, None)
+
+    with projector._holding_boundary(tmp_path, "a step"):
+        pass
+    route = SimpleNamespace(client=SimpleNamespace(save=save))
+    assert save_route._ask(route, "add_observation", {}, "a token", {}, None, None, stands).status == save_protocol.SAVED
+    with projector._holding_boundary(tmp_path, "a step after the save"):
+        pass
+
+
+def test_saves_without_a_pause_do_not_keep_the_files_of_earlier_ones_back(tmp_path: Path, monkeypatch) -> None:
+    """Catches files that stay old, and a person's edits that wait, for as long as the saves of several people overlap."""
+    now = [100.0]
+    monkeypatch.setattr(mutation_lock, "time", SimpleNamespace(**{**vars(mutation_lock.time), "monotonic": lambda: now[0]}))
+    boundary = writer_lease.active_manager()._mutation_coordinator_for(tmp_path)
+    turned, held_back, longest = [], 0.0, 0.0
+    with contextlib.ExitStack() as saves:
+        for _ in range(60):  # a save begins at each half second, and none ends
+            saves.enter_context(boundary.coming())
+            turned.append(boundary.waiter_count() == 0)
+            held_back = 0.0 if turned[-1] else held_back + 0.5
+            longest = max(longest, held_back)
+            now[0] += 0.5
+    assert longest <= mutation_lock.COMING_HOLDS_SECONDS and not turned[0]
+    assert any(all(turned[at:at + 3]) for at in range(len(turned))), "no turn is long enough for work that asks each second"
+    assert boundary.waiter_count() == 0
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the signal between processes is a POSIX shared lock")
+def test_a_save_on_its_way_raises_no_signal_to_other_processes(tmp_path: Path) -> None:
+    """Catches a sign that hides the core's own wait: while this process holds the signal, it cannot see who else does."""
+    boundary = writer_lease.active_manager()._mutation_coordinator_for(tmp_path)
+    state = mutation_lock._state_for(boundary.lock_path)
+
+    def background() -> None:
+        with contextlib.suppress(cli_ops.OpError), boundary.hold(timeout_seconds=1.0, holder_kind="background"):
+            pass
+
+    seen = []
+    # Another handle holds the lock, as the core does, so the background work asks for it again and again.
+    with closing(mutation_lock._open_lock_handle(boundary.lock_path)) as core, boundary.coming():
+        mutation_lock.fcntl.flock(core.fileno(), mutation_lock.fcntl.LOCK_EX)
+        thread = threading.Thread(target=background)
+        thread.start()
+        while thread.is_alive():
+            seen.append(state.signal_handle is not None)
+            thread.join(0.02)
+    assert len(seen) > 5 and not any(seen)
+
+
+def test_a_save_whose_files_changed_is_not_put_to_the_core(watched, tmp_path: Path) -> None:
+    """Catches a turn that the core takes in vain while the others wait."""
+    stands, _ = watched("page")
+    (vault.kb_root(tmp_path) / "Loose.md").write_text("---\ntitle: Loose\n---\n", encoding="utf-8")
+    reply = save_route._ask(SimpleNamespace(client=None), "add_observation", {}, "a token", {}, None, None, stands)
+    assert (reply.status, reply.reason) == (save_protocol.REFUSED, "conflict")
 
 
 #: A save of a page, of a row, and of what Python stores without a look at the manifest or the corpus.
@@ -953,11 +1114,11 @@ def test_a_preview_setting_change_gives_the_photo_back_before_placement(
 
     route = SimpleNamespace(heard=lambda reason: None)
     manager = SimpleNamespace(idempotency=SimpleNamespace(core_refused=lambda key: None))
-    monkeypatch.setattr(save_route, "_request", lambda *_args, **_kwargs: (route, {"state": {}}, lambda: True))
+    monkeypatch.setattr(save_route, "_request", lambda *_args, **_kwargs: (route, {"state": {}}, mock.Mock(return_value=True)))
     monkeypatch.setattr(save_route, "_confirm", lambda *_args: "the policy")
     monkeypatch.setattr(save_settle, "stands", lambda *_args: False)
 
-    def ask(_route, _public, _wire, _token, frame, confirm, _place):
+    def ask(_route, _public, _wire, _token, frame, confirm, _place, _files):
         assert (frame["state"]["file"]["preview_requested_sha256"] is not None) == marked
         monkeypatch.setattr(media_engines, "preview_generation_enabled", lambda: marked != changed)
         # The core gives a save back as a conflict, with nothing placed, when it is told no policy.
@@ -1064,7 +1225,7 @@ def test_a_file_that_stands_after_a_silent_core_is_not_saved_here(
     """Catches a save that goes on in this process while the file that its core placed stays in the vault."""
     manager = SimpleNamespace(idempotency=SimpleNamespace(core_refused=lambda _key: pytest.fail("the claim must stay open")))
     monkeypatch.setattr(save_route, "_request", lambda *_args, **_kwargs: (
-        SimpleNamespace(heard=lambda _reason: None), {"state": {}}, lambda: True))
+        SimpleNamespace(heard=lambda _reason: None), {"state": {}}, mock.Mock(return_value=True)))
     monkeypatch.setattr(save_route, "_ask", lambda *_args: save_protocol.SaveReply(save_protocol.UNSETTLED, "silent"))
     monkeypatch.setattr(save_settle, "settle", lambda _root, token, _made: save_settle.Settled(token, False, left=True))
     wire = {"title": "Winch", "source_kind": "app-note", "files": ["an upload"]}

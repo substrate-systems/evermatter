@@ -43,8 +43,13 @@ def stands(stored, writer, monkeypatch):  # noqa: F811
         _mutation_coordinator_for=lambda _root: SimpleNamespace(current_thread_holds_boundary=lambda: False))
     with request_scope(owner_principal(surface="mcp")):
         *_, asked = save_route._request(manager, stored, COMMAND, "token", {}, key="key", public_key=None)
-    assert asked(), "the save would not pass while its opening stands"
-    return asked
+
+    def passes() -> bool:
+        asked.files.look_again()  # the route does, right before it asks the core
+        return asked()
+
+    assert passes(), "the save would not pass while its opening stands"
+    return passes
 
 
 def test_a_save_in_flight_does_not_pass_once_its_opening_has_ended(stands, writer):  # noqa: F811

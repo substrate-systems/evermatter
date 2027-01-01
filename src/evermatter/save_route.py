@@ -29,6 +29,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from contextvars import Context
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -55,6 +56,8 @@ from .cli_ops import OpError
 from .collection_store import connection
 
 if TYPE_CHECKING:
+    from .governance.artifact_census import VaultListing
+    from .save_watch import Watch
     from .writer_lease import LeaseManager
 
 logger = logging.getLogger(__name__)
@@ -149,6 +152,9 @@ BUDGET_MS = 1500
 #: How often a save is asked again with the places of the pages that it lacked. The core names those of the note and its
 #: links first and then those that the commit reaches, so a save after a start takes three.
 _ASKS_AGAIN = 4
+#: How often a save looks at the files again outside the turn, because another save committed first. After that it takes
+#: its turn and looks inside it, so that a busy vault does not send it round for ever.
+_LOOKS_AGAIN = 2
 #: How long after a save the state is read again: what follows a commit has followed it by then.
 _FOLLOWED_SECONDS = 0.5
 #: How many time-outs in a row it takes until no save waits for the core, and how often it is then asked whether it answers.
@@ -404,12 +410,14 @@ class Route:
     """One vault's way to its core (`save_door.Core`): the grant, and the state that this process keeps for the saves."""
 
     def __init__(self, vault_root: Path, socket: Path) -> None:
-        from . import save_state
+        from . import save_state, save_state_notes
 
         self.root = vault_root
         # An engine that an upgrade left running saves by the rules of its own release.
         self.client = save_protocol.SaveClient(socket, release=__version__)
         self._kept = save_state.Kept(vault_root)
+        #: What a row's state keeps. All else of it is decided for the caller of one save.
+        self.titles = save_state_notes.Titles()
         #: Held while the core gets its grant and while it is closed, so that no grant outlives an exclusive window.
         self._turn = threading.Lock()
         self._stale = threading.Event()
@@ -539,10 +547,12 @@ def _route(root: Path) -> Route:
 
 def _state(
     route: Route, public: str, asked: Iterable[str] = (), call: Mapping[str, Any] | None = None,
+    listing: VaultListing | None = None,
 ) -> dict[str, Any]:
     """What the core plans this command's save from, with the places of the pages that it ``asked`` for.
 
-    ``call`` is the save's own arguments, for the state that depends on them."""
+    ``call`` is the save's own arguments, for the state that depends on them, and ``listing`` the one that the `Watch`
+    of the save's files began with."""
     owners = _PORTED[public]
     if "schema" in owners:
         from . import save_state_schema
@@ -565,7 +575,7 @@ def _state(
         return {**stated, "move": save_state_move.at(route.root, call or {})} if is_move else stated
     from . import save_state_records
 
-    return save_state_records.state(route.root, plans="plans" in owners, call=call)
+    return save_state_records.state(route.root, plans="plans" in owners, call=call, titles=route.titles, listing=listing)
 
 
 def _meant(command: Any, arguments: Mapping[str, Any]) -> str:
@@ -750,11 +760,12 @@ def _save(
     from . import save_state_lifecycle
 
     if not save_state_lifecycle.is_asked(wire):
-        reply = _settled(manager, root, route, public, wire, token, frame, confirm, key=key, part=part)
+        reply = _settled(manager, root, route, public, wire, token, frame, confirm, stands.files, key=key, part=part)
     else:
         with save_state_lifecycle.placed(root, wire, partial(_unplaced, manager, key)) as placed:
             frame = {**frame, "state": {**frame["state"], "lifecycle": placed.state}}
-            reply = _settled(manager, root, route, public, wire, token, frame, confirm, key=key, part=part)
+            reply = _settled(
+                manager, root, route, public, wire, token, frame, confirm, stands.files, key=key, part=part)
         # Python warns in its reply of a file that did not get its name. The core's reply stood before the rename.
         reply = placed.told(reply)
     metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "core"})
@@ -774,11 +785,11 @@ def _unplaced(manager: LeaseManager, key: str | None, error: BaseException) -> _
 
 def _settled(
     manager: LeaseManager, root: Path, route: Route, public: str, wire: Mapping[str, Any], token: str, frame: dict[str, Any],
-    confirm: Callable[[int], str | None], *, key: str | None, part: int | None,
+    confirm: Callable[[int], str | None], files: Watch, *, key: str | None, part: int | None,
 ) -> save_protocol.SaveReply:
     """The reply of a save that the core committed. Raises `_Passed` once it is certain that it did not."""
     made: list[Any] = []
-    reply = _ask(route, public, dict(wire), token, frame, confirm, partial(save_place.place, root, made))
+    reply = _ask(route, public, dict(wire), token, frame, confirm, partial(save_place.place, root, made), files)
     route.heard(reply.reason)
     if reply.field is not None:
         logger.debug("The save core refused a field in a %s request: %r", public, reply.field)
@@ -803,15 +814,37 @@ def _settled(
 
 def _ask(
     route: Route, public: str, wire: dict[str, Any], token: str, frame: dict[str, Any],
-    confirm: Callable[[int], str | None], place: save_protocol.Place,
+    confirm: Callable[[int], str | None], place: save_protocol.Place, files: Watch | None = None,
 ) -> save_protocol.SaveReply:
-    """The core's reply, once it has the place of each page that it needs. A core that names a page has saved nothing."""
-    until, named = time.monotonic() + BUDGET_MS / 1000, set[str]()
-    reply = route.client.save(public, wire, token=token, budget_ms=BUDGET_MS, confirm=confirm, place=place, **frame)
-    for _ in range(_ASKS_AGAIN):
+    """The core's reply, once it has the place of each page that it needs, and a look at the files that no other writer has
+    committed after. A core that asks for either has saved nothing."""
+    with nullcontext() if files is None else files.coming():
+        return _asked(route, public, wire, token, frame, confirm, place, files)
+
+
+def _asked(
+    route: Route, public: str, wire: dict[str, Any], token: str, frame: dict[str, Any],
+    confirm: Callable[[int], str | None], place: save_protocol.Place, files: Watch | None,
+) -> save_protocol.SaveReply:
+    until, reply, named = 0.0, None, set[str]()
+    asks, looks = _ASKS_AGAIN, _LOOKS_AGAIN
+    while True:
+        if files is not None and not files.look_again():
+            return save_protocol.SaveReply(save_protocol.REFUSED, "conflict")
+        if reply is None:
+            until, left = time.monotonic() + BUDGET_MS / 1000, BUDGET_MS
+        elif (left := int((until - time.monotonic()) * 1000)) <= 0:
+            return reply
+        # Without the number the core takes the save's turn, and the look runs inside it if it has to.
+        looked = {} if files is None or not looks or files.looked_at is None else {"looked_at": files.looked_at}
+        reply = route.client.save(public, wire, token=token, budget_ms=left, confirm=confirm, place=place, **frame, **looked)
+        if reply.reason == save_protocol.LOOKED_BEFORE:
+            looks -= 1
+            continue
         # A page that is named once more has no place, so asking again would not end.
-        if reply.reason != save_protocol.UNPLACED or named.issuperset(reply.unplaced):
-            break
+        if not asks or reply.reason != save_protocol.UNPLACED or named.issuperset(reply.unplaced):
+            return reply
+        asks -= 1
         named.update(reply.unplaced)
         try:
             # The parts of the one call stay: they name the files that are held or placed for it.
@@ -820,11 +853,7 @@ def _ask(
         except save_protocol.FAILED as error:  # the token is free, so the save is served here
             logger.warning("the places of a save's pages could not be read (%s)", type(error).__name__,
                            exc_info=logger.isEnabledFor(logging.DEBUG))
-            break
-        if (left := int((until - time.monotonic()) * 1000)) <= 0:
-            break
-        reply = route.client.save(public, wire, token=token, budget_ms=left, confirm=confirm, place=place, **frame)
-    return reply
+            return reply
 
 
 def _confirm(manager: LeaseManager, root: Path, fencing_token: int) -> str:
@@ -899,10 +928,22 @@ def _python_refuses(root: Path, owners: tuple[str, ...]) -> str | None:
     return None
 
 
+@dataclass(frozen=True)
+class _Stands:
+    """Whether the command is still open as it was when a save began, and whether the files that its state was read from
+    are still the same."""
+
+    is_open: Callable[[], bool]
+    files: Watch
+
+    def __call__(self) -> bool:
+        return self.is_open() and self.files()
+
+
 def _request(
     manager: LeaseManager, root: Path, public: str, token: str, wire: Mapping[str, Any], *,
     key: str | None, public_key: str | None, part: int | None = None,
-) -> tuple[Route, dict[str, Any], Callable[[], bool]]:
+) -> tuple[Route, dict[str, Any], _Stands]:
     """The route of this save and what it tells the core, once the save's claim holds ``token`` for the call or its part.
 
     The third part tells whether the command is still open as it was then, and whether what its state was read from
@@ -944,7 +985,7 @@ def _request(
         files_stand = (save_state_records if "record" in _PORTED[public] else save_state_notes).watch(root)
         if files_stand is None:  # the core would plan the save, and then hear that the files moved
             raise _Passed("folders_unsafe")
-        state = _state(route, public, call=wire)
+        state = _state(route, public, call=wire, listing=files_stand.listing)
     except save_state_rows.Unstated:
         raise _Passed("unstated") from None
     except OpError as error:
@@ -965,12 +1006,9 @@ def _request(
         manager.idempotency.core_refused(key)
         raise
 
-    def stands() -> bool:
-        return save_rebuild.activation(root, public) == opening and _is_open(root, public, opening) \
-            and files_stand()
-
     return route, {"principal": who_frame, "given": given, "store": store, "digests": digests, "state": state,
-                   "write_root": root}, stands
+                   "write_root": root}, _Stands(lambda: save_rebuild.activation(root, public) == opening
+                                                and _is_open(root, public, opening), files_stand)
 
 
 def committed(vault_root: Path | None) -> None:

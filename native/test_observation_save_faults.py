@@ -769,7 +769,7 @@ def cut(rig: Rig, fault: str, call: tuple[str, dict[str, Any]], key: str, *actio
     reply = rig.ask("call", *call, key)
     noted = rig.ask("noted")
     told = next((each for each in reversed(noted) if isinstance(each, list) and each[0] != "traces"), None)
-    if not late and (told is None or told[1] in ("deadline", "boundary_busy", "turn_busy", "engine_timeout")):
+    if not late and (told is None or told[1] in ("deadline", "boundary_busy", "turn_busy", "looked_before", "engine_timeout")):
         raise Hurried(noted, says(reply), rig.ask("made"))
     return reply, noted
 

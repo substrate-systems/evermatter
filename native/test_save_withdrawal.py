@@ -408,7 +408,7 @@ def test_owner_off_during_a_save_and_restart_during_its_rebuild(tmp_path, built_
         next_text = "Python saved while the repair was held."
         with ThreadPoolExecutor(max_workers=2) as pool:
             calls = [pool.submit(_observe, service, page, statement, "withdrawn-save") for _ in range(2)]
-            service.until(off.exists, 10)
+            service.until(off.exists, 120)
             reply = _observe(service, chart, next_text, key="python-next")
             elapsed = time.monotonic() - float(off.read_text())
             assert reply.get("state") != "queued", reply

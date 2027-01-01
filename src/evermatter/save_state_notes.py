@@ -12,8 +12,9 @@ import itertools
 import json
 import os
 import sqlite3
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import replace
+from functools import partial
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -30,6 +31,7 @@ from . import (
     find_corpus,
     homes,
     indexes,
+    kbdir,
     layout,
     lifecycle_statuses,
     memory_refs,
@@ -48,6 +50,7 @@ from . import (
     save_state_fields_note,
     save_state_records,
     save_state_typed,
+    save_watch,
     semantic_contract,
     semantic_kinds,
     semantic_language_registry,
@@ -66,7 +69,7 @@ from . import (
     vocabulary_resolution,
 )
 from .collection_store import runtime
-from .governance import artifact_census, policy, scrubber
+from .governance import artifact_census, policy, scrubber, trusted_views
 from .kbdir import managed_join, managed_relative
 from .vault_store import ownership
 from .vault_store.read import snapshot
@@ -233,7 +236,7 @@ def editor(vault_root: Path) -> dict[str, object]:
     }
 
 
-def watch(vault_root: Path) -> Callable[[], bool] | None:
+def watch(vault_root: Path) -> save_watch.Watch | None:
     """A check that what the state of a page is read from beside the store is as it is now: the Markdown files where the
     store keeps no pages, and the registries of the vault. No commit moves with a file that a person puts there.
 
@@ -241,31 +244,101 @@ def watch(vault_root: Path) -> Callable[[], bool] | None:
     is read by no writer before it has a row, and that row is a commit. None for a tree of which nobody can take the census
     safely, as in a vault with an alias of a folder: no save there can be the core's."""
 
-    def seen() -> tuple[object, ...]:
+    registries: list[str] = []
+    folders: list[str] = []
+
+    def look() -> tuple[object, ...]:
         listing = artifact_census.vault_listing(vault_root)
-        return (semantic_contract._disk_page_census(vault_root),  # noqa: SLF001
-                save_state_records.stamps(vault_root, save_state_records.registry_files(listing)))
+        found = save_state_records.registry_files(listing)
+        registries[:], folders[:] = registries or found, folders or save_state_records.registry_folders(listing)
+        return semantic_contract._disk_page_census(vault_root), save_state_records.stamps(vault_root, found)  # noqa: SLF001
 
-    before = seen()
-    return None if before[0] is None else lambda: seen() == before
+    made = save_watch.Watch(vault_root, look, lambda: save_state_records.standing(vault_root, registries),
+                            lambda: save_state_records.standing(vault_root, folders))
+    return None if made.seen[0] is None else made
 
 
-def loose(vault_root: Path, store: sqlite3.Connection) -> dict[str, tuple[str | None, bool]]:
+class Titles:
+    """The titles that `loose` reads, kept for the next save while the files they are in stand as they were.
+
+    A title comes from the bytes of one file and its path alone, and the files of the walk from how the vault is laid out.
+    Nobody's access decides either, so what was read for one caller holds for each other one."""
+
+    def __init__(self) -> None:
+        self._walk: tuple[object, tuple[str, ...]] = (None, ())
+        self._files: dict[str, tuple[object, str]] = {}
+        self._stored: dict[tuple[object, str, str], str | None] = {}
+
+    def in_files(self, vault_root: Path) -> Iterator[tuple[str, Callable[[], str | None]]]:
+        """Each file that the store does not own, with the reading of its title.
+
+        A save writes the page of its collection, so a file is judged alone: its title is read again when its own marks
+        have moved. The walk runs again when a file came or went, or may be one that the walk leaves out now, and for each
+        save in a tree with an alias of a folder, which has no marks."""
+        # The marks first: a file that changes after them has others at the next save.
+        census = semantic_contract._disk_page_census(vault_root)  # noqa: SLF001
+        layout = kbdir.managed_state()
+        marks = {entry[0]: (layout, *entry) for entry in census or ()}
+        where = (vault_root, layout, frozenset((entry[0], *entry[4:]) for entry in census or ()))
+        walked, names = self._walk  # at once, as another save may put its own there
+        if census is None or walked != where:
+            names = tuple(_outside(vault_root))
+            self._walk = None if census is None else where, names
+            self._files = {path: held for path in names if (held := self._files.get(path)) is not None}
+        return ((path, partial(self._in_file, self._files, vault_root, path, marks.get(path))) for path in names)
+
+    @staticmethod
+    def _in_file(files: dict[str, tuple[object, str]], vault_root: Path, path: str, mark: object) -> str | None:
+        held = files.get(path)
+        if held is not None and held[0] == mark and mark is not None:
+            return held[1]
+        title = vault.WikilinkResolver.read_title(vault_root / path)
+        if title is not None:  # one that could not be read is read again
+            files[path] = (mark, title)
+        return title
+
+    def in_store(self, rows: Iterable[tuple[str, str]], body: Callable[[str], bytes]) -> dict[str, str | None]:
+        """The title of each stored page of ``rows``, by its path and the digest of its bytes."""
+        held, found, layout = self._stored, {}, kbdir.managed_state()  # the path of a skill's page decides its title too
+        for path, digest in rows:
+            key = (layout, path, digest)
+            found[key] = held[key] if key in held else vault.display_title_from_bytes(body(path), path)
+        self._stored = found
+        return {path: title for (_layout, path, _digest), title in found.items()}
+
+
+def _outside(vault_root: Path) -> Iterator[str]:
+    """The Markdown files of the vault that the store does not own."""
+    owned = ownership.page_classifier()
+    for file in vault.walk_vault_md(vault_root, skip=lambda path: owned(vault.relative_posix(path, vault_root))):
+        yield vault.relative_posix(file, vault_root)
+
+
+def loose(
+    vault_root: Path, store: sqlite3.Connection, titles: Titles | None = None,
+) -> dict[str, tuple[str | None, bool]]:
     """The files that a writer's link may name and that have no row, such as a collection's own page.
 
-    Each one with its title, and whether it holds its name and title against a new page.
+    Each one with its title, and whether it holds its name and title against a new page. ``titles`` are those that the
+    caller kept from its last save: then only what changed since is read.
     """
-    owned, listed = ownership.page_classifier(), find_corpus.stored_page_lister("vault")
+    listed = find_corpus.stored_page_lister("vault")
+    stored, pages = (trusted_views.source(store, table) for table in ("store_pages", "pages"))
     rows = store.execute(
-        "SELECT path, body FROM store_pages WHERE path IN (SELECT path FROM store_pages WHERE path LIKE '%.md'"
-        " EXCEPT SELECT path FROM pages WHERE in_vault = 1)")
-    titles = {path: vault.display_title_from_bytes(bytes(body), path) for path, body in rows if listed(path)}
-    for file in vault.walk_vault_md(vault_root, skip=lambda path: owned(vault.relative_posix(path, vault_root))):
-        path = vault.relative_posix(file, vault_root)
-        if store.execute("SELECT 1 FROM pages WHERE path = ? AND in_vault = 1", (path,)).fetchone() is None:
-            titles[path] = vault.WikilinkResolver.read_title(file)
+        f"SELECT path, sha256 FROM {stored} WHERE path IN (SELECT path FROM {stored} WHERE path LIKE '%.md'"  # noqa: S608
+        f" EXCEPT SELECT path FROM {pages} WHERE in_vault = 1)").fetchall()  # the store's own table names
+
+    def body(path: str) -> bytes:
+        return bytes(store.execute(f"SELECT body FROM {stored} WHERE path = ?", (path,)).fetchone()[0])  # noqa: S608
+
+    found = (titles or Titles()).in_store((row for row in rows if listed(row[0])), body)
+    files = ((path, partial(vault.WikilinkResolver.read_title, vault_root / path)) for path in _outside(vault_root)) \
+        if titles is None else titles.in_files(vault_root)
+    for path, title in files:
+        if store.execute(f"SELECT 1 FROM {pages} WHERE path = ? AND in_vault = 1", (path,)).fetchone() is None:  # noqa: S608
+            found[path] = title()
     holds_name = title_occupancy.owned_pages(vault_root)
-    return {path: ((title or "").strip() or None, holds_name(path)) for path, title in titles.items()}
+    return {path: ((title or "").strip() or None, holds_name(path)) for path, title in found.items()}
 
 
 def has_torn_file(vault_root: Path, store: sqlite3.Connection) -> bool:

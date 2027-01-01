@@ -372,7 +372,7 @@ def test_a_turn_that_loses_its_right_or_its_time_leaves_no_row(saves: dict[str, 
         assert save.save("held", lambda: save.gate.write_text(closed)) == {"refused": "store_closed"}
     finally:
         save.gate.write_text(stood)
-    assert save.save("held", lambda: time.sleep(0.4)) == {"refused": "deadline"}
+    assert save.save("held", lambda: time.sleep(0.9)) == {"refused": "deadline"}
     assert save.tables() == before
 
 
@@ -400,6 +400,25 @@ def test_a_save_gives_way_to_another_writer_and_can_come_again(saves: dict[str, 
         assert save.save("late", other, token=token) == {"refused": held}
     assert save.tables() == before
     assert "revision" in save.save(token=token)
+
+
+@EACH
+def test_a_save_that_waited_behind_another_one_gives_its_turn_back(saves: dict[str, Planned], name: str) -> None:
+    """Every other writer would wait for a walk of the whole vault, or a page would be stored with the links of before the
+    other save. The worker looks at the files again and sends the save once more under the same token."""
+    save, token = saves[name], save_protocol.new_token()
+    before, looked_at = save.fresh(), int(save.generation.read_text())
+
+    def looked(frame: dict[str, Any]) -> None:
+        frame["save"]["looked_at"] = looked_at
+
+    def other() -> None:
+        save.generation.write_text(str(looked_at + 1))
+
+    assert save.save("late", other, token=token, edit=looked) == {"refused": "looked_before"}
+    assert save.tables() == before
+    looked_at += 1
+    assert "revision" in save.save(token=token, edit=looked)
 
 
 def test_a_save_leaves_the_marks_that_other_processes_follow(saves: dict[str, Planned]) -> None:

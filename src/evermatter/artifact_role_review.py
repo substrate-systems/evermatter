@@ -10,13 +10,12 @@ import datetime as dt
 import hashlib
 import json
 import re
-import unicodedata
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from . import note_types, semantic_language_registry
+from . import note_types, semantic_language_registry, unicode_forms
 
 FAMILIES = ("artifact_role_promotion", "transient_state_review")
 PREDICATE_VERSION = 1
@@ -44,7 +43,7 @@ _EPISODE = re.compile(r"\b(?:trial|run|batch)\s+[\w-]+\b")
 
 
 def normalized(value: str) -> str:
-    return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+    return " ".join(unicode_forms.normalize("NFKC", value).casefold().split())
 
 
 def represented_text(value: str) -> str:

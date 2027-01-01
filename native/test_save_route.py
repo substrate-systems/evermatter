@@ -339,7 +339,7 @@ def _by_the_core(service: Service, command: str, save: Callable[[str], Any]) -> 
         _until_none_waits(service)
         if (now := _made(service, command) - before)["core"]:
             return number, answer
-        assert {*now} <= {"boundary_busy", "turn_busy", "deadline", "unplaced"}, (now, service.tail())
+        assert {*now} <= {"boundary_busy", "turn_busy", "deadline", "looked_before", "unplaced"}, (now, service.tail())
     raise AssertionError(f"the core made no {command}: {service.tail()}")
 
 
@@ -717,7 +717,7 @@ def test_a_queued_save_is_made_once_by_the_core(service: Service, stops: str) ->
     if stops != "nowhere":
         return
     # What the core gives back while it is busy.
-    assert now.pop("core", 0) == 1 and {*now} <= {"boundary_busy"}, (now, service.tail())
+    assert now.pop("core", 0) == 1 and {*now} <= {"boundary_busy", "looked_before"}, (now, service.tail())
 
 
 #: What the store, its two chains and the files of its pages say about themselves.

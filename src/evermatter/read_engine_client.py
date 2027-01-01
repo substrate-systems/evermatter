@@ -27,9 +27,14 @@ from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .page_fields import SHIPPED_LIFE_DATE_FIELDS
+
+if TYPE_CHECKING:
+    from .collection_store.ownership import Proof
+    from .governance import artifact_census
+    from .structured_collections import CollectionManifest, UnreadableManifest
 
 #: ``off`` (default), ``shadow`` or ``on``. Any other value is off, and status names it.
 SWITCH_ENV = "EVERMATTER_READ_ENGINE"
@@ -1044,7 +1049,7 @@ def _list_members(root: Path, listing: Any, unreadable: list[Any]) -> str:
                                  for row in unreadable],
         "legacy_trackers": [{"path": tracker.path, "inspect_only": tracker.inspect_only} for tracker in legacy],
         "truncated": {"collections": False, "unreadable_manifests": False, "legacy_trackers": truncated},
-        "contract_route": {"tool": route["tool"], "arguments": route["args"]},
+        **({"contract_route": {"tool": route["tool"], "arguments": route["args"]}} if "tool" in route else {}),
     }, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -1060,9 +1065,31 @@ def name_rules(vault_root: Path) -> dict[str, Any]:
             "profile": collection_profiles.RECORDS_PROFILE.name, "instance": schema.META_INSTANCE_ID}
 
 
+class FileCollections(NamedTuple):
+    """The collections that are kept in files and that the caller of this request may read."""
+
+    owned: Proof
+    listing: artifact_census.VaultListing
+    files: list[CollectionManifest]
+    unreadable: list[UnreadableManifest]
+
+
+def file_collections(root: Path, owned: Proof, listing: artifact_census.VaultListing) -> FileCollections:
+    """Find them in ``listing``. It is for this caller and this request alone, as what the caller may read decides it."""
+    from . import record_governance
+    from . import structured_collections as collections
+
+    unreadable: list[UnreadableManifest] = []
+    with record_governance.authorization_pass(root):
+        files = collections.discover_file_manifests(
+            root, owned, lambda path: record_governance._authorize(root, path),  # noqa: SLF001
+            unreadable, listing=listing)
+    return FileCollections(owned, listing, files, unreadable)
+
+
 def records_frame_state(
     vault_root: str | os.PathLike[str], args: Mapping[str, Any], *, flat: bool, pending_saves: int,
-    unreflected: dict[str, int | None] | None = None,
+    unreflected: dict[str, int | None] | None = None, found: FileCollections | None = None,
 ) -> dict[str, Any]:
     """The frame's ``state.records``: the release, the limits and the owner's day that a records query reads by.
 
@@ -1073,7 +1100,7 @@ def records_frame_state(
     REST, or one that names an output format, gets the whole query and the rows once more as a text. ``pending_saves``
     counts the saves of the caller's login that were still queued when the caller stopped waiting
     (`StoreServer._await_own_writes`): the engine does not wait, and refuses while there are any (``saves_pending``). ``unreflected`` is, for a list, the `unreflected_counts`: the
-    engine refuses a list without them (``deadline``).
+    engine refuses a list without them (``deadline``). ``found`` are the `file_collections` where this caller read them already.
     """
     from . import (
         collection_profiles,
@@ -1100,12 +1127,10 @@ def records_frame_state(
     flat = flat and args.get("output_format") is None
     root = Path(vault_root)
     tombstones = lifecycle.tombstoned_paths(root)
-    owned = ownership.current(root)
-    listing, unreadable = artifact_census.vault_listing(root), []
+    owned = ownership.current(root) if found is None else found.owned
+    listing = artifact_census.vault_listing(root) if found is None else found.listing
     with record_governance.authorization_pass(root):
-        files = collections.discover_file_manifests(
-            root, owned, lambda path: record_governance._authorize(root, path),  # noqa: SLF001
-            unreadable, listing=listing)
+        files, unreadable = (file_collections(root, owned, listing) if found is None else found)[2:]
         # The engine lists the store's collections and refuses while one of them is not admitted yet.
         listed = args.get("action") == "inspect" and not files
         members = _list_members(root, listing, unreadable) if listed else None

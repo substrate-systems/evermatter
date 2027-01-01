@@ -1335,7 +1335,12 @@ def test_a_redeem_whose_process_died_ends_by_its_phase_and_its_claim(
 
     assert write_intake_sweep.sweep(vault) == 1
 
-    assert _ending(vault) == ending
+    state, outcome, holds = _ending(vault)
+    if cut == "commit_receipt_written":  # the claim kept the reply before the receipt, so the row names its page
+        assert (outcome.pop("redeemed"), outcome.pop("path")) == (
+            {"ref": ref, "state": "applied"}, "Knowledge Base/Notes/Insights/queued-save-63.md")
+        outcome = {key: outcome[key] for key in ending[1]}
+    assert (state, outcome, holds) == ending
 
 
 def test_a_claimed_redeem_whose_claim_expired_waits_for_the_owner(vault: Path) -> None:

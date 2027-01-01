@@ -46,6 +46,7 @@ import contextlib
 import functools
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import sys
@@ -833,7 +834,28 @@ def _refuse_writers(event: str, arguments: tuple[Any, ...]) -> None:
         raise PermissionError("the check of a save opens no database for writing")
 
 
+def _tell_no_text(_kind: type[BaseException], error: BaseException, _trace: Any) -> None:
+    """Say where this process failed. The service logs what it says, and the text of an error may quote a page."""
+    print(raised_at(error), file=sys.stderr)
+
+
+class _NoText(logging.Formatter):
+    """The place of a warning alone. Its words, or the error that it names, may quote a page too."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        error = record.exc_info[1] if record.exc_info else None
+        return f"{record.levelname} {record.name}:{record.lineno}" + (f", {raised_at(error)}" if error else "")
+
+
+def _log_no_text() -> None:
+    told = logging.StreamHandler()
+    told.setFormatter(_NoText())
+    logging.basicConfig(level=logging.WARNING, handlers=[told], force=True)
+
+
 def main() -> int:
+    sys.excepthook = _tell_no_text
+    _log_no_text()
     order = Order(**json.loads(sys.stdin.readline()))
     if order.is_check:
         sys.addaudithook(_refuse_writers)

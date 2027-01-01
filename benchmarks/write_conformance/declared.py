@@ -24,6 +24,7 @@ NOT_READ: dict[str, str] = {
         "a hint that the next inventory walk trims when it ends; a lost record costs that walk time and nothing else"
     ),
     "lease:mutation-locks/*.holder.json": "names the process that holds the lock at this moment, for a waiting one to read",
+    "lease:mutation-locks/.*.holder.json.*.tmp": "the same file, in the moment before it gets its name",
     "lease:metrics-snapshot.json": "the process's own counters, which a timer writes",
     "lease:writer-grant-*": "the lease's own proof of custody, renewed by a timer",
     "vault:*_Collections/collections.sqlite": "the published copy of the store, which its own timer writes after the save",

@@ -1123,9 +1123,15 @@ def test_the_redeem_after_a_lost_reply_names_what_is_missing_or_closes_the_row(
         assert "reply was lost" in lost["user_summary"] and "Redeem" in lost["next_action"], lost
     write_intake_sweep.sweep(vault)
     row = _kept_row(vault, ref)
-    assert (row["state"], row["arguments"]) == ("failed", before) and len(cards.copies()) == 2
-    assert _pinned_files(vault) == pinned and len(pinned) == 2
-    assert "Redeem" in write_intake.read(vault, ref)["queued_write"]["error"]["remediation"]
+    assert len(pinned) == len(cards.copies()) == 2
+    # The claim of an Evidence save keeps the reply before the receipt, so the sweep reads there what was left out.
+    knows = way == "process-died" and cards.tool == "save_evidence"
+    if knows and not missing:
+        assert (row["state"], row["arguments"]) == ("applied", None) and _pinned_files(vault) == []
+    else:
+        assert (row["state"], row["arguments"]) == ("failed", before) and _pinned_files(vault) == pinned
+        said = write_intake.read(vault, ref)["queued_write"]["error"]["remediation"]
+        assert ("Not saved: transcription." if knows else "Redeem") in said, said
 
     first, again = cards.redeem(ref), cards.redeem(ref)
 

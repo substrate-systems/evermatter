@@ -2023,6 +2023,22 @@ def origin_login_state_sync(who: Any, *, require_owner: bool = False) -> OriginL
     return _sync_login_check(origin_login_state(who, require_owner=require_owner))
 
 
+def background_login_state(who: Any) -> OriginLogin:
+    """The login behind accepted work that runs with no request, such as an import batch or a queued save.
+
+    Only the gateway vouches for a Cloud login, and only inside a request. Outside one, a
+    Cloud principal rests on the login it was accepted under and holds only while this
+    process serves its cell. A step that needs a live login calls ``origin_login_state``.
+    """
+    from . import cloud_cell
+    from .governance import principal
+
+    if not cloud_cell.is_cloud_issuer_family(who.issuer_family):
+        return origin_login_state_sync(who) if origin_revalidates_in_background(who) else OriginLogin.VALID
+    cell = who.issuer_family.removeprefix(cloud_cell.issuer_family(""))
+    return OriginLogin.VALID if principal.cloud_owner_binding_matches(cell) else OriginLogin.NOT_VALID
+
+
 def _sync_login_check(check):
     try:
         asyncio.get_running_loop()
