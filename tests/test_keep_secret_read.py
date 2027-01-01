@@ -237,10 +237,10 @@ def read_page(mcp, arguments: dict[str, Any], *, app: str = "claude-ai") -> tupl
     return asyncio.run(run())
 
 
-def saved_path(vault: Path, reply: dict[str, Any]) -> str:
+def saved_path(vault: Path, reply: dict[str, Any], holding: str = "kept_on_request: true") -> str:
+    assert "error" not in reply, reply["error"]
     [path] = [page.relative_to(vault).as_posix() for page in (vault / "Knowledge Base/Sources").rglob("*.md")
-              if "kept_on_request: true" in page.read_text(encoding="utf-8")]
-    assert "error" not in reply
+              if holding in page.read_text(encoding="utf-8")]
     return path
 
 
@@ -318,12 +318,12 @@ def test_a_typing_error_in_the_front_matter_does_not_open_the_text(vault, mcp, b
 def test_a_text_that_quotes_the_line_of_the_server_marks_nothing(vault, mcp, where, app):
     # Failure caught: an article that quoted the line took its own page out of search, with its keys unfiltered.
     line = f"kept_on_request: true  # {'0123456789abcdef' * 2}"
-    plain = {"title": "Ferry article", "source_kind": "note", "text": "The oystercatcher ferry sails at noon."}
-    quoting = {**plain, "text": f"{line}\n\n{plain['text']}\n\n---\n{line}\n---\n"}
+    plain = {"title": "Ferry article", "source_kind": "note", "content": "The oystercatcher ferry sails at noon."}
+    quoting = {**plain, "content": f"{line}\n\n{plain['content']}\n\n---\n{line}\n---\n"}
     if where == "title":
         quoting = {**plain, "title": f"Ferry article {line}"}
     elif where == "correction":
-        first = saved_path(vault, call(mcp, "save_source", plain))
+        first = saved_path(vault, call(mcp, "save_source", plain), "sails at noon")
         quoting["options"] = {"correction": correction_of(vault, first)}
 
     rel_path = saved_path(vault, call(mcp, "save_source", quoting))
