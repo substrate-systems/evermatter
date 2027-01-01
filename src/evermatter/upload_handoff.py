@@ -32,6 +32,7 @@ from . import (
     held_uploads,
     media_types,
     private_state,
+    upload_page,
     upload_sessions,
     upload_tokens,
     wire_headers,
@@ -66,6 +67,9 @@ RETRY_REMEDY = "Nothing was kept and this upload still works: fix the cause and 
 #: The private store of per-ticket status records. It is never the ticket store: `claim_upload`
 #: deletes a ticket record to spend it, while its status lives on to the record's `expires`.
 STATUS_STORE_DIRNAME = "upload-status"
+#: A page link's own record stands in the status store under this prefix and the digest of its secret. The claim
+#: deletes the ticket's record, and the page still has to say what became of the file.
+_PAGE_RECORD = "page-"
 _now = time.time
 
 
@@ -213,15 +217,113 @@ _FINAL_STATES = frozenset({"saved", "kept", "held", "failed", "refused", "unknow
 _WAITING_FIELDS = ("code", "reason", "retry")  # nosemgrep: ep-word-set -- the status-record fields this module writes for a waiting save.
 #: What a held, kept or uncertain status adds; a saved status drops them, so it names no step and no file left to save.
 _UNSAVED_FIELDS = ("next", "file", "kept_as", "redeem")  # nosemgrep: ep-word-set -- the status-record fields an upload carries until it is saved.
+#: What a status keeps, privately, while its file arrives: when the send began, and that its last byte has come.
+_ARRIVAL_FIELDS = ("arriving_since", "arrived")  # nosemgrep: ep-word-set -- the status-record fields this module writes for a running send.
 
 
-def _write_status(vault_root: Path, name: str, record: dict) -> None:
-    """Write the new status without reading any other upload's receipt."""
+def _write_status(vault_root: Path, name: str, record: dict, *, required: bool = False) -> None:
+    """Write the new status without reading any other upload's receipt.
+
+    A `required` record raises when it cannot be written: a page link answers from it.
+    """
     try:
         store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
         private_state.write_record(store, name, record, temp_suffix=".part")
     except OSError:
-        pass
+        if required:
+            raise
+
+
+def _ticket_end(record: Mapping[str, Any]) -> float:
+    """When the ticket itself ends: before its record does, where a link spends the same upload."""
+    return float(record.get("ticket_expires", record["expires"]))
+
+
+def read_page(vault_root: Path, secret: str) -> dict | None:
+    """A page link's own record, or None for a link that was never given here or whose last read has ended.
+
+    It raises `OSError` or `ValueError` for a record that cannot be read now, which says nothing about its file.
+    """
+    store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
+    try:
+        page = json.loads((store / f"{_PAGE_RECORD}{upload_page.digest(secret)}.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    try:
+        if float(page["expires"]) <= _now() or page["deployment"] != artifact_recovery.deployment(vault_root):
+            return None
+        if not all(isinstance(page[field], str) for field in ("ticket", "status", "binding")) or (
+                type(page["max_bytes"]) is not int):
+            raise ValueError
+        return {**page, "principal": upload_tokens._principal_from_values(dict(page["principal"]))}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise ValueError("the page record is unreadable") from None
+
+
+def _end_link(vault_root: Path, stored: Path, record: Mapping[str, Any]) -> None:
+    """End one link that received nothing. The caller holds the ticket store's lock, so no send can claim it meanwhile."""
+    private_state.remove(stored)
+    with contextlib.suppress(OSError):
+        private_state.remove(
+            private_state.store(vault_root, STATUS_STORE_DIRNAME) / f"{_PAGE_RECORD}{record.get('page')}.json")
+    _change_status(vault_root, status_name(stored.stem), lambda status: (
+        {**status, "ticket_expires": _now()} if status.get("state") == "not_received" else None))
+
+
+def note_page_refusal(vault_root: Path, token: str, code: str | None) -> None:
+    """Keep why a page send was refused before it was claimed, so a later read of the link says the same."""
+    with contextlib.suppress(OSError, ValueError):
+        secret = upload_page.parse_token(token)
+        page = None if secret is None else read_page(vault_root, secret)
+        if page is not None:
+            _change_status(vault_root, page["status"], lambda record: (
+                {**record, "last_refusal": code} if record.get("state") == "not_received" else None))
+
+
+def page_answer(vault_root: Path, token: object, *, on: str) -> upload_page.Answer:
+    """What the holder of a link hears about its upload: on a read, or on a send that could not take the upload.
+
+    It reads the state that `uploads.status` reads, under the login that opened the upload, and changes nothing. An
+    unknown, a malformed and an ended token read alike.
+    """
+    secret = upload_page.parse_token(token)
+    try:
+        page = None if secret is None else read_page(vault_root, secret)
+    except (OSError, ValueError):
+        return upload_page.answer("unknown", on=on)
+    if page is None:
+        return upload_page.answer("ended", on=on)
+    who = page["principal"]
+    if cloud_cell.is_cloud_issuer_family(who.issuer_family) and not cloud_origin.matches(who):
+        return upload_page.answer("ended", on=on)
+    with principal.request_scope(who):
+        status = _current_status(vault_root, page["status"])
+    if status["state"] == "not_found" and _status_is_there(vault_root, page["status"]):
+        status = {"state": "unknown"}
+    elif status["state"] == "unknown" and status.get("arrived"):
+        # The save runs, or its answer was lost and the file's status settles by itself: every byte is here.
+        status = {"state": "arriving", "arrived": True}
+    found = upload_page.stored_answer(status, on=on, now=_now(), max_bytes=page["max_bytes"])
+    if not found.again:
+        return found
+    # Only the login's life lets the link take a file, so a page never asks for a send that the server refuses.
+    try:
+        _require_page_login(vault_root, who, auth_sessions.origin_login_state_sync(who))
+    except SourceOriginBusy:
+        return upload_page.answer("unknown" if on == "read" else "busy", on=on)
+    except ValueError:
+        return upload_page.answer("ended", on=on)
+    return found
+
+
+def _status_is_there(vault_root: Path, name: str) -> bool:
+    """Whether a live status stands under `name` although it could not be resolved, or one that cannot be read."""
+    try:
+        return float(_read_ticket_status(vault_root, name)["expires"]) > _now()
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
 
 
 def sweep_status_entry(path: Path, now: float) -> None:
@@ -348,6 +450,8 @@ def update_status(vault_root: Path, name: str, **fields: object) -> dict | None:
     if fields.get("state") == "held" and "hold_expires" not in fields:
         # A held file lasts one hold TTL from its arrival, not from the ticket's issue.
         fields = {**fields, "hold_expires": _now() + held_uploads.HOLD_TTL_SECONDS}
+    if fields.get("state") == "arriving":
+        fields = {"arriving_since": _now(), **fields}
 
     return _change_status(vault_root, name, lambda record: _merged(record, fields),
                           terminal=fields.get("state") in _FINAL_STATES)
@@ -361,6 +465,11 @@ def _merged(record: dict, fields: Mapping[str, object]) -> dict | None:
     if record.get("state") == "waiting" and "state" in fields:
         # A save that waited and then settled no longer reports why it waited.
         record = {key: value for key, value in record.items() if key not in _WAITING_FIELDS}
+    if "state" in fields:
+        # A send that ended, or that begins again, leaves nothing of the one before it, and only its claim says
+        # whether it came by the link.
+        gone = (*_ARRIVAL_FIELDS, *(("by_link",) if fields["state"] in ("arriving", "not_received") else ()))
+        record = {key: value for key, value in record.items() if key not in gone}
     if fields.get("state") == "saved":
         record = {key: value for key, value in record.items() if key not in (*_UNSAVED_FIELDS, *_WAITING_FIELDS)}
     changed = {**record, **fields}
@@ -377,12 +486,18 @@ def extend_status(vault_root: Path, name: str, until: float) -> bool:
         state = record.get("state")
         expires = float(record.get("expires", 0))
         if state == "not_received":
-            return {**record, "state": "arriving", "expires": max(expires, until)}
+            return {**record, "state": "arriving", "arriving_since": _now(), "expires": max(expires, until)}
         if state in _UNSETTLED and expires < until:
             return {**record, "expires": until}
         return None
 
     return _change_status(vault_root, name, extend) is not None
+
+
+def mark_arrived(vault_root: Path, name: str) -> None:
+    """Say, privately, that the last byte of a running send has come: what is left is the save."""
+    _change_status(vault_root, name, lambda record: (
+        {**record, "arrived": True} if record.get("state") == "arriving" else None))
 
 
 def end_arrival(vault_root: Path, name: str, *, state: str, code: str, reason: str) -> None:
@@ -393,7 +508,7 @@ def end_arrival(vault_root: Path, name: str, *, state: str, code: str, reason: s
     def settled(record: dict) -> dict | None:
         if record.get("state") not in (*_UNSETTLED, "not_received"):
             return None
-        kept = {key: value for key, value in record.items() if key not in _WAITING_FIELDS}
+        kept = {key: value for key, value in record.items() if key not in (*_WAITING_FIELDS, *_ARRIVAL_FIELDS)}
         if isinstance(kept.get("kept_as"), str):
             return {**kept, "state": "kept", "expired_custody": {"state": state, "code": code, "reason": reason}}
         return {**kept, "state": state, "code": code, "reason": reason}
@@ -496,7 +611,7 @@ def wait_for_save(vault_root: Path, name: str, *, code: str, reason: str) -> Non
                  "including after a restart." if upload_sessions.retries_itself(code) else
                  f"Once the cause is resolved, {action} to retry the save. The server keeps every byte "
                  "until the upload expires.")
-        return {**{key: value for key, value in record.items() if key not in ("next", "file")},
+        return {**{key: value for key, value in record.items() if key not in ("next", "file", *_ARRIVAL_FIELDS)},
                 "state": "waiting", "code": code, "reason": reason, "retry": retry}
 
     _change_status(vault_root, name, waiting)
@@ -565,7 +680,7 @@ def mark_held_again(vault_root: Path, name: str, hold_expires: float) -> None:
 def mark_kept(vault_root: Path, name: str, ref: str) -> None:
     """Say on a status record that its file is kept with the save `ref`: no hold expiry ends it."""
     _change_status(vault_root, name, lambda record: {
-        **{key: value for key, value in record.items() if key not in ("hold_expires", "file")},
+        **{key: value for key, value in record.items() if key not in ("hold_expires", "file", *_ARRIVAL_FIELDS)},
         "state": "kept", "kept_as": ref,
     })
 
@@ -596,18 +711,27 @@ def read_status(vault_root: Path, name: object) -> dict:
     """
     from . import capabilities, write_intake_kept
 
-    status = _status_record(vault_root, name)
+    record = _current_status(vault_root, name)
+    status = _shown_status(record)
     title = None
     if status.get("state") == "saved" and "receipt" in status:
         status["receipt"], title = visible_saved_receipt(vault_root, status["receipt"], record=False,
                                                          include_title=True)
+        receipt = status["receipt"]
+        if isinstance(receipt, Mapping) and (step := picture_step(receipt.get("page") or receipt.get("sidecar_path"))):
+            status["next"] = [step]
     if "redeem" in status and isinstance(status.get("kept_as"), str) and not capabilities.has_doors():
         # The record holds the redeem as the arrival wrote it, for a list with the doors.
         status["redeem"] = write_intake_kept.redeem_call(status["kept_as"])
-    return {"outcome": outcome_sentence(_status_outcome(status, title)), **status}
+    outcome = _status_outcome(status, title, arrived=record.get("arrived") is True)
+    return {"outcome": outcome_sentence(outcome + (_BY_LINK if status.get("by_link") else "")), **status}
 
 
-def _status_outcome(status: Mapping[str, Any], title: str | None) -> str:
+#: What a status adds when the file came by the page link, so the agent knows that the person sent it.
+_BY_LINK = " It came by the link."
+
+
+def _status_outcome(status: Mapping[str, Any], title: str | None, *, arrived: bool = False) -> str:
     """What became of the file, in the person's terms: no step, handle, path or call, which stay in the fields."""
     from .client_artifacts import reused_copy
 
@@ -627,7 +751,8 @@ def _status_outcome(status: Mapping[str, Any], title: str | None) -> str:
             return arrival_wait(status["retry_until"])
         return f"Not kept yet: {reason or 'the save cannot run now'}, so the save waits for a retry."
     if state == "arriving":
-        return "Not kept yet: the file is still arriving."
+        return ("Not kept yet: the file has arrived and is being saved." if arrived else
+                "Not kept yet: the file is still arriving.")
     if state == "not_received":
         return "Not kept yet: no file has arrived."
     if state == "expired":
@@ -642,8 +767,41 @@ def _status_outcome(status: Mapping[str, Any], title: str | None) -> str:
     return "Not known yet: check again shortly."
 
 
+def picture_step(page: object) -> dict[str, str] | None:
+    """What follows a kept picture: its meaning, on the pages of the people and work it concerns.
+
+    A send takes several calls, and an agent then forgets the second half of the task, so the answer names it.
+    """
+    if not isinstance(page, str) or media_types.media_type_for(page.removesuffix(".md")) != "image":
+        return None
+    name = page.removesuffix(".md")
+    # A file's name can come from a stranger. One that closes the link or starts a line would speak as this step.
+    link = f"[[{name}]]" if name.isprintable() and not set(name) & set("[]|#^") else "a link to this answer's page"
+    return {"step": "meaning", "text": (
+        "The picture is kept. Unless you saved what it says, do so now, as capture allows, on the page of each person "
+        "the user knows and each piece of work it concerns: a handle or number, a date, a decision, a promise, and "
+        f"why the user showed it. Put {link} into that text. Skip a passing joke, a stranger "
+        "and what a page already says with this link.")}
+
+
+#: What a status record keeps for this module alone.
+_PRIVATE_FIELDS = ("binding", "expires", "ticket_expires", "hold_expires", "replay", "save_bound", "expired_custody",  # nosemgrep: ep-word-set -- the status-record fields this module hides.
+                   *_ARRIVAL_FIELDS)
+
+
 def _status_record(vault_root: Path, name: object) -> dict:
-    """The bound session's view of one upload ticket's state, or the one shared not-found answer.
+    """The bound session's view of one upload ticket's state, or the one shared not-found answer."""
+    return _shown_status(_current_status(vault_root, name))
+
+
+def _shown_status(record: Mapping[str, Any]) -> dict:
+    """A status without the fields that only this module reads."""
+    hidden = _PRIVATE_FIELDS + (("kept_as",) if record.get("state") == "waiting" else ())
+    return {key: value for key, value in record.items() if key not in hidden}
+
+
+def _current_status(vault_root: Path, name: object) -> dict:
+    """One upload's status as it reads now, private fields included, or the one shared not-found answer.
 
     Unknown, expired and other sessions' records answer identically, so a foreign session learns
     nothing; a record never carries the ticket secret or another session's held handle.
@@ -671,7 +829,8 @@ def _status_record(vault_root: Path, name: object) -> dict:
                 record = {"binding": record["binding"], "expires": record["expires"],
                           "state": "unknown", "next": _READ_AGAIN}
         if session:
-            record = _arrival_status(session, record if record.get("binding") == session["binding"] else {})
+            ticket = record if record.get("binding") == session["binding"] else {}
+            record = {**_arrival_status(session, ticket), **({"by_link": True} if ticket.get("by_link") else {})}
         if float(record.get("expires", 0)) <= _now():
             # The serving sweep checks expiry under the status lock before it removes a record.
             return answer
@@ -690,10 +849,7 @@ def _status_record(vault_root: Path, name: object) -> dict:
             record = {**record, **settled}
             if record.get("state") == "kept" and isinstance(record.get("expired_custody"), Mapping):
                 record = _expired_pin_status(vault_root, record)
-            hidden = ("binding", "expires", "ticket_expires", "hold_expires", "replay", "save_bound", "expired_custody")
-            if record.get("state") == "waiting":
-                hidden += ("kept_as",)
-            answer = {"status": name, **{key: value for key, value in record.items() if key not in hidden}}
+            answer = {"status": name, **record}
             if record.get("state") == "held" and "hold_expires" in record:
                 # The store cannot see a later save of the hold, so it shows the hold's window, not a guess.
                 answer["hold_until"] = datetime.fromtimestamp(
@@ -727,7 +883,7 @@ def _arrival_status(session: dict, ticket: dict) -> dict:
                     "reason": "It may not have been saved; look for it before you send it again."}
         return {**base, "state": "failed", "code": session["code"], "reason": session["reason"]}
     if session.get("uncertain") or state != upload_sessions.RETRYABLE:
-        return {**base, "state": "unknown", "next": _READ_AGAIN,
+        return {**base, "state": "unknown", "next": _READ_AGAIN, **({} if session.get("uncertain") else {"arrived": True}),
                 "cancel": "To discard the waiting copy, pass this status name to cancel_uploads in uploads."}
     return {**base, "state": "waiting", "retry_until": session["expires"]}
 
@@ -1122,23 +1278,40 @@ def render_sender(*, cloud: bool = False) -> str:
 
 
 def _bound_reply(
-    lane: str, endpoint: str, filename: str, status: str, cap: int, ttl: int, *, credential: str, home: str | None,
+    lane: str, endpoint: str, filename: str | None, status: str, cap: int, ttl: int, *, credential: str | None,
+    home: str | None, page: str | None = None,
 ) -> dict:
     """A bound upload's reply: the plain outcome first, the upload values in `send`, the rest in diagnostics.
 
     `send` holds the two values the packaged upload block needs and no command: the skill's own text writes the
     command, and a server text never does. A personal server and a Cloud cell that serves sessions take a file
     above one request's cap in parts, up to a session's cap; any other Cloud cell takes one request.
+
+    `page` is the link for the person. Without a `credential` it is the only way to send: the call named no path.
     """
+    # The picture's meaning is lost with the picture in a client that can only look at it.
+    picture = filename is not None and media_types.media_type_for(filename) == "image"
+    if credential is None:
+        return {
+            "outcome": outcome_sentence("The file is not kept yet. The person sends it with the link."),
+            "page": page,
+            "next": [file_routes.page_step(lane, picture=picture, from_path=False), _status_step(status)],
+            "diagnostics": {
+                "status": status, "lane": lane, "ttl_seconds": upload_page.SEND_SECONDS, "max_bytes": cap,
+                **({"filename": filename} if filename is not None else {}),
+                "hold": True, "committed": False, "handoff_status": "handoff_prepared",
+            },
+        }
     if home is None or cloud_origin.upload_sessions_enabled():
         cap = max(cap, upload_sessions.max_bytes_from_env())
-    # The picture's meaning is lost with the picture in a client that can only look at it.
-    picture = media_types.media_type_for(filename) == "image"
     return {
         "outcome": outcome_sentence("The file is not kept yet."),
         "send": _send(endpoint, credential),
-        "next": [_send_step("the file", lane=False, described=True), file_routes.no_send_step(
-            lane, home=home, picture=picture, described=True)],
+        **({"page": page} if page is not None else {}),
+        "next": [_send_step("the file", lane=False, described=True),
+                 file_routes.page_step(lane, picture=picture) if page is not None else
+                 file_routes.no_send_step(lane, home=home, picture=picture, described=True),
+                 _status_step(status)],
         "diagnostics": {
             "status": status, "lane": lane, "upload_url": endpoint, "ttl_seconds": ttl, "max_bytes": cap,
             "filename": filename, "hold": True, "committed": False,
@@ -1282,14 +1455,32 @@ def over_ticket(maximum: int, who: principal.RequestPrincipal, *, bound: bool = 
             "and filename, and a larger file is sent in parts")
 
 
-async def _active(root: Path, who: principal.RequestPrincipal) -> bool:
+def _may_open(root: Path, who: principal.RequestPrincipal) -> bool:
+    """Whether a login may open an upload by what it is, apart from whether it is still signed in."""
     # Audience alone identifies the owner across clients; it cannot identify a session.
-    if (not who.resolved or who.surface != "mcp" or not who.issuer_family
-            or who.client_binding is None or who.origin_session is None):
-        return False
-    if not raw_protection._authority(root, who)[0]:
-        return False
-    return await auth_sessions.origin_session_active(who)
+    return (who.resolved and who.surface == "mcp" and bool(who.issuer_family) and who.client_binding is not None
+            and who.origin_session is not None and raw_protection._authority(root, who)[0])
+
+
+async def _active(root: Path, who: principal.RequestPrincipal) -> bool:
+    return _may_open(root, who) and await auth_sessions.origin_session_active(who)
+
+
+def _require_page_login(root: Path, who: principal.RequestPrincipal, state: auth_sessions.OriginLogin) -> None:
+    if not _may_open(root, who):
+        raise _unavailable()
+    _require_source_login(state)
+
+
+async def require_sender(root: Path, who: principal.RequestPrincipal, *, by_page: bool) -> None:
+    """Refuse a send whose upload belongs to a login that has ended.
+
+    A link outlives the access token of the call that gave it, so a page send checks the login behind that token.
+    """
+    if by_page:
+        _require_page_login(root, who, await auth_sessions.origin_login_state(who))
+    elif not await _active(root, who):
+        raise _unavailable()
 
 
 def _require_source_login(state: auth_sessions.OriginLogin) -> None:
@@ -1340,6 +1531,10 @@ def prepare_upload(
     save: the arrival runs the same command the caller ran, under the ticket's principal. A bound ticket
     declares no size: the packaged upload block sends the file at `path`, by one request or, on a personal
     server, in parts through `/upload/sessions`, which accepts the same ticket. A Cloud cell takes one request.
+    Without a `path` only the person can reach the file, so the reply holds the link and no ticket.
+
+    An upload of one request that is saved on arrival has a link for the person, whose page token spends the same
+    upload. A Cloud cell gives one only when its gateway sent a pass with this request.
     """
     async def prepare():
         from . import source_imports
@@ -1391,9 +1586,9 @@ def prepare_upload(
                                      or filename.splitlines() != [filename] or "\0" in filename):
             raise ValueError("INVALID_UPLOAD_HANDOFF: give a single-line filename without folders or "
                              "surrounding spaces, or omit both fields")
-        if bound_save is not None and (filename is None or size_bytes is not None or not path):
-            raise ValueError("INVALID_UPLOAD_HANDOFF: a save's upload needs the file's `path` and `filename`, "
-                             "and no size_bytes")
+        if bound_save is not None and (size_bytes is not None or (path and filename is None)):
+            raise ValueError("INVALID_UPLOAD_HANDOFF: a save's upload from a `path` needs the `filename`, "
+                             "and takes no size_bytes")
         if lane == held_uploads.IMPORT_LANE and size_bytes is not None:
             from .import_upload import too_large_to_import
 
@@ -1439,11 +1634,12 @@ def prepare_upload(
         # at creation, where the allowance is checked again before any byte.
         if size_bytes is not None and filename is None and not resumable:
             raise ValueError("INVALID_UPLOAD_HANDOFF: give the filename with size_bytes")
-        route = None
+        route = page_pass = None
         if cloud:
             # The gateway's capsule names its own fixed endpoint and bounds the ticket's life.
             request_origin = cloud_origin.current()
             route = request_origin.route if request_origin is not None else None
+            page_pass = request_origin.page_pass if request_origin is not None else None
             if route is None:
                 raise _unavailable()
             endpoint = upload_endpoint(route.upload_url)
@@ -1455,6 +1651,15 @@ def prepare_upload(
         binding = held_uploads.principal_binding(who)
         if binding is None:
             raise _unavailable()
+        home = file_routes.home_url() if cloud else None
+        linked = bound and not resumable and (not cloud or page_pass is not None)
+        if bound_save is not None and not path and not linked:
+            # Nothing could ever send this file, so no upload opens and the person's own page is the way.
+            return {
+                "outcome": outcome_sentence("The file is not kept. The person can add it on their Home page."),
+                "next": [file_routes.no_send_step(lane, home=home)],
+                "diagnostics": {"lane": lane, "committed": False, "handoff_status": "no_upload"},
+            }
         if size_bytes is not None:
             from . import media_allowance, media_store
 
@@ -1491,15 +1696,15 @@ def prepare_upload(
         # Lowercase hex survives the terminal scrubber without reducing the ticket's 256-bit entropy.
         secret = secrets.token_hex(_TICKET_BYTES)
         key = hashlib.sha256(secret.encode("ascii")).hexdigest()
-        name = (status_name(key) if bound_save is not None
-                else (status_name(key) if saved_to is not None and route is None else None))
+        name = status_name(key) if bound else None
         if route is not None:
             token = cloud_origin.handoff_token(route, secret, resumable=resumable)
         else:
             token = (RESUMABLE_PREFIX if resumable else TOKEN_PREFIX) + secret
+        page_secret = secrets.token_hex(_TICKET_BYTES) if linked else None
+        page_url = (None if page_secret is None else
+                    page_endpoint(endpoint) + "#" + upload_page.page_token(page_secret, page_pass))
         # Name the next step before writing a ticket.
-        page_url = None
-        home = file_routes.home_url() if cloud else None
         if bound_save is not None:
             # A bound reply carries its own outcome and its `send` values.
             steps = []
@@ -1519,7 +1724,7 @@ def prepare_upload(
                 arrival = " The server keeps the Source as its last part arrives."
             send = _send_step("the file")
             steps = [{**send, "text": send["text"] + arrival},
-                     file_routes.no_send_step(lane, home=home, page_call=False)]
+                     file_routes.no_send_step(lane, home=home, too_large=True)]
             if lane == held_uploads.IMPORT_LANE:
                 steps.append(_import_steps(token)[-1])
             elif resumable_hold and saved_to is None:
@@ -1528,27 +1733,29 @@ def prepare_upload(
                                       "whole file and can take a while: wait for its receipt. Check each saved row's "
                                       "`hash` against expected_sha256 before you tell the person it is saved."})
         elif saved_to is not None:
-            # A Cloud cell's byte route sits behind the gateway, which serves no page, so only a personal server offers one.
-            page_url = None if route is not None else page_endpoint(endpoint) + "#" + token
             steps = _destination_steps(
-                file_routes.page_step() if page_url is not None
+                file_routes.page_step(lane) if page_url is not None
                 else file_routes.no_send_step(lane, home=home, described=True))
         elif lane == held_uploads.IMPORT_LANE:
             steps = _import_steps(token)
         else:
-            steps = _file_steps(lane, home)
+            steps = _file_steps(lane, None if page_pass is not None else home)
         store = private_state.store(vault_root, _SOURCE_TICKET_STORE if resumable else STORE_DIRNAME)
         with FileLock(store / ".lock"):
             now = _now()
-            count = 0
+            count, links = 0, []
             for stored in store.glob("*.json"):
                 try:
                     record = json.loads(stored.read_text(encoding="utf-8"))
                     if float(record["expires"]) <= now:
                         private_state.remove(stored)
                     elif record.get("binding") == binding:
-                        count += 1
-                except (OSError, ValueError, KeyError, TypeError):
+                        # Once its ticket has ended, an upload is only an open link, which blocks no other upload.
+                        if _ticket_end(record) > now:
+                            count += 1
+                        else:
+                            links.append((float(record["expires"]), stored, record))
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
                     private_state.remove(stored)
             if count >= held_uploads.HOLD_MAX_COUNT:
                 raise ValueError("UPLOAD_HANDOFF_QUOTA: redeem or let previous handoffs expire")
@@ -1557,11 +1764,32 @@ def prepare_upload(
                 ttl = min(ttl, math.floor(route.expires - now))
                 if ttl < 1:
                     raise _unavailable()
-            expires = now + ttl
+            ticket_expires = now + ttl
+            # The record stands until the later end, and the ticket's own end is a field in it.
+            expires = ticket_expires if page_secret is None else max(ticket_expires, now + upload_page.SEND_SECONDS)
+            issuer = {"principal": asdict(who), "binding": binding,
+                      "deployment": artifact_recovery.deployment(vault_root)}
+            if page_secret is not None:
+                links.sort(key=lambda link: link[0])
+                while len(links) >= upload_page.OPEN_LINKS_MAX:
+                    _, stored, record = links.pop(0)
+                    _end_link(vault_root, stored, record)
+                # The link and its status stand before the upload does, so a failed write opens nothing.
+                private_state.write_record(
+                    private_state.store(vault_root, STATUS_STORE_DIRNAME),
+                    _PAGE_RECORD + upload_page.digest(page_secret),
+                    {**issuer, "ticket": key, "status": name, "max_bytes": limit,
+                     "expires": expires + upload_page.READ_AFTER_SECONDS}, temp_suffix=".part")
+            # A bound ticket records a status wherever it was issued.
+            if name is not None:
+                _write_status(vault_root, name, {
+                    "binding": binding, "expires": expires + held_uploads.HOLD_TTL_SECONDS,
+                    "ticket_expires": expires, "state": "not_received", "save_bound": bound_save is not None,
+                }, required=page_secret is not None)
             private_state.write_record(store, key, {
-                "principal": asdict(who), "binding": binding,
-                "deployment": artifact_recovery.deployment(vault_root),
-                "expires": expires, "lane": lane,
+                **issuer, "expires": expires, "lane": lane,
+                **({"ticket_expires": ticket_expires, "page": upload_page.digest(page_secret)}
+                   if page_secret is not None else {}),
                 "expected_sha256": expected, "max_bytes": limit,
                 **({"import_key": import_key} if import_key is not None else {}),
                 **({"size_bytes": size_bytes} if resumable else {}),
@@ -1574,14 +1802,9 @@ def prepare_upload(
                 **({"save": bound_save} if bound_save is not None else {}),
                 **({"status": name} if name is not None else {}),
             }, temp_suffix=".part")
-        # A bound ticket records a status wherever it was issued.
-        if name is not None:
-            _write_status(vault_root, name, {
-                "binding": binding, "expires": expires + held_uploads.HOLD_TTL_SECONDS,
-                "ticket_expires": expires, "state": "not_received", "save_bound": bound_save is not None,
-            })
         if bound_save is not None:
-            reply = _bound_reply(lane, endpoint, filename, name, limit, ttl, credential=token, home=home)
+            reply = _bound_reply(lane, endpoint, filename, name, limit, ttl, credential=token if path else None,
+                                 home=home, page=page_url)
             if destination_warnings:
                 reply["warnings"] = destination_warnings
             return reply
@@ -1741,9 +1964,13 @@ def revoke_ticket(vault_root: Path, token: str) -> None:
     # An unrevoked ticket was never shown to the caller and expires on its own, so a failed removal is not an error.
     with contextlib.suppress(OSError):
         store = private_state.store(vault_root, _SOURCE_TICKET_STORE if resumable else STORE_DIRNAME)
+        status_store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
         with FileLock(store / ".lock"):
+            with contextlib.suppress(OSError, ValueError, AttributeError):
+                page = json.loads((store / f"{key}.json").read_text(encoding="utf-8")).get("page")
+                private_state.remove(status_store / f"{_PAGE_RECORD}{page}.json")
             private_state.remove(store / f"{key}.json")
-        private_state.remove(private_state.store(vault_root, STATUS_STORE_DIRNAME) / f"{status_name(key)}.json")
+        private_state.remove(status_store / f"{status_name(key)}.json")
 
 
 def ticket_limit(max_bytes: int | None = None) -> int:
@@ -1849,13 +2076,26 @@ async def claim_upload(
     principal after its checks and before the ticket is spent, so that what it raises leaves the ticket
     usable. It raises no `ValueError`, which the routes answer as an unusable ticket. The claimed ticket
     carries that record as `issued`, which `restore_ticket` puts back when the send keeps nothing.
+
+    The page token of a link claims the same record, for one request only, and so spends the same upload. The
+    claimed upload carries the record's `key`, since a page token does not give the ticket's nonce.
     """
+    page_secret = None if resumable or session else upload_page.parse_token(token)
     secret = parse_ticket(token, resumable=resumable)
-    if secret is None:
+    if page_secret is not None:
+        try:
+            page = read_page(vault_root, page_secret)
+        except (OSError, ValueError):
+            page = None
+        if page is None:
+            raise _unavailable()
+        key = page["ticket"]
+    elif secret is not None:
+        key = hashlib.sha256(secret.encode("ascii")).hexdigest()
+    else:
         raise _unavailable()
     store_name = _SOURCE_TICKET_STORE if resumable else STORE_DIRNAME
     store = private_state.store(vault_root, store_name)
-    key = hashlib.sha256(secret.encode("ascii")).hexdigest()
     path = store / f"{key}.json"
     with FileLock(store / ".lock"):
         try:
@@ -1879,7 +2119,10 @@ async def claim_upload(
                 # Only a save-bound ticket also opens an upload in parts. A Cloud cell routes one here only while it
                 # serves sessions, as its create is the only route that claims a session.
                 raise _unavailable()
-            if (not math.isfinite(float(record["expires"])) or float(record["expires"]) <= _now()
+            # The ticket of an upload with a link ends before its record, which stands until the link's own end.
+            until = float(record["expires"] if page_secret is not None else _ticket_end(record))
+            if (not math.isfinite(until) or until <= _now()
+                    or (page_secret is not None and record.get("page") != upload_page.digest(page_secret))
                     or record["deployment"] != artifact_recovery.deployment(vault_root)
                     or record["binding"] != held_uploads.principal_binding(who)
                     or record["lane"] not in HANDOFF_LANES
@@ -1905,15 +2148,15 @@ async def claim_upload(
                 f"Nothing was kept, and this upload still works for a file of at most {limit:,} bytes", 403) from None
         if admit is not None:
             await admit(who, record)
-    elif not await _active(vault_root, who):
-        raise _unavailable()
-    elif admit_ticket is not None:
+    else:
+        await require_sender(vault_root, who, by_page=page_secret is not None)
+    if not resumable and not session and admit_ticket is not None:
         # The ticket's refusals are the ticket holder's own: a refusal for room says no more than that holder may hear.
         with principal.request_scope(who):
             await admit_ticket(record)
     with FileLock(store / ".lock"):
         try:
-            if json.loads(path.read_text(encoding="utf-8")) != record or float(record["expires"]) <= _now():
+            if json.loads(path.read_text(encoding="utf-8")) != record or until <= _now():
                 raise _unavailable()
             path.unlink()
         except (OSError, ValueError, KeyError, TypeError):
@@ -1926,7 +2169,8 @@ async def claim_upload(
             if resumable:
                 raise SourceTicketSpent(TICKET_UNUSABLE_REASON) from None
             raise _unavailable() from None
-    return {**record, "principal": who, "nonce": secret, "issued": record, "ticket_store": store_name,
+    return {**record, "principal": who, "nonce": secret, "key": key, "issued": record, "ticket_store": store_name,
+            "by_page": page_secret is not None,
             **({"source_handoff": {"principal": record["principal"], "binding": record["binding"],
                                   "deployment": record["deployment"], "ticket_sha256": key,
                                   "status": status_name_of(key)}} if resumable or session or "save" in record else {})}
@@ -1939,14 +2183,13 @@ def restore_ticket(vault_root: Path, ticket: dict, *, refusal_code: str | None) 
     count that bounds how many refusals one ticket absorbs. A live record of the same key stops the restore.
     """
     issued = ticket.get("issued")
-    nonce = ticket.get("nonce")
+    key = ticket.get("key")
     # The ticket goes back to the store it was claimed from: a save-bound ticket opens either route.
     store_name = ticket.get("ticket_store")
-    if not isinstance(issued, dict) or not isinstance(nonce, str) or store_name not in (
+    if not isinstance(issued, dict) or not isinstance(key, str) or store_name not in (
             STORE_DIRNAME, _SOURCE_TICKET_STORE):
         return False
     store = private_state.store(vault_root, store_name)
-    key = hashlib.sha256(nonce.encode("ascii")).hexdigest()
     try:
         with FileLock(store / ".lock"):
             sends = int(issued.get("sends", 0)) + 1
@@ -1961,6 +2204,11 @@ def restore_ticket(vault_root: Path, ticket: dict, *, refusal_code: str | None) 
             return True
     except (OSError, ValueError, KeyError, TypeError):
         return False
+
+
+def ticket_lives(ticket: Mapping[str, Any]) -> bool:
+    """Whether a send that was put back is of use to who sent it: the link's upload outlives the ticket in the reply."""
+    return ticket.get("by_page") is True or _ticket_end(ticket) > _now()
 
 
 def person_reason(reason: str) -> str:

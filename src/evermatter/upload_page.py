@@ -149,6 +149,22 @@ def answer(
         retry_after=(retry_after or 60) if row.get("header") == "Retry-After" else None)
 
 
+def is_busy(code: object, http: int) -> bool:
+    """Whether a refusal says only that the server cannot save now: nothing about the file, and a later send may pass."""
+    return http == 503 and reason_key(code) == "other"
+
+
+def refusal_answer(
+    code: object, http: int, *, again: bool, max_bytes: int, retry_after: int | None = None,
+) -> Answer:
+    """The answer to a send that kept nothing, by its refusal. `again` says that the link takes another send."""
+    if again and is_busy(code, http):
+        return answer("busy", on="send", retry_after=retry_after)
+    if again and code == "TOO_LARGE":
+        return answer("too_large", on="send", max_bytes=max_bytes)
+    return answer("not_saved", on="send", again=again, code=code, http=http)
+
+
 def stored_answer(status: Mapping[str, Any], *, on: str, now: float, max_bytes: int) -> Answer:
     """The answer for an upload's stored state.
 
