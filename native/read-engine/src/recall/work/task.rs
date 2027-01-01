@@ -325,11 +325,20 @@ fn block(items: Vec<J>, gaps: &[&str], outcome: Option<&str>, displaced: Option<
         ("interpretation", off()),
         ("method_fit", off()),
     ].into_iter().chain(cited));
-    let generation = sha256::hex_digest(pyjson::sorted(&block)?.as_bytes())[..32].to_owned();
-    if let J::Obj(block) = &mut block {
-        block.push(("generation".to_owned(), J::Str(generation)));
-    }
+    stamp(&mut block)?;
     Ok(block)
+}
+
+/// `context_task._with_generation`: the digest of everything else that the block holds, as its last entry.
+pub fn stamp(block: &mut J) -> Result<(), Reason> {
+    if let J::Obj(entries) = block {
+        entries.retain(|(key, _)| key != "generation");
+    }
+    let generation = sha256::hex_digest(pyjson::sorted(block)?.as_bytes())[..32].to_owned();
+    if let J::Obj(entries) = block {
+        entries.push(("generation".to_owned(), J::Str(generation)));
+    }
+    Ok(())
 }
 
 /// A link without its reason, which the packing adds.

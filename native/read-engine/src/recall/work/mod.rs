@@ -22,6 +22,7 @@ use super::Recall;
 pub use corpus::{Corpora, Load as WordLoad, Stand, TEXT};
 pub use methods::Rules as WordRules;
 pub use routing::{Claims, Vocabulary as ClaimWords};
+pub use task::stamp;
 
 pub const PARTS: &[Entry] = &[
     // `context_task.compile_context` over `working_set.task_candidates`.

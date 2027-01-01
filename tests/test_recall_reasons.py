@@ -12,7 +12,8 @@ from test_working_set_withheld_twins import _withhold
 
 from evermatter import lexstore, recall_reasons, recall_summary
 
-ASKED = "What does the pottery need before the blue glaze?"
+ASKED = "What does the pottery firing schedule need before the blue glaze?"
+NAMED = {"reason": "named", "of": "pottery firing schedule"}
 
 
 def _note(vault: Path, name: str, title: str, body: str, front: str = "") -> str:
@@ -25,10 +26,10 @@ def _pottery(vault: Path) -> dict[str, str]:
         "celadon": _note(
             vault, "celadon", "Slow cooling", "- [preference] I prefer a slow cool for celadon (2026-03-02) ^slow-cool\n",
         ),
-        "pottery": _note(vault, "pottery", "Pottery", "The pottery fires on weekdays. See [[Slow cooling]].\n"),
+        "pottery": _note(vault, "pottery", "Pottery firing schedule", "The pottery fires on weekdays. See [[Slow cooling]].\n"),
         "resting": _note(
-            vault, "resting", "Resting times",
-            "What needs rest before the blue glaze. Part of [[Pottery]].\n\n"
+            vault, "resting", "Blue glaze rest times",
+            "What needs rest before the blue glaze. Part of [[Pottery firing schedule]].\n\n"
             "- [constraint] Bisque ware rests a full day before the blue glaze (2026-03-01) ^rest\n",
         ),
     }
@@ -62,12 +63,12 @@ def _parts(packet: dict) -> list[dict]:
 def test_a_page_that_the_message_names_says_which_words_name_it(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     notes = _pottery(vault)
     lead = _leads(_packet(vault, monkeypatch))[notes["pottery"]]
-    assert lead["because"] == {"reason": "named", "of": "pottery"}
+    assert lead["because"] == NAMED
 
 
 def test_a_page_reached_by_its_other_name_is_named_by_it(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    path = _note(vault, "kiln", "Firing chamber", "It holds forty bowls.\n", 'aliases: ["Old Bertha"]\n')
-    lead = _leads(_packet(vault, monkeypatch, "Is Old Bertha still warm?"))[path]
+    path = _note(vault, "kiln", "Firing chamber", "It holds forty bowls and stays warm.\n", 'aliases: ["Old Bertha"]\n')
+    lead = _leads(_packet(vault, monkeypatch, "Is Old Bertha still warm with forty bowls?"))[path]
     assert lead["because"] == {"reason": "named", "of": "old bertha"}
 
 
@@ -88,9 +89,9 @@ def test_a_rule_belongs_to_the_page_that_the_message_names(vault: Path, monkeypa
 
 
 def test_a_rule_that_only_its_words_reach_says_the_words(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _note(vault, "resting", "Resting times", "- [constraint] Bisque ware rests a full day before the blue glaze ^rest\n")
-    [rule] = _packet(vault, monkeypatch, "What rests before the blue glaze?")["standing_rules"]["items"]
-    assert rule["shares_turn_terms"] and rule["because"] == {"reason": "words", "of": ["rests", "blue", "glaze"]}
+    _note(vault, "resting", "Blue glaze rest times", "- [constraint] Bisque ware rests a full day before the blue glaze ^rest\n")
+    [rule] = _packet(vault, monkeypatch, "Which rest times does the blue glaze need?")["standing_rules"]["items"]
+    assert rule["shares_turn_terms"] and rule["because"] == {"reason": "words", "of": ["rest", "blue", "glaze"]}
 
 
 def test_a_position_and_a_link_belong_to_the_page_that_the_message_names(

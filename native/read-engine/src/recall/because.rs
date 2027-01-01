@@ -9,16 +9,17 @@ use rusqlite::OptionalExtension;
 use serde_json::Value;
 
 use crate::json::J;
-use crate::links::emitted;
+use crate::links::{emitted, unschemed};
 use crate::protocol::Reason;
 use crate::search::words::{self, Unit};
+use crate::units::unquoted;
 
 use super::asked::Asked;
 use super::parts::{Draft, Entry, Part};
 use super::resolve::places;
 use super::tokens::{name, tokens_again, unpossessed};
 use super::turn::{Language, Turn};
-use super::work::TEXT;
+use super::work::{stamp, TEXT};
 use super::Recall;
 
 pub const PART: Entry =
@@ -40,6 +41,10 @@ impl Part for Because {
             if let Some(J::Obj(entries)) = at.item(draft) {
                 entries.push(("because".to_owned(), because));
             }
+        }
+        // The digest of this block covers what its items say (`context_task.pin`).
+        if let Some(block) = draft.get_mut(TASK.0).filter(|block| block.get("generation").is_some()) {
+            stamp(block)?;
         }
         Ok(())
     }
@@ -161,8 +166,17 @@ fn because(reason: &str, of: J) -> J {
     J::obj([("reason", J::str(reason)), ("of", of)])
 }
 
+/// `recall_reasons._ref`: a page without an identity goes by its path, which a unit's reference encodes.
+fn page_of(reference: &str) -> String {
+    let path = unschemed(reference).and_then(|rest| rest.split_at_checked("vault/".len()));
+    let path = path.filter(|(head, _)| head.eq_ignore_ascii_case("vault/"));
+    path.and_then(|(_, path)| unquoted(path)).unwrap_or_else(|| emitted(reference))
+}
+
 /// A page that the packet leads with, the words of the message that name it, and its indexed words.
 struct Page {
+    /// What the packet shows, and what `page_of` makes of it.
+    shown: String,
     reference: String,
     path: String,
     named: Option<String>,
@@ -182,7 +196,7 @@ impl<'a> Reasons<'a> {
     fn new(recall: &'a Recall, draft: &Draft) -> Result<Reasons<'a>, Reason> {
         let message = Message::new(&recall.language, &[&recall.asked.turn, &recall.frame.conversation.focus])?;
         let leads: Vec<(&J, String, &str)> =
-            leads(draft).map(|(_, item, path)| (item, emitted(text(item, "ref")), path)).collect();
+            leads(draft).map(|(_, item, path)| (item, page_of(text(item, "ref")), path)).collect();
         let paths: HashSet<&str> = leads.iter().map(|(.., path)| *path).filter(|path| !path.is_empty()).collect();
         let mut names: HashMap<&str, Vec<String>> = HashMap::new();
         for path in &paths {
@@ -205,13 +219,14 @@ impl<'a> Reasons<'a> {
             if pages.iter().all(|page| page.reference != *reference) {
                 let others = names.get(path).into_iter().flatten().map(String::as_str);
                 let named = message.naming([text(item, "title")].into_iter().chain(others));
-                pages.push(Page { reference: reference.clone(), path: (*path).to_owned(), named });
+                let shown = emitted(text(item, "ref"));
+                pages.push(Page { shown, reference: reference.clone(), path: (*path).to_owned(), named });
             }
         }
         let mut links = HashSet::new();
         for item in listed(draft.get(TASK.0), TASK.1) {
             for link in listed(Some(item), "links") {
-                links.insert((emitted(text(item, "ref")), emitted(text(link, "target_ref"))));
+                links.insert((page_of(text(item, "ref")), page_of(text(link, "target_ref"))));
             }
         }
         let mut stems = HashMap::new();
@@ -235,15 +250,15 @@ impl<'a> Reasons<'a> {
         let mut add = |at: At, because: Option<J>| found.extend(because.map(|because| (at, because)));
         for (at, item, path) in leads(draft) {
             let words = || self.message.shared(&[text(item, "title"), text(item, "description")], self.stems.get(path));
-            add(at, self.reason(&emitted(text(item, "ref")), "", "", words)?);
+            add(at, self.reason(&page_of(text(item, "ref")), "", "", words)?);
         }
         for (place, item) in listed(draft.get(TASK.0), TASK.1).iter().enumerate() {
             for (link, listed) in listed(Some(item), "links").iter().enumerate() {
-                let (target, title) = (emitted(text(listed, "target_ref")), text(listed, "title"));
+                let (target, title) = (page_of(text(listed, "target_ref")), text(listed, "title"));
                 let words = || self.message.shared(&[title], None);
                 add(
                     At(TASK.0, TASK.1, place, Some(link)),
-                    self.reason(&target, title, &emitted(text(item, "ref")), words)?,
+                    self.reason(&target, title, &page_of(text(item, "ref")), words)?,
                 );
             }
         }
@@ -251,15 +266,14 @@ impl<'a> Reasons<'a> {
             // The flag says that the message reached the rule by its own words, and not by its page alone.
             let reached = matches!(item.get("shares_turn_terms"), Some(J::Bool(true)));
             let words = || if reached { self.message.shared(&[text(item, "text")], None) } else { Ok(None) };
-            let page = emitted(text(item, "page_ref"));
+            let page = page_of(text(item, "page_ref"));
             add(At(RULES.0, RULES.1, place, None), self.reason(&page, text(item, "title"), "", words)?);
         }
         for (place, item) in listed(draft.get(POSITIONS.0), POSITIONS.1).iter().enumerate() {
             let title = text(item, "title");
             let words = || self.message.shared(&[title, text(item, "text")], None);
-            let reference = emitted(text(item, "ref"));
-            let page = reference.split('#').next().unwrap_or_default();
-            add(At(POSITIONS.0, POSITIONS.1, place, None), self.reason(page, title, "", words)?);
+            let page = page_of(text(item, "ref").split('#').next().unwrap_or_default());
+            add(At(POSITIONS.0, POSITIONS.1, place, None), self.reason(&page, title, "", words)?);
         }
         Ok(found)
     }
@@ -287,7 +301,7 @@ impl<'a> Reasons<'a> {
                     || linked(&other.path, path)
                     || linked(path, &other.path))
             {
-                return Ok(Some(because("belongs", J::str(&other.reference))));
+                return Ok(Some(because("belongs", J::str(&other.shown))));
             }
         }
         words()

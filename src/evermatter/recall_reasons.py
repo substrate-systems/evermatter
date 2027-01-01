@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from . import bm25, context_refs, request_budget, working_set_index, working_set_resolve
 
@@ -85,8 +86,9 @@ class _Message:
 
 @dataclass(frozen=True, slots=True)
 class _Page:
-    """A page that the reply leads with, and the words of the message that name it."""
+    """A page that the reply leads with, by the reference that the reply shows, and the words that name it."""
 
+    shown: str
     path: str
     named: str | None
 
@@ -117,7 +119,9 @@ class _Reasons:
         for item, ref, path in self.leads:
             if ref not in self.pages:
                 names = (str(item.get("title") or ""), *aliases.get(path, ()))
-                self.pages[ref] = _Page(path, self.message.naming(names))
+                self.pages[ref] = _Page(
+                    context_refs.emitted(str(item.get("ref") or "")), path, self.message.naming(names),
+                )
         self.named = [(ref, page.path) for ref, page in self.pages.items() if page.named is not None]
         #: The links that the reply lists, by the references of both ends.
         self.links = {
@@ -146,7 +150,7 @@ class _Reasons:
             )))
         for item in self.positions:
             found.append((item, self._reason(
-                _ref(item.get("ref")).partition("#")[0], str(item.get("title") or ""),
+                _ref(str(item.get("ref") or "").partition("#")[0]), str(item.get("title") or ""),
                 lambda item=item: shared(item.get("title"), item.get("text")),
             )))
         return [(item, because) for item, because in found if because is not None]
@@ -172,7 +176,7 @@ class _Reasons:
                 or path in self.beside.get(other_path, ())
                 or other_path in self.beside.get(path, ())
             ):
-                return {"reason": "belongs", "of": other}
+                return {"reason": "belongs", "of": self.pages[other].shown}
         return words()
 
 
@@ -187,7 +191,10 @@ def _links(item: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def _ref(value: Any) -> str:
-    return context_refs.emitted(str(value or ""))
+    """The page that `value` refers to. One without an identity goes by its path, which a unit's reference encodes."""
+    text = str(value or "")
+    path = context_refs.parse_ref(text, context_refs.VAULT)
+    return context_refs.emitted(text) if path is None else unquote(path)
 
 
 def _aliases(vault_root: Path, path: str) -> list[str]:
