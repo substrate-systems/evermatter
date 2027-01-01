@@ -1,27 +1,8 @@
 ## ADDED Requirements
 
-### Requirement: A refusal stands on a declared ground
+### Requirement: A label or a column with one meaning is read
 
-Evermatter SHALL refuse an input only on one of these grounds: `unseen_change`, `weaker_privacy`, `two_meanings`, `needs_person`, `missing_fact`, `not_possible` or `temporary`. Each refusal code SHALL declare its ground in one data file.
-
-#### Scenario: A new refusal code has no ground
-
-- **WHEN** a change adds a refusal code that the data file does not list
-- **THEN** the guard test fails and names the code and the seven grounds
-
-#### Scenario: The list of codes that are not yet judged grows
-
-- **WHEN** a change adds a code to the list of codes that are not yet judged
-- **THEN** the guard test fails
-
-### Requirement: An input with one meaning is accepted
-
-Evermatter SHALL carry out a request when a label, field, column or id in it differs from a known one only by case, space, hyphen, underscore, plural or a declared alias, or is one typing slip away from exactly one known thing. The reply SHALL name the reading when it differs by more than spelling. Evermatter MUST NOT choose a weaker privacy class, a date, a verdict or a person in this way.
-
-#### Scenario: A label stands in the plural
-
-- **WHEN** a save names the kind "recipes" and only the kind "recipe" exists
-- **THEN** the save is carried out under "recipe"
+Evermatter SHALL carry out a request in which a label or a column name leads to exactly one known name that the caller may see, through case, space, hyphen, underscore, a declared alias, a plural that the vocabulary registry does not except, or one typing slip. The reply SHALL name the reading. An id, a key, a title, a number, a date, an argument name, SQL text, a privacy class and each input of a deletion SHALL match exactly.
 
 #### Scenario: A column has a slip
 
@@ -31,66 +12,53 @@ Evermatter SHALL carry out a request when a label, field, column or id in it dif
 #### Scenario: Two columns are equally near
 
 - **WHEN** a query names a column that is one slip away from two columns
-- **THEN** the query is refused on the ground `two_meanings` and the reply names both columns
+- **THEN** the query is refused and the reply names both columns
 
-#### Scenario: A privacy class is misspelt
+#### Scenario: The only other candidate is withheld
 
-- **WHEN** a save names a privacy class that is not known
-- **THEN** the save is never carried out under a weaker class than the strictest one that the input can mean
+- **WHEN** a name is near one visible name and one name that the caller may not see
+- **THEN** the reply does not show that the withheld name exists
 
-### Requirement: A read answers with what fits
+#### Scenario: An id has a slip
 
-A read SHALL NOT be refused because its answer is larger than a limit. It SHALL return the part that fits, say that the answer is incomplete, and give the call that returns the rest.
+- **WHEN** an edit names the row "INV-1041" and only "INV-1042" exists
+- **THEN** the edit is refused and no row changes
 
-#### Scenario: A recall finds more than its limit
+### Requirement: A query accepts each field that its replies show
 
-- **WHEN** the caller sets a small limit and the matching lines need more space
-- **THEN** the reply holds the best lines that fit, says that more exist, and gives the next call
+A query SHALL accept, as a column to return, to sort by and to filter on, each field that the replies of the same collection show on a row.
 
-### Requirement: A temporary fault is retried before it is reported
+#### Scenario: A reply shows a field that the collection does not declare
 
-Evermatter SHALL retry a fault that can clear by itself within the time budget of the request. When the budget ends, the reply SHALL say whether anything was saved and when to send the request again.
+- **WHEN** the rows of a reply carry "id" and the next query names "id" as a column
+- **THEN** the query answers and each row carries its "id"
 
-#### Scenario: The store is busy for a moment
+### Requirement: A call is counted by the outcome that its result states
 
-- **WHEN** the store is busy at the first attempt and free before the budget ends
-- **THEN** the caller receives the result and no error
-
-#### Scenario: The store stays busy
-
-- **WHEN** the store is busy until the budget ends
-- **THEN** the reply says that nothing was saved, or that the save was accepted, and never leaves this open when the service knows it
-
-### Requirement: A reply to a save states its outcome
-
-Each reply to a save SHALL state one of four outcomes: done, not done, accepted or not known. A save whose outcome is not known MUST NOT be reported as done.
-
-#### Scenario: The commit cannot be confirmed
-
-- **WHEN** the service cannot prove that a save was committed
-- **THEN** the reply says that the outcome is not known and how to find out
-
-### Requirement: Calls are counted by their outcome
-
-The service SHALL count each tool call as `done`, `accepted`, `not_done` or `unknown`, read from the result and not from the fact that a reply was returned. The count SHALL hold the tool, the outcome and the refusal code, and no content. The service SHALL count the end of an accepted save once.
+The service SHALL count each tool call once as `done`, `partial`, `preview`, `accepted`, `not_done` or `unknown`, read from the result before the reply is shortened. The count SHALL hold the tool and the outcome and no content.
 
 #### Scenario: A reply reports a failed save
 
-- **WHEN** a tool returns a reply without an error and the reply says that the save failed
+- **WHEN** a tool returns a reply without an error and the result says that the save failed
 - **THEN** the call is counted as `not_done`
 
-#### Scenario: An accepted save is carried out later
+#### Scenario: A save waits in the queue
 
-- **WHEN** a save was accepted and the queue commits it
-- **THEN** its end is counted once as `done`
+- **WHEN** a save is accepted and not yet committed
+- **THEN** the call is counted as `accepted` and not as `done`
+
+#### Scenario: The commit cannot be proved
+
+- **WHEN** the result says that the outcome is not known
+- **THEN** the call is counted as `unknown`
 
 ### Requirement: A kind of failure closes on proof
 
-A kind of failure SHALL close only when its repair is released, a test fails without the repair, and a count over seven days of use finds no new case. It SHALL open again with the first new case.
+A kind of failure SHALL close only when its repair is released, a test fails without the repair, and seven days of use show requests of that sort and no new case. It SHALL open again with the first new case of the same cause, also under another message.
 
-#### Scenario: The kind was not used
+#### Scenario: Nobody made such a request
 
-- **WHEN** seven days pass without any request that could show the failure
+- **WHEN** seven days pass without a request that could show the failure
 - **THEN** the kind stays open
 
 #### Scenario: The same cause returns under another message
