@@ -697,6 +697,13 @@ def _digest(value: object) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+_SOURCE_BRACKETS = re.compile(r"[^\]]*+\]++|[^\]]++")
+_SOURCE_LINK = re.compile(
+    r"\[\[([^\]|#]++)(?:#[^\]|]++)?(?:\|[^\]]++)?\]\]"
+    r"|\[\[[^\]|#]++(?:#[^\]|]*+)?"
+)
+
+
 def _source_refs(page: Any) -> frozenset[str]:
     """Return every normalized authored Source reference on one page."""
     def _strings(value: object) -> list[str]:
@@ -708,7 +715,15 @@ def _source_refs(page: Any) -> frozenset[str]:
 
     source_refs: list[str] = []
     for raw in _strings(page.frontmatter.get("sources")):
-        links = re.findall(r"\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]", raw)
+        links = []
+        # A link must end at the first closing brackets. After a failed
+        # nonempty target, a later opener in that target or fragment cannot
+        # fix a missing fragment or an empty alias.
+        for block in _SOURCE_BRACKETS.finditer(raw):
+            if raw.endswith("]]", block.start(), block.end()):
+                for link in _SOURCE_LINK.finditer(raw, block.start(), block.end()):
+                    if link[1] is not None:
+                        links.append(link[1])
         source_refs.extend(links or [raw])
     return frozenset(
         {identity_key(value.strip().removesuffix(".md")) for value in source_refs}
@@ -966,12 +981,14 @@ def cue_grammar(entity_types: EntityTypeRegistry) -> CueGrammar:
         nouns=frozenset(cue_snapshot),
         digest=_digest(cue_snapshot),
         # body-field owns comma separation; ordinary clauses use comma as a stop.
-        field=re.compile(rf"(?P<label>{field_pattern})\s*:\s*(?P<values>.+?)\s*[.;!?]?"),
+        # After the first character, a value can end just after a nonspace.
+        # The candidate groups below use the same rule before their separators.
+        field=re.compile(rf"(?P<label>{field_pattern})\s*+:\s*(?P<values>.(?:.*?\S)??)\s*+[.;!?]?"),
         copula=(
             # nosemgrep: ep-word-search -- the versioned identity-frames-v1 grammar fixes these tokens.
             re.compile(
-                rf"(?P<candidate>.+?)\s+(?P<copula>is|was|are|were)\s+"
-                rf"(?:(?:a|an|the)\s+)?(?P<cue>{cue_pattern})"
+                rf"(?P<candidate>.(?:.*?\S)??)\s++(?P<copula>is|was|are|were)\s++"
+                rf"(?:(?:a|an|the)\s++)?(?P<cue>{cue_pattern})"
             )
             if cue_pattern
             else None
@@ -1015,7 +1032,7 @@ def frame_grammar(
         ),
         object_frame=(
             re.compile(
-                rf"(?P<candidate>.+?)\s+(?P<predicate>{relation_pattern})\s+"
+                rf"(?P<candidate>.(?:.*?\S)??)\s++(?P<predicate>{relation_pattern})\s++"
                 rf"(?P<object>{anchor_pattern})"
             )
             if anchor_pattern

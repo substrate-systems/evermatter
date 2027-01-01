@@ -993,9 +993,16 @@ def _env_file_entries(props: dict[str, list[str]], text: str, unit: str = "") ->
     found: list[tuple[Path, bool]] = []
     if "EnvironmentFiles" in props:
         for value in props["EnvironmentFiles"]:
-            for raw, flag in re.findall(r"(.*?)\s*\(ignore_errors=(yes|no)\)", value) or [(value, "no")]:
-                if raw.strip():
-                    found.extend(_environment_file_matches(_env_file_path(raw, unit_text=False), flag == "yes" or raw.strip().startswith("-")))
+            parts = re.split(r"\(ignore_errors=(yes|no)\)", value)
+            if len(parts) == 1:
+                entries = [(value, "no")]
+            else:
+                # The path cannot span an LF. Whitespace before the marker can.
+                entries = [(raw.rstrip().rsplit("\n", 1)[-1], flag) for raw, flag in zip(parts[::2], parts[1::2])]
+            for raw, flag in entries:
+                raw = raw.strip()
+                if raw:
+                    found.extend(_environment_file_matches(_env_file_path(raw, unit_text=False), flag == "yes" or raw.startswith("-")))
         return found
     for line in _unit_logical_lines(text):
         key, sep, value = line.strip().partition("=")

@@ -13429,8 +13429,22 @@ def _normalize_wikilink(
 
 #: The opening line of a fenced code block (``` or ~~~), with up to 3 leading spaces per CommonMark.
 _CODE_FENCE_OPEN = re.compile(r"^( {0,3})(`{3,}|~{3,})[^\n]*$", re.MULTILINE)
-#: A single-line span between equal runs of backticks.
-_INLINE_CODE = re.compile(r"(`+)([^\n`]+?)\1")
+_BACKTICKS = re.compile(r"`++")
+
+
+def _inline_code(text: str) -> Iterator[tuple[int, int]]:
+    """The spans of inline code, in one pass: what ``(`+)([^\\n`]+?)\\1`` matches.
+
+    A span takes the shorter of the two runs around it, the end of the opener and the start of the closer.
+    What the closer has left over can open the next span.
+    """
+    start = end = 0
+    for run in _BACKTICKS.finditer(text):
+        length, close = min(end - start, run.end() - run.start()), run.start()
+        if length and text.find("\n", end, close) < 0:
+            close += length
+            yield end - length, close
+        start, end = close, run.end()
 
 
 def _blanked(text: str, spans: Iterable[tuple[int, int]], check: Callable[[], None] | None) -> str:
@@ -13470,7 +13484,7 @@ def _mask_code_spans(text: str, *, check: Callable[[], None] | None = None) -> s
             yield opened.start(), pos
 
     masked = _blanked(text, fences(), check)
-    return _blanked(masked, (match.span() for match in _INLINE_CODE.finditer(masked)), check)
+    return _blanked(masked, _inline_code(masked), check)
 
 
 def find_body_wikilinks(text: str) -> list[re.Match[str]]:

@@ -41,6 +41,7 @@ from typing import Any
 import yaml
 
 from evermatter import memory_refs
+from evermatter.markdown_regions import heading_line
 
 from ..snapshot import (
     CollectionItem,
@@ -55,7 +56,6 @@ from ..snapshot import (
 from .base import Projector, module_code_line_count, module_line_count
 
 _FRONTMATTER_RE = re.compile(r"\A---\r?\n(?P<yaml>.*?)\r?\n---\s*?(?:\r?\n|\Z)", re.DOTALL)
-_HEADING_RE = re.compile(r"^(#{1,6})\s+(?P<title>.+?)\s*#*\s*$")
 _RELATION_RE = re.compile(
     r"^\s*[-*+]\s+(?P<rel>[a-z][a-z0-9_]{1,60})\s+\[\[(?P<target>[^\[\]\n]+)\]\]\s*$"
 )
@@ -449,9 +449,12 @@ def _sections(body: str) -> dict[str, list[str]]:
             continue
         if in_fence:
             continue
-        heading = _HEADING_RE.match(line)
-        if heading is not None:
-            current = heading.group("title").strip().casefold()
+        heading = heading_line(line)
+        if heading is not None and len(line) > heading[0] + 1:
+            depth, title = heading
+            # The old reader required one title character, even on a line
+            # containing only whitespace or closing signs after the opener.
+            current = (title or ("#" if "#" in line[depth + 1:] else "")).casefold()
             grouped.setdefault(current, [])
             continue
         grouped.setdefault(current, []).append(line)
