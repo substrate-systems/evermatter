@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import shutil
 import uuid
 import zipfile
 from pathlib import Path
@@ -15,6 +17,8 @@ from evermatter import (
     cloud_export_steps,
     delete_file,
     export_names,
+    init,
+    kbdir,
     media_bindings,
     original_pool,
     originals,
@@ -178,6 +182,27 @@ def _named(members, *, spare_files: int = 9, spare_bytes: int = 1 << 30) -> dict
 
 STORED = f"Knowledge Base/_Originals/sha256/{DIGEST[:2]}/{DIGEST}.blob"
 LIVE = "Knowledge Base/Evidence/a.txt"
+
+
+@pytest.mark.parametrize("wrapper", ["Knowledge Base/", ""])
+def test_the_pack_reads_the_folder_layout_from_the_staged_copies(tmp_path, wrapper) -> None:
+    staged = tmp_path / cloud_export_steps.MEMBERS_NAME
+    init.init_vault(tmp_path / "vault", vault_layout=kbdir.Layout.NESTED if wrapper else kbdir.Layout.ROOT)
+    shutil.copytree(tmp_path / "vault", staged)
+    _member(staged, f"{wrapper}_Originals/sha256/{DIGEST[:2]}/{DIGEST}.blob", RECORDING)
+    _page(staged, f"{wrapper}Evidence/a.txt")
+    plan = {"v": cloud_export_steps.PLAN_VERSION, "export_id": "e", "cell_id": CELL, "armed_requirement": None,
+            "evicted": [], "members": [[path.relative_to(staged).as_posix(), path.stat().st_size, "canonical"]
+                                       for path in staged.rglob("*") if path.is_file()]}
+    (tmp_path / cloud_export_steps.PLAN_NAME).write_text(json.dumps(plan))
+    kbdir.unbind()
+
+    sink = io.BytesIO()
+    cloud_export_steps.stream_staged_export(tmp_path / "vault", tmp_path, sink, export_id="e", cell_id=CELL,
+                                            max_bytes=PLENTY)
+
+    with zipfile.ZipFile(sink) as archive:
+        assert _holders({name: archive.read(name) for name in archive.namelist()}) == {f"{wrapper}Evidence/a.txt"}
 
 
 @pytest.mark.parametrize(("spare_files", "spare_bytes", "is_named"), [(1, len(RECORDING), True), (0, 1 << 30, False),

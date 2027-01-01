@@ -20,12 +20,13 @@ import stat
 import tempfile
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO
 
-from . import cloud_import, original_pool, originals, vault_portability
+from . import cloud_import, kbdir, layout, original_pool, originals, vault_portability
 from .cloud_export import (
     EXPORT_FAILED,
     EXPORT_MEDIA_UNREACHABLE,
@@ -419,6 +420,9 @@ def stream_staged_export(vault: Path, export_dir: Path, sink: BinaryIO, *, expor
     plan = json.loads((export_dir / PLAN_NAME).read_text(encoding="utf-8"))
     if plan.get("v") != PLAN_VERSION or plan.get("export_id") != export_id or plan.get("cell_id") != cell_id:
         raise ExportRefused(EXPORT_FAILED)
+    # The pack is a process of its own that has resolved no vault. The staged copies hold the record of the layout.
+    with suppress(layout.LayoutError):  # An unreadable record costs the names, not the export.
+        kbdir.bind(layout.managed_of(export_dir / MEMBERS_NAME))
     staged = [vault_portability.StagedMember(path, _staged_source(export_dir / MEMBERS_NAME, path), size,
                                              classification)
               for path, size, classification in plan["members"]]

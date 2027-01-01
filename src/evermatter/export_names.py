@@ -124,8 +124,9 @@ def named(members: Iterable[Member], *, others: Iterable[str], allowed: Callable
     for member in listed:
         if original_pool.is_canonical_member(member.path):
             continue
-        for digest in sorted(_mentions(member, wanted)):
-            binary = _filed(member)
+        mentioned = sorted(_mentions(member, wanted))
+        binary = _filed(member) if mentioned else None
+        for digest in mentioned:
             if binary is not None and binary.sha256 != digest:
                 continue  # The page files another original and only refers to this one, as a video's frame does.
             if (binary is None or binary.size != pooled[digest].size or not _placeable(binary.path, allowed)

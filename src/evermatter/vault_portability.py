@@ -27,7 +27,6 @@ from typing import Any, BinaryIO
 from . import (
     __version__,
     archive_members,
-    kbdir,
     reserved_paths,
     restore_journal,
     state_migration,
@@ -126,9 +125,9 @@ def _is_owned_content(path: str, parts: tuple[str, ...]) -> bool:
     """A page anywhere, or a file in a folder that is not the program's, with no hidden name on its path.
 
     The program keeps its keys, models and logs at the root, in its own folders there or under a hidden name.
-    Its upload stage has rules of its own. So a folder inside Evidence that the owner calls Models, or a presentation that ends in
-    `.key`, is theirs. Only the path decides, because a later check of the archive may run in a process that
-    has bound no layout or another one.
+    Its upload stage has rules of its own. So a folder inside Evidence that the owner calls Models, or a
+    presentation that ends in `.key`, is theirs. Only the path decides, because a later check of the archive may run in a process
+    that has bound no layout or another one.
     """
     if any(part.startswith(".") for part in parts):
         return False
@@ -510,23 +509,6 @@ def _fail(code: str, reason: str, *, limit: str | None = None) -> None:
 
 
 @contextmanager
-def _bound_to(vault: Path) -> Iterator[None]:
-    """Bind the folder layout of the exported vault, which a script outside the service has not resolved."""
-    from . import layout
-
-    former = kbdir.bound()
-    try:
-        managed = layout.managed_of(vault)
-    except layout.LayoutError:  # The export never needed a readable layout record, and its bytes can still leave.
-        managed = former
-    kbdir.bind(managed)
-    try:
-        yield
-    finally:
-        kbdir.bind(former)
-
-
-@contextmanager
 def exported_originals(vault: Path) -> Iterator[None]:
     """Fetch and pin every original that a whole-vault export reads, until the export returns.
 
@@ -832,9 +814,9 @@ def _iter_live_members(vault_root: Path) -> Iterator[ArchiveMember]:
             for name in file_names:
                 source = current_path / name
                 state_relative = source.relative_to(state_dir).as_posix()
-                logical = _normalized_relative_path(
-                    managed_join(state_relative)
-                )
+                # The wrapper folder in every layout: there `state_migration.scan_vault_state` finds the state after
+                # a restore, and it reads no other place.
+                logical = _normalized_relative_path(managed_join(state_relative, layout=Layout.NESTED))
                 classification = classify_artifact(logical)
                 if classification.artifact_class is not ArtifactClass.PORTABLE_DERIVED:
                     source_stat = _safe_lstat(source)
@@ -1243,7 +1225,7 @@ def _publish_export(
         if stat.S_ISLNK(output_stat.st_mode) or not stat.S_ISDIR(output_stat.st_mode):
             _fail("UNSAFE_ARTIFACT_ROOT", "artifact root must be a regular directory")
 
-    with _bound_to(source_root), drained_store(source_root, output_root) as drained:
+    with drained_store(source_root, output_root) as drained:
         return _publish_drained_export(
             source_root, output_root, drained, context=context, release=release, limits=effective_limits,
             mutation_guard=mutation_guard, enumerate_members=enumerate_members, artifact_prefix=artifact_prefix)
@@ -1348,7 +1330,7 @@ def stream_quiesced_vault(
     effective_limits = limits or PortabilityLimits()
     _validate_limits(effective_limits)
     source_root = Path(vault_root).absolute()
-    with _bound_to(source_root), drained_store(source_root, scratch or Path(tempfile.gettempdir())) as drained:
+    with drained_store(source_root, scratch or Path(tempfile.gettempdir())) as drained:
         return _stream_drained(source_root, sink, drained, context=context, limits=effective_limits)
 
 

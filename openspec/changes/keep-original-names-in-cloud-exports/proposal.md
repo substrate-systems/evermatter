@@ -8,7 +8,9 @@ A person who exports their Cloud memory gets every page, but a picture or PDF th
 - The object also stays under its checksum when any other file in the archive still refers to it, such as a page in Trash. Nothing is left out.
 - The format marker of shared storage stays in the archive, so a restore builds the same kind of archive as today.
 
-Exports through `export_quiesced_vault`, operator exports, backups and cell moves stay as they are.
+Other exports, backups and cell moves keep the storage names.
+
+Two repairs ride along. The documented restore accepts an export of a vault whose root is the managed root. The operator export leaves out unfinished uploads, as the other exports do.
 
 ## Capabilities
 
@@ -18,4 +20,4 @@ Exports through `export_quiesced_vault`, operator exports, backups and cell move
 
 ## Impact
 
-A new module `export_names.py`, the writer of the planned archive in `vault_portability.py`, the export tests and `docs/deployment.md`. The pause reports a larger planned size, and copies and plans the same files. Stored data, the API and the screens do not change. An archive can grow when several pages file the same bytes.
+A new module `export_names.py`, the writer of the planned archive and the scaffold check in `vault_portability.py`, the file list of `cloud_operator_portability.py`, the export tests and `docs/deployment.md`. The pause reports a larger planned size, and copies and plans the same files. Stored data, the API and the screens do not change. An archive can grow when several pages file the same bytes.
