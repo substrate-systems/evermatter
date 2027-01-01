@@ -91,8 +91,21 @@ _TRANSIENT_OPERATION_CODES = frozenset(
         "WRITER_COORDINATOR_CONTRACT_ABSENT",
         "WRITER_FENCED",
         "WRITER_LEASE_REQUIRED",
+        "MUTATION_ACKNOWLEDGEMENT_PENDING",
     }
 )
+#: Failures that say the memory store was busy, slow or not running. They say nothing about the file, so the next start
+#: tries the job once more. A result is compared with the page that stands there before it is published.
+_PASSING_STORE_ERRORS = (
+    "StoreReadTimedOut:",
+    "StoreNotServed:",
+    "RuntimeError: reserved identity catalogue observed directory drift",
+)
+_PASSING_STORE_ACTION = (
+    "nothing is wrong with the file: the memory store did not answer in time. The next start of Evermatter tries it "
+    "again, and media.retry tries it now"
+)
+_FILE_ACTION = "repair or replace the media artifact, then retry"
 _BATCH_WRITE_ERROR_PREFIX = "BatchWriteError: "
 _MAX_BATCH_WRITE_ERROR_BYTES = 4096
 _MAX_BATCH_TARGET_LENGTH = 1024
@@ -645,11 +658,18 @@ def _classify_batch_write_failure(error: str | None) -> _BatchWriteFailure | Non
 
 
 def _is_transient_operation_error(error: str | None) -> bool:
+    if error and error.startswith(_PASSING_STORE_ERRORS):
+        return True
     if not error or not error.startswith("OpError:"):
         return False
     return any(
         f"{code}:" in error or f'"code":"{code}"' in error for code in _TRANSIENT_OPERATION_CODES
     )
+
+
+def failed_action(error: str | None) -> str:
+    """What a reader can do about a failed job: a passing fault of the store is not the file's."""
+    return _PASSING_STORE_ACTION if _is_transient_operation_error(error) else _FILE_ACTION
 
 
 def _normalized_path(path: str | os.PathLike[str]) -> str:
@@ -4503,7 +4523,7 @@ def _status_job(row: Any) -> dict[str, Any]:
         PENDING: WAIT_ACTION,
         RUNNING: "wait for media processing to finish",
         BLOCKED: media_engines.unavailable_next_action(),
-        FAILED: "repair or replace the media artifact, then retry",
+        FAILED: failed_action(error),
     }
     if state == BLOCKED and error and error.startswith("TimestampRenderingUnavailable:"):
         actions[BLOCKED] = "check the timestamp renderer, then retry"

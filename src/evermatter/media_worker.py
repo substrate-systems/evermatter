@@ -158,7 +158,6 @@ _PREVIEW_SETTLEMENT_ATTEMPTS = 3
 # A hydration failure that returns the job to the queue with no attempt spent (D3, M4).
 _RETURNED = "returned"
 _RENDERER_ACTION = "check the timestamp renderer, then retry"
-_FAILED_ACTION = "repair or replace the media artifact, then retry"
 _TRACKS_ACTION = "reprocess the recording with its tracks"
 _LANGUAGE_ACTION = (
     "choose a language the speech model supports and process the file again with reprocess, "
@@ -1535,7 +1534,7 @@ class MediaWorker:
                 expected_binary=expected_binary,
                 state=FAILED,
                 error=error,
-                next_action=_FAILED_ACTION,
+                next_action=media_jobs.failed_action(error),
             )
             return self._publication_outcome(committed, FAILED, error)
         if (

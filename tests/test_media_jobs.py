@@ -1264,6 +1264,10 @@ def test_transient_coordination_failures_recover_without_consuming_attempts(
         "OpError: WRITER_LEASE_REQUIRED: replica is read-only; current writer is desktop",
         "OpError: MUTATION_BUSY: vault mutation boundary is busy",
         'OpError: {"code":"WRITER_COORDINATOR_UNAVAILABLE","message":"offline"}',
+        'OpError: {"code":"MUTATION_ACKNOWLEDGEMENT_PENDING","committed":null,"status":"uncertain"}',
+        "StoreReadTimedOut: MEDIA_STORE_UNAVAILABLE: the replica store operation exceeded its deadline",
+        "StoreNotServed: no running service serves this vault's store",
+        "RuntimeError: reserved identity catalogue observed directory drift",
     )
     transient_ids: list[int] = []
     for index, error in enumerate(transient_errors):
@@ -1277,6 +1281,10 @@ def test_transient_coordination_failures_recover_without_consuming_attempts(
     permanent = store.claim_next()
     assert permanent is not None and permanent.id == permanent_id
     store.mark(permanent_id, media_jobs.FAILED, "ValueError: corrupt container")
+
+    told = {job["id"]: job["next_action"] for job in media_jobs.status(vault)["jobs"]}
+    assert all("nothing is wrong with the file" in told[job_id] for job_id in transient_ids)
+    assert told[permanent_id] == "repair or replace the media artifact, then retry"
 
     assert store.recover_transient_failures() == len(transient_ids)
 
