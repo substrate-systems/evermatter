@@ -19,6 +19,7 @@ one-shot pass over content that predates the feature — or for a friend's exist
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import re
@@ -564,7 +565,8 @@ def backfill_media(
                 with media_store.logical_view(vault_root, f) as view:
                     if media_type == "image":
                         options.update(_scene_frame_options(sidecar))
-                    res = extract.extract_text(view, media_type=media_type, vault_root=vault_root, **options)
+                    res = extract.retried_unbatched(functools.partial(
+                        extract.extract_text, view, media_type=media_type, vault_root=vault_root, **options))
                 if not _is_automatic_media_candidate(vault_root, f):
                     _purge_suppressed_clip(clip_store, vault_root, f)
                     continue

@@ -10,6 +10,7 @@ from __future__ import annotations
 import builtins
 import json
 import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -340,6 +341,27 @@ def test_write_mode_preserves_other_keys(tmp_path: Path) -> None:
     data = json.loads((tmp_path / "config.json").read_text("utf-8"))
     assert data["mode"] == "quiet"
     assert data["other"] == "keep"
+
+
+def test_a_settings_change_says_that_another_program_changes_them(monkeypatch) -> None:
+    """Catches a wait for the settings that ends in a raw error of the lock, or in a change over the other one."""
+    from evermatter import memory_settings
+
+    mode.write_mode("quiet")
+    monkeypatch.setattr(mode, "CONFIG_LOCK_SECONDS", 0.05)
+    refused = []
+
+    def other_program() -> None:
+        with pytest.raises(mode.UnreadableConfig) as error:
+            mode.write_mode("performance")
+        refused.append(error.value)
+
+    with mode.changed_config():
+        thread = threading.Thread(target=other_program)
+        thread.start()
+        thread.join()
+    assert "Try again in a moment" in str(refused[0]) and mode.read_config()["mode"] == "quiet"
+    assert memory_settings._unreadable_config(refused[0]).code == "SETTINGS_CONFIG_BUSY"
 
 
 def test_write_mode_rejects_unknown() -> None:

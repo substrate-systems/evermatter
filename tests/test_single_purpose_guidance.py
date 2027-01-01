@@ -25,6 +25,7 @@ from evermatter import (
     call_ledger,
     capabilities,
     commands,
+    graph_sync,
     knowledge_packs,
     mutation_terminal,
     operation_entries,
@@ -75,6 +76,11 @@ def build(vault, monkeypatch, tmp_path):
     call_ledger.reset_chain_cache()
 
     def make():
+        # The saves that prepare the vault start a graph worker, and a server does not start beside one of its process.
+        state = writer_lease.active_manager()._mutation_coordinator_for(vault).state_root
+        graph = graph_sync.rebuild_coordinator(vault, state_root=state)
+        with graph._condition:
+            assert graph._condition.wait_for(lambda: not (graph._running or graph._workers), 60), "graph worker still runs"
         return server_module.build_server(require_auth=False)
 
     yield make
