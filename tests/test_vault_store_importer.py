@@ -32,6 +32,7 @@ from evermatter import (
     commands,
     extraction_parts,
     file_watcher,
+    find,
     foreground_priority,
     held_operation,
     lexstore,
@@ -42,6 +43,8 @@ from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection, preview
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance.principal import library_scope, owner_principal, request_scope
+from evermatter.kbdir import managed_root
+from evermatter.vault import walk_vault_md
 from evermatter.vault_store import (
     derivation,
     held,
@@ -1296,6 +1299,7 @@ def test_a_sweep_asks_the_recall_policy_about_no_page_that_the_store_holds(store
     everything = {path.relative_to(stored).as_posix() for path in lexstore.corpus_paths(stored)}
     held_pages = {rel for (rel,) in rows(stored, "SELECT path FROM store_pages")}
     asked, opened, walks = [], [], []
+    on_disk = {path.relative_to(stored).as_posix() for path in (*walk_vault_md(stored), *find._walk_md(managed_root(stored)))}
     candidate, stored_page, walk = recall_policy.is_recall_candidate, recall_policy._stored_page, lexstore.corpus_outside
 
     def counted(root, held):
@@ -1318,7 +1322,7 @@ def test_a_sweep_asks_the_recall_policy_about_no_page_that_the_store_holds(store
     assert opened == [], "a page opened a store reader of its own"
     ((outside, reached),) = walks
     assert sorted(outside) == sorted(everything - held_pages)
-    assert swept.corpus_files == reached == len(everything | held_pages), "the count still names every file it reached"
+    assert swept.corpus_files == reached == len(everything | (held_pages & on_disk)), "the count names every file it reached"
     assert swept.refreshed == ["Outside/Fresh.md"]
 
 
