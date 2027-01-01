@@ -1280,8 +1280,9 @@ class UploadItem(Wire):
 
 
 class UploadFiles(Wire):
-    lane: Literal["source", "evidence", "import"] = Field(
-        description="source, evidence or import.")
+    # Optional only so that a call with scope and category and no lane is taken as evidence (`_upload_files`).
+    lane: Literal["source", "evidence", "import"] | None = Field(
+        default=None, description="Required: source, evidence or import.")
     expected_sha256: str | None = Field(default=None, description="The file's expected digest.")
     size_bytes: int | None = Field(default=None, strict=True, ge=0, description="File size in bytes.")
     filename: str | None = Field(default=None, description="File name. Give it with size_bytes.")
@@ -1293,8 +1294,8 @@ class UploadFiles(Wire):
     files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
     uploads: list[UploadItem] | None = Field(
         default=None, max_length=UPLOAD_BATCH_MAX,
-        description="Several files on disk, up to eight, each with filename, size_bytes and expected_sha256, "
-                    "instead of those three above. Lane, scope and category apply to all.")
+        description="Up to eight files on disk, each with its own filename, size_bytes and "
+                    "expected_sha256. Lane, scope, category and description apply to all.")
     detail: Detail | None = _DETAIL
 
 
@@ -1302,21 +1303,40 @@ def _upload_files(wire: dict[str, Any], ctx: Context) -> Translated:
     # An empty `files` list carries no attachment (a client may fill a declared file param with none), so it asks for a ticket.
     if wire.get("files"):
         return _upload_attachments(wire, ctx)
+    if wire.get("lane") is None:
+        _require_lane(wire)
     if wire.get("uploads"):
         return _upload_batch(wire)
     # An import archive is only ever held for `imports.file`, so that lane implies the hold.
-    held = True if wire["lane"] == "import" else wire.get("hold")
+    held = True if wire.get("lane") == "import" else wire.get("hold")
     return "transfer_artifact", {"operation": "upload", **_given({
-        "lane": wire["lane"], "expected_sha256": wire.get("expected_sha256"), "hold": held,
+        "lane": wire.get("lane"), "expected_sha256": wire.get("expected_sha256"), "hold": held,
         "import_identity": wire.get("import_identity"),
         "size_bytes": wire.get("size_bytes"), "filename": wire.get("filename"),
         "scope": wire.get("scope"), "category": wire.get("category"), "description": wire.get("description"),
         "response_detail": wire.get("detail")})}
 
 
+def _require_lane(wire: Mapping[str, Any]) -> None:
+    """Refuse a call without a lane, unless its scope and category say that the files are Evidence."""
+    place = [name for name in ("scope", "category") if wire.get(name) is not None]
+    if len(place) == 2:
+        return
+    if place:
+        other = "category" if place == ["scope"] else "scope"
+        raise Refusal("MISSING_ARGUMENT", f"`lane` and `{other}` are missing: add lane evidence and the `{other}`, "
+                      f"or leave `{place[0]}` out and add lane source.", missing=(other, "lane"))
+    raise Refusal("MISSING_ARGUMENT", "`lane` is missing: add source for originals or evidence for proof.",
+                  missing=("lane",))
+
+
 def _upload_batch(wire: dict[str, Any]) -> Translated:
-    """One ticket per file of `uploads`, issued together or not at all; each file names its own details."""
-    for argument in ("filename", "size_bytes", "expected_sha256", "description", "import_identity"):
+    """One ticket per file of `uploads`, issued together or not at all.
+
+    The lane, the place and a `description` beside `uploads` mean the same for every file; the other details differ
+    from file to file, so each file names its own.
+    """
+    for argument in ("filename", "size_bytes", "expected_sha256", "import_identity"):
         if wire.get(argument) is not None:
             raise Refusal(
                 "UPLOAD_FILES_BATCH",
@@ -1325,12 +1345,12 @@ def _upload_batch(wire: dict[str, Any]) -> Translated:
                    f" and give each file's `{argument}` inside its item of `uploads`")
                 + (". An imported Source takes its own call with one file." if argument == "import_identity" else "."),
             )
-    if wire["lane"] == "import":
+    if wire.get("lane") == "import":
         raise Refusal("UPLOAD_FILES_BATCH", "upload_files takes `uploads` with lane source or evidence. "
                       "An import archive is one file: call without `uploads`.")
     return "transfer_artifact", {"operation": "upload", **_given({
-        "lane": wire["lane"], "hold": wire.get("hold"), "scope": wire.get("scope"),
-        "category": wire.get("category"), "batch": wire["uploads"], "response_detail": wire.get("detail")})}
+        "lane": wire.get("lane"), "hold": wire.get("hold"), "scope": wire.get("scope"),
+        "category": wire.get("category"), "description": wire.get("description"), "batch": wire["uploads"], "response_detail": wire.get("detail")})}
 
 
 def _upload_attachments(wire: dict[str, Any], ctx: Context) -> Translated:
@@ -1347,7 +1367,9 @@ def _upload_attachments(wire: dict[str, Any], ctx: Context) -> Translated:
                 f"upload_files takes no `{argument}` with `files`. Call save_source with a title, or "
                 "save_evidence with scope and category, passing the same `files`.",
             )
-    if wire["lane"] == "import":
+    # A scope and a category with no lane mean Evidence here as they do for a ticket.
+    lane = wire.get("lane") or ("evidence" if wire.get("scope") is not None and wire.get("category") is not None else None)
+    if lane == "import":
         raise Refusal(
             "UPLOAD_FILES_USE_SAVE",
             "upload_files takes no `files` with `lane` import. An archive reaches imports.file through "
@@ -1361,12 +1383,12 @@ def _upload_attachments(wire: dict[str, Any], ctx: Context) -> Translated:
             "This Evermatter Cloud cell signs attachment fetches for the save tools only. Call "
             "save_evidence with scope and category, or save_source with a title, passing the same `files`.",
         )
-    if wire["lane"] == "evidence" and wire.get("scope") is not None and wire.get("category") is not None:
+    if lane == "evidence" and wire.get("scope") is not None and wire.get("category") is not None:
         return _save_evidence({
             "scope": wire["scope"], "category": wire["category"], "files": wire["files"],
             "description": wire.get("description"), "detail": wire.get("detail"),
         }, ctx)
-    if wire["lane"] == "evidence":
+    if lane == "evidence":
         missing = " and ".join(f"`{field}`" for field in ("scope", "category") if wire.get(field) is None)
         raise Refusal(
             "UPLOAD_FILES_USE_SAVE",
@@ -1977,9 +1999,9 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
     _tool("upload_files", "Upload files",
           # One file on disk goes through the save's `upload` field, which measures and hashes it for the agent;
           # naming the digest fields first here led agents to hash a single file themselves before every save.
-          "For several files or an archive import, give `expected_sha256`, `size_bytes`, and `filename`. "
+          "For several files or an archive import, give expected_sha256, size_bytes and filename. "
           "Send each file with the skill's upload block and the reply's `send` values; a skill that expects a command in the reply is out "
-          "of date; update the plugin. Evidence with scope and category saves on arrival. "
+          "of date; update the plugin. Evidence with both scope and category saves on arrival; source takes neither. "
           "One file: save_source or save_evidence with upload={path}.",
           UploadFiles, "write", _upload_files,
           [Route("transfer_artifact", when={"operation": "upload"},

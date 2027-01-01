@@ -334,6 +334,9 @@ class PublicSurface:
                     refused = OpError(refusal.code, f"{name}: {refusal.message}",
                                       details={"candidates": list(refusal.candidates)} if refusal.candidates else None)
                     refused.missing_fields = refusal.missing
+                    if refusal.missing:
+                        # As in `wire_refusal`: the code's default remediation sends the caller to a command line.
+                        refused.remediation = None
                     raise refused from None
                 command = resolve_command(command_name, commands)
                 if command is None:
@@ -867,8 +870,14 @@ _FILE_GUIDE = (
     "The save's receipt proves the file is kept: check its `hash` against the file's digest before you tell "
     "the person it is saved. "
 )
+#: What the fields beside `uploads` mean, for both tool lists.
+SEVERAL_FILES_GUIDE = (
+    "With several files in `uploads`, the lane, `scope`, `category` and `description` beside them count for every file, "
+    "and a file's own `description` wins. Lane evidence takes `scope` and `category` together or neither; no other "
+    "lane takes them. "
+)
 #: Teaching that read_instructions adds to a topic whose use takes more than its arguments show.
-_GUIDES = {"upload_files": f"{_FILE_GUIDE}{_IMPORT_GUIDE}", "imports.file": _IMPORT_GUIDE}
+_GUIDES = {"upload_files": f"{_FILE_GUIDE}{SEVERAL_FILES_GUIDE}{_IMPORT_GUIDE}", "imports.file": _IMPORT_GUIDE}
 
 
 def _curation_examples() -> list[dict[str, Any]]:

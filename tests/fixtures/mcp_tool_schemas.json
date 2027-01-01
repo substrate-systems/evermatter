@@ -1966,17 +1966,17 @@
     }
   },
   "upload_files": {
-    "description": "For several files or an archive import, give `expected_sha256`, `size_bytes`, and `filename`. Send each file with the skill's upload block and the reply's `send` values; a skill that expects a command in the reply is out of date; update the plugin. Evidence with scope and category saves on arrival. One file: save_source or save_evidence with upload={path}. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "For several files or an archive import, give expected_sha256, size_bytes and filename. Send each file with the skill's upload block and the reply's `send` values; a skill that expects a command in the reply is out of date; update the plugin. Evidence with both scope and category saves on arrival; source takes neither. One file: save_source or save_evidence with upload={path}. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "lane": {
-          "description": "source, evidence or import.",
           "enum": [
             "source",
             "evidence",
             "import"
           ],
-          "type": "string"
+          "type": "string",
+          "description": "Required: source, evidence or import."
         },
         "expected_sha256": {
           "type": "string",
@@ -2075,7 +2075,7 @@
           },
           "maxItems": 8,
           "type": "array",
-          "description": "Several files on disk, up to eight, each with filename, size_bytes and expected_sha256, instead of those three above. Lane, scope and category apply to all."
+          "description": "Up to eight files on disk, each with its own filename, size_bytes and expected_sha256. Lane, scope, category and description apply to all."
         },
         "detail": {
           "enum": [
@@ -2085,9 +2085,6 @@
           "type": "string"
         }
       },
-      "required": [
-        "lane"
-      ],
       "type": "object"
     }
   }

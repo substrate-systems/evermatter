@@ -1397,6 +1397,28 @@ def _outcome(lane: str, saved_to: dict | None, resumable: bool, resumable_hold: 
     return "The file is not kept yet; it is kept once it is sent and saved."
 
 
+def say_evidence_by_place(reply: dict) -> dict:
+    """The reply to a call that gave a scope and a category and no lane: it says the lane that the call now has."""
+    return {
+        **reply,
+        "outcome": reply["outcome"] + " It goes to Evidence, because the call gave a scope and a category and no lane.",
+        "warnings": [*reply.get("warnings", ()), "Where the send asks for the lane of this call, give it evidence."],
+    }
+
+
+def place_refusal(lane: str, place: Sequence[str]) -> str | None:
+    """What to change when a lane cannot take the `place` fields (`scope`, `category`) that a call gave, else None."""
+    given = " and ".join(f"`{name}`" for name in place)
+    if lane == held_uploads.IMPORT_LANE:
+        return f"lane import takes no scope or category: leave {given} out"
+    if lane != "evidence":
+        return (f"only lane evidence takes `scope` and `category`: leave {given} out to keep lane {lane}, or send "
+                "lane evidence with both")
+    missing = next((name for name in ("scope", "category") if name not in place), None)
+    return None if missing is None else (
+        f"`{missing}` is missing: add it, because lane evidence takes `scope` and `category` together")
+
+
 #: What a destination upload's terminal and waiting states mean, repeated where the reply names them.
 _STATUS_ENDINGS = (
     "`saved` means the file is kept; cite it. `held` means the bytes are held until `hold_until`; the "
@@ -1901,11 +1923,13 @@ _SHARED_REPLY_PARTS = ("next", "outcome", "if_transfer_fails")
 def prepare_batch(
     vault_root: Path, items: Sequence[Mapping[str, object]], *, lane: str, scope: str | None = None,
     category: str | None = None, held_only: bool = False, base_url: str | None = None, max_bytes: int | None = None,
+    description: str | None = None,
 ) -> dict:
     """Issue one ticket per file of a batch, or none: the floor and the quota admit the files together.
 
     Each item names its file (`filename` and `size_bytes`, which every ticket of a batch declares) and may
-    give `expected_sha256` and `description`. The lane, hold, scope and category are shared. A ticket that fails
+    give `expected_sha256` and `description`. The lane, hold, scope and category are shared, and a
+    `description` beside the items goes to each item that has none of its own. A ticket that fails
     after earlier ones were issued takes them back, so the reply either lists every ticket or says why none exists.
     """
     from .cli_ops import OpError
@@ -1939,6 +1963,12 @@ def prepare_batch(
                 f"TOO_LARGE: {name} is {size:,} bytes and this handoff holds at most {limit:,} bytes with "
                 "max_bytes set. Send it with its own upload_files call without max_bytes, which sends it in parts; "
                 "no ticket was issued")
+    described = ""
+    if description is not None and description.strip():
+        own = [item.get("description") for item in items]
+        bare = [text is None or isinstance(text, str) and not text.strip() for text in own]
+        items = [{**item, "description": description} if none else item for item, none in zip(items, bare, strict=True)]
+        described = _shared_description(sum(bare), len(items), stored=destination is not None)
     sizes = [item["size_bytes"] for item in items]
     from . import media_store
 
@@ -1964,7 +1994,18 @@ def prepare_batch(
         if isinstance(error, OpError):
             error.remediation = f"No ticket was issued for these {len(items)} files. {error.remediation or ''}".strip()
         raise
-    return _batch_reply(issued, lane, home=file_routes.home_url() if cloud else None)
+    reply = _batch_reply(issued, lane, home=file_routes.home_url() if cloud else None)
+    reply["outcome"] += described
+    return reply
+
+
+def _shared_description(used: int, count: int, *, stored: bool) -> str:
+    """What a batch's outcome says about the one `description` that stood beside its files."""
+    if not used:
+        return " The description beside the files was not used, because each file has its own."
+    whose = (f"all {count} files" if used == count > 1 else "the file" if count == 1 else
+             f"the {used} files without one of their own" if used > 1 else "the one file without its own")
+    return f" The description counts for {whose}" + ("." if stored else ", but the upload does not store it.")
 
 
 def _batch_reply(issued: list[dict], lane: str, *, home: str | None) -> dict:
