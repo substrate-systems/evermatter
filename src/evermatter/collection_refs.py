@@ -376,6 +376,10 @@ def stale_row(item_id: str, current: str, moved: Sequence[str] = ()) -> tuple[st
 
     `moved` names what an edit by that id writes and a later change also wrote, where the store can tell.
     """
+    if item_id == id_head(current):
+        # It names the row and no version of it, so nothing tells whether the row changed since the caller read it.
+        return (f"id {item_id} lacks its last part, which names the version of the row that you read. The row's id "
+                f"now is {current}. Query it again and retry with the whole id."), {"current_id": current}
     if not moved:
         return (f"id {item_id} is stale: the row has changed and now has id {current}. "
                 "Query it again and retry with the current id."), {"current_id": current}
