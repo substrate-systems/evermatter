@@ -35,13 +35,18 @@ The account holder SHALL name the item, the recipients and the answers in a note
 
 #### Scenario: Two pages have the item's reference
 
-- **WHEN** the reference of the item, or of a page that goes with it, opens two pages
-- **THEN** the plan refuses and names both, and it names the step that ends this or says that there is none yet
+- **WHEN** a page outside the item's set, live or in Trash, has the reference of the item or of a page that goes with it
+- **THEN** the plan refuses and names both, and nothing is removed
+
+#### Scenario: The item has a copy in Trash
+
+- **WHEN** a page in Trash has the item's reference and its lineage shows that it is a copy of the item
+- **THEN** it belongs to the set, and the plan does not refuse for it
 
 #### Scenario: The request stands on a page with other content
 
-- **WHEN** the request note, or an entry of its history, holds anything but the request and the answers
-- **THEN** the plan refuses and asks for a note of its own, and that page stays
+- **WHEN** the request note, or an entry of its history, holds other text
+- **THEN** the note stays after the run, and the plan lists each place in it that holds a searched phrase, as for any other page
 
 #### Scenario: A group gains a place
 
@@ -55,12 +60,22 @@ The account holder SHALL name the item, the recipients and the answers in a note
 
 ### Requirement: A list names everything that goes
 
-Each plan SHALL list each page, file, record, voice profile and kept copy of the account that the removal drops or takes words out of. It SHALL name in words what else goes: the request note, saved replies and served context, and state that is temporary or built again.
+Each plan SHALL list each page, file, record, voice profile and kept copy of the account that the removal drops or takes words out of. The tree of an earlier restore on the volume SHALL be an entry with its date. The lines about the item on the product's own listing pages SHALL count as parts of the item. The plan SHALL name in words what else goes: saved replies and served context, and state that is temporary or built again.
 
 #### Scenario: A recording loses copied words
 
 - **WHEN** the removal clears a transcript that another recording page copied from the item
 - **THEN** the list names that page
+
+#### Scenario: Files of an earlier restore are on the volume
+
+- **WHEN** the volume holds the tree of an earlier restore
+- **THEN** the list names it with its date and says that it goes
+
+#### Scenario: Something is saved between two plans
+
+- **WHEN** the owner saves an unrelated page after the first approval, and the listing pages change
+- **THEN** the list does not change, and no second wait starts
 
 #### Scenario: A temporary file appears between two plans
 
@@ -69,7 +84,7 @@ Each plan SHALL list each page, file, record, voice profile and kept copy of the
 
 ### Requirement: An approval waits before the item goes
 
-Apply SHALL wait after an approval: 24 hours with a second factor that is at least seven days older than the request, and otherwise seven days. The wait SHALL cover each entry of the list of what goes. When a later plan removes anything that the approved list lacks, the wait SHALL run again from the approval of that plan. The account's address SHALL hear of each approval.
+Apply SHALL wait after an approval: 24 hours with a second factor that is at least seven days older than the request, and otherwise seven days. The wait SHALL cover each entry of the list of what goes. When the list of a later plan has an entry that the approved list lacks, the wait SHALL run again from the approval of that plan. The account's address SHALL hear of each approval.
 
 #### Scenario: Somebody who holds the mailbox signs in too
 
