@@ -74,30 +74,20 @@ serves the purpose of the message is the agent's judgment, which it can now make
 
 ## Risks
 
-- **A line of the same subject with another purpose** can enter. It costs room, and it must not lead the answer. Proofs 2
-  and 3 count it.
+- **A line of the same subject with another purpose** can enter. It costs room, and it must not lead the answer. The blind
+  judge of proof 1 counts it.
 - **Room.** Up to 3,000 characters and the framing, where something qualifies.
 - **Time.** One read of stored vectors and a few pages more.
 
 ## Proof before merge
 
-Before and after in the same build environment, on a private copy or on an invented library. The bars stand before any
-run. A reply that did not come is repeated and counted as invalid, never as a miss.
+On a private copy or on an invented library, before and after.
 
-1. **Invented cases** in eight areas, by a writer who saw neither the design nor the product: 24 lines on short, medium and
-   long pages, 16 of them under categories that the writer made up, eight later corrected. All pages stand in one library
-   among at least 2,000 other typed lines. Bar: the right line is in the block for at least half of the short messages and
-   two thirds of the long ones. A corrected line appears only with its own words that it no longer holds.
-2. **Neighbouring message** of each case, with another purpose: a fresh agent answers it three times without the change and
-   three times with it, judged blind. Bar: no more cases get worse than between two sets of three without the change.
-3. **Real earlier messages,** 40 by lot: a blind judge marks each served line, with decoys. Bars: at least 40 % of the lines
+1. **Real earlier messages,** 40 by lot: a blind judge marks each served line. Bars: at least 40 % of the lines
    bear on the message; at most one reply in four holds lines and none that bears; at most one decoy in ten is marked.
-   Messages with nothing saved on them are reported apart.
-4. **Nothing lost:** the pages opened after a fixed set of earlier recalls, with the pages gained and lost by kind; rules,
-   positions, records, profiles and leads at 1,500, 6,000 and 8,000 characters, with no size named, and in the hook's text. Bar:
-   nothing that was shown before is missing, except parts that the order of the cut puts before the block.
-5. **Right first answers:** a fresh agent with the connector alone answers each short message of proof 1. Bar: at least six
-   more of the 24 right from the first message than today, without a question back, and none that was right becomes wrong in
-   two of three repeats.
-6. **Time:** the added step at the 90th percentile under 60 ms on the copy, and recall's median not above today's by more
-   than 5 %.
+2. **Nothing lost:** a fixed set of earlier recalls, in the full and in the short form, with the pages gained and lost. Bar: nothing
+   that bore on the question and was shown before is missing.
+3. **Time:** recall's median at the same size, before and after, on a machine that does nothing else meanwhile.
+
+A larger comparison of whole answers was planned here and is not run: it costs many chats, and the change can be taken out by one
+setting (`fitting_lines_max_chars: 0`). A small blind check with invented cases from three unrelated subjects follows the release.

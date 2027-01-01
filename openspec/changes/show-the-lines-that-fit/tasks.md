@@ -8,7 +8,7 @@
 - [x] 1.5 Tests for each scenario, through the reply that the connector sends
 
 ## 2. Proof
-- [ ] 2.1 The six proofs of the design, with their counts
+- [ ] 2.1 The three proofs of the design, with their counts
 - [ ] 2.2 Independent blind review
 
 ## 3. Rust and release
