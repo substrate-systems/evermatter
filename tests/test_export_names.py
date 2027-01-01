@@ -177,7 +177,7 @@ def _page(root: Path, logical: str, digest: str = DIGEST, extra: str = "") -> ex
 
 def _named(members, *, spare_files: int = 9, spare_bytes: int = 1 << 30) -> dict[str, tuple[str, ...]]:
     return export_names.named(members, others=(), allowed=lambda _path: True,
-                              spare_files=spare_files, spare_bytes=spare_bytes)
+                              spare_files=spare_files, spare_bytes=spare_bytes, cost=lambda _path, size: size)
 
 
 STORED = f"Knowledge Base/_Originals/sha256/{DIGEST[:2]}/{DIGEST}.blob"
@@ -212,6 +212,67 @@ def test_second_names_never_push_an_export_over_its_limits(tmp_path, spare_files
                _page(tmp_path, "Knowledge Base/Evidence/b.txt")]
 
     assert bool(_named(members, spare_files=spare_files, spare_bytes=spare_bytes)) is is_named
+
+
+def _staged_export(root: Path, pages: dict[str, bytes], *, layout: kbdir.Layout = kbdir.Layout.NESTED) -> tuple[set[str], int, int]:
+    """The names in the archive of staged `pages`, its size, and the size that the pause would plan for it."""
+    staged = root / cloud_export_steps.MEMBERS_NAME
+    init.init_vault(root / "vault", vault_layout=layout)
+    shutil.copytree(root / "vault", staged)
+    for path, data in pages.items():
+        _member(staged, path, data)
+    members = [[member, (staged / member).stat().st_size, "canonical"]
+               for member in sorted(path.relative_to(staged).as_posix() for path in staged.rglob("*") if path.is_file())
+               if vault_portability.classify_artifact(member).artifact_class is vault_portability.ArtifactClass.CANONICAL]
+    (root / cloud_export_steps.PLAN_NAME).write_text(json.dumps({
+        "v": cloud_export_steps.PLAN_VERSION, "export_id": "e", "cell_id": CELL, "armed_requirement": None,
+        "evicted": [], "members": members}))
+    planned = (vault_portability.planned_archive_bytes((path, size) for path, size, _class in members)
+               + cloud_export_steps._naming_room(members))
+    kbdir.unbind()
+    sink = io.BytesIO()
+    cloud_export_steps.stream_staged_export(root / "vault", root, sink, export_id="e", cell_id=CELL, max_bytes=planned)
+    kbdir.unbind()
+    target = root / "export.zip"
+    target.write_bytes(sink.getvalue())
+    vault_portability.verify_export_archive(target)
+    with zipfile.ZipFile(sink) as archive:
+        return set(archive.namelist()), len(sink.getvalue()), planned
+
+
+def _filing_page(logical: str, data: bytes) -> bytes:
+    return (f"---\nevidence_file: {logical}\nbinary_sha256: {hashlib.sha256(data).hexdigest()}\n"
+            f"binary_size: {len(data)}\n---\n").encode()
+
+
+@pytest.mark.parametrize("filings", [2, 40])
+def test_an_archive_with_names_stays_inside_its_planned_size(tmp_path, filings) -> None:
+    """A logo that arrives with every mail is filed by many pages, and the upload refuses an archive over its plan."""
+    logo = b"L" * 4000
+    digest = hashlib.sha256(logo).hexdigest()
+    stored = f"Knowledge Base/_Originals/sha256/{digest[:2]}/{digest}.blob"
+    names = [f"Knowledge Base/Evidence/mail-{number}/logo.bin" for number in range(filings)]
+    pages = {f"Knowledge Base/Notes/{number}.md": b"note\n" for number in range(200)}
+
+    archived, size, planned = _staged_export(
+        tmp_path, pages | {stored: logo} | {f"{name}.md": _filing_page(name, logo) for name in names})
+
+    assert size <= planned
+    assert archived & {stored, *names} == (set(names) if filings == 2 else {stored})
+
+
+@pytest.mark.parametrize(("layout", "name"), [
+    (kbdir.Layout.NESTED, "Exomem-Manifest.JSON"),
+    (kbdir.Layout.ROOT, "Knowledge Base/collections.sqlite"),
+])
+def test_a_name_that_a_later_check_of_the_archive_refuses_is_not_given(tmp_path, layout, name) -> None:
+    wrapper = "Knowledge Base/" if layout is kbdir.Layout.NESTED else ""
+    stored = f"{wrapper}_Originals/sha256/{DIGEST[:2]}/{DIGEST}.blob"
+
+    archived, _size, _planned = _staged_export(
+        tmp_path, {stored: RECORDING, f"{name}.md": _filing_page(name, RECORDING)}, layout=layout)
+
+    assert archived & {stored, name} == {stored}
 
 
 def test_a_deleted_original_does_not_come_back_under_its_name(tmp_path) -> None:

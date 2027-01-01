@@ -39,6 +39,10 @@ from .held_fs import vault_name_key
 from .kbdir import Layout, is_managed_root_name, managed_join, managed_root_rel, managed_split
 
 MANIFEST_NAME = "exomem-manifest.json"
+# The archive's own bytes beside its members: the manifest's fixed fields, and per member its manifest
+# record and ZIP headers (local, central, ZIP64 and data descriptor), which grow with the path.
+ARCHIVE_BASE_BYTES = 64 * 1024
+MEMBER_OVERHEAD_BYTES = 512
 MANIFEST_SCHEMA_VERSION = 1
 # V2 is mandatory when protection must survive an older V1 reader.
 ARMED_MANIFEST_SCHEMA_VERSION = 2
@@ -1402,13 +1406,27 @@ def stream_planned_archive(
     return manifest
 
 
+def planned_member_bytes(path_bytes: int, size: int) -> int:
+    """An upper bound of what one member adds to an archive: its bytes, manifest record and ZIP headers."""
+    return size + MEMBER_OVERHEAD_BYTES + 3 * path_bytes
+
+
+def planned_archive_bytes(paths_and_sizes: Iterable[tuple[str, int]]) -> int:
+    """An upper bound of the archive's size: the members' bytes plus the ZIP and manifest bytes around them."""
+    return ARCHIVE_BASE_BYTES + sum(planned_member_bytes(len(path.encode("utf-8")), size) for path, size in paths_and_sizes)
+
+
 def _with_original_names(snapshots: list[_SourceSnapshot], limits: PortabilityLimits) -> list[_SourceSnapshot]:
     """Put each original of shared storage at the paths that its pages name, as `export_names.named` decides."""
     from . import export_names
 
     def allowed(path: str) -> bool:
+        top = path.split("/", 1)[0]
+        # A later check of the archive may have bound no layout, and then reads a folder with this name as the managed root.
+        if is_managed_root_name(top, key=vault_name_key, layout=Layout.NESTED) != is_managed_root_name(top, key=vault_name_key):
+            return False
         try:
-            return (path != MANIFEST_NAME and len(path.encode("utf-8")) <= limits.max_path_bytes
+            return (vault_name_key(path) != vault_name_key(MANIFEST_NAME) and len(path.encode("utf-8")) <= limits.max_path_bytes
                     and _normalized_relative_path(path) == path
                     and classify_artifact(path).artifact_class is ArtifactClass.CANONICAL)
         except (PortabilityError, ValueError):  # No archive can hold this path.
@@ -1419,7 +1437,9 @@ def _with_original_names(snapshots: list[_SourceSnapshot], limits: PortabilityLi
          for snapshot in snapshots if snapshot.write is None],
         others=[snapshot.path for snapshot in snapshots if snapshot.write is not None], allowed=allowed,
         spare_files=limits.max_files - len(snapshots),
-        spare_bytes=limits.max_total_bytes - sum(snapshot.size for snapshot in snapshots),
+        # The limit of a Cloud export is its planned size, which already spends these headers.
+        spare_bytes=limits.max_total_bytes - planned_archive_bytes((snapshot.path, snapshot.size) for snapshot in snapshots),
+        cost=lambda path, size: planned_member_bytes(len(path.encode("utf-8")), size),
     )
     return [replace(snapshot, path=path, classification=classify_artifact(path).artifact_class.value)
             for snapshot in snapshots for path in names.get(snapshot.path, (snapshot.path,))]

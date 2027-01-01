@@ -56,16 +56,6 @@ SPOOL_POLL_SECONDS = 0.5
 # Waits between attempts to read one stored version again. Their sum, about two minutes, covers a media
 # edge that restarts with its Recreate rollout; an edge that stays down longer fails the export.
 FETCH_RETRY_SECONDS = (2, 4, 8, 16, 30, 60)
-# The archive's own bytes beside its members: the manifest's fixed fields, and per member its manifest
-# record and ZIP headers (local, central, ZIP64 and data descriptor), which grow with the path.
-ARCHIVE_BASE_BYTES = 64 * 1024
-MEMBER_OVERHEAD_BYTES = 512
-
-
-def planned_archive_bytes(paths_and_sizes) -> int:
-    """An upper bound of the archive's size: the members' bytes plus the ZIP and manifest bytes around them."""
-    return ARCHIVE_BASE_BYTES + sum(size + MEMBER_OVERHEAD_BYTES + 3 * len(path.encode("utf-8"))
-                                    for path, size in paths_and_sizes)
 
 
 def _write_json(path: Path, value: dict, *, pending_dir: Path | None = None) -> None:
@@ -198,7 +188,7 @@ def _pause_drained(vault: Path, export_dir: Path, drained, *, export_id: str, ce
     # A case split fails the pack's own check after every copy; refused here on the listed paths instead.
     vault_portability.check_path_collisions([member.path for member in listed] + [path for path, _ in stored])
     # Refused on the listed sizes before any copy, so an export too large to upload costs the hold nothing.
-    if planned_archive_bytes([(member.path, member.source_path.lstat().st_size) for member in listed] + stored) > max_bytes:
+    if vault_portability.planned_archive_bytes([(member.path, member.source_path.lstat().st_size) for member in listed] + stored) > max_bytes:
         raise ExportRefused(EXPORT_TOO_LARGE)
     export_dir.mkdir()
     # The upload mounts only the spool, by its subPath, so the directory exists before the upload starts.
@@ -209,7 +199,7 @@ def _pause_drained(vault: Path, export_dir: Path, drained, *, export_id: str, ce
         size = _copy_member(member.source_path, export_dir / MEMBERS_NAME / member.path)
         members.append([member.path, size, member.classification])
         member_bytes += size
-    planned = planned_archive_bytes([(path, size) for path, size, _class in members] + stored)
+    planned = vault_portability.planned_archive_bytes([(path, size) for path, size, _class in members] + stored)
     if planned > max_bytes:
         raise ExportRefused(EXPORT_TOO_LARGE)
     _write_json(export_dir / PLAN_NAME, {
@@ -229,7 +219,7 @@ def _naming_room(members: list[list]) -> int:
     shared = [size for path, size, _class in members if original_pool.is_canonical_member(path)]
     # A name is shorter than its page's path. The names count twice: one replaces a shorter storage path.
     longest = max((len(path.encode("utf-8")) for path, _size, _class in members), default=0)
-    return sum(shared) + 2 * len(shared) * (MEMBER_OVERHEAD_BYTES + 3 * longest)
+    return sum(shared) + 2 * len(shared) * vault_portability.planned_member_bytes(longest, 0)
 
 
 class _PrefixSink:

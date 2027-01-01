@@ -103,14 +103,15 @@ class _Taken:
 
 
 def named(members: Iterable[Member], *, others: Iterable[str], allowed: Callable[[str], bool],
-          spare_files: int, spare_bytes: int) -> dict[str, tuple[str, ...]]:
+          spare_files: int, spare_bytes: int, cost: Callable[[str, int], int]) -> dict[str, tuple[str, ...]]:
     """The archive paths of each shared object that gets a name, by its storage path.
 
     An object that is absent from the result keeps its storage path. It keeps that path beside its names when any
     member that holds its checksum is not a page that got its name: a page in Trash, a page moved without its
     original, a page that cannot be read, or a name that does not fit. A live page that files another original is
     no such member. `others` are the archive's paths that are not
-    staged. Extra copies stay inside the spare files and bytes; an object that would pass them keeps its storage path.
+    staged. `cost` gives the bytes that a member of a path and size takes in the archive. Names stay inside the spare
+    files and bytes; an object whose names would pass them keeps its storage path.
     """
     listed = list(members)
     # Only whole objects: bytes that differ from their checksum are not the file that the page names.
@@ -140,9 +141,10 @@ def named(members: Iterable[Member], *, others: Iterable[str], allowed: Callable
         stored = pooled[digest]
         paths = (*filed.names, *((stored.path,) if filed.unnamed else ()))
         extra = len(paths) - 1
-        if not filed.names or extra > spare_files or extra * stored.size > spare_bytes:
+        growth = sum(cost(path, stored.size) for path in paths) - cost(stored.path, stored.size)
+        if not filed.names or extra > spare_files or growth > max(spare_bytes, 0):
             continue
         spare_files -= extra
-        spare_bytes -= extra * stored.size
+        spare_bytes -= growth
         result[stored.path] = paths
     return result
