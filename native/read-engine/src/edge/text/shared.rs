@@ -6,15 +6,13 @@
 
 use std::ops::Range;
 
-use super::{rotated, Body, Gain, SharedEdit};
+use super::{rotated, top_index, Body, Gain, SharedEdit};
 use crate::save::Refusal;
 
 /// `indexes.LOG_SEPARATOR`: new entries go right below it.
 pub(super) const LOG_SEPARATOR: &str = "\n---\n";
 /// `indexes.RECENT_ACTIVITY_CAP`.
 pub const RECENT_CAP: usize = 50;
-/// How much of a dropped line the log names.
-const TRIM_CHARS: usize = 120;
 
 /// One change in a text: the `out` bytes at `at` go, and `put` comes in their place.
 #[derive(Debug)]
@@ -60,15 +58,12 @@ pub(super) fn edited(edits: &[SharedEdit], old: &[u8], trim: &mut Option<String>
                 let trim = trim.as_deref().filter(|_| *names_trim).map(|trim| format!("\n\n{trim}"));
                 log(&text, heading, &format!("{entry}{}", trim.unwrap_or_default()))?
             }
-            SharedEdit::Recent { section, line } => recent(&text, section, line, trim)?,
-            SharedEdit::Count { section, row } => count(&text, section, row).into_iter().collect(),
+            SharedEdit::Recent { section, line } => top_index::recent(&text, section, line, trim)?,
+            SharedEdit::Count { row } => vec![top_index::count(&text, row)?],
             SharedEdit::Heading { heading, row } => headed(&text, heading, row.as_deref()).ok_or(Refusal::EdgeCheck)?,
             SharedEdit::Capture { section, line, asked } => capture(&text, section, line, asked)?,
             SharedEdit::Folders { section, rows } => vec![folders(&text, section, rows)?],
-            SharedEdit::Counted { row, value } => {
-                let held = value_of(&text, row).ok_or(Refusal::EdgeCheck)?; // Python adds a row that is missing
-                vec![Cut { at: held.start, out: held.len(), put: value.clone() }]
-            }
+            SharedEdit::Counted { row, value } => vec![top_index::counted(&text, row, value)?],
             SharedEdit::Rotate { into } => {
                 let older = rotated::older(&text).filter(|(from, _)| rotated::holds(into, &text[*from..]));
                 let (at, _) = older.ok_or(Refusal::BytesUnkept)?;
@@ -103,46 +98,6 @@ fn section<'a>(text: &'a str, header: &str) -> Option<(usize, &'a str)> {
 /// Whether Python splits the text into lines at a line feed only. It joins them with line feeds.
 fn has_plain_lines(text: &str) -> bool {
     !text.contains(['\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}', '\u{2029}'])
-}
-
-/// The new line on top of the section's list, and the oldest lines past the cap out (`_prepend_recent_activity`).
-fn recent(old: &str, header: &str, line: &str, trim: &mut Option<String>) -> Result<Vec<Cut>, Refusal> {
-    let Some((from, section)) = section(old, header) else { return Ok(Vec::new()) };
-    let Some(content) = section.strip_suffix('\n').filter(|_| has_plain_lines(section) && !line.contains('\n')) else {
-        return Err(Refusal::EdgeCheck);
-    };
-    let mut at = from;
-    let mut bullets = Vec::new();
-    for held in content.split('\n') {
-        match held.starts_with("- ") {
-            true => bullets.push((at, held)),
-            false if bullets.is_empty() => {}
-            false => return Err(Refusal::EdgeCheck), // Python would drop this line
-        }
-        at += held.len() + 1;
-    }
-    let Some(&(top, _)) = bullets.first() else {
-        return match content.ends_with('\n') {
-            true => Err(Refusal::EdgeCheck), // Python would drop the empty lines
-            false => Ok(vec![Cut { at: from + section.len(), out: 0, put: format!("\n{line}\n") }]),
-        };
-    };
-    if bullets.iter().any(|(_, held)| *held == line) {
-        return Ok(Vec::new());
-    }
-    let mut cuts = vec![Cut { at: top, out: 0, put: format!("{line}\n") }];
-    if let Some(&(past, first)) = bullets.get(RECENT_CAP - 1) {
-        cuts.push(Cut { at: past, out: from + section.len() - past, put: String::new() });
-        let first: String = first.chars().take(TRIM_CHARS).collect();
-        if first.contains("[[") {
-            return Err(Refusal::EdgeCheck); // Python takes the link's marks out for the log
-        }
-        *trim = Some(format!(
-            "(bottom entry drops off at cap-{RECENT_CAP}; trimmed {} this write — bottom was: {first}…)",
-            bullets.len() + 1 - RECENT_CAP
-        ));
-    }
-    Ok(cuts)
 }
 
 /// The new line on top of the section, and the oldest lines past the cap out (`_prepend_recent_capture`). Python looks
@@ -196,16 +151,6 @@ pub fn value_of(text: &str, row: &str) -> Option<Range<usize>> {
     None
 }
 
-/// One more in the row `- <row>: <number>`. A page without the row, or with an unreadable number, stays as it is.
-fn count(old: &str, header: &str, row: &str) -> Option<Cut> {
-    let (from, section) = section(old, header)?;
-    let label = format!("\n- {row}: ");
-    let at = section.find(&label)? + label.len();
-    let digits = section[at..].split('\n').next()?.trim_end();
-    let number: u64 = digits.parse().ok()?;
-    Some(Cut { at: from + at, out: digits.len(), put: (number + 1).to_string() })
-}
-
 /// One more in the count of the heading and in the one of the row below it (`_refresh_notes_subindex_text`). None for a
 /// page without the heading, or with an unreadable number.
 fn headed(old: &str, heading: &str, row: Option<&str>) -> Option<Vec<Cut>> {
@@ -237,10 +182,6 @@ mod tests {
         apply(&[edit], old.as_bytes(), &mut None).map(|body| String::from_utf8(body.bytes().to_vec()).unwrap())
     }
 
-    fn recently(old: &str, line: &str) -> Result<String, Refusal> {
-        changed(old, SharedEdit::Recent { section: "## Recent".into(), line: line.into() })
-    }
-
     /// An entry below older ones, or one that touches them, breaks the log's order or loses a line of it.
     #[test]
     fn a_log_entry_goes_on_top_and_the_old_log_stays_whole() {
@@ -266,32 +207,6 @@ mod tests {
         assert_eq!(changed(&full, edit()), Err(Refusal::LogRotation));
     }
 
-    /// Only the lines past the cap may go. A line that is no bullet would vanish in Python's rewrite.
-    #[test]
-    fn a_recent_line_goes_on_top_and_only_the_oldest_falls_off() {
-        let lines = |from: usize, to: usize| (from..to).rev().map(|n| format!("- {n}\n")).collect::<String>();
-        let page = |list: &str| format!("# I\n\n## Recent\n\n<!-- c -->\n{list}\n## Counts\n- Notes: 6\n");
-        assert_eq!(recently(&page(&lines(0, 3)), "- 3").unwrap(), page(&lines(0, 4)));
-        assert_eq!(recently(&page(&lines(0, RECENT_CAP)), "- 50").unwrap(), page(&lines(1, RECENT_CAP + 1)));
-        assert_eq!(recently(&page(&lines(0, 3)), "- 1").unwrap(), page(&lines(0, 3)), "it is listed already");
-        assert_eq!(recently(&page("- 1\nwords\n- 0\n"), "- 2"), Err(Refusal::EdgeCheck));
-        assert_eq!(recently(&page("- 1\n\n"), "- 2"), Err(Refusal::EdgeCheck));
-        assert_eq!(recently("# I\n", "- 2").unwrap(), "# I\n", "a page without the section stays");
-        assert_eq!(recently("## Recent\n", "- 2").unwrap(), "## Recent\n\n- 2\n");
-    }
-
-    #[test]
-    fn a_count_gains_one_in_its_own_section_and_an_unreadable_one_stays() {
-        let counted = |old: &str, row: &str| {
-            changed(old, SharedEdit::Count { section: "## Counts".into(), row: row.into() }).unwrap()
-        };
-        let page = "- Notes: 1\n## Counts\n\n- Notes (insight): 9\n- Notes: 9\n- Sources: 4 (a: 4)\n";
-        assert_eq!(counted(page, "Notes"), page.replace("\n- Notes: 9\n", "\n- Notes: 10\n"));
-        assert_eq!(counted(page, "Notes (insight)"), page.replace("(insight): 9", "(insight): 10"));
-        assert_eq!(counted(page, "Sources"), page);
-        assert_eq!(counted(page, "Entities"), page);
-    }
-
     /// The hub names a project below each type. A count that goes up below another type, or not at all, is wrong for good.
     #[test]
     fn a_count_goes_up_in_its_heading_and_in_the_row_below_it() {
@@ -309,22 +224,24 @@ mod tests {
     /// The line that falls off the index stays readable in the log. An entry without it loses that line for good.
     #[test]
     fn the_log_names_the_line_that_an_index_drops_in_the_same_save() {
-        let list = |last: &str| format!("## Recent\n{}{last}\n", "- x\n".repeat(RECENT_CAP - 1));
+        let row = |name: &str| format!("- 2026-03-01 — `{name}` (insight, mobile via evermatter) — \"{name}\"");
+        let list = |last: &str| format!("## Recent\n{}{}\n", (row("x") + "\n").repeat(RECENT_CAP - 1), row(last));
         let entry = |names_trim| SharedEdit::Log { heading: "## [d] add | A".into(), text: "why".into(), names_trim };
         let logged = |last: &str, names_trim| {
             let mut trim = None;
-            let line = SharedEdit::Recent { section: "## Recent".into(), line: "- new".into() };
+            let line = SharedEdit::Recent { section: "## Recent".into(), line: row("new") };
             apply(&[line], list(last).as_bytes(), &mut trim)?;
             apply(&[entry(names_trim)], b"\n---\n", &mut trim)
         };
-        let named = "(bottom entry drops off at cap-50; trimmed 1 this write — bottom was: - \u{f6}ld…)";
+        let named = "(bottom entry drops off at cap-50; trimmed 1 this write — bottom was: - 2026-03-01 — `\u{f6}ld` \
+                     (insight, mobile via evermatter) — \"\u{f6}ld\"…)";
         let whole = format!("\n---\n\n## [d] add | A\n\nwhy\n\n{named}\n\n");
-        assert_eq!(logged("- \u{f6}ld", true).unwrap().bytes(), whole.as_bytes());
-        assert_eq!(logged("- old", false).unwrap().bytes(), b"\n---\n\n## [d] add | A\n\nwhy\n\n");
-        assert_eq!(logged("- [[old]]", true), Err(Refusal::EdgeCheck));
+        assert_eq!(logged("\u{f6}ld", true).unwrap().bytes(), whole.as_bytes());
+        assert_eq!(logged("old", false).unwrap().bytes(), b"\n---\n\n## [d] add | A\n\nwhy\n\n");
+        assert_eq!(logged("[[old]]", true), Err(Refusal::EdgeCheck));
     }
 
-    /// Python writes the three generated parts of the index of sources. A line that it would move or drop is refused.
+    /// Python writes the two generated parts of the index of sources. A line that it would move or drop is refused.
     #[test]
     fn a_new_source_is_listed_and_counted_in_its_folder() {
         let capture = |old: &str, asked: &str| {
@@ -346,13 +263,6 @@ mod tests {
         let below = format!("# I\n\n{whole}## S\n");
         assert_eq!(foldered(&below.replace("(2)", "(7)")).unwrap(), below);
         assert_eq!(foldered("## T\n\nwords\n"), Err(Refusal::EdgeCheck));
-
-        let counted = |old: &str| changed(old, SharedEdit::Counted { row: "Sources".into(), value: "4 (ep: 4)".into() });
-        assert_eq!(counted("## C\n- Sources: 0\n- Sources: 1\n").unwrap(), "## C\n- Sources: 4 (ep: 4)\n- Sources: 1\n");
-        assert_eq!(counted("- Sources: many").unwrap(), "- Sources: 4 (ep: 4)");
-        for other in ["- Notes: 1\n", "words - Sources: 1\n", "- Sources: \n"] {
-            assert_eq!(counted(other), Err(Refusal::EdgeCheck), "{other}");
-        }
     }
 
     /// Two edits of one place, or a place outside the text, would lose text without a word.
