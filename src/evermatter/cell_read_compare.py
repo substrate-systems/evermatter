@@ -541,15 +541,17 @@ class Comparer(read_door_verdict.Withdrawals):
             return
         from .read_door_shadow import moment
 
-        kept = held and engine.before == moment(self.root)
+        earlier, kept = engine, held and engine.before == moment(self.root)
         if not kept:
             engine = self._ask_engine(pair, confirms=pair.sampled)
         if (asked := self._ask_python(pair)) is not None:  # Once the login has ended, the first result stands.
-            self._settle(pair, engine, *asked, first=False, kept=kept)
+            self._settle(pair, engine, *asked, first=False, kept=kept, earlier=None if kept else earlier)
 
-    def _settle(self, pair: Pair, engine: Engine, python: Any, left: list[str], *, first: bool, kept: bool) -> bool | None:
+    def _settle(self, pair: Pair, engine: Engine, python: Any, left: list[str], *, first: bool, kept: bool,
+                earlier: Engine | None = None) -> bool | None:
         """Keep what a pair of replies means. None when that is the last word. Otherwise both are asked once more, and the
-        result says whether the engine's first reply is the one to compare again.
+        result says whether the engine's first reply is the one to compare again. ``earlier`` is that reply where the engine
+        gave a second one.
 
         The worker has verified the caller, and no command here carries the notice of failed saves. So nothing remains here
         of the door's rules for those two."""
@@ -575,11 +577,8 @@ class Comparer(read_door_verdict.Withdrawals):
             decision, _doubted = read_door_verdict.second_word(
                 compared, marks, wrong, served=attempt.served, sampled=pair.sampled, moved=moved, kept=kept,
                 first=lambda: self.shadow.compared(pair.id), withdraw=lambda classes: self.withdraw(pair.name, classes))
-            if (decision is None and kept and not moved and compared is not None and compared.verdict == "same"
-                    and (earlier := self.shadow.compared(pair.id)) is not None
-                    and earlier.verdict == read_door_shadow.STORE_MOVED):
-                # Python now names the page that only the engine's first reply named. So the change brought it.
-                decision = compared
+            if decision is None and earlier is not None:
+                decision = self._brought(pair, earlier, python, left)
         _words, digest = read_door_shadow.spelled(pair.name, pair.arguments)
         self._keep([read_door_shadow.Read(
             pair.name, copy=pair.id if first else uuid.uuid4().hex,
@@ -588,11 +587,32 @@ class Comparer(read_door_verdict.Withdrawals):
             timings=attempt.timings or None)], retry_of=None if first else pair.id, decision=decision)
         if not first or not read_door_verdict.asked_twice(compared, wrong, moved=moved):
             return None
-        # Beside a change, a page that only the engine names came with that change or is one too many. Python's next answer
-        # tells which, as long as nothing has changed since the engine was asked.
-        named = (attempt.served and compared.verdict == read_door_shadow.STORE_MOVED
-                 and reply_judge.GOVERNANCE in compared.classes)
-        return named or read_door_verdict.waits_for_python(compared, behind=behind, moved=moved)
+        return read_door_verdict.waits_for_python(compared, behind=behind, moved=moved)
+
+    def _brought(self, pair: Pair, earlier: Engine, python: Any, left: list[str]) -> Any:
+        """What the first pair counts as once Python names each page too that only the engine named beside a change of the
+        store: a pair that the change kept from being compared, without a possible page too many. None while that is open,
+        also when a rule or a setting has changed since the engine was asked, because that may have opened the page."""
+        from . import read_door_shadow
+
+        first = self.shadow.compared(pair.id)
+        if (first is None or first.verdict != read_door_shadow.STORE_MOVED or reply_judge.GOVERNANCE not in first.classes
+                or not earlier.attempt.served or self._rules(earlier.before) != self._rules(read_door_shadow.moment(self.root))):
+            return None
+        now, _marks = read_door_verdict.judged(
+            earlier.attempt, _framed(earlier.reply), python, earlier.took, left=lambda: left)
+        if now.verdict not in read_door_shadow.JUDGED or reply_judge.GOVERNANCE in now.classes:
+            return None
+        return read_door_shadow.Compared(
+            first.verdict, tuple(cls for cls in first.classes if cls != reply_judge.GOVERNANCE))
+
+    def _rules(self, moment: tuple[Any, ...]) -> list[Any]:
+        """The part of a ``moment`` that says what a caller may see, without the files of the stores."""
+        from . import deferred_index
+        from .collection_store import connection
+
+        stores = tuple(path.name for path in (connection.store_path(self.root), deferred_index.store_path(self.root)))
+        return [stamp for stamp in moment if not stamp[0].startswith(stores)]
 
     def withdraw(self, command: str, classes: list[str]) -> bool:
         kept = super().withdraw(command, classes)

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import itertools
 import logging
 import os
 import sqlite3
@@ -36,6 +37,7 @@ from evermatter import (
     state_paths,
     writer_lease,
 )
+from evermatter.collection_store import connection
 from evermatter.collection_store.governance import _StaleQueryHistoryProjection
 from evermatter.governance import egress, principal, raw_protection, receipts
 from evermatter.log_events import KeyValueFormatter
@@ -260,35 +262,38 @@ def test_a_change_between_the_two_reads_asks_both_once_more(cell, stands):
     assert [retry is not None for (retry,) in _rows(cell.vault, "retry_of")] == [False, True]
 
 
-@pytest.mark.parametrize("brought", [True, False])
-def test_python_s_next_answer_judges_a_page_that_only_the_engine_named_beside_a_save(cell, brought):
+@pytest.mark.parametrize("beside", ["a save", "a save and a rule", "nothing that python shows"])
+def test_python_s_next_answer_judges_a_page_that_only_the_engine_named_beside_a_change(cell, beside):
     """Catches a save that keeps the engine from its callers for the rest of the release, because its new page looks like
     one too many, and a page too many that passes as the save's."""
-    saved: list[int] = []
+    moments, saved = itertools.count(1), threading.Event()
     shown, page = command_surface.as_shown, {"path": "Knowledge Base/Notes/Insights/Glaze tests.md"}
+
+    def moment(_root):  # The store never rests here, as in the first seconds after a save.
+        now = next(moments)
+        return (connection.STORE_FILENAME, now, 0), ("rules", now if "rule" in beside else 0, 0)
 
     def python(*given):
         reply = shown(*given)
-        return {**reply, "next": page} if saved and brought else reply
+        return {**reply, "next": page} if saved.is_set() and "save" in beside else reply
 
-    def engine(reply, _attempt):
-        time.sleep(0.05)  # Longer than a tick of the files' clock, so that the save lies before Python's next answer.
-        return {**reply, "next": page}
-
+    cell.monkeypatch.setattr(read_door_shadow, "moment", moment)
     cell.monkeypatch.setattr(command_surface, "as_shown", python)
-    cell.monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("store", *(saved or [0]), 0),))
-    cell.engine.on_left = lambda: saved or saved.append(time.time_ns())
-    cell.engine.fault = engine
+    cell.engine.on_left = saved.set
+    cell.engine.fault = lambda reply, _attempt: {**reply, "next": page} if len(cell.engine.asked) == 1 else reply
+    undecided = int(beside != "a save")
 
     async def scenario(client):
         assert "next" not in await _read(cell, client)
-        said = await _once(compared=1)
-        assert (said["equal"], said["different"], said["undecided"]) == ((1, 0, 0) if brought else (0, 1, 0)), said
-        assert (said["forbids_on"] == []) == brought == (reply_judge.GOVERNANCE not in said["forbids_on"]), said
+        await _until(lambda: len(_rows(cell.vault)) == 2)
+        said = await _until(lambda: (now := _said()) and now.get("undecided") == undecided and now["not_compared"] and now)
+        assert (said["compared"], said["not_compared"]) == (0, {"store_moved": 1}), said
+        assert said["forbids_on"] == [f"governance differences that no second read confirmed: {undecided}"][:undecided]
 
     cell.serve(scenario)
-    assert len(cell.engine.asked) == 1, "its first reply is the one to judge"
-    assert [retry is not None for (retry,) in _rows(cell.vault, "retry_of")] == [False, True]
+    assert len(cell.engine.asked) == 2
+    ((verdict, classes), _second) = _rows(cell.vault, "verdict, classes")
+    assert (verdict, reply_judge.GOVERNANCE in (classes or "")) == ("store_moved", bool(undecided))
 
 
 def test_a_read_that_the_tool_makes_twice_is_one_request(cell):

@@ -529,7 +529,8 @@ def test_a_change_between_the_two_reads_is_no_difference(meddled, change):
         said = cell.reckoned()
         if change != "a save":
             assert (None, "same", None) not in cell.rows("reason, verdict, retry_of")[before:], "the engine showed a closed page"
-        assert said["different"] == said["undecided"] == 0 and not said["forbids_on"], said
+        assert said["different"] == said["undecided"] == 0 and not said["forbids_on"], (
+            cell.rows("verdict, classes, first_verdict, moved, retry_of IS NULL"), said)
         closed = result_of(cell.request("read_page", {"page": PAGE}))["structuredContent"]
         assert ("High water" in str(closed)) == (change == "a save"), closed
         assert cell.words(*WORDS) == []
