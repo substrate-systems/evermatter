@@ -162,9 +162,13 @@ A revise SHALL add, change or remove a field's `unit`, or give a unit to a field
 
 ### Requirement: An ordered filter leaves out a row without a value
 
-A `filters` predicate `gt`, `gte`, `lt` or `lte`, and a `date_from` or `date_to` bound on the date column that the query uses, SHALL NOT match a row whose field is missing, null or empty text. `missing` SHALL still select such a row. The Python and the native reader SHALL answer alike.
+A `filters` predicate `gt`, `gte`, `lt` or `lte`, and a `date_from` or `date_to` bound on the date column that the query uses, SHALL NOT match a row whose field is missing, null or empty text. `missing` SHALL still select such a row. Bounds without a `date_column` SHALL read the field `date` wherever the schema that the caller may read declares it, whichever rows hold a value. The Python and the native reader SHALL answer alike.
 
 #### Scenario: What is due by a day
 - **WHEN** a query asks for rows with `due` at most `2026-03-01`, and one row has that date, one a later date and one no date
 - **THEN** only the row with that date is returned
 - **AND** `missing` on `due` returns only the row without a date
+
+#### Scenario: The first rows hold no date
+- **WHEN** a list declares `date`, its first 600 rows hold none, three later rows do, and a query sends `date_to` alone
+- **THEN** only the later rows up to that day are returned
