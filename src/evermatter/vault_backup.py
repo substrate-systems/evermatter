@@ -300,12 +300,13 @@ def _scrub(text: str, secrets: Iterable[str]) -> str:
 class _Restic:
     """Bounded restic calls for one configured vault."""
 
-    def __init__(self, vault: Path, config: Config, stop: threading.Event | None = None) -> None:
+    def __init__(self, vault: Path, config: Config, stop: threading.Event | None = None, *, log_details: bool = True) -> None:
         self.config = config
         self.vault = Path(vault)
         # The machine's name is recorded on each snapshot and used as a filter; it is one value for the whole call.
         self.host = socket.gethostname()
         self.stop = stop or threading.Event()
+        self.log_details = log_details
         cache = private_state.store(vault, STORE_DIRNAME) / "restic-cache"
         self.environment, self.secrets = _environment(config, cache)
         self.executable = shutil.which("restic")
@@ -375,9 +376,12 @@ class _Restic:
             else:
                 if done.returncode in ok:
                     return done
-                # Scrub the whole text, then cut: a secret that straddles the cut would otherwise leak its tail.
-                log.warning("restic %s exited %d: %s", args[0], done.returncode,
-                            _scrub(done.stderr.decode("utf-8", "replace"), self.secrets)[-300:])
+                if self.log_details:
+                    # Scrub before truncating so a secret cannot straddle the cut.
+                    log.warning("restic %s exited %d: %s", args[0], done.returncode,
+                                _scrub(done.stderr.decode("utf-8", "replace"), self.secrets)[-300:])
+                else:
+                    log.warning("restic %s exited %d", args[0], done.returncode)
                 code = _RESTIC_EXIT_CODES.get(done.returncode)
                 failure = BackupError(code or f"restic_exit_{done.returncode}", args[0])
                 if code != "repository_locked":
@@ -1079,7 +1083,8 @@ def run_cycle(vault: Path, *, force: bool = False, init: bool = False, stop: thr
         # One bulk pass for the walks and the sample: they yield to foreground requests and end when the service stops.
         with foreground_priority.bulk(stop=stop):
             record = _read_record(vault) or {}  # another flight may have finished since the first look
-            restic = _Restic(vault, config, stop)
+            # The migration's backup can run at service start. Restic diagnostics can name pages.
+            restic = _Restic(vault, config, stop, log_details=not only_backup)
             try:
                 _prepare(restic, init=init)
             except BackupError as error:

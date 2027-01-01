@@ -2822,6 +2822,23 @@ def test_a_held_older_rendering_is_released_when_its_page_is_projected_again(ser
     assert (served / artifact).read_bytes() != old
 
 
+@pytest.mark.parametrize("line", [b"", b"A person's line.\n"], ids=["ours", "a person's"])
+def test_a_held_relations_file_is_judged_again_at_start_with_no_save_of_its_page(served, writer, line):  # noqa: F811
+    """Defect: a held rendering waited for a choice until its page happened to be saved again."""
+    projection, _watcher, artifact = _linked_pages(served, writer)
+    kept = (served / artifact).read_bytes() + line
+    (served / artifact).write_bytes(kept)
+    with writer.handle.transaction() as tx:
+        tx.execute("DELETE FROM store_manifest WHERE path = ?", (artifact,))
+        projector.record_held(tx, artifact, "edit", None, None, hashlib.sha256(kept).hexdigest(), kept)
+    projection.settle_own_files()
+    report = projection.run_pass()
+    assert (report.held, report.deferred) == (0, {})
+    assert rows(served, "SELECT path FROM store_held") == ([(artifact,)] if line else [])
+    if line:
+        assert (served / artifact).read_bytes() == kept
+
+
 @pytest.mark.parametrize("header", [
     b"[" * 200_000,
     b'{"a":' * 60_000,

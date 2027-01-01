@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -25,6 +27,7 @@ from evermatter import (
     originals,
     preserve,
     reserved_paths,
+    restore_throughput,
     video_frames,
 )
 from evermatter.cli_ops import OpError
@@ -36,11 +39,10 @@ RESTORE_THREAD = "media-background-restore"
 
 @pytest.fixture(autouse=True)
 def fresh_process_state(monkeypatch):
-    """Each test starts as a freshly started service: no restore running and none finished."""
+    """Each test starts as a freshly started service: no restore running. Each test's vault has no restore finished."""
     for thread in _restore_threads():
         thread.join(30)
     media_restore._RESTORES.clear()
-    media_restore._THROUGHPUT.clear()
     # The restore owns custody, not decoding: a read of the restored bytes answers one canned frame.
     monkeypatch.setattr(video_frames, "sample_stream", lambda source, path, **kwargs: video_frames.FramesResult(
         path, 100.0, [video_frames.Frame(1.0, b"\xff\xd8frame")], 1, 0, 8, kwargs.get("max_side")))
@@ -210,10 +212,10 @@ def test_a_read_at_the_instant_the_restored_name_appears_reads_the_restored_file
     assert isinstance(_until_not_restoring(vault, path), video_frames.FramesResult)
 
 
-def test_the_first_restore_in_a_process_estimates_unknown_and_a_later_one_from_recent_throughput(
+def test_the_first_restore_on_a_vault_estimates_unknown_and_a_later_one_from_recent_throughput(
     vault: Path, selected_store, monkeypatch,
 ):
-    """Catches an estimate that reads 0 or invents a number before this process has restored anything."""
+    """Catches an estimate that reads 0 or invents a number before any restore on this vault has finished."""
     first_video, second_video = _video(vault, "first"), _video(vault, "second", size=300_000)
     release = threading.Event()
     with _store_reads(monkeypatch, held=release):
@@ -238,6 +240,30 @@ def test_the_first_restore_in_a_process_estimates_unknown_and_a_later_one_from_r
         public = answer.as_public_dict()
         assert public["remaining_bytes"] == 300_000
         assert isinstance(public["estimated_seconds"], int) and public["estimated_seconds"] >= 1
+
+
+def test_the_first_restore_after_a_restart_estimates_from_the_restores_that_finished_before_it(
+    vault: Path, selected_store,
+):
+    """Catches a first read after a restart that says `unknown` although restores finished before the restart."""
+    finished, next_video = _video(vault, "finished"), _video(vault, "next", size=300_000)
+    _read(vault, finished)
+    assert isinstance(_until_not_restoring(vault, finished), video_frames.FramesResult)
+    for thread in _restore_threads():
+        thread.join(30)
+    # A new process stands for the restarted service: it shares the vault and its state, never this one's memory.
+    started = subprocess.run(
+        [sys.executable, "-c", (
+            "import sys; from pathlib import Path; from evermatter import media_restore; "
+            "a = media_restore._Restore(Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])).answer(); "
+            "print(a.estimate_seconds, a.estimate_basis, sep='|')"
+        ), str(vault), str(next_video), "300000"],
+        capture_output=True, text=True, timeout=120, check=False,
+    )
+
+    assert started.returncode == 0, started.stderr
+    seconds, basis = started.stdout.strip().splitlines()[-1].split("|")
+    assert int(seconds) >= 1 and basis == media_restore.BASIS_RECENT_RESTORES
 
 
 def _hold_the_only_slot(vault: Path, monkeypatch, selected_store, release: threading.Event):
@@ -267,26 +293,28 @@ def _hold_the_only_slot(vault: Path, monkeypatch, selected_store, release: threa
     pool = ThreadPoolExecutor(max_workers=1)
     pending = pool.submit(read_other)
     assert entered.wait(30)
-    return pool, pending
+    return pool, pending, other
 
 
 def test_a_busy_slot_is_waited_for_within_the_restore_wait_and_the_reads_never_see_store_busy(
     vault: Path, selected_store, monkeypatch,
 ):
-    """Catches a restore that gives up on a busy slot at once, or a read answered `MEDIA_STORE_BUSY` meanwhile."""
-    path, finished = _video(vault), _video(vault, "finished")
-    # A finished restore gives this process a throughput, so only the wait for the slot can make the estimate unknown.
-    _read(vault, finished)
-    assert isinstance(_until_not_restoring(vault, finished), video_frames.FramesResult)
+    """Catches a restore that gives up on a busy slot at once, or a read answered `MEDIA_STORE_BUSY` meanwhile.
+
+    Also catches a waiting estimate that leaves out the bytes the slot's holder is restoring ahead of this one.
+    """
+    path = _video(vault)
+    # Restores finished before, at 1,000 bytes a second: slow enough that the bytes ahead show in whole seconds.
+    restore_throughput.record(vault, 10_000, 10.0)
     release = threading.Event()
-    pool, pending = _hold_the_only_slot(vault, monkeypatch, selected_store, release)
+    pool, pending, other = _hold_the_only_slot(vault, monkeypatch, selected_store, release)
     try:
         waiting = [_read(vault, path)[0] for _ in range(3)]
         # The restore meets the held slot only after its own setup, which takes seconds on a loaded machine.
         deadline = time.monotonic() + 30
         later, _ = _read(vault, path)
         while (_code(later) == media_restore.RESTORING_CODE and time.monotonic() < deadline
-               and later.as_public_dict()["estimated_seconds"] != "unknown"):
+               and later.as_public_dict()["estimate_basis"] != media_restore.BASIS_BYTES_AHEAD):
             time.sleep(0.05)
             later, _ = _read(vault, path)
     finally:
@@ -296,7 +324,12 @@ def test_a_busy_slot_is_waited_for_within_the_restore_wait_and_the_reads_never_s
     frames = _until_not_restoring(vault, path)
 
     assert [_code(answer) for answer in (*waiting, later)] == [media_restore.RESTORING_CODE] * 4
-    assert later.as_public_dict()["estimated_seconds"] == "unknown"
+    public = later.as_public_dict()
+    ahead = originals.original_state(vault, other).binary_size + originals.original_state(vault, path).binary_size
+    assert public["estimate_basis"] == "bytes ahead and recent restores"
+    assert public["estimated_seconds"] == -(-ahead // 1_000)
+    assert isinstance(public["waited_seconds"], int) and public["waited_seconds"] >= 0
+    assert "another waiting restore may take that slot first" in public["message"]
     assert isinstance(frames, video_frames.FramesResult)
     assert originals.original_state(vault, path).state == "cached"
 
@@ -306,7 +339,7 @@ def test_a_slot_that_stays_busy_past_the_restore_wait_answers_restore_expired(va
     monkeypatch.setenv("EVERMATTER_MEDIA_RESTORE_WAIT_SECONDS", "1")
     path = _video(vault)
     release = threading.Event()
-    pool, pending = _hold_the_only_slot(vault, monkeypatch, selected_store, release)
+    pool, pending, _other = _hold_the_only_slot(vault, monkeypatch, selected_store, release)
     try:
         started, _ = _read(vault, path)
         for thread in _restore_threads():

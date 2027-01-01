@@ -1236,18 +1236,27 @@ record = handoff.get("vault_store") or {}
 state, reason = record.get("state"), str(record.get("reason") or "").rstrip(".")
 held = record.get("in_store") or (record.get("migration") or {}).get("in_store")
 stored = ""
+partial = ""
 if isinstance(held, dict) and (held.get("pages") or held.get("collections")):
     count = held.get("collections") or 0
     collections = "{} collection{}".format(count, "" if count == 1 else "s")
-    if not held.get("pages"):
-        stored = " In the store: {}, and no pages.".format(collections)
+    if held.get("collections_set_aside") and not held.get("pages"):
+        stored = " The vault has {} that it cannot reach.".format(collections)
+    elif not held.get("pages"):
+        partial = "{} {} already in the store. The pages are still in files.".format(
+            collections, "is" if count == 1 else "are")
     elif count:
         stored = " In the store: the pages and {}.".format(collections)
     else:
         stored = " In the store: the pages, and no collections."
 if isinstance(held, dict) and held.get("collections_unfinished"):
-    stored += (" The step that moves the collections did not finish, and until it does, collections can refuse to be "
-               "read or saved. Upgrade again, or follow \"A pending migration\" in docs/managed-service-upgrades.md.")
+    try:
+        from evermatter.vault_store.default_migration import COLLECTIONS_UNFINISHED_MESSAGE
+    except ImportError:
+        # A previous release can report pending collections without shipping the shared notice.
+        COLLECTIONS_UNFINISHED_MESSAGE = ("The step that moves the collections did not finish. "
+                                          "See \"A pending migration\" in docs/managed-service-upgrades.md.")
+    stored += " " + COLLECTIONS_UNFINISHED_MESSAGE
 if isinstance(held, dict) and held.get("collections_set_aside"):
     stored += (" The state directory of the vault holds no collections.sqlite, so no collection can be read or saved. "
                "Stop the service, rename the most recently modified collections.sqlite.superseded-<suffix> there back "
@@ -1259,15 +1268,17 @@ if state == "migrated":
 elif state == "already-store":
     print("The vault was in the store already.")
 elif state == "declined":
-    print("The vault stays in files, because this upgrade was told not to move it. "
+    opening = partial + " This upgrade was told not to move the vault." if partial else (
+        "The vault stays in files, because this upgrade was told not to move it.")
+    print(opening + " "
           "The next upgrade moves it, unless you decline again or the service environment sets "
           "EVERMATTER_KEEP_VAULT_IN_FILES=1.{}".format(stored))
 elif state == "refused":
-    # An owner who went back or said no keeps the files, so for them no later upgrade tries.
-    settled = reason.startswith(("VAULT_STORE_ROLLED_BACK", "VAULT_STORE_KEPT_IN_FILES"))
+    # These outcomes leave the move to the owner.
+    settled = reason.startswith(("VAULT_STORE_ROLLED_BACK", "VAULT_STORE_KEPT_IN_FILES", "VAULT_STORE_AUTOMATIC_MOVE_SUSPENDED"))
     again = "" if settled else (" The next upgrade tries again, unless the service environment sets "
                                 "EVERMATTER_KEEP_VAULT_IN_FILES=1.")
-    print("The vault stays in files. Reason: {}.{}{}".format(reason or "not recorded", stored, again))
+    print("{} Reason: {}.{}{}".format(partial or "The vault stays in files.", reason or "not recorded", stored, again))
 elif state is not None:
     print("It is unknown whether the vault is in the store. Reason: {}. `evermatter store-mode status` shows "
           "what is in the store.".format(reason or "the move did not finish"))

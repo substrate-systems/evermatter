@@ -98,6 +98,8 @@ def test_a_chatgpt_login_gets_the_committed_list_and_codex_shows_all_of_it(cell)
     assert instructions == committed["instructions"]
     assert {tool["name"]: {name: tool[name] for name in committed["tools"].get(tool["name"], {})}
             for tool in tools} == committed["tools"]
+    assert {tool["name"] for tool in tools if (tool.get("_meta") or {}).get("openai/fileParams") == ["files"]} == {
+        "save_source", "save_evidence", "upload_files"}, "ChatGPT hands over an attachment only through these fields"
     sizes = {name: _bytes_in_codex(instructions, name, tool) for name, tool in committed["tools"].items()}
     assert sum(sizes.values()) <= LIST_BYTES, sum(sizes.values())
     assert max(sizes.values()) <= TOOL_BYTES
@@ -267,6 +269,7 @@ def test_no_refused_call_names_a_tool_of_the_other_list(cell):
 @pytest.mark.parametrize(("reply", "logged"), [
     ({"error": {"redeem": {"tool": "triage_memory", "args": {"ref": "a private word"}}}}, ["triage_memory"]),
     ({"text": "Call manage_memory about a private word."}, ["manage_memory"]),
+    ({"next": {"tool": "preserve_evidence", "args": {"page": "a private word"}}}, ["preserve_evidence"]),
     ({"rows": [{"tool": "a private word", "args": "x"}, {"tool": "private_word", "arguments": "x"}]}, None),
     ({"rows": [{"tool": "private_word", "args": {"tool": "triage_memory", "args": {}}}]}, ["triage_memory"]),
     ({"next": {"tool": "read_page", "args": {"page": "a private word"}}}, None),
@@ -368,3 +371,20 @@ def test_no_other_field_leaves_its_keys_open():
     tools = json.loads(FIXTURE.read_text(encoding="utf-8"))["tools"]
 
     assert {path for name, tool in tools.items() for path in _open_fields(tool["inputSchema"], name)} == OPEN_FIELDS
+
+
+@pytest.mark.parametrize("seen", ["/work/orchard.png", "orchard.png", "file:///work/orchard.png"])
+def test_an_attached_file_whose_address_did_not_come_names_the_upload(cell, seen):
+    """Codex with a direct connection hands over the path it sees; only the hosted app puts an address there."""
+    key, app, _ = cell
+
+    async def go(client):
+        return [await _ask(client, "tools/call", {"name": tool, "arguments": arguments}, _mcp_origin(key, CHATGPT))
+                for tool, arguments in (
+                    ("save_source", {"title": "Orchard map", "source_kind": "map", "files": [
+                        {"file_id": seen, "download_url": seen}]}),
+                    ("save_source", {"title": "Orchard map", "source_kind": "map", "upload": {"path": "/work/orchard.png"}}))]
+
+    refused, offered = (answer["result"]["content"][0]["text"] for answer in _run(app, go))
+    assert "the app sent no web address for this file" in refused and "upload={path}" in refused
+    assert json.loads(offered)["send"]["ticket"]
