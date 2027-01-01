@@ -376,7 +376,7 @@ def _worded(block: dict[str, Any], level: int, *, named: frozenset[str], alone: 
     alike = [save["ref"] for save in saves if save.get("redeem") == write_intake_kept.redeem_call(save["ref"])]
     once = len(alike) > 1
     if once:
-        saves = [{**save, "redeem": write_intake_kept.REDEEM_OPERATION} if save["ref"] in alike else save for save in saves]
+        saves = [{**save, "redeem": write_intake_kept.redeem_name()} if save["ref"] in alike else save for save in saves]
     say = partial(write_intake._unsettled_sentence, **facts.wording)  # noqa: SLF001
     # Each title stands beside its reference, so the summary only counts.
     counted = partial(say, names=(), kept_names=(), later_names=())

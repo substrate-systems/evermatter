@@ -1303,6 +1303,22 @@ _WAITING_PAGES = 256
 _DECIDED_TOGETHER = 16
 
 
+def any_released(root: Path, paths: Sequence[str]) -> bool:
+    """Whether this request's caller may read one of the first `_WAITING_PAGES` of `paths`, within the request's time.
+
+    A page that a rule withholds but announces does not count: the caller must not learn that it waits.
+    """
+    from ..governance import egress
+
+    budget = request_budget.current()
+    for start in range(0, min(len(paths), _WAITING_PAGES), _DECIDED_TOGETHER):
+        if budget is not None and budget.remaining() <= 0:
+            return False
+        if egress.release_among(root, paths[start:start + _DECIDED_TOGETHER], level=egress.RELEASE_FLOOR):
+            return True
+    return False
+
+
 def _a_visible_page_waits(root: Path) -> bool:
     """Whether the rows of a stored page that this request's caller may see still wait to be derived.
 
@@ -1324,14 +1340,7 @@ def _a_visible_page_waits(root: Path) -> bool:
         key = ("a_visible_page_waits", rules)
         if rules is not None and key in view.memo:
             return view.memo[key]
-        paths = derivation.waiting_pages(view.connection, limit=_WAITING_PAGES)
-        budget, found = request_budget.current(), False
-        for start in range(0, len(paths), _DECIDED_TOGETHER):
-            if found or (budget is not None and budget.remaining() <= 0):
-                break
-            found = bool(egress.release_among(
-                root, paths[start:start + _DECIDED_TOGETHER], level=egress.RELEASE_FLOOR,
-            ))
+        found = any_released(root, derivation.waiting_pages(view.connection, limit=_WAITING_PAGES))
         if rules is not None:
             view.memo[key] = found
     return found

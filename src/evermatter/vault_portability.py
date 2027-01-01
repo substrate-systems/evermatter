@@ -15,7 +15,6 @@ import sqlite3
 import stat
 import struct
 import tempfile
-import unicodedata
 import zipfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, closing, contextmanager, nullcontext
@@ -32,6 +31,7 @@ from . import (
     restore_journal,
     state_migration,
     state_paths,
+    unicode_forms,
 )
 from .governance import connector_boundary
 from .governance.principal import effective_principal
@@ -540,7 +540,7 @@ def _validate_context(
 def _normalized_relative_path(path: str) -> str:
     if not isinstance(path, str) or not path or "\x00" in path or "\\" in path:
         _fail("UNSAFE_ARCHIVE_PATH", "path is empty or not a portable POSIX path")
-    normalized = unicodedata.normalize("NFC", path)
+    normalized = unicode_forms.normalize("NFC", path)
     candidate = PurePosixPath(normalized)
     if (
         candidate.is_absolute()
