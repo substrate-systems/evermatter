@@ -37,9 +37,13 @@ from test_vault_store_migration import vault  # noqa: F401
 from evermatter import (
     cell_remove_carry,
     cell_remove_goes,
+    cell_remove_local,
     cell_remove_places,
     face_store,
+    media_collect,
+    media_manifest,
     reserved_paths,
+    write_intake_access,
 )
 from evermatter.cell_remove_carry import Folders, Place, Removal
 from evermatter.cell_remove_places import PlaceKind
@@ -47,7 +51,7 @@ from evermatter.state_families import Tree
 
 INDEX, PEOPLE = reserved_paths.FACE_INDEX_PATH, reserved_paths.FACE_PEOPLE_PATH
 PICTURE, OTHER = "Knowledge Base/Sources/letter.png", "Knowledge Base/Sources/other.png"
-QUEUE = ".write-intake.sqlite"
+QUEUE, MEDIA = ".write-intake.sqlite", ".media-jobs.sqlite"
 
 
 def vector(*at: int) -> np.ndarray:
@@ -118,6 +122,71 @@ def test_an_account_without_a_face_of_the_item_keeps_its_groups(pictured, tmp_pa
         assert index.execute("SELECT * FROM groups ORDER BY id").fetchall() == before
 
 
+def _name(at: int) -> str:
+    """A name in the media store, which is random and says nothing about its file."""
+    return f"{at:064x}"
+
+
+def _stored(path: str, at: int) -> str:
+    """The fields of a page whose original is in the media store and not on the volume."""
+    pointer = {"schema": 1, "store": "hosted", "key_version": "k1", "object": _name(at), "version": "v1",
+               "ciphertext_size": 9, "ciphertext_sha256": "a" * 64}
+    return f"evidence_file: Knowledge Base/{path}\nstored_object: {json.dumps(pointer)}\n"
+
+
+def test_the_collector_may_delete_the_stored_video_of_the_item_and_no_other(folders, tmp_path):  # noqa: F811
+    """Defect: the page goes and its video stays in the media store for good, or a video that another page has goes too."""
+    film, harbour = "Sources/clinic.mp4", "Sources/harbour.mp4"
+    put(folders, "Sources/Clinic Letter.md", 1, _stored(film, 1), WORDS)
+    put(folders, "Sources/Harbour Film.md", 2, _stored(harbour, 2), "Boats at low water.")
+    with closing(sqlite3.connect(folders.state / MEDIA)) as conn, conn:
+        conn.execute("CREATE TABLE media_protections(token TEXT PRIMARY KEY, binary_rel TEXT NOT NULL, "
+                     "object TEXT NOT NULL, created_at REAL NOT NULL)")
+        conn.execute("CREATE TABLE media_releases(id INTEGER PRIMARY KEY AUTOINCREMENT, object TEXT NOT NULL)")
+        # The item's file has an upload under way, and it once took over the stored file of the harbour.
+        conn.executemany("INSERT INTO media_protections VALUES (?, ?, ?, 1.0)", [
+            ("one", f"Knowledge Base/{film}", _name(3)), ("two", f"Knowledge Base/{film}", _name(2)),
+            ("three", f"Knowledge Base/{harbour}", _name(4))])
+        conn.executemany("INSERT INTO media_releases(object) VALUES (?)", [(_name(5),), (_name(6),)])
+        conn.execute("DELETE FROM media_releases WHERE id = 2")
+    removal = cell_remove_goes.settle(folders, find(folders), CODE).removal
+    target = fresh(tmp_path)
+    record = cell_remove_local.recorded(folders, removal, KEY)
+    cell_remove_carry.carry(folders, target, removal, KEY)
+    cell_remove_local.prove(folders, target, removal, record)
+
+    protected, released = media_manifest._ledger(target.state / MEDIA)
+    assert protected == {_name(4)}, "the upload of the other file stays safe"
+    manifest = media_manifest.Manifest(media_manifest._file_references(target.vault), protected, released)
+    assert media_collect.candidates("clean", {"clean": manifest}) == {_name(1), _name(3), _name(5)}
+    with closing(sqlite3.connect(target.state / MEDIA)) as conn:
+        assert min(row for (row,) in conn.execute("SELECT id FROM media_releases WHERE id > 1")) == 3, "no id comes twice"
+
+
+def test_a_stored_video_that_another_page_files_too_stays(folders, tmp_path):  # noqa: F811
+    """Defect: the other page names a video that the collector has deleted."""
+    film = "Sources/clinic.mp4"
+    put(folders, "Sources/Clinic Letter.md", 1, _stored(film, 1), WORDS)
+    put(folders, "Evidence/Film.md", 2, _stored(film, 1), "The same film, filed again.")
+    with closing(sqlite3.connect(folders.state / MEDIA)) as conn, conn:
+        conn.execute("CREATE TABLE media_protections(token TEXT PRIMARY KEY, binary_rel TEXT NOT NULL, "
+                     "object TEXT NOT NULL, created_at REAL NOT NULL)")
+        conn.execute("CREATE TABLE media_releases(id INTEGER PRIMARY KEY AUTOINCREMENT, object TEXT NOT NULL)")
+        conn.execute("INSERT INTO media_protections VALUES ('one', ?, ?, 1.0)", (f"Knowledge Base/{film}", _name(1)))
+    target = fresh(tmp_path)
+    cell_remove_carry.carry(folders, target, cell_remove_goes.settle(folders, find(folders), CODE).removal, KEY)
+    protected, released = media_manifest._ledger(target.state / MEDIA)
+    manifest = media_manifest.Manifest(media_manifest._file_references(target.vault), protected, released)
+    assert protected == {_name(1)} and not media_collect.candidates("clean", {"clean": manifest})
+
+
+def test_a_stored_video_without_the_list_of_released_files_stops_the_carry(folders, tmp_path):  # noqa: F811
+    """Defect: nothing says that the video may go, and the customer hears that it went."""
+    put(folders, "Sources/Clinic Letter.md", 1, _stored("Sources/clinic.mp4", 1), WORDS)
+    settled = cell_remove_goes.settle(folders, find(folders), CODE)
+    assert [place.table for place in settled.blockers[cell_remove_carry.Code.NOT_FOUND]] == ["media_releases"]
+
+
 def _counts(folder: Folders) -> dict[str, list[tuple]]:  # noqa: F811
     """Each count of saves as the store keeps it, and as its rows give it."""
     with closing(sqlite3.connect(folder.state / QUEUE)) as conn:
@@ -132,6 +201,9 @@ def test_the_counts_of_saves_follow_a_save_that_goes(cell, tmp_path):  # noqa: F
     """Defect: the service says that a refused save still waits, or a cap counts bytes that are gone."""
     with closing(sqlite3.connect(cell.folders.state / QUEUE)) as conn, conn:
         for at, text in enumerate(("The scan shows a sprained ankle. It heals. See it.", "Count the boats."), 90):
+            # The service makes its counts at the first look at the store of saves.
+            while not write_intake_access.ensure_index(conn):
+                pass
             conn.execute(
                 "INSERT INTO intake (id, command, arguments, principal, surface, state, accepted_at, updated_at, "
                 "next_attempt_at, error_code) VALUES (?, 'create_note', ?, 'principal:owner', 'mcp', 'failed', 1.0, 1.0, "

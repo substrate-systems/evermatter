@@ -22,6 +22,7 @@ from . import (
     cell_remove_carry,
     cell_remove_listing,
     cell_remove_rebuilt,
+    originals,
     state_families,
     voice_profiles,
 )
@@ -35,7 +36,7 @@ from .cell_remove_places import (
     PlaceKind,
     VoiceProfile,
 )
-from .cell_remove_set import Cell, Kind, PlanRefused, Refusal
+from .cell_remove_set import Cell, Kind, PlanRefused, Refusal, fields_of
 from .collection_store import derived_rows
 from .collection_store.connection import STORE_FILENAME
 from .state_families import Tree
@@ -124,6 +125,9 @@ def removal(folders: Folders, findings: Findings, goes: Collection[str] = ()) ->
         for path in restores:
             # A page that also changes gets its new bytes, and the edit in its file ends either way.
             changed.setdefault(Place(Tree.VAULT, path), cell.body(path))
+        references = [originals.stored_reference((fields_of(cell.body(path)) or {}).get("stored_object"))
+                      for path in sorted(pages) if path.casefold().endswith(".md") and path in cell.sizes]
+        stored = {each.object for each in references if each is not None}
     voices = {each.name for each in chosen if isinstance(each, VoiceProfile)}
     if voices:
         kept = {name: profile for name, profile in voice_profiles.load_store(folders.state / _VOICES.path).items()
@@ -132,6 +136,8 @@ def removal(folders: Folders, findings: Findings, goes: Collection[str] = ()) ->
     counted, counts = cell_remove_rebuilt.save_counts(folders, places)
     places |= counted
     rows |= counts
+    unprotected, released = cell_remove_rebuilt.released_media(folders, pages | findings.earlier_names, stored)
+    places |= unprotected
     going = frozenset(place for place in places if place.tree is not Tree.VAULT)
     stays = {mention.place for mention in findings.mentions} | findings.imported
     stays |= {place for each in findings.occurrences() for place in each.places}
@@ -144,6 +150,7 @@ def removal(folders: Folders, findings: Findings, goes: Collection[str] = ()) ->
         changed=MappingProxyType({place: body for place, body in changed.items()
                                   if place.tree is not Tree.VAULT or place.path not in pages}),
         rows=MappingProxyType({place: values for place, values in rows.items() if place not in going}),
+        added=MappingProxyType(released),
     )
 
 

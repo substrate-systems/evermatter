@@ -106,6 +106,8 @@ class Removal:
     changed: Mapping[Place, bytes] = field(default_factory=lambda: MappingProxyType({}))
     #: The new values of a row that stays, by column, such as the sum of a group that loses a face.
     rows: Mapping[Place, Mapping[str, object]] = field(default_factory=lambda: MappingProxyType({}))
+    #: Whole rows that only the new state has, each with an id that no row had, such as the release of a stored video.
+    added: Mapping[Place, Mapping[str, object]] = field(default_factory=lambda: MappingProxyType({}))
 
 
 class Code(StrEnum):
@@ -198,13 +200,16 @@ class Names:
         self.paths, self.texts, self.phrases = tuple(paths), tuple(texts), phrases
         self._phrases = [each for each in (phrases, Phrases(texts)) if each is not None and len(each)]
         forms: set[str] = set(map(_folded, texts))
+        #: A path with its ending is the same name as the one without it, which a lookup key and a link use.
+        self._plain: dict[str, str] = {}
         for path in self.paths:
             below = _below_managed_root(path)
             forms.add(_folded(below))
             bare, dot, _ = below.rpartition(".")
-            # A lookup key and a link leave out the ending. Without a folder the name alone could be any word.
+            # Without a folder the name alone could be any word.
             if dot and "/" in bare:
                 forms.add(_folded(bare) + "\x00")
+                self._plain[_folded(below)] = _folded(bare)
         #: A passage of this many bytes holds each name and each phrase whole, also where a program escaped it twice.
         self.reach = 12 * max(map(len, forms), default=0) + (_PHRASE_BYTES if self._phrases else 0)
         pattern = "|".join(
@@ -235,7 +240,7 @@ class Names:
         if not self.found_in(value):
             return frozenset()
         text = value.decode("utf-8", "ignore") if isinstance(value, bytes) else str(value)
-        found = set(self.matches(text))
+        found = {self._plain.get(name, name) for name in self.matches(text)}
         for at, phrases in enumerate(self._phrases):
             for each in readings(text):
                 if hit := phrases.find(each):
@@ -298,6 +303,9 @@ class _Source:
         #: The rows that stay with new values.
         self.renewed = {each: values for each, values in removal.rows.items()
                         if (each.tree, each.path) == (place.tree, place.path)}
+        #: The rows that only the new state has.
+        self.added = {each: values for each, values in removal.added.items()
+                      if (each.tree, each.path) == (place.tree, place.path)}
         self.virtual = {name for name, kind in kinds if kind == "virtual"}
         shadows = {name for name, kind in kinds if kind == "shadow"}
         #: Every table with its DDL, in the order in which it was made.
@@ -358,10 +366,11 @@ class _Source:
         )]
 
     def absent(self) -> list[Place]:
-        """The rows that should get new values and that are not among the rows that stay."""
-        return [each for each in self.renewed if each.table not in self.tables or self._conn.execute(
-            f"SELECT 1 FROM live.{_quoted(each.table)} WHERE {self.row_key(each.table)} = ? "
-            f"AND NOT {self.dropped(each.table)}", (each.row,)).fetchone() is None]
+        """The rows that should get new values and are not among the rows that stay, and new rows without a table."""
+        return [each for each in self.added if each.table not in self.tables] + [
+            each for each in self.renewed if each.table not in self.tables or self._conn.execute(
+                f"SELECT 1 FROM live.{_quoted(each.table)} WHERE {self.row_key(each.table)} = ? "
+                f"AND NOT {self.dropped(each.table)}", (each.row,)).fetchone() is None]
 
     def new_values(self) -> dict[str, dict[str, str]]:
         """The SQL of each column of `renewed`. The values stand in temporary tables, which are in memory, so the copy
@@ -470,6 +479,9 @@ def rows_to_write(
                    "frontmatter_json": frontmatter_json(body), "mtime_ns": None}
             values |= {name: value for name, value in new.items() if name in values}
         yield row, values
+    for row, added in removal.added.items():
+        if (row.tree, row.path) == (place.tree, place.path):
+            yield row, dict(added)
     if store:
         with closing(sqlite3.connect(at_rest(root / place.path), uri=True)) as live:
             for seq, (path, earlier) in _redactions(live, removal, key).items():
@@ -598,7 +610,7 @@ def _names_of(source: Folders, survey: _Survey, removal: Removal) -> Names:
         # Another page can live today at a path that the item once had, so that path would name the other page.
         texts |= earlier_paths(source, removal.pages, removal.names) - {
             file.place.path for file in survey.files if file.place.tree is Tree.VAULT}
-    paths = {name for name in texts if "/" in name and name.endswith(".md")}
+    paths = {name for name in texts if "/" in name}
     return Names(removal.pages | paths, texts - paths, removal.phrases)
 
 
@@ -791,7 +803,7 @@ def _check_listed(source: Folders, survey: _Survey, removal: Removal) -> None:
         with closing(sqlite3.connect(at_rest(store), uri=True)) as conn:
             pages -= _stored_paths(conn)
     databases = {file.place for file in survey.files if file.database}
-    missing |= {place for place in removal.going if place.table and Place(place.tree, place.path) not in databases}
+    missing |= {place for place in {*removal.going, *removal.added} if place.table and Place(place.tree, place.path) not in databases}
     survey.examined.block(Code.NOT_FOUND, *missing, *(Place(Tree.VAULT, page) for page in pages))
 
 
@@ -959,6 +971,10 @@ def _carry_database(file: _File, new: Path, removal: Removal) -> None:
         source = _Source(conn, file.place, removal, store=False)
         conn.execute("BEGIN")
         _fill(conn, source, source.tables, source.new_values())
+        for place, values in source.added.items():
+            conn.execute(
+                f"INSERT INTO main.{_quoted(place.table)}({', '.join(map(_quoted, values))}) "
+                f"VALUES ({', '.join('?' * len(values))})", tuple(values.values()))
         conn.execute("COMMIT")
         _finish_database(conn, file)
     _keep_file_facts(file, new)

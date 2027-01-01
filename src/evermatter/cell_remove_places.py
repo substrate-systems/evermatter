@@ -388,7 +388,11 @@ class _Search:
              if path in index.pages and not index.pages[path].trashed), None)
         #: A path that another page or file has now would name that one.
         logged = cell_remove_carry.earlier_paths(self.cell.folders, item.paths())
-        self.earlier = frozenset(path for path in {*item.earlier_paths, *logged} if path not in self.cell.sizes)
+        others = {plain(str(page.original)) for path, page in index.pages.items()
+                  if path not in self.ours and page.original is not None}
+        # An original that only the media store holds has no file here, and other state still names its path.
+        stored = {path for path in item.offloaded if plain(path) not in others}
+        self.earlier = frozenset(path for path in {*item.earlier_paths, *stored, *logged} if path not in self.cell.sizes)
         self.owned = {plain(path) for path in self.ours | self.earlier}
         self.phrases, self.unsearched = self._phrases()
         self.sizes: dict[int, set[str]] = {}

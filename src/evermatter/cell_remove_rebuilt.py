@@ -3,8 +3,9 @@
 A group of faces keeps the sum of its faces, and the sum of a group with one face is that face. So a group that loses a
 face of the item gets the sum of the faces that stay. A collection that is emptied loses its summary pages and the copy
 of its store in the vault, and the service makes both again from the new store at its first start. A save that goes is taken off
-the counts of saves. The values go to the
-new disk in the one insert of the carry, so an old sum is never written there.
+the counts of saves. The values go to the new disk in the one insert of the carry, so an old sum is never written there.
+A video or picture of the item that the media store holds is released, as the service does when it drops a reference, so
+that the collector of a later backup deletes it.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ Values = Mapping[Place, Mapping[str, object]]
 _STORE = Place(Tree.STATE, STORE_FILENAME)
 _INDEX = Place(Tree.STATE, reserved_paths.FACE_INDEX_PATH)
 _PEOPLE = Place(Tree.STATE, reserved_paths.FACE_PEOPLE_PATH)
+_MEDIA = Place(Tree.STATE, ".media-jobs.sqlite")
 _INTAKE = Place(Tree.STATE, ".write-intake.sqlite")
 #: The tables of the store of saves that hold counts and nothing else.
 # nosemgrep: ep-word-set -- table names that the schema of the store of saves fixes.
@@ -148,6 +150,27 @@ def save_counts(folders: Folders, gone: Collection[Place]) -> tuple[set[Place], 
             elif after[table][key] != values:
                 new[place] = {name: value for name, value in after[table][key].items() if value != values[name]}
     return going, new
+
+
+def released_media(
+    folders: Folders, pages: Collection[str], named: Collection[str],
+) -> tuple[set[Place], dict[Place, dict[str, object]]]:
+    """The protections that end with these files, and the new rows that release what the files have in the media store.
+    `named` holds the names there that the pages give. The collector keeps a name that something that stays refers to."""
+    gone, names = set(), set(named)
+    last, table = 0, "media_releases"
+    if (folders.state / _MEDIA.path).is_file():
+        for place, values in rows_that_stay(folders.state, _MEDIA, Removal(pages=frozenset())):
+            if place.table == "media_protections" and values["binary_rel"] in pages:
+                gone.add(place)
+                names.add(str(values["object"]))
+        with closing(sqlite3.connect(at_rest(folders.state / _MEDIA.path), uri=True)) as conn:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_sequence'").fetchone():
+                found = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (table,)).fetchone()
+                last = found[0] if found else 0
+    return gone, {
+        Place(Tree.STATE, _MEDIA.path, table, json.dumps([at])): {"id": at, "object": name}
+        for at, name in enumerate(sorted(names), last + 1)}
 
 
 def _by_key(conn: sqlite3.Connection, table: str) -> dict[int, dict[str, object]]:
