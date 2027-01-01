@@ -278,6 +278,8 @@ class _Local:
     coordinator: EmbeddedCoordinator
     vault_id: str
     replica_id: str
+    #: The vault that the settings named before this one was opened; it is named again once this one is closed.
+    configured_vault: str | None
 
 
 _LOCAL: _Local | None = None
@@ -364,7 +366,12 @@ def embed_local(vault_root: Path, *, operator: bool = False, create: bool = Fals
         # database closes. A command may end while that thread starts.
         atexit.register(coordinator.close)
         _EMBEDDED = coordinator
-        _LOCAL = _Local(database, coordinator, vault_id, os.environ["EVERMATTER_WRITER_LEASE_REPLICA_ID"])
+        configured = os.environ.get("EVERMATTER_VAULT_PATH")
+        _LOCAL = _Local(database, coordinator, vault_id, os.environ["EVERMATTER_WRITER_LEASE_REPLICA_ID"], configured)
+        if configured is None or Path(configured).expanduser().resolve() != Path(vault_root).resolve():
+            # `--vault` named another vault than the settings. The lease code asks for the configured one, and its folder
+            # layout would then count for this one too.
+            os.environ["EVERMATTER_VAULT_PATH"] = str(Path(vault_root).resolve())
         return True
 
 
@@ -374,7 +381,11 @@ def _end_local() -> None:
     with _LOCAL_LOCK:
         if _LOCAL is None:
             return
-        coordinator, _EMBEDDED, _LOCAL = _LOCAL.coordinator, None, None
+        coordinator, configured, _EMBEDDED, _LOCAL = _LOCAL.coordinator, _LOCAL.configured_vault, None, None
+        if configured is None:
+            os.environ.pop("EVERMATTER_VAULT_PATH", None)
+        else:
+            os.environ["EVERMATTER_VAULT_PATH"] = configured
         _forget_lease_authority()
         atexit.unregister(coordinator.close)
         coordinator.close()

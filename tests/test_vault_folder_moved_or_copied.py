@@ -308,6 +308,22 @@ def test_init_in_a_synced_folder_makes_a_vault_on_files_and_no_store(install):  
     assert any("tomato bed" in path.read_text() for path in install.vault.rglob("*.md"))
 
 
+def test_a_second_vault_is_made_while_the_settings_name_one_with_another_layout(install):  # noqa: F811
+    """Defect: the move looked for the new vault's pages in the folder that only the older vault has."""
+    _done(install.command("init", "--vault", str(install.vault), "--layout", "nested"))
+    install.save_by_command("copper kettle")
+    another = install.root / "another"
+
+    told = _done(install.command("init", "--vault", str(another)))
+
+    assert "file mode" not in told, told
+    assert json.loads(_done(install.command("store-mode", "status", "--vault", str(another))))["mode"] == "store"
+    _page(install, "copper kettle")
+    install.vault = another
+    install.save_by_command("green lamp")
+    _page(install, "green lamp")
+
+
 def test_a_vault_that_stays_on_files_works_under_a_configured_coordinator(install):  # noqa: F811
     """Defect: `init` left a lease database beside a vault on files, and the owner's own coordinator was then refused."""
     (install.vault / ".stfolder").mkdir(parents=True)
