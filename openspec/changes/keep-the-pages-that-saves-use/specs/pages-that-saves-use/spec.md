@@ -72,17 +72,23 @@ A save that needs `index.md`, `log.md` or `Sources/index.md` and finds it missin
 
 ### Requirement: Nothing is built in a folder that lost its content
 
-On file storage, a save SHALL build a missing listing or list of projects only while the folder holds the shipped file that marks a vault. Otherwise, when the folder holds no page or the save needs the list, it SHALL be refused with `VAULT_NOT_CONNECTED`, write nothing there and say that the folder looks empty or not connected, and its input SHALL be kept.
+On file storage, a save SHALL build a missing page only while the folder holds the shipped file that marks a vault and one of the vault's own pages: a listing or the list of projects. Otherwise, a save that needs the page, and any save in a folder without pages, SHALL be refused with `VAULT_NOT_CONNECTED`, write nothing there and keep its input. Settings files and a system's own files SHALL NOT count as pages.
 
 #### Scenario: The drive goes away while the service runs
 
 - **WHEN** the vault's content is gone and only an empty `Knowledge Base` folder is left, and a client calls `save_source`
-- **THEN** the save is refused with `VAULT_NOT_CONNECTED` and the folder stays empty
+- **THEN** the save is refused with `VAULT_NOT_CONNECTED`, and the reply says that the folder looks empty or not connected
+- **AND** the folder stays empty
 - **AND** a redeem of the kept save saves it once the content is back
+
+#### Scenario: Only the shipped files are there
+
+- **WHEN** the folder holds the shipped files and an empty `Knowledge Base` folder, and a client calls `save_source`
+- **THEN** the save is refused with `VAULT_NOT_CONNECTED` and no listing is built
 
 ### Requirement: A save that can do without a listing goes on
 
-In a folder that holds pages but not the shipped file that marks a vault, a save that does not need the missing listing SHALL go on, SHALL NOT build it, and SHALL say that it has no entry on it. A change of the settings in `_Schema/` SHALL go on in a folder without pages too.
+In a folder that holds pages but that is not known to be the whole vault, a save that does not need the missing listing SHALL go on, SHALL NOT build it, and SHALL say that it has no entry on it. A change of the vocabulary in `_Schema/` SHALL go on in a folder without pages too, and SHALL NOT make a later save go on there.
 
 #### Scenario: A sync has brought some pages
 

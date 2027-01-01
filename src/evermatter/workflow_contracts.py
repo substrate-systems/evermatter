@@ -598,7 +598,7 @@ def save_contract(
         expected_hash=expected_hash,
     )
     try:
-        log_plan = needed_pages.plan_settings_log(lambda: plan_log_writes(
+        log_plan = plan_log_writes(
             Path(vault_root),
             date_iso=date.today().isoformat(),
             op="schema_memory",
@@ -612,7 +612,9 @@ def save_contract(
             ),
             operation_token="workflow-contract:"
             + hashlib.sha256(content.encode("utf-8")).hexdigest(),
-        ))
+        )
+        if log_plan.warning is not None and not log_plan.writes:
+            raise WorkflowContractError("WORKFLOW_CONTRACT_AUDIT_UNAVAILABLE")
         batch_atomic_write(
             [
                 PlannedWrite(path=path, content=content, create_only=name is None, guard=guard),
@@ -620,6 +622,8 @@ def save_contract(
             ],
             vault_root=Path(vault_root),
         )
+    except needed_pages.VaultNotConnected as error:
+        raise WorkflowContractError("WORKFLOW_CONTRACT_AUDIT_UNAVAILABLE", error.reason) from error
     except PathGuardError as error:
         raise WorkflowContractError("WORKFLOW_CONTRACT_INVALID", "contract write was refused") from error
     return {

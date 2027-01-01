@@ -12,7 +12,7 @@ Evermatter's own operations read and write a few pages of the vault: its lists (
 - **A collection still goes as a whole.** On file storage, a delete of the collection's folder takes its `_collection.md` along, and one recovery brings both back.
 - **A missing list is built again, and the save goes on.** The save writes the page in its own batch. It starts from the newest copy in Evermatter's trash, else from the page of a new vault, and the reply says which. It also says what is not on the page, and that another app's or the computer's trash may still hold a page that was removed there.
 - **A missing list of projects comes back the same way.** Without a copy in Evermatter's trash, the save starts a new list and the reply says so.
-- **Nothing is built in a folder that lost its content.** An unmounted drive or an unfinished sync leaves an empty folder at the vault's path. On file storage a save that finds a list missing builds it only when the folder still holds the shipped `SKILL.md` that marks a vault. Otherwise nothing is built. In a folder without any page, and for a save that cannot do without the list, the save is refused with `VAULT_NOT_CONNECTED`; a sentence says that the folder looks empty or not connected, and the text is kept outside the vault. In a folder that has pages, as while a sync runs, a save that can do without the list goes on as before, and the reply says that it has no entry there.
+- **Nothing is built in a folder that lost its content.** An unmounted drive or an unfinished sync leaves a folder at the vault's path that is empty or holds only the shipped files. On file storage a save that finds a list missing builds it only when the folder holds the shipped `SKILL.md` that marks a vault and at least one of the vault's own pages (another list, or the list of projects). Otherwise nothing is built. In a folder without any page, and for a save that cannot do without the list, the save is refused with `VAULT_NOT_CONNECTED`; a sentence says that the folder looks empty or not connected and what to do, and the text is kept outside the vault. Settings files and a system's own files do not count as pages. In a folder that has pages, as while a sync runs, a save that can do without the list goes on as before, and the reply says that it has no entry there.
 - **A start puts missing shipped files back**, only when this machine's state record names the folder and at least one of the vault's own pages (a list or the list of projects) is in it, and writes a line to the log.
 - **`evermatter init --force` keeps the owner's files in `_Schema/`** and adds the ones that are missing.
 - **An unexpected error before a save's commit keeps the text.** The reply is `SAVE_FAILED`, it says that nothing was saved, and the kept save can be redeemed. One plain sentence for the person says where the text is, and the next step for the agent reads it again.
@@ -22,7 +22,9 @@ Evermatter's own operations read and write a few pages of the vault: its lists (
 
 A person who wants to remove or rename one of these pages through an app gets one refused call and does it by hand. Nothing that was stored is at risk from the refusal.
 
-When the shipped `SKILL.md` and a list that `save_source` needs were both removed by hand, `save_source` is refused until a start has put the shipped files back, for which one other list has to be there.
+When the shipped `SKILL.md` and a list that `save_source` needs were both removed by hand, `save_source` is refused until a start has put the shipped files back, for which one other list has to be there. The refusal names the restart.
+
+A sync that has brought `SKILL.md` and one list, but not yet the others, looks like a vault that lost a page. A save then builds the missing list, and the sync meets two versions of it. The reply says that the list was built again; nothing on the disk tells the two cases apart.
 
 A new list of projects names each new project's folder after its key. Notes that are saved before the owner puts the old list back can land in a folder with another name than before.
 
@@ -31,7 +33,7 @@ A new list of projects names each new project's folder after its key. Notes that
 - **The `Notes` and `Entities` listings are not built again by a save.** No save needs them. A delete or move of the page itself is refused; a delete of the whole folder takes the listing along, and a recovery brings it back.
 - **A missing `_collection.md` is not built again.** It holds the owner's own fields, which nothing else records.
 - **Operations that need a collection's whole history still refuse without `log.md`**: a revision or a new baseline of a collection, and a filing of structured files. A new log would not hold that history.
-- **A change of the settings in `_Schema/` still goes on in a folder without any page.** It builds no `log.md` there, and the reply says that the change has no entry in it.
+- **A change of the vocabulary in `_Schema/` still goes on in a folder without any page.** It builds no `log.md` there, the reply says that the change has no entry in it, and the next save is still refused. A workflow contract is still refused there, because it needs its entry.
 - **The single store keeps its present answer to a page that is removed by hand**: the store holds the page, so saves go on. When its whole folder lost its content, it keeps its own refusal and the text.
 
 ## Impact

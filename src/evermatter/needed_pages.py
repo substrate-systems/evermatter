@@ -31,7 +31,8 @@ _MANIFEST = (
 _FOLDER = "This folder holds pages that Evermatter needs, so it cannot be deleted. Delete the other pages in it instead."
 _NOT_CONNECTED = (
     "The vault's folder looks empty or not connected, so Evermatter saves nothing in it. "
-    "Connect its drive or let its sync finish, then save again."
+    "Connect its drive or let its sync finish, then save again. "
+    "If its pages were removed by hand, put them back or restart Evermatter first."
 )
 #: Evermatter lists only its own trash; a page removed in a file manager or in Obsidian lies in another one.
 OTHER_TRASH = (
@@ -96,7 +97,8 @@ def _shipped_files(vault_root: Path) -> set[str]:
 def own_page_is_here(vault_root: Path) -> bool:
     """Whether the folder holds one of the vault's own pages that saves use: a list, or the list of projects.
 
-    Shipped files are the same in every vault, so they do not count.
+    Only these prove that the vault's content is there. Shipped files are the same in every vault, and a sync can
+    bring them first or leave them behind, so they do not count.
     """
     return any((vault_root / rel).is_file() for rel in (*_listings(), _project_list(vault_root)))
 
@@ -139,26 +141,33 @@ def plan_settings_log(plan: Callable[[], LogWritePlan]) -> LogWritePlan:
 
 
 def _holds_a_page(vault_root: Path) -> bool:
-    """Whether any file is in the managed root, besides hidden ones, which another app writes again by itself."""
-    from .vault import kb_root
+    """Whether any page is in the managed root.
+
+    Hidden files and a system's own files do not count, because another app writes them again by itself. Neither do the
+    settings folder's, because a change of the settings can be saved in a folder without pages.
+    """
+    from .vault import SCHEMA_OVERLAY_DIRNAME, kb_root
 
     root = kb_root(vault_root)
     return any(
-        path.is_file() and not any(part.startswith(".") for part in path.relative_to(root).parts)
-        for path in root.rglob("*")
+        not any(part.startswith(".") or part == SCHEMA_OVERLAY_DIRNAME for part in path.relative_to(root).parts)
+        for path in root.rglob("*.md")
     )
 
 
 def require_vault_here(vault_root: Path) -> None:
     """Raise `VaultNotConnected` unless the rest of the vault is there, before a missing page is built again.
 
-    An unmounted drive or an unfinished sync leaves an empty folder at the vault's path. A page built there would
-    start a second vault beside the real one. In the single store the store holds the pages, so it decides.
+    An unmounted drive or an unfinished sync leaves an empty folder at the vault's path, or one with the shipped files
+    alone. A page built there would start a second vault beside the real one. So the folder has to pass as a vault and
+    hold one of the vault's own pages. In the single store the store holds the pages, so it decides.
     """
     from . import vault
     from .vault_store import mode
 
-    if not vault._is_vault(vault_root) and not mode.store_mode_active(vault_root):
+    if mode.store_mode_active(vault_root):
+        return
+    if not vault._is_vault(vault_root) or not own_page_is_here(vault_root):
         raise VaultNotConnected(VAULT_NOT_CONNECTED, _NOT_CONNECTED)
 
 

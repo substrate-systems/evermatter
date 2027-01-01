@@ -9,7 +9,7 @@
 - [x] 2.1 The writers read a listing through `needed_pages.read_listing`, and their replies carry its warning.
 - [x] 2.2 The list of projects comes back from the trash, or starts again with a warning.
 - [x] 2.3 A save builds nothing in a folder that lost its content, and answers `VAULT_NOT_CONNECTED`.
-- [x] 2.4 The writers that kept an audit entry in silence pass the warning on.
+- [x] 2.4 Each writer that keeps an audit entry passes the warning on.
 - [x] 2.5 `COLLECTION_NOT_FOUND` names the way back.
 
 ## 3. Starts and set-up

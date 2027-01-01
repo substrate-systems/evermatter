@@ -491,6 +491,45 @@ def test_a_save_writes_nothing_in_a_folder_that_lost_its_content_and_keeps_the_t
     assert list((new_vault / KB / "Sources").rglob("*harbour-first.md"))
 
 
+@pytest.mark.parametrize("stray", ["desktop.ini", "_Schema/contracts/workflow/Software Delivery.md", ".exomem"])
+def test_files_that_prove_no_content_open_no_emptied_folder(new_vault, monkeypatch, stray):
+    """A system's own file, a settings file and the shipped files can all be there while the vault's pages are not."""
+    mcp = _mcp(monkeypatch)
+    away = _disconnect(new_vault, ("Knowledge Base",))
+    if stray == ".exomem":
+        shutil.copytree(away / stray, new_vault / stray)
+    else:
+        (new_vault / KB / stray).parent.mkdir(parents=True, exist_ok=True)
+        (new_vault / KB / stray).write_text("Left behind.\n", encoding="utf-8")
+    before = sorted(new_vault.rglob("*"))
+    keyed = {**_call_of("create_note", "Keyed"), "projects": ["tide-works"]}
+
+    codes = {"save_source": _code(_save_source(mcp, "Harbour first")), "keyed": _code(_mcp_call(mcp, "create_note", keyed))}
+    codes |= {name: _code(_mcp_call(mcp, name, _call_of(name, "Gone"))) for name in ("create_note", "save_evidence")}
+
+    assert set(codes.values()) == {"VAULT_NOT_CONNECTED"}, codes
+    assert sorted(new_vault.rglob("*")) == before
+
+
+def test_a_settings_change_in_an_emptied_folder_opens_it_for_no_save(new_vault, monkeypatch):
+    """A workflow contract needs its log entry, so it is refused. A vocabulary change goes on, and the next save does not."""
+    from test_workflow_contracts import _proposal
+
+    from evermatter import semantic_language_registry, workflow_contracts
+
+    mcp = _mcp(monkeypatch)
+    _disconnect(new_vault, ("Knowledge Base",))
+
+    with pytest.raises(workflow_contracts.WorkflowContractError, match="AUDIT_UNAVAILABLE: The vault's folder looks empty"):
+        workflow_contracts.save_contract(new_vault, workflow_contracts.parse_proposal(_proposal()), why="reviewed")
+    assert [path for path in new_vault.rglob("*") if path.is_file()] == []
+    semantic_language_registry.save_registry(new_vault, {
+        "schema_version": 1, "categories": {"config": {"description": "Configuration facts"}}, "kinds": {}})
+
+    assert _code(_mcp_call(mcp, "create_note", _call_of("create_note", "Gone"))) == "VAULT_NOT_CONNECTED"
+    assert not (new_vault / KB / "log.md").exists()
+
+
 def test_a_save_into_a_folder_with_pages_but_no_vault_mark_builds_no_list(new_vault, monkeypatch):
     """A sync that has brought some pages: a save that can do without the lists goes on, as before; none is built."""
     mcp = _mcp(monkeypatch)
