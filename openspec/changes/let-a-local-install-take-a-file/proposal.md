@@ -21,11 +21,11 @@ Three parts, each released on its own:
 
 ## Known limit
 
-On a computer that several people use, another user can see the ticket in the list of running commands while a send runs. With it they can put a wrong file in place of the right one and learn where it was stored. They can read no other page. A local install has no upload today, so this is new there. The document on local installs says so.
+On a computer that several people use, another user can see the ticket in the list of running commands while a send runs. With it they can put a wrong file in place of the right one and learn where it was stored. They can read no page, and when the file they send is already stored, the answer names the title and place of that page. A local install has no upload today, so this is new there. The document on local installs says so.
 
 ## Non-goals
 
-- A file above one request. Files in parts need a login that outlives the process, and neither local caller has one. The server names the limit, as it does today.
+- A file above one request. Files in parts need a login that outlives the process, and neither local caller has one. The limit is 100 MiB, so a long recording does not fit. The refusal names the limit and speaks of no parts. A later change may raise it: the limit is that of a proxy, and a local address has none.
 - `upload_files` and imports over stdio. They hand out a file to use later, and a stdio server can end before that.
 - A server in a container or on another machine whose loopback address the sender cannot reach. The reply says that the file is not kept.
 - A sign-in for local installs.

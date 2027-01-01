@@ -112,7 +112,7 @@ A save with `upload` SHALL issue the upload where the call is a proven stdio req
 #### Scenario: A file above one request
 
 - **WHEN** the file is larger than one request
-- **THEN** it is refused with the limit, and no session for parts is opened
+- **THEN** it is refused, the message names the limit of one request and no parts, and no session for parts is opened
 
 #### Scenario: The service key was changed
 
@@ -126,7 +126,7 @@ A save with `upload` SHALL issue the upload where the call is a proven stdio req
 
 ### Requirement: A stdio server takes bytes at a loopback address while an upload is open
 
-While an upload of a stdio server is open, the server SHALL listen on `127.0.0.1` at a port that the system picks, and the upload SHALL name that address. An upload is open until its send has its answer or it has ended unused, and one with a page also until the page has read the outcome, at most 60 minutes. Without an open upload, a stdio server SHALL listen on no port.
+While an upload of a stdio server is open, the server SHALL listen on `127.0.0.1` at a port that the system picks, and the upload SHALL name that address. An upload is open until its send has its answer or it has ended unused, and one whose file came from its page also until that page has read the outcome, at most ten minutes after the send. Without an open upload, a stdio server SHALL listen on no port.
 
 #### Scenario: A PDF over stdio
 
@@ -146,23 +146,32 @@ While an upload of a stdio server is open, the server SHALL listen on `127.0.0.1
 
 ### Requirement: A stdio send keeps no file for later
 
-A stdio server SHALL answer a send when the save has an outcome, and SHALL NOT promise to save the file later. When it is proven that nothing was written, the server SHALL delete the bytes, say that the file is not saved, and leave the ticket usable until its time or its sends end. When the outcome is not known, it SHALL say so and point to the status of the upload, and the ticket SHALL stay used. A server whose process cannot commit to the vault SHALL refuse the save before it issues a ticket.
+A stdio server SHALL answer a send when the save has an outcome, and SHALL NOT promise to save the file later. When it is proven that nothing was written, the server SHALL delete the bytes, say that the file is not saved, and leave the ticket usable until its time or its sends end. A server whose process cannot commit to the vault SHALL refuse the save before it issues a ticket.
 
 #### Scenario: The store stays busy
 
 - **WHEN** a file arrives over stdio and the store does not become free in time
 - **THEN** the answer says that the file is not saved and to send it again, and no copy stays on disk
 
-#### Scenario: The outcome of the save is not known
-
-- **WHEN** the save may have been written and this cannot be proven
-- **THEN** the answer says that it is not known yet and names the status to read, and does not ask for a second send
-
 #### Scenario: Another server holds the vault
 
 - **GIVEN** a stdio server on a vault whose store another process runs
 - **WHEN** the assistant calls a save with `upload`
 - **THEN** it is refused, and no ticket is issued
+
+### Requirement: An outcome that is not known is told as such
+
+When a stdio server cannot prove whether a save was written, its answer SHALL say so and point to the status of the upload. The ticket SHALL stay used, and the file SHALL be held until the outcome is known, at most one hour.
+
+#### Scenario: The outcome of the save is not known
+
+- **WHEN** the save may have been written and this cannot be proven
+- **THEN** the answer says that it is not known yet and names the status to read, and does not ask for a second send
+
+#### Scenario: It turns out that nothing was written
+
+- **WHEN** the assistant reads the status within the hour
+- **THEN** the status says that the file is not saved, and the save called again with its handle stores it
 
 ### Requirement: The loopback listener answers only its own senders
 

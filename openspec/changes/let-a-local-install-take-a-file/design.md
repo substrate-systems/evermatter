@@ -35,11 +35,11 @@ When the store stays busy, the file is held for one hour and the reply gives its
 
 ### D2a. Neither server takes a file in parts
 
-A session for parts outlives its ticket, keeps its bytes until it expires, and is resumed by whichever server looks next. On a stdio server nobody would do that, and a service key may not. A picture or a document fits one request. So a larger file gets the refusal that names the limit, before a ticket is issued where the size is known, and at the send otherwise.
+A session for parts outlives its ticket, keeps its bytes until it expires, and is resumed by whichever server looks next. On a stdio server nobody would do that, and a service key may not. A picture or a document fits one request. So a larger file gets, at the send, a refusal that names the limit of one request. The reply that issues the ticket gives the same limit in `max_bytes`. Neither speaks of parts, which today's texts do.
 
 ### D3. The stdio server listens while an upload is open
 
-The first upload starts a listener in the serving process, on `127.0.0.1` and a port that the system picks. An upload is open until its send has its answer or its ticket has ended. With part 3, one whose page was given to the person also stays open until that page has read the outcome, at most 60 minutes. When none is open, the port is closed. Without an upload, a stdio server opens no port.
+The first upload starts a listener in the serving process, on `127.0.0.1` and a port that the system picks. An upload is open until its send has its answer or its ticket has ended. With part 3, a file that came from the page keeps its upload open until that page has read the outcome, at most ten minutes after the send. A file that came with the ticket does not, because then no page waits. When none is open, the port is closed. Without an upload, a stdio server opens no port.
 
 The listener binds its socket itself and serves it on its own thread with its own event loop. So it neither waits for the loop that answers the tools nor slows it. It writes nothing to standard output, which carries the protocol, and installs no signal handler.
 
@@ -61,9 +61,9 @@ A stdio server can end with its client at any moment, and nobody would retry a w
 | --- | --- | --- | --- |
 | Saved | the page | stored | used |
 | Nothing was written, such as a busy store | not saved, send it again | deleted | usable until its time or its five sends end |
-| Not known | not known yet; read `uploads.status` before another send | deleted once the outcome is known, or with the upload | used |
+| Not known | not known yet; read `uploads.status` before another send | held for the hour that a hold lasts | used |
 
-"Not known" is never told as a failure: a second send of a file that was stored would make a second copy. The promise to keep trying never appears over stdio. Two places keep a file for later today, the admission of an arrived file (`admit_arrival`) and the exit that keeps a refused save (`write_intake_kept.keep_exit`). Neither may run for such an upload.
+Once the outcome is known, the status says that the file is saved, or that it is not and that the save is called again with the handle. "Not known" is never told as a failure: a second send of a file that was stored would make a second copy. The promise to keep trying never appears over stdio. Two places keep a file for later today, the admission of an arrived file (`admit_arrival`) and the exit that keeps a refused save (`write_intake_kept.keep_exit`). Neither may run for such an upload.
 
 For the same reason a server that cannot commit refuses the save before it issues a ticket. Today a call that only issues a ticket skips that check, so a stdio server beside the service that holds the vault would take the bytes and only then refuse.
 
@@ -77,7 +77,7 @@ The ticket stays usable after a send that never arrived. When the page does not 
 
 - **Another program** can connect to the port. Without a token of 256 random bits it gets the static page or a refusal.
 - **Another user of a shared computer** can, on some systems, read the ticket in the list of running commands while the send runs. With it they can add the one file that it is for, and the answer tells them the title and the place of the stored page. The local installs have no upload today, so this is new there. The assistant's own send then finds the ticket used. The text tells it to compare the size and digest in `uploads.status` with its file, and to tell the person when they differ.
-- **A port that was closed can be taken by another program.** A send that is started after that would hand it the file. The address is used for minutes, or for up to an hour while a page is open, only the sender knows it, and a program of the same user can read the file already. Accepted, and named in the document on local installs.
+- **A port that was closed can be taken by another program.** A send that is started after that would hand it the file. The address is used for minutes, or for up to an hour while the person has an unused page link, only the sender knows it, and a program of the same user can read the file already. Accepted, and named in the document on local installs.
 
 ### D7. How long
 
@@ -92,4 +92,4 @@ A ticket keeps its 15 minutes and a page link its 60, and the port is open no lo
 
 ## Order and undo
 
-Part 1, then part 2, then part 3 once `take-a-file-by-link` serves its personal page. The server cannot see whether a client has a shell. So from part 1 on, the step for a client without one leaves out `upload_files` in a local reply, because that call is refused there. It says that the file is not kept and that the person can add it on a server with a sign-in. Part 3 puts the page's link in its place. Undo of each part is a revert. No stored data changes form, and an open ticket ends within its time.
+Part 1, then part 2, then part 3 once `take-a-file-by-link` serves its personal page. Part 1 is released after `name-a-way-on-without-the-skill` is archived: that change makes each personal server name the page of an upload, and this one adds the exception for a local install. The server cannot see whether a client has a shell. So from part 1 on, the step for a client without one leaves out `upload_files` in a local reply, because that call is refused there. It says that the file is not kept and that the person can add it on a server with a sign-in. Part 3 puts the page's link in its place. Undo of each part is a revert. No stored data changes form, and an open ticket ends within its time.
