@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import fields, replace
 
 import pytest
+from record_fixtures import init_vault_without_lists
 from test_collection_store_legacy_import import CONTEXT, _capture, _items
 from test_collection_store_migration import call, start_service
 from test_collection_store_s1_gate import _until
@@ -20,7 +21,6 @@ from evermatter import structured_collections as collections
 from evermatter.collection_store import capability, legacy_import, legacy_originals
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance.principal import owner_principal, request_scope
-from evermatter.init import init_vault
 from evermatter.vault_store import default_migration
 
 PLAN = manifest_path("planning")
@@ -36,7 +36,7 @@ def plan(vault_root, monkeypatch):
 
     Its views publish, but edit-back is off, so nothing stamps the imported item pages.
     """
-    init_vault(vault_root)
+    init_vault_without_lists(vault_root)
     path = vault_root / PLAN
     path.parent.mkdir(parents=True)
     path.write_text(manifest_text("planning"))

@@ -26,6 +26,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from membench.starting_list import remove_starting_list
+
 from epistemic.corpora.context_activation import (
     FixtureError,
     _compiled_note,
@@ -193,6 +195,7 @@ def _build_in_process(root: Path) -> dict[str, str]:
 
     root = Path(root)
     init_vault(root, vault_layout="nested")
+    remove_starting_list(root)
     key_to_path: dict[str, str] = {}
     for index, note in enumerate((*TARGET_NOTES, *background_notes())):
         key_to_path[note.key] = _compiled_note(

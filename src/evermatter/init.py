@@ -559,6 +559,13 @@ def init_vault(
         if refreshed != current:
             entity_index.write_text(refreshed, encoding="utf-8")
 
+    if fresh_vault:
+        from . import planning
+
+        first_list = planning.write_first_collection(vault_root)
+        if first_list is not None:
+            created.append(first_list.relative_to(vault_root).as_posix())
+
     from .activation_manifest import ensure_manifest, manifest_path
 
     activation_path = manifest_path(vault_root)

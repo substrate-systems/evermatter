@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
+from membench.starting_list import remove_starting_list
 
 from evermatter import memory_refs
 from evermatter.env_compat import SETTING_PREFIXES
@@ -418,6 +419,7 @@ def build_world_in_process(root: Path, spec: PreCapture) -> dict[str, str]:
 
     root = Path(root)
     init_vault(root, vault_layout="nested")
+    remove_starting_list(root)
     key_to_path: dict[str, str] = {}
     if spec.types:
         proposal = {

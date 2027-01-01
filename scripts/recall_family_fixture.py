@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import json
+import shutil
 import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
@@ -50,6 +51,8 @@ def prepare_store(root: Path, profile: dict, stack: ExitStack) -> Callable[[Path
 
     with principal.library_scope():
         init_vault(root, vault_layout=Layout.NESTED)
+        # The fixture declares its one collection, so the plan list that a new vault starts with goes.
+        shutil.rmtree(root / "Knowledge Base" / "Planning", ignore_errors=True)
         records.create_collection(root, fixture.COLLECTION_PATH, fixture.COLLECTION_MANIFEST,
                                   why="Prepare the reference search.")
         stop_writer()

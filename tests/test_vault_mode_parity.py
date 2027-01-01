@@ -143,7 +143,7 @@ def pair(tmp_path, monkeypatch, capsys):
             assert mode.state(roots[1]) == mode.STORE_MODE
             assert json.loads(report.out)["data"]["vault_store"]["collection_store"][
                 "collections_migrated"
-            ] == int(collection) + sum(name.endswith("/_collection.md") for name in files), report
+            ] == 1 + int(collection) + sum(name.endswith("/_collection.md") for name in files), report  # and its first list
             return original, roots
 
         try:

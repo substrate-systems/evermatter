@@ -927,6 +927,10 @@ item_schema:
       type: string
     parent:
       type: string
+    window_start:
+      type: date
+    window_end:
+      type: date
     owner:
       type: string
     deferred_until:
