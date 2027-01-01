@@ -34,6 +34,8 @@ const ACTION: &str = "set_fields";
 const COMMAND: &str = "edit_memory";
 const OPERATION: &str = "edit";
 const LOGGED: &str = "set_frontmatter_field";
+/// The field that says whether a page is current.
+const STATUS: &str = "status";
 
 /// The public tool's arguments (`public_tools.EditNote`). A field that this engine does not know gives the call back.
 #[derive(Deserialize)]
@@ -77,6 +79,9 @@ fn read(args: &Json, rules: &Rules, kept: &BTreeSet<String>) -> Result<Call, Ref
     for text in value.texts().iter().chain([&field, &wire.why]) {
         require(is_told(text, rules), ArgsUnported)?;
     }
+    // Python reads a status in another spelling as the one that it means (`note_types.meant_status`).
+    let is_read = field == STATUS && !matches!(&value, Value::Text(text) if rules.is_status(text));
+    require(!is_read, ArgsUnported)?;
     let review = wire.review.map(Previewed::read).transpose()?;
     Ok(Call { note: wire.note, why: wire.why, field, value, reason: reason(wire.unlinked_reason)?, review })
 }
