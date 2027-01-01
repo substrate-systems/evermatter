@@ -1396,7 +1396,7 @@ def _written_key(vault_root: Path, attempt: Attempt,
             if custody.binding is not None:
                 try:
                     resolved, guard = write_intake_guard.bound_recorded(
-                        vault_root, custody, leaf, dead_claim=attempt.claim_key is not None,
+                        vault_root, custody, leaf, stated_only=attempt.claim_key is not None,
                     )
                 except request_budget.ReadBudgetExhausted:
                     raise

@@ -9,6 +9,9 @@ one read of its row finds (`recorded`). Its redeem resolves the merged call's ro
 - Where the keep could not read the row, the redeem reads its target key then, and holds the
   edit to the version that the call states: the one the kept call stated, else the row id that
   the agent filled in. The leaf's guard checks it inside the commit.
+- Where the keep could not read another kind of target, such as a page, the redeem reads it then and
+  holds the edit only to a version that the kept call stated (`bound_recorded`). A version found now
+  proves nothing, because the target can have changed after the keep.
 - On another row it is a new edit of that row, and the kept row stays.
 - A row that changed since it was kept, or whose version neither the keep nor the merged call
   states, gets its current values instead of a write (`changed`).
@@ -148,7 +151,7 @@ def changed(vault_root: Any, kept: Kept, current: Current | None, *, unverified:
     with that id states another version, which is refused the same way. The current values ride
     with the kept reference, where every surface's reply carries them.
     """
-    from . import write_intake_carried, write_intake_kept
+    from . import write_intake_carried, write_intake_kept, write_intake_settle
     from .governance.egress import postfilter_error
 
     values = current.values if current is not None else {}
@@ -177,14 +180,19 @@ def changed(vault_root: Any, kept: Kept, current: Current | None, *, unverified:
     # A later save supersedes an open row by the target that its keep recorded, once: a row kept with no
     # target, or one already superseded, is replaced by no new edit. A row leaves only with its whole change
     # (`write_intake_carried`), and a new edit in another place is another change.
+    # A row that a new edit can leave open says how it closes instead; a superseded one is not listed.
     replaceable = kept.target is not None and None not in kept.target and not kept.superseded
     placed = replaceable and write_intake_carried.finds_its_place(kept.original)
     # A Cloud cell takes no dismissal until its gateway can confirm one.
-    ends = ": dismiss it then" if write_intake_kept.person_parts_on() else ""
-    error.kept_fate = (  # type: ignore[attr-defined]
-        "This save stays kept; its reference is in `kept`."
-        + (" A new edit that makes the same change for the same reason replaces it." if replaceable else "")
-        + (f" A new edit in another place leaves this one listed{ends}." if placed else ""))
+    dismissible = write_intake_kept.person_parts_on()
+    fate = ["This save stays kept; its reference is in `kept`."]
+    if replaceable:
+        fate.append("A new edit that makes the same change for the same reason replaces it.")
+    elif not kept.superseded:
+        fate.append(write_intake_settle.left_open(kept.ref, dismissible=dismissible))
+    if placed:
+        fate.append(f"A new edit in another place leaves this one listed{': dismiss it then' if dismissible else ''}.")
+    error.kept_fate = " ".join(fate)  # type: ignore[attr-defined]
     error.kept_diagnostics = {  # type: ignore[attr-defined]
         "kept_state": "kept", "attempts": kept.attempts,
     }
@@ -273,24 +281,34 @@ def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
 
 
 def bound_recorded(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
-                   *, dead_claim: bool) -> tuple[tuple[str, str] | None, dict[str, Any] | None]:
-    """Record explicit values and the snapshot used by the binder when the call named no version."""
+                   *, stated_only: bool) -> tuple[tuple[str, str] | None, dict[str, Any] | None]:
+    """The target of a call and its guard values: the ones that the call states, else the snapshot that the binder used.
+
+    `stated_only` leaves the snapshot out, for a read made after the target can have changed.
+    """
     from . import write_intake_bound_target
 
     target = write_intake_bound_target.resolve(vault_root, custody, leaf)
     if target is None:
         return None, None
     observed = write_intake_bound_target.seen_hash(vault_root, target.key[0])
-    known_hash = observed or (None if dead_claim else target.content_hash)
+    known_hash = observed or (None if stated_only else target.content_hash)
     guards = {}
     for spec in custody.guard:
         value = operation_entries._value_at(leaf, spec.path)  # noqa: SLF001
         if spec.reading == "checked":
             value = known_hash
         elif spec.reading == "content_hash":
-            if value is None or page_ids.is_page_id(value):
-                value = known_hash if value is None or known_hash and page_ids.guard_matches(value, known_hash) else None
-        elif value is None and _name(spec) == "expected_fingerprint" and target.unit is not None and not dead_claim:
+            if value is None:
+                value = known_hash
+            elif page_ids.is_page_id(value):
+                # The id states a version itself, so any later read of the page can prove it.
+                read = known_hash or target.content_hash
+                value = read if read and page_ids.guard_matches(value, read) else None
+        elif value is None and _name(spec) == "expected_fingerprint" and target.unit is not None and (
+            # A page with the stated hash still holds the unit that the call meant.
+            not stated_only or target.content_hash is not None and guards.get("expected_hash") == target.content_hash
+        ):
             value = target.unit.fingerprint
         if value is not None:
             guards[_name(spec)] = value
@@ -315,7 +333,6 @@ def _hold_bound(vault_root: Any, custody: operation_entries.Custody, leaf: Mappi
     """Compare a resolved target and hold the original values through the writer's guards."""
     from . import cli_ops, observe_memory, write_intake_bound_target
 
-    guards = kept.guard or {}
     try:
         target = write_intake_bound_target.resolve(vault_root, custody, leaf)
     except Exception as error:  # noqa: BLE001 - a failed read gives no authority or version for dispatch
@@ -326,14 +343,15 @@ def _hold_bound(vault_root: Any, custody: operation_entries.Custody, leaf: Mappi
             # The page still holds no such statement, so the refusal offers the same redeem with another one.
             raise error.leaf_error() from error
         raise changed(vault_root, kept, None, unverified=True) from None
-    if target is None or kept.target is None or None in kept.target or not guards:
+    kept_target, guards = _bound_as_kept(vault_root, custody, kept)
+    if target is None or kept_target is None or not guards:
         raise changed(vault_root, kept, _bound_current(target, kept.original), unverified=True)
     if any((spec.required or spec.reading in ("checked", "content_hash")) and _name(spec) not in guards
            for spec in custody.guard):
         raise changed(vault_root, kept, _bound_current(target, kept.original), unverified=True)
     # A save whose statement was not on its page (`page_recorded`) is corrected by the redeem that names one there.
     corrected = custody.binding == "observation" and kept.target == (target.key[0], "") and target.unit is not None
-    if target.key != kept.target and not corrected:
+    if target.key != kept_target and not corrected:
         if custody.target_values(leaf) == custody.target_values(kept.original):
             raise changed(vault_root, kept, None)
         return Held(target.leaf, False)
@@ -352,6 +370,20 @@ def _page_stands(vault_root: Any, leaf: Mapping[str, Any], kept: Kept) -> bool:
 
     page = write_intake_bound_target.named_page(vault_root, leaf.get("path"))
     return page is not None and page.key == kept.target and page.content_hash == (kept.guard or {}).get("expected_hash")
+
+
+def _bound_as_kept(vault_root: Any, custody: operation_entries.Custody,
+                   kept: Kept) -> tuple[tuple[str | None, str | None] | None, Mapping[str, Any]]:
+    """The kept call's target and guards: as the keep recorded them, else the version that the call states, read now."""
+    recorded_target = None if kept.target is None or None in kept.target else kept.target
+    if recorded_target is not None and kept.guard:
+        return recorded_target, kept.guard
+    try:
+        found, stated = bound_recorded(vault_root, custody, kept.original, stated_only=True)
+    except Exception:  # noqa: BLE001 - a target that is unreadable now too proves no version
+        log.debug("a kept save's own target could not be read again", exc_info=True)
+        return recorded_target, {}
+    return recorded_target or found, stated or {}
 
 
 def _bound_current(target: Any, leaf: Mapping[str, Any]) -> Current | None:

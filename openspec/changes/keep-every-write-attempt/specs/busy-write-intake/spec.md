@@ -802,7 +802,7 @@ Only one redeem of a row SHALL run at a time, named by reference and overrides. 
 
 ### Requirement: A redeemed edit applies only to the version it was kept on
 
-An `update` row SHALL record its resolved target and guard values. A redeem that resolves to that target SHALL send them in the entry's guard paths, dropping what each path replaces, or check them just before dispatch where the leaf has no guard; one that resolves to another row SHALL run as a new edit of it. The redeem SHALL be refused when the target changed since, when the overrides state another version of it, or, outside collection rows, when no value was recorded.
+An `update` row SHALL record its resolved target and guard values. A redeem that resolves to it SHALL send them in the entry's guard paths, dropping what each replaces, or check them just before dispatch where the leaf has no guard; one that resolves to another row SHALL run as a new edit of it. The redeem SHALL be refused when the target changed since, when the overrides state another version of it, or, outside collection rows, when the keep recorded none and the kept call states none.
 
 #### Scenario: A redeem of an edit whose target changed refuses
 
@@ -856,6 +856,12 @@ An `update` row SHALL record its resolved target and guard values. A redeem that
 - **AND** another save changed a different row of that collection since
 - **THEN** the redeem writes nothing and shows the refusal for a changed target
 - **AND** a new `bulk_upsert` of the same rows to that collection that commits supersedes the kept row
+
+#### Scenario: A page edit that states its version lands although the keep did not read the page
+
+- **WHEN** the keep had no time to read the page of an `edit_note` that names it by its page id
+- **AND** the agent redeems it with a corrected old text
+- **THEN** the edit commits while the page still has the content that the id names, and writes nothing once the page changed
 
 #### Scenario: A redeem of an edit whose target is unchanged commits
 
@@ -937,6 +943,12 @@ A redeem refused under the redeemed-edit version rule SHALL write nothing and le
 - **WHEN** a kept `edit_note` that names its place by an old text or a heading is redeemed after the page changed
 - **THEN** the reply says that a new edit in another place leaves the row listed, and to dismiss it then
 - **AND** where the memory takes no dismissal yet, it leaves out the dismissal
+
+#### Scenario: A row that no new edit is sure to close says how it ends
+
+- **WHEN** the keep had no time to read the page of an `edit_note` that names it by its title, and the agent redeems it
+- **THEN** nothing is written, and the reply says that the row stays listed until the person dismisses it and names the call that prepares the dismissal
+- **AND** where the memory takes no dismissal yet, it says only that the row stays listed
 
 #### Scenario: A withheld field is named without its value
 

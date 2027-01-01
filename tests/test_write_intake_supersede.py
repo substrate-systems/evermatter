@@ -288,6 +288,8 @@ def test_a_refused_redeem_of_a_page_edit_says_when_only_a_dismissal_closes_it(
 ) -> None:
     """Defect: the reply named a new edit as the way to close the row, and an edit with a corrected old text leaves it
     listed. The page changed since, so the redeem cannot land it either."""
+    # The keep reads the page before it answers, however slow the machine is.
+    monkeypatch.setattr(kept, "WRITE_BOUND_SECONDS", 60.0)
     mcp = _mcp(monkeypatch)
     _page(mcp)
     edit = {"note": "Ladder", "why": "it changed", "unlinked_reason": "a page of its own"}
@@ -314,6 +316,40 @@ def test_a_refused_redeem_of_a_page_edit_says_when_only_a_dismissal_closes_it(
         name: value for name, value in {**edit, **refused, **corrected}.items() if value is not None})
     assert "error" not in landed, landed
     assert _open_kept(vault) == still_open
+
+
+def test_a_refused_redeem_of_a_page_edit_kept_with_no_target_says_how_it_closes(vault: Path, monkeypatch) -> None:
+    """Defect: when the keep had no time to read the page, the reply asked for a new edit and did not say that the
+    kept one stays listed after it, nor how it is dismissed."""
+    mcp = _mcp(monkeypatch)
+    _page(mcp)
+    edit = {"note": "Ladder", "why": "it changed", "unlinked_reason": "a page of its own", **_LENT}
+    with monkeypatch.context() as loaded:
+        loaded.setattr(kept, "_KEY_SHARE", 0.0)
+        ref = _refused(mcp, "edit_note", {**edit, "old_text": "Who drivs?"})
+    body = _mcp_call(mcp, "read_page", {"page": "Ladder"})["body"]
+    call = {"operation": "review.redeem_save", "arguments": {"ref": ref, "overrides": {"old_text": "Who drives?"}}}
+
+    with monkeypatch.context() as cloud:
+        cloud.setattr(kept, "person_parts_on", lambda: False)
+        unconfirmable = _mcp_call(mcp, "manage_memory", call)["error"]
+    reply = _mcp_call(mcp, "manage_memory", call)["error"]
+
+    for error in (unconfirmable, reply):
+        assert error["code"] == "KEPT_SAVE_TARGET_UNVERIFIED"
+        assert error["message"].startswith("Not saved: ")
+        assert "replaces it" not in error["message"]
+    assert "A new edit may not close it: then it stays listed." in unconfirmable["message"]
+    assert "dismiss" not in unconfirmable["message"]
+    assert "then it stays listed until the person dismisses it." in reply["message"]
+    assert f"decide_review_item(decision='dismiss', review_item=['{ref}'], why='<reason>')" in reply["message"]
+    assert _mcp_call(mcp, "read_page", {"page": "Ladder"})["body"] == body
+
+    landed = _mcp_call(mcp, "edit_note", edit)
+    assert "error" not in landed, landed
+    assert _open_kept(vault) == 1
+    write_intake.dismiss(vault, ref)
+    assert _open_kept(vault) == 0
 
 
 def test_only_the_identical_edit_replaces_a_page_row_without_its_input(vault: Path, monkeypatch) -> None:
