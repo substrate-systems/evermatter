@@ -1551,18 +1551,23 @@ def test_a_refused_save_whose_hold_is_gone_can_only_rebuild_it_from_an_admitted_
 
 def test_a_held_status_reads_failed_only_once_its_hold_expired_with_no_save_running(
         upload_env, source_schema, monkeypatch):  # noqa: F811
+    from evermatter import write_intake_kept
+
     def refused(*_args, **_kwargs):
-        # A fault with no code: write intake keeps no input row, so the file stays held.
         raise OSError("the disk is full")
 
     reply = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"})
     name = reply["diagnostics"]["status"]
     with monkeypatch.context() as patched:
         _replace_leaf(patched, "capture_source", refused)
+        # The save cannot be kept either, so the file stays held.
+        patched.setattr(write_intake_kept, "keep_with_files",
+                        lambda *_args, **_kwargs: write_intake_kept.Keeping(None, not_kept="unavailable"))
         sent = _send(upload_env, _ticket(reply), b"the held bytes")
     assert sent.status_code == 202, sent.text
-    # The fault's own text stays in the diagnostics; the person hears that the save could not finish.
-    assert sent.json()["outcome"] == ("Not saved: the save could not finish. "
+    # The fault's own text stays in the log; the person hears that nothing was saved.
+    assert "the disk is full" not in sent.text
+    assert sent.json()["outcome"] == ("Not saved: Evermatter met an unexpected error, so nothing was saved. "
                                       "The file is held for now, so it can still be saved."), sent.text
     assert sent.json()["diagnostics"].get("next") == REDEEM_SOURCE, sent.text
     after_hold = upload_handoff._now() + held_uploads.HOLD_TTL_SECONDS + 1

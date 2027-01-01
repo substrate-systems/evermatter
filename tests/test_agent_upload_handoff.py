@@ -2141,8 +2141,10 @@ def test_the_last_refused_send_records_its_code(upload_env):
     assert record["state"] == "refused" and record["code"] == "INVALID_UPLOAD"
 
 
-def test_a_failed_arrival_save_leaves_a_held_status_with_the_handle(upload_env, monkeypatch):
-    """A fault with no code keeps no input row, so the held file is the one redeem path."""
+@pytest.mark.parametrize("keeps", [True, False], ids=["kept", "nothing-kept"])
+def test_a_failed_arrival_save_leaves_a_status_with_the_way_to_the_file(upload_env, monkeypatch, keeps):
+    """A fault with no code before the commit keeps the save with its file. Where that fails, the file stays held."""
+    from evermatter import write_intake_kept
 
     _, who, *_ = upload_env
     ticket = _destination_ticket(upload_env)
@@ -2151,9 +2153,16 @@ def test_a_failed_arrival_save_leaves_a_held_status_with_the_handle(upload_env, 
         raise OSError("the disk is full")
 
     _replace_leaf(monkeypatch, "preserve_artifacts", fail)
+    if not keeps:
+        monkeypatch.setattr(write_intake_kept, "keep_with_files",
+                            lambda *_args, **_kwargs: write_intake_kept.Keeping(None, not_kept="unavailable"))
     sent = _post(upload_env, ticket, lane="evidence")
     assert sent.status_code == 201, sent.text
+    assert "the disk is full" not in sent.text
     record = _status(upload_env, who, ticket["status"])
+    if keeps:
+        assert record["state"] == "kept" and record["kept_as"] in str(record["redeem"]), record
+        return
     assert record["state"] == "held"
     assert record["file"]["download_url"].startswith(held_uploads.HELD_SCHEME)
 
@@ -2164,10 +2173,12 @@ def test_a_send_that_breaks_reads_unknown_not_refused(upload_env, monkeypatch):
     _, who, *_ = upload_env
     ticket = _destination_ticket(upload_env)
 
+    from evermatter import server_transfer
+
     def broken(*_args, **_kwargs):
         raise RuntimeError("the worker went away")
 
-    _replace_leaf(monkeypatch, "preserve_artifacts", broken)
+    monkeypatch.setattr(server_transfer, "_save_on_arrival", broken)
     with pytest.raises(RuntimeError):
         _post(upload_env, ticket, lane="evidence")
     record = _status(upload_env, who, ticket["status"])
