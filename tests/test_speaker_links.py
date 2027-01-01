@@ -210,11 +210,10 @@ def test_a_search_by_speaker_goes_on_while_the_index_of_ids_catches_up(vault: Pa
     with monkeypatch.context() as broken:
         broken.setattr(speaker_links.page_names, "resolve_reference", warming)
         find.clear_cache()
-        reply = commands.op_find(vault, query="rain barrels", speakers=["Alice"], mode="keyword")
-        assert [hit["path"] for hit in reply["hits"]] == [RECORDING]
-        assert reply["warming"]["components"] == [speaker_links.NAMES_COMPONENT]
+        assert _hit(vault, "rain barrels", ["Alice"])
+        reply = commands.op_find(vault, query="rain barrels", speakers=["Quillfeather"], mode="keyword")
+        assert reply["hits"] == [] and reply["warming"]["components"] == [speaker_links.NAMES_COMPONENT]
         assert "known by another name" in commands._search_notice(reply)
-        assert not commands.op_find(vault, query="rain barrels", speakers=["Quillfeather"], mode="keyword")["hits"]
 
     # The answer without the names is no answer to keep.
     assert _hit(vault, "rain barrels", ["Quillfeather"])

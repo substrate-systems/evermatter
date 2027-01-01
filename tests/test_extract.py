@@ -1036,6 +1036,10 @@ def test_transcribe_timed_render_failure_falls_back_flat(
     monkeypatch.setattr(extract, "_get_whisper", lambda: _FakeWhisper(segs))
     class _BoomSemanticSegments:
         @staticmethod
+        def semantic_segments_enabled():
+            return True
+
+        @staticmethod
         def render_timed_lines(_segments):
             raise RuntimeError("boom")
 

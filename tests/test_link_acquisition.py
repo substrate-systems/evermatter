@@ -507,7 +507,7 @@ def test_a_feed_lists_five_episodes_and_one_of_them_saves_as_audio(upload_env, o
     saved = _save(upload_env, monkeypatch, tmp_path, {"title": "Episode 2", "url": listed["episodes"][1]["enclosure_url"]})
 
     assert listed["outcome"] == "refused" and [e["title"] for e in listed["episodes"]] == [f"Episode {n}" for n in range(1, 6)]
-    assert "holds 2 more" in listed["fix"] and "audio file" in listed["fix"]
+    assert "holds 2 more" in listed["next_step"] and "audio file" in listed["next_step"]
     assert (saved["outcome"], saved["text"]) == ("saved", "pending")
     assert "source_type: audio" in next(iter(_pages(upload_env[0], ".mp3.md"))).read_text(encoding="utf-8")
 

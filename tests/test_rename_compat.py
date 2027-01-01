@@ -103,11 +103,11 @@ def test_legacy_env_reaches_a_real_reader(monkeypatch) -> None:
 
     monkeypatch.delenv("EVERMATTER_VIDEO_SCENE_FRAMES", raising=False)
     monkeypatch.delenv("KB_MCP_VIDEO_SCENE_FRAMES", raising=False)
-    assert not embeddings.scene_frames_enabled()
-    monkeypatch.setenv("KB_MCP_VIDEO_SCENE_FRAMES", "1")  # old-style .env
+    assert embeddings.scene_frames_enabled()
+    monkeypatch.setenv("KB_MCP_VIDEO_SCENE_FRAMES", "0")  # old-style .env
     try:
         env_compat.promote_legacy()  # what any late env loading would call
-        assert embeddings.scene_frames_enabled()
+        assert not embeddings.scene_frames_enabled()
     finally:
         os.environ.pop("EVERMATTER_VIDEO_SCENE_FRAMES", None)
 

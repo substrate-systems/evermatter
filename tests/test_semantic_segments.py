@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from evermatter import embeddings, index_sync, runtime_resources
+from evermatter import embeddings, file_watcher, index_sync, runtime_resources
 from evermatter import find as find_mod
 from evermatter import semantic_segments as ss
 from evermatter.embedding_index import StoreStamp
@@ -454,7 +454,7 @@ def test_an_edit_or_a_move_of_a_recording_does_not_wait_for_its_topic_cut(vault,
     page, cuts = _stored_recording(vault, monkeypatch)
     rel = page.relative_to(vault).as_posix()
     index = embeddings.get_embedding_index(vault)
-    monkeypatch.delenv("EVERMATTER_DISABLE_FILE_WATCHER", raising=False)
+    monkeypatch.setattr(file_watcher, "reconciling", lambda _vault: True)
 
     report = index_sync.upsert_after_write(vault, [page])
 
@@ -462,6 +462,15 @@ def test_an_edit_or_a_move_of_a_recording_does_not_wait_for_its_topic_cut(vault,
     assert [part.outcome for part in report.components if part.component == "embeddings"] == ["deferred"]
     index_sync.drain_deferred_work(vault)
     assert len(cuts) == 1 and index.stored_chunks_for(rel)[0]
+
+
+def test_a_process_without_the_pass_cuts_the_recording_itself(vault, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defect: an edit by the command line queued the cut, and with no server nothing ever took it."""
+    page, cuts = _stored_recording(vault, monkeypatch)
+
+    index_sync.upsert_after_write(vault, [page])
+
+    assert len(cuts) == 1
 
 
 def test_the_first_pass_of_the_store_keeps_the_parts_of_an_unchanged_recording(vault, monkeypatch: pytest.MonkeyPatch) -> None:

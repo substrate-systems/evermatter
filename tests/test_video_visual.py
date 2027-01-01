@@ -459,8 +459,11 @@ def test_process_reembed_calls_upsert(vault, monkeypatch: pytest.MonkeyPatch) ->
     assert called["paths"] == [sidecar]
 
 
-def test_a_reembed_in_store_mode_leaves_the_cut_to_the_store(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Defect: the worker cut the recording, and the store then withheld those rows and cut it once more."""
+@pytest.mark.parametrize("quiet", [False, True])
+def test_a_reembed_in_store_mode_leaves_the_cut_to_the_store(vault, monkeypatch: pytest.MonkeyPatch, quiet: bool) -> None:
+    """Defect: the worker cut the recording, and the store then withheld those rows and cut it once more. In quiet
+    mode the store embeds nothing, so a video that was found by its meaning stopped being found."""
+    monkeypatch.setattr(mode, "defer_expensive_indexes", lambda *_: quiet)
     from evermatter.vault_store import vectors
 
     owed = []
@@ -476,7 +479,7 @@ def test_a_reembed_in_store_mode_leaves_the_cut_to_the_store(vault, monkeypatch:
         media_type="video", do_ocr=False, do_clip=False, do_reembed=True,
     ))
 
-    assert owed == ["Knowledge Base/Evidence/T/clips/demo.mp4.md"]
+    assert owed == ([] if quiet else ["Knowledge Base/Evidence/T/clips/demo.mp4.md"])
 
 
 @pytest.mark.parametrize("written", [str, yaml_text], ids=["bare", "quoted"])
