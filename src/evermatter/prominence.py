@@ -574,7 +574,7 @@ CONTRACTS: dict[str, ProminenceContract] = {
         recall=(
             ACTIVATION_CARRIER_LINE + " "
             "Search memory for project, domain, entity, or conclusion context. "
-            "Skip chit-chat, control messages, and context-free fresh tasks."
+            "Recall before a job for the user too; skip chit-chat, control messages and general questions."
         ),
         capture=(
             LINK_NAMED_IDENTITIES_LINE

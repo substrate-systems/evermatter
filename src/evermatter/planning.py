@@ -196,6 +196,56 @@ def deferral_refusal(manifest: collections.CollectionManifest, supplied: Mapping
         "deferred_until, beside the string field that says who acts as owner")
 
 
+def unread_put_off(manifest: collections.CollectionManifest, supplied: Mapping[str, Any]) -> str | None:
+    """The field that a plan reads for the day of a put-off, when this write set the day in its other field alone.
+
+    The plan declares `deferred_until` too, and may use it for something else, so the write stands and the reply says
+    which field holds the item back. Clearing the value puts nothing off.
+    """
+    follow_up = manifest.follow_up
+    named = follow_up.deferred_until if follow_up is not None else None
+    if not named or named == DEFERRED_UNTIL or DEFERRED_UNTIL not in manifest.schema.fields:
+        return None
+    return named if supplied.get(DEFERRED_UNTIL) is not None and supplied.get(named) is None else None
+
+
+def sets_a_day(supplied: Mapping[str, Any]) -> bool:
+    """Whether a write sets any day. Only then can it put an item off in a field that the plan itself names."""
+    return any(_calendar_day(value) is not None for value in supplied.values())
+
+
+def put_off_to(manifest: collections.CollectionManifest, supplied: Mapping[str, Any]) -> dt.date | None:
+    """The day that this write puts the item off to, read from the field that the plan's `follow_up` names."""
+    follow_up = manifest.follow_up
+    return _calendar_day(supplied.get(follow_up.deferred_until)) if follow_up and follow_up.deferred_until else None
+
+
+def dates_put_off_past(
+    manifest: collections.CollectionManifest, supplied: Mapping[str, Any], stored: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """The item's own dates that stand before the day that this write puts it off to, with that day; empty without one.
+
+    The dates are the ones that the agenda reads, the end and the due day.
+    """
+    from .collection_store import date_index
+
+    dated, until = date_index.effective(manifest), put_off_to(manifest, supplied)
+    if dated is None or until is None:
+        return {}
+    item = {**(stored or {}), **supplied}
+    days = {day for name in (dated.ends, dated.due) if name and (day := _calendar_day(item.get(name))) is not None}
+    passed = sorted(day.isoformat() for day in days if day < until)
+    return {"put_off_to": until.isoformat(), "put_off_past": passed} if passed else {}
+
+
+def _calendar_day(value: Any) -> dt.date | None:
+    """The day that a stored or supplied date or time names, or None."""
+    try:
+        return dt.date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+
+
 def require_valid_window(supplied: Mapping[str, Any]) -> None:
     """Refuse a bad window value before a write adds the fields that would carry it."""
     _validate_optional(

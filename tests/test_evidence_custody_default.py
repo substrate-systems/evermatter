@@ -336,6 +336,7 @@ def test_a_one_file_evidence_page_is_titled_by_its_title_then_its_caption_then_i
     ("Letter from St. Mary's hospital", "Letter from St. Mary's hospital"),
     ("The blender cost approx. forty euros. Kept.", "The blender cost approx. forty euros"),
     ("Receipt for order no. 4512 from the shop. Kept.", "Receipt for order no. 4512 from the shop"),
+    ("Receipt for 120 EUR incl. VAT from the shop. Kept.", "Receipt for 120 EUR incl. VAT from the shop"),
     ("Rechnung vom 3. Mai für den Mixer. Bezahlt.", "Rechnung vom 3. Mai für den Mixer"),
     ("The blender was bought in 2024. Kept.", "The blender was bought in 2024"),
 ])

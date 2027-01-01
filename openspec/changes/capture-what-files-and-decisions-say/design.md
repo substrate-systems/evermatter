@@ -2,7 +2,7 @@
 
 The saving agent knows what a file shows, which subject a save belongs to and whether a decision replaces an earlier one. The server knows the registries, the person's collections and what is already in force. Today neither side passes on what it knows: Evidence titles are the file name, only `save_source` takes a domain, and a newer decision in another note leaves the older one in force.
 
-Sources: the Continual Orchestration Bench (arXiv:2612.00604v1) shows that policy shocks and lossy corrections defeat agent memory, and recommends action-level currency checks. Letta's "Evaluating Memory in Production Agents" separates memory generation from memory use; this change improves generation.
+Sources: the Continual Orchestration Bench (arXiv:2612.00604v1) shows that policy shocks and lossy corrections defeat agent memory. Letta's "Evaluating Memory in Production Agents" separates memory generation from memory use; this change improves generation.
 
 ## Decisions
 

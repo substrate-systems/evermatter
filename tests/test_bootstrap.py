@@ -145,7 +145,8 @@ def test_bootstrap_compact_contract_is_public_safe(vault: Path) -> None:
     authoring = out["authoring_contract"]
     assert "connect_memory" in " ".join(authoring["canonical_loop"])
     assert authoring["route_by_intent"]["new_durable_conclusion"] == "create_note"
-    assert authoring["route_by_intent"]["small_correction"] == "edit_note"
+    assert authoring["route_by_intent"]["typo_or_wording"] == "edit_note"
+    assert authoring["route_by_intent"]["saved_line_that_the_user_corrects"] == "observe_memory"
     assert authoring["route_by_intent"]["semantic_unit_mutation"] == "observe_memory"
     assert authoring["route_by_intent"]["substantial_rewrite"] == "supersede_note"
     assert "near_duplicate_warnings" in authoring["preflight"]

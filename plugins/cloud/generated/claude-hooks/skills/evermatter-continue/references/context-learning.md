@@ -49,7 +49,8 @@ Record a missing row as absent unless independent retention evidence proves expi
 3. Submit the supported correction with the writer's current guards; immutable Sources and Evidence remain intact.
 4. Inspect the terminal mutation result; the incident links the actual receipt and resulting target reference.
 
-Use `edit_note` for a guarded correction and `supersede_note` when the supersession contract fits.
+Replace one claim with `add_observation` and `replaces`, and use `supersede_note` when the supersession contract fits.
+`edit_note` fixes a slip that changes no claim.
 Change a summary, topics or aliases with `edit_note(action="set_fields", fields={...})`, and write a relation under `## Relations`, when the evidence and registry resolution support the change.
 A multi-step curation plan retains its own preview and apply authority.
 

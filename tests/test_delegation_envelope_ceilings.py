@@ -69,6 +69,14 @@ def _legacy_vault(root: Path) -> Path:
 # ------------------------------------------------------- tier 1: the served marker
 
 
+def test_the_envelope_says_which_words_of_the_person_confirm_a_replacement() -> None:
+    """An agent asked "shall I replace it?" right after the person said that the line was wrong and what is right."""
+    from evermatter import envelope
+
+    assert "supersession" in envelope.CONFIRM_REQUIRED
+    assert "the user saying a saved claim is wrong and what holds now confirms it" in envelope.CONFIRM_REQUIRED
+
+
 def test_maximal_prominence_with_every_override_still_marks_confirm_required(
     config, tmp_path: Path
 ) -> None:

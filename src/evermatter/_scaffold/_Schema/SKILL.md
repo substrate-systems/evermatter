@@ -278,8 +278,8 @@ disposition; it is what the next session on any client sees first.
 
 At `balanced` or `maximal`:
 
-Follow the live recall policy: at `balanced`, skip unrelated fresh tasks; at
-`maximal`, recall before every substantive turn. Connection alone does not
+Follow the live recall policy: at `balanced`, recall before a job too, and skip
+general questions; at `maximal`, recall before every substantive turn. Connection alone does not
 authorize sending context or saving it.
 
 Before a substantive turn with no prior context, call `recall_context` with the request. Follow `next_action` when present.
@@ -287,9 +287,9 @@ Before a substantive turn with no prior context, call `recall_context` with the 
 If activation returns a map, read it as an index of what exists. Pull by ref
 with `read_page` or use `search_memory` before answering; cite the refs you use.
 A map whose entries are mostly unfiled lacks topic declarations: declare them on
-topic carriers, as the routing row above says.
+topic carriers, as the routing row says.
 
-When discussing context evidence, distinguish composed records from actual receipt, opening, citation or use; read [context learning](references/context-learning.md) for audit details.
+In context evidence, distinguish composed records from actual receipt, opening, citation or use; read [context learning](references/context-learning.md).
 
 A later turn that brings a new question, claim or decision gets its own lookup
 before you answer, even about the same person and in the same thread: the user
@@ -399,7 +399,10 @@ obtain the confirmation in the conversation, and the server-side gates still
 apply — deletion needs its explicit confirm, and the adoption apply surface
 commits only a plan that was previewed. Supersession has no
 server-side gate today; that is named future work, not an implied gate, so the
-confirmation is yours to obtain.
+confirmation is yours to obtain. When the person says that a saved line is wrong
+and what holds now, those words are the confirmation
+([one claim](references/supersession.md#supersede-one-claim)). What you conclude
+yourself, from a source or a comparison, still needs a yes.
 
 `curation.work_item`, `curation.propose`, `curation.preview`, `curation.status` and `curation.propose_compensation` map to `structural_suggestions`; `off` still permits an explicit user request. `curation.relocate` maps to `structural_suggestions` too: it derives and seals the plan that moves or renames a set of pages, and answers with the grouped summary you preview, or with `preparing` when the same call must run again. `curation.apply`, `curation.resume` and `curation.apply_compensation` use `restructure_execution`: preview and confirm one immutable plan fingerprint, let each request run the steps its time allows, let resume continue that approval until the run ends, and confirm compensation separately.
 

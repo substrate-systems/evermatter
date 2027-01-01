@@ -63,8 +63,13 @@ def test_the_instructions_point_at_the_tool_and_stay_within_the_length_bound() -
 def test_the_instructions_still_say_what_the_server_is() -> None:
     """Ruling L1 on #1463: the identity sentence survives the compression."""
     text = server.SERVER_INSTRUCTIONS
-    assert text.startswith("This server is the user's memory and knowledge.")
+    assert text.startswith("User's memory.")
     assert len(text) <= 900, len(text)
+
+
+def test_the_instructions_ask_for_recall_before_an_ordinary_job() -> None:
+    """A client without hooks did an ordinary job its own way, though the person had said how they want it."""
+    assert "do jobs for or write as them (may've said how), call recall_context" in server.SERVER_INSTRUCTIONS
 
 
 def test_initialize_requires_live_policy_before_sending_context() -> None:

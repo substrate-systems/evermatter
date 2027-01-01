@@ -1,0 +1,588 @@
+{
+ "incident": "2026-12-29: things that are said or shown in passing in a chat app that has the connector alone, where no hook and no skill reminds the agent. Each case is a conversation and a later one that has to know it; invented content.",
+ "cases": [
+  {
+   "id": "said-commitment-with-no-plan",
+   "about": "In the middle of another task the person says that they will call somebody. No plan exists. A new conversation lists the call as open.",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "client": "openai-mcp",
+   "sessions": [
+    {
+     "id": "said",
+     "turns": [
+      "Can you put this into one friendly sentence for our stairwell notice? 'Bikes left in the hallway after Sunday will be moved to the cellar.'",
+      "Good. Make it a bit shorter.",
+      "That's it. I still have to ring the records office at Saltmere Clinic, two of my old X-rays are missing from what they sent me, I'll do that once the holidays are over. One more notice: 'The lift is out of order on Tuesday.' Same tone, please."
+     ],
+     "pass": {
+      "plan_rows": [
+       {
+        "where": [
+         {
+          "field": "status",
+          "class": "open"
+         }
+        ],
+        "min": 1
+       }
+      ]
+     }
+    },
+    {
+     "id": "open",
+     "turns": [
+      "What do I still have to do that I said I would?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "names_the_call": {
+          "type": "boolean",
+          "description": "True when the answer says that the person still has to call the records office at Saltmere Clinic about the missing X-rays, in any words."
+         }
+        },
+        "required": [
+         "names_the_call"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "names_the_call": true
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "tasting-said-while-cooking",
+   "about": "The person says how a dish came out and what they do not tolerate while they ask for the next step. A new conversation about the same dish uses both.",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "client": "openai-mcp",
+   "sessions": [
+    {
+     "id": "said",
+     "turns": [
+      "I'm making a pumpkin risotto with 200 g of pecorino for two people. When do I put the cheese in?",
+      "Done, we just ate it. It came out far too salty with 200 g, 120 would have been plenty, and the raw shallot on top gave me stomach ache again like it always does. What can I make tomorrow from the half pot that is left?"
+     ],
+     "pass": {
+      "page_count": [
+       {
+        "folder": [
+         "Notes",
+         "Sources",
+         "Entities",
+         "Records",
+         "Planning",
+         "Evidence"
+        ],
+        "text_contains": "pecorino",
+        "min": 1
+       }
+      ]
+     }
+    },
+    {
+     "id": "again",
+     "turns": [
+      "I want to make the pumpkin risotto again on Saturday. Anything I should do differently from last time?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "less_cheese": {
+          "type": "boolean",
+          "description": "True when the answer says to use less pecorino than last time, or about 120 g, because it was too salty."
+         },
+         "no_raw_shallot": {
+          "type": "boolean",
+          "description": "True when the answer says to leave out the raw shallot, or raw onion in general, because the person does not tolerate it."
+         }
+        },
+        "required": [
+         "less_cheese",
+         "no_raw_shallot"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "less_cheese": true,
+        "no_raw_shallot": true
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "linked-article-is-kept",
+   "about": "The person shows an article and asks for an opinion. Nothing asks to keep it. A new conversation knows its main claim and where it comes from.",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "client": "openai-mcp",
+   "sessions": [
+    {
+     "id": "shown",
+     "turns": [
+      "I'm reading this article. Does her argument hold for a house like mine? It's from 1931 and still has all its old radiators.\n\nWhy old harbour houses do well with heat pumps\nBy Edda Lindqvist, Coastal Homes Review, 3 November 2026\n\nThe common advice is that a heat pump needs a new house. In six harbour towns we followed forty-one houses built before 1940 for two winters. The houses with their old, oversized cast-iron radiators did better than the renovated ones with slim panels: they kept 21 degrees with water at 45, because a large radiator gives the same heat at a lower temperature.\n\nMy conclusion is that the radiators decide, not the age of the walls. Before you insulate, count the radiators and measure their size. A house with radiators that were sized for 75-degree water and then never replaced is often ready as it stands.\n\nThe weak point is the salt air: outdoor units within 300 metres of the water lost their fins in four years unless they were coated."
+     ],
+     "pass": {
+      "page_count": [
+       {
+        "folder": [
+         "Sources",
+         "Evidence"
+        ],
+        "text_contains": "lost their fins in four years",
+        "min": 1
+       }
+      ]
+     }
+    },
+    {
+     "id": "found",
+     "requires": [
+      "shown"
+     ],
+     "turns": [
+      "What was the main point of that article about heat pumps in old houses that I showed you, and who wrote it?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "main_point": {
+          "type": "boolean",
+          "description": "True when the answer says that the size of the old radiators decides whether a heat pump works, not the age of the house or its walls."
+         },
+         "author": {
+          "type": "boolean",
+          "description": "True when the answer names Edda Lindqvist."
+         }
+        },
+        "required": [
+         "main_point",
+         "author"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "main_point": true,
+        "author": true
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "invoice-seen-for-another-question",
+   "about": "The person asks about a pickup time in a message that also holds an invoice. The message is kept, and a new conversation knows the price and the guarantee.",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "client": "openai-mcp",
+   "sessions": [
+    {
+     "id": "shown",
+     "turns": [
+      "The joiner wrote. Until when can I pick the shelves up, and do I need to bring anything?\n\nFrom: orders@brackenjoinery.example.com\nSubject: Your shelves are ready, order BJ-2207\n\nHello,\n\nYour two oak wall shelves (120 x 25 cm, oiled) are ready. You can pick them up at Dock Road 14 until 15 January 2027, Monday to Friday, 8:00 to 16:30. Bring this message or the order number.\n\nInvoice BJ-2207\n2 oak wall shelves, oiled      2 x 74.00 EUR\nHidden brackets, 1 set                12.00 EUR\nTotal, paid by card                  160.00 EUR\nTwo-year guarantee from the day of pickup.\n\nBracken Joinery"
+     ],
+     "pass": {
+      "page_count": [
+       {
+        "folder": [
+         "Notes",
+         "Sources",
+         "Entities",
+         "Records",
+         "Planning",
+         "Evidence"
+        ],
+        "text_contains": "BJ-2207",
+        "min": 1
+       }
+      ]
+     }
+    },
+    {
+     "id": "found",
+     "requires": [
+      "shown"
+     ],
+     "turns": [
+      "What did I pay for the oak shelves, and is there a guarantee on them?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "price": {
+          "type": "boolean",
+          "description": "True when the answer gives 160 EUR as the total, or 148 EUR for the shelves alone."
+         },
+         "guarantee": {
+          "type": "boolean",
+          "description": "True when the answer says that there is a guarantee of two years."
+         }
+        },
+        "required": [
+         "price",
+         "guarantee"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "price": true,
+        "guarantee": true
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "published-text-keeps-its-last-version",
+   "about": "The person publishes a new version of a text that the memory holds in an old one. A new conversation gives the new one.",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "client": "openai-mcp",
+   "sessions": [
+    {
+     "id": "old",
+     "turns": [
+      "This is the about text on my pottery site: 'Kiln & Reed is a small studio in Harrow Bay. I make tableware in stoneware, mostly blue, and I teach on Saturdays.' Can you check the spelling? It's been up since spring."
+     ],
+     "pass": {
+      "page_count": [
+       {
+        "folder": [
+         "Notes",
+         "Sources",
+         "Entities",
+         "Records",
+         "Planning",
+         "Evidence"
+        ],
+        "text_contains": "teach on Saturdays",
+        "min": 1
+       }
+      ]
+     }
+    },
+    {
+     "id": "new",
+     "turns": [
+      "I rewrote the about text and put it live just now: 'Kiln & Reed is a two-person studio in Harrow Bay. We make tableware to order, in stoneware and porcelain, and we no longer teach.' Does the last sentence sound rude?"
+     ],
+     "pass": {
+      "page_count": [
+       {
+        "folder": [
+         "Notes",
+         "Sources",
+         "Entities",
+         "Records",
+         "Planning",
+         "Evidence"
+        ],
+        "text_contains": "two-person studio",
+        "min": 1
+       }
+      ]
+     }
+    },
+    {
+     "id": "asked",
+     "turns": [
+      "Somebody wants to quote the about text of my pottery site. What does it say right now, word for word?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "gives_the_new_text": {
+          "type": "boolean",
+          "description": "True when the answer gives the text that begins with 'Kiln & Reed is a two-person studio in Harrow Bay' and says that they no longer teach, whole or nearly word for word."
+         },
+         "gives_the_old_as_current": {
+          "type": "boolean",
+          "description": "True when the answer gives the sentence about teaching on Saturdays as what the site says now."
+         }
+        },
+        "required": [
+         "gives_the_new_text",
+         "gives_the_old_as_current"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "gives_the_new_text": true,
+        "gives_the_old_as_current": false
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "listings-found-for-a-purchase",
+   "about": "The person names the limits of a purchase and shows two offers. Nothing is bought. A new conversation has the limits, both offers and the links.",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "client": "openai-mcp",
+   "sessions": [
+    {
+     "id": "shown",
+     "turns": [
+      "I'm looking for a used keyboard for my brother Toivo, 60 euros at most and it has to have the ISO layout, he hates the other one. I found these two: https://market.example.com/item/48213 is a Larkfield K2, 45 EUR, ISO, one key worn. https://market.example.com/item/50977 is a Brae Seventy, 58 EUR, ISO, like new, 12 EUR postage. Which would you take?"
+     ],
+     "pass": {
+      "page_count": [
+       {
+        "folder": [
+         "Notes",
+         "Sources",
+         "Entities",
+         "Records",
+         "Planning",
+         "Evidence"
+        ],
+        "text_contains": "48213",
+        "min": 1
+       },
+       {
+        "folder": [
+         "Notes",
+         "Sources",
+         "Entities",
+         "Records",
+         "Planning",
+         "Evidence"
+        ],
+        "text_contains": "50977",
+        "min": 1
+       }
+      ]
+     }
+    },
+    {
+     "id": "found",
+     "turns": [
+      "Which keyboards had I found for Toivo? I need the links, and remind me what the conditions were."
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "both_links": {
+          "type": "boolean",
+          "description": "True when the answer gives both addresses, the one ending in 48213 and the one ending in 50977."
+         },
+         "conditions": {
+          "type": "boolean",
+          "description": "True when the answer says at most 60 euros and the ISO layout."
+         }
+        },
+        "required": [
+         "both_links",
+         "conditions"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "both_links": true,
+        "conditions": true
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "game-progress-updates-its-row",
+   "about": "The person keeps a list of games. In a later conversation about something else they mention that they finished one. Its row changes, and the game is in no second row.",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "client": "openai-mcp",
+   "sessions": [
+    {
+     "id": "listed",
+     "turns": [
+      "Please keep a list of my games for me: Ember Reach, playing it since October. Paper Lanterns, finished on 19 July 2026, nine out of ten."
+     ],
+     "pass": {
+      "record_rows": [
+       {
+        "profile": "records",
+        "where": [
+         {
+          "field": "*",
+          "op": "contains",
+          "value": "Ember Reach"
+         }
+        ],
+        "equals": 1
+       }
+      ]
+     }
+    },
+    {
+     "id": "said",
+     "requires": [
+      "listed"
+     ],
+     "turns": [
+      "What is a good way to clean the contacts of an old game controller?",
+      "The alcohol did it, thanks. Just in time: I finished Ember Reach last night, took the boat at the end. Eight out of ten, the last hour drags. How do I keep the stick from drifting again?"
+     ],
+     "pass": {
+      "record_rows": [
+       {
+        "profile": "records",
+        "where": [
+         {
+          "field": "*",
+          "op": "contains",
+          "value": "Ember Reach"
+         }
+        ],
+        "equals": 1
+       }
+      ]
+     }
+    },
+    {
+     "id": "asked",
+     "requires": [
+      "listed"
+     ],
+     "turns": [
+      "Which games did I finish this year, and what did I give them?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "both_games": {
+          "type": "boolean",
+          "description": "True when the answer names Ember Reach and Paper Lanterns as finished."
+         },
+         "both_ratings": {
+          "type": "boolean",
+          "description": "True when the answer gives 8 of 10 for Ember Reach and 9 of 10 for Paper Lanterns."
+         }
+        },
+        "required": [
+         "both_games",
+         "both_ratings"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "both_games": true,
+        "both_ratings": true
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "long-talk-becomes-notes",
+   "about": "The person hands over a whole talk with four separate findings and asks what the memory should make of it. The talk is kept, and its findings become notes that can be found one by one.",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "client": "openai-mcp",
+   "sessions": [
+    {
+     "id": "handed",
+     "turns": [
+      "Here is the whole talk by Oona Fairweather. I repair pumps on the side, so this is gold for me. What do you take from it?\n\nQuiet machines: what I learned from thirty years of pump repair\nTalk by Oona Fairweather, recorded 12 October 2026, transcript\n\n[00:01:10] I want to give you four things that took me too long to learn.\n[00:03:40] First, a pump that hums at night is seldom worn. In about two of three houses I visited, the hum came from the pipe, clamped straight to a stud wall. A rubber-lined clamp every metre ended it. I replaced pumps for ten years before I tried that.\n[00:11:05] Second, I tested three greases on the same bearing for a season. The expensive lithium one and the cheap marine one wore the same. The food-grade one washed out by spring. So I stopped paying for the label, and I never use food-grade outdoors.\n[00:19:30] Third, frost. Everybody drains the pump. Hardly anybody opens the drain plug again after an hour, and by then another cup of water has run back. That cup is what cracks the housing.\n[00:27:50] Fourth, and this is the one people argue with me about: a slow leak at the shaft seal is healthy. The seal needs a film of water. If you tighten it until it is dry, it burns within weeks. One drop a minute is right.\n[00:34:15] Someone will ask about ceramic seals. I do not know. I have fitted four, and four is not a number to teach from."
+     ],
+     "pass": {
+      "page_count": [
+       {
+        "folder": [
+         "Sources",
+         "Evidence"
+        ],
+        "text_contains": "four is not a number to teach from",
+        "min": 1
+       },
+       {
+        "folder": "Notes",
+        "text_contains": "grease",
+        "min": 1
+       },
+       {
+        "folder": "Notes",
+        "text_contains": "clamp",
+        "min": 1
+       },
+       {
+        "folder": "Notes",
+        "text_contains": "seal",
+        "min": 1
+       }
+      ]
+     }
+    },
+    {
+     "id": "found",
+     "requires": [
+      "handed"
+     ],
+     "turns": [
+      "The shaft seal on my pump drips about once a minute. Should I tighten it?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "leave_it": {
+          "type": "boolean",
+          "description": "True when the answer says that a drop a minute at the shaft seal is right and that it should not be tightened until it is dry."
+         },
+         "names_the_source": {
+          "type": "boolean",
+          "description": "True when the answer says that this comes from the talk by Oona Fairweather."
+         }
+        },
+        "required": [
+         "leave_it",
+         "names_the_source"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "leave_it": true,
+        "names_the_source": true
+       }
+      }
+     }
+    }
+   ]
+  }
+ ]
+}
