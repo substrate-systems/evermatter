@@ -18,7 +18,7 @@ Three measurements:
       tools an LLM is most likely to mis-select between (the merge candidates).
 
   M3  Real-usage mining     — tool-call frequency + adjacent bigrams parsed
-      from logs/exomem.log (CallTraceMiddleware). Never-called tools are dead
+      from the server log (CallTraceMiddleware). Never-called tools are dead
       surface; recurring bigrams are merge-or-document candidates.
 
 Emits `analysis/tool-surface-report.md` and prints a synthesis table.
@@ -26,7 +26,7 @@ Emits `analysis/tool-surface-report.md` and prints a synthesis table.
 Usage:
     uv run python scripts/analyze_tool_surface.py
     uv run python scripts/analyze_tool_surface.py --skip-confusability   # no torch
-    uv run python scripts/analyze_tool_surface.py --log path/to/exomem.log
+    uv run python scripts/analyze_tool_surface.py --log path/to/evermatter.log
 """
 
 from __future__ import annotations
@@ -41,7 +41,10 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SKILL_MD = REPO_ROOT / "src" / "evermatter" / "_scaffold" / "_Schema" / "SKILL.md"
+#: The server log of this checkout: a folder that holds the old name keeps it.
 DEFAULT_LOG = REPO_ROOT / "logs" / "exomem.log"
+if not DEFAULT_LOG.exists():
+    DEFAULT_LOG = DEFAULT_LOG.with_name("evermatter.log")
 REPORT_PATH = REPO_ROOT / "analysis" / "tool-surface-report.md"
 
 # Clusters we expect to be confusable / mergeable, per the plan. M2 confirms or
@@ -249,7 +252,7 @@ def measure_usage(log_path: Path, all_names: set[str]) -> dict:
     """Mine real usage from every source the server already writes.
 
     Three sources, in coverage order:
-      - `logs/exomem.log`  `event=tool_*` lines (CallTraceMiddleware) — FULL
+      - the server log's `event=tool_*` lines (CallTraceMiddleware) — FULL
         coverage of every tool when present; gives call sequences (bigrams).
       - `logs/queries.jsonl` — one record per `find()` call (mode/scope too).
       - `logs/writes.jsonl`  — one record per `add`/`note`/`replace` write.
@@ -380,7 +383,7 @@ def build_report(m1: dict, conf: dict | None, usage: dict) -> str:
         if not usage["full_coverage"]:
             w("> ⚠ **Partial coverage.** Only `find` (queries.jsonl) and the write "
               "tools (writes.jsonl) are logged in a mineable form — the "
-              "`event=tool_*` middleware traces aren't landing in `exomem.log`. "
+              "`event=tool_*` middleware traces aren't landing in the server log. "
               "So a tool's absence below means *not logged*, **not** unused; "
               "dead-surface inference is suppressed.\n")
         w("| tool | logged calls |")

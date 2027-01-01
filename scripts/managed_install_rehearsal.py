@@ -681,7 +681,8 @@ def managed_status(plan: Plan) -> dict[str, Any]:
 def log_events(plan: Plan, names: Sequence[str], since: float = 0.0) -> list[dict[str, Any]]:
     """Structured log events by name, in time order, from the copy's log directory."""
     events: list[dict[str, Any]] = []
-    for path in sorted(plan.logs.glob("exomem.log*")):
+    # A folder keeps the log name that it holds, so the copy can write either product name.
+    for path in sorted([*plan.logs.glob("exomem.log*"), *plan.logs.glob("evermatter.log*")]):
         for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
             try:
                 event = json.loads(line)

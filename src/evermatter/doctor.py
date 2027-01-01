@@ -4047,11 +4047,13 @@ def _check_probe_local(port: int = 8765) -> DoctorCheck:
             "Local /mcp answered 200 without auth — the HTTP transport must require OAuth.",
             "Serve with the http transport (auth is mandatory there); check what is bound to the port.",
         )
+    from . import obs_cli
+
     return _check(
         "probe.local_mcp",
         "fail",
         f"Local /mcp answered {status}, expected 401.",
-        "Check the service log (logs/exomem.log) for startup errors.",
+        f"Check the service log (logs/{obs_cli.resolve_log_file('server').name}) for startup errors.",
     )
 
 

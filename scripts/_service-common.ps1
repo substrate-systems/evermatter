@@ -1011,7 +1011,7 @@ function Write-EvermatterManagedManifest {
 function Backup-EvermatterAppLog {
     <#
     .SYNOPSIS
-      Archive logs/exomem.log to logs/archive/ (keep newest N) instead of
+      Archive an app log to logs/archive/ under its own name (keep newest N) instead of
       deleting it outright, so a restart doesn't erase the previous session's
       diagnostics before anyone reads them.
     #>
@@ -1026,10 +1026,11 @@ function Backup-EvermatterAppLog {
         New-Item -ItemType Directory -Path $ArchiveDir -Force | Out-Null
     }
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
-    $dest = Join-Path $ArchiveDir "exomem-$stamp.log"
+    $product = [IO.Path]::GetFileNameWithoutExtension($LogPath)
+    $dest = Join-Path $ArchiveDir "$product-$stamp.log"
     Move-Item -LiteralPath $LogPath -Destination $dest -Force
     $archives = @(
-        Get-ChildItem -Path $ArchiveDir -Filter "exomem-*.log" -ErrorAction SilentlyContinue |
+        Get-ChildItem -Path $ArchiveDir -Filter "$product-*.log" -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending
     )
     if ($archives.Count -gt $Keep) {

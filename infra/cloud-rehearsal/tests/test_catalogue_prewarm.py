@@ -287,6 +287,18 @@ def test_the_adoption_and_rebuild_evidence_survives_a_cloud_cells_log_redaction(
     assert [r["inserted"] for r in log["rebuilt"]] == [12000] and log["reconciled"] == []
 
 
+@pytest.mark.parametrize("product", ["exomem", "evermatter"])
+def test_the_cells_log_is_read_oldest_first_under_either_product_name(tmp_path, product):
+    for name, outcome in ((f"{product}.log.2", "first"), (f"{product}.log.1", "second"), (f"{product}.log", "last")):
+        (tmp_path / name).write_text(json.dumps({"event": cp.ADOPTION_EVENT, "fields": {"outcome": outcome}}) + "\n")
+
+    result = subprocess.run([sys.executable, "-c", cp.LOG, cp.ADOPTION_EVENT],
+                            env={**os.environ, "EVERMATTER_LOG_DIR": str(tmp_path)}, capture_output=True, text=True,
+                            check=True)
+
+    assert [event["fields"]["outcome"] for event in json.loads(result.stdout)] == ["first", "second", "last"]
+
+
 def _watched(kind: str, uid: str, *, build: bool, deleting: bool = False) -> str:
     metadata = {"name": f"pod-{uid}", "uid": uid, "labels": BUILD_LABELS if build else {"app": "cell"},
                 **({"deletionTimestamp": "2026-01-01T10:05:00Z"} if deleting else {})}

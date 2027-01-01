@@ -2,7 +2,7 @@
 # Release boundary: every module name here stays `exomem`; runs the installed launcher or worker interpreter, which can be a release from before the rename; the D5 removal review flips it.
 # Restart the Evermatter background service after a .env edit.
 #   macOS -> the decided launchd agent;  Linux -> the decided systemd --user service.
-# Truncates logs/exomem.log so the post-restart tail shows only this session,
+# Archives the app log so the post-restart tail shows only this session,
 # then tails it. Cross-platform counterpart to scripts/restart.ps1 (Windows).
 #
 # Usage: bash scripts/restart.sh
@@ -11,7 +11,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-LOG="$REPO_ROOT/logs/exomem.log"
+LOG_DIR="$REPO_ROOT/logs"
+# The app log under either product name; a folder that holds the old name keeps it.
+APP_LOGS=("$LOG_DIR/exomem.log" "$LOG_DIR/evermatter.log")
 
 . "$SCRIPT_DIR/_service-common.sh"
 # When this script starts in the checkout, its doctor commands read the .env there, also from a release environment.
@@ -78,15 +80,17 @@ fi
 # Archive the app log (instead of truncating it) so the post-restart tail
 # shows only this session while the previous session's diagnostics are still
 # recoverable from logs/archive/, keeping the newest 10 archives.
-ARCHIVE_DIR="$REPO_ROOT/logs/archive"
-if [[ -s "$LOG" ]]; then
+ARCHIVE_DIR="$LOG_DIR/archive"
+for LOG in "${APP_LOGS[@]}"; do
+    [[ -s "$LOG" ]] || continue
     mkdir -p "$ARCHIVE_DIR"
-    mv "$LOG" "$ARCHIVE_DIR/exomem-$(date -u +%Y%m%d-%H%M%S).log"
+    PRODUCT="$(basename "$LOG" .log)"
+    mv "$LOG" "$ARCHIVE_DIR/$PRODUCT-$(date -u +%Y%m%d-%H%M%S).log"
     # Keep the newest 10 archives; oldest-first so `tail` drops the survivors.
-    ls -1t "$ARCHIVE_DIR"/exomem-*.log 2>/dev/null | tail -n +11 | while IFS= read -r stale; do
+    ls -1t "$ARCHIVE_DIR/$PRODUCT"-*.log 2>/dev/null | tail -n +11 | while IFS= read -r stale; do
         rm -f -- "$stale"
     done
-fi
+done
 
 case "$(uname -s)" in
     Darwin)
@@ -108,10 +112,13 @@ esac
 
 # Give the app a beat to write its startup banner, then tail.
 sleep 2
+# Whichever name the started release writes; both were archived above.
+LOG="${APP_LOGS[0]}"
+[[ -s "$LOG" ]] || LOG="${APP_LOGS[1]}"
 if [[ -s "$LOG" ]]; then
     echo
     echo "Log tail:"
     tail -n 8 "$LOG"
 else
-    echo "No log output at $LOG yet — service may still be initializing." >&2
+    echo "No app log in $LOG_DIR yet — service may still be initializing." >&2
 fi

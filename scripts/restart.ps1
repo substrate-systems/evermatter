@@ -147,8 +147,11 @@ if (-not $logDir) {
     $logDir = Join-Path (Split-Path -Parent $PSScriptRoot) "logs"
     Write-Warning "Could not resolve the app log directory from the service interpreter; falling back to $logDir. Archiving and the tail below may target a directory nothing writes to."
 }
-$logPath = Join-Path $logDir "exomem.log"
-Backup-EvermatterAppLog -LogPath $logPath -ArchiveDir (Join-Path $logDir "archive") -Keep 10
+# The app log under either product name; a folder that holds the old name keeps it.
+$logPaths = @("exomem.log", "evermatter.log") | ForEach-Object { Join-Path $logDir $_ }
+foreach ($path in $logPaths) {
+    Backup-EvermatterAppLog -LogPath $path -ArchiveDir (Join-Path $logDir "archive") -Keep 10
+}
 Limit-EvermatterServiceLogPile -LogDir $logDir -Keep 20
 
 Write-Host "Starting $ServiceName..."
@@ -169,10 +172,12 @@ Assert-EvermatterServiceRestarted -Before $workerBefore -After $workerAfter -Ser
 # Give the app a beat to write its startup banner.
 Start-Sleep -Seconds 2
 
-if (Test-Path $logPath) {
+# Whichever name the started release writes; both were archived above.
+$logPath = $logPaths | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($logPath) {
     Write-Host ""
     Write-Host "Log tail:"
     Get-Content $logPath -Tail 8
 } else {
-    Write-Warning "No log file at $logPath yet - service may still be initializing."
+    Write-Warning "No app log in $logDir yet - service may still be initializing."
 }
