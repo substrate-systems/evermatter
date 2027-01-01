@@ -109,12 +109,21 @@ An import of records SHALL refuse a marked page as its file, in a preview and in
 
 ### Requirement: The mark stays with the text
 
-A correction of a marked page SHALL carry the mark to its successor and keep the new text whole, unless the call sends `keep_secret: false`. With that value the correction SHALL cut the known shapes, leave the mark out, and say that a short password or a login code is not cut, and that the earlier page keeps the whole text. A file sent with that value SHALL be stored as it came, and the reply SHALL say that any password, code or card number is still in it. A save with the option SHALL make a page of its own, also when the same text is stored already.
+A correction of a marked page SHALL carry the mark to its successor and keep the new text whole. A save with the option SHALL make a page of its own, also when the same text is stored already.
 
 #### Scenario: A marked page is corrected
 
 - **WHEN** an agent corrects the title of a marked page that holds a login code, sends its text again, and leaves the option out
 - **THEN** the successor holds the text whole and carries the mark, and a search shows its title only
+
+#### Scenario: The text is stored already
+
+- **WHEN** the same text is stored without the mark and the person now asks to keep it
+- **THEN** a marked page is made, and the stored page stays as it was
+
+### Requirement: The owner can drop the mark
+
+With `keep_secret: false` a correction of a marked page SHALL cut the known shapes and leave the mark out. The reply SHALL say that a short password or a login code is not cut, and that the earlier page keeps the whole text. A file sent with that value SHALL be stored as it came, and the reply SHALL say that any password, code or card number is still in it.
 
 #### Scenario: The owner drops the mark
 
@@ -126,19 +135,19 @@ A correction of a marked page SHALL carry the mark to its successor and keep the
 - **WHEN** a correction of a marked page sends a file and `keep_secret: false`
 - **THEN** the reply says that the file is stored as it came with any card number in it, and does not say that anything was cut
 
-#### Scenario: The text is stored already
-
-- **WHEN** the same text is stored without the mark and the person now asks to keep it
-- **THEN** a marked page is made, and the stored page stays as it was
-
 ### Requirement: ChatGPT keeps and reads no typed secret
 
-A keep-secret save from a client that names itself as ChatGPT SHALL be refused before it can wait in a queue, also when it is a correction. The refusal SHALL say that OpenAI does not allow it and that another app can keep it, and nothing SHALL be stored. A read of a marked page by such a client SHALL hold the title and no body.
+A keep-secret save from a client that names itself as ChatGPT SHALL be refused before it can wait in a queue, also when it is a correction. The refusal SHALL say that OpenAI does not allow it and that another app can keep it, and nothing SHALL be stored. A read of a marked page by such a client SHALL hold the title and no body. The same SHALL hold on Evermatter Cloud for each app that gets the tool list for OpenAI's directory, except that Codex reads the text.
 
 #### Scenario: The option arrives from ChatGPT
 
 - **WHEN** such a client sends the option, or corrects a marked page
 - **THEN** the call is refused with that reason, and no page and no waiting save exists
+
+#### Scenario: Codex on the list for OpenAI's directory
+
+- **WHEN** Codex on Evermatter Cloud sends the option, or corrects a marked page
+- **THEN** the call is refused, nothing of it is kept, and no reply names the option
 
 ## MODIFIED Requirements
 
