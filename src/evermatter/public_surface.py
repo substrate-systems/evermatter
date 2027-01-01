@@ -390,8 +390,8 @@ class PublicSurface:
         for a read that cannot run without one field, when that field is absent, one unknown name holds a text, and
         every other argument is an option of the operation without a text or a list. The unknown name must add words to
         the field's name or leave some out, as `file_path` does for `path`. Another spelling of a field of this operation
-        stays refused, and so does a name that any operation or tool takes, because it can mean that one. Only
-        the operations of `_ONE_FIELD_READS` are read this way.
+        stays refused, and so does a name that any operation or tool takes, in any case and with any separator, because it
+        can mean that one. Only the operations of `_ONE_FIELD_READS` are read this way.
         """
         from .cli_ops import OpError
 
@@ -421,7 +421,8 @@ class PublicSurface:
         if any(isinstance(other, (str, list, dict)) for key, other in fields.items() if key != asked):
             return None
         given, real = set(query_names.words(asked)), set(query_names.words(main))
-        if not (given < real or real < given) or query_names.readings(asked, sorted(own)) or asked in self._field_names:
+        if (not (given < real or real < given) or query_names.readings(asked, sorted(own))
+                or tuple(query_names.words(asked)) in self._field_names):
             return None
         named = {main if key == asked else key: other for key, other in fields.items()}
         try:
@@ -432,15 +433,15 @@ class PublicSurface:
         return command, flat, f"Argument {query_names.shown(asked)} was read as {main!r}."
 
     @functools.cached_property
-    def _field_names(self) -> frozenset[str]:
-        """Every name that an operation or a typed tool takes for one of its arguments."""
+    def _field_names(self) -> frozenset[tuple[str, ...]]:
+        """The words of every name that an operation or a typed tool takes for one of its arguments."""
         names = {synonym for synonym, _ in operation_entries.LEAF_SYNONYMS}
         for rendering in (rendering for renderings in self._renderings.values() for rendering in renderings):
             names.update(rendering.tool_arguments, (wire for wire, _ in rendering.field_aliases),
                          *(variant.fields for variant in rendering.variants))
         for tool in self.tools.values():
             names.update(tool.model.model_fields)
-        return frozenset(names)
+        return frozenset(tuple(query_names.words(name)) for name in names)
 
     def completes(self, name: str) -> bool:
         """Whether the server writes some of the leaf fields of this tool's calls itself."""

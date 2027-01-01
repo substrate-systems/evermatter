@@ -42,7 +42,7 @@ def test_the_one_field_of_a_read_is_taken_under_a_longer_or_shorter_name(operati
     # A word that shares nothing with the field, or that another operation or tool takes.
     ("media.preview", {"format": "png"}), ("media.preview", {"parent": "a"}), ("review.item", {"status": "open"}),
     ("review.item", {"more": "abc"}), ("review.item", {"project": "Shed"}), ("review.item", {"audience": "owner"}),
-    ("review.item", {"item_id": "abc"}), ("media.preview", {"old_path": "a.png"}),
+    ("review.item", {"item_id": "abc"}), ("media.preview", {"old_path": "a.png"}), ("media.preview", {"Old-Path": "a.png"}),
     # Two names, no text, or the field itself beside it.
     ("review.item", {"item_ref": "a", "review_ref": "b"}), ("review.item", {"item_ref": ["a"]}),
     ("review.item", {"item_ref": " "}), ("review.item", {"ref": "a", "item_ref": "b"}), ("review.item", {}),
