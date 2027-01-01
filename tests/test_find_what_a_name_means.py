@@ -190,7 +190,7 @@ def test_a_served_store_collection_answers_to_its_folder_name_and_its_near_title
 
     assert ask("query_records", {"collection": "x3"})["rows"] == by_path["rows"]
     near = refusal("query_records", {"collection": "X3 training"})
-    assert near["candidates"] == [X3]
+    assert near.get("candidates") == [X3], near
     assert DATASET in refusal("query_records", {"collection": "Meter reading"})["candidates"]
 
 
