@@ -437,6 +437,51 @@ def test_two_statements_that_link_one_page_both_keep_their_reason(vault_root, en
             assert places(packet, f"[{own}\u2192{of}] {words[:12]}"), (own, packet)
 
 
+#: A page that a message names by its title or its other name, a page with a rule that links it, one with a position that
+#: it links, one that shares a common word, and titles that only some of this engine's words can be read in.
+POTTERY = {
+    f"{NOTES}/pottery.md": page("Pottery", "The pottery fires on weekdays. See [[Slow cooling]].", aliases='["Clay shed"]'),
+    f"{NOTES}/slow-cooling.md": page(
+        "Slow cooling", "- [preference] I prefer a slow cool for celadon (2026-03-02) ^slow-cool",
+    ),
+    f"{NOTES}/resting-times.md": page(
+        "Resting times",
+        "What needs rest before the blue glaze. Part of [[Pottery]] and of [[\u0393\u03bb\u03ac\u03c3\u03bf café]].\n\n"
+        "- [constraint] Bisque ware rests a full day before the blue glaze (2026-03-01) ^rest",
+    ),
+    f"{NOTES}/glaze-cafe.md": page("\u0393\u03bb\u03ac\u03c3\u03bf café", "Serves soup at noon."),
+    f"{NOTES}/dry-stone-walls.md": page("Dry stone walls", "A dry wall stands without mortar.", aliases="[2026-01-02, Cairn]"),
+}
+
+
+def reasons(packet):
+    """The reason of every part that has one."""
+    task = packet.get("task_context") or {}
+    parts = [*(packet.get("turn_slice") or {}).get("items", ()), *task.get("candidates", ())]
+    parts += [link for item in task.get("candidates", ()) for link in item.get("links") or ()]
+    for block in ("standing_rules", "positions"):
+        parts += (packet.get(block) or {}).get("items", ())
+    return [part["because"] for part in parts if "because" in part]
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_the_reasons_of_the_parts_are_python_s(vault_root, engine, tmp_path, packets):  # noqa: F811
+    """Catches a reason that only one engine gives, a page that is called named because it shares a word, and a name that
+    the engine misses."""
+    served = same_parts(vault_root, engine, tmp_path, packets, POTTERY, (
+        "What does the pottery need before the blue glaze?",
+        "Is the clay shed's kiln warm?",
+        "how long does the blue glaze need to dry?",
+        "When does the cafe serve soup?",
+        {"turn": "What rests first?", "conversation": {"focus": "blue glaze in the pottery"}},
+    ))
+    told = [reasons(packet) for packet in served]
+    assert {"reason": "named", "of": "pottery"} in told[0] and "belongs" in {one["reason"] for one in told[0]}, told[0]
+    assert {"reason": "named", "of": "clay shed's"} in told[1], told[1]
+    assert {"reason": "words", "of": ["dry"]} in told[2], told[2]
+    assert {"reason": "named", "of": "pottery"} in told[4], told[4]
+
+
 TALKS = "Evidence/Talks/audio"
 
 
