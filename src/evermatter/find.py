@@ -1825,6 +1825,7 @@ def find(
     dimension_check_out: dict[str, int] | None = None,
     dimension_groups_out: list[dimension_display.GroupRequest] | None = None,
     partial_coverage_out: list[str] | None = None,
+    pages_waiting_out: list[int | None] | None = None,
     unit_listing: unit_listing_module.UnitListing | None = None,
     released_out: set[str] | None = None,
     _catalog_admission: Any | None = None,
@@ -1863,6 +1864,11 @@ def find(
     scan appends `KEYWORD_SCAN_BOUND` instead, which the caller settles on its
     released hits with `settle_partial_coverage`. `STATEMENTS_WITHOUT_VECTOR`
     says that the filter admitted statements that only their words could match.
+
+    `pages_waiting_out`: optional caller-owned list. When pages that this search
+    ranks still wait for their vector, so that only their words could match, it
+    receives one entry: their number, or None for a caller who may not learn it.
+    It stays empty when the caller may read none of them. No such result is cached.
 
     `dimension_groups_out`: optional caller-owned list. When the filter asks for
     dimension groups (`structured_filters.requested_groups`) and the search
@@ -2389,6 +2395,7 @@ def find(
     degraded = degraded_out if degraded_out is not None else []
     failed = failed_out if failed_out is not None else []
     partial_coverage = partial_coverage_out if partial_coverage_out is not None else []
+    pages_waiting: list[int | None] = []
 
     def _note_projection_lag() -> None:
         with _span(
@@ -3180,7 +3187,10 @@ def find(
                 prepared_queries=_prepared_queries,
                 defer_finish=_defer_finish,
                 select_pages=select_pages,
+                pages_waiting_out=pages_waiting,
             )
+        if pages_waiting_out is not None:
+            pages_waiting_out.extend(count for count in pages_waiting if count != find_candidates.WAITING_UNTOLD)
 
     if mixed_widening is not None:
         source = (outside_selection.source if isinstance(outside_selection, _OutsideSelection)
@@ -3443,6 +3453,8 @@ def find(
             and not failed
             and not _budget_yielded()
             and not unproven_graph_key
+            # The drain can settle a waiting page without a new sidecar generation, which the key would miss.
+            and not pages_waiting
             and _publishable()
         ):
             with _FIND_CACHE_LOCK:
@@ -8607,6 +8619,7 @@ def _find_semantic(
     prepared_queries: find_candidates.PreparedQueryInputs | None = None,
     defer_finish: bool = False,
     select_pages: Callable[[list[str]], set[str]] | None = None,
+    pages_waiting_out: list[int | None] | None = None,
 ) -> list[Hit] | _SelectedHits:
     """Hybrid (BM25+vector) or vector-only mode.
 
@@ -8748,6 +8761,7 @@ def _find_semantic(
             prepared_queries=prepared_queries,
             shadow=(pending.shadow if pending is not None and not pending.empty else None),
             waiting=(pending.waiting if pending is not None else frozenset()),
+            pages_waiting_out=pages_waiting_out,
         )
     except lexstore.CatalogUnavailable as error:
         # `collect_candidates` lets only its ranking query's refusal out, so a deadline stop names that lane.
@@ -11177,10 +11191,13 @@ def writer_resolver_is_resident(vault_root: Path) -> bool:
     return find_corpus.store_serves(root) or _RESOLVER_CACHE.get(root) is not None
 
 
-def borrow_preview_resolver(vault_root: Path, *, schedule_rebuild: bool = True):
-    """Borrow the current file-mode resolver without hashing or waiting for a build."""
+def borrow_preview_resolver(vault_root: Path, *, schedule_rebuild: bool = True, wait: float = 0.0):
+    """Borrow the current file-mode resolver without hashing or waiting for a build.
+
+    `wait` bounds the seconds spent at each of the two locks that another reader may hold for a moment.
+    """
     root = Path(vault_root)
-    live = freshness.preview_reference_generation(root)
+    live = freshness.preview_reference_generation(root, wait=wait)
     if live is not None and (live[1] is None or live[3] is not None):
         return None
     if live is None:
@@ -11190,7 +11207,7 @@ def borrow_preview_resolver(vault_root: Path, *, schedule_rebuild: bool = True):
         if schedule_rebuild and (_RESOLVER_CACHE.get(root) is None or _RESOLVER_CHECKPOINTS.get(root) is None):
             _schedule_query_resolver_rebuild(root, require_checkpoint=True)
         return None
-    if not _RESOLVER_LOCK.acquire(blocking=False):
+    if not _RESOLVER_LOCK.acquire(timeout=wait):
         return None
     try:
         cached = _RESOLVER_CACHE.get(root)

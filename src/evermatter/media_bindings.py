@@ -13,7 +13,6 @@ import re
 import sqlite3
 import threading
 import time
-import unicodedata
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -34,6 +33,7 @@ from . import (
     originals,
     reserved_paths,
     trash_metadata,
+    unicode_forms,
 )
 from .collection_store import connection as store_connection
 from .media_version_counts import Figure
@@ -882,7 +882,7 @@ _TRASH_PREFIX = re.compile(r"(?=(\d{6}-|__))")
 
 def _name_key(path: str) -> str:
     """The file name of ``path``, compared as Trash writes it (NFKC) and without letter case."""
-    return unicodedata.normalize("NFKC", PurePosixPath(path).name).casefold()
+    return unicode_forms.normalize("NFKC", PurePosixPath(path).name).casefold()
 
 
 class Recorded:

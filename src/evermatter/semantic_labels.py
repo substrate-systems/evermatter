@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Any
 
-from . import bounded_yaml
+from . import bounded_yaml, unicode_forms
 from .vocabulary import registry as vocabulary_registry
 
 
@@ -199,7 +199,7 @@ class LabelDefinition:
 
 def fold(raw: str) -> str:
     """A spelling as the language compares it: NFKC-normalised and casefolded."""
-    return unicodedata.normalize("NFKC", raw.strip()).casefold()
+    return unicode_forms.normalize("NFKC", raw.strip()).casefold()
 
 
 def read_labels(raw: object) -> tuple[tuple[tuple[str, str], ...], list[tuple[str, str]]] | None:

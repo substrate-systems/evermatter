@@ -20,7 +20,8 @@ from __future__ import annotations
 
 import functools
 import re
-import unicodedata
+
+from . import unicode_forms
 
 __all__ = ["EXCEPTIONS", "fold_term"]
 
@@ -80,7 +81,7 @@ def _plural(word: str) -> str:
 
 @functools.lru_cache(maxsize=65536)
 def _fold(text: str) -> str:
-    term = unicodedata.normalize("NFKC", text).casefold()
+    term = unicode_forms.normalize("NFKC", text).casefold()
     term = _SEPARATORS.sub("-", term).strip("-")
     if not term:
         return ""

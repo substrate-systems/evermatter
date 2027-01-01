@@ -56,8 +56,9 @@ WORST_STORE_BLOCK = {
     "vault_id": "0" * 36,
     "label": "\U0001F5C2" * serving_vault.LABEL_MAX_CHARACTERS,
     "read_only": True,
-    "pending": 10**10 - 1,
-    "held": {"kept_saves": 10**10 - 1, "import_stages": 10**10 - 1, "projection_intents": 10**10 - 1},
+    "pending": 10**4 - 1,
+    "held": {"kept_saves": 10**4 - 1, "import_stages": 10**4 - 1, "projection_intents": 10**4 - 1,
+             "running_imports": 10**4 - 1},
 }
 
 #: Per-section ceilings: the measured size on the largest surface plus about 10%, on a
@@ -486,7 +487,7 @@ def test_vocabulary_bootstrap_teaches_life_dates_once(monkeypatch):
 
 def test_the_worst_store_block_is_the_widest_that_keeps_its_label():
     assert serving_vault.block_bytes(WORST_STORE_BLOCK) <= serving_vault.BLOCK_MAX_BYTES
-    wider = {**WORST_STORE_BLOCK, "pending": 10**11 - 1, "held": dict.fromkeys(WORST_STORE_BLOCK["held"], 10**11 - 1)}
+    wider = {**WORST_STORE_BLOCK, "pending": 10**5 - 1, "held": dict.fromkeys(WORST_STORE_BLOCK["held"], 10**5 - 1)}
     assert serving_vault.block_bytes(wider) > serving_vault.BLOCK_MAX_BYTES
 
 

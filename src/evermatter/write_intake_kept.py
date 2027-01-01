@@ -283,17 +283,23 @@ def _resendable_target_sql() -> str:
     return f"(state = '{KEPT}' OR (state = '{FAILED}' AND error_code = '{NOT_LANDED_CODE}'))"
 
 
-def _answerable_failure_sql() -> str:
-    """A failed queued save with no custody whose failure proves that nothing committed.
+def unwritten_failure_sql(row: str = "") -> str:
+    """A failed queued save whose failure proves that nothing committed.
 
-    A failure that may have committed (`unresolved_effect_sql`), a partly stored batch and a confirmed cleanup
-    keep their own next step, whatever target they name.
+    A failure that may have committed (`unresolved_effect_sql`), a partly stored batch and a confirmed cleanup are not.
     """
     from .write_intake import FAILED, INCOMPLETE_SAVE
     from .write_intake_access import CONFIRMED_CLEANUP, unresolved_effect_sql
 
-    return (f"state = '{FAILED}' AND kept_custody = 0 AND NOT {unresolved_effect_sql()} "
-            f"AND error_code IS NOT '{INCOMPLETE_SAVE}' AND error_code IS NOT '{CONFIRMED_CLEANUP}'")
+    prefix = f"{row}." if row else ""
+    return (f"{prefix}state = '{FAILED}' AND NOT {unresolved_effect_sql(row)} "
+            f"AND {prefix}error_code IS NOT '{INCOMPLETE_SAVE}' AND {prefix}error_code IS NOT '{CONFIRMED_CLEANUP}'")
+
+
+def _answerable_failure_sql() -> str:
+    """An unwritten failure (`unwritten_failure_sql`) with no custody. The others keep their own next step, whatever
+    target they name."""
+    return f"kept_custody = 0 AND {unwritten_failure_sql()}"
 
 
 def _install_later_save(conn: sqlite3.Connection) -> None:
