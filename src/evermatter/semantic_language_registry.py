@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import unicodedata
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, fields, replace
 from functools import lru_cache
@@ -20,7 +19,7 @@ from typing import Any, Protocol
 
 import yaml
 
-from . import bounded_yaml, semantic_kinds, semantic_labels
+from . import bounded_yaml, semantic_kinds, semantic_labels, unicode_forms
 from .kbdir import managed_root
 from .semantic_labels import LabelDefinition, LabelRegistry
 from .vocabulary import registry as vocabulary_registry
@@ -908,7 +907,7 @@ def normalize_label(raw: str) -> str:
     # semantic_blocks.normalize_label is the older lower()-only form that stored
     # keys use; see the note there before unifying the two.
     label = str(raw or "").strip().rstrip(":").strip()
-    normalized = unicodedata.normalize("NFKC", label).casefold()
+    normalized = unicode_forms.normalize("NFKC", label).casefold()
     return _SEPARATORS_RE.sub("_", normalized).strip("_")
 
 

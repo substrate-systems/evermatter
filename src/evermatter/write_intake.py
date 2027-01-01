@@ -62,6 +62,7 @@ from . import (
     serving_vault,
     state_paths,
     write_intake_access,
+    write_intake_bound_target,
     writer_lease,
 )
 from .cli_ops import OpError
@@ -819,22 +820,6 @@ def restore_principal(record: Mapping[str, Any]) -> Any:
     )
 
 
-def login_state(principal: Any) -> Any:
-    """The background recheck of the login behind a save, as the collection importer runs it."""
-    from .governance import principal as principal_module
-
-    login = auth_sessions.OriginLogin.VALID
-    # A Cloud cell's gateway proves its login per request, so outside one only the binding below applies.
-    if auth_sessions.origin_revalidates_in_background(principal):
-        login = auth_sessions.origin_login_state_sync(principal)
-    issuer = principal.issuer_family
-    if login is not auth_sessions.OriginLogin.NOT_VALID and cloud_cell.is_cloud_issuer_family(issuer):
-        # A Cloud owner's authority holds only while this process serves the cell that granted it.
-        if not principal_module.cloud_owner_binding_matches(issuer.removeprefix(cloud_cell.issuer_family(""))):
-            return auth_sessions.OriginLogin.NOT_VALID
-    return login
-
-
 def surface_record() -> dict[str, Any] | None:
     from . import capabilities
 
@@ -846,6 +831,8 @@ def surface_record() -> dict[str, Any] | None:
         "profile": descriptor.profile,
         "tier2_enabled": descriptor.tier2_enabled,
         "tool_shape": descriptor.tool_shape,
+        # Stated only where it is not the list that every client gets, so every other record reads as before.
+        **({} if descriptor.tool_list == capabilities.FULL_LIST else {"tool_list": descriptor.tool_list}),
     }
 
 
@@ -860,6 +847,7 @@ def restore_surface(record: Mapping[str, Any] | None, command_name: str) -> Any:
         tier2_enabled=bool(record["tier2_enabled"]),
         product_commands=(command_name,),
         tool_shape=record.get("tool_shape") or "grouped",
+        tool_list=record.get("tool_list") or capabilities.FULL_LIST,
     )
 
 
@@ -892,6 +880,7 @@ class _Claim:
     requeued_refusal: str | None = None
     #: The save was stored before the issuer could verify its login (`write_intake_capacity.hold_unverified`).
     unverified: bool = False
+    page_keys: dict[str, str | None] = field(default_factory=dict)
 
     def claim_window(self) -> float | None:
         """How old the claim that this save runs through may be and still answer it.
@@ -2157,6 +2146,7 @@ def _claim_row(
         return max(0.05, row["next_attempt_at"] - now)
     try:
         arguments, principal, surface, inputs = _decoded(row)
+        page_keys = write_intake_bound_target.load(row)
     except (TypeError, ValueError) as error:
         log.warning("write intake save %s does not decode", row["id"], exc_info=True)
         failure = (_unproved_replay_effect().as_public_dict() if row["commit_reached"]
@@ -2217,6 +2207,7 @@ def _claim_row(
         progress=_progress(row) if inputs is not None else None,
         requeued_refusal=row["error_code"] if row["state"] == QUEUED and not row["commit_reached"] else None,
         unverified="unverified_login" in row.keys() and row["unverified_login"] is not None,
+        page_keys=page_keys,
     )
 
 
@@ -2497,7 +2488,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
             raise OpError("INTAKE_COMMAND_UNKNOWN", f"no command named {claim.command}",
                           "Send the save again through a current tool.")
         principal = stack.enter_context(replay_scope(claim.principal))
-        login = login_state(principal)
+        login = auth_sessions.background_login_state(principal)
         if login is auth_sessions.OriginLogin.UNREADABLE:
             return (QUEUED, LOGIN_UNREADABLE)
         if login is auth_sessions.OriginLogin.NOT_VALID:
@@ -2935,8 +2926,9 @@ def _finish_failed(
     # Read before the intake's write lock: the key may read a Records collection. A Source with attached files keeps
     # its own next step, so it takes no key. A failure that proves nothing committed keeps the key it gets, and so
     # does one whose effect is unknown, which a later save of its target makes read-first (decision 3).
-    target = None if claim.inputs is not None else write_intake_kept.failure_target(
-        vault_root, claim.command, claim.arguments, claim.principal)
+    # A save refused because its name moved takes none either: the key would be the page that has the name now.
+    target = None if claim.inputs is not None or code == write_intake_bound_target.MOVED_CODE else (
+        write_intake_kept.failure_target(vault_root, claim.command, claim.arguments, claim.principal))
     # Classified while the call is in memory; the write below stores it only where the row ends unresolved.
     read_first = write_intake_kept.read_first_of(claim.command, claim.arguments)
     with _write(vault_root) as conn:
@@ -3179,6 +3171,9 @@ class Admission:
     source_mode: SourceIntakeMode = "off"
     #: The identity whose claim a queued row of this call runs through, once that claim stayed unread or unknown.
     through_claim: ReplayOrigin | None = field(default=None, init=False)
+    #: The page that each page field named when the call started, for a replay that runs after the name moved on.
+    page_keys: dict[str, str | None] = field(default_factory=dict, init=False)
+    page_lookup: write_intake_bound_target.PageLookup | None = field(default=None, init=False, repr=False)
     _released: bool = field(default=False, init=False, repr=False)
 
     @property
@@ -3192,6 +3187,27 @@ class Admission:
         _check_login(effective_principal(), write=True, record_delivery=not before_read)
 
     def run(self, call: Callable[[], Any]) -> Any:
+        """Run or queue the save, beside the lookup of the pages it names."""
+        if self.drainer.running and not self.claim_only and enabled():
+            # Before any wait: a page renamed while the save waits is still the page that its caller named.
+            self.page_lookup = write_intake_bound_target.PageLookup(
+                self.drainer.vault_root, self.command, self.arguments)
+        try:
+            return self._run(call)
+        finally:
+            if self.page_lookup is not None:
+                self.page_lookup.abandon()
+
+    def _take_page_keys(self) -> None:
+        """Before an insert opens: the wait for the lookup must hold up no other save."""
+        if self.page_lookup is not None:
+            self.page_keys = self.page_lookup.keys()
+
+    def _keep_page_keys(self, conn: sqlite3.Connection, intake_id: str) -> None:
+        write_intake_bound_target.keep(
+            conn, intake_id, self.page_keys, self.page_lookup.sent_at if self.page_lookup is not None else None)
+
+    def _run(self, call: Callable[[], Any]) -> Any:
         """Run the save, or queue it when the boundary stays busy.
 
         A fresh save skips the intake store while the in-memory claim index has coverage.
@@ -3802,7 +3818,8 @@ class Admission:
 
         try:
             record = json.loads(row["principal"])
-            if not isinstance(record, Mapping) or login_state(restore_principal(record)) is not sessions.OriginLogin.NOT_VALID:
+            if (not isinstance(record, Mapping)
+                    or sessions.background_login_state(restore_principal(record)) is not sessions.OriginLogin.NOT_VALID):
                 return False
         except Exception:  # noqa: BLE001 - an unreadable login keeps the earlier save queued
             log.debug("write intake could not read the login of an earlier queued save", exc_info=True)
@@ -3863,6 +3880,7 @@ class Admission:
         landed = self._landed_since_give_up(time.time())
         if landed is not None:
             return landed
+        self._take_page_keys()
 
         # Queueing a save again admits it, so the caller's login passes the same check as a new acceptance.
         # A wrong refusal costs the owner a retryable answer while the failed save stays in view.
@@ -3875,6 +3893,8 @@ class Admission:
 
             with _write(self.drainer.vault_root) as conn:
                 reopened = _requeue_at_tail(conn, intake_id, self.origin, self.origin_ttl, now)
+                if reopened:  # The resend names its page anew.
+                    self._keep_page_keys(conn, intake_id)
                 row = conn.execute(f"SELECT {_retry_binding(conn)}, intake.outcome, intake.error FROM intake "
                                    "WHERE id = ?", (intake_id,)).fetchone()
                 if reopened:
@@ -4055,6 +4075,7 @@ class Admission:
         intake_id = uuid.uuid4().hex
         now, inserted = time.time(), False
         conflict = None
+        self._take_page_keys()
         self.drainer.begin_insert()
         try:
             with _bounded_attachment_receipt_write(self.drainer.vault_root) as conn:
@@ -4089,6 +4110,7 @@ class Admission:
             return self._publish_source(preparation, manifest, arguments, content,
                                         started=started, passed_claim=conflict.id)
         if inserted:
+            write_intake_bound_target.note_accepted(self.page_keys)
             _journal_queued(self, intake_id, "before_dispatch", started)
         return self._source_receipt(winner, accepted=inserted)
 
@@ -4096,6 +4118,7 @@ class Admission:
                      hold_head: bool = False, verified: bool, passed_claim: str | None = None) -> dict[str, Any]:
         # `run` holds this send in flight, so no resend runs between the insert and the index entry;
         # the insert count keeps a later save behind it in the same gap.
+        self._take_page_keys()
         self.drainer.begin_insert()
         try:
             try:
@@ -4122,6 +4145,7 @@ class Admission:
                 raise _scoped_retry_unavailable()
             return retained
         if inserted is not None:
+            write_intake_bound_target.note_accepted(self.page_keys)
             _journal_queued(self, inserted, reason, started)
         return receipt
 
@@ -4280,6 +4304,7 @@ class Admission:
             _add_replay_key(conn)
             conn.execute("UPDATE intake SET replay_key = ?, replay_digest = ?, replay_runs = 1 WHERE seq = ?",
                          (self.through_claim.key, self.through_claim.digest, seq))
+        self._keep_page_keys(conn, intake_id)
         if title is not None:
             _add_titles(conn)
             conn.execute("INSERT INTO intake_titles (seq, title) VALUES (?, ?)", (seq, title))
@@ -6027,7 +6052,7 @@ def _admit_login(principal: RequestPrincipal) -> bool:
     """Admit a new save from this login: True when the issuer verified it, False when its check could not finish.
 
     A login found not valid is refused. One whose check could not finish is admitted all the same, because the
-    drainer verifies it before the replay (`login_state`) and a refusal here drops the save.
+    drainer verifies it before the replay (`auth_sessions.background_login_state`) and a refusal here drops the save.
     """
     state = _admission_state(principal)
     if state is auth_sessions.OriginLogin.UNREADABLE:

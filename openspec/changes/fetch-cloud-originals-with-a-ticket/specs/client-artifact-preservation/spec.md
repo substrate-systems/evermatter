@@ -177,7 +177,8 @@ The agent SHALL run the block as a shell command that its client applies its nor
 #### Scenario: The client blocks the shell
 
 - **WHEN** a client refuses to run the block for an upload
-- **THEN** the agent says that the file was not saved because the client blocked the upload, and it names no step
+- **THEN** the agent says that the file was not saved because the client blocked the upload, and it names no step of the upload
+- **AND** it sends the file in no other way by itself, and says at most how the person can add the file on their own
 
 #### Scenario: The client blocks a download
 

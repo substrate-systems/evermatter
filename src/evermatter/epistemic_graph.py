@@ -8914,8 +8914,9 @@ class EpistemicGraphIndex:
                 files.update(
                     (str(path), str(source_hash))
                     for path, source_hash in conn.execute(
+                        # `+kind`: by its own index the kind reads every page of the vault, where the paths name a few.
                         f"SELECT path, source_hash FROM {trusted_source(conn, 'graph_nodes')} "
-                        f"WHERE kind = 'file' AND path IN ({marks})",
+                        f"WHERE +kind = 'file' AND path IN ({marks})",
                         batch,
                     )
                 )
@@ -14628,7 +14629,8 @@ def graph_context(
                 endpoint_paths = [
                     str(path) for path, in conn.execute(
                         f"SELECT DISTINCT path FROM {trusted_source(conn, 'graph_nodes')} "
-                        "WHERE node_key IN (SELECT value FROM json_each(?)) AND kind = ?",
+                        # `+kind`: by its own index the kind reads every node of that kind, where the keys name a few.
+                        "WHERE node_key IN (SELECT value FROM json_each(?)) AND +kind = ?",
                         (json.dumps(sorted(endpoints)), CANDIDATE_KIND),
                     )
                 ]

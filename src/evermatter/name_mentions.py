@@ -23,7 +23,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from . import entity_recurrence, entity_types, markdown_regions, media_engines
+from . import entity_recurrence, entity_types, markdown_regions, media_engines, unicode_forms
 from .address_spans import address_spans
 from .governance.principal import owner_local_producer
 from .vocabulary import instances
@@ -137,7 +137,7 @@ def index_spellings(
         for name in names:
             key = entity_recurrence.identity_key(name)
             if key:
-                spelling = key if " " in key else unicodedata.normalize("NFC", name.strip())
+                spelling = key if " " in key else unicode_forms.normalize("NFC", name.strip())
                 by_identity.setdefault(key, set()).add(spelling)
         names_by_path[path] = frozenset(name for forms in by_identity.values() for name in forms)
         for key, names in by_identity.items():
@@ -521,6 +521,6 @@ def _single_word(first, start, end, leads, index, norm):  # noqa: ANN001 -- one 
             if lead + trail < len(first):
                 shown = first[lead:len(first) - trail]
                 key = norm(shown)
-                if unicodedata.normalize("NFC", shown) in index.forms.get(key, ()):
+                if unicode_forms.normalize("NFC", shown) in index.forms.get(key, ()):
                     return key, start + lead, end - trail, 1
     return None

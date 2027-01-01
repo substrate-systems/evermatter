@@ -12,7 +12,6 @@ import math
 import os
 import re
 import stat
-import unicodedata
 import uuid
 from collections.abc import Callable, Container, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -30,6 +29,7 @@ from . import (
     query_compat,
     request_side,
     reserved_paths,
+    unicode_forms,
     vault,
 )
 from .collection_profiles import RECORDS_PROFILE, profile_for
@@ -2669,7 +2669,7 @@ def render_item_path(
             text = str(normalized).strip()
         if text:
             parts.append(text)
-    stem = vault.sanitize_title_filename(unicodedata.normalize("NFKC", " — ".join(parts)))
+    stem = vault.sanitize_title_filename(unicode_forms.normalize("NFKC", " — ".join(parts)))
     if not stem:
         raise CollectionError(
             "UNRENDERABLE_ITEM_FILENAME",
@@ -4981,9 +4981,9 @@ def _natural_key_value(value: Any, field_type: str | None) -> Any:
     if field_type == "link" and type(value) is str:
         # A link names one row whichever scheme its ref is spelled in, so the key hashes the stored spelling.
         # Left over: a key that a build hashed from a new-scheme ref now derives another; no released build wrote one.
-        return context_refs.stored(unicodedata.normalize("NFC", value))
+        return context_refs.stored(unicode_forms.normalize("NFC", value))
     if type(value) is str:
-        return unicodedata.normalize("NFC", value)
+        return unicode_forms.normalize("NFC", value)
     if type(value) is float and not math.isfinite(value):
         raise ValueError("natural key numbers must be finite")
     if type(value) in {int, float, bool}:
@@ -5346,7 +5346,7 @@ def _require_profile_layer(profile: str, path: str, name: str, managed: Managed)
 # Pure function of one string; the cache keeps marker-wide lookups linear in collection count.
 @functools.lru_cache(maxsize=8192)
 def _portable_path_key(path: str) -> str:
-    return "/".join(unicodedata.normalize("NFKC", part).casefold() for part in path.split("/"))
+    return "/".join(unicode_forms.normalize("NFKC", part).casefold() for part in path.split("/"))
 
 
 def _is_safe_vault_target(root: Path, target: Path) -> bool:

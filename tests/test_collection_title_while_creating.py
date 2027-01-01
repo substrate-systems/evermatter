@@ -152,10 +152,18 @@ def test_a_title_that_a_pending_collection_shares_is_ambiguous(pending):
             == as_caller(pending, "record_memory", collection=A_PATH, **query)["rows"])
 
 
+def _a_background_read_is_served(root) -> bool:
+    try:
+        return runtime.read_served(root, lambda: True)
+    except (OpError, CollectionStoreError):
+        return False
+
+
 @pytest.mark.parametrize("principal", [OWNER, GUEST], ids=["owner", "guest"])
 @pytest.mark.parametrize("call", [{"action": "query", "columns": ["title"]}, ROW], ids=["query", "append"])
 def test_a_refusal_that_names_a_pending_collection_records_its_release(pending, monkeypatch, principal, call):
-    """Defect: the refusal named both manifests, and its disclosure receipt covered the admitted one only."""
+    """Defect: the refusal named both manifests, and its disclosure receipt covered the admitted one only.
+    Then the lookup that keys the kept copy of a refused save recorded the admitted one a second time."""
     assert operational(create_daily(pending))["status"] == "committed"
     _retitle(pending, A_PATH, "Daily")
     write_scope(pending, paths="Records/**")
@@ -168,6 +176,8 @@ def test_a_refusal_that_names_a_pending_collection_records_its_release(pending, 
         return emit(collector, **kwargs)
 
     monkeypatch.setattr(egress, "emit_boundary_receipt", emitting)
+
+    _until(lambda: _a_background_read_is_served(pending))  # so that the lookup of the kept save's target reads too
 
     reply = heard(pending, "record_memory", principal=principal, collection="Daily", **call)
 

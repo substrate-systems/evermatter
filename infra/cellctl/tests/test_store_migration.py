@@ -121,7 +121,8 @@ def test_a_cell_that_erases_sources_is_not_named_for_the_store() -> None:
     store_config(store_migration_cell_ids=(OTHER,), store_migration_rollback_cell_ids=(CELL,), **erasing)
 
 
-@pytest.mark.parametrize("changes", [{"store_migration_cell_ids": (CELL,)}, {"store_creation_images": (IMAGE_B,)}])
+@pytest.mark.parametrize("changes", [{"store_migration_cell_ids": (CELL,)}, {"store_creation_images": (IMAGE_B,)},
+                                     {"store_creation_all_images": True}])
 def test_a_store_needs_the_backup_checks(changes) -> None:
     """Defect: a cell moves to a store whose backups nobody checks. The way back needs no check."""
     with pytest.raises(ValueError, match="store backup checks"):
@@ -587,10 +588,12 @@ def fresh() -> CellRow:
                    rollout_priority=1, desired_state="running", desired_image=None, generation=1)
 
 
-def creation(row, rollout, observed, previous=None, images=(IMAGE_B,)):
-    record = reconcile._creation_record(row, observed, previous or {}, images)
+def creation(row, rollout, observed, previous=None, images=(IMAGE_B,), all_images=False):
+    config = store_config(store_creation_images=images, store_creation_all_images=all_images)
+    record = reconcile._creation_record(row, observed, previous or {}, config.store_creation_enabled)
     decision = decide(row, rollout, observed, now=NOW, cell_image=IMAGE_B, start_upgrade=False, config=CONFIG)
-    return reconcile._creation_decision(decision, record, observed, images), {"store_creation": record}
+    return reconcile._creation_decision(
+        decision, record, observed, config.store_creation_allowed(decision.image)), {"store_creation": record}
 
 
 @pytest.mark.parametrize("pinned", [None, IMAGE_A])
@@ -600,6 +603,20 @@ def test_store_creation_waits_for_a_capable_image_even_while_paused(pinned) -> N
     assert not stopped.apply_manifests and stopped.row_updates["last_error_code"] == "STORE_CREATION_IMAGE_REQUIRED"
     first, _ = creation(fresh(), RolloutRow(paused=True, last_good_image=IMAGE_B), ClusterObservation(), record)
     assert first.image == IMAGE_B and first.replicas == 0 and not first.store_create
+
+
+@pytest.mark.parametrize("images", [(), (IMAGE_A,)])
+def test_every_image_can_create_a_store_when_the_operator_says_so(images) -> None:
+    """Defect: each release has a new digest, so every new cell waited until an operator added that digest."""
+    first, record = creation(fresh(), RolloutRow(), ClusterObservation(), images=images, all_images=True)
+    assert (first.image, first.replicas, first.store_create) == (IMAGE_B, 0, False)
+    claim = ClusterObservation(namespace_exists=True, namespace_cell_label=CELL, pvc_exists=True, pvc_uid="first",
+                               statefulset_exists=True, statefulset_image=IMAGE_B, statefulset_replicas=0)
+    start, bound = creation(fresh(), RolloutRow(), claim, record, images=images, all_images=True)
+    assert (start.replicas, start.store_create) == (1, True)
+    other = dataclasses.replace(claim, pvc_uid="replacement")
+    blocked, _ = creation(fresh(), RolloutRow(), other, bound, images=images, all_images=True)
+    assert blocked.row_updates["last_error_code"] == "STORE_CREATION_CLAIM_CHANGED"
 
 
 def test_store_creation_survives_restart_and_consumes_only_the_original_claim() -> None:
@@ -629,9 +646,10 @@ def test_store_creation_never_recruits_an_old_cell_or_a_restore() -> None:
     for history in (dict(observed_image=IMAGE_A), dict(last_backup_snapshot=POINT), dict(volume_id="old"),
                     dict(hold_kind="restore"), dict(observed_storage_pvc_uid="old")):
         old = dataclasses.replace(row, **history)
-        assert reconcile._creation_record(old, ClusterObservation(), {}, (IMAGE_B,)) is None
-    assert reconcile._creation_record(row, ClusterObservation(pvc_exists=True), {}, (IMAGE_B,)) is None
-    assert reconcile._creation_record(row, ClusterObservation(), {"retained_volumes": [{}]}, (IMAGE_B,)) is None
+        assert reconcile._creation_record(old, ClusterObservation(), {}, True) is None
+        assert creation(old, RolloutRow(), ClusterObservation(), all_images=True)[1]["store_creation"] is None
+    assert reconcile._creation_record(row, ClusterObservation(pvc_exists=True), {}, True) is None
+    assert reconcile._creation_record(row, ClusterObservation(), {"retained_volumes": [{}]}, True) is None
     with pytest.raises(ValueError, match="immutable"):
         dataclasses.replace(_cluster_config(), store_creation_images=("registry.example/cell:latest",))
 
@@ -738,8 +756,13 @@ async def test_the_row_holds_an_attempt_before_its_pod_starts(monkeypatch) -> No
     assert durable.custody["store_attempt"] == open_attempt()
 
 
-async def test_store_creation_reconciles_the_durable_row_before_starting_a_pod(monkeypatch) -> None:
-    config = store_config(store_creation_images=(IMAGE_B,))
+# The two ways to let IMAGE_B create a store: its digest is listed, or every image may.
+CREATING = [{"store_creation_images": (IMAGE_B,)}, {"store_creation_all_images": True}]
+
+
+@pytest.mark.parametrize("setting", CREATING)
+async def test_store_creation_reconciles_the_durable_row_before_starting_a_pod(monkeypatch, setting) -> None:
+    config = store_config(**setting)
     durable = DurableRow(monkeypatch, fresh(), config)
     cluster, advance = durable.cluster, durable.advance
 
@@ -757,8 +780,9 @@ async def test_store_creation_reconciles_the_durable_row_before_starting_a_pod(m
 
 
 @pytest.mark.parametrize(("wrong", "claimed"), [((IMAGE_A,), False), ((IMAGE_A,), True), ((), True)])
-async def test_a_waiting_new_cell_starts_once_the_image_list_is_right_again(monkeypatch, wrong, claimed) -> None:
-    right = store_config(store_creation_images=(IMAGE_B,))
+@pytest.mark.parametrize("setting", CREATING)
+async def test_a_waiting_new_cell_starts_once_its_image_may_create_again(monkeypatch, wrong, claimed, setting) -> None:
+    right = store_config(**setting)
     durable = DurableRow(monkeypatch, fresh(), right)
     cluster, advance = durable.cluster, durable.advance
     await advance(ClusterObservation())
@@ -778,10 +802,11 @@ async def test_a_waiting_new_cell_starts_once_the_image_list_is_right_again(monk
     assert durable.row.ready and durable.row.last_error_code is None
 
 
+@pytest.mark.parametrize("setting", CREATING)
 @pytest.mark.parametrize("claimed", [False, True])
-async def test_an_emptied_image_list_starts_a_waiting_new_cell_on_files(monkeypatch, claimed) -> None:
+async def test_creation_turned_off_starts_a_waiting_new_cell_on_files(monkeypatch, claimed, setting) -> None:
     """Defect: with creation turned off, a new cell that had reserved it waited for an image for ever."""
-    creating = store_config(store_creation_images=(IMAGE_B,))
+    creating = store_config(**setting)
     durable = DurableRow(monkeypatch, fresh(), creating)
     cluster, advance = durable.cluster, durable.advance
     await advance(ClusterObservation())
@@ -815,9 +840,11 @@ async def test_a_malformed_store_attempt_stops_only_its_own_cell(monkeypatch, he
     assert not durable.cluster.applied
 
 
-async def test_a_new_cell_that_came_up_on_files_is_an_error_and_not_ready(monkeypatch, caplog) -> None:
-    """Defect: the API server refuses the creation key, the cell starts on files and nobody ever hears of it."""
-    config = store_config(store_creation_images=(IMAGE_B,))
+@pytest.mark.parametrize("setting", CREATING)
+async def test_a_new_cell_that_came_up_on_files_is_an_error_and_not_ready(monkeypatch, caplog, setting) -> None:
+    """Defect: the API server refuses the creation key, or an old image does not know it. The cell then starts on
+    files and nobody ever hears of it."""
+    config = store_config(**setting)
     durable = DurableRow(monkeypatch, fresh(), config)
     cluster, advance = durable.cluster, durable.advance
     await advance(ClusterObservation())
@@ -842,10 +869,10 @@ async def test_a_new_cell_that_came_up_on_files_is_an_error_and_not_ready(monkey
 async def test_an_import_ends_the_check_of_a_new_cells_mode() -> None:
     claim = {"store_creation": {"pending": True, "claim": "first"}}
     done = ClusterObservation(pod_init_completed=True)
-    unconfirmed = reconcile._creation_record(fresh(), done, claim, (IMAGE_B,))
+    unconfirmed = reconcile._creation_record(fresh(), done, claim, True)
     assert unconfirmed == {"pending": False, "confirmed": False}
     importing = dataclasses.replace(fresh(), hold_kind="import")
-    assert reconcile._creation_record(importing, done, {"store_creation": unconfirmed}, (IMAGE_B,)) == {
+    assert reconcile._creation_record(importing, done, {"store_creation": unconfirmed}, True) == {
         "pending": False}
 
 

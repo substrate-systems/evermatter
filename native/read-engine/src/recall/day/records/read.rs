@@ -11,12 +11,13 @@ use crate::json::J;
 use crate::links;
 use crate::operand;
 use crate::protocol::{Reason, Record};
-use crate::read::{canonical_uuid, part_id, Reader};
+use crate::read::{canonical_uuid, part_id, split_frontmatter, Reader};
 use crate::rows::{self, Stored};
 use crate::sha256;
+use crate::yaml::{self, Mode, Y};
 
 use super::super::agenda;
-use super::super::manifest::{Column, Manifest};
+use super::super::manifest::{self, Column, Manifest};
 use super::reach::{self, Reach};
 
 /// The limits of one read, as Python's constants and the vault's conventions set them.
@@ -103,6 +104,7 @@ struct Source {
     path: String,
     encoding: String,
     scheme: Option<String>,
+    log: bool,
     stamp: Stamp,
 }
 
@@ -191,7 +193,7 @@ fn sources(reader: &Reader, reached: &[Reach]) -> Result<Vec<Source>, Reason> {
         .prepare_cached(
             "SELECT c.collection_id,c.manifest_path,c.encoding,c.item_key_scheme,c.generation,c.audit_head,\
              m.manifest_hash,(SELECT generation FROM query_projection_mappings \
-             WHERE collection_id=c.collection_id AND state='ready') \
+             WHERE collection_id=c.collection_id AND state='ready'), c.layout='markdown-log' \
              FROM collections c JOIN collection_manifests m \
              ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version \
              WHERE c.manifest_path IN (SELECT value FROM json_each(?)) \
@@ -206,6 +208,7 @@ fn sources(reader: &Reader, reached: &[Reach]) -> Result<Vec<Source>, Reason> {
                 path: row.get(1)?,
                 encoding: row.get(2)?,
                 scheme: row.get(3)?,
+                log: row.get(8)?,
                 stamp: Stamp {
                     generation: row.get(4)?,
                     audit_head: row.get(5)?,
@@ -240,9 +243,21 @@ fn page(reader: &Reader, limits: &Limits, source: &Source, manifest: &Manifest) 
 
 fn fresh(reader: &Reader, limits: &Limits, source: &Source, manifest: &Manifest) -> Result<Visited, Reason> {
     let fail = reader.fail(Reason::StoreError);
-    let columns = manifest.columns.as_deref().ok_or(Reason::CollectionShape)?;
-    // The query engine's grammar has no name with a dot, and its own names stand beside the fields.
-    if columns.iter().any(|column| column.name.contains('.') || crate::records::SYSTEM.contains(&column.name.as_str())) {
+    let special = |column: &Column| {
+        column.name.contains('.') || crate::records::SYSTEM.contains(&column.name.as_str())
+    };
+    let recovered;
+    let columns = match manifest.columns.as_deref() {
+        Some(columns) if !columns.iter().any(special) => columns,
+        _ => {
+            recovered = written_columns(reader, source)?;
+            &recovered
+        }
+    };
+    // The owner holds each top-level subtree. The display checks the first segment of a dotted path,
+    // but the typed query binds the literal field. A log can also grant a synthetic heading note field.
+    let admits = |column: &Column| manifest::admits(columns, &column.name);
+    if source.log && columns.iter().any(|column| !admits(column)) {
         return Err(Reason::CollectionShape);
     }
     let named = |name: &String| columns.iter().find(|column| column.name == *name).ok_or(Reason::CollectionShape);
@@ -254,8 +269,10 @@ fn fresh(reader: &Reader, limits: &Limits, source: &Source, manifest: &Manifest)
         return Ok((Found::Nothing(Why::KeyNotShown), 0));
     }
     let key: Vec<&Column> = if referred { Vec::new() } else { natural };
-    let mut shown: Vec<&Column> =
-        columns.iter().filter(|column| column.plain() && !key.iter().any(|part| part.name == column.name)).collect();
+    let eligible = |column: &&Column| {
+        column.plain() && admits(column) && !key.iter().any(|part| part.name == column.name)
+    };
+    let mut shown: Vec<&Column> = columns.iter().filter(eligible).collect();
     let fields_left = shown.len().saturating_sub(limits.fields);
     shown.truncate(limits.fields);
     let Some(plan) = source.stamp.projection.map(|made| Plan::read(reader, &source.id, made)).transpose()? else {
@@ -329,6 +346,67 @@ fn fresh(reader: &Reader, limits: &Limits, source: &Source, manifest: &Manifest)
     }
     let units = shown.iter().filter_map(|column| Some((column.name.clone(), column.unit.clone()?))).collect();
     Ok((Found::Rows(Arc::new(Page { order, rows, total, fields_left, select, units })), visits))
+}
+
+/// The digest selects only top-level scalars. A child presentation adds query paths for other callers, but
+/// does not change this selection. Read the mapping itself to keep its order even when it is written inline.
+fn written_columns(reader: &Reader, source: &Source) -> Result<Vec<Column>, Reason> {
+    let (text, schema): (String, String) = reader
+        .conn
+        .prepare_cached(
+            "SELECT m.manifest_text,m.schema_json FROM collections c JOIN collection_manifests m \
+             USING (collection_id,manifest_version) WHERE c.collection_id=?",
+        )
+        .and_then(|mut statement| statement.query_row([&source.id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        }))
+        .map_err(reader.fail(Reason::StoreError))?;
+    let shape = || reader.control.refusal(Reason::CollectionShape);
+    let (header, _) = split_frontmatter(&text).ok_or_else(shape)?;
+    let header = yaml::parse_while(header, Mode::Frontmatter, &|| !reader.control.late()).map_err(|_| shape())?;
+    if header.get("lifecycle") != Some(&Y::Str("active".to_owned())) {
+        return Err(Reason::CollectionShape);
+    }
+    let written = header.get("item_schema").ok_or(Reason::CollectionShape)?;
+    let stored: serde_json::Value = serde_json::from_str(&schema).map_err(|_| Reason::CollectionShape)?;
+    // The writer's sorted schema is the independent check that the YAML subset read the same declaration.
+    let parsed = serde_json::from_str::<serde_json::Value>(&compact(&written.to_json()));
+    if parsed.ok().as_ref() != Some(&stored) {
+        return Err(Reason::CollectionShape);
+    }
+    let Some(Y::Map(fields)) = written.get("fields") else { return Err(Reason::CollectionShape) };
+    fields.iter().map(|(name, spec)| {
+        // The binder substitutes the logical row identity for this field, even when it is declared.
+        if name == "item_key" {
+            return Err(Reason::CollectionShape);
+        }
+        let Some(Y::Str(kind)) = spec.get("type") else { return Err(Reason::CollectionShape) };
+        let text = |key| match spec.get(key) {
+            Some(Y::Str(text)) => Some(text.clone()),
+            _ => None,
+        };
+        // The query binder rejects enums whose choices bind to more than one scalar type.
+        if kind == "enum" {
+            let Some(Y::Seq(choices)) = spec.get("enum") else { return Err(Reason::CollectionShape) };
+            let family = |value: &Y| match value {
+                Y::Str(_) => Some(0),
+                Y::Int(_) | Y::Float(_) => Some(1),
+                Y::Bool(_) => Some(2),
+                _ => None,
+            };
+            let first = choices.first().and_then(family).ok_or(Reason::CollectionShape)?;
+            if choices.iter().any(|value| family(value) != Some(first)) {
+                return Err(Reason::CollectionShape);
+            }
+        }
+        Ok(Column {
+            name: name.clone(),
+            kind: kind.clone(),
+            references: spec.get("references").is_some_and(|value| *value != Y::Null),
+            unit: text("unit"),
+            description: text("description"),
+        })
+    }).collect()
 }
 
 /// The ready projection of a collection (`index_migrations.ready_plan`).

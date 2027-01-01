@@ -17,7 +17,6 @@ import re
 import stat
 import sys
 import threading
-import unicodedata
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
@@ -35,6 +34,7 @@ from . import (
     private_state,
     state_paths,
     trash_metadata,
+    unicode_forms,
     vault,
 )
 from .collection_profiles import PLANNING_PROFILE, RECORDS_PROFILE
@@ -803,7 +803,7 @@ PROTECTED_TREES: Final = frozenset(
 def _folded_segment(part: str) -> str:
     """One path segment as a filesystem may match it: NFKC, casefolded, and
     without the trailing dots and spaces Windows drops."""
-    return unicodedata.normalize("NFKC", part).casefold().strip().rstrip(". ")
+    return unicode_forms.normalize("NFKC", part).casefold().strip().rstrip(". ")
 
 
 def _confined_path(path: Any, field: str) -> str:
@@ -1439,6 +1439,10 @@ def _schema_rows(vault_root: Path) -> list[dict[str, str]]:
     return schema_rows
 
 
+def _entities_identity(entities: Any) -> str:
+    return _digest({"core_version": entities.core_version, "extension_hash": entities.extension_hash})
+
+
 def registry_identities(vault_root: Path) -> dict[str, str]:
     """Return deterministic identities for registries that affect executability."""
     from . import entity_types, relation_registry
@@ -1447,9 +1451,7 @@ def registry_identities(vault_root: Path) -> dict[str, str]:
     relations = relation_registry.load_registry(vault_root)
     schema_rows = _schema_rows(vault_root)
     return {
-        "entities": _digest(
-            {"core_version": entities.core_version, "extension_hash": entities.extension_hash}
-        ),
+        "entities": _entities_identity(entities),
         "relations": _digest(
             {"core_version": relations.core_version, "extension_hash": relations.extension_hash}
         ),
@@ -3269,6 +3271,205 @@ def _without_neighbours(item: Mapping[str, Any]) -> Mapping[str, Any]:
     return {**item, "prepared": {key: value for key, value in prepared.items() if key != "renames"}}
 
 
+#: The arguments of a step that name pages as a link does, by path, title or reference. A facet is one when its
+#: registry declares it, and a unit's relations sit in its observation. The value that an `edit` step writes stays as
+#: its author typed it; the other page arguments are checked paths.
+# nosemgrep: ep-word-set -- the writers' own argument names, fixed by their schemas.
+_LINK_ARGUMENTS: Final[Mapping[str, tuple[str, ...]]] = {
+    "create-note": ("sources", "bridge_of"),
+    "supersede": ("sources", "bridge_of"),
+    "create-entity": ("relations", "connections"),
+}
+
+
+def _links_by_view(
+    root: Path, plan: Mapping[str, Any], step: Mapping[str, Any], item: Mapping[str, Any]
+) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
+    """A step and its binding with each link that an argument names as a restricted caller reads it in a page: the
+    sources and bridged pages of a note, the relations of a unit, and the relations, connections, link facets and links
+    left out of an entity. Links inside text are marked where the reply leaves.
+
+    The plan was sealed from its author's view, and holds a target as plain text or as a title too. The options of a
+    link left out come from the page it names, so they go with its name.
+    """
+    from .governance import egress
+
+    args, prepared = step["args"], item.get("prepared") or {}
+    linked, nested, left_out = _named_links(root, plan, step, item)
+    targets = _link_targets(linked, nested, left_out)
+    if not targets:
+        return step, item
+    shown = dict(zip(targets, egress.link_targets_by_view(root, str(item["path"]), targets), strict=True))
+
+    def view(value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return {**value, "target": view(value["target"])} if "target" in value else value
+        if isinstance(value, (list, tuple)):
+            return [view(entry) for entry in value]
+        return shown.get(value, value) if isinstance(value, str) else value
+
+    def viewed(fields: Mapping[str, Any]) -> dict[str, Any]:
+        return {name: view(value) for name, value in fields.items()}
+
+    args = {**args, **viewed(linked), **{name: {**args[name], **viewed(fields)} for name, fields in nested.items()}}
+    if left_out:
+        marker = egress.UNAVAILABLE_REFERENCE
+        item = {**item, "prepared": {**prepared, "relations_left_out": [
+            {**row, "target": marker, "title": marker, "options": []} if view(row["target"]) == marker else row
+            for row in left_out]}}
+    return {**step, "args": args}, item
+
+
+def _named_links(
+    root: Path, plan: Mapping[str, Any], step: Mapping[str, Any], item: Mapping[str, Any]
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]], Sequence[Mapping[str, Any]]]:
+    """The values of a step that name pages as a link does: its arguments, the fields inside an argument, and the links
+    that its preparation left out."""
+    kind, args = step["kind"], step["args"]
+    linked = {name: args[name] for name in _LINK_ARGUMENTS.get(kind, ()) if args.get(name)}
+    nested: dict[str, dict[str, Any]] = {}
+    if kind == "create-entity" and args.get("facets"):
+        nested["facets"] = _link_facets(root, plan, args)
+    elif kind == OBSERVE_UNIT_STEP_KIND and args["observation"].get("relations"):
+        nested["observation"] = {"relations": args["observation"]["relations"]}
+    return linked, nested, (item.get("prepared") or {}).get("relations_left_out") or ()
+
+
+def _link_targets(
+    linked: Mapping[str, Any], nested: Mapping[str, Mapping[str, Any]], left_out: Sequence[Mapping[str, Any]]
+) -> list[str]:
+    """Each target in the values that `_named_links` gives, once."""
+    def named(value: Any) -> Iterator[str]:
+        if isinstance(value, Mapping):
+            yield from named(value.get("target"))
+        elif isinstance(value, (list, tuple)):
+            for entry in value:
+                yield from named(entry)
+        # The writers pass over an empty link, so a plan can hold one.
+        elif isinstance(value, str) and value.strip():
+            yield value
+
+    values = [*linked.values(), *(value for fields in nested.values() for value in fields.values()), left_out]
+    return list(dict.fromkeys(named(values)))
+
+
+@contextmanager
+def _refusals_by_view(root: Path, plan: Mapping[str, Any], store: CurationStore, run_identity: str) -> Iterator[None]:
+    """Any error of a plan's step, as a restricted caller reads the plan: each link that the preview marks is marked in
+    the error, and in each error below it, wherever a text there repeats it.
+
+    A writer's refusal repeats the words of its request. Here these are the words of the plan's author, and a surface
+    can answer with any error of the chain. Codes stay, and so does every error of a caller who sees the whole plan.
+    Only the step that raised is looked up, and any that committed meanwhile, here or in another process.
+    """
+    from .governance import egress
+    from .request_budget import ReadBudgetExhausted
+
+    if not egress.caller_restricted(root):
+        yield
+        return
+    first = len(_committed_step_ids(store.reconstruct(run_identity)))
+    try:
+        yield
+    except BaseException as error:
+        try:
+            last = max(first, len(_committed_step_ids(store.reconstruct(run_identity))))
+        except (Exception, ReadBudgetExhausted):  # noqa: BLE001 - the refusal still leaves, over the whole plan.
+            last = len(plan["steps"])
+        part = {name: plan[name][first:last + 1] for name in ("steps", "binding_manifest")}
+        egress.mark_names_in_error(error, _name_marker(root, {**plan, **part}))
+        raise
+
+
+def _name_marker(root: Path, plan: Mapping[str, Any]) -> Callable[[Any], Any]:
+    """Marks, in a value, each link target in the arguments and the text of a plan that the preview marks for this
+    caller, and the title beside such a target. All of them when the view cannot be read, as after the call's deadline.
+    """
+    from .governance import egress
+    from .request_budget import ReadBudgetExhausted
+
+    marked: set[str] = set()
+    own = {path for item in plan["binding_manifest"] for path in _bound_pages(item)}
+    for step, item in zip(plan["steps"], plan["binding_manifest"], strict=False):
+        args, text = step["args"], "\n".join(egress._strings(step["args"]))
+        written = [found.group() for found in vault.iter_wikilinks(vault._WIKILINK_PATTERN, text)]
+        left_out = (item.get("prepared") or {}).get("relations_left_out") or ()
+        try:
+            targets = [*_link_targets(*_named_links(root, plan, step, item)), *written]
+            shown = egress.link_targets_by_view(root, str(item.get("path") or ""), targets)
+        except (Exception, ReadBudgetExhausted):  # noqa: BLE001 - the refusal still leaves, with every name marked.
+            named = {name: args.get(name) for name in _LINK_ARGUMENTS.get(step["kind"], ())}
+            inside = {"facets": args.get("facets") or {}, "observation": {
+                "relations": (args.get("observation") or {}).get("relations")}}
+            targets = [*_link_targets(named, inside, left_out), *written]
+            shown = [egress.UNAVAILABLE_REFERENCE] * len(targets)
+        hidden = {name for name, view in zip(targets, shown, strict=True) if view == egress.UNAVAILABLE_REFERENCE}
+        marked |= hidden | {row["title"] for row in left_out if row["target"] in hidden and row.get("title")}
+    return egress.name_marker(marked, own)
+
+
+def _leaf_by_view(
+    root: Path, plan: Mapping[str, Any], path: str, leaf: Mapping[str, Any]
+) -> Mapping[str, Any]:
+    """The reply of a step's writer as a restricted caller reads it.
+
+    The step wrote the words of the plan's author, not of this caller. So a warning about a link that resolves to no
+    page this caller may see names the marker, the two advisories that list the names of such links stay out, and a
+    link left out shows as the page shows it. Every other link that the preview of the plan marks is marked here too.
+    `_advance` drops the names that a step leaves for the end of the call.
+    """
+    from . import capture_sweep, relation_barrier
+    from .governance import egress
+    from .vault import is_unresolved_link_warning, unresolved_link_warning
+
+    if not egress.caller_restricted(root):
+        return leaf
+    marker = egress.UNAVAILABLE_REFERENCE
+
+    def view(value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return {key: view(entry) for key, entry in value.items()
+                    if key != "entity_candidate" and key != capture_sweep.REFERENTS_FAMILY}
+        if isinstance(value, (list, tuple)):
+            return [view(entry) for entry in value]
+        unresolved = isinstance(value, str) and is_unresolved_link_warning(value)
+        return unresolved_link_warning(marker) if unresolved else value
+
+    shown = view(leaf)
+    if rows := shown.get("relations_left_out"):
+        targets = egress.link_targets_by_view(root, path, [row["target"] for row in rows])
+        marked = [{**row, "target": marker, "title": marker} if target == marker else row
+                  for row, target in zip(rows, targets, strict=True)]
+        told, outcome = (relation_barrier.left_out_outcome(edges, preview=False) for edges in (rows, marked))
+        shown |= {"relations_left_out": marked, "outcome": shown["outcome"].replace(told, outcome)}
+    return _name_marker(root, plan)(shown)
+
+
+def _link_facets(root: Path, plan: Mapping[str, Any], args: Mapping[str, Any]) -> dict[str, Any]:
+    """The facets of a planned entity whose values are links, as the entity-type registry declares them.
+
+    Every facet counts when this caller cannot load the declarations that the plan was sealed under, or they changed.
+    """
+    from . import entity_types
+    from . import link as link_module
+    from .vocabulary.registry import RegistryError
+
+    facets = args["facets"]
+    try:
+        scope = link_module.entity_instance(
+            root, project=args.get("project"), tags=args.get("tags"), registry_scope=args.get("registry_scope"))
+        entities = entity_types.load_entity_types(root, registry_scope=scope)
+    except RegistryError:
+        return dict(facets)
+    key, now = ("entities", _entities_identity(entities)) if scope is None else (
+        f"instance@{scope}", _instance_identity(root, scope))
+    definition = entities.resolve(args["entity_type"])
+    if definition is None or plan["registry_ids"].get(key) != now:
+        return dict(facets)
+    links = {facet.name for facet in entities.facets_for(definition.id) if facet.value == "wikilink"}
+    return {name: value for name, value in facets.items() if name in links}
+
+
 def _plan_warnings(binding_manifest: Iterable[Mapping[str, Any]]) -> list[str]:
     """What a plan's preparation could not check or will leave out, shown beside the plan, not only in a binding.
 
@@ -3589,7 +3790,9 @@ def _shown_steps(
             if all(map(opened, _bound_pages(item))):
                 continue
         elif item["step_id"] not in committed and _reads_binding(root, item, readable):
-            bindings[index] = _without_neighbours(item)
+            place = kinds[item["step_id"]]
+            steps[place], bindings[index] = _links_by_view(
+                root, plan, steps[place], _without_neighbours(item))
             continue
         named = {"step_id": item["step_id"], "kind": item["kind"]}
         steps[kinds[item["step_id"]]] = {**named, "args": marker}
@@ -3663,7 +3866,7 @@ def preview(
     # The entity can be known from pages that no step binds, so no restricted caller gets it.
     title, candidate = plan["title"], None if limited else plan.get("entity_candidate")
     steps, bindings = _shown_steps(root, plan, lambda: _committed_step_ids(store.reconstruct(run_id)))
-    if steps != plan["steps"]:
+    if any(step["args"] == egress.UNAVAILABLE_REFERENCE for step in steps):
         # What stands beside a step can name its page in plain words: the title, the entity that the plan is about and
         # the reason of a blocker. While a step is hidden, only the codes of the blockers show, also to the owner,
         # because a closed folder hides its pages from everyone.
@@ -6174,11 +6377,12 @@ def _execute_step(
         or leaf_result.get("restored_path")
         or binding["postcondition"]["path"]
     )
+    own = {**plan, "steps": [step], "binding_manifest": [binding]}
     return _compensation_phase(
         {
             **final,
             "mutated": True,
-            "step": {**receipt, "path": path, "leaf_result": leaf_result},
+            "step": {**receipt, "path": path, "leaf_result": _leaf_by_view(root, own, path, leaf_result)},
         },
         compensation=compensation,
     )
@@ -6282,9 +6486,12 @@ def _advance(
     """
     import time
 
-    from . import request_budget, writer_lease
+    from . import due_state, request_budget, writer_lease
     from .cli_ops import OpError
+    from .governance import egress
 
+    restricted = egress.caller_restricted(vault_root)
+    plan = store.load_plan(run_identity)
     budget = _call_budget()
     manager = writer_lease.active_manager()
     outer_hold = manager.holds_mutation_boundary(vault_root)
@@ -6295,7 +6502,8 @@ def _advance(
         started = time.monotonic()
         try:
             # The next step reads the corpus that this step's fan-out tells the registries about.
-            with nullcontext() if outer_hold else writer_lease.fanout_per_commit():
+            with _refusals_by_view(vault_root, plan, store, run_identity), (
+                    nullcontext() if outer_hold else writer_lease.fanout_per_commit()):
                 result = _execute_next(
                     vault_root, run_identity, plan_identity, store=store, compensation=compensation
                 )
@@ -6306,6 +6514,11 @@ def _advance(
                 raise
             stop = error
             break
+        finally:
+            if restricted:
+                # A step can commit and then raise, and a batch goes on after an error that its caller answers. The
+                # names it links with no page are words of the plan's author, which no reply lists for this caller.
+                due_state.take_batch_referents(vault_root)
         if not result.get("mutated"):
             # Resuming a completed run only reads its result.
             break
@@ -6321,14 +6534,11 @@ def _advance(
         )
         if not budget.can_afford(reserve):
             break
-    plan = store.load_plan(run_identity)
     if ran and result.get("phase") not in _OPEN_RUN_PHASES and any(
         step.get("kind") in _RENAME_STEP_KINDS for step in plan["steps"]
     ):
         # The run renamed pages and ended, so the vault-wide name-drift row counts a set that
         # changed.
-        from . import due_state
-
         due_state.schedule_name_drift_refresh(vault_root)
     if stop is not None:
         # The stopped step's receipt, if any, changed the run's phase; the steps before it stay committed.

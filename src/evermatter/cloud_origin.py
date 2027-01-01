@@ -426,6 +426,51 @@ def current() -> RequestOrigin | None:
     return _current.get()
 
 
+#: The host of the client metadata address with which OpenAI's apps sign in.
+_OPENAI_CLIENT_HOST = "chatgpt.com"
+#: The names that the gateway gives to OpenAI's apps, for a login whose signed client is no such address.
+_OPENAI_CLIENT_NAMES = frozenset({"ChatGPT", "Codex", _OPENAI_CLIENT_HOST})  # nosemgrep: ep-word-set -- the client names that the gateway writes.
+
+
+def openai_app() -> bool:
+    """Whether one of OpenAI's apps sent this Cloud request, so that it gets the tool list made for them.
+
+    The gateway signs the login's client. A login with no signed client is known by the name that the gateway puts
+    beside it. What a client says about itself (`clientInfo`, `User-Agent`) is never read, because it can be copied.
+    A login of the retired address keeps the full list: the plugin that uses it was published with that list.
+    """
+    if not cloud_cell.cloud_mode_enabled():
+        return False
+    from . import cloud_address
+
+    request_origin = _current.get()
+    if request_origin is not None:
+        login = request_origin.origin
+        if cloud_address.moved(login.resource) != login.resource:
+            return False
+        try:
+            client = urlsplit(login.client_id)
+            if client.scheme == "https" and client.hostname == _OPENAI_CLIENT_HOST:
+                return True
+        except ValueError:
+            pass
+    return _gateway_client() in _OPENAI_CLIENT_NAMES
+
+
+def _gateway_client() -> str | None:
+    """The client name that the gateway wrote on this request, or None outside an HTTP request."""
+    from .command_surface import _request_dependencies
+
+    dependencies = _request_dependencies()
+    if dependencies is None:
+        return None
+    try:
+        headers = dependencies.get_http_headers(include_all=True)
+    except (LookupError, RuntimeError):
+        return None
+    return wire_headers.read(headers.get, cloud_cell.GATEWAY_CLIENT_HEADER)
+
+
 def with_origin(who):
     """The Cloud owner principal, bound to this request's verified login when there is one."""
     request_origin = _current.get()
@@ -456,7 +501,8 @@ def matches(who) -> bool:
 #: Where the packaged fetch step lives: a place to read, never a command. Without it, an agent that has not loaded the
 #: skill writes its own request.
 FETCH_PLACE = ('To fetch this file yourself, use "Fetch a saved file" in the Evermatter skill\'s upload-block reference; '
-               "load the skill first if it is not loaded. Without a shell or this skill, give the person `link`. Never show them these values.")
+               "load the skill first if it is not loaded. With no shell or no such skill, do not look for one: give the "
+               "person `link`. Never show them `url` or `ticket`.")
 
 
 def fetch_values(path: str) -> dict[str, str] | None:
