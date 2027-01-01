@@ -62,7 +62,7 @@ The wait below lowers that risk. It does not remove it.
 ## Make the plan
 
 1. Choose the day on which the run can start, after the wait. The last date in the plan counts from it.
-2. Make the plan. The cell keeps serving.
+2. Make the plan. The cell serves during the search. Then it restarts once, because the end of the opening that fetches the plan deletes every pod of the cell. Tell the account holder.
 
    ```bash
    $REMOVE plan "$CELL_ID" --note "$NOTE_REF" --recipient "$OPERATOR_AGE" \

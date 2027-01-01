@@ -26,7 +26,7 @@ class Cluster(tool.Cluster):
         super().__init__("kubeconfig")
         self.objects: dict[tuple[str, str], dict] = {}
         self.ran: list[str] = []
-        self.failing = ""
+        self.failing = self.bindings = ""
         self.put("storageclass", "a-class", {"provisioner": "csi.example"})
         self.put("statefulset", "cell", {"spec": {"replicas": 1}, "status": {"readyReplicas": 1}})
         self.put("networkpolicy", "runtime-ingress", {"spec": {"ingress": [
@@ -71,6 +71,8 @@ class Cluster(tool.Cluster):
         self.objects[kind, name]["spec"].update(patch["spec"])
 
     def kubectl(self, *args, **more):
+        if "rolebindings" in args:
+            return self.bindings
         if args[:2] == ("get", "pv"):
             return json.dumps({"items": [
                 {"metadata": each["metadata"], "spec": {
@@ -269,6 +271,16 @@ def test_a_run_waits_for_the_end_of_the_wait(world):
     with pytest.raises(tool.Stop):
         tool.take(cluster, run, "accept", recipient="age1")
     assert not statements and run.done == "approved"
+
+
+def test_the_cell_does_not_stop_while_an_opening_is_left(world):
+    """Defect: the end of the opening deletes the Job that writes the clean copy."""
+    cluster, run, _statements = world
+    go(cluster, run, "approve", "accept")
+    cluster.bindings = "rolebinding.rbac.authorization.k8s.io/break-glass-abc\n"
+    with pytest.raises(tool.Stop):
+        go(cluster, run, "stop")
+    assert cluster.objects["statefulset", "cell"]["spec"]["replicas"] == 1
 
 
 def test_a_second_factor_shortens_the_wait(world):

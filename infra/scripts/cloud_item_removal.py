@@ -564,6 +564,10 @@ def stop(cluster: Cluster, run: Run) -> None:
     restore.check_idle(cluster.kubeconfig, run.cell)
     if volume_of(cluster, run, CELL_CLAIM) != run.old_volume:
         raise Stop("the cell serves from another volume than at the plan; make a new plan")
+    # The end of an opening deletes every pod in the namespace, and a Job of this run would be one of them.
+    bindings = cluster.kubectl("-n", run.namespace, "get", "rolebindings", "-o", "name").split()
+    if any(each.partition("/")[2].startswith("break-glass-") for each in bindings):
+        raise Stop("a break-glass opening of this cell has not ended yet; run stop again after it")
     # The cell may have got a new release since the plan, and every Job of the run has to be that one.
     run.image, run.placement = restore.runtime_of(cluster.get("statefulset", "cell", run.namespace))
     deployment = restore._cellctl(cluster.kubeconfig)
