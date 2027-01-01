@@ -257,11 +257,16 @@ The coalesced publisher's copy SHALL register its read snapshot as a pinned read
 
 ### Requirement: An empty stage does not hold publication
 
-This narrows the scenario "Interrupted replica publication is recoverable" of "Collection store snapshots are consistent and portable". A publication that holds the lease MAY remove a workspace's only entry when that entry is the stage that the workspace's own token names, and it is a regular file with one link that holds no store: it has no bytes, or its first page is blank, as SQLite leaves a copy that was cut short before its commit. Such a workspace SHALL NOT count as kept. Repeated stopped copies SHALL NOT leave workspaces that hold publication.
+This narrows the scenario "Interrupted replica publication is recoverable" of "Collection store snapshots are consistent and portable". A publication that holds the lease MAY remove a workspace's only entry when that entry is the stage that the workspace's own token names, and it is a regular file with one link and a blank or missing first page. Such a workspace SHALL NOT count as kept. Repeated stopped copies SHALL NOT leave workspaces that hold publication.
 
 #### Scenario: A rolled-back stage is retired
 
 - **WHEN** a copy stops before it writes and leaves its workspace with only its own empty stage
+- **THEN** the next publication removes the stage and the workspace, and the workspace does not count towards the hold
+
+#### Scenario: A half-written stage is retired
+
+- **WHEN** a process is killed before its copy's commit, so that the lone stage starts with a blank page
 - **THEN** the next publication removes the stage and the workspace, and the workspace does not count towards the hold
 
 #### Scenario: Repeated stopped copies leave no kept workspace
