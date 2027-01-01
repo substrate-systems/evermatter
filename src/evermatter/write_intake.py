@@ -2932,7 +2932,7 @@ def _finish_failed(
     if (unresolved and progress is None and claim.inputs is None
             and write_intake_unknown.can_infer_replay_effect(vault_root, claim, seconds=_RECEIPT_SNAPSHOT_SECONDS)):
         custody, files = write_intake_kept.save_requirements(command_named(claim.command), claim.arguments)
-        if (whole_landing(custody, committed=True, files=files)
+        if (whole_landing(custody, committed=True, files=files, matched=True)
                 and write_intake_unknown.target_matches(vault_root, claim.command, claim.arguments, claim.principal)):
             _finish_applied(vault_root, claim, {"inferred": True, "committed": True})
             return

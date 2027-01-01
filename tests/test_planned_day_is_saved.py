@@ -321,6 +321,19 @@ def test_an_add_that_lost_its_answer_is_whole_only_when_it_could_leave_nothing_o
     sent = {"action": "add", "collection": PLAN, "item": {"title": TITLE, **item}, "why": WHY}
     custody, files = kept.save_requirements(_command("plan_memory"), sent)
     assert mutation_terminal.whole_landing(custody, committed=True, files=files) is whole
+    # A row that was read back and holds every value proves the same without an answer.
+    assert mutation_terminal.whole_landing(custody, committed=True, files=files, matched=True)
+
+
+def test_a_row_that_holds_every_value_ends_an_unknown_add_as_saved(vault):
+    intake_id, _sent, reply = _unknown_add(vault, {"status": "candidate", **DAY})
+    assert "planning_left_out" not in reply
+    with closing(sqlite3.connect(write_intake.store_path(vault))) as conn:
+        (generation,) = conn.execute("SELECT generation FROM intake WHERE id = ?", (intake_id,)).fetchone()
+
+    assert write_intake_unknown.settle(vault, intake_id, generation, "final", None)  # no claim can settle it any more
+    assert write_intake_unknown.settle(vault, intake_id, generation, "applied", None, by_target=True)
+    assert write_intake.read(vault, ref=write_intake.ref_for(intake_id))["queued_write"]["state"] == "applied"
 
 
 def test_a_resend_in_a_store_plan_adds_nothing(store_vault):  # noqa: F811

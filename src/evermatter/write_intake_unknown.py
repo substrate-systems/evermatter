@@ -141,7 +141,7 @@ def settle(vault_root: Path, intake_id: str, generation: int, state: Stands, fou
             ).rowcount == 1
         if state == "applied":
             files, custody = write_intake_kept.landing_requirements(conn, intake_id)
-            if not whole_landing(custody, found, committed=True, files=files, full_reply=True):
+            if not whole_landing(custody, found, committed=True, files=files, full_reply=True, matched=by_target):
                 state = "partial"
         if state == "applied":
             outcome = {"inferred" if by_target else "settled_by_claim": True, "committed": True}

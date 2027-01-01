@@ -12168,8 +12168,7 @@ def _busy_write_intake(
         if isinstance(queued, Mapping) and not committed and admission is not None:
             custody, files = write_intake_kept.save_requirements(command, _leaf_arguments(kwargs))
             committed = queued.get("status") == write_intake.COMMITTED and whole_landing(
-                custody, result, committed=result.get("committed", True) is True, files=files, receipt=True,
-                heard=True)
+                custody, result, committed=result.get("committed", True) is True, files=files, receipt=True)
         if injected and (committed or proof.already_stored is not None):
             closed = write_intake_kept.settle_resend(injected[0], command, _leaf_arguments(kwargs),
                                                      result if isinstance(result, Mapping) else None,

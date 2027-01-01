@@ -827,11 +827,12 @@ def left_input_out(result: Any) -> bool:
 
 def whole_landing(custody: operation_entries.Custody | None, result: Any = None, *,
                   committed: bool, files: int = 0, full_reply: bool = False, receipt: bool = False,
-                  heard: bool = False) -> bool:
+                  heard: bool = False, matched: bool = False) -> bool:
     """Whether a commit or an already satisfied write accounts for all the input it received.
 
     `heard`: the caller of this save reads `result` now. Only then does a planning value that the save left out, and
-    that the reply names, count as accounted for.
+    that the reply names, count as accounted for. `matched`: the saved row was read back and holds every value that was
+    sent (`write_intake_target.check`), which proves for a save of one row that nothing was left out.
     """
     if left_input_out(result) or (not heard and planning_left_out(result)):
         return False
@@ -839,6 +840,8 @@ def whole_landing(custody: operation_entries.Custody | None, result: Any = None,
     if not committed:
         return (isinstance(leaf, Mapping) and leaf.get("input_already_present") is True
                 or files_already_stored(result) == files)
+    if matched and custody is not None and custody.values is not None:
+        return True
     if custody is None or custody.omits_parts:
         return full_reply and has_save_reply(result)
     if custody.finds_copies:

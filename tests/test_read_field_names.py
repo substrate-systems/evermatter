@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from fastmcp.tools import ToolResult
 from mcp.types import ImageContent, TextContent
+from starlette.testclient import TestClient
 from test_agent_tool_surface import _call, _session
 from test_agent_tool_surface import build as build
 
@@ -116,6 +117,21 @@ def test_a_call_with_a_credential_is_not_read_under_another_name(build, vault, m
     refused = _session(build(), scenario)
     assert reads == ([] if presented else ["read"])
     assert refused.get("is_error") if presented else refused["error"]["code"] == "INVALID_OPERATION_ARGUMENTS"
+
+
+@pytest.mark.parametrize("sent", [{"item_ref": "abc"}, {"shelf": "abc"}])
+def test_a_caller_without_a_credential_gets_the_ordinary_refusal_over_http(build, vault, monkeypatch, sent) -> None:
+    """One request holds one carrier for the read and for the refusal after it, and an absent one is never used up."""
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "the-key-of-this-service")
+    headers = {"accept": "application/json, text/event-stream", "authorization": "Bearer the-key-of-this-service"}
+    app = build().http_app(stateless_http=True, json_response=True)
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": READ, "arguments": {"operation": "review.item", "arguments": sent}}}
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        answer = client.post("/mcp", json=call, headers=headers)
+
+    assert answer.status_code == 200, answer.text
+    assert "INVALID_OPERATION_ARGUMENTS" in answer.text and "authorization session" not in answer.text
 
 
 @pytest.mark.parametrize("failure", [ToolResult(content=[], is_error=True), RuntimeError("the read stopped")])
