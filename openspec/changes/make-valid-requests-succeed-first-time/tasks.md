@@ -1,6 +1,6 @@
 ## 1. Guidance
 
-- [ ] 1.1 Add the section "A valid request succeeds the first time" to `AGENTS.md`, beside "Make correct agent behaviour the default".
+- [x] 1.1 Add the section "A valid request succeeds the first time" to `AGENTS.md`, beside "Make correct agent behaviour the default".
 
 ## 2. Counting
 
