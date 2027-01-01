@@ -1024,6 +1024,94 @@ def keep_deleted_inputs(tx: sqlite3.Connection, root: Path, paths: Iterable[str]
 _NAMED = "SELECT value->>0 AS lookup_key, value->>1 AS reverse FROM json_each(?1)"
 
 
+class CarryUnsettled(RuntimeError):
+    """Stored lineage is not final, so nobody can say which classes a removed item gives to what stays."""
+
+
+def _claimants_stay(
+    source: sqlite3.Connection, key: str, removed: Collection[str], rewritten: Mapping[str, str],
+) -> bool:
+    """Whether an item that stays still refers to a removed one by `key`. A page that the carry rewrites counts only
+    when its new text still holds what its author wrote, so an edit that frees the item also ends its name here."""
+    for stater, target in source.execute(
+        "SELECT i.key, c.target FROM sensitivity_claims c JOIN sensitivity_items i ON i.item_id = c.stater "
+        "WHERE c.lookup_key = ? AND c.reverse = 0", (key,),
+    ):
+        if stater in removed:
+            continue
+        text = rewritten.get(stater)
+        if text is None or (target or key.rpartition(":")[2]).casefold() in text:
+            return True
+    return False
+
+
+class CarriedClasses(NamedTuple):
+    """The classes that one removed page or file gives to what still refers to it, and the names it is referred to by."""
+
+    path: str
+    classes: frozenset[str]
+    #: Each `(lookup key, reverse)`.
+    names: tuple[tuple[str, int], ...]
+    #: Whether the item held the unknown marker only through an item that it cited.
+    inherited: bool
+
+
+def classes_to_carry(
+    source: sqlite3.Connection, root: Path, paths: Iterable[str], rewritten: Mapping[str, bytes],
+) -> list[CarriedClasses]:
+    """What the store at `source` must keep of the pages and files at `paths`, which a carry leaves out.
+
+    As `_retire_stored` does, it keeps an item's classes under its names, but only under those by which something that
+    stays refers to it, because those are readable there anyway (OpenSpec remove-item-from-cloud-cell). `rewritten`
+    holds the new bytes of pages that stay. Stored lineage must be final (`CarryUnsettled`).
+    """
+    from . import derivation
+
+    if not owner_tables_present(source):
+        return []
+    with _owner_lineage_inputs(root):
+        digest = claim_rules(root).digest()
+    if (not _resolvable(source, digest) or derivation.queued(source)
+            or source.execute("SELECT EXISTS(SELECT 1 FROM sensitivity_work)").fetchone()[0]):
+        raise CarryUnsettled("the store still derives which sensitivity class each page carries")
+    going = list(paths)
+    removed = {key for path in going for key in (path, BINARY_KEY + path)}
+    texts = {path: body.decode("utf-8", "replace").casefold() for path, body in rewritten.items()}
+    kept = []
+    for path, key in ((path, key) for path in going for key in (path, BINARY_KEY + path)):
+        row = source.execute("SELECT item_id FROM sensitivity_items WHERE key = ? AND retired = 0", (key,)).fetchone()
+        classes = _classes(source, row[0]) if row is not None else set()
+        if not classes:
+            continue
+        names = []
+        for name, reverse in source.execute(_REMOVED_NAMES, (row[0],)).fetchall():
+            # A reverse claim of the removed item names the item that takes its classes, so that name is not its own.
+            named = reverse and any(other not in removed for (other,) in source.execute(
+                "SELECT i.key FROM sensitivity_names n JOIN sensitivity_items i ON i.item_id = n.item_id "
+                "WHERE n.lookup_key = ?", (name,),
+            ))
+            if named or not reverse and _claimants_stay(source, name, removed, texts):
+                names.append((name, reverse))
+        if names:
+            inherited = not source.execute(
+                f"SELECT EXISTS(SELECT 1 FROM sensitivity_support WHERE item_id = ? AND class = ? AND basis = '{OWN}')",
+                (row[0], sensitivity_classes.UNKNOWN),
+            ).fetchone()[0]
+            kept.append(CarriedClasses(path, frozenset(classes), tuple(sorted(names)), inherited))
+    return kept
+
+
+def keep_carried_classes(
+    tx: sqlite3.Connection, kept: Iterable[CarriedClasses], stand_in: Callable[[str], str],
+) -> None:
+    """Write what `classes_to_carry` found into the new store, whose items all derive afresh, so nothing stays pending.
+
+    An item whose class could not be read stands as `stand_in(path)`, without its path and its label.
+    """
+    for each in kept:
+        _retire(tx, stand_in(each.path), set(each.classes), _NAMED, json.dumps(each.names), inherited=each.inherited)
+
+
 def _final(conn: sqlite3.Connection, digest: str) -> bool:
     """Whether stored lineage is final apart from pending removals: no debt row, no retired class that waits to reach
     the citers of its name, and every page derived under the claim rules of `digest`. The caller checks the
@@ -2864,6 +2952,19 @@ def owe_every_row(tx: sqlite3.Connection) -> None:
     """Give every Records row a debt row, so the store thread derives its lineage."""
     if tx.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'item_rows'").fetchone():
         _owe_rows(tx)
+
+
+def start_again(tx: sqlite3.Connection) -> None:
+    """Leave a carried store, whose lineage tables are new and empty, as the first owner pass leaves one.
+
+    The page pass derives the pages, and the store thread the binaries and the Records rows that owe a debt here.
+    """
+    tx.execute("DELETE FROM store_meta WHERE key IN (?, ?, ?, ?)", (READY, DIGEST, NAME_PROOF, PAGES_STAMP))
+    tx.execute(f"DELETE FROM store_meta WHERE key >= '{ROWS_STAMP}' AND key < '{ROWS_STAMP[:-1]};'")
+    tx.execute(f"DELETE FROM {_RETRY_MARKS}")
+    owe_every_binary(tx)
+    owe_every_row(tx)
+    prove_name_rule(tx)
 
 
 def generation(conn: sqlite3.Connection, key: str) -> int | None:
