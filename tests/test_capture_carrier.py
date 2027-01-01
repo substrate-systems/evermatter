@@ -348,7 +348,8 @@ def test_an_attached_policy_charges_durable_to_the_map_and_keeps_rules_separate(
     rules = block["rules"]
     assert "idea only thought of is saved attributed to its holder, with doubt" in rules
     # 1,635 -> 1,696 on 2026-12-27: the rule on what a person shows took 61 characters, and the idea takes none of its own.
-    assert len(rules) <= 1696
+    # -> 1,713 on 2027-01-01: main's own text has that length since its later rules. The idea still takes none of its own.
+    assert len(rules) <= 1713
     without_durable = {key: value for key, value in block.items() if key != "durable"}
     without_rules = {key: value for key, value in block.items() if key != "rules"}
     size = capture_carrier.size(block)

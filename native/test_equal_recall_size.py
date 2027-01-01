@@ -96,8 +96,9 @@ def projected(root, packet, arguments):
     packet = capture_carrier.with_owed(packet, root, None, purpose=None)
     appended = command_surface.with_store_block({}, root)
     fitted = recall_fit.fit(
-        packet, appended, limit, turn=arguments["turn"], own_chars=recall_fit.own_skills_chars(root),
-        grows=limit < working_set.MAX_BUDGET_CHARS, policy_in_full=policy_in_full,
+        packet, appended, limit, turn=arguments["turn"],
+        opens=lambda: recall_fit.refs_that_open(root, packet, None),
+        grows=limit < working_set.MAX_BUDGET_CHARS, policy_in_full=policy_in_full, **recall_fit.bounds(root),
     )
     if fitted is None:
         return None

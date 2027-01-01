@@ -1302,7 +1302,9 @@ def test_every_size_counts_exactly_what_its_reply_lacks(text: str, grows: bool) 
         assert ("stance" in _omitted(reply)) == bool(lost), size
         assert ("domain_profiles" in _omitted(reply)) == bool(gone), size
         if not said:
-            assert not _leads_of(reply) or _limits(reply)[0] == recall_fit._SHORT_LIMIT or not _omitted(reply), size
+            # The sentence also goes where its room would take the agenda's rows for the day.
+            assert (not _leads_of(reply) or _limits(reply)[0] == recall_fit._SHORT_LIMIT or not _omitted(reply)
+                    or "today" in reply["agenda"]), size
             continue
         numbers = [int(word) for word in said.replace(";", " ").replace(".", " ").split() if word.isdigit()]
         assert numbers[0] == cut + 3 and "the list for every chat is full." in said, size
@@ -1462,3 +1464,84 @@ def test_the_moves_words_for_a_reference_stand_in_its_text() -> None:
     assert read_next_action.TASK_REF in text
     longest = json.dumps(text.replace(read_next_action.TASK_REF, read_next_action.TASK_REF_MIXED))
     assert len(longest) - 2 <= read_next_action.MAX_CHARS
+
+
+def test_a_standing_line_never_costs_a_row_to_raise() -> None:
+    """The sentence that counts the missing wishes took the room of a lead or a rule, so the reply fell back to the
+    agenda's counts and dropped every row to raise."""
+    def row(title: str, name: str, **more: Any) -> dict[str, Any]:
+        return {"title": title, "in": "Kitchen plan", "state": "open", "starts": "2026-03-02", "id": name, **more}
+
+    block = {"available": True, "day": "Monday 2 March", "counts": {"today": 2, "next_days": 2},
+             "plans": ["Kitchen plan"], "raise_rule": agenda.RAISE_RULE,
+             "today": [row(f"Check the tide table {n}", f"today-{n}") for n in range(2)],
+             "next_days": [row("Paddle hire voucher from the rowing club, ends 4 March", "next-0", **{"raise": True}),
+                           row("Check the tide table later", "next-1")]}
+    rules = {"state": "ready", "supersession": "checked", "overflow_refs": [], "omitted": 0, "about": "Rules in force. " * 20,
+             "items": [{"title": "Rule", "text": "Sand before the second coat.", "ref": f"{HOUSE}#sanding"}]}
+    given = {"agenda": block, "standing_rules": rules,
+             "task_context": _leads(4, said="Two coats of tung oil on the hull, sanded between. " * 6),
+             "capture_policy": prominence.capture_policy("silent", "advisory")}
+    wishes = _stance("Gives lengths in feet.", "Names the source of each price.", "Keeps a packing list short.")
+    without = _packet(**given)
+
+    def warns(fitted: recall_fit.Fitted | None) -> bool:
+        return fitted is not None and any(
+            row.get("raise") for part in agenda.PARTS for row in fitted.reply["agenda"].get(part, ()))
+
+    warned = [size for size in range(1200, 5000, 10) if warns(_fit(without, size))]
+    assert warned
+    with_wishes = _packet(**given, stance=wishes)
+    # The reply names the block that it dropped: that takes less than these characters.
+    assert not [size for size in warned if not warns(_fit(with_wishes, size + 10))]
+
+
+def test_the_durable_sentence_never_costs_a_row_to_raise_beside_a_find() -> None:
+    """The sentence took the room of a block of rows, so the shortest status won for that block and dropped every row to
+    raise."""
+    def row(n: int, **more: Any) -> dict[str, Any]:
+        return {"title": f"Return the borrowed paddles to the rowing club, lot {n}", "in": "Boat plan", "state": "open",
+                "starts": "2026-03-02", "ends": "2026-03-05", "id": f"overdue-{n}",
+                "detail": "Ring the harbour office first, they keep the gate key.", **more}
+
+    block = {"raise_rule": agenda.RAISE_RULE, "overdue": [row(1, **{"raise": True}), row(2)]}
+    found = {"about": "Rows.", "omitted": 0, "entries": [
+        {"state": "ready", "collection": {"title": "Pantry", "ref": "evermatter://memory/pantry"}, "reached_by": "exact_alias",
+         "rows": [{"item": "tung oil", "note": "Two tins on the top shelf, one open."}]}]}
+    policy = prominence.capture_policy("silent", "advisory")
+    plain = {key: value for key, value in policy.items() if key != prominence.CAPTURE_DURABLE_KEY}
+    without, with_it = (_packet(agenda=block, records=found, capture_policy=of, task_context=None)
+                        for of in (plain, policy))
+
+    def warns(fitted: recall_fit.Fitted | None) -> bool:
+        return fitted is not None and any(
+            item.get("raise") for part in agenda.PARTS for item in fitted.reply["agenda"].get(part, ()))
+
+    warned = [size for size in range(1000, 4000, 10) if warns(_fit(without, size))]
+    assert warned
+    assert not [size for size in warned if not warns(_fit(with_it, size + 10))]
+
+
+@pytest.mark.parametrize(("change", "said", "unsaid"), [
+    # Some dated rows left, and the others for the day stand without their dates.
+    ({"today": [{"title": "Order", "state": "open", "id": "today-0"}], "next_days": [{"raise": True}]},
+     ("most urgent items of Work", "without dates and plan"), ()),
+    # The count of the follow-ups left too.
+    ({"counts": {}, "next_days": [{"raise": True}], agenda.AGREED_UNDATED: None},
+     ("most urgent items of Work",), ("counts", "agreed follow-ups")),
+    # Every dated row is there, and the follow-ups are not.
+    ({agenda.AGREED_UNDATED: None}, ("most urgent items of Work",), ("agreed follow-ups",)),
+], ids=["dates gone", "count gone", "follow-ups gone"])
+def test_a_cut_agenda_with_a_row_to_raise_says_what_it_lost(
+    change: dict[str, Any], said: tuple[str, ...], unsaid: tuple[str, ...],
+) -> None:
+    was = {"raise_rule": agenda.RAISE_RULE, "counts": {agenda.AGREED_UNDATED: 2},
+           "today": [{"title": "Order", "state": "open", "id": "today-0", "starts": "2026-03-02"}],
+           "next_days": [{"raise": True}, {"title": "Later"}], agenda.AGREED_UNDATED: {"rows": [{"title": "Oil"}]}}
+    now = {name: value for name, value in (was | change).items() if value is not None}
+    whole = recall_summary._LIMIT_PLANNING_AGENDA.replace("<names>", "Work")
+
+    sentence = recall_fit._agenda_said(whole, recall_fit._agenda_shows(was, now, recall_fit._MARKED))
+
+    assert all(part in sentence for part in said), sentence
+    assert not any(part in sentence for part in unsaid), sentence

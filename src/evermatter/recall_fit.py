@@ -140,7 +140,8 @@ _LIMIT_AGENDA_SOME = "The agenda shows only some items of <names>, and counts fo
 #: What both leave out where all agreed follow-ups left with their count. No sentence names them without their rule: an
 #: agent took a count alone as leave to mention the items in a crisis.
 _AGENDA_REST = ", and counts for the rest"
-_LIMIT_AGENDA_MARKED = "The agenda shows only the most urgent items of <names>, and counts the rest."
+_LIMIT_AGENDA_MARKED = "The agenda shows only the most urgent items of <names>, and counts for the rest."
+_LIMIT_AGENDA_UNMARKED_NO_DATES = " Unmarked items for today or overdue stand without dates and plan."
 _SHORT_LEADS = "Memory found <n>."
 _SHORT_LIMIT = "More may still be in memory."
 #: The same after a recall that was incomplete, where the fit itself cut no rows.
@@ -232,14 +233,25 @@ def fit(
     for form in _FORMS:
         if form in (_MARKED, _RAISED) and not work.marks:
             continue
-        found = work.fitted(form)
-        if found is None:
-            continue
-        candidate, wanted, levels = found
-        if wanted > held:
-            best, held, kept = candidate, wanted, levels
+        # The sentence that counts the missing lines goes before the agenda gives up rows: it is none of what `_held`
+        # counts, and every line is gone before it can cost any of that. A form without rows keeps it: the shortest
+        # status, which never says it, holds more than such a form without it.
+        for counted in (True, False) if form < _COUNTS else (True,):
+            found = work.fitted(form, counted=counted)
+            if found is not None and found[1] > held:
+                best, held, kept, shape = *found, form
+            if held == work.wants:
+                break
         if held == work.wants:
             break
+    if best is not None and work.marks and shape >= _COUNTS:
+        # A row to raise outlives the owed lines. A form without rows won, so a form with them takes its place where it
+        # holds as much once the owed lines have given way.
+        for form in (_WHOLE, _MARKED, _RAISED):
+            found = work.fitted(form, counted=False, yielding=held)
+            if found is not None and found[1] >= held:
+                best, held, kept = found
+                break
     if best is not None:
         best = work.day_in_short(kept) or best
     if best is not None and bare is not packet:
@@ -415,10 +427,16 @@ class _Cutting:
         lacks = tuple(there - here for there, here in zip(whole, held, strict=True))
         return lacks if any(lacks) else ()
 
-    def fitted(self, form: int, short: bool = False) -> tuple[Fitted, tuple[int, bool, bool], dict[str, int]] | None:
+    def fitted(
+        self, form: int, short: bool = False, *, counted: bool = True, yielding: tuple[int, bool, bool] | None = None,
+    ) -> tuple[Fitted, tuple[int, bool, bool], dict[str, int]] | None:
         """The fullest reply with this form of the status, how much of what is wanted it holds, and its levels. Only a
-        `short` one may give up the dates of the items for the day."""
+        `short` one may give up the dates of the items for the day, and one not `counted` has no sentence on missing
+        lines. The owed lines give their room to what the turn reached in the shortest status, when it holds none of
+        that, and in a form that is `yielding`, up to what another form holds."""
         levels, taken = dict(self.full), []
+        if not counted and _COUNTED in levels:
+            levels[_COUNTED] = 0
         steps = iter(step for step in (self.last if form == _SHORT else self.steps) if short or step[0] != _DETAILS)
         # One step at a time: the sentence on a missing line can be longer than the line, so a step may add characters.
         while self._chars(levels, form) > self.limit:
@@ -434,12 +452,12 @@ class _Cutting:
         back = list(reversed(taken))
         # The turn may ask for the day itself, so what its items say of their dates comes back before anything else.
         back.sort(key=lambda step: step[0] != _DETAILS)
-        if form == _SHORT:
-            # The status is that short to make room for a find, a lead or a rule. A block of rows that is shorter than the
-            # sentence on rows left out makes room too, so it comes first.
-            back.sort(key=lambda step: not self._frees(levels, step, form))
+        # A block of rows that is shorter than its call and the sentence on rows left out makes room as it comes back:
+        # so it comes first, before what needs that room.
+        back.sort(key=lambda step: not self._frees(levels, step, form))
         full = self._put_back(levels, back, form)
-        if form == _SHORT and self.reached and not self._held(full)[0]:
+        wanted = yielding or ((1, False, False) if form == _SHORT else None)
+        if wanted and self.reached and self._held(full) < wanted:
             # An owed line is no find, and neither is the key `durable`. So they do not take the room of the only one, and
             # give it up when no step has taken them yet.
             stance, profiles = levels.get(_STANCE, 0), levels.get(_PROFILES, 0)
@@ -448,7 +466,7 @@ class _Cutting:
                 (_STANCE, stance)) if to]
             for base, more in ((levels, []), (levels | {part: 0 for part, _ in standing}, standing)):
                 found = self._put_back(base, sorted([*more, *back], key=lambda step: step[0] not in self.reached), form)
-                if self._held(found)[0] and self._chars(found, form) <= self.limit:
+                if self._held(found) >= wanted and self._chars(found, form) <= self.limit:
                     full = found
                     break
         reply = self._compose(full, form)
@@ -889,11 +907,13 @@ def _agenda_shows(was: Mapping[str, Any], now: Mapping[str, Any], form: int) -> 
     if form >= _COUNTS:
         shows = _LIMIT_AGENDA_COUNTS
     else:
-        short = any(now.get(name) != was.get(name) for name in _DAY_ROWS)
+        # A row for the day that was not there as it stands is one in its short form.
+        short = any(row not in was.get(name, ()) for name in _DAY_ROWS for row in now.get(name) or ())
         later = _later_rows(now)
         if _marks(now):
-            lost = _dated_rows(now) < _dated_rows(was)
-            shows = _LIMIT_AGENDA_MARKED if lost else recall_summary._LIMIT_PLANNING_AGENDA + _LIMIT_AGENDA_NO_DATES * short  # noqa: SLF001
+            lost = _dated_rows(now) < _dated_rows(was) or bool(_follow_up_rows(was) and not _follow_up_rows(now))
+            shows = _LIMIT_AGENDA_MARKED if lost else recall_summary._LIMIT_PLANNING_AGENDA  # noqa: SLF001
+            shows += _LIMIT_AGENDA_UNMARKED_NO_DATES * short
         elif not later:
             shows = _LIMIT_AGENDA_TITLES if short else _LIMIT_AGENDA_DAY
         else:
@@ -903,6 +923,12 @@ def _agenda_shows(was: Mapping[str, Any], now: Mapping[str, Any], form: int) -> 
     if len({bool((block.get("counts") or {}).get(agenda.AGREED_UNDATED)) for block in (was, now)}) > 1:
         shows = shows.replace(_AGENDA_REST, "")
     return shows
+
+
+def _follow_up_rows(block: Mapping[str, Any]) -> Any:
+    """The rows of the agenda's agreed follow-ups; nothing where the part is gone or stands as a count."""
+    part = block.get(agenda.AGREED_UNDATED)
+    return part.get("rows") if isinstance(part, Mapping) else part
 
 
 def _dated_rows(block: Mapping[str, Any]) -> int:

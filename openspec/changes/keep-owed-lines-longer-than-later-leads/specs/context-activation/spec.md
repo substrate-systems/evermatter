@@ -32,7 +32,7 @@ A stance line SHALL be owed when the released packet's `stance` block holds it a
 
 ### Requirement: Owed lines arrive before the later leads
 
-A default reply SHALL hold the owed stance and profile entries whole when they fit beside its status, the agenda's rows for `today` and `overdue`, the rules block with every rule or with none, the first two leads with the owner's approaches, `anchors`, `ambiguity` and `turn_slice`; for the stance lines beyond the first half, also beside the third lead. Only in the shortest status MAY a find or a short block of rows come before them. An owed line SHALL NOT count as something the turn reached.
+A default reply SHALL hold the owed stance and profile entries whole when they fit beside its status, the agenda's rows for `today` and `overdue`, the rules block with all rules or none, the first two leads with the owner's approaches, `anchors`, `ambiguity` and `turn_slice`; stance lines beyond the first half also beside the third lead. A find or a short block of rows MAY come before them only in the shortest status or to keep a row to raise. An owed line SHALL NOT count as reached.
 
 #### Scenario: A stance beside many leads
 
@@ -182,7 +182,7 @@ A default reply that holds an owed stance SHALL carry `stance.omitted` when it i
 
 ### Requirement: A reply counts the standing lines that it lacks
 
-In a cut reply that lacks owed lines, or that owes a stance whose own bound left lines out, `limits` SHALL count the standing lines that are missing, for both causes, with those of whole entries. For what the cut gave up it SHALL say to call again with more room, and SHALL NOT promise that they then come. For what the stance's own bound left out it SHALL say that the list for every chat is full, and SHALL name no page.
+In a cut reply that lacks owed lines, or that owes a stance whose own bound left lines out, `limits` SHALL count the standing lines that are missing, for both causes, with those of whole entries. For what the cut gave up it SHALL say to call again with more room, and SHALL NOT promise that they then come. For what the stance's own bound left out it SHALL say that the list for every chat is full, and SHALL name no page. It SHALL go only as "A fitted reply keeps its status" says.
 
 #### Scenario: A profile entry was given up
 
@@ -422,7 +422,7 @@ A default reply to a caller without the current saving policy SHALL carry `captu
 
 ### Requirement: A fitted reply keeps its status
 
-A fitted reply SHALL keep `user_summary` with the vault's name, `limits`, `next_action`, `later_turns`, `store`, the abstention, the continuity token, unsettled saves, an order to discard held skills, and the agenda's `today` and `overdue` rows, counts and unchecked coverage. It MAY shorten only for a find, the first lead or a rule: first those rows go, then `user_summary`, `limits` and `next_action` shorten. The sentence on missing lines MAY for the second lead, the day's dates for owed lines.
+A fitted reply SHALL keep `user_summary` with the vault's name, `limits`, `next_action`, `later_turns`, `store`, the abstention, the continuity token, unsettled saves, an order to discard held skills, and the agenda's `today` and `overdue` rows, counts and unchecked coverage. It MAY shorten only for a find, the first lead or a rule: rows first, marked last, then sentences. The missing-lines sentence MAY shorten for the second lead and SHALL go before agenda rows; owed lines MAY take day dates.
 
 #### Scenario: The words of the status are short
 
@@ -545,3 +545,4 @@ A cut reply SHALL keep every agenda row that the agenda marks to raise, with its
 - **WHEN** the agenda marks some rows to raise and holds others without a mark, and the reply is cut
 - **THEN** each marked row stands whole beside the rule on raising it
 - **AND** an unmarked row may stand without its dates or be counted
+- **AND** no standing line, nor the sentence that counts the missing ones, takes a marked row from the reply
