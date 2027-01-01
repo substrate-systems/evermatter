@@ -187,17 +187,26 @@ def test_a_new_kind_near_one_with_a_privacy_label_keeps_that_label(vault, monkey
     assert "close to the known payslip" in first["user_summary"] and "financial" in first["user_summary"]
 
 
-@pytest.mark.parametrize("sent", ["medcal-letter", "emdical-letter", "edical-letter", "medical-recort", "medical-repord"])
+@pytest.mark.parametrize("sent", [
+    "medcal-letter", "emdical-letter", "edical-letter", "medical-recort", "medical-repord", "therapy-2027", "daery"])
 def test_every_near_private_kind_gives_its_label(vault, sent: str) -> None:
-    """Defect: a slip in the first letter, or between two private kinds, filed private material as open."""
+    """Defect: a slip in the first letter, in a number or between two private kinds filed private material as open."""
     (vault / KB / "_Schema/source-taxonomy.yaml").write_text(
         "schema_version: 1\nsource_kinds:\n" + "".join(
             f"  {key}:\n    label: {key}\n    path_label: {key}\n    sensitivity: [health]\n"
-            for key in ("medical-letter", "medical-report", "medical-record")) + "domains: {}\n", encoding="utf-8")
+            for key in ("medical-letter", "medical-report", "medical-record", "therapy-2026", "diary")) + "domains: {}\n", encoding="utf-8")
 
     resolution = source_taxonomy.load_taxonomy(vault).resolve_kind(sent)
     assert resolution.sensitivity == ("health",) and resolution.key == sent
-    assert "close to the known medical-" in source_taxonomy.read_as(resolution)
+    assert "the privacy label of the kinds close to it (health)" in source_taxonomy.read_as(resolution)
+
+
+@pytest.mark.parametrize("sent, near", [("rticle", "article"), ("creenshot", "screenshot")])
+def test_a_new_kind_near_an_open_one_always_says_so(sent: str, near: str) -> None:
+    """Defect: a slip in the first letter became a kind of its own and the reply did not say it."""
+    resolution = source_taxonomy.core_taxonomy().resolve_kind(sent)
+
+    assert resolution.key == sent and f"close to the known {near}" in source_taxonomy.read_as(resolution)
 
 
 def test_a_plural_of_a_persons_own_privacy_label_is_not_that_label(vault) -> None:
@@ -210,7 +219,8 @@ def test_a_plural_of_a_persons_own_privacy_label_is_not_that_label(vault) -> Non
 
 
 @pytest.mark.parametrize("fields, refused", [
-    ({"check_by": "2026-03-01"}, True), ({"verdict": "refuted"}, True), ({"verdict": "untested"}, False), ({}, False)])
+    ({"check_by": "2026-03-01"}, True), ({"verdict": "refuted"}, True),
+    ({"relations": [{"kind": "contradicts", "target": "Harbour wall"}]}, True), ({"verdict": "untested"}, False), ({}, False)])
 def test_an_unknown_kind_beside_a_field_that_needs_one_is_refused_before_it_waits(vault, fields, refused) -> None:
     """Defect: the save waited in the queue and then failed, because a line without a kind holds no such field."""
     page = vault / KB / "Notes/Insights/harbour-gate.md"

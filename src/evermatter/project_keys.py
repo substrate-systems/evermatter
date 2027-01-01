@@ -733,10 +733,10 @@ def refuse_near_key(registry: ProjectRegistry, key: str) -> None:
 
     A wrong word there files every page that the call names in the wrong place, so its caller confirms the word.
     """
-    close = None if key in registry.project_to_folder else word_match.near_word(
+    near = () if key in registry.project_to_folder else word_match.near_words(
         key, word_match.known(registry.project_to_folder))
-    if close is not None:
-        raise ProjectKeyTypoError(key, close, _levenshtein(key, close))
+    if near:
+        raise ProjectKeyTypoError(key, near[0], _levenshtein(key, near[0]))
 
 
 def meant_keys(vault_root: Path, keys: Iterable[str]) -> list[str]:
@@ -760,9 +760,9 @@ def meant_keys(vault_root: Path, keys: Iterable[str]) -> list[str]:
             continue
         spelled = re.sub(r"[\s_]+", "-", key.strip().lower())
         new = spelled if _SLUG_RE.fullmatch(spelled) else key
-        if (close := word_match.near_word(new, spellings)) is not None:
+        if near := word_match.near_words(new, spellings):
             word_match.note(
-                f"Its project is the new {new}, close to the known {close}. If that is wrong, set the project on the page")
+                f"Its project is the new {new}, close to the known {near[0]}. If that is wrong, set the project on the page")
         meant.append(new)
     return meant
 

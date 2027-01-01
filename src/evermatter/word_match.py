@@ -103,31 +103,39 @@ def same_word(word: object, spellings: Mapping[str, str]) -> str | None:
 
 def near_word(word: object, spellings: Mapping[str, str], *, any_start: bool = False) -> str | None:
     """The one entry that `word` is close to, else None. Two entries within reach are no answer."""
-    found = near_words(word, spellings, any_start=any_start)
+    found = near_words(word, spellings) if any_start else _near(word, spellings, any_start=False)
     return found[0] if len(found) == 1 else None
 
 
-def near_words(word: object, spellings: Mapping[str, str], *, any_start: bool = False) -> tuple[str, ...]:
-    """Each entry that `word` is close to, in order.
+def near_words(word: object, spellings: Mapping[str, str], *, widely: bool = False) -> tuple[str, ...]:
+    """Each entry that `word` is close to, the closest first, also where the first letter differs.
 
     `report` is as close to `record` as a slip is, so a caller names the entry and does not take it.
 
-    With `any_start` the first letter may differ too, for a caller that only names the entry and never takes it.
+    With `widely` each word takes two edits, and a digit counts as a letter does: `therapy-2027` is near `therapy-2026`.
+    It serves a caller that must miss none, because it keeps a privacy label.
     """
+    return _near(word, spellings, any_start=True, widely=widely)
+
+
+def _near(word: object, spellings: Mapping[str, str], *, any_start: bool, widely: bool = False) -> tuple[str, ...]:
     from .category_counts import allowed_edits
     from .project_keys import _levenshtein, _neighbours_swapped
 
     if not isinstance(word, str) or not (sent := "".join(_parts(word))):
         return ()
-    found = set()
+    found: dict[str, int] = {}
     for spelling, entry in spellings.items():
         held = "".join(_parts(spelling))
-        if not held or (held[0] != sent[0] and not any_start) or _DIGITS.findall(held) != _DIGITS.findall(sent):
+        if not held or (held[0] != sent[0] and not any_start):
             continue
-        allowed = allowed_edits(sent, held)
-        if _neighbours_swapped(sent, held) or _levenshtein(sent, held, max_dist=allowed) <= allowed:
-            found.add(entry)
-    return tuple(sorted(found))
+        if not widely and _DIGITS.findall(held) != _DIGITS.findall(sent):
+            continue
+        allowed = 2 if widely else allowed_edits(sent, held)
+        edits = 1 if _neighbours_swapped(sent, held) else _levenshtein(sent, held, max_dist=allowed)
+        if edits <= allowed:
+            found[entry] = min(edits, found.get(entry, edits))
+    return tuple(sorted(found, key=lambda entry: (found[entry], entry)))
 
 
 def typed_slip(word: object, spellings: Mapping[str, str], shipped: Container[str]) -> str | None:

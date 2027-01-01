@@ -24,7 +24,7 @@ Before an `observe_memory` save queues, the intake SHALL refuse, with the commit
 
 #### Scenario: An unknown kind beside a category queues
 
-- **WHEN** a busy `observe_memory` states a category and a kind that the registry does not hold, and no verdict or check date
+- **WHEN** a busy `observe_memory` states a category and a kind that the registry does not hold, and no verdict, check date or relation
 - **THEN** the observation queues, and its receipt says that the line got no kind from that word
 
 #### Scenario: An unknown kind beside a check date is refused

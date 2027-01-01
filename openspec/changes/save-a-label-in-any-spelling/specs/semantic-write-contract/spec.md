@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: A Line Type Sent As The Kind Is The Label Of The Line
-A `kind` that is no governed kind but a registered category SHALL be read as the label of the line. A replacement that names no category SHALL take it as its category. An added or replaced line whose category names the same label SHALL drop the kind and follow the rules of a call without one. Beside a category, any other unregistered kind SHALL be left out and named in the reply. Without a category, or beside a verdict or check date, it SHALL be refused with the admitted kinds.
+A `kind` that is no governed kind but a registered category SHALL be read as the label of the line. A replacement that names no category SHALL take it as its category. An added or replaced line whose category names the same label SHALL drop the kind and follow the rules of a call without one. Beside a category, any other unregistered kind SHALL be left out and named in the reply. Without a category, or beside a field that needs a named kind, it SHALL be refused with the admitted kinds.
 
 #### Scenario: A changed fact
 - **WHEN** a caller replaces a line with `kind: fact` and no category

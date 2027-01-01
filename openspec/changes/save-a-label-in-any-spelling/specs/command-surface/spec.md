@@ -32,7 +32,7 @@ A registered alias SHALL resolve to its canonical key. A new key SHALL enter the
 
 A kind that can only be a slip of one shipped kind SHALL be filed as that kind. Any other kind close to a known one SHALL be filed as the new kind it names. The reply's summary SHALL say which kind the source got and name the call that changes it.
 
-A new kind SHALL take the default sensitivity of every known kind close to it, for the capture and in the registry. This holds also when the first letter differs and when several known kinds are close.
+A new kind SHALL take the default sensitivity of every known kind within two edits of it, a digit counted as a letter, for the capture and in the registry. This holds also when the first letter differs and when several known kinds are close.
 
 #### Scenario: A slip of a known kind is filed as that kind
 
@@ -69,7 +69,7 @@ A word that differs from one entry of its vocabulary only in case, spaces, hyphe
 
 ### Requirement: An entry of a person's own list is matched more strictly
 
-In a project key, an option of a record field and a sensitivity class that the vault added, only case and the kind of separator SHALL be read so. Two words of up to three letters that both have a capital and differ in case SHALL stay two entries there. No sign and no digit SHALL be dropped or changed in any list.
+In a project key, an option of a record field and a sensitivity class that the vault added, only case and the kind of separator SHALL be read so. Two words of up to three letters that both have a capital and differ in case SHALL stay two entries there. No digit SHALL be dropped or changed in any list, and no sign before the first part, after the last one, or after a space and before a digit.
 
 #### Scenario: Two options that differ in a sign
 
@@ -119,7 +119,7 @@ A word SHALL NOT be read as an entry that the vault added, as an entry with anot
 
 ### Requirement: A label that matches nothing does not lose the save
 
-An observation with a category and a kind that matches no kind of claim SHALL be saved without a kind, unless it also has a verdict or a check date. A new line whose verdict is a word that the shipped vocabulary lists as no verdict yet SHALL be saved without a verdict. In each case the reply's summary, and the receipt of a save that waited, SHALL say so.
+An observation with a category and a kind that matches no kind of claim SHALL be saved without a kind, unless it also has a verdict, a check date or, in a vault of files, a relation. A new line whose verdict is a word that the shipped vocabulary lists as no verdict yet SHALL be saved without a verdict. In each case the reply's summary, and the receipt of a save that waited, SHALL say so.
 
 #### Scenario: An unknown kind of claim
 

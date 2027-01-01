@@ -461,13 +461,12 @@ class SourceTaxonomy:
         if (slip := word_match.typed_slip(resolution.key, spellings, core_taxonomy().kinds)) is not None:
             read = self._resolve("source_kind", slip, self.kinds, self.kind_aliases)
             return replace(read, raw=resolution.raw, slip_from=resolution.key)
-        # Every near kind counts here, also two at once: the privacy label of each is kept, so no slip files it as open.
-        near = word_match.near_words(resolution.key, spellings, any_start=True)
-        private = [key for key in near if self.kinds[key].sensitivity]
-        close = private[0] if private else word_match.near_word(resolution.key, spellings)
-        if close is not None:
+        # The privacy label of every private kind near the word is kept, by a wider measure, so no slip files it as open.
+        private = [key for key in word_match.near_words(resolution.key, spellings, widely=True)
+                   if self.kinds[key].sensitivity]
+        if near := private or word_match.near_words(resolution.key, spellings):
             labels = tuple(dict.fromkeys(label for key in private for label in self.kinds[key].sensitivity))
-            return replace(resolution, close_match=close, close_sensitivity=labels)
+            return replace(resolution, close_match=near[0], close_sensitivity=labels)
         return resolution
 
     def resolve_domain(self, raw: object) -> Resolution:
@@ -1530,7 +1529,8 @@ def read_as(resolution: Resolution) -> str | None:
     elif resolution.status == "unregistered" and resolution.close_match:
         said, other = f"Its kind is the new {resolution.key}, close to the known {resolution.close_match}", resolution.close_match
         if resolution.close_sensitivity:
-            said += f", whose privacy label ({', '.join(resolution.close_sensitivity)}) it takes unless the save names one"
+            said += (f". It takes the privacy label of the kinds close to it ({', '.join(resolution.close_sensitivity)}) "
+                     "unless the save names one")
     else:
         return None
     call = capabilities.active_call_text("manage_memory_file", {

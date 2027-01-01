@@ -11,15 +11,16 @@ space. The agent then sent the same material twice, or lost it.
 - Another spelling of a vocabulary word is the same word: case, spaces, hyphens, underscores and a regular plural. The
   save says nothing.
 - In a person's own lists, which are projects and the options of a record field, only case and the kind of separator are
-  another spelling. `Ms` and `M`, `<10` and `>10`, or `william` and `williams` are two entries there.
+  another spelling. `Ms` and `M`, `<10` and `>10`, or `william` and `williams` are two entries there. So are two words of up to three
+  letters that both have a capital, such as `Mb` and `MB`.
 - What can only be a slip of a word that Evermatter ships is read as that word, and the first line of the reply says so.
   An entry that a person added is never read from a slip. A slip counts only in a long part of a word: six letters for
   two that are swapped or one typed twice, nine for one too few or too many. A shorter one matches nothing.
 - Any other near word of an open list is a new word. The first line names the near one, and for a source kind also the
   call that changes it.
 - A kind that names no kind of claim does not stop a line that has its category: the line gets no kind, and the reply
-  says so. When the line also has a verdict or a day to check it, which only a line of a named kind can hold, it is
-  refused at once.
+  says so. When the line also has a verdict or a day to check it, or a relation in a vault of files, which only a line
+  of a named kind can hold, it is refused at once.
 - A new line sent with a word that says that nobody knows yet, such as `untested`, is saved without a verdict. The
   shipped verdict vocabulary lists these words.
 - A save that waited in the queue says the same in its receipt.
@@ -39,8 +40,8 @@ space. The agent then sent the same material twice, or lost it.
 - A word that states a result and is no verdict, such as `disproved`, is refused with the list. Kept without it, the
   claim would read as open although the person said that it failed.
 - A privacy label that names no known class is refused, also a near one, because another class has other readers. A new
-  source kind takes the label of every private kind near it, also with another first letter or near two of them, so a
-  slip never files private material as open.
+  source kind takes the label of every private kind within two letters or digits of it, as far as the old refusal
+  reached, so a slip never files private material as open.
 - The plural of a privacy label that a person added is refused: `partner` and `partners` can be two labels.
 - A rule that files a whole folder of an import still refuses a near word, because one wrong word moves every file.
 - An edit of an existing line with any word that is no verdict is refused: the line is already kept.

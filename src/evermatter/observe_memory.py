@@ -670,7 +670,7 @@ def observe_memory(
         page_projects = project_membership.page_projects(frontmatter)
         page_type = _page_type(frontmatter)
         kind = _kind_of_new_text(language, kind, category, projects=page_projects, page_type=page_type,
-                                 needs_kind=_needs_kind(verdict, check_by))
+                                 needs_kind=_needs_kind(verdict, check_by, () if store_edges else relations))
         selected_kind = _select_kind(
             language,
             kind=kind,
@@ -2322,9 +2322,12 @@ def _kind_of_new_text(
     return None
 
 
-def _needs_kind(verdict: object, check_by: object) -> bool:
-    """Whether a new line has a field that only a line of a named kind can hold. A date alone takes the default kind."""
-    return bool(str(check_by or "").strip()) or bool(str(verdict or "").strip() and not _says_no_verdict_yet(verdict))
+def _needs_kind(verdict: object, check_by: object, relations: object) -> bool:
+    """Whether a new line has a field that only a line of a named kind can hold. A date alone takes the default kind.
+
+    `relations` are those that stand in the line's own text, so none for a vault in the store.
+    """
+    return bool(relations) or bool(str(check_by or "").strip()) or bool(str(verdict or "").strip() and not _says_no_verdict_yet(verdict))
 
 
 def _select_kind(
@@ -2971,6 +2974,7 @@ def _page_kinds_remediation(
 def new_unit_kind_refusal(
     vault_root: Path, rel_path: str, frontmatter: dict[Any, Any], *,
     kind: str | None, category: str | list[str] | None, verdict: object = None, check_by: object = None,
+    relations: object = None,
 ) -> ObserveMemoryError | None:
     """The refusal that an add to the page `rel_path`, which has this `frontmatter`, gets for its `kind`, or None.
 
@@ -2988,10 +2992,11 @@ def new_unit_kind_refusal(
         return None
     language = definitions.snapshots["categories"].typed
     projects, page_type = project_membership.page_projects(frontmatter), _page_type(frontmatter)
+    needs_kind = _needs_kind(verdict, check_by, () if store_mode.store_mode_for_reads(vault_root) else relations)
     try:
         _select_kind(
             language, kind=_kind_of_new_text(
-                language, kind, category, projects=projects, page_type=page_type, needs_kind=_needs_kind(verdict, check_by)),
+                language, kind, category, projects=projects, page_type=page_type, needs_kind=needs_kind),
             current_unit=None, projects=projects, page_type=page_type,
         )
     except ObserveMemoryError as refusal:
