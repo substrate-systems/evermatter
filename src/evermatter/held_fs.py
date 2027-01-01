@@ -14,11 +14,12 @@ import secrets
 import sys
 import threading
 import time
-import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Set
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Generic, Literal, TypeVar
+
+from . import unicode_forms
 
 T = TypeVar("T")
 _MISSING = object()
@@ -85,7 +86,7 @@ def vault_name_key(name: str, *, form: str = "NFC") -> str:
     hold them as a single entry. This is the only spelling of that rule;
     `form="NFKC"` serves the looser audit and vocabulary comparisons.
     """
-    return unicodedata.normalize(form, name).casefold()
+    return unicode_forms.normalize(form, name).casefold()
 
 
 def split_relative(path: str) -> tuple[str, str]:

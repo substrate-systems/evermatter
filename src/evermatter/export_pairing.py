@@ -14,12 +14,12 @@ from __future__ import annotations
 
 import bisect
 import mimetypes
-import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
+from . import unicode_forms
 from .capture_metadata import KINDS
 from .media_types import media_type_for
 
@@ -69,7 +69,7 @@ class _Index:
 
 def key_of(file_name: str, title: object, fmt: SourceFormat) -> Key | None:
     """The key of a sidecar file name and its `title`, or None when the name is not a sidecar's (it does not end in `.json`)."""
-    name = unicodedata.normalize("NFC", file_name)
+    name = unicode_forms.normalize("NFC", file_name)
     if not name.lower().endswith(".json"):
         return None
     stem, copy = _split_copy(name[: -len(".json")])
@@ -89,7 +89,7 @@ def title_name(title: object, fmt: SourceFormat) -> str | None:
     """The file name that a photo with this title has in a Takeout: the replaced characters changed and the stem cut."""
     if not isinstance(title, str):
         return None
-    name = unicodedata.normalize("NFC", title)
+    name = unicode_forms.normalize("NFC", title)
     if "/" in name or "\\" in name:
         return None
     name = "".join(fmt.replaced.get(char, char) for char in name)
@@ -172,7 +172,7 @@ def _index(photos: Iterable[str], *, across_folders: bool = False, prefixes: boo
         folder, _slash, raw = path.rpartition("/")
         if across_folders:
             folder = ""
-        name = unicodedata.normalize("NFC", raw)
+        name = unicode_forms.normalize("NFC", raw)
         if media_type_for(name) not in KINDS:
             continue
         previous, ambiguous = filenames.get((folder, name), (path, False))

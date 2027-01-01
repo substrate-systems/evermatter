@@ -9,7 +9,6 @@ import logging
 import os
 import re
 import stat
-import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -27,6 +26,7 @@ from . import (
     semantic_contract,
     semantic_language_registry,
     trash_metadata,
+    unicode_forms,
     vault,
 )
 from .cli_ops import OpError, target_unavailable
@@ -4433,7 +4433,7 @@ def _normalize_auxiliary_path(root: Path, path: Path) -> tuple[Path, str]:
 
 
 def _portable_alias(value: str) -> str:
-    return unicodedata.normalize("NFKC", value).casefold()
+    return unicode_forms.normalize("NFKC", value).casefold()
 
 
 def _detach_auxiliaries(
