@@ -29,6 +29,7 @@ from test_one_step_upload import (
 from evermatter import (
     artifact_recovery,
     auth_sessions,
+    capabilities,
     held_uploads,
     private_state,
     serving_vault,
@@ -489,3 +490,13 @@ def test_a_link_goes_only_with_a_file_that_is_saved_as_it_arrives(upload_env):  
     assert "too large for a link" in next(step["text"] for step in in_parts["next"] if step["step"] == "no_send")
     # A status name without the step that reads it left the agent guessing.
     assert "status" in [step["step"] for step in in_parts["next"]] and in_parts["status"]
+
+
+@pytest.mark.parametrize(("doors", "tool"), [(True, "inspect_memory"), (False, "check_progress")])
+def test_each_status_step_names_a_read_that_the_app_has(monkeypatch, doors, tool):
+    monkeypatch.setattr(capabilities, "has_doors", lambda: doors)
+    one, batch = upload_handoff._status_step("upload-" + "0" * 16), upload_handoff._batch_status_step()
+
+    assert one["tool"] == batch["tool"] == tool and tool in batch["text"], (one, batch)
+    other = "check_progress" if doors else "inspect_memory"
+    assert other not in str(one) and other not in str(batch)

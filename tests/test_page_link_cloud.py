@@ -104,6 +104,24 @@ def test_a_link_takes_one_file_through_the_gateway(cell):  # noqa: F811
     assert [path.name for path in vault.rglob("*") if path.is_file() and path.read_bytes() == PHOTO]
 
 
+def test_chatgpt_gets_the_link_with_a_status_read_that_its_list_holds(cell):  # noqa: F811
+    key, app, _ = cell
+    chatgpt = {**LOGIN_A, "client_id": "https://chatgpt.com/oauth/synthetic/client.json"}
+
+    async def scenario(client):
+        reply = await _tool(client, "save_evidence", {
+            "scope": "Test", "category": "Photos", "upload": {}}, _with_pass(key, chatgpt))
+        token = _to_cell(reply)
+        assert await _send(client, _relay(key, token, purpose="upload", login=chatgpt)) == _row("saved")
+        step = reply["next"][-1]
+        return reply, step, await _tool(client, step["tool"], step["arguments"], _mcp_origin(key, chatgpt))
+
+    reply, step, progress = _run(app, scenario)
+    assert step["step"] == "status" and step["tool"] == "check_progress"
+    assert "inspect_memory" not in str(reply["next"]), reply
+    assert progress["state"] == "saved" and progress["by_link"] is True, progress
+
+
 def test_without_a_pass_there_is_no_link_and_an_empty_upload_opens_nothing(cell):  # noqa: F811
     key, app, _ = cell
 

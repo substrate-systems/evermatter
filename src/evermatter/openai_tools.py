@@ -242,7 +242,9 @@ def _shorter(name: str, description: str, texts: Mapping[str, str | None] | None
 
 _REVIEW = "From the preview that a profile page or a weak relation needs."
 _FILES = "At most eight."
-_UPLOAD = "One file on your disk. The server measures it. Send it with the skill's upload block and the reply's send values."
+_UPLOAD = (
+    "One file on your disk, by its path. Send it with the skill's upload block and the reply's send values. Only the "
+    "person has it: {}, and give them the link in the reply.")
 _UPLOAD_PATH = "Absolute."
 
 _TYPED: tuple[WireTool, ...] = (
@@ -505,7 +507,8 @@ _FILES_GUIDE = (
     "file's path. The file is saved when it arrives, and the block prints the server's answer: repeat its outcome to the "
     "person. For several files call upload_files with the filename, size_bytes and expected_sha256 of each and the lane "
     "source or evidence. Send each in the same way, then call save_source or save_evidence with the returned file "
-    "handles in files. A folder goes through the skill's import steps. If your client blocks the shell, answer only: "
+    "handles in files. A folder goes through the skill's import steps. For a file that only the person has, send "
+    "upload={} and give the person the page link or the home_url of the reply. If your client blocks the shell, answer only: "
     "'I couldn't save the file because this client blocked the upload.' If the outcome is unknown, read check_progress "
     "of upload before you answer. The ticket is a secret: never show it to the person. "
     f"Never send {_NEVER}, or a picture that shows one."
