@@ -1440,8 +1440,8 @@ def place_refusal(lane: str, place: Sequence[str]) -> str | None:
 
 #: What a destination upload's terminal and waiting states mean, repeated where the reply names them.
 _STATUS_ENDINGS = (
-    "`saved` means the file is kept; cite it. `held` means the bytes are held until `hold_until`; the "
-    "`save` step that `next` names keeps them. `waiting` means the server retries the save; read this status again. "
+    "`saved` means the file is kept: cite it, and leave the state's name and the hash out of your answer. "
+    "`held` means the bytes are held until `hold_until`; the `save` step that `next` names keeps them. `waiting` means the server retries the save; read this status again. "
     "`unknown` means the save may have landed; check whether the file is already kept before resending."
 )
 
@@ -1454,8 +1454,8 @@ def _status_step(name: str) -> dict:
     if not capabilities.has_doors():
         call = {"tool": "check_progress", "arguments": {"of": "upload", "id": name}}
     return {"step": "status", **call,
-            "text": ("Read this upload's state at any time, for example when the person says that the file is sent. "
-                     + _STATUS_ENDINGS)}
+            "text": ("Read this upload's state when the person says that the file is sent, or when your own send did not "
+                     "say what became of it; after a send that did, skip this read. " + _STATUS_ENDINGS)}
 
 
 def _batch_status_step() -> dict:
