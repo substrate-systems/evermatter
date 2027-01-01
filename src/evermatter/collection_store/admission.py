@@ -1495,6 +1495,8 @@ def _routed_store(session, stack):
                 # Recovery needs namespace facts before takeover can satisfy a public reader's head floor.
                 current_fence = session.fence_client.collection_store_fence()
                 marker, _ = ownership.declarations(session.root, reader, generation=max(1, current_fence.generation))
+    from .. import embedded_lease
+
     raw = authority.read_marker(session.root)
     if enrolled and local:
         if marker is None:
@@ -1527,7 +1529,8 @@ def _routed_store(session, stack):
                 return pending(takeover.SYNC_PENDING, error.reason)
             marker = {**marker, "authority_epoch": hint["authority_epoch"],
                       "collection_store_fence": hint["collection_store_fence"]}
-        elif not current_fence.enrolled:
+        elif not current_fence.enrolled and not embedded_lease.sole_store(session.root):
+            # A vault's own new coordinator knows no other store, and the claim in the replica was released before.
             return pending(takeover.SYNC_PENDING, "restore lacks a matching store fence")
         refusal = takeover.replica_adoptability(staged.metadata, raw)
         if refusal is not None:

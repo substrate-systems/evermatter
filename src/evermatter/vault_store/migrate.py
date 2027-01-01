@@ -604,6 +604,9 @@ def preflight(
             "VAULT_STORE_CLOUD_CELL", "a Cloud cell does not enter store mode with this command"
         )
     embedded_lease.embed_local(vault_root, operator=True)
+    # The admission of a vault with its own coordinator does not ask this. Here it comes before its store is made.
+    if embedded_lease.sole_store(vault_root) and not (entering := custody.verify(vault_root, entering=True)).verified:
+        raise connection.CollectionStoreError("COLLECTION_STORE_CUSTODY_UNVERIFIED", entering.reason)
     availability.require_supported_lease()
     if reason := source_erasure.still_needed(vault_root):
         raise OpError(
@@ -887,8 +890,6 @@ def apply_route(
         raise ValueError("a store-mode migration needs a reason")
     root = Path(vault_root).resolve()
     notice = preflight(root, cell_admitted=cell_admitted).get("file_collections")
-    if embedded_lease.sole_store(root) and not (entering := custody.verify(root, entering=True)).verified:
-        raise connection.CollectionStoreError("COLLECTION_STORE_CUSTODY_UNVERIFIED", entering.reason)
     result = admission.store_mode_route(
         root,
         "store-mode migrate",

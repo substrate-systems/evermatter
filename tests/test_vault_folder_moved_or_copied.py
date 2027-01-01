@@ -194,14 +194,18 @@ def test_a_sync_tool_that_is_switched_on_later_stops_no_save(install, tool):  # 
     assert refused.returncode == 1 and "COLLECTION_STORE_CUSTODY_UNVERIFIED" in refused.stderr, refused.stderr
 
 
-def test_a_synced_folder_opens_on_a_second_computer_by_the_step_that_is_named(install):  # noqa: F811
-    """Defect: the release that the refusal names was itself refused because of the sync tool."""
+@pytest.mark.parametrize("lacks", ["nothing", "mode.json"])
+def test_a_synced_folder_opens_on_a_second_computer_by_the_step_that_is_named(install, lacks):  # noqa: F811
+    """Defect: the release that the refusal names was itself refused, because of the sync tool, or because the folder
+    had been deleted once and came back without `mode.json`."""
     _start(install)
     (install.vault / ".stfolder").mkdir()
     install.save_by_command("green lamp")
     (install.root / "second").mkdir()
     second = Install(install.root / "second")
     shutil.copytree(install.vault, second.vault, dirs_exist_ok=True)
+    if lacks != "nothing":
+        next(second.vault.rglob(lacks)).unlink()
 
     refused = second.command("search_memory", "Where is the green lamp?")
     said = refused.stdout + refused.stderr
@@ -210,6 +214,9 @@ def test_a_synced_folder_opens_on_a_second_computer_by_the_step_that_is_named(in
                          "--claim", said.split("--claim ")[1].split()[0].strip("`'\".,")))
     second.save_by_command("walnut chair")
     _page(second, "copper kettle")
+    _add_record(second, "herb bed")
+    shown = _records(second)
+    assert "tomato bed" in shown and "herb bed" in shown
 
 
 def test_a_replica_with_a_later_record_is_kept_when_an_older_store_is_restored(install):  # noqa: F811
@@ -225,7 +232,8 @@ def test_a_replica_with_a_later_record_is_kept_when_an_older_store_is_restored(i
     refused = install.command("record_memory", "--action", "append", "--collection", COLLECTION,
                               "--item", json.dumps({"title": "rose bed"}), "--why", "a row")
 
-    assert refused.returncode != 0 and "COLLECTION_STORE_DIVERGED" in refused.stdout + refused.stderr
+    said = refused.stdout + refused.stderr
+    assert refused.returncode != 0 and "COLLECTION_STORE_DIVERGED" in said and "maintenance.adopt_local" in said
     kept = [path for path in replica.parent.rglob("*") if path.is_file() and b"herb bed" in path.read_bytes()]
     assert kept
 
@@ -244,6 +252,37 @@ def test_a_chat_goes_on_when_a_person_deletes_the_generated_folder(install):  # 
     asyncio.run(exercise())
     _add_record(install, "rose bed")
     assert replica.is_file() and "tomato bed" in _records(install)
+
+
+def test_init_in_a_synced_folder_makes_a_vault_on_files_and_no_store(install):  # noqa: F811
+    """Defect: it made the store for the collections and then refused the pages, so Records worked on one computer."""
+    (install.vault / ".stfolder").mkdir(parents=True)
+    _done(install.command("init", "--vault", str(install.vault)))
+
+    assert not _states(install) and not list(install.vault.rglob("collections.sqlite"))
+    install.save_by_command("copper kettle")
+    _done(install.command("record_memory", "--action", "create", "--manifest-path", "Records/Garden/_collection.md",
+                          "--manifest-text", MANIFEST, "--why", "start a log"))
+    _add_record(install, "tomato bed")
+    assert "tomato bed" in _records(install)
+    assert any("tomato bed" in path.read_text() for path in (install.vault / "Knowledge Base").rglob("*.md"))
+
+
+def test_a_replica_from_before_the_first_record_is_written_again(install):  # noqa: F811
+    """Defect: a new store's first replica has no commit to compare, so it counted as another store's."""
+    _done(install.command("init", "--vault", str(install.vault)))
+    replica = next(install.vault.rglob("collections.sqlite"))
+    empty = replica.read_bytes()
+    _done(install.command("record_memory", "--action", "create", "--manifest-path", "Records/Garden/_collection.md",
+                          "--manifest-text", MANIFEST, "--why", "start a log"))
+    _add_record(install, "tomato bed")
+    assert replica.read_bytes() != empty
+    replica.write_bytes(empty)
+
+    install.save_by_command("green lamp")
+    _add_record(install, "herb bed")
+    shown = _records(install)
+    assert "tomato bed" in shown and "herb bed" in shown
 
 
 @pytest.mark.parametrize("lost", ["the folder", "the file", "an older file", "a damaged file"])

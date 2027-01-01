@@ -173,6 +173,8 @@ class Pending:
                 "recorded_commit_seq": self.recorded, "local_commit_seq": self.local}
 
     def error(self):
+        from .. import embedded_lease
+
         remedy = {SYNC_PENDING: REMEDY,
                   BUSY: (f"reads continue; send the write again in {self.seconds_to_recheck()} s, "
                          "when the takeover is rechecked" if self.outlasted
@@ -183,6 +185,11 @@ class Pending:
                                   f"use at least {RECHECK_SECONDS:g} s later",
                   replica.HELD_CODE: "reads continue; collection writes resume once the owner deletes the "
                                      "leftover staging entries that it names"}
+        if embedded_lease.shares_lease():
+            # Such a vault has no service and no operator command for this.
+            remedy[DIVERGED] = ("reads continue. The vault folder holds records that this computer's store does not "
+                                "have, so a person has to choose: `maintenance.adopt_local` in a chat goes on with the "
+                                "records of this computer and keeps the other file beside them, out of the answers")
         message = (f"{self.reason}; recorded commit_seq {self.recorded}, local commit_seq {self.local}; "
                    + remedy.get(self.code, "reads continue; reconcile before collection writes resume"))
         if self.attention:

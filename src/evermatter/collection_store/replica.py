@@ -1613,9 +1613,10 @@ class _Publisher:
             head = read_copy_meta(self.root, (schema.META_COMMIT_SEQ, schema.META_STORE_HEAD_HASH))
         except (sqlite3.Error, OSError):
             return False
-        relation = chain.head_relation(self.writer.connection, int(head.get(schema.META_COMMIT_SEQ, "0")),
-                                       head.get(schema.META_STORE_HEAD_HASH))
-        return relation in {"same", "ancestor"}
+        commit_seq = int(head.get(schema.META_COMMIT_SEQ, "0"))
+        # Every store begins at commit 0, which has no transaction to compare.
+        return commit_seq == 0 or chain.head_relation(
+            self.writer.connection, commit_seq, head.get(schema.META_STORE_HEAD_HASH)) in {"same", "ancestor"}
 
     def forget_published(self):
         """Record that no replica is published, so the next step publishes one as for a new store."""

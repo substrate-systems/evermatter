@@ -274,10 +274,16 @@ The store on this computer SHALL be the only original of a vault that brought it
 
 - **WHEN** a second computer opens the synced folder and runs the release that the refusal names
 - **THEN** the release succeeds while the sync tool is there, and the second computer saves
+- **AND** the same holds when the folder has the replica and lacks `mode.json`
+
+#### Scenario: A vault is made in a synced folder
+
+- **WHEN** `init` runs in a folder that a sync tool already has
+- **THEN** the vault is on files, no store is made, and its Records are Markdown files
 
 ### Requirement: A vault with its own coordinator writes its lost replica again
 
-In a vault that brought its own coordinator, a published replica that is gone or damaged, or an older one whose last commit this store has, SHALL be written again, also by a process that was open when it went. A replica of the same store with a commit that this store does not have, and a readable replica with a later decision of another state root, SHALL stop the writers.
+In a vault that brought its own coordinator, a published replica that is gone or damaged, or an older one whose last commit this store has or that has none, SHALL be written again, also by a process that was open when it went. A replica of the same store with a commit that this store does not have, and a readable replica with a later decision of another state root, SHALL stop the writers.
 
 #### Scenario: The generated folder is deleted
 
