@@ -219,7 +219,7 @@ def test_a_word_that_one_registry_defines_still_counts_where_another_page_lacks_
         counted = memory_schema.indexed_relation_observations(vault, raw_relations=["brightens"])
 
     assert [(item["raw_relation"], item["count"], item["examples"]) for item in counted["items"]] == [
-        ("brightens", 1, [{"path": "Knowledge Base/Notes/public-lamp.md", "anchor": None}]),
+        ("brightens", 1, [{"path": "Knowledge Base/Notes/public-lamp.md", "anchor": "line-5"}]),
     ]
 
 
