@@ -13,7 +13,7 @@ A new reading rule goes into Python. The engine changes only when Python's answe
 - A project key that one call repeats counts once, where it came first. The engine now does the same.
 - A status in a field edit, and a privacy class of a row, that is not spelled as the registry has it, and a class that a row names twice. Python stores the registry's spelling, once. The engine now gives these back.
 
-This text lists no other label, because such a list goes out of date. The tests hold what is known. Many native suites state case by case whether the engine made the save or why it gave the call back. `native/test_served_saves.py` states only the reasons that a command may have. So a call can change sides there unseen, while its stored result is still compared. A new reading rule therefore brings its own engine case. This change adds cases for a note type and a project key in another spelling, which nothing held before.
+This text lists no other label, because such a list goes out of date. The tests hold what is known. Many native suites state case by case whether the engine made the save or why it gave the call back. `native/test_served_saves.py` states only the reasons that a command may have. So a call can change sides there unseen, while its stored result is still compared. A new reading rule therefore brings its own engine case. The save audit (`save_audit*.py`) is a third reader: it works out from the request what the engine should have stored, and a command whose save it faults is turned off. Where it holds a rule of its own, it follows the new one in the same change, with a case in its tests. This change adds cases for a note type and a project key in another spelling, which nothing held before.
 
 ## The known difference
 
@@ -33,6 +33,6 @@ All of it runs on a copy, before the push. The same checks in CI then confirm it
 
 1. The engine's lint step and its own unit tests (`bash native/lint.sh`, then `cargo test` in `native/read-engine`). CI starts no engine suite before both pass.
 2. The suites of all twelve parts of the `engine saves` check in `ci.yml`. They send each kind of call through both engines and compare what each one stored and answered. The engine is built from the commit under test, and `EVERMATTER_READ_ENGINE_BINARY` names it. Without it many suites skip, and a skipped suite counts as not run.
-3. The unchanged tests that save a source, a row or a note, because a rule that this change removes can still be expected there.
+3. The tests of the save audit (`tests/test_save_audit_*.py`), and the unchanged tests that save a source, a row or a note, because a rule that this change removes can still be expected there.
 
 What a run finds is either a stale expectation, which is corrected, or a difference between the engines, which the decision above settles.

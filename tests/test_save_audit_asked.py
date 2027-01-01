@@ -351,6 +351,9 @@ HEADERS = {
         FULLY.replace('log]]"', 'log]]"\n  - "[[Notes/Rope log]]"'), None),
     "a source that is asked for twice and left as the name": (
         "create_note", {**FULL, "sources": ["Keel log", "Sources/Keel log.md"]}, FULLY.replace("[[Sources/Keel", "[[Keel"), HEADER_LINE),
+    "a project that is asked for twice": ("create_note", {**FULL, "projects": ["quay", "quay"]}, FULLY, None),
+    "a project that is asked for twice and kept twice": (
+        "create_note", {**FULL, "projects": ["quay", "quay"]}, FULLY.replace("[quay]", "[quay, quay]"), HEADER_LINE),
     "a note with a project that nobody asked for": ("create_note", NOTE, f"{NEW}\nprojects: [quay]", UNASKED_LINE),
     **{f"a page whose {name} by a {what}": (command, args, STAMPED[command].replace(line, instead), EARLIER_HEADER)
        for what, command, args in (("remark", "add_observation", REMARK), ("word replaced", "edit_note", SWAP))

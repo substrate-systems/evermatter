@@ -542,7 +542,7 @@ class NewNote:
         kind = str(self._stored.get("type") or "")
         if kind != asked and (kind.casefold() != asked.casefold() if known is None else kind != known.key):
             kind = asked  # the type of a page is spelled as the request spells it, or as the registry does
-        project, projects = self._args.get("project"), self._args.get("projects")
+        project, projects = self._args.get("project"), list(dict.fromkeys(self._args.get("projects") or ()))  # each key once
         if (one := note._the_one_project(definition, project, projects)) is not None:
             project, projects = one, None
         text = note._render_note(
