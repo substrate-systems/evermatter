@@ -145,9 +145,13 @@ def classify(move: Move) -> str:
 
 def _is_helper_file(entry: os.DirEntry[str]) -> bool:
     """A name the Cloud upload and download helper keeps in its folder, `~/.evermatter`: its script or its downloads."""
-    if entry.name == "originals":
+    # `downloads` is where the shipped skill of earlier releases put downloaded files.
+    if entry.name == "originals" or entry.name == "downloads":
         return entry.is_dir(follow_symlinks=False)
-    return entry.name.startswith("upload-block") and entry.name.endswith(".sh") and entry.is_file(follow_symlinks=False)
+    # A killed hook can leave its script's partial copy, named `<script>.<process id>`.
+    stem, _, suffix = entry.name.rpartition(".")
+    name = stem if suffix.isdigit() else entry.name
+    return name.startswith("upload-block") and name.endswith(".sh") and entry.is_file(follow_symlinks=False)
 
 
 def _only_helper_files(new: Path, old: Path) -> bool:

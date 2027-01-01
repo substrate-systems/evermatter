@@ -2286,7 +2286,13 @@ def _helper_folder(machine: Machine) -> dict[str, str]:
     """What the Cloud upload and download helper keeps under the new name, before any move."""
     folder = machine.home / ".evermatter"
     (folder / "originals").mkdir(parents=True, mode=0o700)
-    files = {"upload-block-a1b2.sh": "#!/bin/sh\n", "originals/0f": "downloaded bytes"}
+    (folder / "downloads").mkdir(mode=0o700)
+    files = {
+        "upload-block-a1b2.sh": "#!/bin/sh\n",
+        "upload-block-a1b2.sh.4242": "a partial copy",
+        "originals/0f": "downloaded bytes",
+        "downloads/report.pdf": "an earlier release's download",
+    }
     for name, text in files.items():
         (folder / name).write_text(text, encoding="utf-8")
     return files
