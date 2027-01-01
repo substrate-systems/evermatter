@@ -24,8 +24,8 @@
 
 ## 4. Texts
 
-- [ ] 4.1 Change the row for exit 3 in `references/upload-block.md` for a loopback address. Where a send finds its ticket used, tell the assistant to compare the size and digest in `uploads.status` with its file.
-- [ ] 4.2 Update the `upload` field, `references/tools.md`, `docs/capture-original-files.md` with what stays exposed, and the generated copies.
+- [ ] 4.1 Change the row for exit 3 in `references/upload-block.md` for a loopback address. Where a send finds its ticket used, tell the assistant to compare the digest in `uploads.status` with its file.
+- [ ] 4.2 Update `references/tools.md`, `docs/capture-original-files.md` with what stays exposed, and the generated copies.
 
 ## 5. Part 3: the page
 

@@ -14,9 +14,9 @@ Three parts, each released on its own:
 
 ## Impact
 
-- `upload_handoff.py`, `held_uploads.py`, `file_routes.py`, `server.py`, and one new module for the listener. `server_transfer.py` keeps its routes.
+- `upload_handoff.py`, `held_uploads.py`, `file_routes.py`, `server.py`, `server_transfer.py`, which keeps its routes, and two new modules: `local_uploads.py` for the two callers, and `stdio_uploads.py` for the listener.
 - The refusal that says a connection cannot take a file by its path stays for the callers that have no way yet: REST, library calls and the command line.
-- The `upload` field's description, `references/tools.md`, `references/upload-block.md` and `docs/capture-original-files.md`.
+- `references/tools.md`, `references/upload-block.md` and `docs/capture-original-files.md`. The description of the `upload` field is true for a local install as it stands.
 - It replaces the earlier draft of a copy line for stdio.
 
 ## Known limit

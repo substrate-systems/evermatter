@@ -244,7 +244,7 @@ _FINAL_STATES = frozenset({"saved", "kept", "held", "failed", "refused", "unknow
 #: What a waiting save adds to a status record; any later state replaces them.
 _WAITING_FIELDS = ("code", "reason", "retry")  # nosemgrep: ep-word-set -- the status-record fields this module writes for a waiting save.
 #: What a held, kept or uncertain status adds; a saved status drops them, so it names no step and no file left to save.
-_UNSAVED_FIELDS = ("next", "file", "kept_as", "redeem")  # nosemgrep: ep-word-set -- the status-record fields an upload carries until it is saved.
+_UNSAVED_FIELDS = ("next", "file", "hash", "size", "kept_as", "redeem")  # nosemgrep: ep-word-set -- the status-record fields an upload carries until it is saved.
 
 
 def _write_status(vault_root: Path, name: str, record: dict) -> None:

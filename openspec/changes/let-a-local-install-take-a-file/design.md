@@ -76,7 +76,7 @@ The ticket stays usable after a send that never arrived. When the page does not 
 ### D6. What stays exposed
 
 - **Another program** can connect to the port. Without a token of 256 random bits it gets the static page or a refusal.
-- **Another user of a shared computer** can, on some systems, read the ticket in the list of running commands while the send runs. With it they can add the one file that it is for, and the answer tells them the title and the place of the stored page. The local installs have no upload today, so this is new there. The assistant's own send then finds the ticket used. The text tells it to compare the size and digest in `uploads.status` with its file, and to tell the person when they differ.
+- **Another user of a shared computer** can, on some systems, read the ticket in the list of running commands while the send runs. With it they can add the one file that it is for, and the answer tells them the title and the place of the stored page. The local installs have no upload today, so this is new there. The assistant's own send then finds the ticket used. The text tells it to compare the digest in `uploads.status` with its file, and to tell the person when they differ. The status of a file that is held gives its digest and size too.
 - **A port that was closed can be taken by another program.** A send that is started after that would hand it the file. The address is used for minutes, or for up to an hour while the person has an unused page link, only the sender knows it, and a program of the same user can read the file already. Accepted, and named in the document on local installs.
 
 ### D7. How long

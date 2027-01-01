@@ -16,7 +16,7 @@ import time
 import httpx
 import pytest
 from _local_install import call, environment, kept_bytes, stdio_client
-from _upload_block import Sandbox
+from _upload_block import Sandbox, built
 from fastmcp.server.dependencies import get_http_request
 from fastmcp.server.http import set_http_request
 from starlette.responses import JSONResponse
@@ -28,6 +28,7 @@ from evermatter import (
     held_uploads,
     local_uploads,
     private_state,
+    public_surface,
     server_transfer,
     stdio_uploads,
     upload_handoff,
@@ -347,7 +348,7 @@ def test_an_outcome_that_is_not_known_holds_the_file_and_settles_later(pipe, sou
     second = _post(reply)
     assert second.status_code == 401 and second.json()["outcome"] == upload_handoff.SENT_SPENT
     status = _status(pipe, reply)
-    assert hashlib.sha256(PDF).hexdigest() in json.dumps(status["file"])
+    assert (status["hash"], status["size"]) == (hashlib.sha256(PDF).hexdigest(), len(PDF))
     assert status["state"] == "held" and status["next"] == upload_handoff.redeem_step("source"), status
     saved = _save(pipe, source_schema, files=[status["file"]])
     assert "error" not in saved and len(kept_bytes(pipe, PDF)) == 1, saved
@@ -407,6 +408,30 @@ def test_a_file_above_one_request_is_refused_with_its_limit(pipe, source_schema,
     refused = _post(reply, b"%PDF" + b"x" * 200_000)
     assert refused.status_code == 413, refused.text
     assert "one request takes a file of at most 64 bytes" in refused.text and "in parts" not in refused.text
+
+
+@needs_shell
+def test_the_upload_block_sends_a_file_for_parts_in_one_request(pipe, source_schema, tmp_path):
+    """Above its own size the block asks for a session first. Nothing is served there, so one request decides."""
+    file = tmp_path / "voucher.pdf"
+    file.write_bytes(PDF)
+    shell = Sandbox(tmp_path)
+    shell.markdown = built(("ONE=@@ONE_REQUEST_BYTES@@", "ONE=4"))
+
+    rc, output = shell.send(_save(pipe, source_schema, upload={"path": str(file)}), file)
+
+    assert rc == 0, output
+    assert json.loads(output)["outcome"] == "Saved Invented voucher." and kept_bytes(pipe, PDF)
+
+
+def test_no_step_of_the_reply_names_a_call_that_is_refused_here(pipe, source_schema):
+    reply = _upload(pipe, source_schema)
+    no_send = next(step["text"] for step in reply["next"] if step["step"] == "no_send")
+    assert "upload_files" not in no_send and "say that it is not kept" in no_send
+    with principal.request_scope(OWNER):
+        guide = public_surface.help_for("upload-block", commands.PRODUCT_COMMANDS, vault_root=pipe)["guide"]
+    assert "upload_files" not in guide and "say that it is not kept" in guide
+    assert "outside the sandbox" in reply["diagnostics"]["if_transfer_fails"]
 
 
 # --- a process that cannot commit

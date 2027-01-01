@@ -1882,8 +1882,7 @@ def _record_send_outcome(vault_root: Path, name: str, status: int, body: dict) -
         fields = {"state": state, "code": save.get("code")}
         if details.get("next") is not None:
             fields["next"] = details["next"]
-        if details.get("file") is not None:
-            fields["file"] = details["file"]
+        fields |= {key: details[key] for key in ("file", "hash", "size") if details.get(key) is not None}
         if isinstance(save.get("diagnostics"), Mapping):
             fields["diagnostics"] = save["diagnostics"]
     published = upload_handoff.update_status(vault_root, name, **fields)
@@ -2410,6 +2409,9 @@ def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str, 
             extra["file"] = row["file"]
             if refusal.get("state") != "unknown":
                 extra["next"] = upload_handoff.redeem_step(held["lane"])
+            if local_uploads.kind(principal_module.effective_principal()) is not None:
+                # Another user of this computer may have used the ticket, so a sender can compare its own file.
+                extra |= {"hash": held["hash"], "size": held["size"]}
         return {"outcome": upload_handoff.outcome_sentence(outcome),
                 "diagnostics": {"save": refusal, "status": name, **extra}}
     return {"outcome": upload_handoff.outcome_sentence(f"Saved {label}."),
