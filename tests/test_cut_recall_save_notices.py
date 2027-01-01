@@ -40,6 +40,7 @@ from test_write_intake_notice import (  # noqa: F401
 from evermatter import (
     auth_sessions,
     cloud_cell,
+    save_findings,
     write_intake,
     write_intake_access,
     write_intake_notice,
@@ -219,6 +220,24 @@ def test_two_cut_replies_of_which_one_could_not_read_the_notice_are_left_undecid
     unread = {"save_notice": write_intake_notice.UNKNOWN_LINE, "unsettled_writes": {"summary": said, "failed": 3}}
 
     assert write_intake_recall.agree(unread, {"save_notice": said, "unsettled_writes": {"failed": 3}}) is None
+
+
+@pytest.mark.parametrize("checked", (True, False), ids=("signed", "unsigned"))
+@pytest.mark.parametrize("level", (*write_intake_recall.LEVELS, write_intake_recall.SHORT, write_intake_recall.GONE))
+def test_a_line_on_a_wrong_save_is_in_every_form(level: int, checked: bool) -> None:
+    """Catches a reply that leaves the counts of failed saves out and the line on a wrong save with them, a count in the
+    form without one, and a size that leaves out the line."""
+    wrong = save_findings.Said(("The save of Notes/Oil.md stored other text.",), ("A save stored other text.",))
+    notices = write_intake_recall.RecallNotices(
+        {"failed": 2, "summary": "2 saves failed.", "state": "ready"}, write_intake_notice.Counts(failed=2), checked, wrong)
+
+    reply = notices.send({"leads": []}, level)
+
+    said = reply["save_notice"].splitlines()
+    assert said[0] == wrong.lines[0]
+    gone = level == write_intake_recall.GONE
+    assert (len(said) == 1) is gone and ("unsettled_writes" not in reply) is gone
+    assert notices.room(level) >= len(reply["save_notice"])
 
 
 # -- every other state keeps its words -------------------------------------------------------------------------------
