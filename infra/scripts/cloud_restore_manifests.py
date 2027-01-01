@@ -538,7 +538,7 @@ def offer_request_variables() -> dict[str, str]:
         raise ValueError("OFFER_SHA256 must be a lowercase SHA-256")
     if not request["path"]:
         raise ValueError("OFFER_PATH must be the original's vault-relative path")
-    if not re.fullmatch(r"\d{4}-\d\d-\d\dT[0-9:.]+(?:Z|[+-]\d\d:\d\d)", request["not_before"]):
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(?:Z|[+-][0-9]{2}:[0-9]{2})", request["not_before"]):
         raise ValueError("OFFER_NOT_BEFORE must be the time that cloud_removal_cases.py floor prints")
     return request
 

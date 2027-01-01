@@ -266,7 +266,7 @@ def test_nothing_starts_before_the_store_has_shown_the_case(world, tmp_path):
 
 def test_a_run_waits_for_the_end_of_the_wait(world):
     cluster, run, statements = world
-    with pytest.raises(tool.Stop):
+    with pytest.raises(ValueError, match="another digest"):
         tool.take(cluster, run, "approve", **{**APPROVE, "digest": "6" * 64})
     yesterday = (tool.dt.datetime.now(tool.dt.UTC) - tool.dt.timedelta(hours=25)).isoformat()
     tool.take(cluster, run, "approve", **{**APPROVE, "at": yesterday})

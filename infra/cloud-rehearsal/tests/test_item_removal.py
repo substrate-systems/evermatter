@@ -23,7 +23,7 @@ def test_the_launcher_runs_the_shipped_script_on_the_rehearsals_folder(tmp_path)
     (tmp_path / "0badcafe").mkdir()
     kept = dict.fromkeys(("run", "cell", "namespace", "image", "storage_class", "stored_key_id"), "x")
     (tmp_path / "0badcafe/run.json").write_text(json.dumps(
-        {**kept, "run": "0badcafe", "storage_gib": 5, "placement": {}, "done": "approved", "exported": "new"}))
+        {**kept, "run": "0badcafe", "storage_gib": 5, "placement": {}, "done": "accepted", "exported": "new"}))
     refused = launch(tmp_path, "stop", "0badcafe")
     assert refused.returncode == 1 and "has not shown the last export" in refused.stderr
     assert launch(tmp_path, "stop", "00000000").returncode == 1
