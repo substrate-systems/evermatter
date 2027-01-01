@@ -203,8 +203,9 @@ class LinkTargets:
     query and drops it with that query.
     """
 
-    def __init__(self, vault_root):
+    def __init__(self, vault_root, *, report_refusals=False):
         self.root = vault_root
+        self.report_refusals = report_refusals
         #: For each collection read, the keys of the rows that the caller may read.
         self.released = {}
 
@@ -219,8 +220,10 @@ class LinkTargets:
             return None
         checking = _CHECKING_LINK.set(True)
         try:
-            return _link_target(self.root, target, self.released)
+            return _link_target(self.root, target, self.released, report_refusals=self.report_refusals)
         except (OpError, CollectionStoreError, collections.CollectionError):
+            if self.report_refusals:
+                raise
             # A store or row this process cannot read leaves the link a forward reference, as before conversion.
             return None
         finally:
@@ -228,7 +231,7 @@ class LinkTargets:
 
 
 @canonical_read
-def _link_target(vault_root, target, released):
+def _link_target(vault_root, target, released, *, report_refusals=False):
     """``LinkTargets`` under one read snapshot, keeping each collection's released keys in ``released``."""
     writer = bound_writer(vault_root)
     if writer is None:
@@ -242,13 +245,13 @@ def _link_target(vault_root, target, released):
             continue
         cid, key = found
         if cid not in released:
-            released[cid] = _released_keys(writer, cid)
+            released[cid] = _released_keys(writer, cid, report_refusals=report_refusals)
         if key in released[cid]:
             return spelling
     return None
 
 
-def _released_keys(writer, cid):
+def _released_keys(writer, cid, *, report_refusals=False):
     """The keys of the rows of collection ``cid`` that the caller may read, or none if it cannot read them.
 
     One read of the collection's governed rows: the row release that its query and ``read`` apply,
@@ -259,7 +262,9 @@ def _released_keys(writer, cid):
     try:
         with writer.read_collection(cid):
             rows = writer._operation.authorized_rows(cid)[0]
-    except (OpError, CollectionStoreError, collections.CollectionError):
+    except (OpError, CollectionStoreError, collections.CollectionError) as error:
+        if report_refusals and error.code != "COLLECTION_NOT_FOUND":
+            raise
         # Each link into a collection this process cannot read stays a forward reference.
         return frozenset()
     return frozenset(row["item_key"] for row in rows)

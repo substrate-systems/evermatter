@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -30,8 +31,10 @@ def _fresh_cache():
     due_state.reset_serve_cache()
 
 
-def _principal(audience: str = "aud-1") -> RequestPrincipal:
-    return RequestPrincipal(audience_id=audience, authorization_session_id="s-1", issuer_family="test")
+def _principal(audience: str = "aud-1", session: str = "s-1") -> RequestPrincipal:
+    return RequestPrincipal(
+        audience_id=audience, authorization_session_id=session, issuer_family="test"
+    )
 
 
 def _persist(vault_root: Path, marker: str = "a") -> None:
@@ -61,7 +64,7 @@ def _spy(
         calls.append({"today": today, "now": now, "purpose": purpose, "payload": payload})
         rows = [{"ref": f"exomem://memory/{len(calls)}", "kind": "open", "path": PAGE}]
         # As the real build does: record the verdict the plane gave at build time.
-        keep = egress.release_walk_filter(vault_root, principal=principal, purpose=purpose)
+        keep = egress.due_list_filter(vault_root, principal=principal, purpose=purpose)
         asked = {PAGE: True if keep is None else bool(keep(PAGE))}
         return rows, horizon, asked, role_token
 
@@ -246,7 +249,7 @@ def test_a_changed_release_verdict_rebuilds_before_any_file_changes(
     assert len(calls) == 1
     # A policy arrives that withholds the served page: no file the memo keys
     # on changed, and the very next read must still rebuild under it.
-    monkeypatch.setattr(egress, "release_walk_filter", lambda *_a, **_k: lambda path: path != PAGE)
+    monkeypatch.setattr(egress, "due_list_filter", lambda *_a, **_k: lambda path: path != PAGE)
     due_state.served_entries(tmp_path, now=now, principal=_principal())
     assert len(calls) == 2
     due_state.served_entries(tmp_path, now=now, principal=_principal())
@@ -264,7 +267,7 @@ def test_a_release_plane_that_cannot_decide_serves_nothing_from_a_hit(
     def broken(*_a, **_k):
         raise RuntimeError("release plane down")
 
-    monkeypatch.setattr(egress, "release_walk_filter", broken)
+    monkeypatch.setattr(egress, "due_list_filter", broken)
     assert due_state.served_entries(tmp_path, now=now, principal=_principal()) == []
 
 
@@ -320,7 +323,7 @@ def test_a_projection_that_owes_nothing_asks_the_release_plane_nothing(
 ) -> None:
     due_state.save(tmp_path, {"version": due_state.SCHEMA_VERSION, "categories": {}})
     calls: list[int] = []
-    monkeypatch.setattr(egress, "release_walk_filter", lambda *_a, **_k: calls.append(1) or None)
+    monkeypatch.setattr(egress, "due_list_filter", lambda *_a, **_k: calls.append(1) or None)
     now = dt.datetime(2026, 9, 15, 12, tzinfo=dt.UTC)
     assert due_state.served_entries(tmp_path, now=now, principal=_principal()) == []
     assert due_state.served_entries(tmp_path, now=now, principal=_principal()) == []
@@ -399,7 +402,7 @@ def test_an_expired_build_whose_verdict_was_revoked_is_never_served(
     now = dt.datetime(2026, 9, 15, 12, tzinfo=dt.UTC)
     due_state.served_entries(tmp_path, now=now, principal=_principal())
     monkeypatch.setattr(due_state, "_SERVE_CACHE_TTL_SECONDS", 0.0)
-    monkeypatch.setattr(egress, "release_walk_filter", lambda *_a, **_k: lambda path: path != PAGE)
+    monkeypatch.setattr(egress, "due_list_filter", lambda *_a, **_k: lambda path: path != PAGE)
     served = due_state.served_entries(tmp_path, now=now, principal=_principal())
     # Rebuilt inline under the new verdict; the expired rows never left the memo.
     assert [row["ref"] for row in served] == ["exomem://memory/2"]
@@ -419,3 +422,114 @@ def test_a_build_past_its_stale_limit_is_rebuilt_inline(
     served = due_state.served_entries(tmp_path, now=now, principal=_principal())
     assert [row["ref"] for row in served] == ["exomem://memory/2"]
     assert len(calls) == 2
+
+
+def test_forty_list_changes_leave_only_builds_within_the_serve_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _persist(tmp_path)
+    calls = _spy(monkeypatch)
+    now = dt.datetime(2026, 9, 15, 12, tzinfo=dt.UTC)
+    built = 0.0
+    monkeypatch.setattr(due_state, "time", SimpleNamespace(monotonic=lambda: built))
+
+    for revision in range(40):
+        built = revision * due_state._SERVE_CACHE_STALE_SECONDS
+        payload = due_state.load(tmp_path)
+        payload["categories"]["predictions"][PAGE]["open"] = [
+            {"path": PAGE, "item_id": f"item-{revision}"}
+        ]
+        due_state.save(tmp_path, payload)
+        due_state.served_entries(tmp_path, now=now, principal=_principal(session=f"s-{revision}"))
+    due_state.served_entries(tmp_path, now=now, principal=_principal("aud-2"))
+
+    assert len(calls) == 41
+    retained = {(key[1], key[2]) for key, entry in due_state._SERVE_CACHE.items() if entry is not None}
+    assert retained == {("aud-1", "s-39"), ("aud-2", "s-1")}
+
+
+def test_building_another_slot_releases_an_expired_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _persist(tmp_path)
+    calls = _spy(monkeypatch)
+    now = dt.datetime(2026, 9, 15, 12, tzinfo=dt.UTC)
+    built = 0.0
+    monkeypatch.setattr(due_state, "time", SimpleNamespace(monotonic=lambda: built))
+    due_state.served_entries(tmp_path, now=now, principal=_principal())
+    old_key = next(iter(due_state._SERVE_CACHE))
+
+    built += due_state._SERVE_CACHE_STALE_SECONDS + 1
+    due_state.served_entries(tmp_path, now=now, principal=_principal("aud-2"))
+
+    assert due_state._SERVE_CACHE[old_key] is None
+    assert sum(entry is not None for entry in due_state._SERVE_CACHE.values()) == 1
+
+    # A same-slot build must not turn the expired exact hit into a borrowed read.
+    due_state.served_entries(tmp_path, now=now, principal=_principal(session="s-2"))
+    monkeypatch.delenv("EVERMATTER_SYNC_DUE_STATE_WARM")
+    monkeypatch.setattr(due_state, "_rows_still_due", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(due_state, "_schedule_served_refresh", lambda *_args, **_kwargs: None)
+    assert due_state.served_entries(tmp_path, now=now, principal=_principal())
+    assert len(calls) == 4
+
+
+@pytest.mark.parametrize(
+    ("audience", "purpose", "new_rule"),
+    [("aud-2", "recall", "rule-1"), ("aud-1", "review", "rule-1"), ("aud-1", "recall", "rule-2")],
+)
+def test_a_content_change_keeps_builds_in_other_slots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, audience: str, purpose: str, new_rule: str
+) -> None:
+    _persist(tmp_path, "before")
+    calls = _spy(monkeypatch)
+    now = dt.datetime(2026, 9, 15, 12, tzinfo=dt.UTC)
+    rule = "rule-1"
+    monkeypatch.setattr(due_state.access, "policy_fingerprint", lambda _root: rule)
+    due_state.served_entries(tmp_path, now=now, principal=_principal(), purpose="recall")
+    old_key = next(iter(due_state._SERVE_CACHE))
+
+    rule = new_rule
+    _persist(tmp_path, "after")
+    due_state.served_entries(tmp_path, now=now, principal=_principal(audience), purpose=purpose)
+
+    assert len(calls) == 2
+    assert due_state._SERVE_CACHE[old_key] is not None
+
+
+def test_two_sessions_and_audiences_see_the_same_rows_when_content_returns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _persist(tmp_path)
+    monkeypatch.setattr(egress, "due_list_filter", lambda *_args, **_kwargs: None)
+    now = dt.datetime(2026, 9, 15, 12, tzinfo=dt.UTC)
+    entry = {
+        "path": PAGE, "item_id": "item", "ref": "exomem://memory/1",
+        "fingerprint": "item", "due_since": "2026-09-14",
+    }
+    earlier = {
+        "version": due_state.SCHEMA_VERSION,
+        "categories": {"prediction_window": {PAGE: {"open": [entry]}}},
+    }
+    due_state.save(tmp_path, earlier)
+    first = _principal()
+    second = _principal(session="s-2")
+    other = _principal("aud-2", session="s-2")
+    before = due_state.served_entries(tmp_path, now=now, principal=first)
+    assert [row["ref"] for row in before] == ["exomem://memory/1"]
+    assert due_state.served_entries(tmp_path, now=now, principal=other) == before
+
+    later = due_state.load(tmp_path)
+    later["categories"]["prediction_window"][PAGE] = {
+        "pending": [{**entry, "due_on": "2026-09-16"}],
+    }
+    due_state.save(tmp_path, later)
+    assert due_state.served_entries(tmp_path, now=now, principal=second) == []
+    assert due_state.served_entries(tmp_path, now=now, principal=other) == []
+
+    # A borrower would miss the restored row while its refresh runs.
+    monkeypatch.delenv("EVERMATTER_SYNC_DUE_STATE_WARM")
+    monkeypatch.setattr(due_state, "_schedule_served_refresh", lambda *_args, **_kwargs: None)
+    due_state.save(tmp_path, earlier)
+    assert due_state.served_entries(tmp_path, now=now, principal=first) == before
+    assert due_state.served_entries(tmp_path, now=now, principal=other) == before

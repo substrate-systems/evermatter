@@ -550,6 +550,8 @@ def activation_row(
             "carried_by": generation.get("carried_by"),
             "recent": recent,
             "continuity": generation.get("continuity"),
+            # How far the lookup of Records names came: null when the turn asked for none.
+            "row_names": generation.get("row_names"),
             "episode_due": "episode_due" in body,
             "trigger": trigger,
             "task_context_guard": (

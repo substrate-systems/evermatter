@@ -25,9 +25,11 @@ def write_file(target_root: Path, rel: str, body: bytes | Iterable[bytes], *, du
     """Write ``body`` to ``target_root/rel`` and return the path; ``durable`` makes it survive a power loss.
 
     The file replaces any file at ``rel`` in one rename, so a reader sees the old bytes or the new ones.
-    Durable means the temporary file and then its directory are flushed to disk before and after the rename.
+    Durable means the temporary file and then its directory are flushed to disk before and after the rename,
+    and then the folder above each folder that this call made: a rollback replaces a file once its export returned.
     """
     target = Path(target_root) / rel
+    created = _missing_folders(target.parent) if durable else ()
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.parent / f"{TEMP_PREFIX}{uuid.uuid4().hex}"
     try:
@@ -43,7 +45,18 @@ def write_file(target_root: Path, rel: str, body: bytes | Iterable[bytes], *, du
         raise
     if durable:
         _sync_directory(target.parent)
+        for folder in created:
+            _sync_directory(folder.parent)
     return target
+
+
+def _missing_folders(folder: Path) -> list[Path]:
+    """``folder`` and each folder above it that does not exist yet, the deepest first."""
+    missing = []
+    while not folder.exists():
+        missing.append(folder)
+        folder = folder.parent
+    return missing
 
 
 def _sync_directory(directory: Path) -> None:

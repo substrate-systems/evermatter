@@ -108,6 +108,9 @@ and relies on this skill's rules without repeating them. Load the one workflow t
 fits the task, not every sibling. The table above also works when this package is
 the only installed skill.
 
+On a page read, `stored_links` lists links saved on its lines and on lines of
+other pages that link to it.
+
 ## Portable operating rules
 
 Ground what you say in memory. Before you recommend a purchase or say what the person owns, has ordered or has decided, check their Records with query_records and read the newest notes on it; a newer outcome, such as an order, beats an earlier recommendation. When memory says it could not check something, check it with the tool it names, or tell the person what was not checked; an incomplete search never means they have none. A price, stock level or offer from memory holds only for its date: give the date, or check a live source in this turn, and save a price only from a source you read in this turn, with its date.
@@ -259,7 +262,9 @@ or more settled than its source made it), a held view or an unsure report (attri
 with its uncertainty, never as fact), a question left open (as an open question,
 including whether something happened), and settled values (in full, not file pointers).
 What the person says about their aims, priorities, the people they know, their belongings
-or their past is saved in the turn they say it, even as an aside, whatever the task.
+or their past is saved in the turn they say or show it, even as an aside or only in a picture,
+whatever the task. How to reach a person they know goes on that person's page. A picture they share
+is kept by its exact bytes, with a note of what it means when a later session needs that.
 For a goal you offer as a profile line, follow the timing in the profiles block before saving automatically.
 Mid-thought exploration and incidental names get no note, and no write mentions them.
 Capture unambiguous landings under the current disposition and existing scope

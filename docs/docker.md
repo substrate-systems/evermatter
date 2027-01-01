@@ -26,7 +26,7 @@ For an always-on remote deployment (mobile/web access via claude.ai), skip to
 
 | Tag | Variant | Search mode | Uncompressed size (approx.) |
 | --- | --- | --- | --- |
-| `latest`, `X.Y.Z` | `lean` | keyword/BM25 only, no torch | ~250–350 MB |
+| `latest`, `X.Y.Z` | `lean` | keyword/BM25 only, no torch | ~450 MB |
 | `ml`, `X.Y.Z-ml` | `ml` | hybrid embeddings + CLIP search, CPU-only torch | ~1.5–2 GB |
 | `cuda`, `X.Y.Z-cuda` | `cuda` | hybrid embeddings + CLIP search, CUDA-capable torch, CPU-default at idle | larger; NVIDIA/Linux amd64 only |
 

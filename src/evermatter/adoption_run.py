@@ -1268,7 +1268,7 @@ def _resolve_note_rule(root: Path, fields: Mapping[str, str]) -> dict:
     if raw is None:
         raise AdoptionRunError("NOTE_TYPE_REQUIRED", "a note rule names the note_type its files become")
     try:
-        registered = note_types.Basis(root).resolve(raw).require()
+        registered = note_types.Basis(root).resolve_input(raw).require()
     except note_types.NoteTypeUnavailable as error:
         raise AdoptionRunError("NOTE_TYPE_UNAVAILABLE", str(error)) from error
     if registered is None:
@@ -1903,17 +1903,26 @@ def _residual_actions(residual: dict | None, where: str = "finish.residual") -> 
     return actions
 
 
+def continue_text(run_id: str) -> str:
+    """What a person gives an agent to carry a run on. An app whose list lacks the tools for it is told no call."""
+    call = {"action": "work-item", "run_id": run_id}
+    if not capabilities.has_tool_for("adoption_studio", call):
+        return (
+            f"Continue my Evermatter adoption run {run_id} in an app that can do it: load its read-only work item, then "
+            "submit structured proposals."
+        )
+    return (
+        f"Continue my Evermatter adoption run {run_id}. "
+        f"Call {capabilities.active_call_text('adoption_studio', call)} to load the bounded, "
+        "read-only context, then submit structured proposals via "
+        f"{capabilities.active_call_text('adoption_studio', {**call, 'action': 'propose'})}."
+    )
+
+
 def _handoff(run: dict) -> dict:
     run_id = run["run_id"]
     run_ref = run["run_ref"]
-    work_item = capabilities.active_call_text("adoption_studio", {"action": "work-item", "run_id": run_id})
-    propose = capabilities.active_call_text("adoption_studio", {"action": "propose", "run_id": run_id})
-    prompt_text = (
-        f"Continue my Evermatter adoption run {run_id}. "
-        f"Call {work_item} to load the bounded, "
-        "read-only context, then submit structured proposals via "
-        f"{propose}. Run ref: {run_ref}."
-    )
+    prompt_text = f"{continue_text(run_id)} Run ref: {run_ref}."
     return {
         "prompt_text": prompt_text,
         "links": {
@@ -2973,7 +2982,8 @@ def plan(
             measured["entries"] = len(entries or ())
         _note_sources_read(root, draft, entries is None)
         index = adoption_plan.ImportIndex(entries or ())
-        notes = adoption_plan.NoteIndex(root)
+        reads = adoption_plan.caller_reads(root)
+        notes = adoption_plan.NoteIndex(root, reads)
         destinations = adoption_plan.Destinations.frozen_by(root, draft["items"])
         seen = adoption_plan.seen_in_plan(draft["items"])
         kept_counts = draft.setdefault("kept_speech", _no_kept_speech())
@@ -3006,7 +3016,7 @@ def plan(
                     text_hint=(inventory.get(rel) or {}).get("form", "text") == "text"
                     and rel.removeprefix(stage_prefix) not in exports,
                     date_iso=draft["date"], destinations=destinations, index=index, notes=notes,
-                    ceiling=ceiling, vouched=adoption_consume.vouched(stage, rel), seen=seen,
+                    reads=reads, ceiling=ceiling, vouched=adoption_consume.vouched(stage, rel), seen=seen,
                 )
                 draft["next"] += 1
                 handled += 1
@@ -3044,7 +3054,7 @@ def plan(
 
         items = draft["items"]
         adoption_plan.resolve_links(
-            items, index, collection=collection["label"], whole_scan=_whole_scan(root, run)
+            reads, items, index, collection=collection["label"], whole_scan=_whole_scan(root, run)
         )
         skipped = list(draft["skipped"])
         for planned in items:
@@ -3074,7 +3084,7 @@ def plan(
             "items": items,
             "skipped": skipped,
             "warnings": adoption_plan.root_warnings(
-                index, collection=collection["label"], collection_root=collection["root"]
+                reads, index, collection=collection["label"], collection_root=collection["root"]
             ),
             "total_bytes": adoption_plan.plan_total_bytes(items),
             "notes": adoption_plan.note_counts(items),
@@ -3178,10 +3188,11 @@ def _original_unchanged(root: Path, planned: dict) -> bool:
 
 
 def _earlier_with_same_bytes(
-    root: Path, index: list[adoption_plan.EarlierImport], label: str | None, planned: dict
+    root: Path, reads_page: Callable[[str], bool], index: list[adoption_plan.EarlierImport], label: str | None,
+    planned: dict,
 ) -> adoption_plan.EarlierImport | None:
     earlier = adoption_plan.earlier_with_same_bytes(
-        index, collection=label, collection_path=planned["collection_path"],
+        reads_page, index, collection=label, collection_path=planned["collection_path"],
         original_path=planned["original_path"], sha256=planned["original_sha256"],
     )
     if earlier is not None and planned["form"] == "artifact":
@@ -3737,6 +3748,13 @@ class _CallReads:
     held: dict[str, str] = dataclass_field(default_factory=dict)
     _arrivals: _Arrivals | None = None
     _kept_recordings: frozenset[str] | None = None
+    _page_filter: Callable[[str], bool] | None = None
+
+    def page_filter(self, root: Path) -> Callable[[str], bool]:
+        """Which pages the call's caller reads (`adoption_plan.caller_reads`), made once for the call."""
+        if self._page_filter is None:
+            self._page_filter = adoption_plan.caller_reads(root)
+        return self._page_filter
 
     def kept_recordings(self, run: dict) -> frozenset[str]:
         """The plan's recordings that a transcript page of the plan settles on, read once for each call."""
@@ -3968,7 +3986,7 @@ def _commit_chunk(
         landed: list[dict] = []
         unlanded: list[tuple[dict, adopt_module.ImportItem]] = []
         for planned, item in survivors:
-            earlier = _earlier_with_same_bytes(root, index, label, planned)
+            earlier = _earlier_with_same_bytes(root, reads.page_filter(root), index, label, planned)
             if earlier is not None:
                 outcomes[planned["original_path"]] = _already_applied(
                     earlier.path, adoption_plan.artifact_of(root, earlier.path),
@@ -4174,7 +4192,7 @@ def _apply_chunk(
             index = reads.earlier_imports(root, run, planned)
             if planned["action"] == "already-imported" and not planned.get("mapping"):
                 frozen = [entry for entry in index if entry.path == planned["target_path"]]
-                if _earlier_with_same_bytes(root, frozen, label, planned) is None:
+                if _earlier_with_same_bytes(root, reads.page_filter(root), frozen, label, planned) is None:
                     outcomes[path] = _failed(
                         "PLAN_STALE", "the earlier Source or artifact is missing or changed; re-plan this import"
                     )
@@ -4185,7 +4203,7 @@ def _apply_chunk(
                 _hold_for_note(outcomes[path], planned)
                 settled.append(planned)
                 continue
-            earlier = _earlier_with_same_bytes(root, index, label, planned)
+            earlier = _earlier_with_same_bytes(root, reads.page_filter(root), index, label, planned)
             if earlier is not None:
                 outcomes[path] = _already_applied(
                     earlier.path, adoption_plan.artifact_of(root, earlier.path),
@@ -4300,7 +4318,7 @@ def _apply_chunk(
     # backlog itself, before any note does. Each draft note's own commit refreshes its Source.
     due_state.refresh_after_writes(root, [due_state.PageWrite(path) for path in copied])
     if reads.notes is None:
-        reads.notes = adoption_plan.NoteIndex(root)
+        reads.notes = adoption_plan.NoteIndex(root, reads.page_filter(root))
     rewritten += _create_notes(
         root, store, run, chunk, texts,
         label=label, notes=reads.notes, pacer=pacer, stats=stats, written=written,
@@ -4646,6 +4664,21 @@ def _release_hold(root: Path, planned: dict) -> None:
         rename_journal.release(root, planned["artifact_path"])
 
 
+def _committed_page(root: Path, page_path: str) -> bytes:
+    """The bytes of a page as its last commit left them: the store's when it serves the page, else the file's.
+
+    A store writes the page's file some time after the commit. Until then a page that this call filed has no file,
+    and a file that is there can be older than the page. A missing page raises an `OSError` or `ReservedPathLeafError`.
+    A store that cannot be read raises its own error, so that no caller takes it for a page that differs.
+    """
+    from .vault_store import read as store_read
+
+    if (stored := store_read.owned_bytes(root, page_path)) is not None:
+        return stored
+    with reserved_paths.open_generic_binary(root, page_path, physical=True) as source:
+        return source.stream.read()
+
+
 def _text_source_holds(root: Path, page_path: str, planned: dict) -> bool:
     """Whether the Source page holds the planned text between its fences, byte for byte.
 
@@ -4653,9 +4686,7 @@ def _text_source_holds(root: Path, page_path: str, planned: dict) -> bool:
     A page that is missing, unreadable or not in our format does not hold it.
     """
     try:
-        with reserved_paths.open_generic_binary(root, page_path, physical=True) as source:
-            data = source.stream.read()
-        body = adopt_module.text_source_body(data.decode("utf-8"))
+        body = adopt_module.text_source_body(_committed_page(root, page_path).decode("utf-8"))
     except (OSError, UnicodeDecodeError, held_fs.HeldFsError, reserved_paths.ReservedPathLeafError):
         return False
     if body is None:
@@ -4679,7 +4710,8 @@ def _filed_and_gone(
     if stage is None or adoption_consume.entry_of(stage, planned["original_path"]) is None:
         return None
     earlier = _earlier_with_same_bytes(
-        root, reads.earlier_imports(root, run, planned), (run.get("collection") or {}).get("label"), planned
+        root, reads.page_filter(root), reads.earlier_imports(root, run, planned),
+        (run.get("collection") or {}).get("label"), planned,
     )
     if earlier is not None and planned["form"] == "text" and not (
         ((run.get("outcomes") or {}).get(planned["original_path"]) or {}).get("status") in _APPLIED_STATUSES
@@ -4800,6 +4832,7 @@ def _legacy_apply_invocation(
         scope = sorted({_clean(path) for path in only_paths} & planned_paths) if only_paths else None
     selected = set(scope) if scope is not None else None
     label = (run.get("collection") or {}).get("label")
+    reads_page = adoption_plan.caller_reads(root)
     for planned in plan_items:
         path = planned["original_path"]
         if selected is not None and path not in selected:
@@ -4807,7 +4840,7 @@ def _legacy_apply_invocation(
         outcome = (run.get("outcomes") or {}).get(path) or {}
         if outcome.get("status") in _APPLIED_STATUSES or outcome.get("status") == _SOURCE_ONLY:
             earlier = adoption_plan.read_import_entries(root, root / planned["target_path"])
-            if _earlier_with_same_bytes(root, earlier, label, planned) is not None:
+            if _earlier_with_same_bytes(root, reads_page, earlier, label, planned) is not None:
                 continue
             raise AdoptionRunError("IMPORT_RECOVERY_UNRESOLVED", "an earlier committed outcome no longer proves Source custody")
         if any(os.path.lexists(root / target) for target in (planned["target_path"], planned.get("artifact_path")) if target):
@@ -5374,8 +5407,7 @@ def _extraction_states(root: Path, run: dict, budget: request_budget.RequestBudg
             break
         try:
             page = f"{artifact}.md"
-            with reserved_paths.open_generic_binary(root, page, physical=True) as source:
-                content = source.stream.read().decode("utf-8")
+            content = _committed_page(root, page).decode("utf-8")
             job = jobs.get_by_binary(root / artifact)
             if (
                 job is None and media_engines.stage_enabled(media_type)
@@ -5388,8 +5420,7 @@ def _extraction_states(root: Path, run: dict, budget: request_budget.RequestBudg
                         commit_guard=contextlib.nullcontext, defer_fanout_to_terminal=True,
                     )
                     job = jobs.get_by_binary(root / artifact)
-                    with reserved_paths.open_generic_binary(root, page, physical=True) as source:
-                        content = source.stream.read().decode("utf-8")
+                    content = _committed_page(root, page).decode("utf-8")
             counts[_extraction_state(content, media_type, job)] += 1
         except Exception:  # noqa: BLE001 - one unreadable page is one unknown
             counts["unknown"] += 1

@@ -1732,6 +1732,8 @@ def _find_projected_hits_pinned(
                         float(value)
                         for value in embeddings_module.embed_clip_text(query)
                     )
+                except MemoryError:
+                    degraded.add("clip")
                 except Exception:  # noqa: BLE001 - optional query model soft-fails
                     warming.add("clip")
                 else:
@@ -1741,6 +1743,8 @@ def _find_projected_hits_pinned(
                             clip_query,
                             k=lane_depth,
                         )
+                    except MemoryError:
+                        degraded.add("clip")
                     except projected_retrieval.ProjectedLaneUnavailable:
                         warming.add("clip")
                     except projected_retrieval.ProjectedRetrievalUnavailable as error:

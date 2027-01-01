@@ -123,6 +123,10 @@ TEXTS = {
     "paragraphs": "The tide at the n\u00f6rth quay.\nIt turns.\n\n" * (LONG // 30),
     "lines": "\u00f6" * 100 + "\n\n" + "A line of text.\n" * (LONG // 16 + 1) + ENDED,
     "unbroken": "Early.\n\n" + "\u00f6" * LONG,
+    # Notes that are longer than the first window shows of them.
+    "noted": "A line of text.\n" * (LONG // 16 + 1) + f"{ENDED}\n" + "See https://tides.example/n\u00f6rth and\nmore. " * 300,
+    # The last space before the cut is a wide one.
+    "wide": "A line of text.\n" * (LONG // 16 + 1) + f"{ENDED}\n" + "\u6f6e\u3000" * 3_900 + "tide" * 300,
     "withheld": "word " * (LONG // 5) + f"more words\n{preserve.low_confidence_block('A blurred word.')}{ENDED}",
 }
 WINDOWED = {
@@ -131,6 +135,12 @@ WINDOWED = {
         f"## Extracted text\n\n{text}"
     for at, (name, text) in enumerate(TEXTS.items())
 }
+#: Links with code in them, which Python reads as blanks, in the part of a page that a window leaves out.
+BLANKED = f"{SOURCES}/coded.md"
+BLANKED_TEXT = (
+    "---\ntype: source\n---\n\n# Harbour log\n\nSee [[Tide `chart`]] and [[`Quay`|a label]].\n\n"
+    f"## Extracted text\n\n{TEXTS['paragraphs']}"
+)
 #: Text that fits a window alone, though not with what follows it.
 FITTING = f"{SOURCES}/fitting.md"
 FITTED = "---\ntype: source\n---\n\n## Extracted text\n\n" + "a" * LONG + ENDED
@@ -152,14 +162,19 @@ PHOTOS = {
     f"{SOURCES}/queued.md": (PHOTO.format("ocr-v1:1:tesseract", "queued") + BLOCK + READ_TEXT, None, True),
     f"{SOURCES}/counted.md":
         (PHOTO.format("tesseract\nreading_units: 2", "completed") + BLOCK + "\nA caption.\n" + READ_TEXT, None, True),
+    f"{SOURCES}/linked.md":
+        (PHOTO.format("ocr-v1:1:tesseract", "queued") + "\nSee [[Odd scalars]].\n"
+         + BLOCK.replace("[]", '["See [[Tide `chart`]] and [[Quay]]."]') + READ_TEXT, None, True),
     # The same words in the text itself are no readings.
     f"{SOURCES}/quoted.md": (PHOTO.format("tesseract", "completed") + READ_TEXT + BLOCK, None, False),
 }
 
 FILMED = "https://www.youtube.com/watch?v=" + "t" * 11
-#: Pages that Python cuts by a rule that is left to it: a text in parts, with an old end or with an origin comment, and
-#: readings that are counted and not there.
+#: Pages that Python cuts by a rule that is left to it: a text in parts, with an old end or with an origin comment, notes
+#: without spaces, and readings that are counted and not there.
 LEFT = {
+    f"{SOURCES}/unspaced.md":
+        f"---\ntype: source\n---\n\n## Extracted text\n\n{'a' * LONG}b{ENDED}\n" + "\u6f6e\u306e\u6e80\u3061\u5f15\u304d" * 2_000,
     f"{SOURCES}/parted.md": "---\ntype: source\nextraction_parts: 2\n---\n\n## Extracted text\n\nThe first part.\n",
     f"{SOURCES}/legacy.md":
         f"---\ntype: source\n---\n\n## Extracted text\n\n{'a' * LONG}b\n\n## Preserved notes\n\nMine.\n",
@@ -315,6 +330,8 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
                 oracle, served = await both(rel, **WHOLE)
                 same_reply(oracle, served, f"the file of {rel}")
                 assert oracle["content"].endswith(oracle["body"]), rel
+                same_reply(*await both(rel, options={"links": True}), f"the links of {rel}")
+                same_reply(*await both(rel, options={**WHOLE["options"], "links": True}), f"the file and the links of {rel}")
             versioned = [rel.rsplit("/", 1)[-1] for rel, reply in replies.items() if "evidence_version" in reply]
             assert versioned == [
                 "watch.mp4.md", "quay.png.md", "plain.md", "bound.md", "extracted.md", "letter.md", "moorings.v2.txt.md"]
@@ -356,18 +373,36 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
                 "options": {"correction": {
                     "supersedes": oracle["ref"], "expected_hash": oracle["content_hash"], "reason": "the wrong quay"}},
             })
-            # At once, while the save's rows are still to be derived: a refusal, whatever its name.
+            assert corrected["path"] != path, corrected
+            # At once, while the save's rows are still to be derived: a refusal, or the corrected page as Python shows it.
             for name in names:
                 for extra in ({}, HEADER):
-                    early = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": name, **extra})
-                    assert (early.status, early.reply) == ("not_served", None), (name, extra)
-            assert corrected["path"] != path, corrected
+                    oracle, early = await both(name, **extra)
+                    if early.status == "served":
+                        for key in ("path", "content_hash", "source_resolution"):
+                            assert early.reply.get(key) == oracle.get(key), (name, extra, key)
+                    else:
+                        assert (early.status, early.reply) == ("not_served", None), (name, extra)
             await derived(vault_root, corrected["path"])
+            # A committed row alone cannot prove the guarded file that Python uses to follow the receipt.
+            projected = vault_root / corrected["path"]
+            parked = projected.with_suffix(".parked")
+            projected.rename(parked)
+            try:
+                for name in names:
+                    for extra in ({}, HEADER):
+                        early = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": name, **extra})
+                        assert (early.status, early.reply) == ("not_served", None), (name, extra)
+            finally:
+                parked.rename(projected)
             assert await asyncio.to_thread(stored, vault_root, path) == before, "the replaced page is as it was"
             for name in names:
                 for extra in ({}, HEADER):
-                    oracle = await refused(name, "replaced", **extra)
+                    oracle, served = await both(name, **extra)
+                    same_reply(oracle, served, name)
                     assert oracle["source_resolution"]["selected_path"] == corrected["path"], (name, extra)
+                    assert [record["path"] for record in served.records] == [corrected["path"], path]
+            await refused(path, "replaced", part="history")
             same_reply(*await both(corrected["path"]), "the corrected source")
 
             # A page that links the old one shows the link as stored, for the old title can hold what was taken back. A
@@ -388,6 +423,11 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
             assert shown.reply["body"] == f"As {link} says.\n", shown
             named = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": now["title"]})
             assert named.reply["path"] == last["path"], named
+            # What a replaced source links, nothing links any more.
+            oracle, served = await both(f"{INSIGHTS}/Odd scalars.md", options={"links": True})
+            same_reply(oracle, served, "the links to a page that a replaced source links")
+            linking = {link["path"] for link in oracle["links"]["inbound"]}
+            assert f"{SOURCES}/bound.md" in linking and path not in linking, linking
 
             # A receipt that cannot be read says no less.
             for receipt in source_corrections.receipt_root(vault_root).glob("*.json"):
@@ -440,8 +480,8 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
         async with Client(server_module.build_server(require_auth=False)) as client:
             both, refused = readers(client, engine_client, vault_root)
             windowed, photos = {**WINDOWED, **LONG_SKILL}, {**PHOTOS, **PHOTO_SKILL}
-            pages = {**windowed, **LEFT, FITTING: FITTED, TIMED: SPOKEN, **{rel: text for rel, (text, _, _) in photos.items()},
-                     WATCH: SKILLED[WATCH], STEPS: SKILLED[STEPS]}
+            pages = {**windowed, **LEFT, FITTING: FITTED, BLANKED: BLANKED_TEXT, TIMED: SPOKEN,
+                     **{rel: text for rel, (text, _, _) in photos.items()}, WATCH: SKILLED[WATCH], STEPS: SKILLED[STEPS]}
             for rel, text in pages.items():
                 await asyncio.to_thread(save, vault_root, rel, text)
             for rel in pages:
@@ -451,6 +491,13 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
                 oracle, served = await both(rel)
                 same_reply(oracle, served, rel)
                 assert ("window" in oracle, "content_hash" in oracle) == ((True, False) if rel in windowed else (False, True)), rel
+                assert ("notes" in oracle, "notes_cut" in oracle) == {
+                    "lines": (True, False), "withheld": (True, False), "noted": (True, True), "wide": (True, True)}.get(Path(rel).stem, (False, False)), rel
+                same_reply(*await both(rel, options={"links": True}), f"the links of {rel}")
+            oracle, served = await both(BLANKED, options={"links": True})
+            same_reply(oracle, served, "links with code in them")
+            assert oracle["links"]["outbound"] == ["Tide"]
+            await refused(BLANKED, "page_unported", **WHOLE)
             # From window to window as a caller goes through a long text, and from inside one.
             steps = []
             for rel in windowed:
@@ -459,6 +506,7 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
                     for start in (offset, offset + 3):
                         oracle, served = await both(rel, options={"offset": start})
                         same_reply(oracle, served, f"{rel} from {start}")
+                        same_reply(*await both(rel, options={"offset": start, "links": True}), f"the links of {rel} from {start}")
                         if start == offset:
                             following, seen = oracle["window"]["next_offset"], seen + 1
                             steps += [(rel, skill["name"]) for skill in oracle.get("skill", {}).get("skills", ())]
@@ -467,7 +515,7 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
                 await refused(rel, "args_unported", options={"offset": 10 * LONG})
             assert steps == [(LOGGED, "watch"), (LOGGED, "steps")], "a window names the steps that it shows"
             same_reply(*await both(FITTING, options={"offset": 0}), "a text that fits, from its start")
-            await refused(FITTING, "args_unported", options={"offset": 7})
+            same_reply(*await both(FITTING, options={"offset": 7}), "an offset into a text that fits")
             await refused(TIMED, "page_unported", options={"offset": 0})
             same_reply(*await both(TIMED), "a transcript")
             for rel, (_, found, cut) in photos.items():
@@ -477,11 +525,17 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
                     same_reply(oracle, served, f"{rel} {extra}")
                     assert oracle.get("ocr_text_available") is found, rel
                     assert ("readings_note" in oracle) is (cut and not extra), rel
+                oracle, served = await both(rel, options={"links": True})
+                same_reply(oracle, served, f"the links of {rel}")
+                assert oracle["links"]["outbound"] == {"linked": ["Odd scalars"], "SKILL": [WATCH]}.get(Path(rel).stem, []), rel
             for rel in LEFT:
                 await refused(rel, "page_unported")
                 same_reply(*await both(rel, **HEADER), f"the frontmatter of {rel}")
             first = next(iter(WINDOWED))
-            await refused(first, "page_unported", part="units")
+            for rel in WINDOWED:
+                same_reply(*await both(rel, part="units"), f"the units of {rel}")
+            for rel in (rel for rel, (_, _, cut) in photos.items() if cut):
+                await refused(rel, "page_unported", part="units")
             # These replies take the page's name from its file, which an edit by hand changes before the store knows it.
             before = [(await both(first, **extra))[0] for extra in ({}, HEADER)]
             await asyncio.to_thread((vault_root / first).write_text, WINDOWED[first] + "By hand.\n", encoding="utf-8")

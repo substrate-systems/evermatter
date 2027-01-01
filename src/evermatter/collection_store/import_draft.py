@@ -14,13 +14,12 @@ from __future__ import annotations
 import io
 import json
 import time
-import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .. import automatic_collection, lifecycle_statuses, vault
+from .. import automatic_collection, lifecycle_statuses, unicode_forms, vault
 from .. import structured_collections as collections
 from . import import_time, importer, typed_storage
 from .importer import (
@@ -439,7 +438,7 @@ def _mapped_paths(spec: Mapping[str, Any]) -> dict[str, str]:
 def _name(text: str) -> str:
     """A field or import name from one path segment: lower-case letters and digits joined by `_`."""
     out, gap = [], False
-    for char in unicodedata.normalize("NFKC", text):
+    for char in unicode_forms.normalize("NFKC", text):
         if char.isalnum():
             if gap and out:
                 out.append("_")

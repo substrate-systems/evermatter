@@ -6,6 +6,15 @@ covered separately via the injected embed_fn seam.
 
 from __future__ import annotations
 
+import contextlib
+import gc
+import tracemalloc
+import zlib
+from types import SimpleNamespace
+
+import pytest
+
+from evermatter import embeddings, runtime_resources
 from evermatter import find as find_mod
 from evermatter import semantic_segments as ss
 
@@ -194,6 +203,95 @@ def test_max_words_force_splits() -> None:
     assert all(len(s.split()) <= MAX_WORDS_PER_CHUNK for s in segs)
 
 
+def test_short_lines_on_one_topic_stay_one_segment() -> None:
+    """The word budget counts the words spoken. With the timestamps counted too, sixty short lines
+    pass it, and pages already indexed would be cut anew and lose the lines that belong together."""
+    block = "\n".join(f"[{ss.format_ts(number * 10)}] alpha talk goes on here" for number in range(60))
+
+    assert ss.segment_transcript(block, embed_fn=_topic_embed) == [block]
+
+
+def _scattered_embed(texts: list[str]) -> np.ndarray:
+    """An unrelated vector for each text, so a window taken for another one changes the scores."""
+    return np.stack([
+        np.random.default_rng(zlib.crc32(text.encode())).standard_normal(48, dtype=np.float32) for text in texts
+    ])
+
+
+def _lines(count: int, distinct: int | None = None) -> list[ss.TimedLine]:
+    return [ss.TimedLine(number * 5.0, None, f"mark {number % (distinct or count)}") for number in range(count)]
+
+
+def _depths_by_definition(lines: list[ss.TimedLine]) -> list[float]:
+    """The scores from one vector pair for each gap, with nothing shared or kept between gaps."""
+    spoken = [line.text for line in lines]
+    sims = []
+    for gap in range(len(lines) - 1):
+        sides = [" ".join(spoken[max(0, gap - 3) : gap + 1]), " ".join(spoken[gap + 1 : gap + 5])]
+        left, right = _scattered_embed(sides)
+        sims.append(float(left @ right / (np.linalg.norm(left) * np.linalg.norm(right))))
+    return [
+        ((max(sims[: gap + 1]) - sim) + (max(sims[gap:]) - sim)) / 2.0 / ss.DEPTH_NORM for gap, sim in enumerate(sims)
+    ]
+
+
+@pytest.mark.parametrize("distinct", [None, 1, 3, 9])
+@pytest.mark.parametrize("count", [8, 9, 13, 64, 65, 66, 69, 70, 128, 129, 133, 200])
+def test_topic_scores_do_not_depend_on_how_many_gaps_are_scored_at_once(count: int, distinct: int | None) -> None:
+    """A batch that loses a window at its border puts a false change of topic there."""
+    lines = _lines(count, distinct)
+    whole = ss._topic_scores(lines, _scattered_embed)
+
+    assert whole == pytest.approx(_depths_by_definition(lines), abs=1e-5)
+    for batch in (1, 3, 4, 5, 64, 65):
+        assert ss._topic_scores(lines, _scattered_embed, batch) == whole
+
+
+def test_a_transcript_whose_vectors_fit_is_scored_by_one_encode_of_its_sorted_windows() -> None:
+    """An encoder that pads its batches can move a vector with its neighbours, so the call that
+    published today's rows must stay as it is."""
+    lines = _lines(70, distinct=30)
+    calls: list[list[str]] = []
+
+    ss._topic_scores(lines, lambda texts: calls.append(list(texts)) or _scattered_embed(texts))
+
+    spoken = [line.text for line in lines]
+    lefts = {" ".join(spoken[max(0, gap - 3) : gap + 1]) for gap in range(69)}
+    rights = {" ".join(spoken[gap + 1 : gap + 5]) for gap in range(69)}
+    assert calls == [sorted(lefts | rights)]
+
+
+@pytest.mark.parametrize(("words", "at_the_end"), [(8, 8), (400, 400), (8, 4_000)])
+def test_a_batch_of_topic_scores_holds_no_more_than_it_is_charged(words: int, at_the_end: int) -> None:
+    """A charge below what the batch holds lets several pages pass the memory limit together. The
+    widest lines can be the last ones, so a charge for the first batch says nothing about them."""
+    model = SimpleNamespace(device="cpu", encode=lambda texts, **_options: np.ones((len(texts), 1024), dtype=np.float32))
+
+    def encode(texts: list[str]) -> np.ndarray:
+        prefixed = ["passage: " + text for text in texts]
+        return embeddings._encode_in_turns(
+            model, prefixed, admission=contextlib.nullcontext, execution=contextlib.nullcontext
+        )
+
+    spoken = [" ".join(["\u2003wide"] * (words if number < 500 else at_the_end)) for number in range(600)]
+    body = "\n".join(
+        f"[{ss.format_ts(number)}] {number} {text}\nand a folded line" for number, text in enumerate(spoken)
+    )
+    lines = ss.parse_timed_lines(body)
+    windows, characters = ss.topic_batch_size(body)
+    encode(["warm"])
+    gc.collect()
+    tracemalloc.start()
+    try:
+        ss._topic_scores(lines, encode, ss.TOPIC_BATCH_GAPS)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    # The scores themselves are part of the charge for each line of the page.
+    assert peak <= runtime_resources._window_vectors_bytes(windows, 1024) + 8 * characters + len(lines) * 1024
+
+
 def test_segmenter_is_deterministic() -> None:
     block = _timed_block(["alpha"] * 8 + ["beta"] * 8)
     a = ss.segment_transcript(block, embed_fn=_topic_embed)
@@ -252,10 +350,6 @@ def test_gather_events_missing_frames_dir_is_empty(vault) -> None:
 
 
 # --- _chunks_for_page routing seam ----------------------------------------------
-
-from types import SimpleNamespace  # noqa: E402
-
-from evermatter import embeddings  # noqa: E402
 
 
 def _page(title: str, body: str, media_type=None, media_file=None) -> SimpleNamespace:

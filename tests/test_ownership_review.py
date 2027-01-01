@@ -40,6 +40,7 @@ from evermatter.cli_ops import OpError
 from evermatter.governance.principal import request_scope
 from evermatter.vault import content_hash, parse_frontmatter
 from tests.page_opens import pages_opened
+from tests.test_collection_claims import _write_manifest
 from tests.test_consolidated_tools import _build, _call, _tool
 from tests.test_derived_identifier_egress import _govern, _reset
 from tests.test_episode_memory_command import _audience
@@ -258,6 +259,43 @@ def test_a_successor_page_asks_the_ownership_question_and_opens_its_item(vault: 
     suggestion = _suggestion(result)
     assert suggestion is not None and suggestion["kind"] == "ownership"
     assert list(due_state.load(vault)["categories"]["ownership_review"]) == [successor]
+
+
+def test_a_replaced_page_leaves_the_due_list_with_all_its_items(vault: Path) -> None:
+    """Defect: a supersede refreshed the items of the new page alone. The replaced page kept its
+    question, its prediction and the observation that no Records row held: the due list named
+    work that no check asks for any more."""
+    after_grace = dt.datetime(2026, 8, 17, 12, tzinfo=dt.UTC)
+
+    def named() -> set[str]:
+        served = due_state.served_entries(vault, today=TODAY, now=after_grace)
+        return {row["category"] for row in served if row["path"] == PAGE}
+
+    _write_manifest(vault, claims="claims:\n  terms: [fare]\n  match:\n    tags: [travel]\n")
+    prediction = "\n## Prediction\n\n- id: p1\n- check_by: 2026-08-01\n\nFares fall before May.\n"
+    _put(vault, PAGE, _text() + prediction)
+    _ask(vault, PAGE)
+    due_state.reconcile(vault, today=TODAY, now=after_grace)
+    assert named() == {"ownership_review", "prediction_window", "unreflected_observations"}
+    saved = due_state.emission_ledger(vault)["writes"]
+
+    surface = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product", tier2_enabled=True, product_commands=(),
+        tool_shape=operation_entries.TOOL_SHAPES[0],
+    )
+    with capabilities.active_surface(surface):
+        result = writer_lease.invoke_command(
+            _command("replace_memory"), vault, old_path=PAGE,
+            content="## Observations\n\n- [finding] Fares dip in the second week of March. #travel\n",
+            title="Seasonal fare scouting v2", note_type="research-note", project="travel",
+            relation_disposition="reviewed_none", relation_review_reason="a standalone rewrite",
+            response_detail="full",
+        )
+
+    [successor] = [path for path in result["paths"] if path != PAGE]
+    assert named() == set()
+    assert list(due_state.load(vault)["categories"]["ownership_review"]) == [successor]
+    assert due_state.emission_ledger(vault)["writes"] == saved + 1, "a replacement is one save"
 
 
 def test_a_page_that_was_never_asked_has_no_item(vault: Path) -> None:

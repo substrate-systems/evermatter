@@ -49,7 +49,7 @@ jobs:
     timeout-minutes: 90
     environment: cloud-deploy
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
           # The platform gate diffs the platform's release tag against this one.
@@ -57,8 +57,7 @@ jobs:
           fetch-tags: true
           persist-credentials: false
       - name: Install the registry lookup's one dependency
-        # The version uv.lock pins.
-        run: python3 -m pip install --user packaging==26.2
+        run: python3 -m pip install --user -r infra/scripts/release-packaging.txt
       - name: Set the cell image and wait for the canary
         env:
           GH_TOKEN: ${{ github.token }}

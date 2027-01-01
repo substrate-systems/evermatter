@@ -15,7 +15,6 @@ import sqlite3
 import stat
 import struct
 import tempfile
-import unicodedata
 import zipfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, closing, contextmanager, nullcontext
@@ -32,6 +31,7 @@ from . import (
     restore_journal,
     state_migration,
     state_paths,
+    unicode_forms,
 )
 from .governance import connector_boundary
 from .governance.principal import effective_principal
@@ -109,11 +109,31 @@ def _is_graph_commit_receipt(path: str, _parts: tuple[str, ...]) -> bool:
     ) is not None
 
 
-def _is_provider_log(_path: str, parts: tuple[str, ...]) -> bool:
-    return bool(parts) and parts[0].casefold() in {"logs", ".logs", "runtime-logs"}
+# nosemgrep: ep-word-set -- folder names at the root of a vault that an export reserves: a closed set that this code defines.
+_RESERVED_FOLDERS = frozenset({"logs", "runtime-logs", "models", "secrets", "credentials"})
+
+
+def _is_owned_content(path: str, parts: tuple[str, ...]) -> bool:
+    """A page anywhere, or a file in a folder that is not reserved at the root, with no hidden name on its path.
+
+    The name rules for keys, models, logs and unfinished files hold at the root of a vault, in the reserved folders
+    there and under a hidden name. So a folder inside Evidence that the owner calls Models, or a presentation that ends in
+    `.key`, is theirs. Only the path decides, because a later check of the archive may run in a process that
+    has bound no layout or another one.
+    """
+    if any(part.startswith(".") for part in parts):
+        return False
+    return path.casefold().endswith(".md") or (len(parts) > 1 and parts[0].casefold() not in _RESERVED_FOLDERS)
+
+
+def _is_provider_log(path: str, parts: tuple[str, ...]) -> bool:
+    return (bool(parts) and parts[0].casefold() in {"logs", ".logs", "runtime-logs"}
+            and not _is_owned_content(path, parts))
 
 
 def _is_secret_or_credential(path: str, parts: tuple[str, ...]) -> bool:
+    if _is_owned_content(path, parts):
+        return False
     names = {part.casefold() for part in parts}
     basename = parts[-1].casefold() if parts else ""
     if basename == ".env" or basename.startswith(".env."):
@@ -140,24 +160,26 @@ def _is_secret_or_credential(path: str, parts: tuple[str, ...]) -> bool:
     )
 
 
-def _is_temporary_or_lock(_path: str, parts: tuple[str, ...]) -> bool:
+def _is_temporary_or_lock(path: str, parts: tuple[str, ...]) -> bool:
     basename = parts[-1].casefold() if parts else ""
     return (
-        basename.endswith((".tmp", ".partial", ".lock", ".lck", ".swp", ".bak", "~"))
+        (not _is_owned_content(path, parts)
+         and (basename.endswith((".tmp", ".partial", ".lock", ".lck", ".swp", ".bak", "~"))
+              or basename in {"lock", "mutation.guard"}))
         or basename.startswith(".~")
-        or basename in {"lock", "mutation.guard", ".ds_store", "thumbs.db"}
+        or basename in {".ds_store", "thumbs.db"}
     )
 
 
-def _is_generated_media_or_model(_path: str, parts: tuple[str, ...]) -> bool:
+def _is_generated_media_or_model(path: str, parts: tuple[str, ...]) -> bool:
     lowered = tuple(part.casefold() for part in parts)
     return (
         any(part.endswith(".frames") for part in lowered)
+        or ("models" in lowered and not _is_owned_content(path, parts))
         or bool(
             set(lowered)
             & {
                 ".models",
-                "models",
                 ".model-cache",
                 ".voice-models",
                 ".voice-profiles",
@@ -302,7 +324,7 @@ _CLASSIFICATION_RULES = (
     _ClassificationRule(
         "secrets-and-credentials",
         ArtifactClass.DISPOSABLE_RUNTIME,
-        "Credentials, keys, and session material are never portable vault content.",
+        "The program's credentials, keys, and session material are never portable vault content.",
         _is_secret_or_credential,
     ),
     _ClassificationRule(
@@ -540,7 +562,7 @@ def _validate_context(
 def _normalized_relative_path(path: str) -> str:
     if not isinstance(path, str) or not path or "\x00" in path or "\\" in path:
         _fail("UNSAFE_ARCHIVE_PATH", "path is empty or not a portable POSIX path")
-    normalized = unicodedata.normalize("NFC", path)
+    normalized = unicode_forms.normalize("NFC", path)
     candidate = PurePosixPath(normalized)
     if (
         candidate.is_absolute()
@@ -742,9 +764,12 @@ def _iter_live_members(vault_root: Path) -> Iterator[ArchiveMember]:
             relative = source.relative_to(vault_root).as_posix()
             normalized = _normalized_relative_path(relative)
             if normalized != relative:
-                _fail("UNSAFE_SOURCE_PATH", "source paths must already be normalized")
+                _refuse_unnormalized_name(vault_root)
             classification = classify_artifact(normalized)
-            if classification.artifact_class is ArtifactClass.DISPOSABLE_RUNTIME:
+            # Unfinished uploads at the root of the vault have no rule of their own. A rule would also refuse
+            # an archive of an earlier release that holds one, so only the walk leaves them out.
+            unfinished = normalized.partition("/")[0].casefold() == reserved_paths.UPLOAD_STAGE_DIRNAME.casefold()
+            if unfinished or classification.artifact_class is ArtifactClass.DISPOSABLE_RUNTIME:
                 # Still reject links and unsupported entries in excluded locations.
                 _reject_unsafe_entry(source, "vault exports accept regular files only")
                 continue
@@ -788,6 +813,22 @@ def _iter_live_members(vault_root: Path) -> Iterator[ArchiveMember]:
                         _fail("UNSAFE_SOURCE_ENTRY", "external state entry is unsafe")
                     continue
                 yield ArchiveMember(logical, source, classification.artifact_class.value)
+
+
+def _refuse_unnormalized_name(vault_root: Path) -> None:
+    """Refuse a source name that is not in NFC, first as a collision when any two archive paths collide.
+
+    The names are listed again so that the refusal comes before the caller digests or copies a member.
+    """
+    paths = (
+        (Path(current) / name).relative_to(vault_root).as_posix()
+        for current, _directory_names, file_names in os.walk(vault_root)
+        for name in file_names
+    )
+    check_path_collisions(
+        path for path in paths if classify_artifact(path).artifact_class is not ArtifactClass.DISPOSABLE_RUNTIME
+    )
+    _fail("UNSAFE_SOURCE_PATH", "source paths must already be normalized")
 
 
 def check_member_limits(count: int, size: int, total_bytes: int, limits: PortabilityLimits) -> None:

@@ -287,7 +287,8 @@ A page that is asked and also at a size step carries the ownership question firs
 **`rename`: the title no longer matches the file name.** The suggestion holds the name that the title now
 gives. The user's own retitle is the approval, so do not ask again. Preview the relocation with the arguments
 the suggestion carries (`curation.relocate`, [vault care](vault-care.md)), tell the user the new name in one
-line, and apply it. A rename keeps links working. When no suggestion comes back, the name still follows the
+line, and apply it. When the reply marks the new name as not available, say only that the file name now
+follows the title. A rename keeps links working. When no suggestion comes back, the name still follows the
 title, or the title did not change.
 
 **`name_drift`: many pages carry stale names.** Pages made before titles named files, or retitled since,

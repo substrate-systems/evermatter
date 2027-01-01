@@ -92,6 +92,11 @@ MAX_WORDS_PER_CHUNK = 350
 # by visual content. An EMBEDDER (measurement) like bge — not a captioning VLM —
 # so it stays in-bounds for the pure-substrate server. ViT-B/32 → 512-dim.
 CLIP_MODEL_NAME = "clip-ViT-B-32"
+# The private memory that loading the query encoder and one question need, with a margin. The weights are a
+# mapped file, which the kernel can drop, so they do not count. Without shared weights ONNX Runtime also keeps
+# its own prepacked copies. `scripts/measure-picture-search.py --stage query` measures it as `anon_mib`.
+_CLIP_QUERY_LOAD_HEADROOM = 224 * 1024**2
+_CLIP_QUERY_SHARED_LOAD_HEADROOM = 64 * 1024**2
 #: The activation index's own encoder (close-memory-loop, step 4). Unset, or naming
 #: `MODEL_NAME`, is the shared topology: activation uses the recall singleton on the
 #: process-wide model gate, exactly as before. Any other model is a second guarded
@@ -516,6 +521,10 @@ def get_clip_query_model():
             if _CLIP_QUERY_MODEL is None:
                 from .clip_query import OnnxClipQueryEncoder
 
+                shared = runtime_resources.onnx_share_weights_enabled()
+                headroom = _CLIP_QUERY_SHARED_LOAD_HEADROOM if shared else _CLIP_QUERY_LOAD_HEADROOM
+                if runtime_resources.memory_short(headroom, cache_in_use=False):
+                    raise MemoryError("not enough memory to load the picture query encoder")
                 log.info("loading the multilingual CLIP query encoder on CPU")
                 _CLIP_QUERY_MODEL = OnnxClipQueryEncoder()
         CLIP_GUARD.touch()
@@ -563,7 +572,8 @@ def embed_image(path: Path) -> np.ndarray:
     with image as img:
         model = _clip_image_tower()
         with CLIP_GUARD.active(), runtime_resources.model_execution():
-            vec = model.encode(img.convert("RGB"), convert_to_numpy=True, normalize_embeddings=True)
+            rgb = img if img.mode == "RGB" else img.convert("RGB")
+            vec = model.encode(rgb, convert_to_numpy=True, normalize_embeddings=True)
     return vec.astype(np.float32, copy=False)
 
 
@@ -1253,7 +1263,9 @@ def chunk_text(title: str, body: str) -> list[str]:
     return out
 
 
-def _chunks_for_page(vault_root: Path, page, *, allow_encode: bool = True) -> list[str] | None:
+def _chunks_for_page(
+    vault_root: Path, page, *, allow_encode: bool = True, topic_batch: int | None = None
+) -> list[str] | None:
     """Chunking router — the single seam every writer/rebuild path goes through.
 
     Gated (`EVERMATTER_SEMANTIC_SEGMENTS`) audio/video sidecars whose transcript is
@@ -1272,6 +1284,9 @@ def _chunks_for_page(vault_root: Path, page, *, allow_encode: bool = True) -> li
     matches them. So `allow_encode=False` returns None exactly where the
     segmenter would have run, and the caller decides what a page whose current
     chunking it cannot afford to derive is worth to it.
+
+    `topic_batch` is for a writer whose reservation cannot hold all those
+    vectors: that many gaps are scored at a time.
     """
     # Frontmatter is optional in the seam's page interface, like media_type below.
     if "declared_passages" in (getattr(page, "frontmatter", None) or {}):
@@ -1317,7 +1332,7 @@ def _chunks_for_page(vault_root: Path, page, *, allow_encode: bool = True) -> li
         if getattr(page, "media_file", None)
         else ss.Events([], [])
     )
-    segs = ss.segment_transcript(transcript, events=events)
+    segs = ss.segment_transcript(transcript, events=events, topic_batch=topic_batch)
     if segs is None:
         return chunk_text(page.title, page.search_body)
     title = (page.title or "").strip()
@@ -1328,6 +1343,27 @@ def _chunks_for_page(vault_root: Path, page, *, allow_encode: bool = True) -> li
     if tail.strip():
         out.extend(chunk_text(title, tail))
     return out
+
+
+def _chunks_within_reservation(
+    vault_root: Path, page, preparation: Any, *, vector_dim: int, before_topics: Callable[[], None] | None = None
+) -> list[str] | None:
+    """The page's chunks, cut inside what `preparation` may hold.
+
+    Timed segmentation encodes while it cuts, so its vectors are reserved first, and a transcript with
+    more lines than any turn can hold vectors for is scored in batches. One admission covers the whole
+    cut: the segmenter answers a refused encode with a cut that knows no topics, whose rows would count
+    as current, so a busy model refuses the page here instead, and it is prepared again.
+    `before_topics` runs before that encode, which can take minutes.
+    """
+    chunks = _chunks_for_page(vault_root, page, allow_encode=False)
+    if chunks is not None:
+        return chunks
+    if before_topics is not None:
+        before_topics()
+    batch = preparation.reserve_topics(page, vector_dim=vector_dim)
+    with runtime_resources.model_admission():
+        return _chunks_for_page(vault_root, page, topic_batch=batch)
 
 
 def encode_batch_size(model) -> int:
@@ -2084,7 +2120,7 @@ def reconstruct_publication(vault_root: Path, path: Path) -> EmbeddingPublicatio
     if not index.path.exists() or not recall_policy.is_recall_candidate(vault_root, path):
         return None
     try:
-        with runtime_resources.semantic_preparation(vault_root, path) as prepared:
+        with runtime_resources.semantic_preparation(vault_root, path, vectors=True) as prepared:
             policy = recall_policy.recall_policy_identity(vault_root)
             page = find_corpus.parse_page(
                 path, path.stat().st_mtime, vault_root,
@@ -2196,7 +2232,7 @@ def upsert_after_write_status(
     publication: EmbeddingPublication | None = None
     for path in eligible:
         try:
-            with runtime_resources.semantic_preparation(vault_root, path) as preparation:
+            with runtime_resources.semantic_preparation(vault_root, path, vectors=True) as preparation:
                 status = _upsert_after_write_status(
                     vault_root, [path], defer_during_warm=defer_during_warm,
                     batch_size=1, preparation=preparation,
@@ -2454,13 +2490,13 @@ def _upsert_after_write_status(
             width = identity.dim if identity else recall_space.current_dim()
             preparation.check_page(page, vector_dim=0)  # The first chunk pass encodes nothing.
         try:
-            chunks = _chunks_for_page(vault_root, page, allow_encode=False) if preparation is not None else None
-            if chunks is None:
-                # Timed segmentation performs inference while chunking. Keep
-                # its conservative vector reservation ahead of that work.
-                if preparation is not None:
-                    preparation.check_page(page, vector_dim=width)
-                chunks = _chunks_for_page(vault_root, page)
+            chunks = (
+                _chunks_for_page(vault_root, page)
+                if preparation is None
+                else _chunks_within_reservation(vault_root, page, preparation, vector_dim=width)
+            )
+        except (runtime_resources.PreparationBudgetExceeded, runtime_resources.PreparationCapacityBusy):
+            raise  # The caller parks a page over the budget. As a failed cut it would be tried without end.
         except Exception as e:  # noqa: BLE001 - chunk extraction is best-effort
             log.warning("embedding chunks could not be prepared: %s", e)
             failure_code = "embedding_chunking_failed"
@@ -2588,8 +2624,11 @@ def _upsert_after_write_status(
                 log.warning("embedding drift purge failed for %s: %s", rel_path, error)
             failure_code = failure_code or "embedding_input_drifted"
             continue
+        # A prepared page has reserved the vectors of its own texts, so no other stored vector is read.
         stored_chunks, stored_units = _stored_text_vectors(
-            index, rel_path, max_bytes=preparation.reuse_allowance if preparation else None
+            index, rel_path,
+            **({"chunks": chunks or [], "units": [unit.content for unit in prepared_state.occurrences]}
+               if prepared_state is not None else {}),
         )
         try:
             vectors, producer = _encode_chunks(index, chunks, stored_chunks)
@@ -2673,6 +2712,8 @@ class ParentRows(NamedTuple):
     replacement: tuple[str, list[str], np.ndarray, float] | None
     unit: tuple[Any, np.ndarray, float]
     producer: recall_space.SpaceIdentity
+    #: A transcript too long to be scored at once: minutes of work, so it is published at once.
+    scored_in_batches: bool = False
 
 
 def parent_rows_from_source(
@@ -2685,6 +2726,8 @@ def parent_rows_from_source(
     preparation: Any,
     reuse_from: Sequence[str] = (),
     statements_only: bool = False,
+    reuse_current: bool = True,
+    before_topics: Callable[[], None] | None = None,
 ) -> ParentRows:
     """The chunk and unit vectors of a parent whose exact bytes the caller already holds.
 
@@ -2694,6 +2737,7 @@ def parent_rows_from_source(
     whose stored vectors may be reused by text, such as the old path of a moved page. A page that
     cannot be parsed, chunked or encoded raises, and the caller decides what that page is owed.
     `statements_only` is for a page whose stored chunk rows are current: it is not chunked.
+    `before_topics` runs before a timed transcript's topics are encoded.
     """
     from . import find_corpus, semantic_index
 
@@ -2704,31 +2748,35 @@ def parent_rows_from_source(
         raise ValueError("the page could not be parsed")
     identity = getattr(index, "identity", None)
     width = identity.dim if identity else recall_space.current_dim()
-    preparation.check_page(page, vector_dim=0)  # This chunk pass encodes nothing.
-    chunks = [] if statements_only else _chunks_for_page(vault_root, page, allow_encode=False)
-    if chunks is None:
-        # Timed segmentation encodes while it chunks, so its reservation comes first.
-        preparation.check_page(page, vector_dim=width)
-        chunks = _chunks_for_page(vault_root, page)
+    preparation.check_page(page, vector_dim=0)  # The first chunk pass encodes nothing.
+    chunks = (
+        [] if statements_only else _chunks_within_reservation(
+            vault_root, page, preparation, vector_dim=width, before_topics=before_topics
+        )
+    )
     state = semantic_index.current_parent_index_state(
         vault_root, rel_path, source=preparation.source
     )
     preparation.check_projections(chunks or [], state.occurrences, vector_dim=width)
-    share = preparation.reuse_allowance // (1 + len(reuse_from))
-    stored_chunks, stored_units = _stored_text_vectors(
-        index, rel_path, max_bytes=share, units_only=statements_only
-    )
-    for other in reuse_from:
-        other_chunks, other_units = _stored_text_vectors(index, other, max_bytes=share)
-        # A text has one vector, so which path it came from does not matter.
-        stored_chunks = {**other_chunks, **stored_chunks}
-        stored_units = {**other_units, **stored_units}
+    # Only the vectors that `check_projections` has just reserved are read, so no length of page is left out.
+    stored_chunks: dict[str, np.ndarray] = {}
+    stored_units: dict[str, np.ndarray] = {}
+    for path in ((rel_path, *reuse_from) if reuse_current else reuse_from):
+        # A text has one vector, so which path it came from does not matter, and a found text is not read again.
+        found_chunks, found_units = _stored_text_vectors(
+            index, path,
+            chunks=[text for text in chunks or [] if text not in stored_chunks],
+            units=[unit.content for unit in state.occurrences if unit.content not in stored_units],
+        )
+        stored_chunks.update(found_chunks)
+        stored_units.update(found_units)
     vectors, producer = _encode_chunks(index, chunks, stored_chunks)
     unit_vectors, producer = _encode_units(index, chunks, producer, state.occurrences, stored_units)
     return ParentRows(
         None if statements_only else (rel_path, chunks or [], vectors, mtime),
         (state, unit_vectors, mtime),
         producer,
+        scored_in_batches=preparation.topic_batch is not None,
     )
 
 
@@ -2740,22 +2788,18 @@ def _live_embed_max_chunks() -> int:
 
 
 def _stored_text_vectors(
-    index: Any, rel_path: str, *, max_bytes: int | None = None, units_only: bool = False
+    index: Any, rel_path: str, *, chunks: Sequence[str] | None = None, units: Sequence[str] | None = None
 ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
     """The page's published vectors by text, or nothing when they cannot be read.
 
     Reuse is an economy, never a dependency: a sidecar that cannot answer costs
-    this write a full encode, which is what it cost before."""
+    this write a full encode, which is what it cost before. `chunks` and `units`
+    name the texts that the caller needs; None means all."""
     try:
-        chunks, units = (
-            index.stored_text_vectors(rel_path)
-            if max_bytes is None
-            else index.stored_text_vectors(rel_path, max_bytes=max_bytes, units_only=units_only)
-        )
+        return index.stored_text_vectors(rel_path, chunks=chunks, units=units)
     except Exception as e:  # noqa: BLE001 - fall back to encoding everything
         log.debug("stored vectors unavailable for reuse (%s)", type(e).__name__)
         return {}, {}
-    return chunks, units
 
 
 #: Texts whose passage vectors an advisory sweep keeps for the next consumer.
@@ -2921,15 +2965,24 @@ def _embed_live_chunks_reusing(
 def _embed_live_chunks(chunks: list[str]) -> np.ndarray:
     """Encode one file in bounded slices while preserving chunk order."""
     limit = _live_embed_max_chunks()
-    parts = [
-        embed_texts(chunks[offset : offset + limit], is_query=False)
-        for offset in range(0, len(chunks), limit)
-    ]
-    if not parts:
+    if not chunks:
         return np.zeros((0, recall_space.current_dim()), dtype=np.float32)
-    if len(parts) == 1:
-        return np.asarray(parts[0], dtype=np.float32)
-    return np.concatenate(parts, axis=0)
+
+    def encode(texts: list[str]) -> np.ndarray:
+        part = np.asarray(embed_texts(texts, is_query=False), dtype=np.float32)
+        if len(part) != len(texts):
+            raise ValueError(f"the encoder returned {len(part)} vectors for {len(texts)} texts")
+        return part
+
+    first = encode(chunks[:limit])
+    if len(chunks) <= limit:
+        return first
+    # One array for the whole file: a list of slices would double the vectors when it is joined.
+    vectors = np.empty((len(chunks), first.shape[1]), dtype=np.float32)
+    vectors[: len(first)] = first
+    for offset in range(limit, len(chunks), limit):
+        vectors[offset : offset + limit] = encode(chunks[offset : offset + limit])
+    return vectors
 
 
 @dataclass(frozen=True, slots=True)

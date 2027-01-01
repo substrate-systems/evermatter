@@ -114,6 +114,17 @@ spec:
               value: "true"
             {{- end }}
             {{- end }}
+            {{- with .Values.cloudGateway.soundiiz }}
+            {{- if .cellIds }}
+            # The cells whose person may send playlists to Soundiiz. The gateway also reads the person's own switch.
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_SOUNDIIZ_CELL_IDS
+              value: {{ .cellIds | toJson | quote }}
+            {{- end }}
+            {{- if .allCells }}
+            - name: {{ include "exomem.settingPrefix" $ }}CLOUD_SOUNDIIZ_ALL_CELLS
+              value: "true"
+            {{- end }}
+            {{- end }}
             - name: {{ include "exomem.settingPrefix" $ }}MARKETPLACE_REVIEWER_ACCESS_ENABLED
               value: {{ .Values.cloudGateway.marketplaceReviewerAccessEnabled | toString | quote }}
             {{- if .Values.cloudGateway.transferTools.enabled }}

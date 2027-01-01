@@ -220,7 +220,7 @@ def identity_census(vault_root: Path, monkeypatch: pytest.MonkeyPatch, *, store:
         _store_census(patch, store)
         try:
             semantic_contract._build_identity_census(  # noqa: SLF001 - the census walk under test
-                vault_root, consume=lambda rel, _source: read.append(rel),
+                vault_root, consume=lambda rel, _source, _header: read.append(rel),
             )
         except activation_manifest.ActivationManifestError as error:
             return error.code

@@ -125,3 +125,10 @@ RECORD_WORDS: dict[str, Cut | Excluded] = {
     **_excluded("names no page", "collections", removal=places.NO_PAGE),
     **_excluded("belongs to SQLite", "sqlite_schema", "sqlite_sequence", removal=places.SQLITE),
 }
+
+ROW_NAMES: dict[str, Cut | Excluded] = {
+    **_excluded("only the unrestricted owner looks up names, after collection and field admission for counts "
+                "and with a fresh governed read for each row", "names", "counts"),
+    **_excluded("names no page", "collections"),
+    **_excluded("belongs to SQLite", "sqlite_schema", "sqlite_sequence"),
+}

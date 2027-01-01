@@ -22,6 +22,7 @@ from typing import Any
 
 import yaml
 
+from . import bounded_yaml
 from .vault import kb_root
 from .vocabulary import instances, registry
 
@@ -67,7 +68,7 @@ class _Adapter:
         if text is None:
             return {"schema_version": 1, "entries": {}}
         try:
-            value = yaml.safe_load(text)
+            value = bounded_yaml.safe_load(text)
         except yaml.YAMLError as error:
             raise registry.RegistryError(
                 "INVALID_REGISTRY_OVERLAY: planning-values YAML is invalid"

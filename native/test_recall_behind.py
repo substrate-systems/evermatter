@@ -40,6 +40,7 @@ from test_recall_parity import (
     hook_fetch,
     indexed,
     ledger,
+    names_read,
     packets,  # noqa: F401
     published,
     register,  # noqa: F401
@@ -376,6 +377,7 @@ def test_a_new_record_row_leaves_nothing_behind(held, register):  # noqa: F811
     async def noted(night: str) -> None:
         await held.save("add_record", {"collection": path, "why": "An invented night", "item": {"night": night}})
         await asyncio.to_thread(published, root)
+        await asyncio.to_thread(names_read, root)
 
     async def scenario() -> None:
         await asyncio.to_thread(harness.seed, root, PAGES)

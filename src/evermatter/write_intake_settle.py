@@ -126,8 +126,12 @@ SECOND_COPY = (
 
 
 def named(title: Any) -> str:
-    """A save's title as a step names it: quoted, or its target where it has none."""
-    return f'"{title.strip()}"' if isinstance(title, str) and title.strip() else "its target"
+    """A save's title as a step names it: quoted, or its target where it has none.
+
+    It stays in one line and cannot close its quotation, so that none of its words reads as the step's own.
+    """
+    words = " ".join(title.split()).replace('"', "'") if isinstance(title, str) else ""
+    return f'"{words}"' if words else "its target"
 
 
 def _worded(sentences: Any, title: Any) -> str:

@@ -5,7 +5,8 @@ several pages could match.
 
 ## Naming pages
 
-Name a page by its title or by its short `id` wherever a tool takes a page. A title resolves at
+Name a page by its title or by its short `id` wherever a tool takes a page; only `by` of
+`supersede_note` refuses a title. A title resolves at
 once, even for a page created a second ago. The first part of an `id` names the page and survives
 edits and moves; the part after the dot names the version you read.
 

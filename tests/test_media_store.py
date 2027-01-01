@@ -603,6 +603,64 @@ def test_an_offload_scan_reads_the_store_configuration_once(
     assert [path for path in reads if path == config] == [config, config]
 
 
+def test_a_shutdown_ends_the_start_scan_inside_its_offload_queue(
+    vault: Path, selected_store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: a stop during the offload queue went unheard, and the scan kept taking the vault's lock to its end."""
+    from threading import Event
+
+    from evermatter import foreground_priority, media_store, media_worker
+
+    _values, config = selected_store
+    monkeypatch.delenv(originals.CONFIG_ENV)
+    for category in ("first", "second", "third"):
+        _preserved(vault, category=category)
+    monkeypatch.setenv(originals.CONFIG_ENV, str(config))
+    stop, queued, later = Event(), [], []
+    enqueue = media_store._enqueue_offload
+
+    def stopping(root: Path, path: Path, **kwargs):
+        queued.append(path)
+        stop.set()  # the service stops while the first original is being queued
+        return enqueue(root, path, **kwargs)
+
+    monkeypatch.setattr(media_store, "_enqueue_offload", stopping)
+    monkeypatch.setattr(media_store, "evict_to_target", lambda *_args, **_kwargs: later.append("evict"))
+    monkeypatch.setattr(media_worker, "_drain", lambda _root: later.append("drain"))
+
+    with pytest.raises(foreground_priority.BulkCancelled):
+        media_worker.MediaWorker(vault, execution_mode="process").scan_pending(stop=stop)
+    assert len(queued) == 1 and later == []
+
+    # The next start finishes the queue.
+    monkeypatch.setattr(media_store, "_enqueue_offload", enqueue)
+    assert media_store.enqueue_offloads(vault) == 2
+
+
+def test_a_shutdown_ends_a_search_that_finds_nothing_to_offload(
+    vault: Path, selected_store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: a run of originals that offer nothing to queue was read to its end after the stop."""
+    from threading import Event
+
+    from evermatter import foreground_priority, media_bindings, media_store
+
+    stop, read = Event(), []
+    folder = "Knowledge Base/Evidence/scan"
+    rows = [(f"{folder}/{name}.png", f"{folder}/{name}.png.md") for name in ("first", "second", "third")]
+    monkeypatch.setattr(media_bindings, "unreferenced", lambda *_args, **_kwargs: rows)
+
+    def nothing(_root: Path, binary_rel: str, **_kwargs) -> None:
+        read.append(binary_rel)
+        stop.set()
+
+    monkeypatch.setattr(media_store, "_bound_file", nothing)
+
+    with pytest.raises(foreground_priority.BulkCancelled), foreground_priority.cancellable(stop):
+        media_store.enqueue_offloads(vault)
+    assert read == [rows[0][0]]
+
+
 @pytest.mark.parametrize("complete", [True, False], ids=["known-allowance", "unreadable-note"])
 def test_an_existing_allowance_refusal_does_not_make_the_census_hold_up_a_write(
     vault: Path, selected_store, monkeypatch: pytest.MonkeyPatch, complete: bool,
@@ -1755,6 +1813,141 @@ def test_a_copy_of_a_companion_page_lists_its_evicted_original_once(vault: Path,
     assert listed == [path.relative_to(vault).as_posix()]
 
 
+# A lost line break runs one field into the next, as a hand edit can leave it.
+BROKEN_HEADER = b"---\nlabel: some text readytags: [a, b]\n---\nBody.\n"
+
+
+@pytest.mark.parametrize("moved_to", [None, "_trash/2026-01-01", "_trash/2026-01-01/{stem}-2.md", "Notes/Elsewhere"],
+                         ids=["in place", "trash", "numbered trash", "moved"])
+def test_a_companion_that_lost_its_fields_keeps_the_count_unknown_while_the_ledger_names_its_original(
+        vault: Path, selected_store, moved_to):
+    """Catches an undercount: the damaged text names no original, but the ledger recorded one for this page."""
+    from evermatter import media_allowance
+
+    path = _preserved(vault)
+    _offload(vault, path)
+    companion = path.with_name(f"{path.name}.md")
+    page = companion if moved_to is None else vault / "Knowledge Base" / moved_to.format(stem=companion.stem)
+    if page.suffix != ".md":
+        page /= companion.name
+    companion.unlink()
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_bytes(BROKEN_HEADER)
+
+    usage = media_allowance.reference_usage(vault)
+
+    assert usage.used_bytes is None
+    assert [blocker.path for blocker in usage.blockers] == [page.relative_to(vault).as_posix()]
+
+
+@pytest.mark.parametrize("evicted", [False, True], ids=["cached", "evicted"])
+def test_a_broken_companion_that_the_owner_deletes_keeps_the_count_unknown(vault: Path, selected_store, evicted):
+    """Catches the natural answer to the refusal: the delete tool puts the time and the folder into the name."""
+    from evermatter import (
+        delete_file,
+        media_allowance,
+        media_jobs,
+        media_processing,
+        media_store,
+        preserve,
+    )
+
+    path = vault / "Knowledge Base/Notes/Media/sample.txt"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"stored original")
+    media_processing.reconcile_media(vault, path)
+    preserve.update_sidecar_extraction(vault, path.with_name(f"{path.name}.md"), text="transcript", engine="text")
+    media_jobs.MediaJobStore(vault).retire_ocr(path, "text")
+    _offload(vault, path)
+    if evicted:
+        assert media_store.evict(vault, path)
+    companion = path.with_name(f"{path.name}.md")
+    companion.write_bytes(BROKEN_HEADER)
+    with library_scope():
+        deleted = delete_file.delete_file(vault, path=companion.relative_to(vault).as_posix(), confirm=True)
+
+    usage = media_allowance.reference_usage(vault)
+
+    assert usage.used_bytes is None
+    assert [blocker.path for blocker in usage.blockers] == [deleted.trash_path]
+
+
+@pytest.mark.parametrize("folder", ["Notes", "Notes/ends_", "Notes/_starts", "Notes/a__b"])
+@pytest.mark.parametrize("name", ["plain.pdf", "_under__score.pdf", "101500-scan-2.pdf", "\ufb01le.pdf", "Scan.PDF"])
+def test_a_page_in_trash_is_matched_to_its_original_by_name(vault: Path, folder, name):
+    """Catches a folder or a file name that hides where the original's own name starts."""
+    import datetime as dt
+
+    from evermatter import delete_file, media_bindings
+
+    planned = vault / delete_file.planned_trash_path(
+        vault, f"Knowledge Base/{folder}/{name}.md", dt.datetime(2026, 1, 1, 10, 15))
+    numbered = delete_file.free_trash_path(planned, lambda slot: slot == planned)
+    assert numbered != planned
+    for page in (planned, numbered):
+        assert media_bindings._name_key(name) in media_bindings.Recorded.originals_named(page.name)
+
+
+def test_an_eviction_pass_keeps_the_ledger_row_of_an_original_whose_companion_broke(vault: Path, selected_store):
+    """Catches a pass that prunes the only sign of a stored original: the count would drop it and name no page."""
+    from evermatter import media_allowance, media_jobs, media_store
+
+    path = _preserved(vault)
+    _offload(vault, path)
+    with media_store.open_original(vault, path):
+        pass  # a read records the cache binding that an eviction needs
+    companion = path.with_name(f"{path.name}.md")
+    whole = companion.read_bytes()
+    companion.write_bytes(BROKEN_HEADER)
+    ledger = media_jobs.MediaJobStore(vault)
+
+    assert media_store._cached_original(vault, ledger, path) == media_store.KEPT
+    assert media_allowance.reference_usage(vault).used_bytes is None
+
+    companion.write_bytes(whole)
+    assert media_allowance.reference_usage(vault).used_bytes == path.stat().st_size
+
+    companion.write_bytes(b"---\ntype: task\n---\nA whole page that names no stored copy.\n")
+    assert media_store._cached_original(vault, ledger, path) == media_store.PRUNED
+
+
+@pytest.mark.parametrize("folder", ["Notes", "_trash"])
+def test_without_the_store_a_broken_note_that_names_no_original_does_not_stop_the_bindings(
+        vault: Path, selected_store, folder):
+    """Catches a file-mode rebuild that fails on one damaged note, which keeps every local copy of a stored original."""
+    from evermatter import media_bindings
+
+    path = _preserved(vault)
+    _offload(vault, path)
+    note = vault / "Knowledge Base" / folder / "a-note.md"
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_bytes(BROKEN_HEADER)
+    assert media_bindings.rebuild(vault)
+    assert not media_bindings.prepare_delta(vault, [note.relative_to(vault).as_posix()]).bindings
+
+    path.with_name(f"{path.name}.md").write_bytes(BROKEN_HEADER)
+    with pytest.raises(ValueError, match="INVALID_FRONTMATTER"):
+        media_bindings.prepare_delta(vault, [path.with_name(f"{path.name}.md").relative_to(vault).as_posix()])
+    assert not media_bindings.rebuild(vault)
+
+
+def test_an_export_keeps_an_evicted_original_whose_broken_companion_no_longer_names_it(vault: Path, selected_store):
+    """Catches a damaged companion that the count leaves out and the export then takes for a page it has read: the
+    archive would lack the original, although the media ledger still names its stored version."""
+    from evermatter import media_store
+
+    path = _preserved(vault)
+    _offload(vault, path)
+    assert media_store.evict(vault, path)
+    path.with_name(f"{path.name}.md").write_bytes(BROKEN_HEADER)
+    binding = originals.binding_for(vault)
+    assert binding is not None
+
+    members = [member for member, *_rest in media_store.evicted_members(vault, binding)]
+
+    assert members == [path.relative_to(vault).as_posix()]
+
+
 @pytest.mark.parametrize(
     ("name", "listed"), [("_access.yaml", False), ("Notes/spare.yaml", True)]
 )
@@ -2596,7 +2789,7 @@ def test_allowance_refusal_reports_the_current_unknown_or_exceeded_code(vault: P
     assert row["code"] == "MEDIA_ALLOWANCE_UNKNOWN"
     note = vault / "Knowledge Base/Notes/broken.md"
     note.parent.mkdir(exist_ok=True)
-    note.write_text("---\nunterminated: custody\n")
+    note.write_text("---\nstored_object: never closed\n")
     config.write_text(json.dumps({"vaults": {str(vault): {**values, "allowance_bytes": 0}}}))
     assert media_jobs.tool_status(vault)["offload_refusals"][0]["code"] == "MEDIA_ALLOWANCE_UNKNOWN"
     note.write_text("Ordinary prose.\n")
@@ -5068,6 +5261,41 @@ def test_the_media_workers_eviction_tick_drains_a_retained_store(vault: Path, se
     assert media_store.drain_record(vault).latched
 
 
+def test_a_shutdown_ends_the_restore_and_the_census_of_a_retained_store(vault: Path, selected_store, monkeypatch):
+    """Defect: after a stop, the drain fetched every other original and its census read every other page."""
+    from threading import Event
+
+    from evermatter import foreground_priority, media_bindings, media_store
+
+    first, second, _evicted = _evicted_pair(vault)
+    _retained(selected_store, vault)
+    monkeypatch.setattr(shutil, "disk_usage", _volume(10_000, 1_000, first, second))
+    stop, read = Event(), []
+
+    # The stop arrives while the first original comes back.
+    with pytest.raises(foreground_priority.BulkCancelled), foreground_priority.cancellable(stop):
+        media_store.drain_step(vault, claimable=stop.set)
+    assert [first.exists(), second.exists()].count(True) == 1
+
+    stop.clear()
+    from_page = media_bindings.from_page
+
+    def stopping(*args, **kwargs):
+        read.append(args[1])
+        stop.set()
+        return from_page(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(media_bindings, "from_page", stopping)
+        with pytest.raises(foreground_priority.BulkCancelled), foreground_priority.cancellable(stop):
+            media_store.drain_census(vault)
+    assert len(set(read)) == 1
+
+    # The next start restores and counts the rest.
+    assert media_store.drain_step(vault) == 1
+    assert media_store.drain_census(vault) == (0, 0)
+
+
 def test_an_evicted_original_in_trash_is_counted_and_drained_back_into_trash(vault: Path, selected_store, monkeypatch):
     """Defect: the census refuses a stored reference in Trash whose payload was evicted, so a retained store that
     ever evicted a Trash original stays unknown, never drains it and never releases its key."""
@@ -5411,7 +5639,7 @@ def _malformed_notes(vault: Path, count: int) -> list[str]:
     folder.mkdir(parents=True, exist_ok=True)
     paths = []
     for number in range(count):
-        (folder / f"note-{number}.md").write_bytes(b"---\nvalue: [\n---\n")
+        (folder / f"note-{number}.md").write_bytes(b"---\nevidence_file: [\n---\n")
         paths.append(f"{kb_dirname()}/Damaged/note-{number}.md")
     return paths
 
@@ -5466,7 +5694,7 @@ def test_a_restricted_caller_learns_no_path_of_a_restricted_note_that_stops_the_
     visible = _preserved(vault, category="visible").relative_to(vault).as_posix()
     damaged = vault / "Knowledge Base/Evidence/Test/restricted/damaged.md"
     damaged.parent.mkdir(parents=True)
-    damaged.write_bytes(b"---\nvalue: [\n---\n")
+    damaged.write_bytes(b"---\nevidence_file: [\n---\n")
     hidden = damaged.relative_to(vault).as_posix()
     write_scope(vault, paths="Evidence/Test/restricted/**")
     write_rule(vault, ceiling=0)

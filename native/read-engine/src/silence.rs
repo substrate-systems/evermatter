@@ -77,7 +77,7 @@ fn identity(name: &str) -> Result<Option<String>, Reason> {
 
 /// `raw_protection.marked` for one name, which can hold quoted characters (`%5F`). No letter outside ASCII folds to one
 /// of `prefix`.
-fn marked(name: &str, prefix: &str) -> bool {
+pub(crate) fn marked(name: &str, prefix: &str) -> bool {
     let (bytes, prefix) = (name.as_bytes(), prefix.as_bytes());
     let digit = |at: usize| (*bytes.get(at)? as char).to_digit(16);
     let (mut plain, mut at) = (Vec::with_capacity(bytes.len()), 0);
@@ -133,6 +133,11 @@ impl Silence {
         Silence { identities, pages, folders }
     }
 
+    /// Whether the vault has no replaced Source.
+    pub fn is_empty(&self) -> bool {
+        self.identities.is_empty()
+    }
+
     /// Whether the page at `path` is a replaced Source, or a part or a frame of one.
     pub fn covers(&self, path: &str) -> bool {
         self.pages.contains(path) || path.rsplit_once('/').is_some_and(|(folder, _)| self.folders.contains(folder))
@@ -183,7 +188,7 @@ mod tests {
         let sources = serde_json::from_value(serde_json::json!({
             "corrections": "/none", "parts": ".parts", "frames": ".frames", "protected_prefix": "__raw__",
             "extracted": "## Extracted text", "window": 5, "passage": 3, "ends": [], "withheld": "", "ocr_text": "",
-            "video_hosts": [],
+            "video_hosts": [], "notes": {"most": 0, "cut": "", "left_out": ""},
             "readings": {"open": "", "close": "", "note": ""},
         }));
         Silence::of([page.to_owned()].into(), Arc::new([OLD.to_owned()].into()), &sources.unwrap())

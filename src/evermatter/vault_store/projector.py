@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Protocol, TypeVar
 
 from .. import held_fs, mutation_lock, request_budget, reserved_paths, vault
 from ..collection_store import preview, runtime
+from ..governance import artifact_census
 from . import mode, ownership, read, relationship_files, relationships, removal, write
 
 if TYPE_CHECKING:
@@ -496,6 +497,7 @@ class Projector:
         if self._stopping():
             return
         self.sweep_at_start()
+        self.settle_own_files_at_start()
         while not self._stopping():
             report = None
             try:
@@ -760,10 +762,10 @@ class Projector:
                 if body is None:
                     return  # a commit changed the page meanwhile; its intent comes up next pass
                 installed = self._with_authority(
-                    lambda check: _publish(
+                    lambda check: self._placed(facts.path, _publish(
                         filesystem, facts.path, body, disk, check,
                         allocation_root=self._root if facts.intent and facts.intent.media_allocation else None,
-                    ),
+                    )),
                     after=remember_block,
                 )
             related = self._project_relation_file(filesystem, intent, artifact, report)
@@ -947,6 +949,11 @@ class Projector:
         # A changed copy of a removed page is the person's to settle (``removal``), so the queued delete is done.
         return not self._hold_edit(filesystem, report, facts, store_revision=store_revision)
 
+    def _placed(self, rel: str, installed: OnDisk) -> OnDisk:
+        """Name a page's file as it appears, while the pass still holds the boundary, to the creates that look for it."""
+        artifact_census.note_placed(self._root, [rel])
+        return installed
+
     def _project_move(
         self, filesystem: held_fs.HeldFilesystem, facts: Facts, report: PassReport
     ) -> None:
@@ -1001,7 +1008,8 @@ class Projector:
             and new_disk is None
         ):
             renamed = self._with_authority(
-                lambda check: _rename(filesystem, old.path, intent.path, old_disk, check, in_place=in_place)
+                lambda check: self._placed(
+                    intent.path, _rename(filesystem, old.path, intent.path, old_disk, check, in_place=in_place))
             )
             self._with_authority(
                 lambda check: _move_parts(filesystem, old.path, intent.path, check)
@@ -1162,6 +1170,60 @@ class Projector:
 
             self._run(work)
             log.info("the vault projector released %s: its file is the projection of its case twin %s", source, twin)
+
+    def settle_own_files_at_start(self) -> None:
+        """``settle_own_files`` before the service's first pass. A failure leaves every hold for the next start."""
+        try:
+            self.settle_own_files()
+        # A hold that stays costs a question; a stopped projector costs every file.
+        except Exception:  # noqa: BLE001
+            log.warning("the vault projector could not settle its own held files", exc_info=True)
+
+    def settle_own_files(self) -> None:
+        """Drop each held edit whose file holds only what the store has, and let a pass judge the relations files.
+
+        A page's file is Evermatter's own when it is the stored page with an unchanged relations block, whose marker
+        carries the hash of its lines. The hold must be of these very bytes, so it keeps no other version. A held
+        relations file only gets its page queued: the pass releases a rendering of the store (``_project_relation_file``)
+        and leaves any other held. Every other hold stays for a person, a missing file's too. The importer's sweep
+        judges by recorded hashes alone (``importer.judge``), so it cannot tell a block that is out of date.
+        """
+        with read.snapshot(self._root) as view:
+            held = [write.HeldRow(*row) for row in view.connection.execute(
+                "SELECT path, kind, detected_at, sha256 FROM store_held ORDER BY path"
+            )]
+            sources = {hold.rel: relationship_files.source_path(hold.rel) or hold.rel for hold in held}
+            pages = {page: view.page_meta(page) for page in dict.fromkeys(sources.values()) if ownership.is_markdown(page)}
+        waiting = {hold.rel for hold in held}
+        with held_fs.acquire(anchor(self._root)).require() as filesystem:
+            for hold in held:
+                page = pages.get(sources[hold.rel])
+                if hold.kind != HELD_EDIT or page is None or (page.path != hold.rel and page.path in waiting):
+                    continue  # no pass writes a page that is held itself
+                own = None
+                if page.path == hold.rel:
+                    try:
+                        own = self._own_file(filesystem, hold, page)
+                    except (Deferred, held_fs.HeldFsError, OSError):
+                        continue  # the hold stays, and the next start looks again
+                    if own is None:
+                        continue
+                self._run(partial(_settle_own_file, hold=hold, page=page, own=own))
+
+    def _own_file(
+        self, filesystem: held_fs.HeldFilesystem, hold: write.HeldRow, page: read.PageMeta,
+    ) -> OnDisk | None:
+        """The held page's file, if its bytes are the held ones and are the stored page and its unchanged block."""
+        from ..cli_ops import OpError
+
+        disk = observe(filesystem, hold.rel, keep_body=True)
+        if disk is None or disk.body is None or disk.sha256 != hold.sha256:
+            return None
+        try:
+            authored = relationship_files.strip_block(disk.body)
+        except OpError:
+            return None  # A person edited the block.
+        return disk if hashlib.sha256(authored).hexdigest() == page.sha256 else None
 
     def answer_holds(self) -> None:
         """Drop each hold that its file has answered, and queue each page whose file or relations file is gone.
@@ -1769,6 +1831,31 @@ def release_hold(writer: CollectionWriter, held: write.HeldRow | None) -> None:
         )
 
 
+def _settle_own_file(writer: CollectionWriter, *, hold: write.HeldRow, page: read.PageMeta, own: OnDisk | None) -> None:
+    """Queue ``page``, and for its ``own`` file drop the hold and record the file, unless either changed since it was read."""
+    # Holds, the manifest and the projection queue are the vault store's own tables.
+    with writer.handle.transaction(collection_free=True) as tx:
+        if tx.execute(
+            "SELECT 1 FROM store_pages WHERE path = ? AND revision = ? AND sha256 = ?",
+            (page.path, page.revision, page.sha256),
+        ).fetchone() is None:
+            return
+        if own is not None:
+            if not tx.execute(
+                "DELETE FROM store_held WHERE path = ? AND kind = ? AND detected_at = ? AND sha256 IS ?",
+                (hold.rel, hold.kind, hold.detected_at, hold.sha256),
+            ).rowcount:
+                return
+            write.record_manifest(
+                tx, page.path, own.sha256, own.size, own.mtime_ns, page.revision,
+                canonical_sha256=page.sha256 if own.sha256 != page.sha256 else None,
+            )
+        tx.execute(
+            "INSERT OR IGNORE INTO store_projection_queue(path, revision, operation, queued_at) "
+            "SELECT ?, revision, 'write', ? FROM store_mode WHERE id = 1", (page.path, write.timestamp()),
+        )
+
+
 def _record_relation_file(writer: CollectionWriter, rel: str, installed: OnDisk | None, revision: int) -> None:
     assert installed is not None
     with writer.handle.transaction(collection_free=True) as tx:
@@ -1970,6 +2057,7 @@ def _publish(
     allocation_root: Path | None = None,
     sha256: str | None = None,
     rename_new: bool = False,
+    permissions: int | None = None,
     after_install: Callable[[held_fs.StableIdentity], None] | None = None,
 ) -> OnDisk:
     """Write ``body`` to a new file, or replace ``existing`` only while it is still that exact file.
@@ -1978,6 +2066,7 @@ def _publish(
     rename and makes the temporary durable before it. A create-only install uses a hard link or,
     with ``rename_new``, a no-replace rename. This flushes the file's folder
     after the install, and the folder above each folder that it made, before it returns.
+    A new file takes ``permissions``, or the held filesystem's default mode.
 
     ``check`` runs after the bytes are staged, at the publication's last hook before it installs
     them: ``validate_existing`` before a replacement, ``before_install`` before a create-only install.
@@ -2007,7 +2096,7 @@ def _publish(
                         expected_sha256=None if existing is None else existing.sha256,
                         rename_new=rename_new,
                         validate_existing=None if existing is None else (lambda _held: check()),
-                        prepare=None if existing is None else _keep_permissions(existing.permissions),
+                        prepare=_keep_permissions(permissions if existing is None else existing.permissions),
                         before_install=check if existing is None else None,
                     )
             except OpError as refused:
@@ -2135,15 +2224,20 @@ def move_into_custody(vault_root: Path, rel: str, custody: str) -> None:
     Nothing is copied and then removed, so no write is lost: a write through a descriptor that was
     open before the move lands in the moved file.
     """
+    with held_fs.acquire(anchor(Path(vault_root))).require() as filesystem:
+        take_into_custody(filesystem, rel, custody)
+
+
+def take_into_custody(filesystem: held_fs.HeldFilesystem, rel: str, custody: str) -> None:
+    """``move_into_custody`` for a caller that moves many files and holds the vault's filesystem."""
     old_folder, old_leaf = _split(rel)
     new_folder, new_leaf = _split(custody)
-    with held_fs.acquire(anchor(Path(vault_root))).require() as filesystem:
-        with _parent(filesystem, old_folder, access="mutate").require() as old_parent:
-            with filesystem.file(old_parent, old_leaf, access="mutate").require() as file:
-                opened, created = _open_creating(filesystem, new_folder)
-                with opened.require() as new_parent:
-                    _retrying(lambda: filesystem.rename(file, new_parent, new_leaf, replace=False))
-                    _flush_above(filesystem, created)
+    with _parent(filesystem, old_folder, access="mutate").require() as old_parent:
+        with filesystem.file(old_parent, old_leaf, access="mutate").require() as file:
+            opened, created = _open_creating(filesystem, new_folder)
+            with opened.require() as new_parent:
+                _retrying(lambda: filesystem.rename(file, new_parent, new_leaf, replace=False))
+                _flush_above(filesystem, created)
 
 
 def _move_parts(

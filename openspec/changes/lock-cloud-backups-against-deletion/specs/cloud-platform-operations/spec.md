@@ -10,7 +10,7 @@ A lifecycle rule SHALL remove only hidden versions whose lock has expired, and n
 
 The deletion record SHALL state the forecast end of the cell's backup window separately from the end of the platform key windows and the observed absence of backup versions. The backup forecast SHALL stay unknown without a matching, fresh retention source and its recorded start.
 
-The extender SHALL stay disabled until live admission enforces `contain-cloud-controller-compromise` D3 for every workload allowed to hold a writer key for the locked backup bucket. Older Jobs and Pods that held those keys outside D3 SHALL drain before activation. Each writer key for this bucket reachable outside D3 SHALL be retired, and write authorizations that it issued SHALL be invalid or expired.
+The extender SHALL NOT wait for the closed workload templates of `contain-cloud-controller-compromise` D3 or for the retirement of older writer keys. A run that ends before it has covered every due version SHALL report itself as partial. After the first complete run, the key watcher SHALL alert while any lock is inside the margin or cannot be read.
 
 No in-cluster component other than the key custodian SHALL hold a key that can create keys or change the locked bucket's settings. A key watcher outside the cluster SHALL raise an alert when the bucket's Object Lock, default retention, lifecycle rules or bucket type differ from their pinned values.
 

@@ -12,7 +12,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use rusqlite::functions::FunctionFlags;
@@ -24,12 +24,16 @@ use crate::protocol::{FileIdentity, Reason, StoreRef};
 /// The worker's collection store, which holds the store identity (`connection.STORE_FILENAME` in Python).
 /// The integration test reads that constant and fails when the two disagree.
 pub const STORE_FILE: &str = "collections.sqlite";
+/// The stores that this engine reads and writes, each a `schema.SCHEMA_VERSION` as a text. A test looks for Python's own.
+/// A store with another number may hold what the engine does not know, so Python answers there. From 26 on the store keeps
+/// the history of each collection's shape (`record::keeps_shapes`).
+pub const STORE_SCHEMAS: [&str; 2] = ["25", "26"];
 /// The table of the custody mark file that holds a row once the worker has seen custody
 /// (`session_emission.CUSTODY_TABLE`).
 const CUSTODY_TABLE: &str = "custody";
 
 /// SQLite calls the progress handler about every this many virtual machine steps; each call reads the clock.
-const PROGRESS_STEPS: i32 = 1000;
+pub const PROGRESS_STEPS: i32 = 1000;
 
 /// What a window's work checks: its own deadline, whether a `close` cancelled it, and whether the peer
 /// that asked has hung up.
@@ -44,6 +48,17 @@ pub struct Control {
     /// The gate's state, for a window that no request waits for. Such a window can last for minutes, so it makes
     /// way as soon as the worker announces a transition.
     gate: Option<PathBuf>,
+    /// The nearer end of a part of the work that has a time limit of its own (`within`).
+    part: Mutex<Option<Clock>>,
+}
+
+/// The time that a part of a window's work has.
+#[derive(Clone, Copy, Debug)]
+enum Clock {
+    Until(Instant),
+    /// A test's own clock: how many looks at it are left.
+    #[cfg(test)]
+    Looks(i64),
 }
 
 /// The number in the file that this variable names is a test's own clock, so the machine's speed decides nothing.
@@ -59,11 +74,11 @@ impl Control {
             door,
             looks: looks.map(AtomicI64::new),
             gate,
+            part: Mutex::new(None),
         }
     }
 
     /// A control with a deadline alone.
-    #[cfg(test)]
     pub fn until(deadline: Instant) -> Control {
         Control::new(deadline, None, None)
     }
@@ -73,6 +88,38 @@ impl Control {
     pub fn after(looks: i64) -> Control {
         let looks = Some(AtomicI64::new(looks));
         Control { looks, ..Control::until(Instant::now() + Duration::from_secs(60)) }
+    }
+
+    /// Does a part of the work that may take no longer than `limit`. When that time is over the request goes on without
+    /// the part, so its end is no `stop_reason`: SQLite ends the part's statements, and `part_over` tells the two apart.
+    pub fn within<T>(&self, limit: Duration, work: impl FnOnce() -> T) -> T {
+        self.timed(Clock::Until(Instant::now() + limit), work)
+    }
+
+    /// As `within`, for a part whose time ends after `looks` looks at the clock.
+    #[cfg(test)]
+    pub fn within_looks<T>(&self, looks: i64, work: impl FnOnce() -> T) -> T {
+        self.timed(Clock::Looks(looks), work)
+    }
+
+    fn timed<T>(&self, clock: Clock, work: impl FnOnce() -> T) -> T {
+        *self.part.lock().unwrap_or_else(PoisonError::into_inner) = Some(clock);
+        let done = work();
+        *self.part.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        done
+    }
+
+    /// Whether the time of the current part is over.
+    pub fn part_over(&self) -> bool {
+        match self.part.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            None => false,
+            Some(Clock::Until(end)) => Instant::now() >= *end,
+            #[cfg(test)]
+            Some(Clock::Looks(left)) => {
+                *left -= 1;
+                *left < 0
+            }
+        }
     }
 
     /// The deadline itself, for a walk of the vault.
@@ -129,6 +176,7 @@ struct GateState {
     open: bool,
     store_id: Option<String>,
     instance_id: Option<String>,
+    fencing_token: Option<i64>,
 }
 
 fn gate_state(path: &Path) -> Option<GateState> {
@@ -138,6 +186,11 @@ fn gate_state(path: &Path) -> Option<GateState> {
 /// The engine's own shared hold on the worker's gate for one window (design D12, D2a point 3). It never waits:
 /// a transition that holds the gate, or has announced itself, leaves the window to Python.
 fn hold_gate(store: &StoreRef) -> Result<File, Reason> {
+    hold_gate_under(store, None)
+}
+
+/// The same hold for a save, which also needs the worker that granted it to be the store's writer still.
+pub fn hold_gate_under(store: &StoreRef, fencing_token: Option<i64>) -> Result<File, Reason> {
     let lock = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
@@ -156,6 +209,9 @@ fn hold_gate(store: &StoreRef) -> Result<File, Reason> {
     {
         return Err(Reason::IdentityMismatch);
     }
+    if fencing_token.is_some() && state.fencing_token != fencing_token {
+        return Err(Reason::StoreClosed);
+    }
     Ok(lock)
 }
 
@@ -170,7 +226,7 @@ fn current_stop() -> bool {
         current
             .borrow()
             .as_ref()
-            .is_some_and(|control| control.stop_reason().is_some())
+            .is_some_and(|control| control.stop_reason().is_some() || control.part_over())
     })
 }
 
@@ -302,14 +358,26 @@ impl Store {
     }
 
     /// Begin a request's window. Nothing is read when the store or its gate is closed or its identity
-    /// differs. `door` is the connection that asked: the window stops once its peer hangs up.
+    /// differs. `door` is the connection that asked: the window stops once its peer hangs up. Without one, no request
+    /// waits for the window.
     pub fn begin(
         self: &Arc<Store>,
         store: &StoreRef,
         deadline: Instant,
         door: Option<RawFd>,
     ) -> Result<Window, Reason> {
-        let control = Arc::new(Control::new(deadline, door, door.is_none().then(|| store.gate.state.clone())));
+        let gate = door.is_none().then(|| store.gate.state.clone());
+        self.window(store, Control::new(deadline, door, gate))
+    }
+
+    /// Begin the window in which a save is decided. It goes on when its door hangs up, for the store says what came of
+    /// the save. It is as short as a read's, so it does not look at the gate again either.
+    pub fn begin_save(self: &Arc<Store>, store: &StoreRef, deadline: Instant) -> Result<Window, Reason> {
+        self.window(store, Control::until(deadline))
+    }
+
+    fn window(self: &Arc<Store>, store: &StoreRef, control: Control) -> Result<Window, Reason> {
+        let control = Arc::new(control);
         let (key, generation) = {
             let mut state = self.lock();
             if state.open.is_none() {
@@ -330,7 +398,7 @@ impl Store {
             files: store.files.clone(),
             held: Vec::new(),
             _gate: None,
-            revision: None,
+            commit_seq: None,
         };
         if let Some(stop) = window.control.stop_reason() {
             return Err(stop);
@@ -342,12 +410,15 @@ impl Store {
             }
         }
         let main = window.read(Path::new(STORE_FILE))?;
-        let (store_id, instance_id, revision) =
+        let (store_id, instance_id, commit_seq, schema) =
             read_identity(main).map_err(|error| window.failure(&error))?;
         if store_id != store.store_id || instance_id != store.instance_id {
             return Err(Reason::IdentityMismatch);
         }
-        window.revision = revision;
+        if !schema.is_some_and(|schema| STORE_SCHEMAS.contains(&schema.as_str())) {
+            return Err(Reason::StoreSchema);
+        }
+        window.commit_seq = commit_seq;
         Ok(window)
     }
 
@@ -383,17 +454,22 @@ impl Store {
     }
 }
 
-fn read_identity(connection: &Connection) -> rusqlite::Result<(String, String, Option<i64>)> {
+/// The store's two ids, how many commits it counts, and the number of its schema.
+type Identity = (String, String, Option<i64>, Option<String>);
+
+fn read_identity(connection: &Connection) -> rusqlite::Result<Identity> {
     connection.query_row(
         "SELECT (SELECT value FROM store_meta WHERE key = 'store_id'), \
                 (SELECT value FROM store_meta WHERE key = 'instance_id'), \
-                (SELECT CAST(value AS INTEGER) FROM store_meta WHERE key = 'commit_seq')",
+                (SELECT CAST(value AS INTEGER) FROM store_meta WHERE key = 'commit_seq'), \
+                (SELECT value FROM store_meta WHERE key = 'schema_version')",
         [],
         |row| {
             Ok((
                 row.get::<_, Option<String>>(0)?.unwrap_or_default(),
                 row.get::<_, Option<String>>(1)?.unwrap_or_default(),
                 row.get(2)?,
+                row.get(3)?,
             ))
         },
     )
@@ -431,8 +507,9 @@ pub struct Window {
     held: Vec<(PathBuf, Pooled)>,
     /// The engine's shared hold on the worker's gate, freed when the window drops.
     _gate: Option<File>,
-    /// The store's `commit_seq` at the window's snapshot.
-    pub revision: Option<i64>,
+    /// How many commits the store counts at the window's snapshot, which a read's reply names as its `revision`. A save
+    /// compares its pages and relations with another number, `store_mode.revision`.
+    pub commit_seq: Option<i64>,
 }
 
 impl Window {
@@ -578,7 +655,8 @@ mod tests {
             .execute_batch(
                 "PRAGMA journal_mode=WAL;
                  CREATE TABLE store_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
-                 INSERT INTO store_meta VALUES ('store_id','s-1'),('instance_id','i-1'),('commit_seq','7');",
+                 INSERT INTO store_meta VALUES ('store_id','s-1'),('instance_id','i-1'),('commit_seq','7'),
+                     ('schema_version','25');",
             )
             .unwrap();
         let store = Arc::new(Store::new());
@@ -672,7 +750,7 @@ mod tests {
             .store
             .begin(&store_ref(&fixture, "i-1"), soon(), None)
             .unwrap();
-        assert_eq!(window.revision, Some(7));
+        assert_eq!(window.commit_seq, Some(7));
         assert_eq!(fixture.store.snapshot().active_windows, 1);
         drop(window);
         let after = fixture.store.snapshot();
@@ -721,6 +799,7 @@ mod tests {
         write_gate(&fixture, true);
         // A separate open of the lock file, as the worker holds it: flock locks belong to open file descriptions.
         let worker = File::open(fixture.dir.join("read-gate.lock")).unwrap();
+        // SAFETY: the file stays open for the call.
         assert_eq!(unsafe { libc::flock(worker.as_raw_fd(), libc::LOCK_EX) }, 0);
         assert_eq!(
             begin(),
@@ -734,6 +813,7 @@ mod tests {
             .begin(&store_ref(&fixture, "i-1"), soon(), None)
             .unwrap();
         let probe = File::open(fixture.dir.join("read-gate.lock")).unwrap();
+        // SAFETY: the file stays open for the call.
         let exclusive = || unsafe { libc::flock(probe.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         assert_ne!(
             exclusive(),

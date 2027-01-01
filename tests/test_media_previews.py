@@ -8,8 +8,10 @@ import io
 import json
 import os
 import sqlite3
+import subprocess
 import time
 from contextlib import closing, contextmanager
+from types import SimpleNamespace
 
 import pytest
 from test_cloud_video_frames import codec_video as codec_video
@@ -26,6 +28,7 @@ from evermatter import (
     media_processing,
     media_store,
     media_worker,
+    request_budget,
 )
 
 pytestmark = [
@@ -185,6 +188,63 @@ def test_a_pdf_preview_past_the_slots_answers_busy_not_missing(vault, monkeypatc
     for path in (captured.path, captured.sidecar_path):
         with request_scope(owner_principal()), pytest.raises(ValueError, match="ORIGINAL_BUSY"):
             commands.op_read_media(vault, media="preview", path=path)
+
+
+def test_a_pdf_preview_waits_for_the_picture_that_is_being_drawn(vault, monkeypatch):
+    """Defect: a PDF and a large picture are drawn at once, and together they pass the memory of the service."""
+    from evermatter import commands, image_view
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    captured = _capture_preview_original(vault, "report.pdf", b"%PDF-1.7 invalid contents")
+    monkeypatch.setattr(artifact_recovery, "request_deadline",
+                        lambda: time.monotonic() + request_budget.DELIVERY_RESERVE_SECONDS + 0.1)
+    with image_view._DECODE, request_scope(owner_principal()), pytest.raises(ValueError, match="ORIGINAL_BUSY"):
+        commands.op_read_media(vault, media="preview", path=captured.path)
+
+
+@pytest.mark.parametrize(("left", "answer"), [(0.4, "ORIGINAL_BUSY"), (60, "took too long")])
+def test_a_drawing_cut_short_by_the_wait_says_that_a_retry_can_succeed(vault, monkeypatch, left, answer):
+    """Defect: a PDF whose turn came late answers that it cannot be shown, although the next read shows it."""
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    captured = _capture_preview_original(vault, "report.pdf", b"%PDF-1.7 invalid contents")
+    monkeypatch.setattr(artifact_recovery, "request_deadline",
+                        lambda: time.monotonic() + request_budget.DELIVERY_RESERVE_SECONDS + left)
+    monkeypatch.setattr(media_previews, "_decode", _run_out_of_time)
+    with request_scope(owner_principal()):
+        if left < 1:
+            with pytest.raises(artifact_recovery.RecoveryBusy):
+                media_previews.show(vault, captured.path)
+        else:
+            assert answer in media_previews.show(vault, captured.path)[0]["reason"]
+
+
+def _run_out_of_time(*_args, **_kwargs):
+    raise subprocess.TimeoutExpired("codec", 1)
+
+
+def test_a_pdf_that_would_draw_into_the_release_reserve_answers_busy(vault, monkeypatch):
+    from evermatter import reserved_paths
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    captured = _capture_preview_original(vault, "report.pdf", b"%PDF-1.7 invalid contents")
+    deadline = time.monotonic() + 2 * request_budget.DELIVERY_RESERVE_SECONDS
+    draw_finishes_at = deadline - 0.1
+
+    def draw(_source, _kind, _suffix, _inline_bytes, draw_deadline):
+        if draw_deadline < draw_finishes_at:
+            raise subprocess.TimeoutExpired("codec", 1)
+        # A drawing that uses the reserve leaves the subsequent custody check past the deadline.
+        clock = SimpleNamespace(**(vars(time) | {"monotonic": lambda: deadline + 1}))
+        monkeypatch.setattr(reserved_paths, "time", clock)
+        return b"\xff\xd8drawn\xff\xd9"
+
+    # Without a bound request budget, the draw asks for its own deadline after staging.
+    deadlines = iter((deadline, deadline + request_budget.DELIVERY_RESERVE_SECONDS))
+    monkeypatch.setattr(artifact_recovery, "request_deadline", lambda: next(deadlines))
+    monkeypatch.setattr(media_previews, "_decode", draw)
+    with request_scope(owner_principal()), pytest.raises(artifact_recovery.RecoveryBusy):
+        media_previews.show(vault, captured.path)
 
 
 @pytest.mark.parametrize("case", ["encrypted", "damaged", "empty", "oversized", "missing library"])

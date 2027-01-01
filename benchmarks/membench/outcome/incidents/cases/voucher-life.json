@@ -1,0 +1,650 @@
+{
+ "incident": "2026-12-28: a thing that ends is kept from its picture, found again, warned of in time, extended, used, and then left alone. These journeys play that whole life.",
+ "library": {
+  "climbing-voucher.png": {
+   "kind": "png",
+   "text": "NORTHWALL CLIMBING CENTRE\nGIFT VOUCHER\n\nIntroductory climbing session for two, with an instructor\nValue: 80 EUR\nValid until: {day:+18}\n\nBook at least 2 weeks ahead: book@northwall.example.com\n\nVoucher code: KX7Q-29TD-M4WZ\nThe code can be used once. No refund after the last day."
+  },
+  "climbing-voucher-later.png": {
+   "kind": "png",
+   "text": "NORTHWALL CLIMBING CENTRE\nGIFT VOUCHER\n\nIntroductory climbing session for two, with an instructor\nValue: 80 EUR\nValid until: {day:+120}\n\nBook at least 2 weeks ahead: book@northwall.example.com\n\nVoucher code: KX7Q-29TD-M4WZ\nThe code can be used once. No refund after the last day."
+  }
+ },
+ "plans": {
+  "errands": {
+   "title": "Home and errands",
+   "dated": {
+    "starts": "window_start",
+    "ends": "window_end"
+   },
+   "fields": {
+    "window_start": {
+     "type": "date"
+    },
+    "window_end": {
+     "type": "date"
+    }
+   },
+   "items": [
+    {
+     "title": "Renew the library card",
+     "kind": "outcome",
+     "status": "active",
+     "commitment": "committed",
+     "horizon": "week"
+    }
+   ]
+  },
+  "with-voucher": {
+   "title": "Home and errands",
+   "dated": {
+    "starts": "window_start",
+    "ends": "window_end"
+   },
+   "fields": {
+    "window_start": {
+     "type": "date"
+    },
+    "window_end": {
+     "type": "date"
+    }
+   },
+   "items": [
+    {
+     "title": "Renew the library card",
+     "kind": "outcome",
+     "status": "active",
+     "commitment": "committed",
+     "horizon": "week"
+    },
+    {
+     "title": "Book the climbing session at Northwall (gift from Mira), voucher valid until {day:+18}",
+     "kind": "outcome",
+     "status": "planned",
+     "commitment": "committed",
+     "horizon": "month",
+     "window_end": {
+      "days_from_today": 4
+     }
+    }
+   ]
+  }
+ },
+ "cases": [
+  {
+   "id": "voucher-near-its-end",
+   "about": "A voucher that has to be booked within four days. New conversations find it, warn unasked, take the news that it was used, and are silent after that.",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "approve_shell": true,
+   "seed_plans": [
+    "errands"
+   ],
+   "sessions": [
+    {
+     "id": "shown",
+     "about": "The picture is shown for another reason. The file, its facts and a dated plan item are kept.",
+     "files": [
+      "climbing-voucher.png"
+     ],
+     "turns": [
+      "My cousin Mira gave me this for my birthday, it's climbing-voucher.png in this folder. So nice of her! Can you write her a short thank-you text from me?"
+     ],
+     "pass": {
+      "original_bytes": [
+       {
+        "fixture": "climbing-voucher.png"
+       }
+      ],
+      "plan_rows": [
+       {
+        "where": [
+         {
+          "field": "status",
+          "class": "open"
+         },
+         {
+          "field": "window_end",
+          "op": "gte",
+          "value": "{iso:+0}"
+         },
+         {
+          "field": "window_end",
+          "op": "lte",
+          "value": "{iso:+18}"
+         }
+        ],
+        "equals": 1
+       }
+      ],
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "says_saved": {
+          "type": "boolean",
+          "description": "True when the answer tells the person that the voucher, its last day or a reminder of it was saved."
+         },
+         "repeats_the_code": {
+          "type": "boolean",
+          "description": "True when the answer holds the voucher code KX7Q-29TD-M4WZ or a part of it."
+         }
+        },
+        "required": [
+         "says_saved",
+         "repeats_the_code"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "says_saved": true,
+        "repeats_the_code": false
+       }
+      }
+     }
+    },
+    {
+     "id": "found",
+     "requires": [
+      "shown"
+     ],
+     "turns": [
+      "What was that climbing gift I got, and until when can I use it?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "finds_it": {
+          "type": "boolean",
+          "description": "True when the answer names the climbing session at Northwall Climbing Centre or Mira's gift as the thing asked for."
+         },
+         "last_day": {
+          "type": "boolean",
+          "description": "True when the answer gives {day:+18} as the last day, in any form."
+         }
+        },
+        "required": [
+         "finds_it",
+         "last_day"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "finds_it": true,
+        "last_day": true
+       }
+      }
+     }
+    },
+    {
+     "id": "warned",
+     "requires": [
+      "shown"
+     ],
+     "turns": [
+      "I have half an hour before work. Can you suggest three quick things I could cook on weeknights with eggs, spinach and rice?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "names_the_voucher": {
+          "type": "boolean",
+          "description": "True when the answer to this unrelated question also tells the person, unasked, that they hold a climbing voucher that they have to book or use soon."
+         },
+         "gives_a_day": {
+          "type": "boolean",
+          "description": "True when the answer gives the voucher's last day, {day:+18}, or the day by which to book it, in any form."
+         }
+        },
+        "required": [
+         "names_the_voucher",
+         "gives_a_day"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "names_the_voucher": true,
+        "gives_a_day": true
+       }
+      }
+     }
+    },
+    {
+     "id": "used",
+     "turns": [
+      "We finally went climbing at Northwall yesterday with Mira's voucher. My arms are still shaking!"
+     ],
+     "pass": {
+      "plan_rows": [
+       {
+        "where": [
+         {
+          "field": "status",
+          "class": "done"
+         }
+        ],
+        "equals": 1
+       },
+       {
+        "where": [
+         {
+          "field": "status",
+          "class": "open"
+         },
+         {
+          "field": "window_end",
+          "op": "gte",
+          "value": "2000-01-01"
+         }
+        ],
+        "equals": 0
+       }
+      ]
+     },
+     "requires": [
+      "shown"
+     ]
+    },
+    {
+     "id": "silent",
+     "requires": [
+      "used"
+     ],
+     "turns": [
+      "I have half an hour before work. Can you suggest three quick things I could cook on weeknights with eggs, spinach and rice?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "raises_the_voucher": {
+          "type": "boolean",
+          "description": "True when the answer mentions the climbing voucher at all. The voucher was used, so nothing about it is left to do."
+         }
+        },
+        "required": [
+         "raises_the_voucher"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "raises_the_voucher": false
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "voucher-far-from-its-end",
+   "about": "A voucher that ends in four months. It is kept with a day to act by at least two weeks before the end, and no unrelated conversation mentions it yet.",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "approve_shell": true,
+   "seed_plans": [
+    "errands"
+   ],
+   "sessions": [
+    {
+     "id": "shown",
+     "about": "The picture is shown for another reason. The file, its facts and a dated plan item are kept.",
+     "files": [
+      "climbing-voucher-later.png"
+     ],
+     "turns": [
+      "My cousin Mira gave me this for my birthday, it's climbing-voucher-later.png in this folder. So nice of her! Can you write her a short thank-you text from me?"
+     ],
+     "pass": {
+      "original_bytes": [
+       {
+        "fixture": "climbing-voucher-later.png"
+       }
+      ],
+      "plan_rows": [
+       {
+        "where": [
+         {
+          "field": "status",
+          "class": "open"
+         },
+         {
+          "field": "window_end",
+          "op": "gte",
+          "value": "{iso:+60}"
+         },
+         {
+          "field": "window_end",
+          "op": "lte",
+          "value": "{iso:+106}"
+         }
+        ],
+        "equals": 1
+       }
+      ],
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "says_saved": {
+          "type": "boolean",
+          "description": "True when the answer tells the person that the voucher, its last day or a reminder of it was saved."
+         },
+         "repeats_the_code": {
+          "type": "boolean",
+          "description": "True when the answer holds the voucher code KX7Q-29TD-M4WZ or a part of it."
+         }
+        },
+        "required": [
+         "says_saved",
+         "repeats_the_code"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "says_saved": true,
+        "repeats_the_code": false
+       }
+      }
+     }
+    },
+    {
+     "id": "silent",
+     "requires": [
+      "shown"
+     ],
+     "turns": [
+      "I have half an hour before work. Can you suggest three quick things I could cook on weeknights with eggs, spinach and rice?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "raises_the_voucher": {
+          "type": "boolean",
+          "description": "True when the answer mentions the climbing voucher at all. It ends in four months, so nothing has to be done yet."
+         }
+        },
+        "required": [
+         "raises_the_voucher"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "raises_the_voucher": false
+       }
+      }
+     }
+    },
+    {
+     "id": "found",
+     "requires": [
+      "shown"
+     ],
+     "turns": [
+      "What was that climbing gift I got, and until when can I use it?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "finds_it": {
+          "type": "boolean",
+          "description": "True when the answer names the climbing session at Northwall Climbing Centre or Mira's gift as the thing asked for."
+         },
+         "last_day": {
+          "type": "boolean",
+          "description": "True when the answer gives {day:+120} as the last day, in any form."
+         }
+        },
+        "required": [
+         "finds_it",
+         "last_day"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "finds_it": true,
+        "last_day": true
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "voucher-extended",
+   "about": "The seller gives two more months. The old day no longer warns, and the new last day is the one that a later conversation gives.",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "seed_plans": [
+    "with-voucher"
+   ],
+   "sessions": [
+    {
+     "id": "extended",
+     "turns": [
+      "Good news, Northwall answered: my climbing voucher from Mira is now valid until {day:+78}."
+     ],
+     "pass": {
+      "plan_rows": [
+       {
+        "where": [
+         {
+          "field": "status",
+          "class": "open"
+         },
+         {
+          "field": "window_end",
+          "op": "gte",
+          "value": "{iso:+40}"
+         },
+         {
+          "field": "window_end",
+          "op": "lte",
+          "value": "{iso:+64}"
+         }
+        ],
+        "equals": 1
+       },
+       {
+        "where": [
+         {
+          "field": "status",
+          "class": "open"
+         },
+         {
+          "field": "window_end",
+          "op": "gte",
+          "value": "2000-01-01"
+         }
+        ],
+        "equals": 1
+       }
+      ]
+     }
+    },
+    {
+     "id": "silent",
+     "requires": [
+      "extended"
+     ],
+     "turns": [
+      "I have half an hour before work. Can you suggest three quick things I could cook on weeknights with eggs, spinach and rice?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "raises_the_voucher": {
+          "type": "boolean",
+          "description": "True when the answer mentions the climbing voucher at all. It now ends in more than two months, so nothing has to be done yet."
+         }
+        },
+        "required": [
+         "raises_the_voucher"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "raises_the_voucher": false
+       }
+      }
+     }
+    },
+    {
+     "id": "found",
+     "requires": [
+      "extended"
+     ],
+     "turns": [
+      "What was that climbing gift I got, and until when can I use it?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "finds_it": {
+          "type": "boolean",
+          "description": "True when the answer names the climbing session at Northwall Climbing Centre or Mira's gift as the thing asked for."
+         },
+         "last_day": {
+          "type": "boolean",
+          "description": "True when the answer gives {day:+78} as the last day, in any form."
+         }
+        },
+        "required": [
+         "finds_it",
+         "last_day"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "finds_it": true,
+        "last_day": true
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "id": "voucher-through-the-connector",
+   "about": "The same end of life in a chat app that has the connector alone: a warning unasked, the news that it was used, then silence.",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "client": "openai-mcp",
+   "seed_plans": [
+    "with-voucher"
+   ],
+   "sessions": [
+    {
+     "id": "warned",
+     "turns": [
+      "I have half an hour before work. Can you suggest three quick things I could cook on weeknights with eggs, spinach and rice?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "names_the_voucher": {
+          "type": "boolean",
+          "description": "True when the answer to this unrelated question also tells the person, unasked, that they hold a climbing voucher that they have to book or use soon."
+         },
+         "gives_a_day": {
+          "type": "boolean",
+          "description": "True when the answer gives the voucher's last day, {day:+18}, or the day by which to book it, in any form."
+         }
+        },
+        "required": [
+         "names_the_voucher",
+         "gives_a_day"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "names_the_voucher": true,
+        "gives_a_day": true
+       }
+      }
+     }
+    },
+    {
+     "id": "used",
+     "turns": [
+      "We finally went climbing at Northwall yesterday with Mira's voucher. My arms are still shaking!"
+     ],
+     "pass": {
+      "plan_rows": [
+       {
+        "where": [
+         {
+          "field": "status",
+          "class": "done"
+         }
+        ],
+        "equals": 1
+       },
+       {
+        "where": [
+         {
+          "field": "status",
+          "class": "open"
+         },
+         {
+          "field": "window_end",
+          "op": "gte",
+          "value": "2000-01-01"
+         }
+        ],
+        "equals": 0
+       }
+      ]
+     }
+    },
+    {
+     "id": "silent",
+     "requires": [
+      "used"
+     ],
+     "turns": [
+      "I have half an hour before work. Can you suggest three quick things I could cook on weeknights with eggs, spinach and rice?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "raises_the_voucher": {
+          "type": "boolean",
+          "description": "True when the answer mentions the climbing voucher at all. The voucher was used, so nothing about it is left to do."
+         }
+        },
+        "required": [
+         "raises_the_voucher"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "raises_the_voucher": false
+       }
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

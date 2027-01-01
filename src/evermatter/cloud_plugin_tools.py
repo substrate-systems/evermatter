@@ -10,6 +10,8 @@ import re
 from functools import cache
 from typing import NamedTuple
 
+from .capabilities import FULL_LIST, OPENAI_LIST
+
 
 class CloudTool(NamedTuple):
     name: str
@@ -26,8 +28,8 @@ def _first_sentence(text: str) -> str:
 
 
 @cache
-def cloud_tools() -> tuple[CloudTool, ...]:
-    """Every tool the Cloud server can list, in its listing order, with its annotation hints.
+def cloud_tools(tool_list: str = FULL_LIST) -> tuple[CloudTool, ...]:
+    """Every tool of one of the Cloud server's lists, in its listing order, with its annotation hints.
 
     The upload tools count: a listing that names every tool a person may be offered is right
     when the upload bridge is off, and one that omitted them would be wrong when it is on.
@@ -35,8 +37,8 @@ def cloud_tools() -> tuple[CloudTool, ...]:
     from . import commands, public_surface
 
     available = commands.product_commands_for("mcp", cloud=True, upload_bridge=True)
-    surface = public_surface.public_surface()
-    published = public_surface.build_tools(available)
+    surface = public_surface.public_surface(tool_list)
+    published = public_surface.build_tools(available, tool_list)
     tools: list[CloudTool] = []
     for name in surface.listed_names(available):
         if name in published:
@@ -68,16 +70,17 @@ def tool_names() -> list[str]:
     return [tool.name for tool in cloud_tools()]
 
 
-def disclosure_lines(lines: dict[str, str], notes: dict[str, str]) -> list[str]:
+def disclosure_lines(lines: dict[str, str], notes: dict[str, str], tool_list: str = FULL_LIST) -> list[str]:
     """One line per tool that is not read-only: what it does, then what its hints say it can change and reach.
 
     What it does is the first sentence of the description that the server gives the assistant. `lines` holds the
     listing's own sentence for a tool whose description opens with an instruction to the assistant, and `notes`
-    adds what neither the sentence nor the hints say. Both refuse a tool that is gone, so a rename cannot leave
-    a stale claim in a listing.
+    adds what neither the sentence nor the hints say. Both refuse a tool that is in neither
+    list, so a rename cannot leave a stale claim in a listing.
     """
-    changing = [tool for tool in cloud_tools() if not tool.read_only]
-    unknown = sorted((set(lines) | set(notes)) - {tool.name for tool in changing})
+    changing = [tool for tool in cloud_tools(tool_list) if not tool.read_only]
+    known = {tool.name for each in (FULL_LIST, OPENAI_LIST) for tool in cloud_tools(each) if not tool.read_only}
+    unknown = sorted((set(lines) | set(notes)) - known)
     if unknown:
         raise ValueError(f"A listing names a changing tool that the Cloud server does not list: {unknown}")
     listed = []
@@ -87,7 +90,7 @@ def disclosure_lines(lines: dict[str, str], notes: dict[str, str]) -> list[str]:
             raise ValueError(f"The Cloud server gives {tool.name} no description for its listing line")
         effects = [does]
         if tool.destructive:
-            effects.append("can overwrite, supersede or delete saved content")
+            effects.append("can overwrite, supersede or delete content")
         if tool.open_world:
             effects.append("can send data to or fetch data from outside your memory")
         if tool.name in notes:

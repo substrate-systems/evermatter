@@ -10,7 +10,7 @@ use crate::json::J;
 use crate::protocol::{Reason, Record};
 
 use super::super::asked::Asked;
-use super::super::handed::{Cuts, Linked};
+use super::super::handed::{Cuts, Linked, Unread};
 use super::super::parts::{rules, Draft, Part};
 use super::super::Recall;
 use super::agenda::day::Zone;
@@ -90,6 +90,7 @@ pub fn admit(_: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
 impl Part for Records {
     fn attach(&self, recall: &Recall, draft: &mut Draft) -> Result<(), Reason> {
         draft.hold(Cuts(Vec::new()));
+        draft.hold(Unread(self.rules.is_none()));
         let Some((rules, calls)) = &self.rules else { return Ok(()) };
         let reached = reached(draft, &draft.held::<Linked>()?.collections)?;
         if reached.is_empty() {
@@ -115,6 +116,7 @@ impl Part for Records {
         if items.is_empty() {
             return Ok(());
         }
+        draft.hold(Unread(items.iter().any(Item::unavailable)));
         let Rules { most, texts, units, zone, .. } = rules;
         let maker = Maker { most, texts, calls, units, zone, now: self.now };
         let fitted = maker.fit(&items, draft.limit - draft.used)?;

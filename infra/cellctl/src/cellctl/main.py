@@ -490,6 +490,7 @@ def build_cluster_config() -> ClusterConfig:
         store_backup_checks=os.environ.get("CELLCTL_STORE_BACKUP_CHECKS") == "true",
         store_migration_estimates=json.loads(os.environ.get("CELLCTL_STORE_MIGRATION_ESTIMATES", "{}")),
         store_creation_images=tuple(creation_images),
+        store_creation_all_images=os.environ.get("CELLCTL_STORE_CREATION_ALL_IMAGES") == "true",
         store_migration_retry_after=json.loads(os.environ.get("CELLCTL_STORE_MIGRATION_RETRY_AFTER", "{}")),
         store_migration_cell_ids=tuple(store_migration_raw),
         store_migration_fleet_default=store_migration_default,

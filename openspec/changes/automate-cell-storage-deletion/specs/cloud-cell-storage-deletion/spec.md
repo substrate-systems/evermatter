@@ -162,7 +162,7 @@ The media edge SHALL hold a second key on the media bucket with only `listFiles`
 
 ### Requirement: Provider lifecycle rules delete a deleted cell's versions
 
-In the cell-data account's backup bucket and in the media bucket, only the lifecycle rules SHALL delete a deleted cell's `upload` versions. The backup bucket's rule SHALL delete a hidden version after its lock lapses. The media bucket's rule SHALL delete a hidden version after the media grace. This capability SHALL add no key that deletes file versions or creates keys in the founder account, in the cluster or in CI.
+In the cell-data account's backup bucket and in the media bucket, only the lifecycle rules SHALL delete a deleted cell's `upload` versions. The backup bucket's rule SHALL delete a hidden version after its lock lapses. The media bucket's rule SHALL delete a hidden version after the media grace, and after its lock lapses once `lock-cloud-originals-against-deletion` adds one. This capability SHALL add no key that deletes file versions or creates keys in the founder account, in the cluster or in CI.
 
 #### Scenario: The keys that this capability adds are listed
 

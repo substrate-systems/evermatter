@@ -87,7 +87,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
@@ -121,7 +121,7 @@ jobs:
     # covers setup, the base worktree, judging and uploads.
     timeout-minutes: 360
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # The store suites compare against the schema that a tagged release created.
           fetch-depth: 0
@@ -192,7 +192,7 @@ jobs:
         run: bash scripts/ci-store-load-proof.sh seal "$RUNNER_TEMP"/store-load-drill*.json "$RUNNER_TEMP"/store-load-drill*.log
       - name: Upload the report
         if: always() && inputs.report_recipient != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: store-load-drill
           path: |
@@ -204,7 +204,7 @@ jobs:
           retention-days: 7
       - name: Upload the merge base report
         if: always() && inputs.report_recipient != '' && github.ref != 'refs/heads/main'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: store-load-drill-base
           path: |
@@ -221,7 +221,7 @@ jobs:
     # Each of the two drill runs gets 110 minutes; the rest covers setup, the base worktree and uploads.
     timeout-minutes: 240
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - name: Install uv
@@ -280,7 +280,7 @@ jobs:
         run: bash scripts/ci-store-load-proof.sh seal "$RUNNER_TEMP"/records-contention-drill{,-base}.{json,log}
       - name: Upload the report
         if: always() && inputs.report_recipient != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: records-contention-drill
           path: |
@@ -290,7 +290,7 @@ jobs:
           retention-days: 7
       - name: Upload the "before" report
         if: always() && inputs.report_recipient != '' && (github.ref != 'refs/heads/main' || inputs.records_base != '')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: records-contention-drill-base
           path: |
@@ -312,7 +312,7 @@ jobs:
       PYTHONDONTWRITEBYTECODE: "1"
       EVERMATTER_RECORDS_DRILL_REPEATS: ${{ inputs.repeats }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - name: Install uv
@@ -369,7 +369,7 @@ jobs:
           "$RUNNER_TEMP"/store-records-class-*.json "$RUNNER_TEMP"/store-records-drill*.log
       - name: Upload the Records reports
         if: always() && inputs.report_recipient != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: store-records-drill
           path: |
@@ -386,7 +386,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - name: Install uv
@@ -416,7 +416,7 @@ jobs:
         run: bash scripts/ci-store-load-proof.sh seal "$RUNNER_TEMP"/served-write-load.{json,log}
       - name: Upload the served save report
         if: always() && inputs.report_recipient != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: served-write-load
           path: |
@@ -431,7 +431,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 270
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3

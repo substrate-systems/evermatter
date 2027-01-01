@@ -8,16 +8,18 @@ hidden files, so a reply, a count or a call that differs between the two is a si
 from __future__ import annotations
 
 import difflib
+import functools
 import json
 import os
 import re
 import shutil
 import uuid
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 import test_adoption_series as series
-from _vault_backend import backend_writer
+from _vault_backend import backend_writer, delete_page, page_bytes, write_page
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
 from test_app_export_import import _private_journal_folder as _private_journal_folder
@@ -31,6 +33,7 @@ from evermatter import (
     export_expansion,
     import_stage,
     import_windows,
+    layout,
     lexstore,
     request_budget,
 )
@@ -42,6 +45,7 @@ from evermatter.governance.principal import (
     request_scope,
 )
 from evermatter.vault_store import mode, projector
+from evermatter.vault_store import read as store_read
 
 pytestmark = pytest.mark.timeout(900)
 IMPORT_ID = "3f0e7c1a-6f0b-4f0e-9a57-0c7a51c0de01"
@@ -89,8 +93,10 @@ def _steady_twins(monkeypatch: pytest.MonkeyPatch, granted_writer: None) -> None
     """The same import ID for each stage, and a call that reads one staged file or one item of an export, as a long import does.
 
     A catalogue that a rebuild holds knows no earlier copy here, so the time of that rebuild adds no line to a reply.
+    No case changes the layout of its vault, so it is read once: each look at it opens the store, and a call takes many.
     """
     monkeypatch.setattr(series, "uuid", _FixedIds)
+    monkeypatch.setattr(layout, "managed_of", functools.cache(layout.managed_of))
     candidates = lexstore.payload_candidates
     monkeypatch.setattr(lexstore, "payload_candidates", lambda root, digest: candidates(root, digest) or ())
     monkeypatch.setattr(adoption_run, "_call_budget", lambda: _SteadyBudget(seconds=1e6))
@@ -153,8 +159,15 @@ def _timeless(value: object) -> object:
     return kept
 
 
+#: What no two imports share: the identity in the name of a page, a run ID, and any other ID or digest. A name that starts with its date is none.
+RANDOM = re.compile(
+    r"(?<= \()[0-9a-f]{16}(?=\))|(?<=%20%28)[0-9a-f]{16}(?=%29)|[a-z]+-\d{8}-[0-9a-f]{8}\b"
+    r"|(?<![\w\-])(?!\d{4}-\d\d-\d\d-)(?=[A-Za-z0-9\-]*\d)[A-Za-z0-9\-]{20,}\b"
+)
+
+
 def _plain(replies: list[dict]) -> list[str]:
-    """The replies without what no two imports share: the times, and the random part of an ID or of a digest."""
+    """The replies without the times and without `RANDOM`. The rest of the name of a page stays, so another name is a difference."""
     names: dict[str, str] = {}
 
     def name(match: re.Match) -> str:
@@ -165,12 +178,28 @@ def _plain(replies: list[dict]) -> list[str]:
     text = re.sub(r"\b[a-z]+-\d{4}-[0-9a-f]{8}\b", "<cursor>", text)
     text = re.sub(r'"([a-z_]*(?:seconds|elapsed|free_bytes))": [\d.]+', r'"\1": 0', text)
     text = re.sub(r'"plan_id": "[0-9a-f]+"', '"plan_id": 0', text)  # it seals random refs of the planned pages
-    return re.sub(r"\b(?=[A-Za-z0-9\-]*\d)[A-Za-z0-9\-]{20,}\b", name, text).splitlines()
+    return RANDOM.sub(name, text).splitlines()
 
 
 def _same(told: list[list[str]]) -> None:
     difference = [line for line in difflib.unified_diff(*told, "with", "without", n=1, lineterm="")]
     assert not difference, "\n".join(difference)[:4000]
+
+
+NAME = "Sources/Imported/2026-12-25-notes-on-the-marmot-plan (0f0f0f0f0f0f0f0f).md"
+
+
+@pytest.mark.parametrize("other, alike", (
+    (NAME.replace("0f", "a1"), True),
+    (NAME.replace("marmot", "beaver"), False),
+    (NAME.replace(" (", "-2 ("), False),
+    (NAME.replace(" (0f0f0f0f0f0f0f0f)", ""), False),
+    (NAME.replace("0f0f0f0f0f0f0f0f", "0f0f0f0f"), False),
+), ids=("another identity", "another title", "a second name", "no identity", "half an identity"))
+def test_the_name_of_a_page_is_compared_but_for_its_random_part(other: str, alike: bool) -> None:
+    """Catches a comparison of two imports that is silent on a page that a hidden file gave another name."""
+    first, second = ([{"path": name, "source_ref": f"evermatter://source/{quote(name)}"}] for name in (NAME, other))
+    assert (_plain(first) == _plain(second)) is alike
 
 
 def _pages(vault: Path) -> dict[str, str]:
@@ -213,6 +242,8 @@ def test_an_import_with_hidden_files_reads_as_the_import_without_them(way: str, 
         calls.append(len(replies))
         told.append(_plain([*replies, *_reads(vault, GUEST, replies[-1]["run_id"])]))
         filed.append(_pages(vault))
+        names = [RANDOM.sub("", path) for path in source_pages(vault)]
+        assert len(set(names)) == len(names), "two pages differ only in their random part, so it decides which comes first"
         if not absent:
             assert set(HIDDEN[hidden][0]) <= _left(vault), "a hidden file left the stage"
 
@@ -497,6 +528,26 @@ def test_a_filed_file_whose_page_has_moved_stays_in_the_import_only_while_no_pag
     assert "birch" in told and ("alder" in told) is (way == "none")
 
 
+@pytest.mark.parametrize("ruled", (True, False), ids=("rules", "no rules"))
+def test_a_filed_file_whose_page_was_removed_by_hand_stays_in_the_import_only_while_no_page_can_be_hidden(
+    ruled: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, (first, _second) = _two_filed_runs(tmp_path, monkeypatch)
+    if not ruled:
+        shutil.rmtree(vault / KB / "_Governance")
+    _reset()
+    (page,) = [path for path in source_pages(vault) if "alder" in path]
+    assert "alder" in json.dumps(_studio(vault, READER, "status", run_id=first, view="full"))
+    (vault / page).unlink()
+    _reset()
+    told = json.dumps(_studio(vault, READER, "status", run_id=first, view="full"))
+    # A store holds the page until it takes in the removal, and the guest may read it for as long.
+    still_held = store_read.holds_file(vault, page)
+    assert "birch" in told and ("alder" in told) is (still_held or not ruled)
+    assert ("__error__" not in _call(vault, READER, "read_memory", path=page)) is still_held
+    assert "alder" in json.dumps(_studio(vault, OWNER, "status", run_id=first, view="full"))
+
+
 def test_a_guest_hears_of_no_import_whose_whole_stage_is_hidden(tmp_path: Path) -> None:
     vault = _materialize(tmp_path / "vault", {}, "external", "_Imports/**")
     assert stage_takeout(vault, dict(MEMBERS)) == IMPORT_ID
@@ -531,3 +582,69 @@ def test_an_owner_of_a_vault_without_rules_reads_with_no_view(tmp_path: Path) ->
     with library_scope():
         assert import_stage.caller_view(vault) is None and import_stage.hidden_members(vault, IMPORT_ID) is None
         assert import_stage.hidden_from_caller(vault) is None
+
+
+def _before_projection(vault: Path, action: str, **arguments: object) -> dict:
+    """One call of the owner's, as `_studio` makes it, but the pages that it commits to a store become no files."""
+    reply = _call(vault, OWNER, "adoption_studio", action=action, response_detail="full", **arguments)
+    assert "__error__" not in reply, reply
+    return reply
+
+
+def _run_of(vault: Path, run_id: str) -> dict:
+    """The whole run; a reply over the dispatcher is a short form without its plan and its residual."""
+    with library_scope():
+        return adoption_run.status(vault, run_id=run_id)
+
+
+def test_an_import_ends_with_nothing_left_out_before_its_pages_are_files(vault_backend: str, tmp_path: Path) -> None:
+    """Catches a `finish` that looks for a filed page on the disk only: a store writes the page there later, so every text read as left out."""
+    vault = _materialize(tmp_path / "vault", {}, "external", "Notes/Nowhere/**")
+    members = {"box/alder.md": b"# Alder\n\nWords of alder.\n", "box/birch.json": b'{"birch": 1}\n', CHAT: MEMBERS[CHAT]}
+    assert stage_takeout(vault, members) == IMPORT_ID
+    _reset()
+
+    reply = _before_projection(vault, "file", path=STAGE)
+    while reply.get("continuation"):
+        reply = _before_projection(vault, "file", continuation=reply["continuation"])
+
+    assert reply["filing"] == "done", reply
+    if vault_backend == "store":
+        assert not source_pages(vault), "a page is a file already, so this import does not show the fault"
+    residual = _run_of(vault, reply["run_id"])["finish"]["residual"]
+    assert residual["by_reason"] == {} and not _left(vault), residual
+
+
+def test_finish_keeps_a_staged_text_that_its_committed_page_does_not_hold(vault_backend: str, tmp_path: Path) -> None:
+    """Catches a staged copy that is removed for what a file says, while the page that the vault serves holds other text or is gone."""
+    vault = _materialize(tmp_path / "vault", {}, "external", "Notes/Nowhere/**")
+    members = {f"box/{name}.md": f"# {name}\n\nWords of {name}.\n".encode() for name in ("alder", "birch", "cedar")}
+    assert stage_takeout(vault, members) == IMPORT_ID
+    _reset()
+    run_id = _studio(vault, OWNER, "start", path=STAGE)["run_id"]
+    _studio(vault, OWNER, "select", run_id=run_id, include=[STAGE])
+    planned = _studio(vault, OWNER, "plan", run_id=run_id)
+    assert "__error__" not in planned, planned
+    applied = _studio(vault, OWNER, "apply", run_id=run_id, plan_id=_run_of(vault, run_id)["plan"]["plan_id"])
+    while applied.get("continuation"):
+        applied = _studio(vault, OWNER, "apply", run_id=run_id, continuation=applied["continuation"])
+    assert _run_of(vault, run_id)["phase"] == "applied", applied
+    pages = {name: next(path for path in source_pages(vault) if name in path) for name in ("alder", "birch", "cedar")}
+    edited = page_bytes(vault, pages["alder"]).replace(b"Words of alder", b"Other words")
+    if vault_backend == "store":
+        write_page(vault, pages["alder"], edited)
+        assert b"Words of alder" in (vault / pages["alder"]).read_bytes(), "the file already follows the store"
+    else:
+        (vault / pages["alder"]).write_bytes(edited)
+    delete_page(vault, pages["birch"])
+    _reset()
+
+    reply = _before_projection(vault, "finish", run_id=run_id)
+    while reply.get("continuation"):
+        reply = _before_projection(vault, "finish", run_id=run_id, continuation=reply["continuation"])
+
+    kept = {name: members[name] for name in ("box/alder.md", "box/birch.md")}
+    ended = _run_of(vault, run_id)
+    assert ended["phase"] == "done" and _left(vault) == set(kept), reply
+    assert {name: (vault / STAGE / name).read_bytes() for name in kept} == kept
+    assert ended["finish"]["residual"]["by_reason"] == {"source_differs": {"files": 2, "bytes": sum(map(len, kept.values()))}}

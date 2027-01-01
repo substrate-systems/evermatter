@@ -229,6 +229,66 @@ def test_a_hold_that_an_earlier_release_recorded_for_empty_stages_lifts_at_the_n
     assert schema.META_REPLICA_PUBLICATION_HELD not in _metadata(writer)
 
 
+#: Fills a stage as a publication does and dies in the middle, once some pages have left SQLite's small cache.
+_KILLED_COPY = """
+import os, signal, sqlite3, sys
+from evermatter.collection_store import snapshot
+
+source, stage = sys.argv[1:]
+destination = sqlite3.connect(f"file:{stage}?mode=rw", uri=True, isolation_level=None)
+destination.execute("PRAGMA main.journal_mode=MEMORY")
+destination.execute("PRAGMA main.cache_size=5")
+
+def check():
+    if os.path.getsize(stage) > 8192:
+        os.kill(os.getpid(), signal.SIGKILL)
+
+snapshot._collection_fill(source)(destination, check, check)
+"""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires a POSIX kill")
+def test_copies_that_a_kill_left_half_written_go_at_the_next_attempt(store):
+    """Defect: a process killed while it copied the store left its half copy in the vault. Nothing proves such a
+    stage, so it stayed for good, and a second one stopped the vault's copy from following the store."""
+    root, writer = store
+    assert _publish(root, writer).status == "published"
+    collections = replica.replica_path(root).parent
+    killed = [collections / f"{replica.WORKSPACE_PREFIX}{letter * 32}" for letter in "ab"]
+    for workspace in killed:
+        workspace.mkdir()
+        stage = workspace / f"{snapshot._PREFIX}{workspace.name[-32:]}.sqlite"
+        stage.touch()
+        died = subprocess.run(
+            [sys.executable, "-c", _KILLED_COPY, str(connection.store_path(root)), str(stage)],
+            capture_output=True, text=True, timeout=60)
+        assert died.returncode == -9, died.stderr
+        assert stage.stat().st_size > 8192 and [entry.name for entry in workspace.iterdir()] == [stage.name]
+    expected = _commit(writer)
+
+    resumed = _publish(root, writer)
+
+    assert (resumed.status, resumed.commit_seq, resumed.head_hash) == ("published", *expected)
+    assert not any(workspace.exists() for workspace in killed)
+    assert schema.META_REPLICA_PUBLICATION_HELD not in _metadata(writer)
+
+
+def test_a_stage_with_one_byte_in_its_first_page_stays(store):
+    """Only a wholly blank first page shows that no store was ever finished in the file."""
+    root, writer = store
+    assert _publish(root, writer).status == "published"
+    workspace = replica.replica_path(root).parent / f"{replica.WORKSPACE_PREFIX}{'a' * 32}"
+    workspace.mkdir()
+    stage = workspace / f"{snapshot._PREFIX}{'a' * 32}.sqlite"
+    content = b"\0" * 4095 + b"!" + b"\0" * 4096
+    stage.write_bytes(content)
+    _commit(writer)
+
+    assert _publish(root, writer).status == "published"
+
+    assert stage.read_bytes() == content
+
+
 def test_an_empty_stage_beside_its_journal_and_a_stage_with_bytes_still_hold_publication(store):
     """A rollback journal can restore a stage's pages, and a stage with bytes may be a store copy that no
     content proves: removing either could lose the only copy of what it holds."""
@@ -616,6 +676,111 @@ def test_displacement_crash_with_missing_stage_restores_predecessor_then_flushes
     result = _publish(root, writer)
     assert result.status == "published"
     assert (result.commit_seq, result.head_hash) == expected
+
+
+def _killed_at(root, writer, monkeypatch, leaf_part, *, after):
+    """A second publication whose process dies before or after it renames the leaf holding ``leaf_part``."""
+    assert _publish(root, writer).status == "published"
+    expected = _commit(writer)
+    filesystem_type = _filesystem_type(root)
+    original = filesystem_type.rename
+
+    def interrupted(filesystem, source, parent, leaf, **kwargs):
+        if leaf_part in leaf and not after:
+            raise SystemExit("killed before the rename")
+        result = original(filesystem, source, parent, leaf, **kwargs)
+        if leaf_part in leaf:
+            raise SystemExit("killed after the rename")
+        return result
+
+    with monkeypatch.context() as injection:
+        injection.setattr(filesystem_type, "rename", interrupted)
+        with pytest.raises(SystemExit):
+            _publish(root, writer)
+    pending = json.loads(_metadata(writer)[schema.META_PENDING_REPLICA_PUBLICATION])
+    assert pending["phase"] == "ready"
+    return expected, pending
+
+
+def _restore_from_a_copy(root):
+    """Put a copy of the vault and its state back at the same paths, as a restore does: every inode is new."""
+    for held in (root, connection.store_path(root).parent):
+        taken = held.with_name(held.name + ".taken")
+        held.rename(taken)
+        shutil.copytree(taken, held, symlinks=True)
+
+
+@pytest.mark.parametrize(("leaf_part", "after"), [
+    ("replica-aside", False), ("replica-aside", True), (connection.STORE_FILENAME, True)])
+def test_a_copy_taken_during_a_publication_publishes_again_after_it_is_restored(
+        store, monkeypatch, leaf_part, after):
+    """Defect: the intent named the workspace by its inode, so each start of a restored cell refused."""
+    root, writer = store
+    (sequence, head), pending = _killed_at(root, writer, monkeypatch, leaf_part, after=after)
+    writer.close()
+    _restore_from_a_copy(root)
+
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as restored:
+        result = _publish(root, restored)
+        assert (result.status, result.commit_seq, result.head_hash) == ("published", sequence, head), result
+        kept = _metadata(restored)
+    assert schema.META_REPLICA_DIVERGENCE not in kept and schema.META_PENDING_REPLICA_PUBLICATION not in kept
+    target = replica.replica_path(root)
+    assert not (target.parent / pending["workspace_leaf"]).exists()
+    with closing(connection.open_reader(target)) as reader:
+        assert reader.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+
+
+def test_a_scan_beside_a_restored_publication_does_not_call_its_replica_lost(store, monkeypatch):
+    """Defect: while a scan excludes name changes, the set-aside replica of a restored copy counted as gone, and the
+    store recorded a divergence that only its owner can clear."""
+    from evermatter.writer_lease import active_manager
+
+    root, writer = store
+    (sequence, _), _ = _killed_at(root, writer, monkeypatch, "replica-aside", after=True)
+    writer.close()
+    _restore_from_a_copy(root)
+    held, release = threading.Event(), threading.Event()
+
+    def inventory_scan():
+        with active_manager().reserved_identity_guard(
+                root, domains={reserved_paths.REPLICA_DESCRIPTOR_ID}, exclusive=True):
+            held.set()
+            release.wait(20)
+
+    @contextmanager
+    def step(_patience, _cancelled):
+        yield restored, lambda: True
+
+    scanner = threading.Thread(target=inventory_scan)
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as restored:
+        scanner.start()
+        try:
+            assert held.wait(5)
+            settled = replica.publish_replica_concurrently(
+                root, step=step, deadline=time.monotonic() + 10, stage_new=False)
+            assert settled.status == "retry_pending", settled
+            assert schema.META_REPLICA_DIVERGENCE not in _metadata(restored)
+        finally:
+            release.set()
+            scanner.join(10)
+        result = _publish(root, restored)
+        assert (result.status, result.commit_seq) == ("published", sequence), result
+
+
+def test_a_restored_publication_whose_stage_holds_other_bytes_is_not_installed(store, monkeypatch):
+    """The content proves a restored stage; the inode no longer does."""
+    root, writer = store
+    _, pending = _killed_at(root, writer, monkeypatch, "replica-aside", after=False)
+    writer.close()
+    _restore_from_a_copy(root)
+    target = replica.replica_path(root)
+    published = target.read_bytes()
+    (target.parent / pending["workspace_leaf"] / pending["stage_leaf"]).write_bytes(b"other bytes")
+
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as restored:
+        assert _publish(root, restored).status == "diverged"
+    assert target.read_bytes() == published
 
 
 @pytest.mark.parametrize("read_only", [False, pytest.param(True, marks=pytest.mark.skipif(
@@ -1109,6 +1274,17 @@ def test_callback_refusal_and_wrong_vault_binding_have_no_publication_effect(sto
     with pytest.raises(connection.CollectionStoreError, match="COLLECTION_STORE_VAULT_MISMATCH"):
         _publish(other, writer)
     assert not replica.replica_path(other).parent.exists()
+
+
+def test_a_store_that_another_program_holds_is_published_later(store):
+    root, writer = store
+    path = connection.store_path(root)
+    writer.connection.execute("PRAGMA busy_timeout=0")
+    with closing(sqlite3.connect(path, isolation_level=None)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        assert _publish(root, writer).status == "retry_pending"
+        other.execute("ROLLBACK")
+    assert _publish(root, writer).status == "published"
 
 
 def test_missing_knowledge_base_is_retryable_without_bootstrapping(store):
@@ -1798,3 +1974,25 @@ def test_adopt_local_preserves_a_replaced_replica_workspace(store, monkeypatch):
 
     assert "different identity" in result
     assert replacement.read_bytes() == b"foreign file with the same name"
+
+
+def test_adopt_local_keeps_a_copied_workspace_with_verified_stage_and_predecessor(store, monkeypatch):
+    root, writer = store
+    _, pending = _killed_at(root, writer, monkeypatch, "replica-aside", after=True)
+    raw = _metadata(writer)[schema.META_PENDING_REPLICA_PUBLICATION]
+    predecessor = _metadata(writer)[schema.META_LAST_PUBLISHED_REPLICA_SHA256]
+    workspace = replica.replica_path(root).parent / pending["workspace_leaf"]
+    original = workspace.rename(workspace.with_name("original-workspace"))
+    shutil.copytree(original, workspace)
+    assert workspace.stat().st_ino != original.stat().st_ino
+    files = {path.name: path.read_bytes() for path in workspace.iterdir()}
+    assert {hashlib.sha256(data).hexdigest() for data in files.values()} == {pending["sha256"], predecessor}
+    with writer.transaction() as conn:
+        conn.execute("DELETE FROM store_meta WHERE key=?", (schema.META_PENDING_REPLICA_PUBLICATION,))
+
+    result = replica.discard_abandoned_publication(
+        root, writer, raw, predecessor=predecessor, authority_check=lambda: True, deadline=time.monotonic() + 10,
+    )
+
+    assert "files match the recorded digests" in result
+    assert {path.name: path.read_bytes() for path in workspace.iterdir()} == files

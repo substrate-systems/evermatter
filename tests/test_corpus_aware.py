@@ -15,9 +15,12 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_vault_store_migration import migrate_apply
+from test_vault_store_migration import vault as suggestion_vault  # noqa: F401
 
 from evermatter import add as add_module
-from evermatter import corpus_aware, embeddings
+from evermatter import corpus_aware, embeddings, request_budget
 from evermatter import edit as edit_module
 from evermatter import find as find_module
 from evermatter import note as note_module
@@ -151,6 +154,7 @@ def _no_embed_writes(monkeypatch):
     """Run a write's corpus block torch-free: stub the embedding machinery so
     note/add/edit exercise the contradiction WIRING without loading a model."""
     monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setattr(embeddings, "backend_disabled", lambda: None)  # also where no encoder is installed
     monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", lambda *a, **k: {})
     monkeypatch.setattr(corpus_aware, "suggest_related", lambda *a, **k: [])
     monkeypatch.setattr(embeddings, "upsert_after_write", lambda *a, **k: None)
@@ -272,6 +276,72 @@ def test_add_surfaces_overlap_warning(
         vault, source_schema, content="Body.", source_type="correspondence", title="New Capture"
     )
     assert any("overlaps active note" in w for w in res.warnings), res.warnings
+
+
+@pytest.mark.parametrize("cosine", [0.86, 0.97], ids=["overlap", "near-duplicate"])
+def test_a_capture_that_another_writer_committed_gets_the_warnings_of_add(
+    vault, source_schema, _no_embed_writes, monkeypatch, cosine
+) -> None:
+    """``capture_warnings`` looks after the commit, when the page itself may be found too."""
+    folder, type_ = ("Sources/Other", "source") if cosine > 0.9 else ("Notes/Insights", "insight")
+    near = _seed_md(vault, f"{folder}/old-harbor.md", type_=type_)
+    scores = {near: cosine}
+    monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", lambda *_arguments, **_options: scores)
+    monkeypatch.setattr(corpus_aware, "_dup_threshold", lambda: 0.92)
+    monkeypatch.setattr(corpus_aware, "_contradiction_floor", lambda: 0.8)
+    draft = {"title": "Harbor capture", "content": "Boats."}
+    result = add_module.add(vault, source_schema, source_type="correspondence", **draft)
+    assert len(result.warnings) == 1, result.warnings
+
+    scores[result.path] = 1.0
+    assert corpus_aware.capture_warnings(vault, self_path=result.path, title="Harbor capture", body="Boats.") == result.warnings
+
+
+@pytest.mark.parametrize("fault", ["cold", "broken", "late", "cut"])
+def test_a_capture_that_could_not_be_compared_says_so(vault, _no_embed_writes, monkeypatch, fault) -> None:
+    """A person who hears nothing takes the text for new."""
+    def scores(*_arguments, **options):
+        if fault == "broken":
+            raise ValueError("an invented fault")
+        if fault == "cut":  # it is no `Exception`, and the Source is stored
+            raise request_budget.ReadBudgetExhausted("an invented stage")
+        return corpus_aware._skip_overlap("embeddings_warming", strict=options["strict"])
+
+    monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", scores)
+    if fault == "late":
+        monkeypatch.setattr("evermatter.request_budget.skipped_at_deadline", lambda _stage: True)
+        monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", lambda *_arguments, **_options: pytest.fail("too late"))
+    said = corpus_aware.capture_warnings(vault, self_path="Sources/Other/boats.md", title="Boats", body="Boats.")
+    assert said == [corpus_aware.CAPTURE_UNCOMPARED]
+
+
+def test_source_file_warnings_during_embedding_warmup(vault, source_schema, monkeypatch) -> None:
+    from evermatter import client_artifacts, readiness, save_state_files
+
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setattr(embeddings, "backend_disabled", lambda: False)
+    monkeypatch.setattr(embeddings, "upsert_after_write", lambda *a, **k: None)
+    monkeypatch.setattr(readiness, "should_defer", lambda component: component == "embeddings")
+    file = client_artifacts.StagedArtifact("winch", vault / "winch.csv", 8, "a" * 64, "text/csv", "winch.csv")
+    title = "Harbor winch"
+    result = add_module.add(vault, source_schema, title=title, source_type="correspondence",
+                            content=add_module._describe_artifact(file.filename, file.sha256, file.size))
+    row = {"warnings": [], "page": result.path}
+    near, *_ = save_state_files._source_steps(None, vault, title, row, file)
+    near()
+    assert row["warnings"] == result.warnings == []
+
+
+def test_a_process_that_can_never_compare_says_nothing(vault, monkeypatch) -> None:
+    """Without the embeddings extra each save would carry a warning that no one can act on."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.setattr(embeddings, "_MODEL", None)
+    look = lambda: corpus_aware.capture_warnings(  # noqa: E731
+        vault, self_path="Sources/Other/boats.md", title="Boats", body="Boats.")
+    monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
+    assert look() == [corpus_aware.CAPTURE_UNCOMPARED], "the encoder may still come"
+    monkeypatch.setattr(embeddings, "_IMPORT_FAILED", True)
+    assert look() == []
 
 
 def test_add_path_composes_declared_rival_filter(
@@ -811,3 +881,34 @@ def test_service_pack_pairwise_uses_exact_selected_rows_without_corpus_matrix(va
     assert actual[1] == expected[1] == {'a.md', 'b.md'}
     assert actual[0] == pytest.approx(expected[0])
     assert idx.cache_status()['loaded'] is False
+
+
+def test_suggestions_exclude_every_stored_target_even_beyond_the_page_limit(suggestion_vault, monkeypatch):  # noqa: F811
+    from test_vault_store_relationships import SIGNAL, _claim_with_stored_links
+
+    from evermatter import commands
+    from evermatter.cli_ops import OpError
+    from evermatter.collection_store import connection, preview
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance.principal import library_scope
+    from evermatter.vault_store import read
+
+    assert migrate_apply(suggestion_vault) == 0
+    with connection.open_writer(connection.store_path(suggestion_vault), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(suggestion_vault, handle)
+        with preview.offline_owner(suggestion_vault, writer, production=False):
+            _claim_with_stored_links(suggestion_vault, writer, 12)
+    linked = "Knowledge Base/Notes/Observations/Pier 11.md"
+    fresh = "Knowledge Base/Notes/Alpha.md"
+    monkeypatch.setattr(find_module, "find", lambda *_args, **_kwargs: [_hit(linked), _hit(fresh)])
+    with library_scope():
+        suggested = commands.op_suggest_links(suggestion_vault, path=SIGNAL)
+    assert [item["path"] for item in suggested] == [fresh]
+
+    def behind(*_args, **_kwargs):
+        raise OpError(read.DERIVED_BEHIND, "The parser is catching up.", "Wait.")
+
+    monkeypatch.setattr(read, "require_current_parser", behind)
+    with library_scope():
+        suggestions = commands.op_suggest_links(suggestion_vault, path=SIGNAL)
+    assert {item["path"] for item in suggestions} == {linked, fresh}

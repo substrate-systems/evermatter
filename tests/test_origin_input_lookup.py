@@ -190,19 +190,22 @@ def test_a_restricted_caller_keeps_the_unavailable_refusal_for_a_stale_lookup(
     assert refused.value.code == "ORIGIN_INPUT_UNAVAILABLE"
 
 
-def test_a_lookup_that_no_build_can_settle_is_not_a_retryable_refusal(
-    vault: Path, monkeypatch
+@pytest.mark.parametrize("caller", ["a reader", "an owner whom a rule names", "an owner"])
+def test_a_lookup_that_no_build_can_settle_refuses_for_good_whom_a_rule_can_limit(
+    vault: Path, monkeypatch, caller: str
 ) -> None:
-    """Without a live registry a retry cannot change the answer, so the writer is not asked to retry."""
+    """Without a live registry a retry cannot change the answer, so the writer is not asked to retry. A name that nothing
+    can place could stand for a withheld page only where a rule can withhold one from this caller."""
     binding = _seed(vault)
-    _write_source_rule(vault, ceiling=6)
+    _write_source_rule(vault, ceiling=6, audience="owner" if caller == "an owner whom a rule names" else "client-a")
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
     assert working_set_runtime.name_lookup(vault).state == working_set_runtime.LOOKUP_UNAVAILABLE
-    with (
-        request_scope(owner_principal(surface="mcp")),
-        pytest.raises(provenance.OriginError) as refused,
-    ):
-        origin_bindings.resolve_origin_input(vault, binding)
+    with request_scope(READER if caller == "a reader" else owner_principal(surface="mcp")):
+        if caller == "an owner":
+            assert origin_bindings.resolve_origin_input(vault, binding)
+            return
+        with pytest.raises(provenance.OriginError) as refused:
+            origin_bindings.resolve_origin_input(vault, binding)
 
     assert refused.value.code == "ORIGIN_INPUT_UNAVAILABLE"
 

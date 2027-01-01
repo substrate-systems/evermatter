@@ -37,6 +37,7 @@ from evermatter import (
     episode_model,
     episode_recovery,
     memory_refs,
+    mutation_terminal,
     query_data,
     registry_history,
     server,
@@ -335,6 +336,7 @@ def test_a_recap_whose_about_names_no_page_commits_and_names_what_it_skipped(vau
 
     assert result["revision"] == 1
     assert result["about_skipped"] == 2
+    assert mutation_terminal.left_input_out(result)
     assert result["warnings"] == [
         episode_memory.about_refused_warning(("project:harbor", "evermatter://map/topic/harbor"))
     ]

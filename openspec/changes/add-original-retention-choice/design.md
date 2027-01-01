@@ -60,7 +60,7 @@
    - removes the pool object through `original_pool.evict_object`;
    - deletes the original's `media_cache` row and updates the bindings projection.
 
-   On Cloud, it also commits a release row for the stored name, and the version retires through the condemn path. A cell outside `mediaEdge.collectCells` reclaims nothing, and the answer says so.
+   On Cloud, it also commits a release row for the stored name, and the version retires through the condemn path. A cell that does not collect (`mediaEdge.collect` is off) reclaims nothing, and the answer says so.
 8. **Reads.**
    - A read that needs the bytes returns an outcome that leads with the discard and is distinct from `ORIGINAL_UNAVAILABLE`. It gives the date and lists the remaining outputs and replicas. It also says what backups hold, from the backup configuration.
    - A preview read makes the same access checks against the unchanged binding and companion, then serves the held preview without hydration.

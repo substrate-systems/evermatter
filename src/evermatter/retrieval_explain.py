@@ -269,6 +269,12 @@ class RetrievalTrace:
                 evidence["fusion"] = {
                     "rrf_sum": bundle.raw_fused_score_by_path[hit.path]
                 }
+                if (stand_in := bundle.vector_stand_ins.get(hit.path)) is not None:
+                    # The page waits for its vector and has no vector rank; fusion used its word rank there.
+                    evidence["fusion"].update(
+                        vector_stand_in_rank=stand_in,
+                        vector_stand_in_contribution=bundle.lane_weights["vector"] / (bundle.rrf_k + stand_in),
+                    )
             withheld_lanes = bundle.lexical_votes_withheld.get(hit.path)
             if withheld_lanes:
                 from .find_candidates import WITHHELD_REASON

@@ -14,6 +14,7 @@ import secrets
 import tempfile
 import time
 from collections.abc import Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from email.utils import formatdate
 from pathlib import Path
@@ -46,6 +47,7 @@ from . import (
     local_ingress,
     media_capacity,
     media_store,
+    media_types,
     multipart_upload,
     originals,
     reserved_paths,
@@ -854,7 +856,7 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
     ticket's hold takes the name that `imports.file` derives from the ticket token. The hold links the verified
     part rather than copying it, so the file stays one copy on disk until a save makes the vault's copy.
     """
-    from . import held_uploads
+    from . import held_uploads, write_intake_kept
 
     target = record["target"]
     bound = upload_handoff.bound_to_save(target)
@@ -877,6 +879,8 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
         raise upload_sessions.CommitFailed(exc.code, exc.reason, retryable=retryable) from exc
     if status is None:
         return handle
+    arrival = upload_sessions.Session(part.parent, record, vault_root) if record.get("arrival") else None
+    token = write_intake_kept.arrival_session.set(arrival)
     try:
         if "save" in target:
             saved = _save_bound_on_arrival(vault_root, handle, target["save"], status,
@@ -887,23 +891,34 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
                                      remember=_remembering(vault_root, status))
     except BaseException:
         # The save may have committed before the break, so its status is unknown, as for a one-shot send.
-        upload_handoff.update_status(vault_root, status, state="unknown", code="UPLOAD_SEND_FAILED")
+        if not arrival:
+            upload_handoff.update_status(vault_root, status, state="unknown", code="UPLOAD_SEND_FAILED")
         raise
+    finally:
+        write_intake_kept.arrival_session.reset(token)
     diagnostics = saved.get("diagnostics") if isinstance(saved, Mapping) else None
     save_reply = saved.get("save") if isinstance(saved, Mapping) else None
     if not isinstance(save_reply, Mapping) and isinstance(diagnostics, Mapping):
         save_reply = diagnostics.get("save")
     # A covered save's kept row is still a retryable save failure: the session parks until its redeem path can finish.
     if (isinstance(save_reply, Mapping) and save_reply.get("state") in ("failed", "kept")
+            and not record.get("kept_as")
             and upload_sessions.retries_itself(str(save_reply.get("code")))):
         if save_reply.get("state") == "kept":
             # A concurrent redeem may have saved. Leave the arrival state open for the parked session's wait.
             current = upload_handoff._status_record(vault_root, status)  # noqa: SLF001 - save the unfiltered receipt
             if recovered := _saved_send_outcome(status, current):
                 return _held_session_recovery(vault_root, target, recovered)
+        if arrival:
+            held_uploads.release_arrival(vault_root, secret)
         raise upload_sessions.CommitFailed(
             str(save_reply["code"]), str(save_reply.get("reason") or "the save could not be preserved yet"),
             retryable=True)
+    if arrival and save_reply and save_reply["state"] == "unknown":
+        record["uncertain"] = True
+        raise upload_sessions.CommitFailed("UPLOAD_STATUS_UNAVAILABLE", upload_handoff.SENT_UNKNOWN, retryable=True)
+    if arrival and save_reply and save_reply["state"] in ("failed", "kept"):
+        return saved  # Publish a manual remedy only after retries have durably ended.
     recovered = _record_send_outcome(vault_root, status, 201, saved)
     return _held_session_recovery(vault_root, target, recovered) if recovered else saved
 
@@ -1194,6 +1209,9 @@ class _HeldFileResponse(FileResponse):
     A client that disconnects stops the stream (task 5.4.12a). uvicorn drops `send` silently after a
     disconnect, so only `receive` reports it, and a stream left running would hold its download slot
     and `local_originals` pin for the rest of the span.
+
+    Starlette 1.11 opens the path itself and passes the open file to the body writers, where an earlier version
+    passes whether to send only the headers. Each writer here ignores that argument and asks `_headers_only`.
     """
 
     def __init__(self, held: reserved_paths.GenericFileCopy, *, media_type: str,
@@ -1203,6 +1221,15 @@ class _HeldFileResponse(FileResponse):
         super().__init__("", headers=headers, media_type=media_type, filename=filename,
                          stat_result=held.source_stat)
         self.held = held
+        self._headers_only = False
+
+    @asynccontextmanager
+    async def _open_file(self):
+        """Give Starlette 1.11 the stat of the held original and no file.
+
+        With a file it would also wait for the client's disconnect itself, beside `__call__` below.
+        """
+        yield None, self.held.source_stat
 
     async def __call__(self, scope, receive, send) -> None:
         """Stream the body until it ends or the client disconnects.
@@ -1211,6 +1238,7 @@ class _HeldFileResponse(FileResponse):
         then releases the handle, the pin and the slot. A read already running in a worker thread finishes first,
         so at most one chunk is read after the disconnect.
         """
+        self._headers_only = scope["method"].upper() == "HEAD"
         failure: Exception | None = None
         async with anyio.create_task_group() as group:
             group.start_soon(_cancel_on_disconnect, receive, group.cancel_scope)
@@ -1235,32 +1263,31 @@ class _HeldFileResponse(FileResponse):
             if done:
                 return
 
-    async def _handle_simple(self, send, send_header_only: bool, send_pathsend: bool) -> None:
+    async def _handle_simple(self, send, *_) -> None:
         await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
-        if send_header_only:
+        if self._headers_only:
             await send({"type": "http.response.body", "body": b"", "more_body": False})
         else:
             await self._send_span(send, 0, self.held.size, more_after=False)
 
-    async def _handle_single_range(self, send, start: int, end: int, file_size: int, send_header_only: bool) -> None:
+    async def _handle_single_range(self, send, start: int, end: int, file_size: int, _) -> None:
         headers = MutableHeaders(raw=list(self.raw_headers))
         headers["content-range"] = f"bytes {start}-{end - 1}/{file_size}"
         headers["content-length"] = str(end - start)
         await send({"type": "http.response.start", "status": 206, "headers": headers.raw})
-        if send_header_only:
+        if self._headers_only:
             await send({"type": "http.response.body", "body": b"", "more_body": False})
         else:
             await self._send_span(send, start, end, more_after=False)
 
-    async def _handle_multiple_ranges(self, send, ranges: list[tuple[int, int]], file_size: int,
-                                      send_header_only: bool) -> None:
+    async def _handle_multiple_ranges(self, send, ranges: list[tuple[int, int]], file_size: int, _) -> None:
         boundary = secrets.token_hex(13)
         content_length, header_for = self.generate_multipart(ranges, boundary, file_size, self.headers["content-type"])
         headers = MutableHeaders(raw=list(self.raw_headers))
         headers["content-type"] = f"multipart/byteranges; boundary={boundary}"
         headers["content-length"] = str(content_length)
         await send({"type": "http.response.start", "status": 206, "headers": headers.raw})
-        if send_header_only:
+        if self._headers_only:
             await send({"type": "http.response.body", "body": b"", "more_body": False})
             return
         for start, end in ranges:
@@ -1514,11 +1541,13 @@ async def _send_excerpt(vault_root: Path, capability: str, found: tuple, scope, 
             artifact_recovery.excerpt_claim(vault_root, capability)
     except media_restore.MediaRestoring as restoring:
         estimate = restoring.estimate_seconds
+        waited = {} if restoring.waited_seconds is None else {"waited_seconds": restoring.waited_seconds}
         response = refusal(503, {
             "code": media_restore.RESTORING_CODE,
             "reason": "the recording is being restored from its media store; open this link again later",
             "estimated_seconds": "unknown" if estimate is None else estimate,
             "estimate_basis": restoring.estimate_basis or "unknown",
+            **waited,
         }, retry_after=_RESTORING_RETRY_SECONDS if estimate is None else estimate)
     except artifact_recovery.RecoveryBusy:
         response = refusal(503, {"code": "EXCERPT_BUSY",
@@ -1663,7 +1692,7 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
     except BaseException:
         # The claim spent the ticket, and the break may come after the save committed: the state is unknown.
         # A terminal status write waits for its lock until it lands, so it runs off the event loop.
-        if bound and name is not None:
+        if bound and name is not None and not ticket.get("admitted"):
             await run_in_threadpool(
                 upload_handoff.update_status, vault_root, name, state="unknown", code="UPLOAD_SEND_FAILED")
         raise
@@ -1674,7 +1703,7 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
                                             refusal_code=body.get("code")))
     title_requested = bool(ticket.get("save", {}).get("arguments", {}).get("title"))
     recovered = None
-    if bound and name is not None and not restored:
+    if bound and name is not None and not restored and not ticket.get("admitted"):
         with principal_module.request_scope(ticket["principal"]):
             if recovered := await run_in_threadpool(
                     _record_send_outcome, vault_root, name, status, body):
@@ -1694,7 +1723,7 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
     if status == 201 and ("save" in ticket or recovered is not None):
         body = await run_in_threadpool(
             _project_saved_receipt, vault_root, ticket["principal"], body, title_requested=title_requested,
-            recheck=recovered is not None,
+            recheck=recovered is not None or bool(ticket.get("admitted")),
         )
     if status == 201 and "save" in ticket:
         body = _saved_answer(body)
@@ -1732,7 +1761,26 @@ def _saved_answer(body: Mapping[str, Any]) -> dict:
     if isinstance(receipt, Mapping) and reused_copy(receipt):
         # Only a reuse is told apart: its page is an earlier save's. The sender reads these flat fields alone.
         kept["state"] = upload_sessions.STATE_ALREADY_SAVED
-    return {"outcome": body.get("outcome"), "diagnostics": {"status": diagnostics.get("status"), **kept}}
+    then = _picture_step(kept.get("page"))
+    return {"outcome": body.get("outcome"), **({"next": [then]} if then else {}),
+            "diagnostics": {"status": diagnostics.get("status"), **kept}}
+
+
+def _picture_step(page: object) -> dict[str, str] | None:
+    """What follows a kept picture: its meaning, on the pages of the people and work it concerns.
+
+    A send takes several calls, and an agent then forgets the second half of the task, so the answer names it.
+    """
+    if not isinstance(page, str) or media_types.media_type_for(page.removesuffix(".md")) != "image":
+        return None
+    name = page.removesuffix(".md")
+    # A file's name can come from a stranger. One that closes the link or starts a line would speak as this step.
+    link = f"[[{name}]]" if name.isprintable() and not set(name) & set("[]|#^") else "a link to this answer's page"
+    return {"step": "meaning", "text": (
+        "The picture is kept. Unless you saved what it says, do so now, as capture allows, on the page of each person "
+        "the user knows and each piece of work it concerns: a handle or number, a date, a decision, a promise, and "
+        f"why the user showed it. Put {link} into that text. Skip a passing joke, a stranger "
+        "and what a page already says with this link.")}
 
 
 def _receipt_header(body: Mapping[str, Any]) -> str:
@@ -1788,6 +1836,8 @@ def _bound_verdict(save: object) -> str:
     state = save.get("state") if isinstance(save, Mapping) else "committed"
     if state == "committed":
         return upload_sessions.STATE_SAVED
+    if state == "waiting":
+        return state
     if state == "kept":
         return upload_sessions.STATE_KEPT
     if state == "unknown":
@@ -1946,9 +1996,12 @@ async def _hold_ticket_upload(
                         _save_on_arrival, vault_root, held, ticket["destination"], key=_arrival_key(ticket_key),
                         remember=_remembering(vault_root, name))), False, {}
                 if save_bound:
-                    return 201, await run_in_threadpool(functools.partial(
-                        _save_bound_on_arrival, vault_root, held, ticket["save"], name,
-                        ticket_key=ticket_key)), False, {}
+                    saved = await run_in_threadpool(
+                        upload_sessions.admit_arrival, vault_root, held, ticket, _admitted_committer(vault_root))
+                    if saved is None:
+                        saved = await run_in_threadpool(functools.partial(
+                            _save_bound_on_arrival, vault_root, held, ticket["save"], name, ticket_key=ticket_key))
+                    return 201, saved, False, {}
         return 201, held, False, {}
     except (MultiPartException, HTTPException, ClientDisconnect):
         if cut:
@@ -2290,20 +2343,20 @@ def _arrival_key(ticket_key: str) -> str:
 
 def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str, *, ticket_key: str) -> dict:
     """Run the save a bound ticket carries on its just-held file; the reply leads with one plain sentence."""
-    from . import held_uploads
+    from . import held_uploads, write_intake_kept
     from .client_artifacts import reused_copy
 
+    admitted = write_intake_kept.arrival_session.get() is not None
     key, remember = _arrival_key(ticket_key), _remembering(vault_root, name)
     if save["command"] == "preserve_artifacts":
         row = _save_on_arrival(vault_root, held, save["arguments"], key=key, remember=remember)
     else:
         row = _save_source_on_arrival(vault_root, held, save["arguments"], key=key, remember=remember)
     refusal = row.get("save")
-    if refusal is not None and refusal.get("state") in ("failed", "unknown") and row.get("file"):
-        if (found := upload_handoff.reused_save(vault_root, name)) is not None:
-            # The save found the file already saved and spent the hold; only its reply was lost.
+    if refusal is not None and (admitted or refusal.get("state") in ("failed", "unknown") and row.get("file")):
+        if (found := upload_handoff.recovered_save(vault_root, name, committed=admitted)) is not None:
             row, refusal = found, None
-        elif refusal["state"] == "failed" and held_uploads.live(vault_root, row["file"]["download_url"]) is None:
+        elif not admitted and refusal["state"] == "failed" and held_uploads.live(vault_root, row["file"]["download_url"]) is None:
             # A save that wrote nothing leaves its hold; a spent hold means the file went where no reply says.
             refusal = {**refusal, "state": "unknown"}
     if refusal is None and reused_copy(row):
@@ -2886,7 +2939,8 @@ async def _serve_session_create(
         session, secret = await run_in_threadpool(
             upload_sessions.create,
             vault_root,
-            binding=ticket["binding"] if ticket is not None else credential_binding(request),
+            binding=ticket["binding"] if ticket is not None else await cf_access.in_thread(
+                request.headers, credential_binding, request),
             length=declared,
             sha256=sha256,
             target=target,
@@ -3170,7 +3224,7 @@ def register_transfer_routes(
                         return lane
         return "evidence"
 
-    def _authorized(request: Request, *, scope: str = "upload", recheck: bool = False) -> bool:
+    async def _authorized(request: Request, *, scope: str = "upload", recheck: bool = False) -> bool:
         # A `recheck` repeats a check this request already passed, so it notes the owner's credential only once.
         if scope == "upload" and local_ingress.current_grant() is not None:
             # Local ingress: the gate in front of this route verified this
@@ -3198,9 +3252,14 @@ def register_transfer_routes(
                 ):
                     return True
         # A download changes nothing and is also opened from a link on another page.
-        if config.cf_jwks is not None and (scope == "download" or not cf_access.from_another_site(request.headers)):
-            if cf_access.verify(
-                request.headers.get("cf-access-jwt-assertion"),
+        assertion = request.headers.get(cf_access.ASSERTION_HEADER)
+        if config.cf_jwks is not None and assertion and (
+            scope == "download" or not cf_access.from_another_site(request.headers)
+        ):
+            if await cf_access.in_thread(
+                request.headers,
+                cf_access.verify,
+                assertion,
                 jwks_client=config.cf_jwks,
                 team_domain=config.cf_team,
                 audience=config.cf_aud,
@@ -3233,7 +3292,7 @@ def register_transfer_routes(
                 },
                 status_code=503,
             )
-        if not _authorized(request):
+        if not await _authorized(request):
             return JSONResponse(
                 {"code": "UNAUTHORIZED", "reason": "missing or invalid upload credential"},
                 status_code=401,
@@ -3491,7 +3550,7 @@ def register_transfer_routes(
         if not delegated:
             if not config.enabled and local_ingress.current_grant() is None:
                 return _tus_refusal("UPLOAD_DISABLED", "uploads are off", 503)
-            if not _authorized(request):
+            if not await _authorized(request):
                 return _tus_refusal("UNAUTHORIZED", "missing or invalid upload credential", 401)
         # A ticket is refused before its claim, so a read-only window leaves it usable.
         if (read_only := _read_only_answer(vault_root, verified=not delegated)) is not None:
@@ -3588,12 +3647,12 @@ out.textContent=r.status+' '+await r.text();}}catch(err){{out.textContent='Error
                 },
                 status_code=503,
             )
-        if not _authorized(request, scope="download"):
+        if not await _authorized(request, scope="download"):
             return JSONResponse(
                 {"code": "UNAUTHORIZED", "reason": "missing or invalid download credential"},
                 status_code=401,
             )
-        who = download_principal(request, config)
+        who = await cf_access.in_thread(request.headers, download_principal, request, config)
         if not await auth_sessions.origin_session_active(who):
             return JSONResponse(
                 {"code": "UNAUTHORIZED", "reason": "missing or invalid download credential"},
@@ -3654,7 +3713,7 @@ out.textContent=r.status+' '+await r.text();}}catch(err){{out.textContent='Error
                     notice = await run_in_threadpool(
                         artifact_recovery.restore_notice, vault_root, held, who, expected=error.snapshot,
                     ) if active and held is not None else None
-                    if not active or not _authorized(request, scope="download", recheck=True):
+                    if not active or not await _authorized(request, scope="download", recheck=True):
                         return JSONResponse({"code": "UNAUTHORIZED", "reason": "missing or invalid download credential"},
                                             status_code=401)
                     if notice is None:
@@ -3665,7 +3724,7 @@ out.textContent=r.status+' '+await r.text();}}catch(err){{out.textContent='Error
                     status_code=503,
                 )
             # The credential is checked again after the awaits, as the restore branch does: it can expire mid-request.
-            if not await auth_sessions.origin_session_active(who) or not _authorized(
+            if not await auth_sessions.origin_session_active(who) or not await _authorized(
                 request, scope="download", recheck=True,
             ):
                 return JSONResponse(

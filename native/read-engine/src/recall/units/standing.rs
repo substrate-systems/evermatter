@@ -89,7 +89,8 @@ impl Part for Rules {
         ranked(&mut units, &said, &page_dates, false, &recall.language)?;
         let filled = fill(&units, self.room, |unit| {
             let line = unit.line;
-            let shares = !recall.language.content_stems(&line.text)?.is_disjoint(&said);
+            // The rule's own sentence: its tags and its context are served with it and are not what it says.
+            let shares = !recall.language.content_stems(&line.sentence)?.is_disjoint(&said);
             let page = leads.get(line.path.as_str()).copied().unwrap_or_default();
             let mut item = vec![("text", J::str(&line.text))];
             if !line.date.is_empty() {

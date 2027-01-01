@@ -72,9 +72,9 @@ A summary SHALL be the first sentence of the description or manifest body, cut a
 
 ### Requirement: The catalogue is session context with vault-owned bounds
 
-The catalogue SHALL count against its own bound, `skills_max_chars`, and SHALL NOT reduce the response's `max_chars`.
+The catalogue SHALL count against its own bound, `skills_max_chars`, not the response's `max_chars`.
 `skills_max_chars` and `skill_summary_max_chars` SHALL be vault-owned `budgets`, defaults 8000 and 200, whole numbers in 0..8000 and 40..1000.
-State SHALL be `ready` with items, `empty` without, `unchanged` when the caller holds the generation, `behind` when a propagation signal marks the rows, `unavailable` when compilation fails; map, stance and turn context stay available.
+State SHALL be `ready` with items, `empty` without, `unchanged` when the caller holds the generation, `behind` when a propagation signal marks the rows or time ran out, `unavailable` when compilation fails; map, stance and turn context stay available.
 
 #### Scenario: A vault sets its own catalogue bounds
 
@@ -589,3 +589,22 @@ Without room for the catalogue, a default connector reply SHALL drop the general
 
 - **WHEN** no listed or named item fits the turn
 - **THEN** the block holds the count and the two calls
+
+### Requirement: A listing that the deadline cut says so
+
+When the request deadline passed before each skill and collection was decided, `skills.state` SHALL be `behind`, with a note that time ran out and items may be missing. The block SHALL NOT be `unchanged` and its generation SHALL NOT be held. The note SHALL give no count, and a refusal that only the deadline caused SHALL NOT be kept for a later request.
+
+#### Scenario: Time runs out in the middle of the listing
+
+- **WHEN** the deadline passes after half of the collections were decided
+- **THEN** the block lists those that were admitted, its state is `behind`, and its note says that items may be missing
+
+#### Scenario: The next request has time
+
+- **WHEN** the same caller recalls again and every item is decided in time
+- **THEN** the block is complete and `ready`
+
+#### Scenario: A caller who may not see every skill
+
+- **WHEN** the deadline cuts the listing of a restricted caller
+- **THEN** the note is the same whether or not a hidden skill exists

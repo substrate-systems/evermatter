@@ -76,7 +76,7 @@ later decision. Write each page through the [agent write loop](writing.md#agent-
   method goes to a how-to page, a parameter comparison to an experiment, and a diagnosed failure to
   a failure note. A one-off with nothing reusable stays unwritten.
 - A **stated intent or commitment** goes to Planning: the user says what they will do, commits to a
-  batch, sequences work or re-prioritises. Follow the posture and update rules in
+  batch, sequences work or re-prioritises, or shows or names a thing that ends on a day. Follow the posture and update rules in
   [Planning and Records](planning-records.md).
 - An **observed outcome or event** goes to Records first: something happened, was produced,
   measured, delivered, approved, published or failed. Use `add_record` on the one compatible
@@ -90,9 +90,25 @@ later decision. Write each page through the [agent write loop](writing.md#agent-
   open question as open, including whether something happened at all. Save settled values (times,
   prices, terms, contacts, limits) in full, never as a pointer to a working file.
 - **What the person says about themselves**: their aims, priorities, the people they know, their
-  belongings and their past. Save it in the turn they say it, even as an aside and whatever the
-  task, at its true strength; this class does not wait for a landing. Save just that statement, not
-  the task detail around it, and put a fact about a known person on that person's entity.
+  belongings and their past. Save it in the turn they say or show it, even as an aside or only in a
+  picture, and whatever the task, at its true strength; this class does not wait for a landing. Save
+  just that statement, not the task detail around it, and put a fact about a known person on that
+  person's entity. How to reach them (a handle, number or address) is such a fact, also when the task
+  only uses it once; names of strangers are not.
+- **What a shared picture means**: a chat client keeps a pasted picture in a temporary folder, so
+  keep its exact bytes in that turn, as a Source or, for proof such as a receipt or label, as
+  Evidence (the next point says what is never kept). Its text is not its meaning. When a later session needs it,
+  also save who is in it, when, why the person showed it, what was decided or promised and what
+  followed, on the pages of the people and the work, with a [[link]] to the kept picture's page in
+  that text. A picture that shows nothing lasting gets no such note.
+- **A picture or file that shows a code.** A gift voucher, a ticket or a booking is kept whole, its code
+  included. In the same turn save what it says: what it is, who gave it, its value, its last day and how to book
+  or use it. Before the picture, add a plan item dated on the day to act by, with the thing, its true last day
+  and who gave it in the title ([Planning and Records](planning-records.md), "A thing that ends"). Repeat the
+  code in a reply only when the person asks for it. Never keep a payment card, password, key, login code or government identity number, or a picture that shows one, also when the person asks: say that OpenAI does not allow it here and that another connected app can keep it.
+  Keep a health record only when the person asks. When a file shows what is never kept, save the facts without the file. Do that
+  before the save: no tool takes a kept file back. When you hold no file to send, save the facts and say that
+  the picture was not kept.
 
 Not a stepping-stone: mid-thought exploration, brainstorm tangents and incidental names. A write
 never mentions what stays unwritten. Capture at the landing, not during the flight. Do not wait to
@@ -126,8 +142,8 @@ Reuse the `episode` key that a hook named or an earlier recap returned; an ident
 nothing. Record only when the user asks or the live `proactive_capture` disposition permits it.
 At `off`, or when the user asked only for a recap, the request authorizes no page edits. A Stop
 hook's check or an `episode_due` block is a reminder, not permission: when nothing durable happened,
-write nothing. When a recap has several durable changes and the service runs episode candidates,
-follow [tools](tools.md#turn-an-episode-into-typed-candidates).
+write nothing. When a recap has several durable changes, save
+each through its own tool as the list above says.
 
 ## Recurring entities
 
@@ -141,17 +157,9 @@ on request.
 1. Resolve exact and alias matches first, and stop on ambiguity.
 2. Hydrate a single match before you consider a duplicate.
 3. Promote only a stable, reusable no-match.
-4. Open the candidate with
-   `inspect_memory(operation="curation.work_item", arguments={"review_ref": "<review ref>"})`.
-   Carry its signal, context, target and registry bindings unchanged into your plan.
-5. For an unknown durable kind, call `manage_memory(operation="schema.save_entity_types", arguments={...})`
-   first, then refresh the candidate. Curation never edits the registry.
-
-After a separately confirmed hydration batch ends with a terminal receipt, open the same
-`review_ref` with the next `hydration_recheck` number. The next batch needs a fresh plan and a fresh
-confirmation. Allow at most eight mutations and eight rechecks per session; the eighth recheck is
-closure-only and leaves the rest for the next session. Stop on a refusal, ambiguity, a changed
-target or registry, a non-terminal outcome, closure or the user's exit.
+4. Read the candidate with `read_review_item`. On the person's yes, add what is stable to the one page it is about with
+   `add_observation` or `edit_note`, or make the page with `create_entity`. Then decide the item.
+5. When no entity type fits, tell the person and leave the item open.
 
 ## Relevant due advice
 
@@ -162,7 +170,7 @@ the user's language. Raise at most one due item per client conversation. A trans
 credential, workspace or process does not start a new conversation, and receiving a candidate is not
 a mention.
 
-1. Read `inspect_memory(operation="review.item_context", arguments={"ref": "<item id>"})`.
+1. Read `read_review_item(review_item="<item id>")`.
 2. To resolve the finding, use one authored writer under its own guards, such as
    `edit_note(note="<page>", action="edit_observation", observation="<unit id>", text="<corrected text>", why="<why>")`. The unit id
    comes from `read_page(part="units")`; a review item id is not a unit id. Resolving the finding
@@ -219,9 +227,8 @@ adding the user's name (or the cue proposal) and a `why`.
   `memory_settings(change={"notices": {"activation-naming": "quiet"}}, why="<why>")`.
 
 If the page changed after the advisory, read it again and decide again. To undo a learned name, edit it out of
-`learned_aliases`. To undo a registry change, read
-`inspect_memory(operation="schema.history", arguments={"subject": "activation-conventions"})` and
-call `manage_memory(operation="schema.restore", arguments={"subject": "activation-conventions", "version": "<version>", "expected_hash": "<hash>", "why": "<why>"})`.
+`learned_aliases`. Another connected app
+can undo a change of the registry.
 
 ## Generated artifact adoption
 
@@ -235,10 +242,10 @@ already persist there and need no adoption.
    or proof-bearing output is Evidence.
 2. Give each hand-over its own key, such as the file name plus a version. A later revision takes a
    new key. Reuse a key only to retry the same bytes.
-3. With a file handle, call `save_source(..., files=[file], options={"adoption": {...}})` or
+3. For a file attached to the chat, call `save_source(..., files=[file], options={"adoption": {...}})` or
    `save_evidence(..., files=[file], options={"adoption": {...}})`. Name the handle you hand over as
    the selected file.
-4. With no handle, follow [tools](tools.md#keep-a-file-that-has-no-file-handle). A prepared handoff is
+4. For another file, follow [tools](tools.md#keep-a-file-that-has-no-file-handle). A prepared handoff is
    non-committing: a token or a description is not a saved artifact.
 
 The service stores the same bytes once and tells you when it already holds them.

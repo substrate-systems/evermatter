@@ -783,7 +783,8 @@ def test_a_search_that_asks_for_no_group_returns_no_group_fields(tmp_path: Path)
         {"$or": [{"unit.dimension": {"$eq": "currency"}}, {"unit.kind": {"$eq": "claim"}}]},
     ):
         reply = _search(vault, filters, deep=True)
-        assert sorted(reply) == ["hits", "pack", "user_summary"], filters
+        # A unit filter search's complete list adds its `total` and `total_exact`, which are not group fields.
+        assert sorted(set(reply) - {"total", "total_exact"}) == ["hits", "pack", "user_summary"], filters
         assert reply["user_summary"] == f"Found {len(reply['hits'])} matches.", filters
         assert "groups" not in reply["pack"], filters
         for hit in reply["hits"]:
@@ -1068,6 +1069,33 @@ def test_restricted_holder_projection_keeps_group_and_pack_membership_for_all_ta
         answers.append(([(hit["unit_ref"], hit.get("display")) for hit in reply["hits"]],
                         reply["dimension_groups"], reply["pack"]["groups"]))
     assert answers[0] == answers[1] == answers[2]
+
+
+def test_a_search_counts_the_group_units_that_the_release_check_leaves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The release check of the whole answer can drop a hit that the search still held when it made its groups."""
+    root = _vault(tmp_path, {
+        "Questions": PAGES["Questions"], "Later": "## Open question\n\nWho signs the launch note?"})
+    asked = {
+        "query": "", "mode": "keyword", "scope": "kb-only", "result_level": "unit", "limit": 20,
+        "filters": {"unit.dimension": {"$eq": "uncertainty"}},
+    }
+    with principal.request_scope(principal.owner_principal(surface="library")):
+        found = commands.op_find(root, **asked)
+    assert found["dimension_groups"][0]["count"] == len(found["hits"]) > 1
+    write_scope(root, paths="Notes/Questions.md")
+    write_rule(root, ceiling=egress.LEVEL_NONE)
+    _reset_caches()
+
+    with principal.request_scope(_external()):
+        own = commands.op_ask_memory(root, **asked)
+        monkeypatch.setattr(commands, "op_find", lambda _root, **_asked: found)
+        reply = egress.postfilter("ask_memory", commands.op_ask_memory(root, **asked), root)
+
+    assert [hit["excerpt"] for hit in reply["hits"]] == ["Who signs the launch note?"]
+    assert reply["user_summary"] == own["user_summary"]
+    assert reply["dimension_groups"] == own["dimension_groups"]
 
 
 def test_plain_holder_prose_survives_restricted_grouped_search(tmp_path: Path) -> None:

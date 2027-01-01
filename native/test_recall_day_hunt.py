@@ -75,13 +75,16 @@ FIELDS = {"label": "{type: string, required: true}", "person": "{type: link}", "
 COMMANDS = {command.name: command for command in commands.PRODUCT_COMMANDS}
 
 
-def ledger(ident: str, title: str, declared: str = "", fields: dict[str, str] = FIELDS) -> str:
+def ledger(ident: str, title: str, declared: str = "", fields: dict[str, str] = FIELDS, inline: bool = False) -> str:
     planning = "title" in fields
+    key = "title" if planning else "label"
+    schema = (f"item_schema: {{natural_key: [{key}], fields: {{{', '.join(f'{name}: {spec}' for name, spec in fields.items())}}}}}\n"
+              if inline else f"item_schema:\n  natural_key: [{key}]\n  fields:\n"
+              + "".join(f"    {name}: {spec}\n" for name, spec in fields.items()))
     return (f"---\ntype: collection\nexomem_id: {ident}\ntitle: {title}\n"
             f"semantic_profile: {'planning' if planning else 'records'}\ncollection_version: 1\nschema_version: 1\n"
             f"lifecycle: active\n{declared}storage:\n  strategy: sqlite\n  source: Items\n  format_version: 1\n"
-            f"item_schema:\n  natural_key: [{'title' if planning else 'label'}]\n  fields:\n"
-            + "".join(f"    {name}: {spec}\n" for name, spec in fields.items()) + "---\n\nAn invented collection.\n")
+            f"{schema}---\n\nAn invented collection.\n")
 
 
 def person(name: str, ident: str, more: str = "", status: str = "active") -> str:
@@ -187,6 +190,8 @@ class Hunt:
             if harness.behind(served) or served.reason == "due_state_behind":
                 await asyncio.sleep(0.3)
                 await asyncio.to_thread(self._follow)
+            elif served.reason == "due_rows_late":  # the door's answer about the days came after its time limit
+                await asyncio.sleep(0.2)
             elif served.status == "served" and harness.unread(packet) - harness.unread(served.reply):
                 await asyncio.sleep(0.3)
             else:
@@ -207,13 +212,13 @@ class Hunt:
             readiness.reset()
 
     def answers(
-        self, declared: str, rows: list[dict], args: dict, fields: dict[str, str] = FIELDS,
+        self, declared: str, rows: list[dict], args: dict, fields: dict[str, str] = FIELDS, inline: bool = False,
     ) -> tuple[dict, dict | None]:
         """Both sides on a vault of one person and the ledger "Tide Log"."""
         found = []
 
         async def scenario() -> None:
-            text = ledger(day.TIDES, "Tide Log", declared, fields)
+            text = ledger(day.TIDES, "Tide Log", declared, fields, inline)
             await asyncio.to_thread(self.ledger, text, "Tide Log", rows, day.TIDES)
             assert (self.counts["collections"], self.counts["rows"]) == (1, len(rows))
             await self.settle({f"{day.PEOPLE}/Mara Quillon.md": person("Mara Quillon", day.MARA)})
@@ -258,6 +263,34 @@ def test_a_table_of_child_rows_is_left_to_python_wherever_its_header_declares_it
     else:
         assert ours is not None, hunt.counts
         assert not (found := harness.difference(python, ours)), found
+
+
+@pytest.mark.parametrize("inline", [False, True], ids=["block", "inline"])
+@pytest.mark.parametrize("role, name, spec, value", [
+    ("measure", "cost.eur", "{type: number}", 7), ("order", "seen.at", "{type: date}", "2030-02-11"),
+    ("state", "phase.now", "{type: string}", "open"), ("show", "part.name", "{type: string}", "hinge"),
+])
+def test_a_sum_over_a_field_below_an_undeclared_one_is_left_to_python(hunt, role, name, spec, value, inline):
+    """Python reads `cost.eur` as a part of the field `cost`. Where nothing declares that one, no reader may see it, and
+    Python says that a field of the sum cannot be read. An engine that looks for the literal name shows a total."""
+    roles = {"field": "person", "measure": "amount", "recent": 2, role: [name] if role == "show" else name}
+    declared = f"claims: {{terms: [owes]}}\nsubject: {json.dumps(roles)}\n"
+    rows = [{"label": "Visit one", "person": f"evermatter://memory/{day.MARA}", "amount": 2, "day": "2030-02-10", name: value}]
+    python, ours = hunt.answers(declared, rows, {"turn": "What does Mara Quillon owe me?"}, FIELDS | {name: spec}, inline)
+    [entry] = python["subject_records"]["entries"]
+    assert role == "show" or entry["state"] == "unavailable", entry
+    assert name not in json.dumps(entry.get("newest", [])), entry
+    assert ours is None and hunt.counts["refused:collection_shape"] == 1, (hunt.counts, ours)
+
+
+@pytest.mark.parametrize("name, spec, value", [
+    ("item_key", "{type: string}", "locker 4"), ("odd", "{type: enum, enum: [a, 1]}", "a"),
+], ids=["the-key", "a-mixed-enum"])
+def test_rows_that_a_query_does_not_show_as_written_are_left_to_python(hunt, name, spec, value):
+    """Python shows a row's own identity as its `item_key`, and says that a ledger with a mixed enum cannot be read."""
+    rows = [{"label": "Visit one", "day": "2030-02-14", name: value}]
+    _python, ours = hunt.answers("", rows, {"turn": "Tide Log"}, FIELDS | {name: spec})
+    assert ours is None and hunt.counts["refused:collection_shape"] == 1, (hunt.counts, ours)
 
 
 WRITTEN = {"passed": "2030-W07-1", "packed": "20300212", "today": "2030-W07-4", "soon": "20300216"}

@@ -286,6 +286,10 @@ class BulkCancelled(BaseException):
     """Owned bulk work stopped; ordinary proof failures must not swallow it."""
 
 
+class GaveWay(BulkCancelled):
+    """A pass ended at a check because a request waits for a build that needs its slot (`giving_way`)."""
+
+
 def cancellation_event() -> threading.Event | None:
     """Return this scope's stop signal for a guarded operation on another thread."""
     return getattr(_local, "stop", None)
@@ -296,9 +300,36 @@ def check_cancelled() -> None:
     from . import request_budget
 
     request_budget.checkpoint()
+    check_stopped()
+
+
+def check_stopped() -> None:
+    """Cancel this thread's owned scope once it is told to stop.
+
+    Unlike `check_cancelled` it asks no request budget, so it fits between the units of a read that a request
+    also runs with a deadline check of its own. It never waits, so the caller may hold a lock.
+    """
     stop = getattr(_local, "stop", None)
     if stop is not None and stop.is_set():
         raise BulkCancelled()
+    awaited = getattr(_local, "awaited", None)
+    if awaited is not None and awaited.is_set():
+        raise GaveWay()
+
+
+@contextmanager
+def giving_way(awaited: threading.Event) -> Iterator[None]:
+    """End this thread's pass with `GaveWay` at its next check once `awaited` is set.
+
+    The scope's stop still cancels it. A `StopEvent` also wakes a pass parked behind a request.
+    """
+    previous = getattr(_local, "awaited", None)
+    _local.awaited = awaited
+    try:
+        check_cancelled()
+        yield
+    finally:
+        _local.awaited = previous
 
 
 def wait_for_retry(seconds: float) -> None:
@@ -421,11 +452,13 @@ def _account_wait(started: float, budget: PassBudget | None, *, released: bool) 
     return waited
 
 
-def yield_to_foreground(*, max_wait: float = MAX_YIELD_SECONDS, owner: Hashable | None = None) -> float:
+def yield_to_foreground(*, max_wait: float = MAX_YIELD_SECONDS, owner: Hashable | None = None,
+                        until: Callable[[], bool] | None = None) -> float:
     """Wait while a foreground request runs, at most `max_wait`; return the wait.
 
     ``owner`` names the thread's owner for a yield outside a `bulk(owner=...)` pass, such as the
-    store thread's loop; inside one, the pass's owner applies.
+    store thread's loop; inside one, the pass's owner applies. ``until`` ends the wait early once it
+    answers true, for a caller that holds what another process may wait for. It is asked every poll.
 
     Inside a `bulk()` pass the wait is also held to the pass's progress floor
     (`wait_share()`, unless its `PassBudget` sets its own), which every pass
@@ -455,17 +488,32 @@ def yield_to_foreground(*, max_wait: float = MAX_YIELD_SECONDS, owner: Hashable 
     check = request_budget.current_checkpoint()
     if check is not None:
         limit = min(limit, check.remaining())
-    released = _park(limit, getattr(_local, "stop", None), independent=independent, owner=owner)
+    ends = (getattr(_local, "stop", None), getattr(_local, "awaited", None))
+    released = _park(limit, ends, independent=independent, owner=owner, until=until)
     return _account_wait(started, budget, released=released)
 
 
-def _park(limit: float, stop: threading.Event | None, *, independent: bool, owner: Hashable | None) -> bool:
-    """Wait up to `limit` for bulk work to be free; whether it is, or the scope's stop is set."""
+def _park(
+    limit: float, ends: Iterable[threading.Event | None], *, independent: bool, owner: Hashable | None,
+    until: Callable[[], bool] | None = None,
+) -> bool:
+    """Wait up to `limit` for bulk work to be free; whether it is, an event that ends the scope is set or `until` said so."""
     def ready() -> bool:
-        return _bulk_may_run(independent=independent, owner=owner) or (stop is not None and stop.is_set())
+        return _bulk_may_run(independent=independent, owner=owner) or any(
+            end is not None and end.is_set() for end in ends)
 
-    with _condition:
-        return _condition.wait_for(ready, timeout=limit)
+    if until is None:
+        with _condition:
+            return _condition.wait_for(ready, timeout=limit)
+    deadline = time.monotonic() + limit
+    while (remaining := deadline - time.monotonic()) > 0.0:
+        with _condition:
+            if _condition.wait_for(ready, timeout=min(_WAIT_WHILE_POLL_SECONDS, remaining)):
+                return True
+        # Asked without the condition, which every request takes as it starts and ends.
+        if until():
+            return True
+    return False
 
 
 class StopEvent(threading.Event):
@@ -606,15 +654,17 @@ def yield_in_bulk() -> float:
     return 0.0
 
 
-def give_way(budget: PassBudget | None = None, *, owner: Hashable | None = None) -> None:
+def give_way(budget: PassBudget | None = None, *, owner: Hashable | None = None,
+             until: Callable[[], bool] | None = None) -> None:
     """Wait for a request in flight, once, as a bulk pass between two units of other work.
 
     The bulk scope holds only this wait, so what follows it keeps its own fan-out chain
     unbroken: a helper below it that yields in a bulk pass never does here. ``budget``
-    continues one pass across several of these waits; ``owner`` registers it as `bulk` does.
+    continues one pass across several of these waits; ``owner`` registers it as `bulk` does, and
+    ``until`` ends the wait early (`yield_to_foreground`).
     """
     with bulk(budget=budget, owner=owner):
-        yield_to_foreground()
+        yield_to_foreground(until=until)
 
 
 @contextmanager

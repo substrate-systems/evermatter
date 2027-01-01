@@ -1,0 +1,17 @@
+[
+  ["please explain V++", "V", "V++", true],
+  ["please explain V++", "V", "V", true],
+  ["please explain V++", "V", "V#", false],
+  ["please explain V", "V", "V++", false],
+  ["V+", "V", "V++", false],
+  ["a talk on .REN", "REN", ".REN", true],
+  ["a talk on REN", "REN", ".REN", false],
+  ["is (Mint) here", "Mint", "(Mint)", true],
+  ["is (Mint here", "Mint", "(Mint)", false],
+  ["what about Quillmere?", "Quillmere", "Quillmere", true],
+  ["what about Quillmere?", "Quillmere", "quillmere", false],
+  ["what about Résumé", "Résumé", "Resume", false],
+  ["what about Red-Dawn", "Red-Dawn", "Red Dawn", false],
+  ["青空文庫です", "青空文庫", "青空文庫", true],
+  ["東京都です", "東京都", "東京 京都", false]
+]

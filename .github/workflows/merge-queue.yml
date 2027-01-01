@@ -50,7 +50,7 @@ jobs:
       actions: write
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
           sparse-checkout: scripts
@@ -86,7 +86,7 @@ jobs:
       - name: Mint the merge queue App token
         id: app-token
         if: env.QUEUE_APP == 'true'
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.MERGE_QUEUE_APP_CLIENT_ID }}
           private-key: ${{ secrets.MERGE_QUEUE_APP_PRIVATE_KEY }}
@@ -94,7 +94,7 @@ jobs:
           permission-contents: write
           permission-workflows: write
       # Always main's code: pull request heads are only merged as data, never run here.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
           # Commits only: merge bases need the history, and trees and blobs load on demand.

@@ -38,7 +38,7 @@ from evermatter.governance.principal import local_owner_principal, request_scope
 
 PRIMARY_ID = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
 PRIMARY = {"label": "Home notes", "address": "https://memory.example.org/mcp", "vault_id": PRIMARY_ID}
-NOTHING_HELD = {"kept_saves": 0, "import_stages": 0, "projection_intents": 0}
+NOTHING_HELD = {"kept_saves": 0, "import_stages": 0, "projection_intents": 0, "running_imports": 0}
 
 
 @pytest.fixture(autouse=True)
@@ -524,6 +524,7 @@ def test_a_finished_upload_answers_its_own_state_and_names_no_primary(vault: Pat
 def test_a_count_is_unknown_while_its_counter_cannot_be_read(vault: Path, monkeypatch) -> None:
     """A partial count shown as 0 would tell the operator that the drain finished and the export is safe."""
     from evermatter import import_filing, upload_sessions
+    from evermatter.collection_store import importer
 
     monkeypatch.setenv("EVERMATTER_VAULT_READ_ONLY", "1")
 
@@ -532,11 +533,12 @@ def test_a_count_is_unknown_while_its_counter_cannot_be_read(vault: Path, monkey
 
     monkeypatch.setattr(upload_sessions, "open_commit_count", unreadable)
     monkeypatch.setattr(import_filing, "unfinished_count", unreadable)
+    monkeypatch.setattr(importer, "running_count", unreadable)
 
     pending, held = serving_vault.refresh_drain_counts(vault)
 
     assert pending is None
-    assert held == {**NOTHING_HELD, "import_stages": None}
+    assert held == {**NOTHING_HELD, "import_stages": None, "running_imports": None}
     assert serving_vault.block(vault)["pending"] is None
 
 

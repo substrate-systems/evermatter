@@ -350,7 +350,7 @@ def _require_collection_store_recovery(session, token) -> None:
         if optional & _COLLECTION_STORE_COMPATIBILITY_IDS:
             # This check precedes admission's migration, so it reads only the head of an earlier schema.
             with closing(connection.open_head_reader(session.path)) as reader:
-                chain.verify_store_chain(reader)
+                chain.verify_held_chain(reader)
                 intent = authority.pending_create(reader)
                 # An export's marker is the one it retires; a create or migration's, the one it installs.
                 sid = reader.execute("SELECT value FROM store_meta WHERE key='store_id'").fetchone()[0]

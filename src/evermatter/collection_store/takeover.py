@@ -576,12 +576,23 @@ def replace_live(session, leaf, check, *, subdirectory=None, expected_identity=N
             check()
             _flush(fs, source, leaf, adopted)
             require_source()
-            superseded = None
+            superseded, linked = None, False
             if session.path.exists():
                 superseded = f"{session.path.name}{SUPERSEDED}{secrets.token_hex(8)}"
                 with fs.file(directory, session.path.name, access="mutate").require() as live:
-                    fs.rename(live, directory, superseded, replace=False).require()
-            fs.rename(adopted, directory, session.path.name, replace=False).require()
+                    # The live name holds a whole store at every instant: the predecessor gets its second name
+                    # first, and one rename then replaces it. A stop between the two leaves the predecessor live.
+                    kept = fs.link(live, directory, superseded)
+                    linked = kept.ok
+                    if not linked:
+                        if kept.error.code != "CAPABILITY_UNAVAILABLE":
+                            raise kept.error
+                        # Without hard links, a stop between these renames leaves no live store until its owner
+                        # renames the predecessor back.
+                        fs.rename(live, directory, superseded, replace=False).require()
+                if linked:
+                    fs.flush_directory(directory).require()
+            fs.rename(adopted, directory, session.path.name, replace=linked).require()
         fs.flush_directory(directory).require()
         if superseded is not None:
             # The newest superseded store is kept for recovery; older ones never accumulate.

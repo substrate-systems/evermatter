@@ -1084,3 +1084,20 @@ def test_original_proof_is_independent_of_the_reading_and_rechecks_actual_bytes(
         (vault / captured["path"]).unlink()
         assert "exomem-origin" not in origin_bindings.project_origin_text(vault, carrier)
         assert "Retain the observation" in origin_bindings.project_origin_text(vault, carrier)
+
+
+@pytest.mark.parametrize(
+    ("mark", "is_the_mark"),
+    [
+        ("exomem-origin", True),
+        ("EXOMEM-ORIGIN", True),
+        ("exomem-or\N{LATIN SMALL LETTER DOTLESS I}gin", False),
+        ("EXOMEM-OR\N{LATIN CAPITAL LETTER I WITH DOT ABOVE}GIN", False),
+    ],
+)
+def test_a_look_alike_letter_makes_no_origin_comment(mark, is_the_mark):
+    """The read engine takes no look-alike letter for the mark, so Python must hide the same comments."""
+    content = f"A line.\n\n<!-- {mark} {{}} -->\n"
+
+    assert provenance.may_have_origin(content) is is_the_mark
+    assert (provenance.parse_origin(content, managed=True).status == "absent") is not is_the_mark

@@ -35,6 +35,7 @@ from . import (
     knowledge_packs,
     lifecycle_statuses,
     note_types,
+    review_lookup,
 )
 from . import get_page as get_page_module
 from . import relation_registry as relation_registry_module
@@ -376,7 +377,7 @@ def _validate_content(content: Any, findings: list[dict]) -> None:
 
 def _validate_note_type(root: Path, note_type: Any, project: Any, findings: list[dict]) -> None:
     basis = note_types.Basis(root)
-    definition = basis.resolve(note_type).note_type
+    definition = basis.resolve_input(note_type).note_type
     if definition is None or not note_types.compiled(definition):
         findings.append(
             _finding(
@@ -995,6 +996,7 @@ def build_queue(
         proposals = (store.load_proposals(rid).get("proposals")) or []
         items: list[dict] = []
         for proposal in proposals:
+            review_lookup.checkpoint()
             if not shows(proposal):
                 continue
             status = proposal.get("status")
@@ -1477,6 +1479,7 @@ def _apply_relation_edit(
             path=from_path,
             why=why,
             heading="Relations",
+            fixed_section_heading=True,
             section_position="append",
             new_string=bullet,
             expected_hash=expected_hash,

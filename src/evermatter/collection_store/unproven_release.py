@@ -29,6 +29,8 @@ class UnprovenRelease:
     access_stamp: object
     areas: tuple
     walked: bool = False
+    #: The stamp of the kept copy of the Access rules, where those rules rest on it; else empty.
+    kept: tuple = ()
 
     def walk_current(self) -> bool:
         """The first phase: whether the policy files and the Access rules are the ones decided under.
@@ -39,8 +41,12 @@ class UnprovenRelease:
             return True
         if self.policy is not None and not policy.release_walk_current(self.policy):
             return False
-        if self.access_state is not None and access.unbounded_policy_state(self.vault_root)[0] != self.access_state[0]:
-            return False
+        if self.access_state is not None:
+            kept = access.kept_stamp(self.vault_root)  # Before the rules are read, so a later change of it shows.
+            if access.unbounded_policy_state(self.vault_root)[0] != self.access_state[0]:
+                return False
+            # A file that reads well decides alone, and its first read may write the copy itself.
+            self.kept = (kept,) if access.rests_on_kept_rules(self.vault_root) else ()
         self.walked = True
         return True
 
@@ -50,7 +56,8 @@ class UnprovenRelease:
         return policy.release_inputs_current(self.policy, session_decisions)
 
     def access_current(self) -> bool:
-        return access.policy_file_stamp(self.vault_root) == self.access_stamp
+        return access.policy_file_stamp(self.vault_root) == self.access_stamp and (
+            not self.kept or self.kept == (access.kept_stamp(self.vault_root),))
 
     def areas_current(self) -> bool:
         return layout.area_registry_stamps(self.vault_root) == self.areas

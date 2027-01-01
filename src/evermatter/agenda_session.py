@@ -46,7 +46,14 @@ _REMEDY = ("set EVERMATTER_LOCAL_TOKEN_FILE to a token from `evermatter auth iss
 
 #: `read(lane, deadline, own_session=True)`: the census read, told that the bearer is this command's own session.
 Reader = Callable[..., tuple[int, dict]]
-_RELATIVE_HOME = "sets FASTMCP_HOME to a path that is not a full one"
+#: Why a line of `service.env` tells this command nothing, and how to write one that does.
+#: The remedy keeps the value that the service has: another signing key would end its sessions.
+_READ_DIFFERENTLY = ("in a way that the service reads differently; to keep the service's value, write the line as "
+                     "NAME=\"value\", where the quotes hold everything that stands after = now, except quotes around the "
+                     "whole of it, with a \\ before each \\ and each \" inside; a \\\\ or \\\" that stood inside such "
+                     "quotes stays as it is; if it holds ${, set the name in this command's environment instead; a "
+                     "line with export sets nothing for the service, so remove it or drop the word export")
+_UNKNOWN_HOME = f"sets FASTMCP_HOME to a path that is not a full one, or {_READ_DIFFERENTLY}"
 _NO_SESSION_BY_DEADLINE = "the command could not open its own session by the call's deadline; it sent no request"
 
 
@@ -94,9 +101,9 @@ def _authority():
     from . import env_compat
 
     fastmcp_env.ignore_working_folder()
-    path, relative = credentials.service_env_path(), False
+    path, unknown = credentials.service_env_path(), False
     try:
-        settings, conflicts, elsewhere = _read_service_env()
+        settings, conflicts, elsewhere, differing = _read_service_env()
     except (OSError, UnicodeDecodeError) as error:
         reason = error.strerror if isinstance(error, OSError) and error.strerror else "not valid UTF-8"
         raise _Unavailable("session_settings", f"this user cannot read the service's settings file {path} "
@@ -106,16 +113,18 @@ def _authority():
             names = ", ".join(f"{conflict.alias} and {conflict.canonical}" for conflict in conflicts)
             raise _Unavailable("session_settings", f"the service's settings file {path} sets {names} to different "
                                "values; keep one name for each setting")
+        if names := [name for name in differing if name != "FASTMCP_HOME" and name not in os.environ]:
+            raise _Unavailable("session_settings", f"{path} sets {' and '.join(names)} {_READ_DIFFERENTLY}")
         # The environment keeps what it sets, as the port lookup does; the file fills each gap.
-        settings, relative = _without_relative_home(_yield_to_chosen_store(settings))
+        settings, unknown = _without_unknown_home(_yield_to_chosen_store(settings), differing)
         env_compat.apply_settings(settings, override=False)
     env_compat.promote_legacy()
     try:
         env_compat.refuse_process_conflicts(every_setting=True)
     except env_compat.SettingsConflict as conflict:
         raise _Unavailable("session_settings", str(conflict)) from None
-    if (elsewhere or relative) and not _store_is_named():
-        said = f"sets {fastmcp_env.FILE_SETTING}" if elsewhere else _RELATIVE_HOME
+    if (elsewhere or unknown) and not _store_is_named():
+        said = f"sets {fastmcp_env.FILE_SETTING}" if elsewhere else _UNKNOWN_HOME
         raise _Unavailable("session_settings", f"{path} {said}, so the service's session "
                            "store is unknown; set FASTMCP_HOME to the full path of the service's fastmcp folder")
     # After the settings are in place: the session store's folder is read from them when fastmcp loads.
@@ -144,20 +153,22 @@ def take_service_store() -> tuple[str | None, tuple[str, str]]:
     fastmcp_env.ignore_working_folder()
     path, problem = credentials.service_env_path(), None
     try:
-        settings, _, elsewhere = _read_service_env()
+        settings, _, elsewhere, differing = _read_service_env()
     except (OSError, UnicodeDecodeError) as error:
-        settings, elsewhere, problem = None, False, f"cannot read {path} ({type(error).__name__})"
+        settings, elsewhere, differing, problem = None, False, [], f"cannot read {path} ({type(error).__name__})"
     else:
         if settings is None and os.environ.get("EVERMATTER_SERVICE_ENV", "").strip():
             problem = f"EVERMATTER_SERVICE_ENV names {path}, which is not a file"
     store = {name: value for name, value in (settings or {}).items() if env_compat.is_fastmcp_setting(name)}
-    store, relative = _without_relative_home(_yield_to_chosen_store(store))
+    store, unknown = _without_unknown_home(_yield_to_chosen_store(store), differing)
     env_compat.apply_settings(store, override=False)
     from .session_settings import storage_identity
 
     shared = storage_identity(settings or {})
-    if (elsewhere or relative) and not shared[0] and not _store_is_named():
-        problem = f"{path} sets {fastmcp_env.FILE_SETTING}" if elsewhere else f"{path} {_RELATIVE_HOME}"
+    if (elsewhere or unknown) and not shared[0] and not _store_is_named():
+        problem = f"{path} sets {fastmcp_env.FILE_SETTING}" if elsewhere else f"{path} {_UNKNOWN_HOME}"
+    if "EVERMATTER_OAUTH_STORAGE_URL" in differing:
+        problem = f"{path} sets EVERMATTER_OAUTH_STORAGE_URL or its namespace {_READ_DIFFERENTLY}"
     return problem, shared
 
 
@@ -166,7 +177,7 @@ def _store_is_named() -> bool:
     from .session_settings import storage_identity
 
     return bool(storage_identity(os.environ)[0]) or any(
-        store_home(held) is not None for held in (os.environ, _read_chosen_file()))
+        chosen_home(held) is not None for held in (os.environ, _read_chosen_file()))
 
 
 def store_home(settings: Mapping[str, str]) -> str | None:
@@ -174,20 +185,27 @@ def store_home(settings: Mapping[str, str]) -> str | None:
     return next((value for name, value in settings.items() if name.upper() == "FASTMCP_HOME"), None)
 
 
-def _without_relative_home(settings: dict[str, str]) -> tuple[dict[str, str], bool]:
-    """`settings` without a `FASTMCP_HOME` that is not a full path, and whether they held one.
+def chosen_home(settings: Mapping[str, str]) -> str | None:
+    """The `FASTMCP_HOME` that names a store in `settings`, or None: an empty one counts as unset."""
+    home = store_home(settings)
+    return home if home and home.strip() else None
 
-    The service reads such a path from its own working folder, and this command would read it from the caller's.
+
+def _without_unknown_home(settings: dict[str, str], differing: list[str]) -> tuple[dict[str, str], bool]:
+    """`settings` of `service.env` without a `FASTMCP_HOME` that this command cannot place, and whether one is unknown.
+
+    The service reads a path that is not a full one from its own working folder, and this command would read it from
+    the caller's. A home among the `differing` settings has another value for the service.
     """
     home = store_home(settings)
-    if home is None or os.path.isabs(home):
+    if "FASTMCP_HOME" not in differing and (home is None or os.path.isabs(home)):
         return settings, False
     return {name: value for name, value in settings.items() if name.upper() != "FASTMCP_HOME"}, True
 
 
 def _yield_to_chosen_store(settings: dict[str, str]) -> dict[str, str]:
     """`settings` without `FASTMCP_HOME` when the environment, or the file its `FASTMCP_ENV_FILE` names, sets it."""
-    if store_home(os.environ) is None and store_home(_read_chosen_file()) is None:
+    if chosen_home(os.environ) is None and chosen_home(_read_chosen_file()) is None:
         return settings
     return {name: value for name, value in settings.items() if name.upper() != "FASTMCP_HOME"}
 
@@ -212,8 +230,9 @@ def _read_chosen_file() -> dict[str, str]:
 
 
 def _read_service_env():
-    """The installer's `service.env` settings and conflicts, or `None` and `()` without one, and whether a line of it
-    sends the service's fastmcp to another file, which may name the session store.
+    """The installer's `service.env` settings and conflicts, or `None` and `()` without one; whether a line of it sends
+    the service's fastmcp to another file, which may name the session store; and the names of the store and key settings
+    that the service reads with another value (`_differing`).
 
     Not through `dotenv_guard`, which imports vault code. It resolves the path itself and takes none, so the loader
     invariant's exemption for it cannot pass another file.
@@ -223,11 +242,27 @@ def _read_service_env():
     path = credentials.service_env_path()
     # is_file() itself raises PermissionError on Python 3.11 to 3.13 when a folder on the path is closed.
     if path is None or not path.is_file():
-        return None, (), False
+        return None, (), False, []
+    given = env_compat.service_file_settings(path.read_text(encoding="utf-8"))
     # `dotenv_settings` drops the line; one that needs the environment has the value None.
     elsewhere = any(name.upper() == fastmcp_env.FILE_SETTING and value not in ("", os.devnull)
-                    for name, value in env_compat.compared_settings(path).items())
-    return *env_compat.dotenv_settings(path), elsewhere
+                    for name, value in (*env_compat.compared_settings(path).items(), *given.items()))
+    settings, conflicts = env_compat.dotenv_settings(path)
+    return settings, conflicts, elsewhere, _differing(settings, env_compat.rename_settings(given)[0])
+
+
+def _differing(settings: Mapping[str, str], given: Mapping[str, str]) -> list[str]:
+    """The settings of the session store and its key that this command, with `settings`, and the service, which is
+    `given` its own reading of the same file, do not hold with one same value."""
+    from .session_settings import storage_identity
+
+    homes = {tuple({value for name, value in held.items() if name.upper() == "FASTMCP_HOME"}) for held in (settings, given)}
+    key = "EVERMATTER_JWT_SIGNING_KEY"
+    return [name for name, differs in (
+        ("FASTMCP_HOME", len(homes) > 1 or any(len(home) > 1 for home in homes)),
+        ("EVERMATTER_OAUTH_STORAGE_URL", storage_identity(settings) != storage_identity(given)),
+        (key, settings.get(key) != given.get(key)),
+    ) if differs]
 
 
 def _store_message(error: BaseException) -> str:

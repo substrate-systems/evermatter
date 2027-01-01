@@ -10,9 +10,23 @@ deterministic `legacy_backlog` with exact observed, available, omitted and upstr
 bounded samples. Use `detail="full"` to enumerate the raw findings. `legacy_sample_limit` accepts integers from 0
 through 50 and changes the actionable samples only, never the checks or the stored knowledge.
 
+Each requested check reports its current count or an unknown count under `meta.coverage.checks`. When a folder, a page
+or a schema file cannot be read, `meta.coverage.unreadable_inputs` counts it and names examples, and a check says
+`readable_only`: its count leaves those inputs out, so never report its zero as clean. Tell the user which file to repair.
+After an incomplete default audit, use `detail="counts"` without a category filter to check progress.
+This returns any dated counts from the latest attempt and the last full pass without scanning pages. In a full pass
+every check ran to its end; a check without a count could not be measured, for example because its index is off.
+Use those dates when reporting older counts. Current counts that were unknown stay unknown.
+
 `list_review_items()` with no `queue` serves the default review surface. A category marked opt-in appears there
 only when you pass it in `categories`, for example `list_review_items(categories=["duplicate_content"])`. The
 `maintenance.audit` operation takes the same `categories`.
+
+Use `maintenance.audit` with `categories=["row_link_reach"]` to check declared links in stored rows, including child tables.
+Open the listed rows when you can confirm a link needs repair. An incomplete report gives the reasons for any unchecked fields or collections.
+Links to a list that is gone or not open to you appear separately, with the rows that hold them.
+Link columns declared only for display are checked too. A link into a list kept in files is listed as unchecked. The check excludes external links, text with no declared target, Planning parent and area, and file and derived collections.
+For one collection, use `records.inspect` for counts on its declared references.
 
 - **Orphans** — compiled pages with zero inbound links and zero outbound links beyond their `sources` block. Propose: link or archive.
 - **Broken wikilinks** — `[[X]]` where `X` does not resolve. The audit skips wikilinks inside fenced code blocks and inline code spans. A bare name resolves against filename stems and frontmatter `title:`, so a date-prefixed source with a matching title is not flagged. A link with an explicit non-`.md` extension (`[[…/scan.pdf]]`) resolves if that file exists on disk. Findings inside append-only trees (`Sources/`, `Evidence/`), which cannot be repaired in place, are `info`, which keeps them out of the actionable `warn` set. Propose: fix the path or create a stub entity.
@@ -97,6 +111,20 @@ item closes by itself when the page is gone, or when the page no longer uses the
 2. If the advice is `folder` and the owner agrees, move the page to the registered folder spelling.
 3. If the advice is `vocabulary`, ask the owner to decide the term: use the registered spelling, or register the new term.
 4. If the owner keeps their own spelling, dismiss the item and leave the page as it is.
+
+## Recurring unknown voices
+
+`recurring_unknown_voice` lists a voice that no profile names and that the owner's voice prints have heard in a
+second recording. Voice prints exist only after the owner turns them on at a terminal. Each finding is `info` and
+carries `meta.voice`, the recordings that hold the voice and sample lines with their times. A caller sees only the
+recordings it can see, and gets no item when it sees too few. The category is part of the default review surface.
+
+1. Show the owner the sample lines and the recordings.
+2. If the owner wants to name the voice, point them to "Keep a voice": `evermatter enroll-speaker --name <name> --voice <voice id>` or the terminal Home. No tool takes the name.
+3. If the owner answers not now, ignore or forget, relay it with `manage_memory(operation="voice_prints.answer", arguments={"voice": "<voice id>", "answer": "not_now"})`, or `"ignore"` or `"forget"`.
+
+The item returns after not now when the voice is heard in one more recording. Ignore raises no item for that voice
+again. Forget deletes its voice prints.
 
 ## Collection import gaps
 

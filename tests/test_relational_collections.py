@@ -18,6 +18,7 @@ from test_automatic_collection import file_vault as file_vault  # noqa: F401 - t
 from test_automatic_collection import (
     silent_capture as silent_capture,  # noqa: F401 - autouse: capture is silent
 )
+from test_collection_field_admission import GUEST, OWNER
 from test_collection_store_governance import _record_writer
 from test_collection_store_s1_gate import A_PATH
 from test_collection_store_service import _retitle
@@ -29,7 +30,15 @@ from test_collection_store_sqlite_only import SQLITE as SQLITE_MANIFEST
 from test_collection_store_writer import CID, manifest_path, manifest_text
 from test_governance_egress import write_rule, write_scope
 
-from evermatter import automatic_collection, commands, measurement_units, writer_lease
+from evermatter import (
+    automatic_collection,
+    commands,
+    envelope,
+    measurement_units,
+    public_surface,
+    public_tools,
+    writer_lease,
+)
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import typed_storage, unit_declarations
 from evermatter.governance.principal import request_scope
@@ -61,6 +70,21 @@ def create_child(root, item, references=None, collection=CHILD):
                        new_collection=declared)
 
 
+def after_setup(call) -> dict:
+    """What `call` answers once the create before it has set up its collection, which refuses writes as busy until then."""
+    for _ in range(200):
+        try:
+            answer = call()
+        except OpError as busy:
+            if busy.as_public_dict().get("code") != "COLLECTION_STORE_BUSY":
+                raise
+        else:
+            if answer.get("code") != "COLLECTION_STORE_BUSY":
+                return answer
+        time.sleep(0.1)
+    raise AssertionError("the collection stayed busy")
+
+
 @pytest.fixture
 def served(service, tmp_path, monkeypatch):
     # The vault's file collection shares the store collection's title until it is retitled, and a title must name one.
@@ -90,6 +114,113 @@ def test_a_later_value_in_another_unit_is_stored_in_the_field_unit_and_the_recei
 
     assert receipt["conversions"] == ["final: stored 900 g from 0.9 kg"]
     assert {row["run"]: row.get("final") for row in rows(served, cid)} == {"r1": None, "r2": 900}
+
+
+def test_a_first_pressure_reading_sets_the_fields_unit(served):
+    receipt = create_child(served, {"run": "r1", "pressure": {"value": 145, "unit": "mmHg"}},
+                           collection="Pressure readings")
+
+    assert receipt["outcome"] == "committed"
+    found = served_call(served, "record_memory", action="query", collection=receipt["collection_id"])
+    assert found["units"]["pressure"] == "mmHg"
+    assert [row["pressure"] for row in found["rows"]] == [145]
+
+
+def test_each_health_unit_and_its_spellings_resolve_to_the_same_symbol():
+    spellings = {
+        "mmHg": ("mm Hg",), "psi": (),
+        "bpm": ("beats per minute", "beats/min", "BPM"), "breaths/min": ("breaths per minute",),
+        "mmol/L": ("mmol/l",), "µmol/L": ("umol/L", "umol/l", "µmol/l", "μmol/L"),
+        "nmol/L": ("nmol/l",), "pmol/L": ("pmol/l",),
+        "g/L": ("g/l",), "g/dL": ("g/dl",), "mg/L": ("mg/l",), "mg/dL": ("mg/dl",), "mg/mL": ("mg/ml",),
+        "µg/L": ("µg/l", "ug/L", "ug/l", "mcg/L", "mcg/l", "μg/L", "μg/l"), "ng/mL": ("ng/ml",),
+        "mmol/mol": (), "IU": ("iu",), "mIU": (), "IU/L": ("IU/l",), "mIU/L": ("mIU/l",),
+        "U/L": ("U/l",), "kg/m²": ("kg/m2",),
+    }
+
+    assert {
+        (symbol, written): measurement_units.resolve(None, written).symbol
+        for symbol, variants in spellings.items() for written in (symbol, *variants)
+    } == {(symbol, written): symbol for symbol, variants in spellings.items() for written in (symbol, *variants)}
+
+
+def test_a_vaults_own_concentration_scale_never_converts_with_the_shipped_one(file_vault):
+    # The vault named the quantity before the pack did, with mg/dL as its reference: 1 mg/mL is 100 of it, never 1.
+    overlay(file_vault, {"mg-dl": vault_unit("mg/dL", quantity="mass-concentration")})
+    manifest = manifest_text().replace("    count: {type: integer}\n", "    level: {type: number, unit: mg-dl}\n")
+    commands.op_record_memory(file_vault, "create", manifest_path=manifest_path(), manifest_text=manifest, why=WHY)
+
+    def add(title, unit):
+        return commands.op_record_memory(file_vault, "append", collection="Work", why=WHY,
+                                         item={"title": title, "level": {"value": "1.00", "unit": unit}})
+
+    add("own", "mg/dL")
+    with pytest.raises(OpError) as refused:
+        add("shipped", "mg/mL")
+
+    assert refused.value.code == "UNIT_QUANTITY_MISMATCH"
+    answer = commands.op_record_memory(file_vault, "query", collection="Work")
+    assert {row["title"]: row["level"] for row in answer["rows"]} == {"own": 1}
+
+
+@pytest.mark.parametrize("own", [
+    {"torr": ("mmHg", "1")}, {"cmh2o": ("cmH2O", "1"), "torr": ("mmHg", "1.36")}, {"cmh2o": ("cmH2O", "1")},
+    {"torr": ("mmHg", "0.133322")}, {"torr": ("mmHg", "133")},
+], ids=["its-reference", "beside-its-reference", "another-unit", "kilopascal-reference-unsaid", "rounded-pascal"])
+def test_a_vaults_own_pressure_units_never_convert_with_the_pressure_units_shipped_later(tmp_path, own):
+    # Defect: 120 mm Hg, a spelling that only the shipped unit has, was stored as 15999 or 120000 in a vault's mmHg.
+    overlay(tmp_path, {key: vault_unit(symbol, quantity="pressure", factor=factor) for key, (symbol, factor) in own.items()})
+
+    for symbol, _factor in own.values():
+        local = measurement_units.resolve(tmp_path, symbol)
+        assert local.key in own and measurement_units.convert(120, local, local).stored == 120
+        for written in ("mm Hg", "psi"):
+            with pytest.raises(measurement_units.UnitError) as refused:
+                measurement_units.convert(120, measurement_units.resolve(tmp_path, written), local)
+            assert refused.value.code == "UNIT_QUANTITY_MISMATCH"
+
+
+def test_a_vaults_own_pressure_unit_converts_with_the_older_shipped_units_as_before(tmp_path):
+    overlay(tmp_path, {"torr": vault_unit("mmHg", quantity="pressure", factor="133")})
+
+    torr, kilopascal = (measurement_units.resolve(tmp_path, name) for name in ("mmHg", "kPa"))
+    assert measurement_units.convert(133, kilopascal, torr).stored == 1000
+
+
+def test_the_shipped_pressure_units_of_health_convert_with_each_other():
+    mercury, inch = (measurement_units.resolve(None, name) for name in ("mmHg", "psi"))
+    assert measurement_units.convert("1.00", inch, mercury).stored == 51.715
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_a_concentration_the_vocabulary_lacks_is_never_sent_as_its_amount_alone(tmp_path, own):
+    if own:
+        overlay(tmp_path, {"unit-of-activity": vault_unit("IU", quantity="activity")})
+    with pytest.raises(measurement_units.UnitError) as refused:
+        measurement_units.resolve(tmp_path, "IU/mL")
+
+    assert "send the unit IU" not in refused.value.reason
+    assert "measurement-units.yaml" in refused.value.reason
+
+
+def test_mass_and_amount_of_substance_in_a_volume_do_not_convert():
+    amount = measurement_units.resolve(None, "mmol/L")
+    mass = measurement_units.resolve(None, "mg/dL")
+    with pytest.raises(measurement_units.UnitError) as refused:
+        measurement_units.convert(5, amount, mass)
+
+    assert refused.value.code == "UNIT_QUANTITY_MISMATCH"
+
+
+@pytest.mark.parametrize("key", ["local-pressure", "millimetre-of-mercury"])
+def test_a_vault_pressure_unit_keeps_its_key_and_meaning_after_the_pack_adds_it(tmp_path, key):
+    overlay(tmp_path, {key: vault_unit("mmHg", quantity="local-pressure", factor="2")})
+
+    loaded = registry.load(measurement_units.SPEC, tmp_path)
+    assert any(finding["code"] == "core_shadowed" for finding in loaded.findings)
+    local = measurement_units.resolve(tmp_path, "mmHg")
+    assert (local.key, local.quantity, local.factor) == (key, "local-pressure", 2)
+    assert measurement_units.shown(tmp_path, {"pressure": local.key}) == {"units": {"pressure": "mmHg"}}
 
 
 def test_a_value_of_another_quantity_is_refused_and_nothing_is_written(served):
@@ -212,6 +343,18 @@ def test_a_flat_total_keeps_the_unit_and_a_count_has_none(served):
     assert asked(served, cid, aggregate="sum:salted_gross")["units"] == {"sum": "g"}
     assert asked(served, cid, aggregate="latest:salted_gross")["units"] == {"salted_gross": "g"}
     assert "units" not in asked(served, cid, aggregate="count")
+
+
+def test_a_total_that_did_not_read_every_value_whole_reaches_the_caller_with_its_note(served):
+    # Defect: the check of the reply's shape refused a note beside a number, so the whole query was withheld.
+    cid = create_child(served, {"run": "r1", "kind": "45 min"})["collection_id"]
+
+    for function in ("sum", "avg"):
+        found = once_published(served, action="query", collection=cid, aggregate=f"{function}:kind")["aggregate"]
+        assert (found[function], found["n"]) == (45.0, 1)
+        assert "0 left out, 1 read only in part" in found["note"]
+    assert asked(served, cid, aggregate="max:kind")["aggregate"] == {"max": 45.0, "n": 1}
+    assert "1 read only in part" in asked(served, cid, aggregate="profile")["aggregate"]["dataset_card"]
 
 
 def test_a_typed_query_names_the_unit_of_its_rows_and_its_totals_and_not_its_counts(served):
@@ -559,7 +702,7 @@ def test_the_refusal_of_an_unknown_unit_names_the_row_that_lands():
 @pytest.mark.parametrize(("text", "says"), [
     ("€/month", "send the unit EUR"), ("EUR/month", "send the unit EUR"), ("€ per month", "send the unit EUR"),
     ("euros/month", "send the unit EUR"), ("EUR per month", "send the unit EUR"), ("km per day", "send the number alone"),
-    ("12€", "send the unit EUR"), ("km/day", "send the number alone"), ("mg/dL", "send the number alone"),
+    ("12€", "send the unit EUR"), ("km/day", "send the number alone"),
     ("CUP/month", "send the number alone"), ("metres²", "not a known unit"), ("½ hour", "not a known unit"),
     ("$/year", "three-letter code"), ("$", "three-letter code"), ("£/week", "three-letter code"), ("%month", "not a known unit"),
 ])
@@ -576,6 +719,16 @@ def test_a_sign_names_its_currency_beside_a_vault_unit_of_the_same_quantity(tmp_
 
     with pytest.raises(measurement_units.UnitError, match="send the unit EUR alone"):
         measurement_units.resolve(tmp_path, "€/month")
+
+
+@pytest.mark.parametrize("written", ["dollars/month", "dollars per month"])
+def test_an_unknown_unit_for_each_of_something_says_how_to_add_it_and_how_to_write_money(written):
+    with pytest.raises(measurement_units.UnitError) as refused:
+        measurement_units.resolve(None, written)
+
+    assert refused.value.code == "UNIT_UNKNOWN"
+    assert "three-letter code" in refused.value.reason and "price_per_month" in refused.value.reason
+    assert "measurement-units.yaml" in refused.value.reason
 
 
 def test_a_unit_whose_symbol_or_label_has_a_sign_overlaps_no_word_in_it(tmp_path):
@@ -609,6 +762,17 @@ def test_a_vault_unit_answers_to_a_name_with_a_sign(tmp_path):
     overlay(tmp_path, {"request-rate": {**vault_unit("rps", quantity="rate"), "aliases": ["requests/s"]}})
 
     assert measurement_units.resolve(tmp_path, "Requests/s").key == "request-rate"
+
+
+def test_two_signed_symbols_with_distinct_case_each_resolve_to_their_own_unit(tmp_path):
+    overlay(tmp_path, {
+        "first-rate": vault_unit("MB/s", aliases=["mb/s"]),
+        "second-rate": vault_unit("Mb/s"),
+    })
+
+    assert registry.load(measurement_units.SPEC, tmp_path).findings == ()
+    assert measurement_units.resolve(tmp_path, "MB/s").key == "first-rate"
+    assert measurement_units.resolve(tmp_path, "Mb/s").key == "second-rate"
 
 
 def test_a_case_variant_of_a_symbol_never_reaches_another_unit():
@@ -911,8 +1075,9 @@ def test_a_unit_on_a_field_without_one_points_to_a_new_field(served):
     assert error["code"] == "UNIT_NOT_DECLARED" and "new field" in error["message"]
 
 
+@pytest.mark.parametrize("mapped", [False, True])
 def test_a_reference_to_an_existing_collection_the_caller_cannot_read_is_refused_like_a_missing_one(
-        served, tmp_path, monkeypatch):
+        served, tmp_path, monkeypatch, mapped):
     # The refusal must not tell a writer that a collection it cannot read exists.
     write_scope(served, paths="Records/Work/**")
     write_rule(served, ceiling=0)
@@ -920,10 +1085,11 @@ def test_a_reference_to_an_existing_collection_the_caller_cannot_read_is_refused
     command = next(command for command in commands.product_commands_for("mcp") if command.name == "record_memory")
     errors = []
     for target in ("Work", "No such collection"):
+        named = {"collection": target, "key": {"title": "batch", "day": "run"}} if mapped else target
         with request_scope(author), pytest.raises(OpError) as refused:
             writer_lease.invoke_command(command, served, action="append", collection=CHILD, why=WHY,
                                         item={"run": "r1", "batch": "Canonical"},
-                                        new_collection={"natural_key": ["run"], "references": {"batch": target}})
+                                        new_collection={"natural_key": ["run"], "references": {"batch": named}})
         public = refused.value.as_public_dict()
         errors.append({name: value for name, value in public.items() if name not in ("details", "request_id")}
                       | {"details": {name: value for name, value in (refused.value.details or {}).items()
@@ -933,3 +1099,275 @@ def test_a_reference_to_an_existing_collection_the_caller_cannot_read_is_refused
     assert withheld["code"] == "INVALID_REFERENCE_TARGET"
     assert withheld == {**missing, "message": missing["message"].replace("No such collection", "Work")}
     assert CID not in str(withheld)
+
+
+BATCHES, READINGS_OF = "Batches", "Batch readings"
+#: One reading of batch A of the pears; its parent's natural key takes both fields.
+READING = {"fruit": "pear", "batch": "A", "hour": 1, "peak": {"value": 56, "unit": "°C"}}
+MAPPED = {"batch": {"collection": BATCHES, "key": {"fruit": "fruit", "batch": "batch"}}}
+
+
+def add_reading(root, references, item=READING):
+    return served_call(root, "record_memory", action="append", collection=READINGS_OF, item=item, why=WHY,
+                       new_collection={"natural_key": ["fruit", "batch", "hour"], "references": references})
+
+
+def id_of(root, title) -> str:
+    [found] = [entry["collection_id"] for entry in served_call(root, "record_memory", action="inspect")["collections"]
+               if entry["title"] == title]
+    return found
+
+
+def refused_reading(root, references, item=READING) -> dict:
+    return refusal(root, action="append", collection=READINGS_OF, item=item, why=WHY,
+                   new_collection={"natural_key": ["fruit", "batch", "hour"], "references": references})
+
+
+def titles(root) -> set[str]:
+    return {entry["title"] for entry in served_call(root, "record_memory", action="inspect")["collections"]}
+
+
+@pytest.fixture
+def batches(served):
+    """A parent whose natural key has two fields, so that naming it alone does not say which row a child means."""
+    for batch, out in (("A", 600), ("B", 250)):
+        item = {"fruit": "pear", "batch": batch, "dried": out}
+        after_setup(lambda item=item: served_call(
+            served, "record_memory", action="append", collection=BATCHES, why=WHY, item=item,
+            new_collection={"natural_key": ["fruit", "batch"]}))
+    return served
+
+
+def test_a_child_links_by_every_part_of_its_parents_key_in_the_call_that_creates_it(batches):
+    receipt = add_reading(batches, MAPPED)
+
+    links = inspected(batches, receipt["collection_id"])["references"]
+    assert [link["reference"] for link in links] == ["batch"]
+    [row] = served_call(batches, "record_memory", action="query", collection=READINGS_OF,
+                        query={"version": 1, "select": ["hour", "batch.dried"]})["rows"]
+    assert row["batch.dried"] == 600
+
+
+def test_a_bare_title_for_a_parent_with_two_key_fields_is_refused_with_a_key_to_check(batches):
+    refused = refused_reading(batches, {"batch": BATCHES})
+
+    assert refused["code"] == "UNSUPPORTED_REFERENCE_TARGET" and READINGS_OF not in titles(batches)
+    assert json.dumps(MAPPED["batch"]["key"]) in refused["message"]
+    assert f'{{"collection": "{id_of(batches, BATCHES)}", "key"' in refused["message"]
+    assert "in the same place where you sent the one for 'batch'" in refused["message"]
+    # Equal names are a guess, so the reply never offers the mapping as a finished call.
+    assert "check that your field holds the same thing" in refused["message"]
+    assert not {"send_instead", "retry", "retry_with"} & set(refused)
+
+
+@pytest.mark.parametrize(("sent", "proposed"), [
+    ({"batch": "hour"}, '"key": {"fruit": "fruit", "batch": "batch"}'),
+    ({"fruit": "batch"}, '"key": {"fruit": "batch", "batch": "<your field for batch, type string>"}'),
+    ({"batch": "note"}, '"key": {"fruit": "fruit", "batch": "batch"}'),
+])
+def test_a_sent_source_that_cannot_stay_is_not_proposed_again(batches, sent, proposed):
+    """Defect: the proposal kept a source of a wrong type, and gave one field to two places."""
+    refused = refused_reading(batches, {"batch": {"collection": BATCHES, "key": sent}}, READING | {"note": "x"})
+
+    assert proposed in refused["message"]
+
+
+@pytest.mark.parametrize(("shape", "proposes"), [("string", True), ("array, items: {type: string}", False)])
+def test_a_new_manifest_whose_link_create_refuses_is_refused_by_validate_too(batches, shape, proposes):
+    """Defect: validate ran outside the store for a new collection and accepted a link that create then refused."""
+    text = SQLITE_MANIFEST.replace("    count: {type: integer}\n", "    count: {type: integer}\n    fruit: {type: string}\n"
+                                   f"    batch: {{type: {shape}, references: {{collection: {id_of(batches, BATCHES)}}}}}\n")
+    sent = {"manifest_path": SQLITE_PATH, "manifest_text": text}
+
+    for refused in (refusal(batches, action="validate", **sent), refusal(batches, action="create", why=WHY, **sent)):
+        assert refused["code"] == "UNSUPPORTED_REFERENCE_TARGET"
+        assert ('"key": {"fruit": "fruit", "batch": "batch"}' in refused["message"]) is proposes
+
+
+def test_a_key_field_of_the_same_name_and_another_type_is_not_proposed(batches):
+    refused = refused_reading(batches, {"batch": BATCHES}, READING | {"fruit": 7})
+
+    assert '"fruit": "<your field for fruit, type string>", "batch": "batch"' in refused["message"]
+
+
+def test_a_parent_whose_key_holds_a_number_is_refused_as_no_target_at_all(served):
+    served_call(served, "record_memory", action="append", collection=BATCHES, why=WHY,
+                item={"fruit": "pear", "batch": 1, "dried": 600}, new_collection={"natural_key": ["fruit", "batch"]})
+
+    refused = refused_reading(served, {"fruit": BATCHES})
+
+    assert "must be a string, date or datetime" in refused["message"] and "change the reference" not in refused["message"]
+    assert "its key is fruit, batch, and 'batch' is number" in refused["message"]
+
+
+def test_a_child_key_that_leaves_out_a_mapped_field_is_named_in_the_refusal(batches):
+    call = {"action": "append", "collection": READINGS_OF, "item": READING, "why": WHY}
+    said = {tuple(key): "in the natural key too" in refusal(
+        batches, **call, new_collection={"natural_key": key, "references": {"batch": BATCHES}})["message"]
+        for key in (["batch", "hour"], ["fruit", "hour"], ["hour"], ["fruit", "batch", "hour"])}
+
+    assert said == {("batch", "hour"): True, ("fruit", "hour"): True, ("hour",): False, ("fruit", "batch", "hour"): False}
+
+
+def test_a_link_that_cannot_work_is_refused_before_the_person_is_asked_to_confirm(batches):
+    """Defect: with capture set to ask first, the proposed create carried the unmapped link and failed once confirmed."""
+    envelope.set_disposition("proactive_capture", "advisory")
+    unmapped = refused_reading(batches, {"batch": BATCHES})
+    asked = refused_reading(batches, MAPPED)
+
+    assert unmapped["code"] == "UNSUPPORTED_REFERENCE_TARGET"
+    assert asked["code"] == "AUTOMATIC_CREATION_REFUSED"
+    served_call(batches, "record_memory", **asked["retry_call"])
+    assert [link["reference"] for link in inspected(batches, id_of(batches, READINGS_OF))["references"]] == ["batch"]
+
+
+def test_the_add_record_tool_passes_on_a_link_that_maps_every_key_field(batches):
+    """Defect: the tool took only a title for each link, so no agent could link to a parent keyed on two fields."""
+    tool = public_tools.TOOLS["add_record"]
+    wire = tool.model.model_validate({
+        "collection": READINGS_OF, "item": READING, "why": WHY,
+        "new_collection": {"natural_key": ["fruit", "batch", "hour"], "references": MAPPED}})
+
+    command, leaf = tool.translate(wire.model_dump(exclude_unset=True), public_surface._CONTEXT)  # noqa: SLF001
+    receipt = served_call(batches, command, **leaf)
+
+    assert [link["reference"] for link in inspected(batches, receipt["collection_id"])["references"]] == ["batch"]
+
+
+def test_a_key_field_that_no_field_of_the_row_is_named_after_is_left_for_the_caller(batches):
+    item = {"kind": "pear", "batch": "A", "hour": 1}
+    refused = refusal(batches, action="append", collection=READINGS_OF, item=item, why=WHY,
+                      new_collection={"natural_key": ["kind", "batch", "hour"], "references": {"batch": BATCHES}})
+
+    assert READINGS_OF not in titles(batches)
+    assert '"key": {"fruit": "<your field for fruit, type string>", "batch": "batch"}' in refused["message"]
+
+
+def test_a_new_field_links_by_every_part_of_its_parents_key(batches):
+    created = create_child(batches, {"run": "r1", "fruit": "pear"})
+    row = {"run": "r2", "fruit": "pear", "batch": "B"}
+    refused = after_setup(lambda: refusal(batches, action="append", collection=CHILD, item=row, why=WHY,
+                                          new_fields=["batch"], references={"batch": BATCHES}))
+    assert json.dumps(MAPPED["batch"]["key"]) in refused["message"]
+
+    served_call(batches, "record_memory", action="append", collection=CHILD, item=row, why=WHY, new_fields=["batch"],
+                references=MAPPED)
+
+    assert [link["reference"] for link in inspected(batches, created["collection_id"])["references"]] == ["batch"]
+
+
+def test_a_new_field_whose_link_cannot_work_is_refused_before_the_person_is_asked_to_confirm(batches):
+    """Defect: with capture set to ask first, the person was asked to confirm a field whose link then failed."""
+    create_child(batches, {"run": "r1", "fruit": "pear"})
+    envelope.set_disposition("proactive_capture", "advisory")
+    call = {"action": "append", "collection": CHILD, "item": {"run": "r2", "fruit": "pear", "batch": "B"}, "why": WHY,
+            "new_fields": ["batch"]}
+
+    refused = after_setup(lambda: refusal(batches, **call, references={"batch": BATCHES}))
+    assert refused["code"] == "UNSUPPORTED_REFERENCE_TARGET"
+    asked = refusal(batches, **call, references=MAPPED)
+    assert asked["code"] == "AUTOMATIC_FIELDS_REFUSED" and asked["retry_call"]["action"] == "revise"
+
+
+def test_a_link_sent_for_a_new_collection_that_exists_already_links_the_added_field(batches):
+    """Defect: the reference in `new_collection` was dropped without a word, and the field became plain text."""
+    created = create_child(batches, {"run": "r1", "fruit": "pear"})
+
+    after_setup(lambda: served_call(
+        batches, "record_memory", action="append", collection=CHILD, why=WHY, new_fields=["batch"],
+        item={"run": "r2", "fruit": "pear", "batch": "B"}, new_collection={"natural_key": ["run"], "references": MAPPED}))
+
+    assert [link["reference"] for link in inspected(batches, created["collection_id"])["references"]] == ["batch"]
+
+
+@pytest.mark.parametrize(("kind", "start", "end"), [
+    ("string", "2026-03-01", "2026-03-02"), ("datetime", "2026-03-01T08:00:00Z", "2026-03-02T08:00:00Z")])
+def test_a_filled_link_takes_the_types_of_the_parents_key_fields(served, kind, start, end):
+    """Defect: a text key that reads as a date became a date in the child, so the shown link was refused when filled."""
+    text = SQLITE_MANIFEST.replace("natural_key: [title]", "natural_key: [start, end]").replace(
+        "    count: {type: integer}\n",
+        f"    count: {{type: integer}}\n    start: {{type: {kind}, required: true}}\n    end: {{type: {kind}, required: true}}\n")
+    served_call(served, "record_memory", action="create", manifest_path=SQLITE_PATH, manifest_text=text, why=WHY)
+    link = after_setup(lambda: described(served, READINGS))["link"]
+
+    receipt = after_setup(lambda: create_child(
+        served, {"run": "r1", "start": start, "end": end},
+        references={"start": {**link, "key": {"start": "start", "end": "end"}}}))
+
+    child = inspected(served, receipt["collection_id"])
+    assert [entry["reference"] for entry in child["references"]] == ["start"]
+    assert child["fields"]["end"]["type"] == kind
+
+
+@pytest.mark.parametrize("target", [
+    {"key": {"fruit": "fruit"}}, {"collection": BATCHES, "key": {}}, {"collection": BATCHES, "key": {"fruit": 1}},
+    {"collection": BATCHES, "fields": {"fruit": "fruit"}}, ["Batches"], "",
+])
+def test_a_reference_of_another_shape_is_refused_with_both_shapes(batches, target):
+    refused = refused_reading(batches, {"batch": target})
+
+    assert refused["code"] == "INVALID_RECORD_ARGUMENTS" and READINGS_OF not in titles(batches)
+    assert '"key": {<its key field>: <field of the row>}' in refused["message"]
+
+
+def test_a_key_that_names_a_field_the_row_does_not_carry_creates_nothing(batches):
+    refused = refused_reading(batches, {"batch": {"collection": BATCHES, "key": {"fruit": "species", "batch": "batch"}}})
+
+    assert "'species'" in refused["message"] and READINGS_OF not in titles(batches)
+
+
+def described(root, collection, reader=OWNER) -> dict:
+    """The parent as an agent reads it, through the public tool that carries `records.describe`."""
+    command, leaf = public_surface.public_surface().resolve(
+        "inspect_memory", {"operation": "records.describe", "arguments": {"collection": collection}},
+        commands.product_commands_for("mcp"), strict=True, passthrough=frozenset())
+    with request_scope(reader):
+        return writer_lease.invoke_command(command, root, **leaf)
+
+
+def test_a_described_parent_shows_the_link_that_the_next_call_uses(batches):
+    """Defect: describe refused a collection, so an agent learned the parent's key only from its first refused link."""
+    parent, read = described(batches, BATCHES), inspected(batches, BATCHES)
+
+    # The views of the last append may finish publishing between the two reads.
+    settling = {"diagnostics", "projection"}
+    assert parent.keys() == read.keys()
+    assert {name: parent[name] for name in parent.keys() - settling} == {name: read[name] for name in read.keys() - settling}
+    assert parent["natural_key"] == ["fruit", "batch"]
+    assert parent["fields"] == {"fruit": {"type": "string", "required": True},
+                                "batch": {"type": "string", "required": True}, "dried": {"type": "number"}}
+    assert parent["link"] == {"collection": id_of(batches, BATCHES), "key": {
+        "fruit": "<your field for fruit, type string>", "batch": "<your field for batch, type string>"}}
+    receipt = add_reading(batches, {"batch": {**parent["link"], "key": {name: name for name in parent["link"]["key"]}}})
+    assert [link["reference"] for link in inspected(batches, receipt["collection_id"])["references"]] == ["batch"]
+
+
+def test_the_link_of_a_parent_with_one_key_field_is_used_as_it_is(served):
+    parent = described(served, create_child(served, {"run": "r1", "mass": {"value": 2, "unit": "g"}})["collection_id"])
+
+    assert parent["fields"]["mass"] == {"type": "number", "unit": "gram"}
+    receipt = add_reading(served, {"batch": parent["link"]})
+    assert [link["reference"] for link in inspected(served, receipt["collection_id"])["references"]] == ["batch"]
+
+
+def test_a_parent_that_no_link_can_match_shows_its_key_and_no_link(served):
+    served_call(served, "record_memory", action="append", collection=BATCHES, why=WHY,
+                item={"fruit": "pear", "batch": 1}, new_collection={"natural_key": ["fruit", "batch"]})
+
+    parent = described(served, BATCHES)
+
+    assert parent["natural_key"] == ["fruit", "batch"] and "link" not in parent
+
+
+def test_a_reader_who_may_not_read_a_key_field_sees_no_key_no_name_of_it_and_no_link(served):
+    front = yaml.safe_load(SQLITE_MANIFEST.split("---\n")[1])
+    front["item_schema"]["natural_key"].append("orchard")
+    front["item_schema"]["fields"]["orchard"] = {"type": "string", "required": True, "classification": "location"}
+    served_call(served, "record_memory", action="create", manifest_path=SQLITE_PATH, why=WHY,
+                manifest_text="---\n" + yaml.safe_dump(front, sort_keys=False) + "---\n")
+    assert "orchard" in described(served, SQLITE_PATH)["natural_key"]
+
+    shown = described(served, SQLITE_PATH, GUEST)
+
+    assert shown["fields"] and not {"natural_key", "link", "lifecycle_guards"} & set(shown)
+    assert "orchard" not in json.dumps(shown)

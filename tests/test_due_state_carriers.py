@@ -117,7 +117,8 @@ def _govern(vault: Path) -> None:
     """A real (permissive) release policy, so the egress filter actually runs.
 
     Without a policy `release_walk_filter` takes its empty-policy fast path and
-    records nothing at all, which would make any receipt assertion vacuous.
+    records nothing at all, which would make any receipt assertion vacuous. The
+    same holds for the owner's due list while no rule names the owner.
     """
     from evermatter.governance import membership, policy
 
@@ -132,6 +133,11 @@ def _govern(vault: Path) -> None:
     (gov / "rules" / "notes-external.yaml").write_text(
         "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\n"
         'scope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\naudience: external\nceiling: 3\n',
+        encoding="utf-8",
+    )
+    (gov / "rules" / "notes-owner.yaml").write_text(
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB1\n"
+        'scope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\naudience: owner\nceiling: 6\n',
         encoding="utf-8",
     )
     policy._CACHE.clear()

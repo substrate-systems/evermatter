@@ -112,6 +112,18 @@ def test_version_json_rejects_service_target_url_credentials(tmp_path: Path) -> 
     assert "fragment-secret" not in result.stdout
 
 
+def test_version_json_escapes_terminal_control_characters(tmp_path: Path) -> None:
+    manifest = tmp_path / "managed-install.json"
+    version = "1.2.3" + "".join(chr(code) for code in range(0x7F, 0xA0))
+    manifest.write_text(json.dumps({"schema_version": 1, "service_version": version}), encoding="utf-8")
+
+    result = _run_version("--version", "--json", env={"EVERMATTER_MANAGED_INSTALL_MANIFEST": str(manifest)})
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.isascii() and "\x7f" not in result.stdout
+    assert json.loads(result.stdout)["managed_service_version"] == version
+
+
 def test_plain_version_is_a_single_stable_line() -> None:
     result = _run_version(
         "--version",

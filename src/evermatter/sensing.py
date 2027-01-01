@@ -21,10 +21,11 @@ import os
 import re
 import threading
 import time
-import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
+
+from . import unicode_forms
 
 #: The operator switch: `EVERMATTER_SENSING`, else the per-machine config key
 #: `sensing`, else `off`. Effective only while the dreamer runs.
@@ -388,7 +389,7 @@ _SPACE = re.compile(r"\s+")
 
 def extract_text(raw: str | None) -> str:
     """`unit-text-v1`: NFC, whitespace runs collapsed to one space, stripped."""
-    return _SPACE.sub(" ", unicodedata.normalize("NFC", str(raw or ""))).strip()
+    return _SPACE.sub(" ", unicode_forms.normalize("NFC", str(raw or ""))).strip()
 
 
 def text_sha256(text: str) -> str:

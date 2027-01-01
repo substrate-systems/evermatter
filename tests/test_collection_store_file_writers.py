@@ -255,6 +255,7 @@ def test_a_pre_migration_seal_refuses_when_the_store_has_moved_since_and_writes_
         with pytest.raises((OpError, ValueError)) as refused:
             apply_run(root, run, plan_id, fingerprint)
         assert getattr(refused.value, "code", None) == "CURATION_BINDING_STALE", refused.value
+        assert "content hash changed" not in str(refused.value)  # The owner reads which guard failed.
         assert transactions(root, run, operation) == []
         assert store_head(root) == before
         assert not curation.CurationStore(root).approval_path(run).exists()

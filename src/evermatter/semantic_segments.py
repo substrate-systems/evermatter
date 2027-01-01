@@ -164,6 +164,8 @@ MAX_SEGMENTS = 256
 OCR_JACCARD_THRESHOLD = 0.5  # below → an OCR-change event
 # Stay under the text chunker's word cap so segment chunks never get truncated.
 MAX_SEG_WORDS_MARGIN = 30
+# Gaps scored at once in a transcript with more lines than its writer can hold a vector each for.
+TOPIC_BATCH_GAPS = 64
 
 EmbedFn = Callable[[list[str]], "np.ndarray"]
 
@@ -185,32 +187,60 @@ def _max_seg_words() -> int:
     return embeddings.MAX_WORDS_PER_CHUNK - MAX_SEG_WORDS_MARGIN
 
 
-def _topic_scores(lines: list[TimedLine], embed_fn: EmbedFn) -> list[float]:
-    """TextTiling-style valley depth per gap, normalized by DEPTH_NORM (unclamped)."""
+def _topic_scores(lines: list[TimedLine], embed_fn: EmbedFn, batch: int | None = None) -> list[float]:
+    """TextTiling-style valley depth per gap, normalized by DEPTH_NORM (unclamped).
+
+    `batch` is the number of gaps scored at once; None scores them all with one encode. The window to
+    the right of a gap is the one to the left of the gap `WINDOW_LINES` later, so the last few vectors
+    of a batch are all that the next one needs.
+    """
     import numpy as np
 
     n_gaps = len(lines) - 1
-    left_texts = [
-        " ".join(li.text for li in lines[max(0, g - WINDOW_LINES + 1) : g + 1])
-        for g in range(n_gaps)
-    ]
-    right_texts = [
-        " ".join(li.text for li in lines[g + 1 : g + 1 + WINDOW_LINES])
-        for g in range(n_gaps)
-    ]
-    unique = sorted(set(left_texts) | set(right_texts))
-    vecs = np.asarray(embed_fn(unique), dtype=np.float32)
-    norms = np.linalg.norm(vecs, axis=1, keepdims=True)
-    vecs = vecs / np.maximum(norms, 1e-9)  # defensive: fakes may not normalize
-    by_text = {t: vecs[i] for i, t in enumerate(unique)}
-    sim = np.array(
-        [float(by_text[left_texts[g]] @ by_text[right_texts[g]]) for g in range(n_gaps)]
-    )
+    sim = np.empty(n_gaps)
+    kept: dict[str, np.ndarray] = {}
+    for start in range(0, n_gaps, batch or n_gaps):
+        stop = min(start + (batch or n_gaps), n_gaps)
+        # The windows that end at lines `start` and on: gap g lies between windows g and g + WINDOW_LINES.
+        windows = [
+            " ".join(li.text for li in lines[max(0, end - WINDOW_LINES + 1) : end + 1])
+            for end in range(start, stop + WINDOW_LINES)
+        ]
+        vectors = dict(kept)
+        fresh = sorted(set(windows) - kept.keys())
+        if fresh:
+            vecs = np.asarray(embed_fn(fresh), dtype=np.float32)
+            norms = np.linalg.norm(vecs, axis=1, keepdims=True)
+            vecs = vecs / np.maximum(norms, 1e-9)  # defensive: fakes may not normalize
+            vectors.update(zip(fresh, vecs, strict=True))
+        sim[start:stop] = [
+            float(vectors[left] @ vectors[right])
+            for left, right in zip(windows, windows[WINDOW_LINES:], strict=False)
+        ]
+        # Copies, or the rows would keep the whole batch alive while the next one encodes.
+        kept = {text: vectors[text].copy() for text in windows[-WINDOW_LINES:]}
+        vectors = vecs = None
     # Running peaks to each side of every gap.
     peak_left = np.maximum.accumulate(sim)
     peak_right = np.maximum.accumulate(sim[::-1])[::-1]
     depth = ((peak_left - sim) + (peak_right - sim)) / 2.0
     return [float(d) / DEPTH_NORM for d in depth]
+
+
+def topic_batch_size(body: str) -> tuple[int, int]:
+    """What scoring `TOPIC_BATCH_GAPS` gaps of this body at once holds: vectors, and window characters."""
+    # The lines as the parser folds them: an unmarked line joins the one before it.
+    sizes = [0]
+    for raw in body.splitlines():
+        if TIMED_LINE_RE.match(raw):
+            sizes.append(0)
+        sizes[-1] += len(raw) + 1
+    span = TOPIC_BATCH_GAPS + 2 * WINDOW_LINES
+    total = widest = sum(sizes[:span])
+    for end in range(span, len(sizes)):
+        total += sizes[end] - sizes[end - span]
+        widest = max(widest, total)
+    return span, WINDOW_LINES * widest
 
 
 def _near(events: list[float], ts: float) -> bool:
@@ -267,6 +297,7 @@ def segment_transcript(
     *,
     events: Events | None = None,
     embed_fn: EmbedFn | None = None,
+    topic_batch: int | None = None,
 ) -> list[str] | None:
     """Segment a timed transcript block → list of segment strings (timed lines,
     markers included; the first line's `[ts]` is the segment start).
@@ -274,6 +305,10 @@ def segment_transcript(
     Soft-fail ladder: embedding failure ⇒ events-only boundaries; fewer than
     MIN_TIMED_LINES timed lines, or any other error ⇒ None (the caller falls
     back to the ordinary paragraph chunker).
+
+    The topic scores hold about one vector per timed line at once. `topic_batch`
+    scores that many gaps at a time instead, so what they hold does not grow with
+    the transcript.
     """
     try:
         lines = parse_timed_lines(block)
@@ -282,7 +317,7 @@ def segment_transcript(
         events = events or Events([], [])
         n_gaps = len(lines) - 1
         try:
-            topic = _topic_scores(lines, embed_fn or _default_embed_fn)
+            topic = _topic_scores(lines, embed_fn or _default_embed_fn, topic_batch)
         except Exception as e:  # noqa: BLE001 — ladder step: events-only
             log.warning("topic embedding failed (%s); segmenting on events only", e)
             topic = [0.0] * n_gaps

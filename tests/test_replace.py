@@ -563,7 +563,7 @@ def test_concurrent_replace_has_exactly_one_winner(
 
 
 def test_replace_rolls_back_entire_note_plan_on_mid_commit_failure(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
+    vault: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     old_rel = _make_insight(vault, "Atomic Supersession Source")
     before = _markdown_snapshot(vault)
@@ -593,6 +593,7 @@ def test_replace_rolls_back_entire_note_plan_on_mid_commit_failure(
         )
     assert failure.value.code == "SEMANTIC_CREATION_FAILED"
     _assert_cause_contains(failure.value, "injected supersession commit failure")
+    assert "injected supersession commit failure" in caplog.text
 
     assert _markdown_snapshot(vault) == before
     resolver = replace_module.find_module._get_query_resolver(vault)

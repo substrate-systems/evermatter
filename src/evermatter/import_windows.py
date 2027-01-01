@@ -291,8 +291,11 @@ def _unfiled(windows: _Reading, bounds: _Reading) -> dict[str, int]:
     return totals
 
 
-def _allowance(root: Path, config: dict, *, may_count: bool) -> dict:
-    """The allowance and the owner census that it was measured by, with the census's time.
+def _allowance(root: Path, config: dict, *, may_count: bool) -> tuple[dict, bool]:
+    """The allowance and the owner census that it was measured by, with the census's time; and whether a count failed.
+
+    A count failed when a census is recorded without a total, or the ledger that holds it cannot be read. A store
+    that never took a census, or is still counting, has no total either, but no count of it failed.
 
     A census walks every note under the mutation boundary, which blocks filing for as long as the vault is large,
     so a plain status reads the latest census that offload recorded. In store mode both reads are the binding
@@ -302,24 +305,25 @@ def _allowance(root: Path, config: dict, *, may_count: bool) -> dict:
     """
     allowance = media_allowance.configured(config.get("allowance_bytes"))
     if allowance is None:
-        return {"unknown": "the media store policy sets no allowance"}
+        return {"unknown": "the media store policy sets no allowance"}, False
     try:
         counted = media_store.recorded_census(root)
         if may_count and (counted is None or counted.older_than(media_store.DEMAND_LEASE_SECONDS)):
             counted = media_store.take_census(root)
     except media_store.MediaStoreError as error:
-        return {"allowance_bytes": allowance, "unknown": str(error)}
+        return {"allowance_bytes": allowance, "unknown": str(error)}, True
     if counted is None:
-        return {"allowance_bytes": allowance, "unknown": "no owner census is recorded yet; the next offload records one"}
+        return {"allowance_bytes": allowance,
+                "unknown": "no owner census is recorded yet; the next offload records one"}, False
     if counted.counting:  # in store mode the binding projection has not yet counted the total at the store's head
         return {"allowance_bytes": allowance, "observed_at": counted.observed_at,
-                "unknown": "the stored versions are being counted"}
+                "unknown": "the stored versions are being counted"}, False
     if counted.used_bytes is None:
         return {"allowance_bytes": allowance, "observed_at": counted.observed_at,
                 "unknown": "the stored versions could not be counted",
-                **media_allowance.blocked_fields(counted.blockers)}
+                **media_allowance.blocked_fields(counted.blockers)}, True
     return {"allowance_bytes": allowance, "used_bytes": counted.used_bytes,
-            "remaining_bytes": max(0, allowance - counted.used_bytes), "observed_at": counted.observed_at}
+            "remaining_bytes": max(0, allowance - counted.used_bytes), "observed_at": counted.observed_at}, False
 
 
 def _budget_section(root: Path, config: dict, windows: _Reading, series: tuple[str, int] | None) -> dict:
@@ -357,7 +361,7 @@ def _budget_section(root: Path, config: dict, windows: _Reading, series: tuple[s
 
     budget, reach = _figure(window_budget), _figure(reachable)
     schedules_series = store_identity()["kind"] != "personal"
-    allowance = _allowance(root, config, may_count=series is not None and schedules_series)
+    allowance, _failed = _allowance(root, config, may_count=series is not None and schedules_series)
     section: dict = {
         "window_budget": budget,
         "reachable_budget": reach,
@@ -399,14 +403,15 @@ def _storage_figures(root: Path, volume: _Reading, allowance: dict) -> dict:
     return {"vault_storage": vault, "media_storage": media}
 
 
-def storage_figures(root: Path, config: dict) -> tuple[dict, str | None]:
+def storage_figures(root: Path, config: dict) -> tuple[dict, str | None, bool]:
     """`vault_storage` and `media_storage` as the window budget reports them, read now, with the time of the census
     behind `media_storage` (the status shows it as `media_allowance.observed_at`); None when no census is recorded.
+    Last, whether a count of the media failed.
 
     The owner census is the one that offload recorded, never a fresh walk, so a caller on a timer adds no census.
     """
-    allowance = _allowance(root, config, may_count=False)
-    return _storage_figures(root, _read(lambda: _volume(root)), allowance), allowance.get("observed_at")
+    allowance, failed = _allowance(root, config, may_count=False)
+    return _storage_figures(root, _read(lambda: _volume(root)), allowance), allowance.get("observed_at"), failed
 
 
 def _volume_section(volume: _Reading) -> dict:

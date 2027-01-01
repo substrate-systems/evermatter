@@ -584,7 +584,7 @@ class Filer:
         with write_intake.replay_scope(record["principal"]) as principal, removal.accepted(
             record.get("accepted_at", time.time())
         ):
-            login = write_intake.login_state(principal)
+            login = auth_sessions.background_login_state(principal)
             if login is auth_sessions.OriginLogin.UNREADABLE:
                 return FIRST_BACKOFF_SECONDS
             if login is auth_sessions.OriginLogin.NOT_VALID:

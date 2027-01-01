@@ -455,6 +455,29 @@ def group_hits(hits: Sequence[Any], request: GroupRequest) -> Grouped:
     return Grouped(ordered, listed_groups)
 
 
+def mark_counts(group: Mapping[str, Any], hits: Mapping[str, Mapping[str, Any]]) -> dict[str, int]:
+    """How many units of one `dimension_groups` entry carry each mark it counts. `hits` are the reply's, by unit ref."""
+    return {
+        key: sum(
+            key in (entry.get("display", {}) if "shown_in" in entry
+                    else hits.get(entry.get("unit_ref"), {}).get("display") or {})
+            for entry in group.get("units", ())
+        )
+        for key in COUNTED_MARKS.values()
+        if key in group
+    }
+
+
+def recounted(group: Mapping[str, Any], hits: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """One `dimension_groups` entry over the units of `hits` alone, for a reply that shows fewer hits than were grouped."""
+    shown = {hit["unit_ref"]: hit for hit in hits if hit.get("unit_ref")}
+    units = [entry for entry in group["units"] if entry["unit_ref"] in shown]
+    kept = {**group, "count": len(units), "units": units}
+    if "order_conflict" in group:
+        kept["order_conflict"] = [ref for ref in group["order_conflict"] if ref in shown]
+    return {**kept, **mark_counts(kept, shown)}
+
+
 def outcome(groups: Sequence[Mapping[str, Any]]) -> str:
     """One sentence for each group of a `dimension_groups` list that an agent can repeat: the
     group's label, how many units it holds and how many carry each counted mark."""

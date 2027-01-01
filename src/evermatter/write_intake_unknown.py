@@ -12,7 +12,7 @@ import json
 import logging
 import sqlite3
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -74,13 +74,15 @@ def can_infer_replay_effect(vault_root: Path, claim: _Claim, *, seconds: float) 
     return state in ("final", "applied")  # nosemgrep: ep-word-membership -- closed claim proof states
 
 
-def stands(vault_root: Path, keys: tuple[str, ...], deadline: float | None = None) -> tuple[Stands, Any]:
+def stands(vault_root: Path, keys: tuple[str, ...], deadline: float | None = None,
+           caller: Sequence[str] | None = None) -> tuple[Stands, Any]:
     """How the claims `keys` stand together. An open claim wins: the save may still commit through it.
 
     A claim whose commit owes its head report counts as open too, so the row is read again and settles once the
     coordinator acknowledges the head. A settled claim answers next. Every other claim, unknown, missing or one whose
     owner lock is provably free, is final: a client call never reuses an intake key, so a final intake claim never
-    changes.
+    changes. Without a ``deadline`` a claim that only the store can settle is settled, for the ``caller`` that
+    `write_intake_redeem._claim_stands` explains.
     """
     from . import write_intake_redeem
     from .writer_lease import get_manager
@@ -92,7 +94,7 @@ def stands(vault_root: Path, keys: tuple[str, ...], deadline: float | None = Non
         if remaining is not None and remaining <= 0:
             return "open", None
         state, found = write_intake_redeem._claim_stands(  # noqa: SLF001
-            vault_root, manager, key, read_timeout=remaining,
+            vault_root, manager, key, read_timeout=remaining, caller=caller,
         )
         if state in ("open", "owed"):  # nosemgrep: ep-word-membership -- closed `dead_redeem_claim` states
             return "open", None
@@ -123,6 +125,7 @@ def settle(vault_root: Path, intake_id: str, generation: int, state: Stands, fou
     "open" claim leaves the row. Returns whether the row changed.
     """
     from . import write_intake, write_intake_access, write_intake_kept, write_intake_redeem
+    from .mutation_terminal import whole_landing
 
     if state == "open":
         return False
@@ -136,6 +139,10 @@ def settle(vault_root: Path, intake_id: str, generation: int, state: Stands, fou
                 f"UPDATE intake SET claim_read_at = ? WHERE id = ? AND generation = ? AND {unresolved}",
                 (now, intake_id, generation),
             ).rowcount == 1
+        if state == "applied":
+            files, custody = write_intake_kept.landing_requirements(conn, intake_id)
+            if not whole_landing(custody, found, committed=True, files=files, full_reply=True):
+                state = "partial"
         if state == "applied":
             outcome = {"inferred" if by_target else "settled_by_claim": True, "committed": True}
             if isinstance(found, Mapping):
@@ -154,9 +161,7 @@ def settle(vault_root: Path, intake_id: str, generation: int, state: Stands, fou
                           if state == "partial" and isinstance(found, Mapping) else None)
             if state == "partial":
                 # The replay's own refusal for a save that left parts out (`write_intake._incomplete_save`).
-                error = dict(incomplete) if incomplete is not None else {
-                    "code": write_intake.INCOMPLETE_SAVE, "message": "the save left some of its parts out",
-                    "committed": True}
+                error = dict(incomplete) if incomplete is not None else write_intake_redeem.lost_reply()
                 code = write_intake.INCOMPLETE_SAVE
             else:
                 error = dict(found) if isinstance(found, Mapping) else {
@@ -270,7 +275,8 @@ def settle_by_claims(vault_root: Path, row: Mapping[str, Any], *, deadline: floa
     from .cli_ops import OpError
 
     try:
-        state, found = stands(vault_root, claims_of(vault_root, row, deadline=deadline), deadline)
+        caller = (row["command"], row["principal"]) if deadline is None else None
+        state, found = stands(vault_root, claims_of(vault_root, row, deadline=deadline), deadline, caller)
         if deadline is not None and time.monotonic() >= deadline:
             return "open"
         if state != "open":
@@ -306,7 +312,7 @@ def sweep_claims(vault_root: Path) -> int:
             replay = _replay_column(present)
             below = "" if before is None else " AND seq < ?"
             rows = conn.execute(
-                f"SELECT seq, id, generation, principal, {replay} FROM intake INDEXED BY {CLAIM_INDEX} "
+                f"SELECT seq, id, generation, command, principal, {replay} FROM intake INDEXED BY {CLAIM_INDEX} "
                 f"WHERE {_claim_set_sql()}{below} ORDER BY seq DESC LIMIT ?",
                 (STEP_ROWS,) if before is None else (before, STEP_ROWS),
             ).fetchall()

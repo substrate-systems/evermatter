@@ -6,6 +6,7 @@ The target check reads the row once through the command's own query: matching va
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from pathlib import Path
@@ -58,6 +59,18 @@ def test_an_update_whose_fields_match_ends_applied_inferred_and_an_append_withou
     # Every one of them kept its arguments and offers no redeem: a redeem could write a second copy.
     for error in (matching, differing, missing):
         assert error.kept["ref"].startswith(write_intake.REF_PREFIX) and "redeem" not in error.kept
+
+
+def test_an_unknown_update_that_says_more_than_its_fields_is_never_taken_as_applied(vault: Path) -> None:
+    """Defect: only the fields were compared, so a queued edit ended applied and its other words went with its input."""
+    collection = _ledger_declaring_a_status(vault)
+    guards, _row_id = _record_a_draft_entry(vault, collection)
+
+    _keep(vault, {**_status_call(collection, "update", "draft", **guards), "effective_at": "2026-03-02"})
+
+    [row] = _rows(vault)
+    assert row["state"] == "failed" and json.loads(row["outcome"])["outcome_unknown"] is True
+    assert "2026-03-02" in row["arguments"]
 
 
 def test_the_reply_leads_not_confirmed_and_names_the_change_it_cannot_confirm(vault: Path) -> None:

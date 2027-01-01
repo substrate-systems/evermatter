@@ -578,6 +578,13 @@ class ReadScope:
                     check=self.check, empty_only=empty_only)
         return self.initial
 
+    def prove_afresh(self):
+        """Drop the proof made before a write that this call dispatched, so its answer is checked against the store
+        as that write left it: a collection that the write created is a change of this call's own."""
+        self.initial = None
+        self.store_enrolled = False
+        self._empty_only = False
+
     def finish(self):
         if self.finished:
             return

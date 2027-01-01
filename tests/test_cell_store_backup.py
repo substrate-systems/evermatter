@@ -21,12 +21,20 @@ from test_collection_store_preflight import ledger
 from test_vault_store_migration import ALPHA, BETA, DIAGRAM, DIAGRAM_BYTES
 from test_vault_store_served import call, commit, store_thread
 
-from evermatter import cell_backup, cell_init, cell_lease, cell_store, procedure_approval, state_paths, vault
+from evermatter import (
+    cell_backup,
+    cell_init,
+    cell_lease,
+    cell_store,
+    procedure_approval,
+    state_paths,
+    vault,
+)
 from evermatter.__main__ import main
 from evermatter.collection_store import authority, capability, chain, connection, replica
 from evermatter.governance.principal import library_scope
 from evermatter.lease_coordinator import SQLiteLeaseStore
-from evermatter.vault_store import availability, mode, read, write
+from evermatter.vault_store import availability, mode, projector, read, write
 
 pytestmark = [pytest.mark.skipif(sys.platform != "linux", reason="Linux cell volume"), pytest.mark.timeout(300)]
 
@@ -69,6 +77,20 @@ def _contents(root):
     return pages, records["rows"], records["agent_history"], head, receipts, history, fence["generation"]
 
 
+def _save(root, body):
+    """Save through the door for background work, whose caller retries: it never waits for the vault boundary,
+    and it refuses once after a stop that outlasted the writer lease, while the store takes a new one."""
+    deadline = time.monotonic() + 60
+    while True:
+        try:
+            return commit(root, puts=(write.PagePut(ALPHA, body),))
+        except (projector.BoundaryBusy, connection.CollectionStoreError) as refused:
+            if time.monotonic() >= deadline or getattr(refused, "code", None) not in (
+                    None, "COLLECTION_STORE_BUSY", "COLLECTION_STORE_LEASE_REQUIRED"):
+                raise
+            time.sleep(0.05)
+
+
 def _serve(data, pipe, restored):
     """A fresh cell process. A pinned reader keeps both acknowledged edits in the WAL at capture."""
     path = os.environ["PATH"]
@@ -95,7 +117,7 @@ def _serve(data, pipe, restored):
             pin.execute("SELECT count(*) FROM store_meta").fetchone()
             if not restored:
                 for body in (b"# Alpha\n\nFirst edit.\n", b"# Alpha\n\nAt capture.\n"):
-                    commit(root, puts=(write.PagePut(ALPHA, body),))
+                    _save(root, body)
                 assert (root / ALPHA).read_bytes() != body
                 assert vault.served_page_bytes(root, ALPHA) == body
             pipe.send(_contents(root))
@@ -106,7 +128,7 @@ def _serve(data, pipe, restored):
             while True:
                 number += 1
                 body = f"# Alpha\n\nLater save {number}.\n".encode()
-                commit(root, puts=(write.PagePut(ALPHA, body),))
+                _save(root, body)
                 assert vault.served_page_bytes(root, ALPHA) == body
                 if restored or pipe.poll(0.1):
                     break

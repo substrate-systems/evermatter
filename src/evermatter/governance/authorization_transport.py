@@ -23,6 +23,7 @@ from urllib.parse import quote_plus, unquote_plus
 
 import anyio
 import mcp.types
+from anyio.lowlevel import RunVar
 from fastmcp.exceptions import PromptError, ResourceError, ToolError
 from fastmcp.server.middleware.middleware import Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
@@ -894,7 +895,7 @@ def release_receipt(
     if fallback is not None and not may_name:
         # The names stay out of a reply whose login the issuer could not confirm. Say so in the log: the person
         # sees only the count, and nothing else would show why a named failure went unnamed.
-        write_intake_notice.log_names_withheld("final_login_check_not_confirmed")
+        write_intake_notice.names_withheld(delivery, "final_login_check_not_confirmed")
         steps.append(lambda payload: write_intake_notice.without_names(payload, fallback))
     if not steps:
         return result
@@ -905,6 +906,19 @@ def release_receipt(
         return payload
 
     return rewrite(apply)
+
+
+_RECALL_CHECK_THREADS = RunVar[anyio.CapacityLimiter]("evermatter_recall_check_threads")
+
+
+def _recall_check_threads() -> anyio.CapacityLimiter:
+    """The threads of the check that follows a recall. A late reply passes that check while stuck recalls may hold
+    every shared worker thread (`late_recall`), so it must not wait for one of those."""
+    limiter = _RECALL_CHECK_THREADS.get(None)
+    if limiter is None:
+        limiter = anyio.CapacityLimiter(4)
+        _RECALL_CHECK_THREADS.set(limiter)
+    return limiter
 
 
 class AuthorizationSessionMiddleware(Middleware):
@@ -1041,7 +1055,9 @@ class AuthorizationSessionMiddleware(Middleware):
 
                             result = await anyio.to_thread.run_sync(finish_receipt)
                         else:
-                            final_revision, final_unrestricted = await anyio.to_thread.run_sync(boundary_view)
+                            final_revision, final_unrestricted = await anyio.to_thread.run_sync(
+                                boundary_view, limiter=_recall_check_threads() if name == "activate_context" else None,
+                            )
                             if final_revision != boundary_revision and (not unrestricted or not final_unrestricted):
                                 raise AuthorizationContextUnavailable
                     if check is not None and await anyio.to_thread.run_sync(

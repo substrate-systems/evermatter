@@ -1,6 +1,8 @@
 //! The calendar rules of the store's date and instant cells: Python's proleptic Gregorian ordinals
 //! (`date.toordinal`), `date.fromisoformat`, and the typed-v1 instant grammar (`scalars.parse_instant`).
 
+use std::time::Duration;
+
 pub const MICROSECONDS_PER_DAY: i64 = 86_400 * 1_000_000;
 /// `date.max.toordinal()`.
 const LAST_ORDINAL: i64 = 3_652_059;
@@ -66,6 +68,19 @@ impl Day {
     pub fn iso(self) -> String {
         format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
     }
+}
+
+/// `datetime.isoformat` of an instant in UTC, with `Z` for its offset. It names no part of a second for a whole one.
+pub fn utc_iso(since_epoch: Duration) -> Option<String> {
+    /// `date(1970, 1, 1).toordinal()`.
+    const UNIX_EPOCH: i64 = 719_163;
+    let (days, clock) = (since_epoch.as_secs() / 86_400, since_epoch.as_secs() % 86_400);
+    let day = Day::from_ordinal(UNIX_EPOCH + i64::try_from(days).ok()?)?;
+    let fraction = match since_epoch.subsec_micros() {
+        0 => String::new(),
+        micros => format!(".{micros:06}"),
+    };
+    Some(format!("{}T{:02}:{:02}:{:02}{fraction}Z", day.iso(), clock / 3600, clock / 60 % 60, clock % 60))
 }
 
 /// `count` ASCII digits at `at`.
@@ -262,6 +277,16 @@ mod tests {
         assert_eq!(expected, LAST_ORDINAL + 1);
         assert_eq!(Day::from_ordinal(0), None);
         assert_eq!(Day::from_ordinal(LAST_ORDINAL + 1), None);
+    }
+
+    /// Catches a time that Python writes in another form: `isoformat` leaves out a fraction of zero, and no other.
+    #[test]
+    fn an_instant_is_written_as_python_writes_it() {
+        let written = |micros| utc_iso(Duration::from_micros(micros)).expect("a year that Python has");
+        assert_eq!(written(0), "1970-01-01T00:00:00Z");
+        assert_eq!(written(951_782_399_000_040), "2000-02-28T23:59:59.000040Z");
+        assert_eq!(written(951_782_400_000_000), "2000-02-29T00:00:00Z");
+        assert_eq!(utc_iso(Duration::MAX), None);
     }
 
     /// Catches a stored datetime that Python reads and the engine leaves to it, and one that Python refuses. Python

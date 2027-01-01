@@ -55,6 +55,8 @@ def constants() -> dict[str, str]:
         "TICKET_CLOUD_RESUMABLE": cloud_origin.RESUMABLE_TOKEN_PREFIX,
         "NONCE_CHARS": str(upload_handoff.NONCE_CHARS),
         "MAX_TOKEN_CHARS": str(cloud_origin.MAX_TOKEN_CHARS),
+        "TICKET_CLOUD_DOWNLOAD": cloud_origin.DOWNLOAD_TICKET_PREFIX,
+        "MAX_DOWNLOAD_TICKET_CHARS": str(cloud_origin.MAX_DOWNLOAD_TICKET_CHARS),
     }
 
 

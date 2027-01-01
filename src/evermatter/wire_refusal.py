@@ -58,6 +58,12 @@ def refusal(
     sentences: list[str] = []
     if missing:
         sentences.append(f"{names(missing[:_MAX_LISTED])} {'is' if len(missing) == 1 else 'are'} required.")
+        # A field that another one can replace carries that field's name in its error.
+        instead: dict[str, list[str]] = {}
+        for problem in problems:
+            if problem["type"] == _MISSING and (other := problem.get("ctx", {}).get("instead")):
+                instead.setdefault(other, []).append(_path(problem["loc"]))
+        sentences.extend(f"Or send `{other}` instead of {names(fields)}." for other, fields in instead.items())
     pointers = {key: _pointer(tool, tools, key, missing) for key in unknown[:_MAX_LISTED]}
     for key, pointer in pointers.items():
         sentences.extend(pointer.sentences(key))
@@ -86,6 +92,12 @@ def refusal(
     # The default remediation for MISSING_ARGUMENT sends a caller to a command line; this refusal says what to add.
     reply.remediation = None
     reply.writes = writes
+    # The fields whose value was refused, for the row that keeps the call (`write_intake_refused`). An unknown field is
+    # none of them: no save could hold it.
+    reply.refused_fields = tuple(sorted({
+        part for p in problems if p["type"] not in (_MISSING, _EXTRA) for part in p["loc"] if isinstance(part, str)}))
+    reply.missing_fields = tuple(sorted({
+        p["loc"][-1] for p in problems if p["type"] == _MISSING and isinstance(p["loc"][-1], str)}))
     return reply
 
 

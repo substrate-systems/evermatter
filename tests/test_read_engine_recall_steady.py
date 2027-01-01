@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import dataclasses
+import json
+import re
 from pathlib import Path
 
 import pytest
@@ -15,7 +17,13 @@ from _vault_backend import (
 )
 from _vault_backend import coordinator_url as coordinator_url
 
-from evermatter import capabilities, read_engine_recall_state, read_engine_recall_steady
+from evermatter import (
+    capabilities,
+    read_engine_recall_state,
+    read_engine_recall_steady,
+    working_set_anaphora,
+    working_set_currency,
+)
 from evermatter.governance.principal import library_scope
 
 SCHEMA = "Knowledge Base/_Schema"
@@ -78,3 +86,23 @@ def test_a_frame_holds_what_the_vault_the_settings_and_the_surface_say_now(
     assert not lost, "a change did not reach the frame"
     monkeypatch.setattr(read_engine_recall_steady, "_basis", lambda _root, _pages: None)
     assert steady(built()) == kept[-1] == kept[-2]
+
+
+def test_the_words_of_a_turn_are_written_again_only_when_one_of_them_is_another(
+    store_vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches a frame that keeps the words of before a change, and one that writes the same words for each recall."""
+
+    def language() -> str:
+        with library_scope():
+            return read_engine_recall_state.recall_frame_state(store_vault, {"turn": "kiln firing"})["language"]
+
+    before = language()
+    assert language() is before
+    write_page(store_vault, f"{SCHEMA}/activation-conventions.yaml",
+               b"schema_version: 1\nreferential:\n  add_filler: [kiln]\n")
+    assert "kiln" in json.loads(language())["filler"]
+    monkeypatch.setattr(working_set_anaphora, "_COORDINATORS", frozenset({"plus"}))
+    assert json.loads(language())["grammar"]["coordinators"] == ["plus"]
+    monkeypatch.setattr(working_set_currency, "_DEADLINE_CUE", re.compile("due", re.IGNORECASE))
+    assert json.loads(language())["deadline"] == "due"

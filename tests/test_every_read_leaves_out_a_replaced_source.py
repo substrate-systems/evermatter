@@ -73,6 +73,10 @@ CANNOT_ANSWER_HERE = {
         "query_dataset:dataset", "read_media:audio", "read_media:image", "read_media:preview", "read_media:video",
         "transfer_artifact:download", "observe_transfer", "maintain_memory:convert-originals",
     },
+    "it asks a public site, which no test reaches; test_video_research.py checks the saved Source that its reply names": {
+        "search_public_transcripts:find",
+    },
+    "it asks a public site and reads no page of the vault": {"read_public_page:read"},
     "it needs the owner's authority from the dispatcher, and says who may read": {
         "govern_memory:explain", "govern_memory:list", "govern_memory:simulate", "govern_memory:vocabulary-request",
         "govern_memory:vocabulary-status",
@@ -81,7 +85,7 @@ CANNOT_ANSWER_HERE = {
         "manage_memory_file:validate-classify", "manage_memory_file:validate-create", "manage_memory_file:validate-move",
         "maintain_memory:curation-preview", "maintain_memory:curation-work-item", "observe_memory:observation",
         "observe_memory:validate-assess", "observe_memory:validate-embed", "observe_memory:validate-move",
-        "observe_memory:validate-supersede",
+        "observe_memory:validate-remove", "observe_memory:validate-supersede",
     },
 }
 #: Reads that named the page before it was replaced. Without them the silence afterwards would prove little.

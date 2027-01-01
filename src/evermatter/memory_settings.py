@@ -653,9 +653,13 @@ def _state(vault_root: Path, lineage: dict[str, Any] | None | Exception) -> tupl
 
     lagged = None
     try:
+        from .governance import egress
         from .vault_store import read as store_read
 
         lagged = store_read.request_registry_notice(vault_root)
+        if lagged and egress.caller_restricted(vault_root):
+            # The count of waiting saves covers the whole vault: this caller hears of the pages that it may see.
+            lagged = store_read.request_registry_notice(vault_root, restricted=True)
     except Exception:  # noqa: BLE001 - a missing notice means nothing to report
         lagged = None
     try:
@@ -790,6 +794,9 @@ def _assess_lineage(vault_root: Path, change: dict[str, Any]) -> None:
 
 def _unreadable_config(error: Exception) -> OpError:
     """The settings file holds every machine setting, so a damaged one is refused, not replaced."""
+    if isinstance(error, mode.ConfigBusy):
+        return OpError("SETTINGS_CONFIG_BUSY", str(error), "Send the same change again in a moment.",
+                       details={"status": "refused", "committed": False})
     return OpError("SETTINGS_CONFIG_UNREADABLE", str(error), "The machine's owner repairs the config file, then "
                    "retries the change.", details={"status": "refused", "committed": False})
 

@@ -102,6 +102,20 @@ def test_body_links_to_moved_items_follow_them_including_a_link_to_itself(store)
         ("view_move",), ("update",), ("view_move",), ("update",)]
 
 
+def test_body_links_in_another_letter_case_follow_a_moved_item(store):
+    other = f"{ITEMS}/{OTHER}".replace("/Items/", "/items/")
+    _drifted(store, [(KEY, "Ship the importer", f"See [[{other}|the runbook]] first.\n"),
+                     (OTHER, "Write the runbook", f"Kept in [[{other}]].\n")])
+
+    plan = store.preview_filenames(CID)
+    assert [(entry["item_key"], entry["links"]) for entry in plan["inbound_rewrites"]] == [(KEY, 1), (OTHER, 1)]
+    _apply(store, plan)
+
+    rows = dict(store.connection.execute("SELECT item_key, body FROM items").fetchall())
+    assert rows == {KEY: f"See [[{ITEMS}/Write the runbook|the runbook]] first.\n",
+                    OTHER: f"Kept in [[{ITEMS}/Write the runbook]].\n"}
+
+
 def test_a_link_from_a_note_outside_the_collection_blocks_the_plan(store):
     _drifted(store, [(KEY, "Ship the importer", "")])
     note = store.root / "Knowledge Base/Notes/plan.md"

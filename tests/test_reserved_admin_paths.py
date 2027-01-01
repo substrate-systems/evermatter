@@ -10,6 +10,7 @@ import json
 import os
 import pickle
 import sqlite3
+import subprocess
 import textwrap
 import threading
 import uuid
@@ -24,6 +25,9 @@ from evermatter import (
     commands,
     find_corpus,
     media_processing,
+    mutation_lock,
+    private_state,
+    procedure_approval,
     reserved_paths,
     state_paths,
     structured_collections,
@@ -354,9 +358,11 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         record_word_index,
         release_notes,
         review_state,
+        row_name_index,
         served_context,
         source_custody,
         source_imports,
+        voice_prints,
         voice_profiles,
     )
     from evermatter.collection_store import connection as collection_connection
@@ -418,6 +424,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         "original-pool",
         "references-store",
         "record-words",
+        "row-names",
         "refs-store",
         "review-state",
         "source-corrections",
@@ -428,6 +435,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         "served-context",
         "store-relationships",
         "upload-stage",
+        "voice-prints",
         "voice-profile-store",
         "writer-lease-coordinator",
     }
@@ -465,6 +473,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         (media_jobs.worker_lock_path(root), "media-jobs-store"),
         (state_paths.vault_state_dir(root) / media_previews.STORE / "aa" / ("a" * 64 + ".json"), "media-previews"),
         (voice_profiles.voice_profiles_path(root), "voice-profile-store"),
+        (voice_prints.store_path(root), "voice-prints"),
         (face_store.index_path(root), "face-index"),
         (face_store.people_path(root), "face-people"),
         (face_store.deletion_receipt_path(root), "face-deletion"),
@@ -490,6 +499,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         (state_paths.vault_state_dir(root) / read_door_shadow.SIDECAR_NAME, "read-door-shadow"),
         (brief_watermarks.sidecar_path(root), "brief-watermarks"),
         (record_word_index.sidecar_path(root), "record-words"),
+        (row_name_index.sidecar_path(root), "row-names"),
         (
             review_state.state_path(root).with_name(
                 f".{review_state.STATE_FILENAME}.abc123_4.tmp"
@@ -4911,7 +4921,7 @@ def test_every_command_and_finite_selector_has_total_path_role_metadata() -> Non
         "browse_memory": {"path"},
         "remember": {"sources"},
         "edit_memory": {"path"},
-        "replace_memory": {"old_path", "sources"},
+        "replace_memory": {"old_path", "by", "sources"},
         "compile_source": {"sources"},
         "preserve_artifacts": {"files"},
         "process_media": {"path", "paths"},
@@ -5062,3 +5072,27 @@ def test_delayed_owner_cleanup_cannot_withdraw_a_replacement_publication(tmp_pat
     with pytest.raises(reserved_paths.ReservedPathLeafError) as refused:
         reserved_paths.read_generic_bytes(tmp_path, name)
     assert refused.value.code == "RESERVED_PATH"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows access lists")
+def test_a_windows_key_file_is_read_as_it_was_made_and_names_its_repair_when_others_can_use_it(tmp_path: Path) -> None:
+    root = tmp_path / "vault"
+    (root / "Knowledge Base").mkdir(parents=True)
+    key = procedure_approval._ensure_key(root)
+    assert procedure_approval._read_key(root) == key
+
+    path = procedure_approval.key_path(root)
+
+    def others_read() -> None:
+        mutation_lock._windows_apply_dacl_sddl(path, "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)(A;;FR;;;WD)")
+
+    def others_own() -> None:
+        subprocess.run(["icacls.exe", str(path), "/setowner", "*S-1-5-32-545"], check=True)
+
+    for loosen, step in ((others_read, "/reset"), (others_own, "/setowner")):
+        loosen()
+        with pytest.raises(private_state.NotOwnerOnly) as caught:
+            procedure_approval._read_key(root)
+        assert caught.value.repair.startswith(f"icacls.exe 'procedure-approval.key' {step}")
+        subprocess.run(["powershell", "-NoProfile", "-Command", caught.value.repair], cwd=path.parent, check=True)
+        assert procedure_approval._read_key(root) == key

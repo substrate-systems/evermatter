@@ -2,12 +2,12 @@
 
 ### Requirement: A decision the person replaces is superseded
 
-The capture skill, its references and the capture check SHALL tell the agent that a decision, rule or plan that the person replaces is superseded on its own page with `edit_note` `supersede_observation`, and that a refuted claim keeps its verdict. The skill SHALL tell the agent to read `possible_supersedes` from the save's reply. The check SHALL name standing choices, not conclusions.
+The capture skill, its references and the capture check SHALL tell the agent that a decision, rule or plan that the person replaces is superseded on its own page with `add_observation` and `replaces`, and that a refuted claim keeps its verdict. The skill SHALL tell the agent to read `possible_supersedes` from the save's reply. The check SHALL name standing choices, not conclusions.
 
 #### Scenario: A replaced choice is superseded
 
 - **WHEN** the person replaces an earlier standing choice and the save's reply lists it in `possible_supersedes`
-- **THEN** the agent writes the new choice with `supersede_observation` on that unit's page
+- **THEN** the agent writes the new choice with `add_observation` and `replaces` on that unit's page
 
 #### Scenario: A refuted claim keeps its verdict
 

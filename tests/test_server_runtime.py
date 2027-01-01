@@ -604,6 +604,48 @@ def test_local_runtime_activation_waits_for_liveness_and_starts_once(
         readiness.reset()
 
 
+def test_the_look_for_unread_media_holds_up_nothing_and_ends_with_the_runtime(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: the start read every page for unread pictures before it started what follows. In a large vault each
+    search said, long after a restart, that it was still starting up."""
+    order: list[str] = []
+    looking, looked = threading.Event(), threading.Event()
+    activation = server_runtime.LocalRuntimeActivation(tmp_path, deferred=True)
+
+    def media(_root, *, stop, discover_apart):
+        def look() -> None:
+            looking.set()
+            assert stop.wait(30)
+            looked.set()
+
+        discover_apart(look)
+        return SimpleNamespace(stop=lambda: order.append("worker stopped") or True)
+
+    def component(label, starter):
+        order.append(label)
+        if label == "media":
+            starter(tmp_path)
+
+    monkeypatch.setattr(server_runtime, "_start_media_worker", media)
+    monkeypatch.setattr("evermatter.face_scan.start_backfill", lambda _root: None)
+    monkeypatch.setattr(activation, "_start_component", component)
+    monkeypatch.setattr(activation, "_start_matrix_warmup", lambda _root: order.append("vectors"))
+    for name in ("_downgrade_recall_runtime", "_wait_for_recall_seed", "_wait_for_required_admission"):
+        monkeypatch.setattr(activation, name, lambda: None)
+    try:
+        activation._activate()
+        assert looking.wait(5) and not looked.is_set()
+        assert {"upload sessions", "file watcher recovery", "vectors", "vault backup", "dreamer"} <= set(order)
+        activation._shutdown.set()
+        activation._stop_background_workers()
+        assert looked.is_set() and order[-1] == "worker stopped"
+        assert not activation.media_discovery.is_alive()
+    finally:
+        activation._shutdown.set()
+        readiness.reset()
+
+
 def test_local_runtime_activation_bounds_failed_seed_wait_before_compute(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2006,6 +2048,25 @@ def test_stopping_background_workers_joins_the_vocabulary_watcher(
     ]
 
 
+def test_the_index_of_names_starts_before_the_long_warm_ups(tmp_path, monkeypatch):
+    """Defect: it started last, behind every warm-up, and until then no recall found a row by its name."""
+    activation = server_runtime.LocalRuntimeActivation(tmp_path)
+    started = []
+
+    def start(label, _starter):
+        started.append(label)
+        if label == "request-path warm":
+            activation._shutdown.set()
+
+    monkeypatch.setattr(activation, "_start_component", start)
+    monkeypatch.setattr(activation, "_wait_for_recall_seed", lambda: None)
+    monkeypatch.setattr(activation, "_wait_for_required_admission", lambda: started.append("admitted"))
+    monkeypatch.setattr(activation, "_downgrade_recall_runtime", lambda: None)
+    monkeypatch.setattr(activation, "_stop_background_workers", lambda: None)
+    activation._activate()
+    assert started.index("admitted") < started.index("Records row names") < started.index("request-path warm")
+
+
 def test_shutdown_during_watcher_recovery_does_not_launch_matrix_warm(tmp_path, monkeypatch):
     """Returning from cancelled recovery must end the activation chain."""
     activation = server_runtime.LocalRuntimeActivation(tmp_path)
@@ -2024,3 +2085,49 @@ def test_shutdown_during_watcher_recovery_does_not_launch_matrix_warm(tmp_path, 
         lambda **_kwargs: pytest.fail("shutdown launched fresh matrix warm work"),
     )
     activation._activate()
+
+
+def test_the_projector_refresh_waits_for_a_held_vault_and_gives_up_on_any_other_fault(tmp_path, monkeypatch):
+    """The takeover of a store holds the vault longer than one try; without the refresh its owner cannot save."""
+    from evermatter.cli_ops import OpError
+
+    monkeypatch.setattr(server_runtime, "PROJECTOR_REFRESH_RETRY_SECONDS", 0.01)
+    tries = []
+
+    def answer(*outcomes):
+        tries.clear()
+        left = list(outcomes)
+
+        def refresh(root):
+            tries.append(root)
+            outcome = left.pop(0) if len(left) > 1 else left[0]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        monkeypatch.setattr(server_runtime, "refresh_obsolete_projector", refresh)
+        return server_runtime.LocalRuntimeActivation(tmp_path, deferred=True)
+
+    held = OpError("MUTATION_BUSY", "vault mutation boundary is busy")
+    activation = answer("current")
+    activation._start_projector_refresh(tmp_path)
+    assert len(tries) == 1 and activation.projector_refresh is None
+
+    activation = answer(held, held, held, "refreshed")
+    activation._start_projector_refresh(tmp_path)
+    activation.projector_refresh.join(10)
+    assert not activation.projector_refresh.is_alive() and len(tries) == 4
+
+    activation = answer(held, ValueError("a broken proposal"))
+    activation._start_projector_refresh(tmp_path)
+    activation.projector_refresh.join(10)
+    assert not activation.projector_refresh.is_alive() and len(tries) == 2
+    with pytest.raises(ValueError, match="a broken proposal"):
+        answer(ValueError("a broken proposal"))._start_projector_refresh(tmp_path)
+
+    activation = answer(held)
+    activation._start_projector_refresh(tmp_path)
+    assert activation.projector_refresh.is_alive()
+    activation._shutdown.set()
+    activation.projector_refresh.join(10)
+    assert not activation.projector_refresh.is_alive()

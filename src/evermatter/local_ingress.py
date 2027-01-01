@@ -42,7 +42,11 @@ from .service_ingress import (
     LOCAL_INGRESS_SCOPE_KEY,
     local_refusal,
 )
-from .session_settings import LOCAL_AUDIENCE, LOCAL_ISSUER, LOCAL_SCOPES  # noqa: F401 - callers read them from here
+from .session_settings import (  # noqa: F401 - callers read them from here
+    LOCAL_AUDIENCE,
+    LOCAL_ISSUER,
+    LOCAL_SCOPES,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -175,13 +179,25 @@ def note_owner_credential(credential: str, headers: Any) -> None:
     tunnel. Nothing is refused here, and nothing but the credential's kind is
     recorded. Log-only on purpose: the metrics registry is served
     unauthenticated at `/metrics.json`, which the tunnel reaches.
+
+    One request is logged once. The read door leaves the line to the worker,
+    and a read that only compares the two is no request of a caller's.
     """
+    from . import read_door
+
     try:
-        if headers.get("cf-ray") is None:
+        if headers.get("cf-ray") is None or read_door.asked_again():
             return
-        logger.info("event=owner_credential_transit credential=%s transit=cloudflare", credential)
+        if (attempt := read_door.ATTEMPT.get()) is not None:
+            attempt.transit = credential
+            return
+        log_owner_credential(credential)
     except Exception:  # noqa: BLE001 - observability must never break a request
         pass
+
+
+def log_owner_credential(credential: str) -> None:
+    logger.info("event=owner_credential_transit credential=%s transit=cloudflare", credential)
 
 
 def _values(headers: list[tuple[bytes, bytes]], name: bytes) -> list[bytes]:

@@ -12,7 +12,16 @@ from test_root_selectors import KB, _forget, _page, _write
 from test_root_selectors import _clear_caches as _clear_caches
 from test_root_selectors import root_vault as root_vault
 
-from evermatter import access, commands, epistemic_graph, homes, layout, read_engine_recall_units
+from evermatter import (
+    access,
+    approvals_frame,
+    commands,
+    epistemic_graph,
+    homes,
+    layout,
+    read_engine_recall_units,
+    save_state_rows,
+)
 from evermatter.governance.principal import library_scope, owner_principal, request_scope
 
 HOME = {"label": "Diary", "attributes": {"folder": "Notes/Diary", "topics": ["days"]}}
@@ -147,6 +156,8 @@ def test_every_question_about_a_folder_gives_the_answer_of_its_pages(root_vault:
     assert access.matches_below(["Notes/Diary/Old"], "Diary/") is None
     assert access.matches_below(["Notes/Diary"], "Notes/Diary/") is True
     assert read_engine_recall_units._session(root_vault)["closed_folders"] == ["Notes/Diary", "Diary"]
+    assert approvals_frame._stated(root_vault)["readonly"] == ["Notes/Diary", "Diary"]
+    assert save_state_rows._layout(root_vault)["curated"] == ["Diary", "Notes/Diary"]
 
 
 def test_a_tool_keeps_an_entry_at_both_places(root_vault: Path) -> None:
@@ -161,6 +172,15 @@ def test_a_tool_keeps_an_entry_at_both_places(root_vault: Path) -> None:
     assert refusal("excluded:\n  - Notes\n  - Diary\n") is None
     assert "no longer closes" in str(refusal("excluded:\n  - Diary\n"))
     assert "no longer closes" in str(refusal("excluded:\n  - Notes\n"))
+
+
+@pytest.mark.parametrize("folder", ["Notes/Diary", "Diary"])
+def test_an_entry_is_reported_only_when_it_closes_neither_of_its_places(root_vault: Path, folder: str) -> None:
+    """The letter case of an entry counts at both places, whether or not a registry names the area."""
+    _write(root_vault, f"{folder}/today.md", "Today.")
+    for entry, reported in (("Notes/Diary", False), ("Notes/diary", True), ("Notes/Elsewhere", False)):
+        _write(root_vault, "_access.yaml", f"excluded:\n  - {entry}\n")
+        assert (access.unread_rules(root_vault) is not None) is reported, entry
 
 
 def test_an_index_from_before_counts_as_current_only_where_no_entry_reads_differently(root_vault: Path) -> None:

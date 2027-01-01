@@ -8,16 +8,16 @@ the rows of a time range and writes each mark through an ordinary keyed update. 
 
 from __future__ import annotations
 
-import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
+from . import unicode_forms
 from .connected_sources import Duplicates
 
 
 def _folded(value: Any) -> str | None:
     """Text compared case-blind after NFKC, so two clients' spellings of one title meet; None for no text."""
-    return unicodedata.normalize("NFKC", value).casefold() if isinstance(value, str) and value.strip() else None
+    return unicode_forms.normalize("NFKC", value).casefold() if isinstance(value, str) and value.strip() else None
 
 
 def _client(spec: Duplicates, row: Mapping[str, Any]) -> str | None:

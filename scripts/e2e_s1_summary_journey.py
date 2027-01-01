@@ -2082,8 +2082,10 @@ async def same_answers(journey: Journey, service: Session, references: dict[str,
             answers["records inspect"], store_id=marker_entries(journey)[path]["store_id"],
             fields=list(declared["item_schema"]["fields"]))
         for name, reference in references.items():
-            expect(without_storage_identity(answers[name]) == without_storage_identity(reference),
-                   f"{name} differs between file mode and store mode", {"file": reference, "store": answers[name]})
+            file, store = without_storage_identity(reference), without_storage_identity(answers[name])
+            expect(store == file, f"{name} differs between file mode and store mode", {
+                "members": sorted(member for member in {*file, *store} if file.get(member) != store.get(member)),
+                "file": reference, "store": answers[name]})
         expect(answers["records inspect"].get("projection") is not None,
                "Records inspection does not report the store's view projection", answers["records inspect"])
         summary, _ = await paged(service, DAILY, "groups", 30)
@@ -2097,7 +2099,12 @@ def shared_inspection(inspection: dict[str, Any], *, store_id: str, fields: list
            and basis.get("store_id") == store_id and basis.get("collection_id") == contract["collection_id"]
            and basis.get("path") == basis.get("ref") == contract["path"] and basis.get("fields") == fields,
            "inspection returned a different canonical field-release basis", basis)
-    return {key: value for key, value in inspection.items() if key != "field_release_basis"}
+    # Only a store collection can be the target of a link, so only its inspection offers the value for one.
+    link, key = inspection.get("link"), inspection["natural_key"]
+    expect(isinstance(link, dict) and link.get("collection") == contract["collection_id"]
+           and list(link.get("key", {})) == (key if len(key) > 1 else []),
+           "inspection returned a link that does not name this collection and its natural key", link)
+    return {name: value for name, value in inspection.items() if name not in ("field_release_basis", "link")}
 
 
 async def store_mode_writes(journey: Journey, service: Session, summary_before: list,

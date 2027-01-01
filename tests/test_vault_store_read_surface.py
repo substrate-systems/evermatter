@@ -50,7 +50,9 @@ from evermatter import (
     plan_progress,
     record_formats,
     schema,
+    semantic_contract,
     semantic_writes,
+    supersession_candidates,
     temporal,
     working_set_runtime,
 )
@@ -121,6 +123,10 @@ SAMPLES = {
     "observe_memory:assess": {
         "operation": "assess", "path": LAMP, "unit": "oil", "verdict": "confirmed",
         "reason": "The cask count agrees.", "validate_only": True,
+    },
+    "observe_memory:remove": {
+        "operation": "remove", "path": LAMP, "unit_ref": "$oil", "reason": "The keepers no longer burn oil.",
+        "validate_only": True, "expected_hash": "$hash", "expected_fingerprint": "$fingerprint",
     },
     # A relocation previews with validate_only: the destination page and the home unit's reference.
     "observe_memory:move": {
@@ -296,6 +302,9 @@ SAMPLES = {
     },
     "query_dataset": {"path": DATA},
     "read_media": {"path": "Knowledge Base/Notes/diagram.bin"},
+    # Refused before a request: a test asks no public site, and the search reads no page.
+    "search_public_transcripts": {"topic": "tides", "platform": "nowhere"},
+    "read_public_page": {"looking_for": "tides"},
     # A test process holds no private signing authority, so each page names its refusal in the reply.
     "transfer_artifact:download": {"operation": "download", "artifacts": ["Knowledge Base/Notes/diagram.bin"]},
     "transfer_artifact:status": {"operation": "status", "status": "upload-0000000000000000"},
@@ -354,6 +363,8 @@ OWNER_REFUSALS = {
     "remove_source": "SOURCE_REMOVAL_UNAVAILABLE:",
     "get_video_frames": "NOT_A_VIDEO:",
     "read_media": "NOT_A_VIDEO:",
+    "search_public_transcripts": "UNKNOWN_PLATFORM:",
+    "read_public_page": "PUBLIC_PAGES_UNAVAILABLE:",
     "adoption_studio:status": "RUN_NOT_FOUND:",
     "adoption_studio:work-item": "RUN_NOT_FOUND:",
     "maintain_memory:curation:preview": "CURATION_RUN_NOT_FOUND:",
@@ -708,6 +719,11 @@ def prepare_sample(root, monkeypatch, request, sample):
     if arguments.get("expected_hash") == "$hash":
         # A guarded supersede binds to the version that the shared pages wrote above.
         arguments["expected_hash"] = hashlib.sha256((root / arguments["path"]).read_bytes()).hexdigest()
+    if arguments.get("expected_fingerprint") == "$fingerprint":
+        # The version of the claim that the caller read.
+        page = (root / LAMP).read_text(encoding="utf-8")
+        units = semantic_contract.build_page_state(root, LAMP, page).document.units
+        arguments["expected_fingerprint"] = next(unit.fingerprint for unit in units if unit.anchor == "oil")
     command = READ_INVOCATIONS[sample]
     assert commands.invocation_is_read_only(command, arguments)
     return command, arguments, source_schema
@@ -789,6 +805,8 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
     name = sample.split(":", 1)[0]
     sample_arguments = SAMPLES[sample]
     command, arguments, source_schema = prepare_sample(vault, monkeypatch, request, sample)
+    # A busy test machine must not end the look for earlier choices in one of the two answers only.
+    monkeypatch.setattr(supersession_candidates, "MAX_SECONDS", 30.0)
     links = bool(sample_arguments.get("links") or sample in ("list_inbound_links", "connect_memory:inbound-links"))
     callers = {"owner": nullcontext, "external": lambda: request_scope(EXTERNAL)}
     before = {}

@@ -1,0 +1,39 @@
+"""The record queries that the engine never answers (design D10 of ``move-the-evermatter-core-to-rust``).
+
+Their arguments alone say it, so they go to the worker before the read door waits for a save, a place or the engine.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+COMMAND = "record_memory"
+#: The arguments that the engine reads (``Args`` in ``native/read-engine/src/records.rs``), by the action that takes them.
+_READ = {  # nosemgrep: ep-word-set -- this command's own argument names
+    "query": frozenset({
+        "action", "collection", "filters", "columns", "sort_by", "descending", "date_from", "date_to", "date_column", "limit",
+        "continuation", "detail", "aggregate"}),
+    "find_title": frozenset({"action", "collection", "title", "limit"}),
+}
+ACTIONS = frozenset(_READ)
+
+
+def known_refusal(arguments: dict[str, Any]) -> str | None:
+    """Why this call goes back whatever the vault holds, or None. ``native/test_query_records_parity.py`` holds each
+    answer against the engine's own. What only the collection shows, such as an unknown column, is not known here."""
+    given = {name: value for name, value in arguments.items() if value is not None and value is not False}
+    if given == {"action": "inspect"}:
+        # The worker counts the notes that wait for a row from what it keeps in memory, and says null when that missed a
+        # save. The door sees only the last state on disk, which looks whole.
+        return "full_list"
+    action = given.get("action")
+    if action not in _READ:
+        return "args_unported"
+    beyond = sorted(given.keys() - _READ[action])
+    if action == "query" and given.get("output_format") == "json":
+        beyond = [name for name in beyond if name != "output_format"]  # The other two are Python's to print.
+    if beyond:
+        if action == "find_title" and "continuation" in beyond:
+            return "title_names"  # Python alone makes and reads the token of a title's next page.
+        return f"args_unported_{beyond[0]}" if action == "query" else "args_unported"
+    return "args_unported_detail" if given.get("detail", "full") != "full" else None

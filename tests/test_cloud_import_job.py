@@ -188,12 +188,18 @@ def test_cell_init_refuses_empty_vault_during_restore_swap(tmp_path):
     assert list(vault.iterdir()) == []
 
 
+@pytest.mark.parametrize("created_in_the_store", [False, True])
 @pytest.mark.parametrize("interrupted_move", [1, 2, 3])
-def test_restore_resumes_each_swap_boundary_and_keeps_prior_state(vault, tmp_path, monkeypatch, interrupted_move):
-    from evermatter import init, state_paths
+def test_restore_resumes_each_swap_boundary_and_keeps_prior_state(
+    vault, tmp_path, monkeypatch, interrupted_move, created_in_the_store,
+):
+    from evermatter import cell_store, init, state_paths
 
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
+    if created_in_the_store:  # and back on files since, so a whole-vault import may replace it
+        cell_store.creation_path(vault).parent.mkdir(parents=True, exist_ok=True)
+        cell_store._write_creation(vault, cell_store.DONE)
     source = tmp_path / "replacement"
     init.init_vault(source, initialize_state=False)
     (source / "restored.txt").write_text("replacement")

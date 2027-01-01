@@ -62,7 +62,7 @@ def _migrate_file_mode_at_first_start(vault_root: Path) -> None:
     A Cloud cell serves the mode that it has. Only its cell-init changes that mode (``cell_store``), on a key inside
     an admitted upgrade hold, after cellctl has taken the restore point.
     """
-    from . import cloud_cell, vault_backup
+    from . import cloud_cell
     from .collection_store import capability
     from .vault_store import default_migration, mode
 
@@ -90,19 +90,16 @@ def _migrate_file_mode_at_first_start(vault_root: Path) -> None:
         )
         default_migration.migrate_by_default(vault_root, why="first start after file mode retired")
     except Exception as error:
-        code = getattr(error, "code", type(error).__name__)
-        remedy = (
-            " configure a backup target for this vault first."
-            if code == vault_backup.NOT_CONFIGURED
-            else ""
-        )
-        detail = getattr(error, "message", "") or getattr(error, "detail", "") or str(error)
-        refusal = code if detail in {"", code} else f"{code}: {detail}"
+        refusal = default_migration.journal_refusal(error).rstrip(".")
         raise RuntimeError(
             "this release no longer serves file mode, and the vault could not migrate: "
-            f"{refusal}.{remedy} The last release that serves file mode is "
+            f"{refusal}. The last release that serves file mode is "
             f"{LAST_FILE_MODE_RELEASE}."
-        ) from error
+        ) from None
+
+
+#: How long the projector refresh waits before it asks for a held vault again.
+PROJECTOR_REFRESH_RETRY_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -210,6 +207,8 @@ def initialize_runtime(
     if cloud_cell.cloud_mode_enabled():
         from . import cell_store
 
+        # `require_servable` below refuses a lost store; only the record knows of an unfinished creation.
+        cell_store.require_finished_creation(vault_root)
         cell_store.embed_for_serving(vault_root)
     availability.require_servable(vault_root)
     from . import runtime_readiness
@@ -278,6 +277,8 @@ class LocalRuntimeActivation:
         self.retrieval_warmup: threading.Thread | None = None
         self.recall_seed_follower: threading.Thread | None = None
         self.matrix_warmup: threading.Thread | None = None
+        #: The look for media that still owe work. It reads every page, so nothing in the start waits for it.
+        self.media_discovery: threading.Thread | None = None
         self.dreamer: Any | None = None
         self.graph_drain: threading.Thread | None = None
         self.original_fixity: threading.Thread | None = None
@@ -285,8 +286,11 @@ class LocalRuntimeActivation:
         self.review_pass: threading.Thread | None = None
         self.vault_backup: threading.Thread | None = None
         self.receipt_warmup: threading.Thread | None = None
+        self.save_audit: threading.Thread | None = None
+        self.save_check: threading.Thread | None = None
         self.upload_session_sweeper: threading.Thread | None = None
         self.claim_sweeper: threading.Thread | None = None
+        self.projector_refresh: threading.Thread | None = None
         self.latency_judge: threading.Thread | None = None
         self.graph_cleanup_attempted = False
         # Set when this process builds an HTTP app, the only thing that serves
@@ -397,7 +401,7 @@ class LocalRuntimeActivation:
         if self._shutdown.is_set():
             self._stop_background_workers()
             return
-        self._start_component("projector refresh", refresh_obsolete_projector)
+        self._start_component("projector refresh", self._start_projector_refresh)
         if self._shutdown.is_set():
             self._stop_background_workers()
             return
@@ -409,6 +413,9 @@ class LocalRuntimeActivation:
         if self._shutdown.is_set():
             self._stop_background_workers()
             return
+        # Before the warm-ups and the drain below, which can last long after an upgrade: without its index no recall
+        # finds a row by name. The first build gives way to requests, and a later start reads only what changed.
+        self._start_component("Records row names", self._start_row_names)
         self._start_component("file census", self._start_file_census)
         self._start_component("semantic drain", self._start_semantic_drain)
         if self._shutdown.is_set():
@@ -457,6 +464,7 @@ class LocalRuntimeActivation:
             ("review pass", self._start_review_pass),
             ("vault backup", self._start_vault_backup),
             ("receipt history", self._start_receipt_warmup),
+            ("save audit", self._start_save_audit),
             ("import filer", self._start_import_filer),
             ("link acquirer", self._start_link_acquirer),
             ("source schedule", self._start_source_schedule),
@@ -617,6 +625,7 @@ class LocalRuntimeActivation:
             link_acquisition,
             maintenance_jobs,
             record_word_index,
+            row_name_index,
             source_schedule,
             working_set_runtime,
             write_intake,
@@ -635,6 +644,7 @@ class LocalRuntimeActivation:
         link_acquisition.stop(self.vault_root)
         working_set_runtime.stop_builds(self.vault_root)
         record_word_index.stop(self.vault_root)
+        row_name_index.stop(self.vault_root)
         # Jobs commit in chunks, so each stops at its next checkpoint and a restart can plan the rest again.
         producers_stopped = maintenance_jobs.stop_all(self.vault_root) is True
         with self._lock:
@@ -661,6 +671,19 @@ class LocalRuntimeActivation:
             from . import vault_backup
 
             vault_backup.stop(worker=self.vault_backup)
+        if self.save_audit is not None:
+            from . import save_audit
+
+            save_audit.stop(worker=self.save_audit)
+        if self.save_check is not None:
+            from . import save_check
+
+            save_check.stop(worker=self.save_check)
+        if self.media_discovery is not None:  # `_shutdown` ends it between two files
+            self.media_discovery.join(timeout=MEDIA_DISCOVERY_JOIN_SECONDS)
+            if self.media_discovery.is_alive():
+                producers_stopped = False
+                log.warning("the look for media did not stop before its deadline")
         if self.media_worker is not None:
             from . import face_scan
 
@@ -725,7 +748,8 @@ class LocalRuntimeActivation:
         return producers_stopped and all(
             worker is None or (isinstance(worker, threading.Thread) and not worker.is_alive())
             for worker in (self.original_fixity, self.media_replicas, self.review_pass,
-                           self.vault_backup, self.vocabulary_recovery, self.dreamer, self.receipt_warmup)
+                           self.vault_backup, self.save_audit, self.save_check, self.vocabulary_recovery, self.dreamer,
+                           self.receipt_warmup)
         )
 
     def _join_vocabulary_recovery(self) -> None:
@@ -749,7 +773,9 @@ class LocalRuntimeActivation:
 
     def _start_media_worker(self, vault_root: Path) -> None:
         self._media_worker_absence_proven = bool(os.environ.get(media_engines.RUNTIME_DISABLE_ENV))
-        self.media_worker = _start_media_worker(vault_root, stop=self._shutdown)
+        self.media_worker = _start_media_worker(
+            vault_root, stop=self._shutdown, discover_apart=self._start_media_discovery
+        )
         if self.media_worker is not None:
             from . import face_scan
 
@@ -758,6 +784,11 @@ class LocalRuntimeActivation:
                 face_scan.start_backfill(vault_root)
             except Exception:  # noqa: BLE001 - faces must never deny the core service
                 log.warning("face backfill startup failed", exc_info=True)
+
+    def _start_media_discovery(self, discover: Callable[[], None]) -> None:
+        thread = threading.Thread(target=discover, name="media-discovery", daemon=True)
+        thread.start()  # first: a stop cannot join a thread that never started
+        self.media_discovery = thread
 
     def _start_compute_runtime(self, vault_root: Path) -> None:
         _start_compute_runtime(vault_root, owner=self)
@@ -783,7 +814,8 @@ class LocalRuntimeActivation:
 
         for thread in (
             self.retrieval_warmup, self.recall_seed_follower, self.matrix_warmup, self.recall_reembed,
-            self.upload_session_sweeper, self.claim_sweeper, self.latency_judge,
+            self.upload_session_sweeper, self.claim_sweeper, self.projector_refresh, self.latency_judge,
+            self.media_discovery,
         ):
             if isinstance(thread, threading.Thread) and thread is not threading.current_thread():
                 thread.join()
@@ -810,6 +842,16 @@ class LocalRuntimeActivation:
         from . import vault_backup
 
         self.vault_backup = vault_backup.start(vault_root)
+
+    def _start_save_audit(self, vault_root: Path) -> None:
+        """Check the save core's saves, each one right after its commit and all of them once a day, when the owner asks for
+        it, in the serving HTTP runtime only."""
+        if not self.serves_upload_sessions:
+            return
+        from . import save_audit, save_check
+
+        self.save_audit = save_audit.start(vault_root)
+        self.save_check = save_check.start(vault_root)
 
     def _start_media_replicas(self, vault_root: Path) -> None:
         """Its own thread: copying to a replica store is long bulk work that fixity and extraction must not wait on."""
@@ -893,6 +935,33 @@ class LocalRuntimeActivation:
             target=read_engine_install.try_later, args=(self._shutdown,), name="read-engine-tries", daemon=True
         ).start()
 
+    def _start_projector_refresh(self, vault_root: Path) -> None:
+        """Refresh an obsolete projector now, or as soon as the writer that holds the vault has finished.
+
+        The takeover of a store can hold the vault longer than one try waits. An obsolete projector refuses every
+        content save of its owner, so the refresh never waits for the next start.
+        """
+        try:
+            refresh_obsolete_projector(vault_root)
+            return
+        except Exception as error:  # noqa: BLE001 - only a held vault is tried again
+            if getattr(error, "code", None) != "MUTATION_BUSY":
+                raise
+        log.info("projector refresh waits for the writer that holds the vault")
+
+        def retry() -> None:
+            while not self._shutdown.wait(PROJECTOR_REFRESH_RETRY_SECONDS):
+                try:
+                    log.info("projector refresh after a held vault: %s", refresh_obsolete_projector(vault_root))
+                    return
+                except Exception as error:  # noqa: BLE001 - a worker cannot deny transport liveness
+                    if getattr(error, "code", None) != "MUTATION_BUSY":
+                        log.warning("projector refresh failed; the next start tries it again", exc_info=True)
+                        return
+
+        self.projector_refresh = threading.Thread(target=retry, name="projector-refresh", daemon=True)
+        self.projector_refresh.start()
+
     def _start_claim_sweep(self, vault_root: Path) -> None:
         """Keep the input of a keyed save whose process died mid-call.
 
@@ -936,6 +1005,12 @@ class LocalRuntimeActivation:
         from . import source_schedule
 
         source_schedule.start(vault_root)
+
+    def _start_row_names(self, vault_root: Path) -> None:
+        from . import row_name_index, row_names
+
+        if row_names.enabled():
+            row_name_index.start(vault_root)
 
     def _start_record_word_index(self, vault_root: Path) -> None:
         """Bring the word index over Records rows to the store. The pass runs only while this process holds the lease."""
@@ -1130,6 +1205,12 @@ class LocalRuntimeActivation:
             thread = self._thread
         if timer is not None:
             timer.cancel()
+        from . import writer_lease
+
+        try:
+            await anyio.to_thread.run_sync(writer_lease.end_store_copies)
+        except Exception:  # noqa: BLE001 - the copy then runs on until the lease goes back; shutdown goes on
+            log.warning("the store's background copy was not told to end", exc_info=True)
         shutdown_error = None
         try:
             await anyio.to_thread.run_sync(self._stop_background_workers)
@@ -1168,7 +1249,7 @@ class LocalRuntimeActivation:
             )
             if not drained:
                 shutdown_error = RuntimeError("graph rebuilds are still running during shutdown")
-        from . import managed_stop, service_standby, writer_lease
+        from . import managed_stop, service_standby
 
         if not self._deferred and shutdown_error is None:
             # Only after every worker that writes has stopped, so the final flush cannot move the head.
@@ -1259,6 +1340,8 @@ VOCABULARY_REDRAIN_MAX_BACKOFF_SECONDS = 60.0
 #: How long shutdown waits for the watcher. It polls its stop event every
 #: quarter second, so this bounds only a recovery pass already in flight.
 VOCABULARY_WATCHER_JOIN_SECONDS = 5.0
+#: The look for media ends between two files, and one file can be long to hash.
+MEDIA_DISCOVERY_JOIN_SECONDS = 10.0
 
 
 def drain_vocabulary_recovery(
@@ -1398,6 +1481,7 @@ def _warm_embedding_matrix(vault_root: Path) -> None:
             for loading in loads:
                 if loading is not None:
                     loading.join()
+            held = index.passage_terms_held() or index.matrix_load_held()
         else:
             from . import embeddings
 
@@ -1409,11 +1493,17 @@ def _warm_embedding_matrix(vault_root: Path) -> None:
                 readiness.set_matrix_warm("deferred")
                 return
             loading.join()
+            held = index.matrix_load_held()  # this warm starts no terms backfill, so an older hold of one says nothing
         # The load logs its own failure and records it on the index; joining it proves it ended, not that it worked.
         failed = index.matrix_load_failed()
     except Exception:  # noqa: BLE001 - a warm is never load-bearing
         log.info("embedding matrix warm failed", exc_info=True)
         readiness.set_matrix_warm("failed")
+        return
+    if held:
+        # The recovery owner starts the warm again when the stop is withdrawn.
+        log.info("embedding matrix warm deferred: a managed stop waits")
+        readiness.set_matrix_warm("deferred")
         return
     if failed:
         log.warning("embedding matrix warm failed")
@@ -1607,11 +1697,15 @@ def _start_compute_runtime(
     auto_quiet.start_if_enabled()
 
 
-def _start_media_worker(vault_root: Path, *, stop: threading.Event | None = None) -> Any | None:
-    """Start the optional off-request media extraction worker.
+def _start_media_worker(
+    vault_root: Path, *, stop: threading.Event | None = None,
+    discover_apart: Callable[[Callable[[], None]], None] | None = None,
+) -> Any | None:
+    """Start the optional off-request media extraction worker, then look for the media that still owe work.
 
-    ``stop`` is the runtime's shutdown. It ends the start-up reconcile and the start-up scan's walks, each
-    between two files, and nothing else: the worker, once started, is returned on every path.
+    ``stop`` is the runtime's shutdown. It ends the look for media between two files, or two batches of pages,
+    and nothing else: the worker, once started, is returned on every path.
+    ``discover_apart`` takes that look, which grows with the vault, for the caller to run on another thread.
     """
     from . import media_store
 
@@ -1658,6 +1752,22 @@ def _start_media_worker(vault_root: Path, *, stop: threading.Event | None = None
         )
     else:
         media_processing.set_media_runtime_available(vault_root)
+
+    def discover() -> None:
+        _discover_media(vault_root, worker, unavailable_reason, unavailable_action, stop=stop)
+
+    if discover_apart is not None:
+        discover_apart(discover)
+    else:
+        discover()
+    return worker
+
+
+def _discover_media(
+    vault_root: Path, worker: Any | None, unavailable_reason: str | None, unavailable_action: str | None,
+    *, stop: threading.Event | None,
+) -> None:
+    """Find the media that still owe work: new files, work that a start without a runtime blocked, pending pages."""
     try:
         from .writer_lease import get_manager
 
@@ -1693,21 +1803,22 @@ def _start_media_worker(vault_root: Path, *, stop: threading.Event | None = None
                     holder_kind="background",
                 )
 
-            media_processing.mark_processing_unavailable(
-                vault_root,
-                reason=unavailable_reason,
-                next_action=unavailable_action,
-                commit_guard=unavailable_commit_guard,
-            )
+            with foreground_priority.cancellable(stop):
+                media_processing.mark_processing_unavailable(
+                    vault_root,
+                    reason=unavailable_reason,
+                    next_action=unavailable_action,
+                    commit_guard=unavailable_commit_guard,
+                )
     except foreground_priority.BulkCancelled:
         # A shutdown ended the reconcile between two files; the next start finishes it. The worker
         # started above still belongs to the runtime, which stops it.
         log.info("media worker startup discovery stopped by shutdown")
-        return worker
+        return
     except Exception as exc:  # noqa: BLE001 - startup discovery is best-effort
         log.warning("media worker startup discovery failed: %s", exc)
     if worker is None:
-        return None
+        return
     try:
         # This start has a runtime, so the work a start without one blocked is owed again. The
         # reconcile above skips that work: each artifact already has a job. A blocked row cannot
@@ -1724,7 +1835,6 @@ def _start_media_worker(vault_root: Path, *, stop: threading.Event | None = None
         log.info("media worker startup scan stopped by shutdown; the next start finishes it")
     except Exception as exc:  # noqa: BLE001 - startup scan is best-effort
         log.warning("media worker startup scan failed: %s", exc)
-    return worker
 
 
 def _create_media_worker(vault_root: Path) -> Any | None:

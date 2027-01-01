@@ -1,0 +1,22 @@
+{
+  "relative_markers": ["that", "which", "who", "whom", "whose"],
+  "coordinators": ["and", "but", "or"],
+  "clause_restarts": ["it", "not"],
+  "historical_prepositions": ["about", "for", "from", "on", "with"],
+  "articles": ["a", "an", "the"],
+  "speech_participants": ["me", "us", "you"],
+  "negations": ["no", "not"],
+  "elliptical_clauses": [["how", "about"], ["what", "about"]],
+  "inverted_starts": ["the", "there"],
+  "perfect_auxiliaries": ["had", "has", "have"],
+  "irregular_participles": ["been", "bought", "brought", "chosen", "done", "found", "got", "gotten", "heard", "known", "made", "seen"],
+  "presentation_starts": ["here", "there"],
+  "manner_heads": ["manner", "way"],
+  "non_request_openers": ["a", "an", "another", "both", "each", "either", "every", "neither"],
+  "place_complements": ["above", "below", "here", "there"],
+  "alternative_separators": ["\n", "\r", ",", "/", "and", "or", "|"],
+  "alternative_coordinators": ["and", "or"],
+  "dummy_auxiliaries": ["had", "has", "have", "not", "still", "will", "would"],
+  "fronted_time_clauses": [["what", "date"], ["what", "day"], ["what", "time"]],
+  "fronted_adjunct_heads": ["here", "outside", "there", "to"]
+}

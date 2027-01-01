@@ -250,9 +250,18 @@ def import_record(path: str) -> bool:
     return folded.endswith("/.exomem-series.json") and folded.startswith("_imports/")
 
 
+def pack_state(path: str) -> bool:
+    """Whether `path` is a file, or the folder of files, that a domain pack operation keeps (`record.is_pack_state_path`)."""
+    if "_packs" not in path.casefold():
+        return False
+    from ..domain_packs import record  # imports modules that import this one
+
+    return record.is_pack_state_path(f"{path}/")
+
+
 def owner_only(path: str) -> bool:
     """Whether only a caller from whom nothing is withheld may know of `path`, whatever the rules say of it."""
-    return layout.at_former_place(path) or import_record(path)
+    return layout.at_former_place(path) or import_record(path) or pack_state(path)
 
 
 def floored(path: str) -> bool:
@@ -270,8 +279,8 @@ def permits(
 
     No-byte admission can defer an original release until it establishes its authority
     and binding. Derived pixels require current owner authority and need no bytes.
-    An item at a former place and the record of an import (`owner_only`) are for the unrestricted owner alone: this floor
-    also decides for a guest of a vault without a policy, whom no scope describes.
+    An item at a former place, the record of an import and the files of a pack operation (`owner_only`) are for the
+    unrestricted owner alone: this floor also decides for a guest of a vault without a policy, whom no scope describes.
     """
     if not floored(path):
         return True

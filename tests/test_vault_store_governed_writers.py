@@ -578,14 +578,14 @@ def test_a_companion_that_changes_during_backfill_publication_refuses_as_stale(s
     preview = backfill(served, "preview", payload, now=300.0)
     real_commit = store_write.commit
 
-    def competing(writer, change):
+    def competing(writer, change, **options):
         store_write.commit = real_commit
         vault_module.batch_atomic_write(
             [planned(root=served, rel=SECRET_PAGE, text=SECRET_PAGE_TEXT + "\nEdited.\n")],
             vault_root=served,
             post_commit_fanout=False,
         )
-        return real_commit(writer, change)
+        return real_commit(writer, change, **options)
 
     monkeypatch.setattr(store_write, "commit", competing)
 

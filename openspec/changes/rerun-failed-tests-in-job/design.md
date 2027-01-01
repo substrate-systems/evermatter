@@ -27,6 +27,8 @@ On attempt 2 and later no test reruns, so the queue's whole-job rerun behaves as
 
 The pull request tier runs the author's changed tests. A rerun there would hide the author's own flaky test from the author.
 
+The Windows file system job is the exception. Its tests copy and publish stores, and a slow runner disk ends their time limits without a fault in the code. The workflow names its tests one by one, so few pull requests change one of them. An author's own flaky test there shows in the job summary only; the run in a new process still catches a fault that a cold start shows.
+
 ### The flake list
 
 `scripts/ci_rerun_check.py` lists in the job summary the tests that passed in a new process, the flakes, and those that failed there. `--rerun-show-tracebacks` keeps each first failure's traceback in the job log. pytest-rerunfailures writes a rerun test as a second junit testcase with no failure, so `merge_queue.junit_failures` is unchanged.

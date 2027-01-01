@@ -39,7 +39,14 @@ from urllib.parse import quote, unquote_to_bytes
 
 from filelock import FileLock, Timeout
 
-from . import foreground_priority, originals, private_state, reserved_paths, state_paths
+from . import (
+    foreground_priority,
+    originals,
+    private_state,
+    reserved_paths,
+    state_paths,
+    writer_lease,
+)
 from .backup_repository import require_external_repository
 
 log = logging.getLogger(__name__)
@@ -68,6 +75,7 @@ _ACTIVITIES = ("backup", "check", "sample")
 
 # State values are this status protocol's own, not vault vocabulary.
 NOT_CONFIGURED = "not_configured"
+BACKUP_NOT_RECENT = "backup_not_recent"
 INVALID_CONFIG = "invalid_config"
 RESTIC_NOT_FOUND = "restic_not_found"
 CONFIGURED = "configured"
@@ -88,7 +96,7 @@ _BACKUP_PARTIAL_EXIT = 3  # a snapshot exists, but some source files could not b
 #: one call, because restic resumes only by reusing the data it already moved. The others bound a hung connection;
 #: a sampled restore is small, so a day of silence means the connection hung.
 _TIMEOUT_SECONDS = {"backup": 7 * 86400, "check": 3 * 86400, "forget": 86400, "restore": 7 * 86400,
-                    "sample": 86400, "query": 3600}
+                    "sample": 86400, "query": 3600, "ready": 20}
 _RETRY_PAUSE_SECONDS = 30.0
 #: How often a running restic process is checked against the stop signal and its timeout.
 _POLL_PROCESS_SECONDS = 1.0
@@ -267,8 +275,10 @@ def _credentials(config: Config) -> dict[str, str]:
 def _environment(config: Config, cache: Path) -> tuple[dict[str, str], list[str]]:
     """The restic subprocess environment, and the secret values that a log line must never carry."""
     credentials = _credentials(config)
-    # Drop every inherited RESTIC_* variable: a stray one must not redirect the call to another repository.
-    environment = {key: value for key, value in os.environ.items() if not key.startswith("RESTIC_")}
+    # Drop every inherited RESTIC_* variable: a stray one must not redirect the call to another repository. A backup
+    # tool needs no lease credential either, and the default move runs with the operator's.
+    environment = {key: value for key, value in writer_lease.without_lease_authority(os.environ).items()
+                   if not key.startswith("RESTIC_")}
     environment.update(credentials)
     environment.update({
         "RESTIC_REPOSITORY": config.repository,
@@ -293,12 +303,13 @@ def _scrub(text: str, secrets: Iterable[str]) -> str:
 class _Restic:
     """Bounded restic calls for one configured vault."""
 
-    def __init__(self, vault: Path, config: Config, stop: threading.Event | None = None) -> None:
+    def __init__(self, vault: Path, config: Config, stop: threading.Event | None = None, *, log_details: bool = True) -> None:
         self.config = config
         self.vault = Path(vault)
         # The machine's name is recorded on each snapshot and used as a filter; it is one value for the whole call.
         self.host = socket.gethostname()
         self.stop = stop or threading.Event()
+        self.log_details = log_details
         cache = private_state.store(vault, STORE_DIRNAME) / "restic-cache"
         self.environment, self.secrets = _environment(config, cache)
         self.executable = shutil.which("restic")
@@ -368,9 +379,12 @@ class _Restic:
             else:
                 if done.returncode in ok:
                     return done
-                # Scrub the whole text, then cut: a secret that straddles the cut would otherwise leak its tail.
-                log.warning("restic %s exited %d: %s", args[0], done.returncode,
-                            _scrub(done.stderr.decode("utf-8", "replace"), self.secrets)[-300:])
+                if self.log_details:
+                    # Scrub before truncating so a secret cannot straddle the cut.
+                    log.warning("restic %s exited %d: %s", args[0], done.returncode,
+                                _scrub(done.stderr.decode("utf-8", "replace"), self.secrets)[-300:])
+                else:
+                    log.warning("restic %s exited %d", args[0], done.returncode)
                 code = _RESTIC_EXIT_CODES.get(done.returncode)
                 failure = BackupError(code or f"restic_exit_{done.returncode}", args[0])
                 if code != "repository_locked":
@@ -880,10 +894,11 @@ def _snapshots(restic: _Restic, *, own: bool, wanted: str = "latest") -> list[di
     """The snapshots to choose from: with `own`, this vault's on this machine, otherwise all of this service's.
 
     A snapshot of a backup without originals names every file it holds, so a listing never asks for all
-    snapshots: it asks for the newest of each machine and vault, and an older one by its ID.
+    snapshots: it asks for the newest of each machine and vault, and an older one by its ID. restic 0.20 refuses
+    an ID beside a filter, so the ID goes alone and the tag of this service is checked in the answer.
     """
     filters = restic.own if own else ["--tag", TAG]
-    query = ["--group-by", "host,tags", "--latest", "1", *filters] if wanted == "latest" else [*filters, wanted]
+    query = ["--group-by", "host,tags", "--latest", "1", *filters] if wanted == "latest" else [wanted]
     try:
         done = restic.run(["snapshots", "--json", *query], kind="query", retries=_IDEMPOTENT_RETRIES)
     except BackupError as error:
@@ -896,8 +911,9 @@ def _snapshots(restic: _Restic, *, own: bool, wanted: str = "latest") -> list[di
         raise BackupError("restic_unusable", "snapshots") from None
     found = [snap for item in listed if isinstance(item, dict)
              for snap in (item["snapshots"] if isinstance(item.get("snapshots"), list) else [item])]
-    return [snap for snap in found if isinstance(snap, dict) and isinstance(snap.get("id"), str)
-            and isinstance(snap.get("paths"), list)]
+    found = [snap for snap in found if isinstance(snap, dict) and isinstance(snap.get("id"), str)
+             and isinstance(snap.get("paths"), list)]
+    return found if wanted == "latest" else [snap for snap in found if TAG in (snap.get("tags") or [])]
 
 
 def _instant(text: str) -> float:
@@ -1028,11 +1044,11 @@ def _require_owner(vault: Path) -> None:
         raise BackupError("owner_only")
 
 
-def _prepare(restic: _Restic, *, init: bool) -> None:
+def _prepare(restic: _Restic, *, init: bool, kind: str = "query", retries: int = _IDEMPOTENT_RETRIES) -> None:
     """Prove the repository is reachable. It is created only when the owner asked for that."""
     restic.require_version()
     try:
-        restic.run(["cat", "config"], kind="query", retries=_IDEMPOTENT_RETRIES)
+        restic.run(["cat", "config"], kind=kind, retries=retries)
     except BackupError as error:
         if error.code != "repository_missing" or not init:
             raise
@@ -1051,10 +1067,10 @@ def may_exist(vault: Path) -> bool:
 
 
 def run_cycle(vault: Path, *, force: bool = False, init: bool = False, stop: threading.Event | None = None,
-              wait: float = 0, waiting: Callable[[], None] | None = None) -> dict[str, Any]:
+              wait: float = 0, waiting: Callable[[], None] | None = None, only_backup: bool = False) -> dict[str, Any]:
     """Run each due activity once, in one flight. `force` makes the backup due now. `wait` is how long to wait
     for a flight that is already running before refusing with `already_running`; `waiting` is told when that wait
-    starts. Returns what ran."""
+    starts. `only_backup` leaves the retention, the check and the sample to the next cycle. Returns what ran."""
     if wait < 0:
         # FileLock reads a negative timeout as "wait forever"; no caller may ask for that.
         raise ValueError("wait must not be negative")
@@ -1082,7 +1098,8 @@ def run_cycle(vault: Path, *, force: bool = False, init: bool = False, stop: thr
         # One bulk pass for the walks and the sample: they yield to foreground requests and end when the service stops.
         with foreground_priority.bulk(stop=stop):
             record = _read_record(vault) or {}  # another flight may have finished since the first look
-            restic = _Restic(vault, config, stop)
+            # The migration's backup can run at service start. Restic diagnostics can name pages.
+            restic = _Restic(vault, config, stop, log_details=not only_backup)
             try:
                 _prepare(restic, init=init)
             except BackupError as error:
@@ -1103,16 +1120,16 @@ def run_cycle(vault: Path, *, force: bool = False, init: bool = False, stop: thr
             steps = []
             if force or _due(record.get("backup"), now):
                 steps.append(("backup", lambda: _backup(vault, restic, record.get("backup"))))
-            if _due(record.get("check"), now):
+            if not only_backup and _due(record.get("check"), now):
                 steps.append(("check", lambda: _check(restic, record.get("check"))))
-            if _due(record.get("sample"), now):
+            if not only_backup and _due(record.get("sample"), now):
                 steps.append(("sample", lambda: _sample(vault, restic, record.get("sample"), stop)))
             for name, step in steps:
                 if name == "sample" and not _has_snapshot(record.get("backup")):
                     continue  # a sample restores from a snapshot, and none exists yet
                 if not finished(name, step()):
                     break
-                if name == "backup" and record["backup"]["state"] == COMPLETE:
+                if name == "backup" and record["backup"]["state"] == COMPLETE and not only_backup:
                     finished("forget", _forget(restic, record.get("forget")))  # a partial or failed backup never prunes
                 _write_record(vault, record)
             return {"ran": ran, **{name: record[name] for name in ran}}
@@ -1129,15 +1146,55 @@ RUN_NOW_WAIT_SECONDS = 2 * 60 * 60
 
 
 def run_now(vault: Path, *, init_repository: bool = False, wait: float | None = None,
-            waiting: Callable[[], None] | None = None) -> dict[str, Any]:
+            waiting: Callable[[], None] | None = None, only_backup: bool = False) -> dict[str, Any]:
     """Owner operation: back up now. The check and the sampled restore stay on their own intervals.
 
     A flight that is already running finishes first, within `wait`, then this one runs: its snapshot may predate the
     request, so it does not stand in for a backup taken now. `wait` defaults to `RUN_NOW_WAIT_SECONDS`; a caller
-    with its own deadline passes a shorter one."""
+    with its own deadline passes a shorter one, and `only_backup` when it holds an outage open."""
     _require_owner(Path(vault))
     bound = RUN_NOW_WAIT_SECONDS if wait is None else wait
-    return run_cycle(vault, force=True, init=init_repository, wait=bound, waiting=waiting)
+    return run_cycle(vault, force=True, init=init_repository, wait=bound, waiting=waiting, only_backup=only_backup)
+
+
+def require_recent(vault: Path) -> None:
+    """Owner operation: refuse unless a backup is configured and the last one is complete and recent.
+
+    It reads two local files and asks no repository. An outage that takes its own backup calls it first: after a
+    complete, recent backup only the changes since then are left to copy. The bound is two of the backup's own
+    intervals, so one late or failed run that the schedule has made good refuses nothing, and a schedule that
+    stopped does."""
+    vault = Path(vault).resolve()
+    _require_owner(vault)
+    config = load_config(vault)
+    if config is None:
+        raise BackupError(NOT_CONFIGURED)
+    backup = (_read_record(vault) or {}).get("backup")
+    state = backup.get("state") if isinstance(backup, dict) else None
+    if state != COMPLETE:
+        found = "no backup is recorded" if state is None else f"the last backup is {state}"
+    elif time.time() - (backup.get("at") or 0) > 2 * config.interval_hours * 3600:
+        found = f"the last complete backup is older than two backup intervals ({2 * config.interval_hours:g} hours)"
+    else:
+        return
+    raise BackupError(BACKUP_NOT_RECENT, f"{found}; run `evermatter backup run`, then try again")
+
+
+def require_ready(vault: Path) -> None:
+    """Owner operation: refuse as `run_now` would before its backup starts, within seconds and without a backup.
+
+    A repository that another restic process has locked passes, because the service's own flight can hold the lock
+    and ends with the service. A lock that stays refuses the backup itself."""
+    vault = Path(vault).resolve()
+    _require_owner(vault)
+    config = load_config(vault)
+    if config is None:
+        raise BackupError(NOT_CONFIGURED)
+    try:
+        _prepare(_Restic(vault, config), init=False, kind="ready", retries=0)
+    except BackupError as error:
+        if error.code != "repository_locked":
+            raise
 
 
 def _checked_target(vault: Path, target: Path) -> Path:

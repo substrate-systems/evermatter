@@ -294,12 +294,13 @@ def test_metadata_on_a_compact_unit_lists_the_admitted_kinds(tmp_path: Path) -> 
 def test_dates_with_the_compact_kind_named_are_still_refused(tmp_path: Path) -> None:
     _write_page(tmp_path, source=_page_source("# Observe\n\nExisting prose.\n"))
 
-    with pytest.raises(ValueError, match="COMPACT_METADATA_REQUIRES_RICH_KIND"):
+    with pytest.raises(ValueError, match="COMPACT_METADATA_REQUIRES_RICH_KIND") as refused:
         commands.op_observe_memory(
             tmp_path, path=PAGE, operation="add", kind="observation",
             category="rule", content="A claim.", as_of="2026-07-01",
         )
 
+    assert "admitted kinds:" in str(refused.value) and "correction" in str(refused.value)
     assert "A claim." not in (tmp_path / PAGE).read_text(encoding="utf-8")
 
 
@@ -357,6 +358,175 @@ def test_supersede_observation_replaces_one_compact_claim_on_an_entity_page(
     affected = {unit["unit_ref"] for unit in history[0]["affected_units"]}
     assert successor["unit_ref"] in affected
     assert any(ref.rsplit("#", 1)[-1] == "claim-1" for ref in affected)
+
+
+@pytest.mark.parametrize("replaces", ["claim-1", "Juniper takes preorders in November."])
+def test_a_new_line_replaces_an_old_one_and_leaves_its_text(tmp_path: Path, replaces: str) -> None:
+    """Defect: a client that refuses tools marked as destructive stopped the correction, an action of edit_note."""
+    page = _compact_entity_page(tmp_path)
+
+    with request_scope(owner_principal(surface="cli")):
+        result = _call("add_observation", tmp_path, {
+            "note": ENTITY_PAGE, "category": "vendors", "text": "Cedar Two replaces the Juniper preorder.",
+            "replaces": replaces, "why": "the shop changed",
+        })
+        history = commands.op_read_memory(tmp_path, path=ENTITY_PAGE, include_history=True)["revision_history"]["revisions"]
+
+    assert "- [vendors] Juniper takes preorders in November. ^claim-1" in page.read_bytes().decode("utf-8")
+    supersedes = [r["target"] for r in result["unit"]["relations"] if r["kind"] == "supersedes"]
+    assert len(supersedes) == 1 and "#claim-1" in supersedes[0]
+    assert history[0]["reason"] == "the shop changed"
+    assert not public_tools.TOOLS["add_observation"].destructive
+
+
+def _corrections(tmp_path: Path, *steps: tuple[str, str]) -> list[dict]:
+    """The replies of one correction after another, each as (the old line, the new text)."""
+    with request_scope(owner_principal(surface="cli")):
+        return [
+            _call("add_observation", tmp_path, {
+                "note": ENTITY_PAGE, "category": "vendors", "text": text, "replaces": replaces, "why": "the shop changed",
+            })
+            for replaces, text in steps
+        ]
+
+
+def _targets(result: dict) -> list[str]:
+    return [r["target"] for r in result["unit"]["relations"] if r["kind"] == "supersedes"]
+
+
+def test_a_corrected_line_is_corrected_again_by_its_text(tmp_path: Path) -> None:
+    """Defect: the lookup by text skipped each line that was itself a correction, so the second correction failed."""
+    _compact_entity_page(tmp_path)
+
+    first, second = _corrections(
+        tmp_path,
+        ("Juniper takes preorders in November.", "Juniper takes preorders in October."),
+        ("Juniper takes preorders in October.", "Juniper takes no preorders."),
+    )
+
+    assert first["unit"]["anchor"] in _targets(second)[0]
+
+
+def test_two_lines_that_say_the_same_replace_neither(tmp_path: Path) -> None:
+    """Defect: once one of two equal lines was replaced, its old text replaced the other one, of another subject."""
+    page = _compact_entity_page(tmp_path)
+    page.write_text(
+        page.read_text(encoding="utf-8") + "\n## Roof\n- [vendors] Done ^roof\n\n## Gate\n- [vendors] Done ^gate\n",
+        encoding="utf-8",
+    )
+    _corrections(tmp_path, ("roof", "The roof leaks again."))
+    before = page.read_bytes()
+
+    with pytest.raises(ValueError, match="SUPERSEDE_TARGET_AMBIGUOUS.*Give the id"):
+        _corrections(tmp_path, ("Done", "The roof is half done."))
+    assert page.read_bytes() == before
+
+
+def test_one_sentence_of_a_block_does_not_replace_the_block(tmp_path: Path) -> None:
+    """Defect: one bullet of a decision replaced the whole decision, so its other rules left the current answer."""
+    page = _write_page(tmp_path, rel=ENTITY_PAGE, source=_entity_source(
+        "# Harbour Co-op\n\n## Decision\n\nThe shed stays shared.\n\n- Juniper holds the key.\n- Cedar pays the rent.\n"
+    ))
+    before = page.read_bytes()
+
+    with pytest.raises(ValueError, match="only a part of a longer observation"):
+        _corrections(tmp_path, ("Juniper holds the key.", "Birch holds the key."))
+    assert page.read_bytes() == before
+
+
+def test_a_part_of_two_lines_replaces_neither(tmp_path: Path) -> None:
+    """Defect: once one of two lines that hold the text was replaced, the text silently replaced the other one."""
+    page = _compact_entity_page(tmp_path)
+    page.write_text(
+        page.read_text(encoding="utf-8") + "- [vendors] Juniper takes preorders by phone. ^claim-3\n", encoding="utf-8",
+    )
+    _corrections(tmp_path, ("Juniper takes preorders in November.", "Juniper stopped selling early."))
+    before = page.read_bytes()
+
+    with pytest.raises(ValueError, match="SUPERSEDE_TARGET_AMBIGUOUS"):
+        _corrections(tmp_path, ("Juniper takes preorders", "Juniper takes orders in the shop."))
+    assert page.read_bytes() == before
+
+
+def test_a_part_of_a_correction_and_of_another_line_replaces_neither(tmp_path: Path) -> None:
+    """Defect: a list item came before a correction that held the same text, so the wrong claim was replaced."""
+    page = _compact_entity_page(tmp_path)
+    page.write_text(
+        page.read_text(encoding="utf-8") + "- [vendors] The cafe next door opens at ten on Sundays. ^claim-3\n",
+        encoding="utf-8",
+    )
+    _corrections(tmp_path, ("Juniper takes preorders in November.", "The shop opens at ten on Saturdays."))
+    before = page.read_bytes()
+
+    with pytest.raises(ValueError, match="SUPERSEDE_TARGET_AMBIGUOUS"):
+        _corrections(tmp_path, ("opens at ten on", "The shop opens at nine on Saturdays."))
+    assert page.read_bytes() == before
+
+
+def test_a_correction_is_found_by_the_text_that_recall_shows(tmp_path: Path) -> None:
+    page = _compact_entity_page(tmp_path)
+    (first,) = _corrections(tmp_path, ("Juniper takes preorders in November.", "Juniper takes preorders in October."))
+    anchor = first["unit"]["anchor"]
+    body = page.read_text(encoding="utf-8")
+    assert body.count(f"- id: {anchor}\n") == 1
+    page.write_text(body.replace(f"- id: {anchor}\n", f"- id: {anchor}\n- context: said by Juniper\n"), encoding="utf-8")
+
+    (second,) = _corrections(
+        tmp_path, ("Juniper takes preorders in October. (said by Juniper)", "Juniper takes no preorders."),
+    )
+
+    assert anchor in _targets(second)[0]
+
+
+def test_a_kept_correction_finds_its_line_as_a_direct_call_does(tmp_path: Path) -> None:
+    """Defect: a kept save that named its line by one word was refused, and the same call sent directly was not."""
+    from evermatter import write_intake_bound_target
+
+    page = _compact_entity_page(tmp_path)
+    page.write_text(page.read_text(encoding="utf-8") + "- [vendors] Closed ^claim-3\n", encoding="utf-8")
+    leaf = {"operation": "supersede", "path": ENTITY_PAGE, "unit": "Closed", "content": "Open again."}
+
+    with request_scope(owner_principal(surface="cli")):
+        found = write_intake_bound_target._observation(tmp_path, ENTITY_PAGE, leaf)
+
+    assert found is not None and found.unit.anchor == "claim-3"
+
+
+@pytest.mark.parametrize("line", ["Discontinued.", "Closed", "月曜日は休みです。"])
+def test_a_line_without_a_space_is_found_by_its_text(tmp_path: Path, line: str) -> None:
+    """Defect: a value without a space was only read as a unit id."""
+    page = _compact_entity_page(tmp_path)
+    page.write_text(page.read_text(encoding="utf-8") + f"- [vendors] {line} ^claim-3\n", encoding="utf-8")
+
+    (result,) = _corrections(tmp_path, (line, "Open again."))
+
+    assert "#claim-3" in _targets(result)[0]
+
+
+def test_the_reply_names_the_line_that_was_replaced(tmp_path: Path) -> None:
+    _compact_entity_page(tmp_path)
+    (result,) = _corrections(tmp_path, ("claim-1", "Juniper takes no preorders."))
+    assert result["outcome"] == "It replaces “Juniper takes preorders in November.”, which stays readable."
+
+
+@pytest.mark.parametrize("replaces", ["claim-9", "No such line here."])
+def test_a_refusal_names_no_field_that_the_caller_does_not_have(tmp_path: Path, replaces: str) -> None:
+    _compact_entity_page(tmp_path)
+    with pytest.raises(ValueError) as refused:
+        _corrections(tmp_path, (replaces, "Open again."))
+    said = str(refused.value)
+    assert "span" not in said and "`unit`" not in said and "text" in said
+
+
+def test_a_field_that_a_correction_cannot_write_is_named() -> None:
+    with pytest.raises(public_tools.Refusal, match="takes no until, anchor"):
+        _translate("add_observation", {"note": PAGE, "category": "vendors", "text": "Opens at ten.",
+                                       "replaces": "claim-1", "until": "2030-01-01", "anchor": "hours", "kind": "claim"})
+
+
+def test_a_reason_without_an_old_line_is_refused() -> None:
+    with pytest.raises(public_tools.Refusal, match="replaces"):
+        _translate("add_observation", {"note": PAGE, "category": "vendors", "text": "Opens at ten.", "why": "new sign"})
 
 
 def test_a_line_type_sent_as_the_kind_labels_the_new_line(tmp_path: Path) -> None:
@@ -805,6 +975,19 @@ def test_a_claim_write_refused_busy_is_retried_through_edit_note(called: dict, a
 
     assert reply["error"]["retry"] == {"tool": "edit_note", "after_s": 5}
     assert spelled["action"] == action
+    assert operation_entries.unspell_call(tool, spelled, "public") == ("observe_memory", called)
+
+
+def test_a_replacement_with_a_category_is_retried_through_the_tool_that_only_adds() -> None:
+    called = {"operation": "supersede", "path": PAGE, "unit": "claim-1", "content": "Opens at ten.",
+              "category": "fact", "reason": "hours changed"}
+    public = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product", tier2_enabled=True, product_commands=(), tool_shape="public"
+    )
+    with capabilities.active_surface(public):
+        tool, spelled = capabilities.active_spell_call("observe_memory", called)
+
+    assert (tool, spelled["replaces"]) == ("add_observation", "claim-1")
     assert operation_entries.unspell_call(tool, spelled, "public") == ("observe_memory", called)
 
 

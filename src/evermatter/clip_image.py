@@ -44,7 +44,8 @@ class OnnxClipImageEncoder:
         # The reference processor: shortest edge to `size` (long edge floored),
         # one bicubic PIL resize, centre crop, rescale and normalize. No EXIF
         # transpose, because the stored vectors were made without one.
-        image = image.convert("RGB")
+        if image.mode != "RGB":
+            image = image.convert("RGB")
         width, height = image.size
         short, long = (width, height) if width <= height else (height, width)
         scaled = int(self._size * long / short)

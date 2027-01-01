@@ -57,6 +57,13 @@ def test_one_row_per_call_and_the_turn_is_never_in_it(vault: Path, activation_lo
     assert row["outcome"] in {"served", "abstained"}
     assert "duration_ms" in row
     assert isinstance(row["recent"], dict)
+    assert row["row_names"] in {None, "complete", "uncovered", "incomplete"}
+
+
+def test_the_row_says_how_far_the_lookup_of_names_came(vault: Path) -> None:
+    packet = {"generation": {"row_names": "incomplete"}}
+    assert query_log.activation_row(vault, packet=packet)["row_names"] == "incomplete"
+    assert query_log.activation_row(vault, packet={})["row_names"] is None
 
 
 @pytest.mark.parametrize(

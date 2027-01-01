@@ -7,6 +7,7 @@ on:
       - "infra/key-custodian/**"
       - "infra/release-verifier/**"
       - "infra/helm/platform/**"
+      - "src/evermatter/vocabulary/packs/core/connected-sources.yaml"
       - "infra/scripts/helm_dependencies.py"
       - "infra/tool-versions.env"
       - "infra/ansible/roles/k3s/files/audit-policy.yaml"
@@ -42,6 +43,7 @@ on:
       - "infra/key-custodian/**"
       - "infra/release-verifier/**"
       - "infra/helm/platform/**"
+      - "src/evermatter/vocabulary/packs/core/connected-sources.yaml"
       - "infra/scripts/helm_dependencies.py"
       - "infra/tool-versions.env"
       - "infra/ansible/roles/k3s/files/audit-policy.yaml"
@@ -91,7 +93,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - uses: ./.github/actions/substrate-test-contract
@@ -202,7 +204,7 @@ jobs:
     outputs:
       run: ${{ steps.scope.outputs.run }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -280,7 +282,7 @@ jobs:
             # One shorter runner owns S3 setup and the unsharded transport suite.
             export_transport: true
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - uses: ./.github/actions/substrate-test-contract
@@ -442,7 +444,7 @@ jobs:
           fi
       - name: Upload live K3s evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: live-k3s-${{ matrix.suite }}-${{ matrix.shard }}-junit
           # Per-run diagnostics: nothing reads them after the run, so a week is enough.

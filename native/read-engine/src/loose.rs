@@ -27,7 +27,7 @@ use crate::yaml::{self, Mode};
 /// Which names a walk of the vault meets as loose files.
 pub struct Rule<'a> {
     pub root: &'a Path,
-    /// The managed root's name below the vault root.
+    /// The managed root's name below the vault root, empty where the vault root is the managed root.
     pub managed: &'a str,
     /// The vault-relative roots of the collection layers.
     pub layers: &'a [String],
@@ -181,6 +181,9 @@ pub fn stem_of(path: &str) -> &str {
     key_of(path).rsplit('/').next().unwrap_or_default()
 }
 
+/// `kbdir.IMPORT_STAGE_DIRNAME`: the folder of staged imports, which is outside a managed root that is the vault root.
+const IMPORT_STAGE: &str = "_Imports";
+
 /// The path of each loose file. `read` gives the names in a folder.
 pub fn walk(rule: &Rule, deadline: Instant, read: Read) -> Result<Vec<String>, Reason> {
     let layered = rule.layered();
@@ -193,7 +196,11 @@ pub fn walk(rule: &Rule, deadline: Instant, read: Read) -> Result<Vec<String>, R
         }
         let names = read(&folder)?;
         let path = |name: &str| if folder.is_empty() { name.to_owned() } else { format!("{folder}/{name}") };
-        let outside = |name: &str| loose && !(folder.is_empty() && name == rule.managed);
+        let outside = |name: &str| match (folder.as_str(), rule.managed) {
+            ("", "") => name == IMPORT_STAGE,
+            ("", managed) => name != managed,
+            _ => loose,
+        };
         for name in names.folders.iter().filter(|name| !rule.skipped.iter().any(|skipped| **skipped == ***name)) {
             let path = path(name);
             let loose = outside(name) || name.starts_with('.') || layered(&path);
@@ -371,6 +378,29 @@ mod tests {
         assert_eq!((ask("Old quay").0, ask("New quay").0), (false, true));
         assert_eq!(Files::list(&rule, Instant::now()).err(), Some(Reason::Deadline));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Catches a page of the store whose own file refuses each lookup of its name, where the pages lie in the vault's own
+    /// folder, and a file outside the store that no lookup counts there.
+    #[test]
+    fn a_vault_without_a_managed_folder_keeps_its_pages_apart_from_its_loose_files() {
+        let root = std::env::temp_dir().join(format!("evermatter-loose-root-{}", std::process::id()));
+        let loose = ["Records/Tides/r-1.md", ".kept/draft.md", "Notes/.draft.md", ".draft.md", "_Imports/a/quay.md"];
+        let stored = ["index.md", "Notes/stored.md", "Notes/_Imports/stored.md", "Notes/Records/stored.md"];
+        for path in loose.iter().chain(&stored).chain(&[".git/x.md"]) {
+            let file = root.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "# Quay\n").unwrap();
+        }
+        let (layers, skipped) = (["Records".to_owned()], [".git".to_owned()]);
+        let rule = Rule { root: &root, managed: "", layers: &layers, skipped: &skipped, append_only: &[] };
+        let files = Files::list(&rule, Instant::now() + Duration::from_secs(60)).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        let mut found: Vec<_> = files.paths().collect();
+        found.sort_unstable();
+        let mut loose = loose;
+        loose.sort_unstable();
+        assert_eq!(found, loose);
     }
 
     /// Catches a skill that a lookup finds by its heading or under a name with other spaces, and a source file that is

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 
 import pytest
+import yaml
 
-from evermatter import relation_sensor, sensing, sensing_llm, sensor_worker
+from evermatter import epistemic_graph, relation_sensor, sensing, sensing_llm, sensor_worker
 
 MENU = [
     {"key": "supports", "label": "supports", "definition": "A gives evidence for B"},
@@ -347,3 +349,9 @@ def test_make_reading_stores_menu_columns() -> None:
     assert reading.input_version == 2
     out = reading.output()
     assert out["version"] == 2 and out["columns"] == ["supports", "refines", "none"]
+
+
+def test_a_stored_copy_with_a_long_number_is_read_back():
+    fields = {"measure": 16 ** 1000}  # shorter in the hexadecimal digits of a page than in a stored copy
+    stored = json.dumps({epistemic_graph.STRUCTURAL_METADATA: {"frontmatter_yaml": yaml.safe_dump(fields)}})
+    assert relation_sensor._structural_frontmatter(stored) == fields

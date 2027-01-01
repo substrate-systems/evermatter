@@ -303,7 +303,7 @@ def test_a_scope_over_a_renamed_area_keeps_every_member_once_its_paths_are_trans
         assert (scope["entering"], scope["leaving"]) == (0, 0)
 
 
-def test_a_scope_cannot_silently_drop_an_unmanaged_page_when_its_selector_is_translated(governed_vault, capsys):
+def test_a_scope_keeps_an_unmanaged_page_when_its_selector_is_translated(governed_vault, capsys):
     scope_file = governed_vault / KB / "_Governance/scopes/area.yaml"
     scope_file.write_text(scope_file.read_text().replace(f"{KB}/Notes/Insights/**", "Notes/Insights/**"))
     outside = "Notes/Insights/Outside.md"
@@ -313,7 +313,32 @@ def test_a_scope_cannot_silently_drop_an_unmanaged_page_when_its_selector_is_tra
 
     disclosure = disclosure_of(capsys, governed_vault)
 
-    assert outside in paths_of(scope_named(disclosure, "area")["leaving_sample"])
+    area = scope_named(disclosure, "area")
+    # The rule takes in `Insights/` and the folder as written, so the page stays in it.
+    assert outside not in paths_of(area["leaving_sample"]) | paths_of(area["entering_sample"])
+    assert area["members_before"] <= area["members_after"]
+
+
+def test_the_plan_counts_a_page_that_a_rule_holds_at_its_other_place_after_the_move(governed_vault, capsys):
+    """No registry names `Garden`, so in the root layout a rule for `Notes/Garden/` holds the pages of `Garden/` too."""
+    scopes = governed_vault / KB / "_Governance/scopes"
+    rest = "01ARZ3NDEKTSV4RRFFQ69G5FC1"
+    (scopes / "rest.yaml").write_text(f"governance_version: 1\nid: {rest}\nname: rest\nresidual: true\n")
+    garden = (scopes / "area.yaml").read_text().split("paths:")[0]
+    (scopes / "area.yaml").write_text(f'{garden}paths: ["Notes/Garden/**"]\nrefs: ["Notes/Garden/Bed.md"]\n')
+    pages = {f"{KB}/Notes/Garden/Bed.md", "Garden/Shed.md"}
+    for page in pages:
+        (governed_vault / page).parent.mkdir(parents=True, exist_ok=True)
+        (governed_vault / page).write_text("# A page of the garden\n")
+
+    disclosure = disclosure_of(capsys, governed_vault)
+
+    area, residual = (scope_named(disclosure, name) for name in ("area", "rest"))
+    assert (area["members_before"], area["members_after"], area["leaving"]) == (1, 2, 0)
+    assert paths_of(area["entering_sample"]) == {"Garden/Shed.md"}
+    # The page keeps every scope that it has. The other scope is added.
+    assert not pages & paths_of(residual["leaving_sample"])
+    assert not [item for item in disclosure["untranslatable_selectors"]["items"] if "Garden" in item["value"]]
 
 
 def test_the_plan_lists_each_selector_that_names_a_page_whose_name_changes(governed_vault, capsys):

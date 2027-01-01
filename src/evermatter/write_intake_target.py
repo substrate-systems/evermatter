@@ -33,6 +33,8 @@ Key = tuple[str, str | None]
 WHOLE = ""
 #: The collection part of an add that starts its own collection. A collection id is a UUID, so none begins so.
 FIRST_ROW = "new:"
+#: The collection part of a recap that names no episode, only its subject. The key of an episode begins with `ep-`.
+SUBJECT = "subject:"
 
 
 def key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str, Any],
@@ -60,7 +62,9 @@ def _key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
     # even when the operation does not supply row values, as in a retraction.
     if custody.profile is None or for_resend and custody.binding == "collection":
         if values[0] is None:
-            return None
+            # A recap that names no episode has its subject as its target, apart from the recaps of a named episode.
+            subject = leaf.get(custody.names_itself) if custody.names_itself is not None else None
+            return (SUBJECT, vault.title_key(subject)) if isinstance(subject, str) and subject else None
         rest = values[1:]
         item = WHOLE if not rest else _text(rest[0]) if len(rest) == 1 else _text(list(rest))
         return _text(values[0]), item
@@ -75,6 +79,8 @@ def _row_key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[
              named: Mapping[str, Any]) -> Key | None:
     """A collection row's key from the call alone: its collection's id and its row's head."""
     from . import record_governance, structured_collections
+    from .collection_store import runtime
+    from .governance import egress
 
     selector = named.get("collection")
     if not isinstance(selector, str) or not selector:
@@ -89,8 +95,15 @@ def _row_key(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[
     collection = memory_refs.normalize_id(selector.strip())
     if collection is not None and head is not None:
         return collection, head
-    path = collection_refs.resolve_collection(vault_root, selector, profile=custody.profile or "")
-    manifest = record_governance.resolve_collection_without_receipt(vault_root, path)
+
+    def declared() -> structured_collections.CollectionManifest:
+        # The key stays in the intake, so the call's receipt names no release for it.
+        with egress.decide_without_receipt(vault_root):
+            path = collection_refs.resolve_collection(vault_root, selector, profile=custody.profile or "")
+            return record_governance.resolve_collection_without_receipt(vault_root, path)
+
+    # A store shows its collections only to a served read, by title or by path.
+    manifest = runtime.read_served(vault_root, declared)
     if head is None:
         sent = leaf.get(custody.values) if custody.values else None
         # A row the call names by no key or id: the natural key its values derive, as the save does.
@@ -112,6 +125,18 @@ def first_row_key(custody: operation_entries.Custody, leaf: Mapping[str, Any]) -
             or not isinstance(names, list) or not names or any(item.get(str(name)) is None for name in names)):
         return None
     return f"{FIRST_ROW}{vault.title_key(title)}", _text(sorted([str(name), item[str(name)]] for name in set(map(str, names))))
+
+
+def named_row_key(custody: operation_entries.Custody, leaf: Mapping[str, Any]) -> Key | None:
+    """The key of an add by the name that it gives its collection, and its whole item.
+
+    An add that is refused because no such collection exists has no other key. The same item, added by the same name
+    with `new_collection` or once the collection exists, finds it by this one.
+    """
+    name, item = leaf.get("collection"), leaf.get("item")
+    if custody.effect != "append" or not isinstance(name, str) or not name or not isinstance(item, Mapping):
+        return None
+    return f"{FIRST_ROW}{name}", _text([item, *custody.target_values(leaf)[1:]])
 
 
 def _text(value: Any) -> str | None:
@@ -195,6 +220,11 @@ def _check(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[st
         return "unknown"
     sent = leaf.get(custody.values)
     if not isinstance(sent, Mapping) or not sent:
+        return "unknown"
+    from . import write_intake_carried
+
+    # A text, a date or a link beside the values is not read here, so a match would drop it unseen.
+    if not write_intake_carried.says_only_values(custody, leaf):
         return "unknown"
     wanted = [str(field) for field in sent]
     row = find_row(vault_root, custody, leaf, wanted)

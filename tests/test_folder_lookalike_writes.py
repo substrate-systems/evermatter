@@ -270,6 +270,40 @@ def test_the_preview_merges_a_separator_pair_and_removes_the_emptied_folder(vaul
     assert op_maintain_memory(vault, mode="path-variants")["split_count"] == 0
 
 
+def test_an_empty_twin_that_an_earlier_merge_left_is_listed_and_removed(vault: Path) -> None:
+    """Defect (25 Dec 2026): once empty, the other spelling was in no preview, so no merge ever removed it."""
+    evidence = vault / KB / "Evidence"
+    _page(evidence / "Garden" / "a.md")
+    (evidence / "garden" / "deep").mkdir(parents=True)
+    (evidence / "orchard").mkdir()  # an empty folder without a twin is the owner's own
+
+    preview = op_maintain_memory(vault, mode="path-variants")
+
+    assert (preview["split_count"], preview["moves"]) == (0, [])
+    assert preview["folders"] == [f"{KB}/Evidence/garden"]
+    applied = op_maintain_memory(
+        vault, mode="path-variants", dry_run=False, plan_id=preview["plan_id"], why="remove the empty twin"
+    )
+    assert applied["outcome"] == "committed"
+    assert applied["removed_folders"] == [f"{KB}/Evidence/garden/deep", f"{KB}/Evidence/garden"]
+    assert sorted(path.name for path in evidence.iterdir() if path.name.casefold() in {"garden", "orchard"}) == [
+        "Garden", "orchard",
+    ]
+    assert op_maintain_memory(vault, mode="path-variants")["folders"] == []
+
+
+def test_a_twin_that_holds_any_file_is_not_offered_as_empty(vault: Path) -> None:
+    evidence = vault / KB / "Evidence"
+    _page(evidence / "Garden" / "a.md")
+    (evidence / "garden").mkdir()
+    (evidence / "garden" / ".DS_Store").write_bytes(b"x")
+
+    preview = op_maintain_memory(vault, mode="path-variants")
+
+    assert preview["folders"] == []
+    assert (evidence / "garden" / ".DS_Store").exists()
+
+
 def test_the_audit_reports_a_separator_pair_as_a_defect_that_the_preview_fixes(vault: Path) -> None:
     """Defect: the owner learns of the pair only as a candidate to judge, and no tool offers a merge."""
     _page(vault / KB / "Notes" / "Research" / "Tool Kit" / "a.md")

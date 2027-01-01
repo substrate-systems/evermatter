@@ -59,12 +59,8 @@ A session is served the profiles of its working subject at its start, whatever i
   [vocabulary](vocabulary.md) to register it.
 - A project is a key of the project registry. Its entry needs a domain: a `domain:` entry in the registry, or
   a topic carrier on its pages.
-- A repository serves the project that lists it. Call `manage_memory` with operation `schema.bind_project`,
-  `project` and `target`, the repository's remote URL, to list the remote on that entry. The same call with
-  `inspect_memory` and operation `schema.preview_binding` shows the change first. `schema.unbind_project`
-  with the same `target` removes it from every project. A remote that another project already lists is
-  refused, and the refusal names that project. On the owner's own machine, `evermatter project bind <project>`
-  inside the repository does the same.
+- A repository serves the project that lists it. This plugin has no tool that lists one: the person does it from another
+  connected app.
 - A working folder outside any repository is bound the same way, with `target` the folder's absolute path.
   Send the path as the session sees it, with symlinks resolved. A folder binding holds on that machine
   alone, because its key comes from the path: a folder bound from one machine serves no session on another.
@@ -108,8 +104,7 @@ nothing.
 3. After the owner confirms, send the same call with `review` set to the preview's review token. A
    different change than the previewed one is refused.
 
-- To remove a line, preview an `edit_note` change that deletes it. `remove_observation` has no preview, so
-  a profile page refuses it.
+- To remove a line, preview `edit_note(action="remove_observation", observation=<unit id>, preview=true)`.
 - To replace a line the owner changed their mind about, use same-page unit supersession: preview
   `edit_note(action="edit_observation", observation=<unit id>, preview=true)`. Read the unit id with
   `read_page(page=..., part="units")`.

@@ -332,7 +332,9 @@ def _state(claimed: Sequence[str], declared: Sequence[str], printed: Sequence[st
 
 def render(record: Mapping[str, Any]) -> str:
     """The one-line YAML flow mapping a Source page stores for an `identity_check` record."""
-    return json.dumps(record, ensure_ascii=False)
+    from .vault import yaml_json
+
+    return yaml_json(record)
 
 
 def after_extraction(metadata: Mapping[str, Any], text: str) -> dict[str, Any] | None:

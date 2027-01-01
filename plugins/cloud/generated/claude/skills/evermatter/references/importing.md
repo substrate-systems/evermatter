@@ -9,7 +9,8 @@ chosen files, use the import rows in [tools](tools.md#intent-to-call) instead.
 ## Cloud prerequisites
 
 Call `observe_transfer(action="import_handoff")` first. In `routes`, take the `home_url` of the entry whose `kind` is
-`browser`. It opens the person's signed-in Home page, where they choose "Add files", or "Add", and pick files, a folder,
+`browser`. It opens the person's
+signed-in Home page, where they choose "Add files", or "Add", and pick files, a folder,
 a ZIP or an export. Skip the `cli` entry: it needs a program that this plugin does not ship. `open_import` shows an
 import that is not finished yet: read its progress first and agree with the person whether to continue it.
 Run no command for an import, install nothing, and never upload a folder's files yourself.

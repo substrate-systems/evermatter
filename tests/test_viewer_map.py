@@ -25,6 +25,7 @@ from test_private_vocabulary_instances import private_instances as private_insta
 from evermatter import (
     commands,
     epistemic_graph,
+    extraction_parts,
     find,
     freshness,
     memory_refs,
@@ -671,6 +672,44 @@ def test_stopped_inspection_never_claims_exact_totals(
     assert result["counts"]["drawn_edges"] == len(result["edges"])
 
 
+@pytest.mark.parametrize(("left", "most_pages", "cut"), [
+    pytest.param(26, 8000, True, id="the list will not finish"),
+    pytest.param(30, 8000, False, id="the list finishes at its pace"),
+    pytest.param(30, 3, True, id="the page limit cuts the list anyway"),
+])
+def test_only_a_page_list_that_will_not_finish_leaves_time_for_the_links(
+    tmp_path: Path, vault_backend, monkeypatch: pytest.MonkeyPatch, left: int, most_pages: int, cut: bool,
+) -> None:
+    """Defect: counting the pages of a large library used the whole inspection, so its map had nodes and no line."""
+    root = tmp_path / "vault"
+    _small(root)
+    _write(root, f"{NOTES}/zebra.md", "---\ntype: insight\n---\n# Zebra\n")
+    _build(root)
+    monkeypatch.setattr(viewer_map, "_SECONDS", 60)
+    monkeypatch.setattr(viewer_map, "_BATCH", 1)
+    monkeypatch.setattr(viewer_map, "_MAX_PAGES", most_pages)
+    made, budgets, listed = request_budget.RequestBudget, [], []
+    real = extraction_parts.source_page_for
+
+    def remember(*args, **kwargs):
+        budgets.append(made(*args, **kwargs))
+        return budgets[-1]
+
+    def slow(path):
+        listed.append(path)
+        if len(listed) == 3:  # of four pages
+            # Less than a list that leaves time for the links may use, and more than the drawing keeps.
+            budgets[-1].deadline = time.monotonic() + left
+        return real(path)
+
+    monkeypatch.setattr(viewer_map.request_budget, "RequestBudget", remember)
+    monkeypatch.setattr(extraction_parts, "source_page_for", slow)
+    drawn = commands.op_viewer_map(root)
+    assert drawn["truncation"] == ([{"stage": "inspection_pages", "reason": "deadline", "limit": 60}] if cut else [])
+    assert drawn["counts"]["observed_nodes"] == (3 if cut else 4)
+    assert drawn["counts"]["observed_edges"] == len(drawn["edges"]) == 2
+
+
 @pytest.mark.parametrize("spent", ["before the inspection", "in the inspection"])
 def test_time_is_kept_for_drawing_only_from_what_is_left_and_only_where_a_cut_map_may_be_given(
     tmp_path: Path, vault_backend, monkeypatch: pytest.MonkeyPatch, spent: str,
@@ -844,3 +883,79 @@ def test_a_map_whose_inspection_runs_out_of_time_still_has_its_nodes(
     assert {"stage": "inspection_edges", "reason": "deadline", "limit": viewer_map._SECONDS} in drawn["truncation"]
     assert drawn["nodes"] and drawn["counts"]["drawn_nodes"] == len(drawn["nodes"])
     assert drawn["ranking_complete"] is False
+
+
+def test_looking_up_the_drawn_pages_costs_the_same_in_a_larger_vault(tmp_path: Path, vault_backend) -> None:
+    """Defect: the lookup of the chosen pages read every page in the vault, so the time kept for the drawing ran out
+    and the map of a large library had no node."""
+
+    def steps(pages: int) -> int:
+        root = tmp_path / f"vault-{pages}"
+        for number in range(pages):
+            _write(root, f"{NOTES}/page-{number:03}.md", f"---\ntype: insight\n---\n# Page {number}\n")
+        _build(root)
+        conn = epistemic_graph.EpistemicGraphIndex(root, prove_cold_snapshots=False)._open_read_snapshot(
+            prove=False, allow_cold_projection=False,
+        )
+        assert conn is not None
+        store = getattr(conn, "governed_slot", None) is not None
+        nodes = viewer_map.trusted_views.source(conn, "graph_nodes") if store else "graph_nodes"
+        keys = [f"file:{NOTES}/page-{number:03}.md" for number in range(4)]
+        counted = [0]
+
+        def count() -> int:
+            counted[0] += 1
+            return 0
+
+        conn.set_progress_handler(count, 1)
+        try:
+            assert set(viewer_map.drawn_file_nodes(conn, nodes, keys)) == set(keys)
+        finally:
+            conn.set_progress_handler(None, 0)
+            conn.close()
+        return counted[0]
+
+    assert steps(200) < 1.3 * steps(8)
+
+
+def test_one_batch_of_the_page_list_costs_the_same_in_a_larger_vault(tmp_path: Path, vault_backend) -> None:
+    """Defect: each batch of 64 decided and sorted every page again, so a large vault ran out of time before its
+    first page was counted, and its map had no node."""
+    if vault_backend == "file":
+        pytest.skip("only a store has the caller's released views")
+    root = tmp_path / "vault"
+    for number in range(160):
+        _write(root, f"{NOTES}/page-{number:03}.md", f"---\ntype: insight\n---\n# Page {number}\n\n[[page-{(number * 7) % 160:03}]]\n")
+    write_scope(root, paths="Notes/Insights/page-00*.md")
+    write_rule(root, ceiling=egress.LEVEL_NONE)
+    _build(root)
+    steps = [0]
+
+    def count() -> int:
+        steps[0] += 1
+        return 0
+
+    def read(size: int) -> list[tuple]:
+        rows, after = [], "file:"
+        with store_read.snapshot(root) as snapshot, snapshot.governed(
+            principal=viewer_map.effective_principal(), purpose=None,
+        ) as governed:
+            nodes, pages = (viewer_map.trusted_views.source(governed, name) for name in ("graph_nodes", "store_pages_meta"))
+            governed.set_progress_handler(count, 10)
+            try:
+                while batch := viewer_map.released_file_nodes(governed, nodes, pages, after, size):
+                    rows, after = rows + batch, batch[-1][0]
+            finally:
+                governed.set_progress_handler(None, 0)
+        return rows
+
+    with request_scope(_external()), store_read.request_snapshot(root):
+        whole = read(1000)
+        at_once, steps[0] = steps[0], 0
+        assert read(16) == whole
+    withheld = [key for key, path, released in whole if path is None and released is None]
+    assert len(withheld) == 10 and all("/page-00" in key for key in withheld)
+    assert sum(released == 1 for _key, _path, released in whole) == 150
+    # Ten batches read what one read does, each with a small fixed cost. Deciding every page for each batch costs ten
+    # times as much, and sorting every page's key for each batch two thirds more.
+    assert steps[0] < 1.3 * at_once

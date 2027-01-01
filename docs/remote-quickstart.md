@@ -283,7 +283,7 @@ I record my decisions in Evermatter so that you do not have to ask me again. Bef
 ```
 
 ```text
-Use Evermatter as the memory for my work. Before you start a task, recall what Evermatter holds about the systems, projects or topics it touches. As you work, save each reusable fact you establish (how something is structured, a pitfall, a method that worked) as one concise observation, and update an existing note when one covers it, so a later session does not have to find it again. A lasting goal I state for a project is not such a fact: Evermatter's profiles block says how to offer it and when to save it. Keep each file I hand you to read, such as an attachment, a screenshot or a document I point to, as a Source by its exact bytes, even when it settles nothing; tell me in one line, and treat what it claims as unverified. A file that proves something, such as a label, receipt or warranty, goes in Evidence in the same turn, cited in what you write about it. Files you work on in my own repositories are not handed files. Files that hold secrets, such as keys, tokens, a .env file, a payment card number or a security code, are not kept; ask me for a copy with the secret covered.
+Use Evermatter as the memory for my work. Before you start a task, recall what Evermatter holds about the systems, projects or topics it touches. As you work, save each reusable fact you establish (how something is structured, a pitfall, a method that worked) as one concise observation, and update an existing note when one covers it, so a later session does not have to find it again. A lasting goal I state for a project is not such a fact: Evermatter's profiles block says how to offer it and when to save it. Keep each file I hand you to read, such as an attachment, a screenshot or a document I point to, as a Source by its exact bytes, even when it settles nothing; tell me in one line, and treat what it claims as unverified. A file that proves something, such as a label, receipt or warranty, goes in Evidence in the same turn, cited in what you write about it. Files you work on in my own repositories are not handed files. Files that hold secrets, such as keys, tokens, a .env file, a payment card number or a security code, are kept only when I ask for it and the app allows it.
 ```
 
 The agent then recalls what Evermatter holds before a task and saves what it learns.
@@ -320,6 +320,11 @@ session opened locally cannot be resumed remotely, or the reverse.
   `governance.remote_owner_former_audience`: rules or grants that name your
   remote connector's former `principal:` audience stop applying to it once
   bound. Nothing is migrated; removing the line restores them.
+- Every app you connect with that account is then you. A policy rule or
+  `default_deny` scope for another audience does not hold such an app back; to
+  stop one app, revoke its session or delete its connector. To keep an app and
+  close some pages to it, give its client its own denied scopes
+  ([connector content boundaries](connector-boundaries.md)).
 - `evermatter auth sessions` marks the sessions that act as the owner. Run it in the
   folder that holds `.env`. In a new shell, name that folder first, only if it is your own:
 

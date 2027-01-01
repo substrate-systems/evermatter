@@ -100,6 +100,17 @@ def _log(tmp_path: Path) -> str:
     return log.read_text("utf-8") if log.exists() else ""
 
 
+def test_only_a_text_that_continues_the_turn_asks_for_one_short_line(tmp_path):
+    """The person has the reply already at a Stop. At the next prompt a new question waits for a full answer."""
+    asked = json.loads(_stop(tmp_path, _env(tmp_path)))["reason"]
+    assert MARKER in asked and asked.splitlines()[-1] == capture_hook.HELD_TURN
+
+    env = _env(tmp_path, EVERMATTER_CAPTURE_NUDGE_DELIVERY="next-turn")
+    assert _stop(tmp_path, env) == ""
+    carried = _prompt(env, "yes")
+    assert MARKER in carried and capture_hook.HELD_TURN not in carried
+
+
 @pytest.mark.parametrize("source", ["env", "config"])
 def test_a_deferred_reminder_arrives_once_on_the_next_prompt(tmp_path, source):
     """The failure: the reminder is lost, repeated, or held back by the retrieval gates.

@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 import yaml
 from conftest import _drain_background_threads
+from test_artifact_census_publication import _withhold_from_external
+from test_vault_store_readers import EXTERNAL
 
 from evermatter import (
+    access,
     commands,
     context_catalogue,
     epistemic_graph,
@@ -24,6 +28,7 @@ ORGANIZATIONS = "Knowledge Base/Entities/Organizations"
 ADA = f"{PEOPLE}/Ada Lovelace.md"
 GRACE = f"{PEOPLE}/Grace Hopper.md"
 ACME = f"{ORGANIZATIONS}/Acme Freight.md"
+RESTRICTED = replace(EXTERNAL, administrative_ingress=True)
 ADA_ID = "5b0f4a6e-3d41-4f6f-9a52-0c1f3b7d2e10"
 
 
@@ -256,6 +261,35 @@ def test_a_second_mark_is_refused_and_the_refusal_names_the_holder(vault: Path) 
     assert "SELF_MARK_HELD" in str(refused.value)
     assert ADA in str(refused.value)
     assert "self" not in (vault / GRACE).read_text(encoding="utf-8").split("---")[1]
+
+
+@pytest.mark.parametrize("holder", ["withheld", "absent"])
+def test_a_restricted_caller_gets_one_refusal_of_the_mark_whether_or_not_a_withheld_page_holds_it(
+    vault: Path, holder: str
+) -> None:
+    if holder == "withheld":
+        _page(vault, ADA, entity_type="person", frontmatter="self: true\n")
+    else:
+        (vault / ADA).unlink(missing_ok=True)
+    _withhold_from_external(vault, "Entities/People/Ada Lovelace.md")
+
+    with principal.request_scope(RESTRICTED), pytest.raises(ValueError) as refused:
+        _mark(vault, GRACE)
+
+    message = str(refused.value)
+    assert "SELF_MARK_OWNER_ONLY" in message and "SELF_MARK_HELD" not in message and "Ada" not in message
+    assert "self" not in (vault / GRACE).read_text(encoding="utf-8").split("---")[1]
+
+
+def test_the_owner_of_a_vault_with_a_closed_folder_sets_the_mark(vault: Path) -> None:
+    """A closed folder leaves pages out for the owner too. The owner is no restricted caller, and no page there counts."""
+    _page(vault, "Knowledge Base/Private/Grace.md", entity_type="person", frontmatter="self: true\n")
+    access.access_config_path(vault).write_text("excluded: [Private]\n", encoding="utf-8")
+
+    with principal.request_scope(principal.owner_principal()):
+        _mark(vault, ADA)
+
+    assert "self: true" in (vault / ADA).read_text(encoding="utf-8")
 
 
 def test_a_mark_on_a_type_that_cannot_be_the_owner_is_refused_with_the_types_that_can(vault: Path) -> None:

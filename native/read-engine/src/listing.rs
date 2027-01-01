@@ -166,6 +166,11 @@ impl Listing {
         }
     }
 
+    /// Whether a walk now reads only the folders that changed since the last one.
+    pub fn is_kept(&self) -> bool {
+        self.state() == "kept"
+    }
+
     /// The tree, once no other request has it. None while nothing is kept.
     fn turn(&self, deadline: Instant) -> Result<Option<Turn<'_>>, Reason> {
         let mut held = self.lock();

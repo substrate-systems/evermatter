@@ -152,7 +152,7 @@ def test_restricted_preview_keeps_its_baseline_when_a_withheld_path_shadows_a_li
     assert vault_module.prime_inbound_index(served, eager=True)
     find_module.shared_resolver(served)
 
-    # The shadow changes pointer matching while staying outside the caller's view.
+    # The shadow takes the link's name for the owner. This caller may not see it, so nothing in the reply may tell of it.
     _write_as_the_service_does(served, shadow, f"---\nexomem_id: {uuid4()}\n---\n\n# Another source\n")
     command = next(item for item in commands.PRODUCT_COMMANDS if item.name == "manage_memory_file")
     call = {"operation": "propose-reclassification", "path": source, "source_kind": "dataset-export"}
@@ -162,7 +162,8 @@ def test_restricted_preview_keeps_its_baseline_when_a_withheld_path_shadows_a_li
         observed = writer_lease.invoke_command(command, served, **call)
         monkeypatch.setattr(file_watcher, "observing_inbound_recovery_stop", lambda _: None)
         baseline = writer_lease.invoke_command(command, served, **call)
-    assert baseline["refusals"] and "preview_digest" not in baseline
+    assert baseline["refusals"] == [] and baseline["preview_digest"]
+    assert baseline["referrers"]["pointer_repointed"] == [evidence]
     assert observed == baseline
 
 

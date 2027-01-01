@@ -21,11 +21,12 @@ from dataclasses import dataclass, replace
 from functools import partial, wraps
 from pathlib import Path, PurePosixPath
 from queue import Empty, Queue
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin, urlsplit
 
 from . import (
     access,
+    capabilities,
     duplicates,
     evidence_reuse,
     evidence_title,
@@ -69,6 +70,9 @@ from .writer_lease import (
     mark_active_mutation_committed,
     parts_unconfirmed,
 )
+
+if TYPE_CHECKING:
+    from . import held_uploads
 
 MAX_FILES = 8
 #: The per-file and per-call caps on a Cloud cell. The artifact broker's grants
@@ -331,9 +335,14 @@ def _cancel_connection(connection: http.client.HTTPConnection) -> None:
 
 
 def _bounded_retrieval_call(
-    operation: Callable[[], object], *, deadline: float, cancel: Callable[[], None] | None = None
+    operation: Callable[[], object], *, deadline: float, cancel: Callable[[], None] | None = None,
+    slots: threading.BoundedSemaphore | None = None, longest: float | None = None,
 ) -> object:
-    """Run a blocking HTTP operation within the remaining wall-clock budget."""
+    """Run a blocking HTTP operation within the remaining wall-clock budget.
+
+    A caller with other traffic brings its own `slots`, so that it never holds up the file and link fetches, and
+    `longest` when its peer may take more time than an origin.
+    """
     def timed_out() -> SafeFetchError:
         if cancel is not None:
             try:
@@ -344,8 +353,8 @@ def _bounded_retrieval_call(
 
     try:
         return request_budget.bounded_blocking_call(
-            operation, remaining=lambda: min(_TIMEOUT_SECONDS, deadline - _monotonic()),
-            slots=_RETRIEVAL_WORKERS,
+            operation, remaining=lambda: min(longest or _TIMEOUT_SECONDS, deadline - _monotonic()),
+            slots=slots or _RETRIEVAL_WORKERS,
         )
     except TimeoutError as error:
         raise timed_out() from error
@@ -384,11 +393,12 @@ def validate_redirect_url(current_url: str, location: str):
 
 
 def _bounded_resolve(
-    resolver: Callable[[], list[str]], *, deadline: float
+    resolver: Callable[[], list[str]], *, deadline: float, slots: threading.BoundedSemaphore | None = None
 ) -> list[str]:
     """Bound one blocking resolver call without retaining unbounded workers."""
+    workers = slots or _DNS_WORKERS
     timeout = remaining_retrieval_timeout(deadline)
-    if not _DNS_WORKERS.acquire(timeout=timeout):
+    if not workers.acquire(timeout=timeout):
         raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved", cause="timeout")
     result: Queue[tuple[bool, object]] = Queue(maxsize=1)
 
@@ -398,7 +408,7 @@ def _bounded_resolve(
         except Exception as error:  # noqa: BLE001 - normalized below
             result.put((False, error))
         finally:
-            _DNS_WORKERS.release()
+            workers.release()
 
     threading.Thread(target=_resolve, daemon=True).start()
     try:
@@ -416,6 +426,7 @@ def resolve_public_addresses(
     *,
     resolver: Callable[..., list[str]] | None = None,
     deadline: float | None = None,
+    slots: threading.BoundedSemaphore | None = None,
 ) -> tuple[str, ...]:
     """Return DNS answers only when every answer is globally routable."""
     def resolve() -> list[str]:
@@ -424,7 +435,7 @@ def resolve_public_addresses(
         return resolver(host, port)
 
     try:
-        answers = _bounded_resolve(resolve, deadline=deadline) if deadline is not None else resolve()
+        answers = _bounded_resolve(resolve, deadline=deadline, slots=slots) if deadline is not None else resolve()
     except OSError as error:
         raise SafeFetchError("SAFE_FETCH_FAILED", "download destination could not be resolved", cause="dns") from error
     public: list[str] = []
@@ -511,12 +522,13 @@ def _yaml_page_path_safe(value: str) -> bool:
 
 
 def _redeem_held(
-    file: Mapping[str, object], budget: FetchBudget, *, vault_root: Path | None, lane: str | None
+    file: Mapping[str, object], budget: FetchBudget, *, vault_root: Path | None, lane: str | None,
+    batch_part: str | None = None,
 ) -> StagedArtifact:
     """Claim a local client's held upload instead of fetching anything."""
     from . import held_uploads, upload_handoff
 
-    file_id = _file_id(file)
+    _file_id(file)  # refused before the claim
     if vault_root is None:
         raise SafeFetchError("HELD_UPLOAD_UNAVAILABLE", held_uploads.UNAVAILABLE_REASON)
     try:
@@ -525,6 +537,7 @@ def _redeem_held(
             str(file.get("download_url")),
             lane=lane,
             admit=budget.validate_content_length,
+            **({"batch_part": batch_part} if batch_part is not None else {}),
         )
     except held_uploads.HeldUploadError as error:
         raise SafeFetchError(error.code, error.reason) from None
@@ -533,23 +546,38 @@ def _redeem_held(
         upload_handoff.mark_redeeming(vault_root, status)
     try:
         budget.consume(held.size)
-        content_type = held.content_type or _content_type(file.get("mime_type"))
+        return _held_artifact(file, held)
     except BaseException:
         if held_uploads.restore(vault_root, held) and status is not None:
             upload_handoff.mark_held_again(vault_root, status, float(held.record["expires"]))
         raise
+
+
+def _held_artifact(file: Mapping[str, object], held: held_uploads.Redeemed) -> StagedArtifact:
+    content_type = held.content_type or _content_type(file.get("mime_type"))
     filename = (
         str(file.get("file_name") or "").strip()
         or held.filename
         or fallback_filename(held.sha256, content_type)
     )
     return StagedArtifact(
-        file_id, held.path, held.size, held.sha256, content_type, filename, held=held, upload_status=status,
+        _file_id(file), held.path, held.size, held.sha256, content_type, filename, held=held,
+        upload_status=_status_of(held),
     )
 
 
+def peek_held(vault_root: Path, file: Mapping[str, object], *, lane: str) -> StagedArtifact | None:
+    """The file that a live held upload would stage, without a claim. None for a handle that says more of its file."""
+    from . import held_uploads
+
+    if file.get("diarize") is not None or file.get("tracks") is not None:
+        return None
+    held = held_uploads.peek(vault_root, file.get("download_url"), lane=lane)
+    return None if held is None else _held_artifact(file, held)
+
+
 def _release_staged(
-    vault_root: Path, staged: Mapping[int, StagedArtifact], outcomes: list[dict | None]
+    vault_root: Path, staged: Mapping[int, StagedArtifact], outcomes: list[dict | None], *, release_batch: bool = False,
 ) -> None:
     """Remove staged bytes, putting back each claimed hold whose file was not stored.
 
@@ -564,6 +592,8 @@ def _release_staged(
         outcome = outcomes[index] if index < len(outcomes) else None
         stored = outcome is not None and outcome.get("outcome") in {"stored", "replayed"}
         receipt = _stored_receipt(artifact, outcome) if stored else None
+        if getattr(artifact.held, "batch", False) and not release_batch:
+            continue
         if artifact.pinned is not None:
             if receipt is not None and artifact.upload_status is not None:
                 # The intake row can be redeemed before the original arrival finishes publishing its answer.
@@ -599,6 +629,8 @@ def _release_one(vault_root: Path, artifact: StagedArtifact, receipt: dict[str, 
         if artifact.held is not None and receipt is None:
             if held_uploads.restore(vault_root, artifact.held) and status is not None:
                 upload_handoff.mark_held_again(vault_root, status, float(artifact.held.record["expires"]))
+        elif getattr(artifact.held, "batch", False):
+            held_uploads.spend_batch(artifact.held)
         else:
             artifact.path.unlink(missing_ok=True)
     except OSError:
@@ -658,6 +690,11 @@ def _stage_pinned(
     )
 
 
+_NO_ADDRESS = (
+    "the app sent no web address for this file, so its bytes did not arrive. If you run shell commands on the computer that "
+    "holds it, send the save again with upload={path} in place of files. Else say that the file is not kept, and that the "
+    "person can add it themselves on Evermatter's own page"
+)
 _KEPT_FILE_UNAVAILABLE = "this kept file is no longer kept: attach the file again"
 
 
@@ -671,6 +708,7 @@ def stage_artifact(
     index: int = 0,
     directory: Path | None = None,
     reserve_bytes: Callable[[int], None] | None = None,
+    batch_part: str | None = None,
 ) -> StagedArtifact:
     """Download one handle to a private temporary file before vault mutation.
 
@@ -687,13 +725,17 @@ def stage_artifact(
     tracks = _declared_tracks(file.get("tracks"))
     pinned_input = write_intake_pins.is_handle(file.get("download_url"))
     held_input = is_held_reference(file.get("download_url"))
+    address = str(file.get("download_url") or "")
+    if not (held_input or pinned_input) and ("://" not in address or address.lower().startswith("file:")):
+        # The app that holds the file did not put its address in place of the path or name that the assistant wrote.
+        raise SafeFetchError("INVALID_FILE", _NO_ADDRESS)
     cloud = not (held_input or pinned_input) and cloud_mode_enabled()
     if directory is not None and (held_input or pinned_input or cloud):
         raise SafeFetchError("INTAKE_INPUTS_UNAVAILABLE", "this original has no intake custody handoff")
     if pinned_input:
         artifact = _stage_pinned(file, budget, vault_root=vault_root)
     elif held_input:
-        artifact = _redeem_held(file, budget, vault_root=vault_root, lane=lane)
+        artifact = _redeem_held(file, budget, vault_root=vault_root, lane=lane, batch_part=batch_part)
     elif cloud:
         from .cloud_artifact_transport import stage_cloud_artifact
 
@@ -1284,7 +1326,7 @@ def _schedule_media(  # noqa: ANN001
                 commit_guard=_media_commit_guard(manager, vault_root, operation),
                 defer_fanout_to_terminal=True,
             )
-    except Exception:  # noqa: BLE001 - the committed original remains authoritative and recoverable
+    except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - the committed original stays, recoverable
         # The warning tells the caller; the log keeps the cause, which the warning cannot carry.
         _log.warning("media reconciliation failed after %s for %s", operation, stored, exc_info=True)
         warnings.append(f"media reconciliation failed; {kept} remains recoverable")
@@ -2305,19 +2347,33 @@ def _source_attempt_outcomes(
     return outcomes
 
 
+def batch_part(key: str, index: int) -> str:
+    """What names the claim of one held upload to a retry of its batch."""
+    return f"{key}:{index}"
+
+
 def stage_source_inputs(
     vault_root: Path,
     files: list[Mapping[str, object]],
     *,
     directory: Path | None = None,
     reserve_bytes: Callable[[int], None] | None = None,
+    lane: str = "source",
+    batch_key: str | None = None,
+    settled: Mapping[int, StagedArtifact] | None = None,
 ) -> tuple[dict[int, StagedArtifact], list[dict | None]]:
-    """Stage one validated list of Source handles with its file-by-file refusals."""
+    """Stage one validated list of file handles for a save of ``lane``, with its file-by-file refusals.
+
+    A file in ``settled`` is stored already, so its handle is not read again.
+    """
     budget = fetch_budget()
     batch_deadline = _monotonic() + _BATCH_DEADLINE_SECONDS
     staged: dict[int, StagedArtifact] = {}
     outcomes: list[dict | None] = [None] * len(files)
     for index, file in enumerate(files):
+        if settled is not None and index in settled:
+            staged[index] = settled[index]
+            continue
         if not isinstance(file, Mapping):
             outcomes[index] = _failed("", SafeFetchError("INVALID_FILE", "file handle is invalid"))
             continue
@@ -2327,8 +2383,10 @@ def stage_source_inputs(
                 raise SafeFetchError("INVALID_FILE", "download_url is required")
             _content_type(file.get("mime_type"))
             target = {} if directory is None else {"directory": directory, "reserve_bytes": reserve_bytes}
+            if batch_key is not None:
+                target["batch_part"] = batch_part(batch_key, index)
             staged[index] = stage_artifact(
-                file, budget, batch_deadline=batch_deadline, vault_root=vault_root, lane="source", index=index, **target,
+                file, budget, batch_deadline=batch_deadline, vault_root=vault_root, lane=lane, index=index, **target,
             )
         except SafeFetchError as error:
             file_id = str(file.get("file_id") or "") if isinstance(file, Mapping) else ""
@@ -2376,6 +2434,7 @@ def _commit_staged_sources(
         source_corrections,
         source_imports,
     )
+    from .write_intake_inputs import saved_by_core
 
     resolution: dict | None = None
     sensitivity_reports: list[dict] = []
@@ -2400,6 +2459,10 @@ def _commit_staged_sources(
                 # page. A batch would otherwise land several pages under one
                 # name and rely on uniquify to tell them apart.
                 item_title = title if len(staged) + settled == 1 else _batch_title(title, artifact.filename)
+                if (leaf := saved_by_core(vault_root, index, item_title)) is not None:
+                    resolution = resolution or leaf.get("vocabulary_resolution")
+                    sensitivity_reports += [leaf["sensitivity"]] if "sensitivity" in leaf else []
+                    continue
                 # Read before the guard, so a slow or hostile PDF never holds the mutation boundary.
                 claimed_url = source_fields.get("url")
                 identity = (
@@ -2603,6 +2666,31 @@ def _commit_staged_sources(
     return out if wrote_import_receipt else _unless_written(out)
 
 
+def _original_beside(vault_root: Path, page: str, stored: str, sha256: object) -> str | None:
+    """Where the original of the card `page` stands when that card records it in another folder.
+
+    None unless the file beside the card holds the recorded bytes and the caller may read it: a card that moved
+    without its original still names the right place.
+    """
+    from . import media_store, reserved_paths, source_corrections
+
+    beside = PurePosixPath(page).with_name(PurePosixPath(stored).name)
+    if (
+        beside.as_posix() == stored
+        or PurePosixPath(page) not in _expected_companion_paths(beside, lane="source")
+        or not source_corrections.may_read(vault_root, beside.as_posix())
+    ):
+        return None
+    digest = hashlib.sha256()
+    try:
+        with media_store.open_original(vault_root, beside.as_posix()) as original:
+            while chunk := original.stream.read(1 << 20):
+                digest.update(chunk)
+    except (OSError, ValueError, reserved_paths.ReservedPathLeafError, media_store.MediaStoreError):
+        return None
+    return beside.as_posix() if digest.hexdigest() == sha256 else None
+
+
 def capture_source_correction(
     vault_root: Path,
     *,
@@ -2638,6 +2726,8 @@ def capture_source_correction(
     if source_fields.get("source_type") is None:
         raise add_module.kind_required(vault_root, supplied=None)
     recorded, stored, filename = (metadata.get(name) for name in ("binary_sha256", "evidence_file", "original_filename"))
+    if isinstance(stored, str) and stored and (place := _original_beside(vault_root, plan.old_path, stored, recorded)):
+        raise source_corrections.card_outdated(plan.old_path, stored, place)
     if (
         not all(isinstance(value, str) and value for value in (recorded, stored, filename))
         # The page is vault data: an original outside its own folder is some other file's bytes.
@@ -2652,6 +2742,13 @@ def capture_source_correction(
         raise source_capture.SourceCaptureError(
             "SOURCE_HASH_MISMATCH: expected_sha256 differs from the stored original this correction reuses"
         )
+    unreadable = (
+        "SOURCE_ORIGINAL_CHANGED: the stored original of this Source cannot be read; "
+        "correct it with the corrected file instead"
+    )
+    # The card can be released while its original is not: a copy would then hand out the withheld bytes.
+    if not source_corrections.may_read(vault_root, stored):
+        raise ValueError(unreadable)
     descriptor, name = tempfile.mkstemp(prefix="exomem-correction-", suffix=Path(str(filename)).suffix)
     staged_path = Path(name)
     digest = hashlib.sha256()
@@ -2666,10 +2763,7 @@ def capture_source_correction(
                 size += len(chunk)
     except (OSError, reserved_paths.ReservedPathLeafError, media_store.MediaStoreError):
         staged_path.unlink(missing_ok=True)
-        raise ValueError(
-            "SOURCE_ORIGINAL_CHANGED: the stored original of this Source cannot be read; "
-            "correct it with the corrected file instead"
-        ) from None
+        raise ValueError(unreadable) from None
     if digest.hexdigest() != recorded:
         staged_path.unlink(missing_ok=True)
         raise ValueError(
@@ -2691,7 +2785,7 @@ def capture_source_correction(
         correction_speech_original=speech_original,
         source_fields={
             **source_fields,
-            # The plan read above, so `add` commits it without scanning every canonical Source again.
+            # The plan read above, so `add` commits what was checked here.
             "correction": plan,
             # A successor is never less protected than its predecessor.
             "raw_protection": bool(source_fields.get("raw_protection")) or raw_guard.marked(plan.old_path),
@@ -2713,6 +2807,11 @@ def evidence_source_access(resolve: Callable[[], tuple[bool, list[str]]]) -> Ite
         yield
     finally:
         _EVIDENCE_SOURCE_ACCESS.reset(token)
+
+
+def current_evidence_source_access() -> Callable[[], tuple[bool, list[str]]] | None:
+    """Return the resolver without reading Source access outside the commit guard."""
+    return _EVIDENCE_SOURCE_ACCESS.get()
 
 
 @_names_unapplied_files
@@ -2831,7 +2930,12 @@ def preserve_artifacts(
     batch_deadline = _monotonic() + _BATCH_DEADLINE_SECONDS
     staged: dict[int, StagedArtifact] = {}
     outcomes: list[dict | None] = [None] * len(files)
-    for index, file in enumerate(files):
+    from .write_intake_inputs import BorrowedSource, current_source_attempt, saved_by_core
+
+    if is_claimed := isinstance(borrowed := current_source_attempt(vault_root), BorrowedSource):
+        # The save core's door claimed the upload before it asked the core (`save_state_files.hold_evidence`).
+        staged, outcomes = {**borrowed.files}, borrowed.refusals
+    for index, file in enumerate([] if is_claimed else files):
         if not isinstance(file, Mapping):
             outcomes[index] = _failed("", SafeFetchError("INVALID_FILE", "file handle is invalid"))
             continue
@@ -2854,7 +2958,8 @@ def preserve_artifacts(
                     raise SafeFetchError(
                         "INVALID_FILE",
                         "archive=members takes a held upload: send the zip with "
-                        "transfer_artifact(operation=upload, hold=true) and pass that handle",
+                        + capabilities.active_call_text("transfer_artifact", {"operation": "upload", "hold": True})
+                        + " and pass that handle",
                     )
             staged[index] = stage_artifact(
                 file, budget, batch_deadline=batch_deadline, vault_root=vault_root, lane="evidence", index=index
@@ -2897,9 +3002,12 @@ def preserve_artifacts(
                         vault_root, artifact, scope=scope, category=category, guard=commit_guard
                     )
                     continue
+                if (leaf := saved_by_core(vault_root, index, page_title)) is not None:
+                    sensitivity_reports += [leaf["sensitivity"]] if "sensitivity" in leaf else []
+                    continue
                 transcription = transcribed.get(index)
                 with commit_guard():
-                    resolve_access = _EVIDENCE_SOURCE_ACCESS.get()
+                    resolve_access = current_evidence_source_access()
                     current_protection, current_sensitivity = (
                         resolve_access() if resolve_access is not None else (raw_protection, declared_sensitivity)
                     )
@@ -3003,11 +3111,7 @@ def preserve_artifacts(
                     outcomes[index]["warnings"] = [*caption_warnings, *outcomes[index]["warnings"]]
                 if title is not None and not one_file:
                     # One title cannot tell several pages apart, so each keeps its file name; say so.
-                    outcomes[index]["warnings"] = [
-                        *outcomes[index]["warnings"],
-                        f"`title` names one file and this call saved {len(files)}, so each page keeps its file name. "
-                        "Save each file in its own call to title it.",
-                    ]
+                    outcomes[index]["warnings"] = [*outcomes[index]["warnings"], one_title_warning(len(files))]
                 _add_citation(outcomes[index], payload.get("sidecar_path"))
                 if isinstance(payload.get("tables"), Mapping):
                     outcomes[index]["tables"] = payload["tables"]
@@ -3031,6 +3135,11 @@ def preserve_artifacts(
 
 #: Characters that end or split a wikilink target (`#` heading, `|` alias, brackets), so a path holding one cannot be cited.
 _WIKILINK_DELIMITERS = frozenset("#|[]")
+
+
+def one_title_warning(count: int) -> str:
+    return (f"`title` names one file and this call saved {count}, so each page keeps its file name. "
+            "Save each file in its own call to title it.")
 
 
 def _add_citation(outcome: dict, page_path: object) -> None:

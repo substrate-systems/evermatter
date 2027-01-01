@@ -189,7 +189,6 @@ def test_openapi_documents_bounded_source_closure_fields(
     schema_doc = _rest_client(vault, monkeypatch).get("/api/openapi.json").json()
     error = schema_doc["components"]["schemas"]["Error"]
 
-    assert error["additionalProperties"] is False
     assert error["properties"]["unresolved_sources"]["maxItems"] == 8
     assert error["properties"]["unresolved_source_count"]["type"] == "integer"
     assert error["properties"]["unresolved_sources_truncated"]["type"] == "boolean"

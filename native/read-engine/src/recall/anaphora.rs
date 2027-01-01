@@ -58,6 +58,26 @@ pub struct Grammar {
     date_clock_heads: Words,
     closing_idioms: Vec<Vec<String>>,
     acknowledgement_words: Words,
+    relative_markers: Words,
+    coordinators: Words,
+    clause_restarts: Words,
+    historical_prepositions: Words,
+    articles: Words,
+    speech_participants: Words,
+    negations: Words,
+    elliptical_clauses: Vec<[String; 2]>,
+    inverted_starts: Words,
+    perfect_auxiliaries: Words,
+    irregular_participles: Words,
+    presentation_starts: Words,
+    manner_heads: Words,
+    non_request_openers: Words,
+    place_complements: Words,
+    alternative_separators: Words,
+    alternative_coordinators: Words,
+    dummy_auxiliaries: Words,
+    fronted_time_clauses: Vec<[String; 2]>,
+    fronted_adjunct_heads: Words,
     /// `_TASK_FORMS` and `_TIME_FORMS`: words that name a step or a time, in each inflection.
     #[serde(skip)]
     spent: Words,
@@ -100,10 +120,6 @@ const PUNCTUATION: [&str; 15] =
 
 fn punctuation(word: &str) -> bool {
     PUNCTUATION.contains(&word)
-}
-
-fn joins(word: &str) -> bool {
-    matches!(word, "and" | "or" | "but")
 }
 
 fn decimal(word: &str) -> bool {
@@ -212,7 +228,7 @@ impl Grammar {
     fn dummy_it(&self, words: &[String], index: usize) -> bool {
         let word = |at: usize| words.get(at).map_or("", String::as_str);
         let mut start = index + 1;
-        while matches!(word(start), "not" | "will" | "would" | "still" | "has" | "have" | "had") {
+        while start < words.len() && self.dummy_auxiliaries.contains(word(start)) {
             start += 1;
         }
         if self.copulas.contains(word(start)) {
@@ -224,16 +240,16 @@ impl Grammar {
                 return false;
             }
         }
-        while self.complement_modifiers.contains(word(start)) {
+        while start < words.len() && self.complement_modifiers.contains(word(start)) {
             start += 1;
         }
         let complement = words.get(start..).unwrap_or(&[]);
         let any = |word: &str, sets: &[&Words]| forms(word).iter().any(|form| known(sets, form));
-        let fronted = matches!((word(0), word(1)), ("what", "time" | "day" | "date"))
+        let fronted = self.fronted_time_clauses.iter().any(|opener| words.starts_with(opener))
             || (words.len() > 1 && words[0] == "how" && any(&words[1], &[&self.weather_heads, &self.distance_heads]));
         let Some(head) = complement.first() else { return fronted };
         if self.adjunct_prepositions.contains(head)
-            || (fronted && matches!(head.as_str(), "to" | "outside" | "there" | "here"))
+            || (fronted && self.fronted_adjunct_heads.contains(head))
         {
             return fronted;
         }
@@ -606,7 +622,7 @@ impl<'g> Scanner<'g> {
                 && !complement
                 && !following.is_empty()
                 && !punctuation(following)
-                && (matches!(word, "that" | "which" | "who" | "whom" | "whose") || g.local_subjects.contains(word))
+                && (g.relative_markers.contains(word) || g.local_subjects.contains(word))
             {
                 span.relative = true;
                 while span.end < self.words.len() && !punctuation(&self.words[span.end]) {
@@ -620,11 +636,11 @@ impl<'g> Scanner<'g> {
             {
                 break;
             }
-            if joins(word) {
+            if g.coordinators.contains(word) {
                 if word == "but"
                     || (role == Role::Copular && !governed)
                     || known(&[&g.auxiliaries, &g.local_subjects], following)
-                    || matches!(following, "it" | "not")
+                    || g.clause_restarts.contains(following)
                     || span.historical
                     || span.pointer
                 {
@@ -641,7 +657,7 @@ impl<'g> Scanner<'g> {
                     continue;
                 }
                 if headed
-                    && matches!(word, "on" | "about" | "from" | "for" | "with")
+                    && g.historical_prepositions.contains(word)
                     && known(&[&g.personal_anaphors, &g.demonstratives], following)
                 {
                     span.historical = true;
@@ -682,7 +698,7 @@ impl<'g> Scanner<'g> {
                 span.end += 1;
                 continue;
             }
-            if matches!(word, "the" | "a" | "an") || known(&[&g.demonstratives, &g.introducers], word) {
+            if g.articles.contains(word) || known(&[&g.demonstratives, &g.introducers], word) {
                 if headed && own {
                     break;
                 }
@@ -705,7 +721,7 @@ impl<'g> Scanner<'g> {
                 span.end += 1;
                 continue;
             }
-            if known(&[&g.personal_anaphors, &g.local_subjects], word) || matches!(word, "me" | "us" | "you") {
+            if known(&[&g.personal_anaphors, &g.local_subjects], word) || g.speech_participants.contains(word) {
                 if headed {
                     break;
                 }
@@ -713,7 +729,7 @@ impl<'g> Scanner<'g> {
                 span.end += 1;
                 break;
             }
-            if g.wh_words.contains(word) || matches!(word, "not" | "no") {
+            if g.wh_words.contains(word) || g.negations.contains(word) {
                 break;
             }
             if g.bare_pointers.contains(word) && (governed || span.ordinal) && !complement {
@@ -759,11 +775,11 @@ impl<'g> Scanner<'g> {
             selector: false,
         };
         let mut index = start;
-        while g.discourse.contains(self.word(index)) {
+        while index < length && g.discourse.contains(self.word(index)) {
             index += 1;
         }
         let content = index;
-        span.elliptical = matches!((self.word(index), self.word(index + 1)), ("what" | "how", "about"));
+        span.elliptical = g.elliptical_clauses.iter().any(|opener| self.words[index..].starts_with(opener));
         if span.elliptical {
             index += 2;
         } else if g.wh_words.contains(self.word(index)) {
@@ -772,7 +788,7 @@ impl<'g> Scanner<'g> {
         }
         if g.auxiliaries.contains(self.word(index)) {
             let following = self.word(index + 1);
-            let inverted = matches!(following, "the" | "there")
+            let inverted = g.inverted_starts.contains(following)
                 || known(
                     &[&g.local_subjects, &g.personal_anaphors, &g.demonstratives, &g.possessives, &g.introducers],
                     following,
@@ -786,7 +802,7 @@ impl<'g> Scanner<'g> {
         let mut role = if span.elliptical { Role::Object } else { Role::Subject };
         let mut subject: Option<usize> = None;
         let mut object_seen = false;
-        while index < length && !punctuation(&self.words[index]) && !joins(&self.words[index]) {
+        while index < length && !punctuation(&self.words[index]) && !g.coordinators.contains(&self.words[index]) {
             let word = self.words[index].as_str();
             let following = self.word(index + 1);
             if g.discourse.contains(word) || word == "not" {
@@ -816,7 +832,7 @@ impl<'g> Scanner<'g> {
                     if g.prepositions.contains(self.word(tail)) {
                         tail += 1;
                     }
-                    if tail >= length || punctuation(&self.words[tail]) || joins(&self.words[tail]) {
+                    if tail >= length || punctuation(&self.words[tail]) || g.coordinators.contains(&self.words[tail]) {
                         role = Role::Predicate;
                     }
                 }
@@ -838,25 +854,21 @@ impl<'g> Scanner<'g> {
                 word == "the" || known(&[&g.introducers, &g.possessives, &g.demonstratives], word);
             if g.auxiliaries.contains(word) || (role == Role::Predicate && !determined) {
                 span.finite = true;
-                let has = matches!(word, "have" | "has" | "had");
+                let has = g.perfect_auxiliaries.contains(word);
                 let copula = g.copulas.contains(word);
                 let neutral = g.neutral_heads.contains(following);
                 let perfect = has
                     && !neutral
                     && (following.ends_with("ed")
                         || following.ends_with("ing")
-                        || matches!(
-                            following,
-                            "been" | "done" | "seen" | "heard" | "known" | "chosen" | "made" | "got" | "gotten"
-                                | "bought" | "found" | "brought"
-                        ));
+                        || g.irregular_participles.contains(following));
                 let progressive =
                     copula && following.ends_with("ing") && !g.time_words.contains(following) && !neutral;
                 role = if perfect || progressive || (g.auxiliaries.contains(word) && !copula && !has) {
                     Role::Predicate
                 } else if copula {
                     let place = subject.is_some_and(|at: usize| {
-                        matches!(self.words[span.nominals[at].start].as_str(), "here" | "there")
+                        g.presentation_starts.contains(&self.words[span.nominals[at].start])
                     });
                     if place { Role::Presentation } else { Role::Copular }
                 } else if g.possession.contains(word) {
@@ -872,7 +884,7 @@ impl<'g> Scanner<'g> {
                 index += 1;
                 continue;
             }
-            if object_seen && role == Role::Object && matches!(nominal.head.as_str(), "way" | "manner") {
+            if object_seen && role == Role::Object && g.manner_heads.contains(&nominal.head) {
                 nominal.role = Role::Manner;
             }
             object_seen |= matches!(role, Role::Object | Role::Acquired);
@@ -894,7 +906,7 @@ impl<'g> Scanner<'g> {
                 && nominal.start == content
                 && nominal.historical
                 && g.introducers.contains(opener)
-                && !matches!(opener, "a" | "an" | "another" | "both" | "either" | "neither" | "each" | "every");
+                && !g.non_request_openers.contains(opener);
         }
         span
     }
@@ -934,18 +946,19 @@ impl<'g> Scanner<'g> {
                 && subject.is_some_and(|subject| !subject.head.is_empty() && !subject.pointer)
                 && (decimal(&nominal.head)
                     || known(&[&g.time_words, &g.clock_numbers], &nominal.head)
-                    || matches!(nominal.head.as_str(), "here" | "there" | "above" | "below"))
+                    || g.place_complements.contains(&nominal.head))
         })
     }
 
     fn local_material(&self) -> &'static str {
+        let g = self.grammar;
         let mut index = 0;
         let mut previous: Option<Construction> = None;
         let mut separator = "";
         let mut members = 0;
         let mut selected = false;
         while index < self.words.len() {
-            if punctuation(&self.words[index]) || joins(&self.words[index]) {
+            if punctuation(&self.words[index]) || g.coordinators.contains(&self.words[index]) {
                 separator = &self.words[index];
                 index += 1;
                 continue;
@@ -974,8 +987,8 @@ impl<'g> Scanner<'g> {
                 selected = matches!(self.word(span.end), ":" | "\u{2014}" | "\u{2013}" | "\n");
                 members = 0;
             } else if value {
-                let apart = !matches!(separator, "/" | "|" | "or" | "and" | "," | "\n" | "\r")
-                    || (matches!(separator, "and" | "or")
+                let apart = !g.alternative_separators.contains(separator)
+                    || (g.alternative_coordinators.contains(separator)
                         && (span.finite || previous.as_ref().is_some_and(|previous| previous.finite)));
                 if members > 0 && apart {
                     members = 0;

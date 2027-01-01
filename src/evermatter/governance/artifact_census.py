@@ -25,6 +25,7 @@ import re
 import sqlite3
 import threading
 import time
+import weakref
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -454,6 +455,96 @@ def vault_listing(vault_root: Path, directory: str | None = None) -> VaultListin
     return VaultListing(listings)
 
 
+class FollowedFiles:
+    """The files called `name` under the managed root as of one walk, and each one that a save put there since.
+
+    The walk runs before a write waits for its turn, and other saves commit meanwhile. A save of this process names
+    the files that it placed (`note_placed`). Another process cannot, but it advances the vault's commit generation,
+    and then this listing is not whole and its holder walks. Only the request holds it: it ends with the request.
+    """
+
+    __slots__ = ("key", "name", "lost", "_paths", "_folders", "_mark", "__weakref__")
+
+    def __init__(self, vault_root: Path, name: str) -> None:
+        from .. import writer_lease
+
+        self.key = _vault_key(vault_root)
+        self.name = os.path.normcase(name)
+        #: True once a note failed, so a file may be missing.
+        self.lost = False
+        self._paths: set[str] = set()
+        #: The listings of the walk, whose keys are the folders that it saw.
+        self._folders: Mapping[str, _Listing] = MappingProxyType({})
+        #: From before the walk, so that a write of another process during the walk counts too.
+        self._mark = writer_lease.commit_mark(vault_root)
+
+    def walk(self, vault_root: Path) -> None:
+        listing = vault_listing(vault_root)
+        self._folders = listing.listings
+        self.add(listing.files_named(self.name))
+
+    def add(self, paths: Iterable[str]) -> None:
+        found = [path for path in paths if os.path.normcase(path.rpartition("/")[2]) == self.name]
+        with _CENSUS_LOCK:
+            self._paths.update(found)
+
+    def is_whole(self, vault_root: Path) -> bool:
+        """Whether it names every such file that Evermatter placed, in whichever process."""
+        from .. import writer_lease
+
+        return not self.lost and writer_lease.only_this_process_committed_since(vault_root, self._mark)
+
+    def unseen_folder(self, vault_root: Path, path: str) -> str | None:
+        """The nearest folder at `path` or above it that exists now and that the walk did not see, or None."""
+        for folder in (path, *(parent.as_posix() for parent in PurePosixPath(path).parents if parent.name)):
+            if folder in self._folders:
+                return None  # the walk saw it, and so each folder above it
+            if os.path.isdir(os.path.join(vault_root, folder)):
+                return folder
+        return None
+
+    def files_named(self, name: str) -> tuple[str, ...]:
+        """As `VaultListing.files_named`, for the one name that this follows."""
+        if os.path.normcase(name) != self.name:
+            raise ValueError("this listing follows another file name")
+        with _CENSUS_LOCK:
+            return tuple(self._paths)
+
+
+#: The listings that running requests follow. A request that ends drops its own.
+_FOLLOWED: weakref.WeakSet[FollowedFiles] = weakref.WeakSet()
+
+
+def follow_files(vault_root: Path, name: str) -> FollowedFiles:
+    """Walk the managed root for the files called `name`, and keep the answer current while the caller holds it."""
+    files = FollowedFiles(vault_root, name)
+    # First, so that a file placed behind the walk is named by its save.
+    with _CENSUS_LOCK:
+        _FOLLOWED.add(files)
+    files.walk(vault_root)
+    return files
+
+
+def note_placed(vault_root: Path, paths: Iterable[os.PathLike[str] | str]) -> None:
+    """Name files that this process placed to the requests that follow them.
+
+    The writer calls it before it gives up its turn. Never raises: after a note that fails, those requests walk.
+    """
+    with _CENSUS_LOCK:
+        followed = list(_FOLLOWED)
+    if not followed:
+        return
+    try:
+        key = _vault_key(vault_root)
+        relatives = _relatives(vault_root, paths)
+        for files in followed:
+            if files.key == key:
+                files.add(relatives)
+    except Exception:  # noqa: BLE001 - a note that fails must not hide a file
+        for files in followed:
+            files.lost = True
+
+
 def _joined(first: tuple[str, ...], second: tuple[str, ...]) -> tuple[str, ...]:
     if not second:
         return first
@@ -852,6 +943,8 @@ def note_created(vault_root: Path, paths: Iterable[os.PathLike[str] | str]) -> N
     Paths are absolute or vault-relative. Never raises: a note that fails
     withdraws the published census, so requests walk the vault again.
     """
+    paths = list(paths)
+    note_placed(vault_root, paths)
     _note(vault_root, paths, created=True)
 
 

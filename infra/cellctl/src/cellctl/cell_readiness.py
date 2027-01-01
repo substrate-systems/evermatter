@@ -157,7 +157,30 @@ def vault_store_state(body: bytes) -> tuple[str, str]:
     return mode, outcome
 
 
+def store_attempt_undone(mode: str, outcome: str) -> bool:
+    """Whether a restore put back the mode that the last successful attempt left, so that attempt failed."""
+    return ((outcome == "CELL_STORE_MIGRATED" and mode == VAULT_MODE_FILE)
+            or (outcome == "CELL_STORE_ROLLED_BACK" and mode == VAULT_MODE_STORE))
+
+
 STORE_SUCCESS = ("CELL_STORE_MIGRATED", "CELL_STORE_ROLLED_BACK", "CELL_STORE_ALREADY_STORE", "CELL_STORE_ALREADY_FILE")
+STORE_SETTLED = (VAULT_NO_OUTCOME, *STORE_SUCCESS)
+#: How far the move of a named cell is, for the operator who names the next one. A closed set this module writes.
+MOVE_LISTED, MOVE_RUNNING, MOVE_DONE = "listed", "moving", "moved"
+MOVE_FAILED, MOVE_UNCLEAR = "failed", "unclear"
+MOVE_UNSETTLED = frozenset({MOVE_RUNNING, MOVE_FAILED, MOVE_UNCLEAR})
+
+
+def store_move_state(wanted: str, mode: str, outcome: str) -> str:
+    """The state of a cell outside a hold, from its readiness: serving the wanted mode is `moved`, whatever led
+    there."""
+    if mode == VAULT_UNKNOWN or outcome == VAULT_UNKNOWN:
+        return MOVE_UNCLEAR
+    if mode == wanted:
+        return MOVE_DONE
+    if outcome in STORE_SETTLED and not store_attempt_undone(mode, outcome):
+        return MOVE_LISTED
+    return MOVE_FAILED
 
 
 def store_retry_after(body: bytes) -> str | None:
@@ -177,11 +200,14 @@ def store_attempt_allowed(body: bytes, outcome: str, retry: str | None, recorded
     if outcome == VAULT_UNKNOWN:
         return False
     own = store_retry_after(body)
-    if own is None and outcome not in (VAULT_NO_OUTCOME, *STORE_SUCCESS):
+    if own is None and outcome not in STORE_SETTLED:
         return False
     needed = recorded or own
-    # After a success nothing is left to retry, so an entry that the operator left behind asks for nothing.
-    return retry == needed or (needed is None and outcome in STORE_SUCCESS)
+    if needed is not None:
+        return retry == needed
+    # Nothing failed here, so an entry that the operator left behind asks for nothing. An attempt that a restore
+    # undid did fail: without a reference to name, nothing permits another one.
+    return not store_attempt_undone(vault_store_state(body)[0], outcome) and (retry is None or outcome in STORE_SUCCESS)
 
 
 def _payload(body: bytes) -> dict | None:

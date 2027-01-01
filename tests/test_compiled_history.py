@@ -814,6 +814,40 @@ def test_a_restricted_caller_gets_no_write_revealing_lookup_marker(
     assert "lookup" not in history
 
 
+def test_a_stored_vault_gives_its_owner_an_earlier_text_with_a_link_and_a_guest_none(
+    migration_vault,  # noqa: F811
+) -> None:
+    """A stored vault has no name lookup, so no build ends that refusal and no wait helps the owner."""
+    root = migration_vault
+    restrict_external(root, 'tags: ["secret"]')
+    current = LINKED_SOURCE.replace("30 minutes", "45 minutes")
+    _write_page(root, rel=LINKED_PAGE, source=current)
+    parent_ref = semantic_index.build_parent_index_state(root, LINKED_PAGE, source=current).document.parent_ref
+    directory = root / compiled_history.history_dir(parent_ref)
+    directory.mkdir(parents=True)
+    version = registry_history.version_id(dt.datetime(2026, 1, 1, tzinfo=dt.UTC), "00000001")
+    (directory / f"{version}.json").write_text(json.dumps({
+        "version": compiled_history.ENTRY_VERSION, "path": LINKED_PAGE, "parent_ref": parent_ref,
+        "before_hash": vault.content_hash(LINKED_SOURCE), "prior": {"source": LINKED_SOURCE},
+        "actor": {"audience": "owner"}, "affected_units": [],
+    }), encoding="utf-8")
+    build_indexes(root)
+    assert migrate_apply(root) == 0
+
+    def told(who) -> dict:
+        with request_scope(who):
+            return commands.op_read_memory(root, path=LINKED_PAGE, include_history=True)["revision_history"]
+
+    history = told(owner_principal(surface="mcp"))
+    (kept,) = history["revisions"]
+    assert kept["prior"]["source"] == LINKED_SOURCE
+    for who, text in ((owner_principal(surface="mcp"), LINKED_SOURCE), (EXTERNAL, None)):
+        with request_scope(who):  # What an edit that takes the change back reads.
+            found = compiled_history.revision(root, path=LINKED_PAGE, version=kept["version"])
+        assert (found and found["prior"]["source"]) == text
+    assert (told(EXTERNAL)["status"], told(EXTERNAL)["returned"]) == ("unavailable", 0)
+
+
 def test_retained_bridge_cannot_borrow_the_current_bridge_approval(vault: Path) -> None:
     """An approved current bridge must not authorize different retained bridge bytes."""
     from test_governance_bridges import BRIDGE_PATH, _external, _write_bridge_fixture

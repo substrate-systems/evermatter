@@ -198,10 +198,10 @@ def _what_stored_state_follows(vault: Path) -> dict[str, str | None]:
     }
 
 
-def test_a_registry_save_that_adds_an_area_withholds_its_page_from_a_restricted_caller_at_once(
+def test_a_page_of_an_area_is_withheld_from_a_restricted_caller_before_and_after_the_registry_names_the_area(
     root_vault: Path,
 ) -> None:
-    """A `Notes/<Area>/` selector reads as the area's folder only for a registered area, so a save moves its members."""
+    """A `Notes/<Area>/` rule holds the area's folder whether or not a registry names the area."""
     _write(root_vault, "Playbooks/restart.md", _page("Restart order"))
     _withhold(root_vault, paths=f'["{KB}/Notes/Playbooks/**"]')
 
@@ -221,8 +221,7 @@ def test_a_registry_save_that_adds_an_area_withholds_its_page_from_a_restricted_
                 read = "RELEASED"
         return {"search": searched, "find": found, "get": read}
 
-    # No registered area: the selector keeps its written form and selects nothing, so the page is released.
-    assert seen() == {"search": True, "find": True, "get": "RELEASED"}
+    assert seen() == {"search": False, "find": False, "get": "NOT_FOUND"}
 
     _add_the_playbooks_area(root_vault)
 

@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
+
+from .link_values import moment as _utc
 
 #: What the file records when the metadata states no `comment_count`. It is not 0: the post may have comments.
 UNKNOWN = "unknown"
@@ -185,15 +186,6 @@ def _count(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
-def _utc(seconds: object) -> dt.datetime | None:
-    if isinstance(seconds, bool) or not isinstance(seconds, int | float) or not math.isfinite(seconds):
-        return None
-    try:
-        return dt.datetime.fromtimestamp(seconds, dt.timezone.utc)
-    except (OverflowError, OSError, ValueError):
-        return None
-
-
 def _date(timestamp: object) -> str | None:
     moment = _utc(timestamp)
     return None if moment is None else moment.date().isoformat()
@@ -204,4 +196,4 @@ def _captured(epoch: object, now: dt.datetime) -> tuple[str, str]:
     moment = _utc(epoch)
     if moment is not None:
         return moment.strftime("%Y-%m-%dT%H:%M:%SZ"), "metadata"
-    return now.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "command"
+    return now.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "command"

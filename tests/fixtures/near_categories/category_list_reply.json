@@ -1,0 +1,42 @@
+{
+  "about": "A list of the categories in use, scoped to one project, counts that project's statements by count then key.",
+  "vault": {
+    "shop-goals": [
+      "goal",
+      9,
+      "shop"
+    ],
+    "shop-aims": [
+      "aim",
+      2,
+      "shop"
+    ],
+    "rules": [
+      "rule",
+      4,
+      null
+    ]
+  },
+  "request": {
+    "query": "",
+    "projects": [
+      "shop"
+    ],
+    "list_categories": true
+  },
+  "reply": {
+    "user_summary": "Found 2 categories in use: goal (9), aim (2).",
+    "categories_in_use": [
+      {
+        "category": "goal",
+        "count": 9
+      },
+      {
+        "category": "aim",
+        "count": 2
+      }
+    ],
+    "categories_beyond_pool": 0,
+    "categories_not_counted": 0
+  }
+}

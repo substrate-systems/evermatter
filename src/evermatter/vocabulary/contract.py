@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -433,6 +434,19 @@ def raw_registry_refusal(
     return None if answer is None else dict(answer)
 
 
+def _authoring_refusal(vault_root: Path, spec: RegistrySpec) -> dict[str, Any] | None:
+    """A propose or save refusal; a raw refusal names the step its adapter declares, if any.
+
+    The step depends on the table alone, never on the caller or the rows, so it says nothing that
+    the bare refusal does not.
+    """
+    refusal = raw_registry_refusal(vault_root, spec)
+    if refusal is None:
+        return admission_refusal(vault_root, spec)
+    step = getattr(spec.adapter, "refusal_remediation", None)
+    return {**refusal, "remediation": step} if isinstance(step, str) else refusal
+
+
 def _raw_registry_refusal(vault_root: Path, spec: RegistrySpec, who: RequestPrincipal) -> dict[str, Any] | None:
     from ..governance import egress, lifecycle, policy, raw_protection
     from . import registry_specs
@@ -792,6 +806,69 @@ def _refuse_owner_attributes(spec: RegistrySpec, delta: object) -> None:
             )
 
 
+def _moved_excludes(root: Path, spec: RegistrySpec, before: Any, after: Any) -> list[dict[str, str]]:
+    """A notice for each path exclude of a scope that the change from `before` to `after` gives another folder.
+
+    In a `root` vault an exclude `Notes/<X>/...` is read as `<X>/...` while a registry names `<X>`, and as written while
+    none does (`layout.read_selectors`). That decides what it lets out of a scope that selects both folders, such as
+    `**`. The notice names a scope, so it is for the owner only. It never refuses the change: when another file cannot
+    be read, it says that the excludes were not checked.
+    """
+    from .. import layout, vault
+    from ..governance import egress, policy
+    from . import registry_specs
+
+    folders = getattr(spec.adapter, "area_folders", None)
+    if folders is None or spec.instance_id != registry.PUBLIC_INSTANCE:  # a private instance names no area
+        return []
+    if folders(before) == folders(after) or layout.of(root) is not layout.Layout.ROOT:
+        return []
+    if egress.caller_restricted(root):
+        return []
+    scopes = [
+        (scope, excludes) for scope in policy.load(root).scopes.values()
+        if (excludes := (*scope.exclude_paths, *scope.exclude_refs))
+    ]
+    if not scopes:
+        return []
+    # Two registries can name one area (a home below a compiled area), so the area stays while the other names it.
+    kept: frozenset[str] = frozenset()
+    for other in registry_specs().values():
+        if other.name == spec.name or not hasattr(other.adapter, "area_folders"):
+            continue
+        try:
+            kept |= other.adapter.area_folders(registry.load(other, root).typed)
+        except (RegistryError, vault.PathGuardError, OSError, UnicodeDecodeError) as error:
+            return [{
+                "code": "SCOPE_EXCLUDES_UNCHECKED",
+                "path": other.name,
+                "severity": "warning",
+                "detail": (
+                    f"the {other.name} registry cannot be read ({type(error).__name__}), so nothing says whether this "
+                    "change gives an exclude of a scope another folder; run `evermatter doctor`, then compare the scopes"
+                ),
+            }]
+    old, new = (
+        layout.Reading(layout.Layout.ROOT, layout.areas_of(kept | folders(typed))) for typed in (before, after))
+    folder = policy.governance_root(root).relative_to(root)
+    return [
+        {
+            "code": "SCOPE_EXCLUDE_MOVES",
+            "path": f"scopes.{scope.id}",
+            "severity": "warning",
+            "detail": (
+                f"with this change the exclude `{value}` of the scope {scope.name or scope.id} lets out `{now}` and no "
+                f"longer `{then}`, where another value of the scope, such as `**`, selects them; change the scope in "
+                f"{folder / scope.source} if that is not what you want"
+            ),
+        }
+        for scope, excludes in scopes
+        for value, then, now in zip(
+            excludes, layout.read_selectors(excludes, old), layout.read_selectors(excludes, new), strict=True)
+        if then != now
+    ]
+
+
 def _candidate(
     vault_root: Path, spec: RegistrySpec, snapshot: Snapshot, delta: object, *, owner_setting: bool = False
 ) -> tuple[
@@ -830,6 +907,7 @@ def _candidate(
     found = [] if save_findings is None else [dict(item) for item in save_findings(vault_root, spec, candidate, live)]
     blocking.extend(item for item in found if item.get("severity") == "error")
     notices = [item for item in found if item.get("severity") != "error"]
+    notices += _moved_excludes(vault_root, spec, snapshot.typed, candidate)
     vault_entries = sum(1 for entry in after_entries.values() if entry.origin == "vault")
     if vault_entries > spec.cap:
         blocking.append(
@@ -850,7 +928,7 @@ def propose(vault_root: Path, spec: RegistrySpec, delta: object) -> dict[str, An
     """
     if spec.binding_revision is None:
         spec = instances.select(vault_root, spec, authoring=True)
-    refusal = raw_registry_refusal(vault_root, spec) or admission_refusal(vault_root, spec)
+    refusal = _authoring_refusal(vault_root, spec)
     if refusal is not None:
         return refusal
     snapshot = registry.load(spec, vault_root)
@@ -896,6 +974,11 @@ def propose(vault_root: Path, spec: RegistrySpec, delta: object) -> dict[str, An
                 "inherited": _inherited(spec, snapshot, entry, candidate),
             }
         )
+    # A registry whose entries change what a search returns says what this delta would bring.
+    reply_extra = getattr(spec.adapter, "reply_extra", None)
+    extra = {} if reply_extra is None or blocking else reply_extra(
+        vault_root, spec, candidate, {key: entry for key, entry in touched.items() if key not in removal}
+    )
     return {
         **out,
         "valid": not blocking,
@@ -906,6 +989,7 @@ def propose(vault_root: Path, spec: RegistrySpec, delta: object) -> dict[str, An
         "findings": [*blocking, *notices],
         "save": save_contract(spec),
         **({"removal": removal} if removal else {}),
+        **extra,
     }
 
 
@@ -1167,7 +1251,7 @@ def save(
     reason = queues_for_owner(root)
     if spec.binding_revision is None:
         spec = instances.select(root, spec, authoring=True)
-    refusal = raw_registry_refusal(root, spec) or admission_refusal(root, spec)
+    refusal = _authoring_refusal(root, spec)
     if refusal is not None:
         return refusal
     snapshot = registry.load(spec, root)
@@ -1217,6 +1301,14 @@ def save(
     )
     _mark_committed()
     after = registry._build(spec, rendered)
+    reply_extra = getattr(spec.adapter, "reply_extra", None)
+    try:
+        extra = {} if reply_extra is None else reply_extra(
+            root, spec, candidate, {key: entry for key, entry in touched.items() if key not in removal}
+        )
+    except Exception:  # noqa: BLE001 - the save went through, so its reply never reports an error
+        logging.getLogger(__name__).debug("registry save: reply extra unavailable", exc_info=True)
+        extra = {}
     return {
         "subject": spec.name,
         "valid": True,
@@ -1233,6 +1325,7 @@ def save(
             "effective_digest": after.effective_digest,
             "history": history,
         },
+        **extra,
     }
 
 
@@ -1317,6 +1410,7 @@ def restore(
         changed = {key: entry for key, entry in after_entries.items() if snapshot.entries.get(key) != entry}
         notices = save_findings(root, spec, restored, changed)
         blocking.extend(item for item in notices if item.get("severity") == "error")
+    notices = [*notices, *_moved_excludes(root, spec, snapshot.typed, restored)]
     if semantic_language:
         blocking.extend(semantic_language_registry.new_reserved_heading_findings(snapshot.typed, restored))
     if blocking:
@@ -1378,6 +1472,7 @@ def restore(
         "removed_keys": removed,
         "removed_by_registry": removed_by_registry,
         "findings": [*(dict(item) for item in after.findings), *notices],
+        **warnings_of(notices),
         "vocabulary_receipt": [
             _restore_line(
                 spec,

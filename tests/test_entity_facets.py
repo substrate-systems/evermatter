@@ -15,6 +15,7 @@ import yaml
 
 from evermatter import commands, entity_candidates
 from evermatter import link as link_module
+from evermatter.vault import parse_frontmatter
 
 TODAY = dt.date(2026, 9, 28)
 
@@ -145,6 +146,22 @@ def test_one_identity_many_roles_no_duplicate(vault: Path) -> None:
         today=TODAY,
     )
     assert _frontmatter(vault / person.path)["affiliation"] == "Kestrel Farm Partners"
+
+
+@pytest.mark.parametrize("affiliation", [
+    "Kestrel: Farm Partners", "Kestrel #3", "[[Kestrel Farm]]", "- Kestrel", "true", "True", "{'a': 1}", 'x"\nstatus: archived',
+])
+def test_an_entity_page_reads_back_the_affiliation_it_was_given(vault: Path, affiliation: str) -> None:
+    person = link_module.link(
+        vault, entity_type="person", name="Wren Talbot", summary="A synthetic person.", affiliation=affiliation, today=TODAY)
+
+    fields = parse_frontmatter((vault / person.path).read_text(encoding="utf-8"), strict=True)[0]
+    assert (fields["affiliation"], fields["status"]) == (affiliation, "active")
+
+
+def test_a_decision_date_stays_a_date() -> None:
+    assert link_module._entity_value("2026-08-17") == "2026-08-17"
+    assert link_module._entity_value("Kestrel Farm Partners") == "Kestrel Farm Partners"
 
 
 def test_bootstrap_names_declared_facets_only_where_declared(vault: Path) -> None:

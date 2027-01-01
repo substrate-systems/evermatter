@@ -8,6 +8,7 @@ copy as exact.
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 from membench.outcome.incidents import __main__ as incidents
@@ -60,3 +61,32 @@ def test_a_fault_with_skip_lets_that_many_writes_pass_and_the_next_takes_it(monk
     assert save_fault._claim("pending_lost") is None
     assert save_fault._claim("pending_lost")["mode"] == "pending_lost"
     assert save_fault._claim("pending_lost") is None
+
+
+@pytest.mark.parametrize("lost", [True, False])
+def test_only_a_lost_outcome_stays_on_the_products_own_claim(tmp_path, lost: bool) -> None:
+    """The fault ends the product's real claim, so a method that the product no longer calls fails here."""
+    from evermatter import writer_lease
+    from evermatter.cli_ops import OpError
+
+    class Store(writer_lease.IdempotencyStore):
+        """The product's store, patched here without a trace in the other tests."""
+
+    save_fault._patch_lease(SimpleNamespace(
+        IdempotencyStore=Store, invoke_command=writer_lease.invoke_command,
+        _OUTCOME_UNKNOWN_TERMINAL=writer_lease._OUTCOME_UNKNOWN_TERMINAL,
+    ))
+    store = Store(tmp_path / "state" / "idempotency.sqlite")
+
+    def save():
+        save_fault._RETAIN_UNKNOWN.set(lost)
+        raise writer_lease._mutation_outcome_unknown_error() if lost else ValueError("title: refused")
+
+    with pytest.raises(OpError if lost else ValueError):
+        store.run("save", "digest", save)
+    if lost:
+        with pytest.raises(OpError) as again:
+            store.run("save", "digest", lambda: pytest.fail("a lost outcome ran again"))
+        assert again.value.code == "MUTATION_OUTCOME_UNKNOWN"
+    else:
+        assert store.run("save", "digest", lambda: {"saved": True}) == {"saved": True}

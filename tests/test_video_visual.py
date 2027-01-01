@@ -9,6 +9,7 @@ import pytest
 
 from evermatter import backfill, embeddings, extract, media_worker, preserve, scene_frames
 from evermatter.embeddings import Scene
+from evermatter.vault import yaml_text
 
 
 def test_transcribe_silent_video_is_not_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -356,16 +357,18 @@ def test_process_reembed_calls_upsert(vault, monkeypatch: pytest.MonkeyPatch) ->
     assert called["paths"] == [sidecar]
 
 
+@pytest.mark.parametrize("written", [str, yaml_text], ids=["bare", "quoted"])
+@pytest.mark.parametrize("name", ["demo.mp4", "Interview #3.mp4"])
 def test_scan_pending_enqueues_deduped_parent_reembed(
-    vault, monkeypatch: pytest.MonkeyPatch
+    vault, monkeypatch: pytest.MonkeyPatch, name: str, written
 ) -> None:
     monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
-    parent_rel = "Knowledge Base/Evidence/T/clips/demo.mp4"
+    parent_rel = f"Knowledge Base/Evidence/T/clips/{name}"
     parent = vault / parent_rel
     parent.parent.mkdir(parents=True, exist_ok=True)
     parent.write_bytes(b"\x00video")
     (vault / (parent_rel + ".md")).write_text(
-        f"---\nmedia_type: video\nevidence_file: {parent_rel}\nextracted_by: whisper+timed\n---\n",
+        f"---\nmedia_type: video\nevidence_file: {written(parent_rel)}\nextracted_by: whisper+timed\n---\n",
         encoding="utf-8",
     )
     frames = vault / (parent_rel + ".frames")
@@ -375,9 +378,9 @@ def test_scan_pending_enqueues_deduped_parent_reembed(
         jpg.write_bytes(b"\xff\xd8x")
         jpg.with_name(jpg.name + ".md").write_text(
             "---\nmedia_type: image\n"
-            f"evidence_file: {parent_rel}.frames/{jpg.name}\n"
+            f"evidence_file: {written(f'{parent_rel}.frames/{jpg.name}')}\n"
             "extracted_by: pending\n"
-            f"parent_media: {parent_rel}\n---\n",
+            f"parent_media: {written(parent_rel)}\n---\n",
             encoding="utf-8",
         )
     w = media_worker.MediaWorker(vault, execution_mode="inline")
@@ -390,3 +393,19 @@ def test_scan_pending_enqueues_deduped_parent_reembed(
     assert reembeds[0].sidecar_path == vault / (parent_rel + ".md")
     assert jobs.index(reembeds[0]) == len(jobs) - 1  # after the pending children
     assert n == 3
+
+
+@pytest.mark.timeout(20)
+def test_scan_pending_goes_on_past_a_page_with_unusual_paths(vault, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a path that ends the scan, or takes it minutes, so that the pages after it wait."""
+    monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
+    folder = "Knowledge Base/Evidence/T/clips"
+    (vault / folder).mkdir(parents=True, exist_ok=True)
+    for name, parent in {"a.jpg": "x" * 300, "b.jpg": f"x{' ' * 200_000}y", "c.jpg": "none.mp4"}.items():
+        (vault / folder / name).write_bytes(b"\xff\xd8x")
+        (vault / folder / f"{name}.md").write_text(
+            f"---\nmedia_type: image\nextracted_by: pending\nevidence_file: {folder}/{name}\nparent_media: {parent}\n---\n",
+            encoding="utf-8",
+        )
+
+    assert media_worker.MediaWorker(vault, execution_mode="inline")._scan_pending_ocr() == 3

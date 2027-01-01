@@ -12,7 +12,10 @@ registry: measurement-units
 # "cup" is refused rather than read as one country's cup. `quantity` is what the unit measures, and
 # two units convert only when their quantities are equal. `factor` and `offset` convert a value
 # to the quantity's reference unit as `value × factor + offset`, written as exact rationals
-# ("1/1000", "5/9"). The reference unit of a quantity has factor 1 and offset 0. A vault adds
+# ("1/1000", "5/9"). The reference unit of a quantity has factor 1 and offset 0. A quantity that
+# this pack adds later names its reference unit (mass-concentration-kg-per-m3): a vault may already
+# have a quantity of the plain name with another reference unit, and equal names convert. For the same
+# reason mmHg and psi, which came after kPa and bar, are pressure-pa and do not convert to pressure. A vault adds
 # units in `_Schema/measurement-units.yaml`; stored values depend on symbol, quantity, factor
 # and offset, so none of them changes once an entry exists. A month and a year have no fixed
 # number of days, so they are a quantity of their own (calendar-time) and convert only to each
@@ -202,6 +205,75 @@ entries:
     label: Bar
     aliases: [bars]
     attributes: {symbol: bar, quantity: pressure, factor: "100000", offset: "0"}
+  millimetre-of-mercury:
+    label: Millimetre of mercury
+    attributes: {symbol: mmHg, spellings: [mm Hg], quantity: pressure-pa, factor: "133322387415/1000000000", offset: "0"}
+  pound-per-square-inch:
+    label: Pounds per square inch
+    attributes: {symbol: psi, quantity: pressure-pa, factor: "44482216152605/6451600000", offset: "0"}
+  beat-per-minute:
+    label: Beats per minute
+    attributes: {symbol: bpm, spellings: [beats/min, BPM], quantity: beat-rate-per-minute, factor: "1", offset: "0"}
+  breath-per-minute:
+    label: Breaths per minute
+    attributes: {symbol: breaths/min, quantity: breath-rate-per-minute, factor: "1", offset: "0"}
+  millimole-per-litre:
+    label: Millimoles per litre
+    attributes: {symbol: mmol/L, spellings: [mmol/l], quantity: amount-concentration-mol-per-m3, factor: "1", offset: "0"}
+  micromole-per-litre:
+    label: Micromoles per litre
+    attributes: {symbol: µmol/L, spellings: [µmol/l, μmol/L, umol/L, umol/l], quantity: amount-concentration-mol-per-m3, factor: "1/1000", offset: "0"}
+  nanomole-per-litre:
+    label: Nanomoles per litre
+    attributes: {symbol: nmol/L, spellings: [nmol/l], quantity: amount-concentration-mol-per-m3, factor: "1/1000000", offset: "0"}
+  picomole-per-litre:
+    label: Picomoles per litre
+    attributes: {symbol: pmol/L, spellings: [pmol/l], quantity: amount-concentration-mol-per-m3, factor: "1/1000000000", offset: "0"}
+  gram-per-litre:
+    label: Grams per litre
+    attributes: {symbol: g/L, spellings: [g/l], quantity: mass-concentration-kg-per-m3, factor: "1", offset: "0"}
+  gram-per-decilitre:
+    label: Grams per decilitre
+    attributes: {symbol: g/dL, spellings: [g/dl], quantity: mass-concentration-kg-per-m3, factor: "10", offset: "0"}
+  milligram-per-litre:
+    label: Milligrams per litre
+    attributes: {symbol: mg/L, spellings: [mg/l], quantity: mass-concentration-kg-per-m3, factor: "1/1000", offset: "0"}
+  milligram-per-millilitre:
+    label: Milligrams per millilitre
+    attributes: {symbol: mg/mL, spellings: [mg/ml], quantity: mass-concentration-kg-per-m3, factor: "1", offset: "0"}
+  milligram-per-decilitre:
+    label: Milligrams per decilitre
+    attributes: {symbol: mg/dL, spellings: [mg/dl], quantity: mass-concentration-kg-per-m3, factor: "1/100", offset: "0"}
+  microgram-per-litre:
+    label: Micrograms per litre
+    attributes: {symbol: µg/L, spellings: [µg/l, μg/L, μg/l, ug/L, ug/l, mcg/L, mcg/l], quantity: mass-concentration-kg-per-m3, factor: "1/1000000", offset: "0"}
+  nanogram-per-millilitre:
+    label: Nanograms per millilitre
+    attributes: {symbol: ng/mL, spellings: [ng/ml], quantity: mass-concentration-kg-per-m3, factor: "1/1000000", offset: "0"}
+  millimole-per-mole:
+    label: Millimoles per mole
+    attributes: {symbol: mmol/mol, quantity: amount-ratio-mmol-per-mol, factor: "1", offset: "0"}
+  # Activity readings can depend on the assay. A common name alone gives no cross-assay conversion.
+  international-unit:
+    label: International unit
+    aliases: [international units]
+    attributes: {symbol: IU, spellings: [iu], quantity: international-activity-iu, factor: "1", offset: "0"}
+  milli-international-unit:
+    label: Milli-international unit
+    aliases: [milli-international units]
+    attributes: {symbol: mIU, quantity: international-activity-iu, factor: "1/1000", offset: "0"}
+  international-unit-per-litre:
+    label: International units per litre
+    attributes: {symbol: IU/L, spellings: [IU/l], quantity: international-activity-concentration-iu-per-l, factor: "1", offset: "0"}
+  milli-international-unit-per-litre:
+    label: Milli-international units per litre
+    attributes: {symbol: mIU/L, spellings: [mIU/l], quantity: international-activity-concentration-iu-per-l, factor: "1/1000", offset: "0"}
+  activity-unit-per-litre:
+    label: Activity units per litre
+    attributes: {symbol: U/L, spellings: [U/l], quantity: activity-concentration-u-per-l, factor: "1", offset: "0"}
+  kilogram-per-square-metre:
+    label: Kilograms per square metre
+    attributes: {symbol: kg/m², spellings: [kg/m2], quantity: body-mass-index-kg-per-m2, factor: "1", offset: "0"}
   uae-dirham:
     label: UAE Dirham
     attributes: {symbol: AED, quantity: currency-aed, factor: "1", offset: "0"}

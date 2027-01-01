@@ -28,7 +28,7 @@ from typing import Any
 
 import yaml
 
-from . import memory_refs
+from . import bounded_yaml, memory_refs
 from .episode_model import EpisodeError
 from .governance import scrubber
 from .one_line import fold_line_breaks
@@ -229,7 +229,7 @@ def rewrite_fields(
     try:
         # libyaml reports the same spans as SafeLoader at a tenth of the cost;
         # a corpus build drops the id line of every page through here.
-        root = yaml.compose(block, Loader=_YAML_SAFE_LOADER)
+        root = bounded_yaml.compose(block, Loader=_YAML_SAFE_LOADER)
     except yaml.YAMLError:
         return None
     if not isinstance(root, yaml.MappingNode) or root.flow_style:

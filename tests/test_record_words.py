@@ -20,7 +20,7 @@ from test_records_bulk_upsert import EVIDENCE, _evidence
 from test_records_digest import lead, packet_of
 from test_working_set_index import _seed_structure
 
-from evermatter import lexstore, memory_refs, record_word_index, record_words, records_digest
+from evermatter import lexstore, memory_refs, record_word_index, record_words, records_digest, row_name_recall
 from evermatter.collection_store import connection, runtime
 from evermatter.governance.principal import owner_principal, request_scope
 
@@ -74,6 +74,7 @@ def filled(store, monkeypatch, collections: dict[str, dict]) -> Path:  # noqa: F
     # The cases are about which rows are served. A loaded machine must not turn one into a question of time.
     settings = records_digest.settings_for
     monkeypatch.setattr(records_digest, "settings_for", lambda root: replace(settings(root), deadline_s=60.0))
+    monkeypatch.setattr(row_name_recall, "SECONDS", 60.0)
     _seed_structure(store.root)
     _evidence(store.root)
     _built(store.root).close()

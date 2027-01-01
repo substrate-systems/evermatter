@@ -28,7 +28,9 @@ from . import (
     auth_sessions,
     cloud_cell,
     cloud_origin,
+    file_routes,
     held_uploads,
+    media_types,
     private_state,
     upload_sessions,
     upload_tokens,
@@ -254,7 +256,13 @@ def _change_status(vault_root: Path, name: str, change: Callable[[dict], dict | 
         # A terminal write waits for the lock until it lands; a non-terminal write may skip after the short wait.
         # The lock covers one small read and write, so the wait is short; a stuck holder would pin this thread.
         with FileLock(store / ".lock", timeout=-1 if terminal else _STATUS_LOCK_SECONDS):
-            record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
+            try:
+                record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                # A later redemption can still settle the session after the original ticket expired.
+                if not (session := upload_sessions.arrival_record(vault_root, name)):
+                    return None
+                record = {"binding": session["binding"], "expires": session["expires"], "save_bound": True}
             if not isinstance(record, dict):
                 return None
             changed = change(record)
@@ -263,7 +271,7 @@ def _change_status(vault_root: Path, name: str, change: Callable[[dict], dict | 
                 return record
             private_state.write_record(store, name, changed, temp_suffix=".part")
             return changed
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, upload_sessions.SessionError):
         return None
 
 
@@ -363,7 +371,7 @@ def _merged(record: dict, fields: Mapping[str, object]) -> dict | None:
     return changed
 
 
-def extend_status(vault_root: Path, name: str, until: float) -> None:
+def extend_status(vault_root: Path, name: str, until: float) -> bool:
     """Mark the opened parts session as arriving and keep its status through `until`."""
     def extend(record: dict) -> dict | None:
         state = record.get("state")
@@ -374,7 +382,7 @@ def extend_status(vault_root: Path, name: str, until: float) -> None:
             return {**record, "expires": until}
         return None
 
-    _change_status(vault_root, name, extend)
+    return _change_status(vault_root, name, extend) is not None
 
 
 def end_arrival(vault_root: Path, name: str, *, state: str, code: str, reason: str) -> None:
@@ -391,6 +399,86 @@ def end_arrival(vault_root: Path, name: str, *, state: str, code: str, reason: s
         return {**kept, "state": state, "code": code, "reason": reason}
 
     _change_status(vault_root, name, settled, terminal=True)
+
+
+def settle_arrival(root: Path, session: dict) -> tuple[dict | str | None, bool]:
+    """Read the save's own evidence. A missing replay identity proves nothing."""
+    name = session["source_handoff"]["status"]
+    try:
+        ticket = _read_ticket_status(root, name)
+        if ticket.get("binding") != session["binding"]:
+            return None, True
+        receipt = ticket.get("receipt", "pending") if ticket.get("state") == "saved" else None
+        terminal, committed, uncertain, _ = _replayed(ticket)
+        if terminal is not None:
+            return _first_row(terminal) or receipt or "pending", False
+        if committed or receipt is not None:
+            return receipt or "pending", False
+        return None, uncertain or not ticket.get("replay")
+    except (OSError, ValueError):
+        return None, True
+
+
+def arrival_receipt(session: dict, receipt: dict | str) -> dict:
+    return {"outcome": "Saved the file.", "diagnostics": {
+        "status": session["source_handoff"]["status"], "receipt": receipt}}
+
+
+class UnprovenRemedy(OSError):
+    """The live session still owns the file because its remedy cannot be verified."""
+
+
+def release_remedy(root: Path, session: dict, part: Path, *, expired: bool) -> bool:
+    """Finish a permanent refusal under the session lock. Only a released hold needs the private bytes."""
+    from . import write_intake_kept, write_intake_pins
+
+    details = session.get("receipt", {}).get("diagnostics", {})
+    save = details.get("save", {})
+    ref = session.get("kept_as") or save.get("kept_as")
+    if "receipt" in details or session["state"] == upload_sessions.FAILED:
+        return False
+    name, target = session["source_handoff"]["status"], session["target"]
+    # A redeem can finish as soon as the row commits, even before its publication hook.
+    receipt, _ = settle_arrival(root, session)
+    custody = write_intake_pins.upload_custody(root, ref, arrival=True) if ref and receipt is None else "missing"
+    if receipt is not None or custody == "saved":
+        fields = {"state": "saved"}
+    elif custody == "kept":
+        fields = {"state": "kept", "kept_as": ref, "redeem": write_intake_kept.redeem_call(ref),
+                  "next": "the call in `redeem` saves the kept file"}
+    elif custody == "missing":
+        with held_uploads.job_binding(session["binding"]):
+            try:
+                handle = held_uploads.existing(root, target["hold_secret"])
+                if handle is None and not expired and part.is_file():
+                    handle = held_uploads.hold_verified_file(
+                        root, part, sha256=session["sha256"], lane=target["lane"], filename=target["filename"],
+                        content_type=target["content_type"], max_bytes=held_uploads.hold_limit(session=True),
+                        secret=target["hold_secret"], status=name, part_sent=True)
+            except (OSError, held_uploads.HeldUploadError) as error:
+                raise UnprovenRemedy("the session still owns the file") from error
+        if handle is None:
+            raise UnprovenRemedy("the held file cannot be verified")
+        fields = {"state": "held", "file": handle["file"], "next": redeem_step(target["lane"]),
+                  "hold_expires": datetime.fromisoformat(handle["expires_at"]).timestamp()}
+    else:
+        raise UnprovenRemedy("the kept save cannot be checked yet")
+    if fields["state"] == "saved":
+        session["receipt"] = arrival_receipt(session, receipt or "pending")
+    else:
+        published = update_status(root, name, **fields, code=save.get("code"), expires=session["expires"])
+        if published and published["state"] == "saved":
+            session["receipt"] = arrival_receipt(session, published["receipt"])
+            fields = {"state": "saved"}
+    if session.get("remedy") != fields:
+        session["remedy"] = fields
+        upload_sessions._write_record(part.parent, session)  # noqa: SLF001 - durably transfer custody before unlink
+    return fields["state"] == "held"
+
+
+def arrival_wait(expires: float) -> str:
+    deadline = datetime.fromtimestamp(expires, UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+    return f"The file arrived but is not saved yet, so Evermatter will keep trying to save it automatically until {deadline}."
 
 
 def wait_for_save(vault_root: Path, name: str, *, code: str, reason: str) -> None:
@@ -436,9 +524,12 @@ def remember_save(vault_root: Path, name: str, *, key: str, digest: str, expires
 def mark_saved(vault_root: Path, name: str, receipt: Mapping[str, Any]) -> None:
     """Say on a status record that a save of its held file stored it, by whichever call redeemed the hold.
 
-    A status still in its arrival is left to the arrival, which records its own fuller receipt.
+    A redemption can beat publication of its remedy. A running arrival records its own fuller receipt.
     """
-    _change_status(vault_root, name, lambda record: None if record.get("state") == "arriving" else _merged(
+    _change_status(vault_root, name, lambda record: None if (
+        record.get("state") == "arriving"
+        and (upload_sessions.arrival_record(vault_root, name) or {}).get("state") != upload_sessions.COMMITTED
+    ) else _merged(
         {key: value for key, value in record.items() if key not in ("code", "reason")},
         {"state": "saved", "receipt": dict(receipt)}), terminal=True)
 
@@ -503,11 +594,16 @@ def read_status(vault_root: Path, name: object) -> dict:
     The answer leads with `outcome`, one sentence the agent can repeat to the person as it stands; the fields after
     it are for the agent: `state` to branch on, and the step that `next` or `retry` names.
     """
+    from . import capabilities, write_intake_kept
+
     status = _status_record(vault_root, name)
     title = None
     if status.get("state") == "saved" and "receipt" in status:
         status["receipt"], title = visible_saved_receipt(vault_root, status["receipt"], record=False,
                                                          include_title=True)
+    if "redeem" in status and isinstance(status.get("kept_as"), str) and not capabilities.has_doors():
+        # The record holds the redeem as the arrival wrote it, for a list with the doors.
+        status["redeem"] = write_intake_kept.redeem_call(status["kept_as"])
     return {"outcome": outcome_sentence(_status_outcome(status, title)), **status}
 
 
@@ -527,6 +623,8 @@ def _status_outcome(status: Mapping[str, Any], title: str | None) -> str:
     if state == "failed" or state == "refused":
         return f"Not kept: {reason or 'the save failed'}."
     if state == "waiting":
+        if "retry_until" in status:
+            return arrival_wait(status["retry_until"])
         return f"Not kept yet: {reason or 'the save cannot run now'}, so the save waits for a retry."
     if state == "arriving":
         return "Not kept yet: the file is still arriving."
@@ -536,6 +634,8 @@ def _status_outcome(status: Mapping[str, Any], title: str | None) -> str:
         return "Not kept: this upload expired before a file arrived."
     if state == "not_found":
         return "Not known: no upload with this status is readable here."
+    if state == "unknown" and reason:
+        return reason + "."
     if status.get("next") == _SAVE_AGAIN:
         return "Not known yet: save the file again; if it is already kept, that save says so."
     # `unknown` that can still change, and a save of a held file that is still running.
@@ -555,8 +655,23 @@ def _status_record(vault_root: Path, name: object) -> dict:
                 or not name.startswith("upload-")
                 or any(character not in "0123456789abcdef" for character in name[7:])):
             return answer
-        store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
-        record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
+        # Check the owner after reading the ticket so a concurrent admission cannot leak a handle.
+        record = {}
+        with contextlib.suppress(OSError, ValueError):
+            record = _read_ticket_status(vault_root, name)
+        session = None
+        unreadable = False
+        try:
+            session = upload_sessions.arrival_record(vault_root, name)
+        except (OSError, upload_sessions.SessionError) as error:
+            # A bound ticket's hold can still belong to an unreadable live session.
+            if (record.get("save_bound") or isinstance(error, upload_sessions.SessionError)) and record.get(
+                    "state") in ("held", _REDEEMING, "unknown", "arriving"):
+                unreadable = True
+                record = {"binding": record["binding"], "expires": record["expires"],
+                          "state": "unknown", "next": _READ_AGAIN}
+        if session:
+            record = _arrival_status(session, record if record.get("binding") == session["binding"] else {})
         if float(record.get("expires", 0)) <= _now():
             # The serving sweep checks expiry under the status lock before it removes a record.
             return answer
@@ -566,7 +681,7 @@ def _status_record(vault_root: Path, name: object) -> dict:
             # An unused ticket past its expiry can no longer be sent: say so, not "not yet".
             if record.get("state") == "not_received" and float(record.get("ticket_expires", 0)) <= _now():
                 return {"status": name, "state": "expired"}
-            settled = _settled(vault_root, record)
+            settled = {} if unreadable or (session and record["state"] == "unknown") else _settled(vault_root, record)
             if settled.get("state", record.get("state")) != record.get("state"):
                 # The record's code and reason described the state the settle replaced.
                 record = {key: value for key, value in record.items() if key not in ("code", "reason")}
@@ -587,6 +702,34 @@ def _status_record(vault_root: Path, name: object) -> dict:
     except (OSError, ValueError, TypeError, AttributeError):
         pass
     return answer
+
+
+def _arrival_status(session: dict, ticket: dict) -> dict:
+    """The session owns the outcome. A later redemption can advance its remedy."""
+    state = session["state"]
+    receipt = session.get("receipt", {}).get("diagnostics", {}).get("receipt")
+    base = {"binding": session["binding"], "expires": session["expires"]}
+    if receipt is not None:
+        return {**base, "state": "saved", "receipt": receipt, "replay": ticket.get("replay", [])}
+    if ticket.get("state") == "saved":
+        return {**ticket, **base}
+    if state == upload_sessions.COMMITTED:
+        remedy = session.get("remedy", {})
+        if not session.get("retired") and remedy.get("state") != "kept":
+            return {**base, "state": "unknown", "next": _READ_AGAIN}
+        if ticket.get("state") in ("kept", _REDEEMING) or (
+                ticket.get("state") == "held" and remedy.get("state") != "held"):
+            return {**ticket, **base}
+        return {**base, **remedy}
+    if state == upload_sessions.FAILED:
+        if session.get("uncertain"):
+            return {**base, "state": "unknown", "code": session["code"],
+                    "reason": "It may not have been saved; look for it before you send it again."}
+        return {**base, "state": "failed", "code": session["code"], "reason": session["reason"]}
+    if session.get("uncertain") or state != upload_sessions.RETRYABLE:
+        return {**base, "state": "unknown", "next": _READ_AGAIN,
+                "cancel": "To discard the waiting copy, pass this status name to cancel_uploads in uploads."}
+    return {**base, "state": "waiting", "retry_until": session["expires"]}
 
 
 def _expired_pin_status(vault_root: Path, record: dict) -> dict:
@@ -653,23 +796,26 @@ def _first_row(terminal: Mapping[str, Any]) -> dict:
     return receipt
 
 
-def reused_save(vault_root: Path, name: str) -> dict | None:
-    """The receipt of status `name`'s arrival save when that save found its file already saved, else None.
-
-    That save wrote nothing and spent its hold, so a send whose reply was withheld names the page that keeps the
-    file. The receipt comes from the save's own replay record, never from a lookup by the file's bytes.
-    """
+def recovered_save(vault_root: Path, name: str, *, committed: bool) -> dict | None:
+    """Recover a reuse or confirmed session receipt from the original claim, never a lookup by bytes."""
     from . import mutation_terminal
 
     try:
-        record = json.loads((private_state.store(vault_root, STATUS_STORE_DIRNAME) / f"{name}.json")
-                            .read_text(encoding="utf-8"))
+        record = _read_ticket_status(vault_root, name)
     except (OSError, ValueError):
         return None
-    terminal = _replayed(record)[0] if isinstance(record, dict) else None
-    if terminal is None or not mutation_terminal.is_reused_capture(terminal["leaf_result"]):
+    terminal = _replayed(record)[0]
+    if terminal is None or not (committed or mutation_terminal.is_reused_capture(terminal["leaf_result"])):
         return None
     return _first_row(terminal) or None
+
+
+def _read_ticket_status(vault_root: Path, name: str) -> dict:
+    store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
+    record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
+    if not isinstance(record, dict):
+        raise ValueError("the ticket status is unreadable")
+    return record
 
 
 def _settled(vault_root: Path, record: Mapping[str, Any]) -> dict:
@@ -753,7 +899,8 @@ def _send_step(what: str, *, lane: bool = True) -> dict:
         "step": "send",
         "text": (f"Send {what} once with {_BLOCK_PLACE}. Give it {words}. "
                  f"A send that keeps nothing leaves this upload usable for up to {MAX_SENDS} sends; a send that "
-                 f"fails after the file arrives uses it up. Tell the person only the outcome that the block prints."),
+                 f"fails after the file arrives uses it up. Tell the person only the outcome that the block prints. "
+                 f"With no shell or no such skill, take the next step instead."),
     }
 
 
@@ -916,7 +1063,7 @@ def render_sender(*, cloud: bool = False) -> str:
 
 
 def _bound_reply(
-    lane: str, endpoint: str, filename: str, status: str, cap: int, ttl: int, *, credential: str, cloud: bool,
+    lane: str, endpoint: str, filename: str, status: str, cap: int, ttl: int, *, credential: str, home: str | None,
 ) -> dict:
     """A bound upload's reply: the plain outcome first, the upload values in `send`, the rest in diagnostics.
 
@@ -924,12 +1071,14 @@ def _bound_reply(
     command, and a server text never does. A personal server and a Cloud cell that serves sessions take a file
     above one request's cap in parts, up to a session's cap; any other Cloud cell takes one request.
     """
-    if not cloud or cloud_origin.upload_sessions_enabled():
+    if home is None or cloud_origin.upload_sessions_enabled():
         cap = max(cap, upload_sessions.max_bytes_from_env())
+    # The picture's meaning is lost with the picture in a client that can only look at it.
+    picture = media_types.media_type_for(filename) == "image"
     return {
         "outcome": outcome_sentence("The file is not kept yet."),
         "send": _send(endpoint, credential),
-        "next": [_send_step("the file", lane=False)],
+        "next": [_send_step("the file", lane=False), file_routes.no_send_step(lane, home=home, picture=picture)],
         "diagnostics": {
             "status": status, "lane": lane, "upload_url": endpoint, "ttl_seconds": ttl, "max_bytes": cap,
             "filename": filename, "hold": True, "committed": False,
@@ -985,43 +1134,46 @@ _STATUS_ENDINGS = (
 
 def _status_step(name: str) -> dict:
     """The read that reports a page ticket's state; its name cannot redeem the ticket."""
-    return {"step": "status", "tool": "inspect_memory",
-            "arguments": {"operation": "uploads.status", "arguments": {"status": name}},
+    call = {"tool": "inspect_memory", "arguments": {"operation": "uploads.status", "arguments": {"status": name}}}
+    from . import capabilities
+
+    if not capabilities.has_doors():
+        call = {"tool": "check_progress", "arguments": {"of": "upload", "id": name}}
+    return {"step": "status", **call,
             "text": ("Read this upload's state at any time, for example after the person opens the link. "
                      + _STATUS_ENDINGS)}
 
 
 def _import_steps(token: str) -> list[dict]:
-    """The two steps after an import ticket: send the archive, then repeat `imports.file` with the token."""
+    """The steps after an import ticket: send the archive, then repeat `imports.file` with the token."""
     return [
         _send_step("the tar or zip"),
+        file_routes.no_send_step(held_uploads.IMPORT_LANE, home=None),
         {"step": "import", "tool": "manage_memory",
          "arguments": {"operation": "imports.file", "arguments": {"upload": token}},
          "text": "Repeat this call until `filing` is `done`; a call that is cut short resumes where it stopped."},
     ]
 
 
-def _destination_steps(has_page: bool) -> list[dict]:
-    """The steps after an evidence ticket that names its destination: the send saves the file, so nothing follows it."""
+def _destination_steps(way_on: dict) -> list[dict]:
+    """The steps after an evidence ticket that names its destination: the send saves the file, so nothing follows it.
+
+    `way_on` is the step for a client that cannot send: the ticket's page, or what else keeps the file.
+    """
     step = _send_step("the file")
-    steps = [{**step, "text": step["text"] + " The server saves the file as Evidence on arrival and returns its "
-                                              "stored_path, hash and `cite` wikilink."}]
-    if has_page:
-        steps.append({"step": "page",
-                      "text": "With no shell or no network, give the person this reply's `page` link. They open it on "
-                              "the device that holds the file, pick the file, and the server saves it as Evidence. "
-                              "The link works once, for this upload's lifetime."})
-    return steps
+    return [{**step, "text": step["text"] + " The server saves the file as Evidence on arrival and returns its "
+                                            "stored_path, hash and `cite` wikilink."}, way_on]
 
 
-def _file_steps(lane: str) -> list[dict]:
-    """The two steps after a source or evidence ticket: send the file once, then save the held handle."""
+def _file_steps(lane: str, home: str | None) -> list[dict]:
+    """The steps after a source or evidence ticket: send the file once, then save the held handle."""
     from . import operation_entries
 
     # The public tool that carries the command which commits this lane's hold; it raises when none does.
     tool, _ = operation_entries.spell_call(held_uploads.LANE_COMMANDS[lane], {}, "public")
     return [
         _send_step("the file"),
+        file_routes.no_send_step(lane, home=home),
         {"step": "save", "tool": tool,
          "text": "Pass the `file` that the send returns in `files`. Check each saved row's `hash` against "
                  "expected_sha256 before you tell the person it is saved."},
@@ -1160,7 +1312,8 @@ def prepare_upload(
             # A Cloud cell takes an import as an encrypted archive from the person's own computer; this unpacker is not on that path.
             raise ValueError(
                 "UPLOAD_LANE_UNAVAILABLE: lane import is for a personal server. "
-                "A folder reaches Evermatter Cloud through the skill's import steps, on the person's computer")
+                "On a computer, the person brings a folder to Evermatter Cloud through the skill's import steps, or "
+                f"through their {file_routes.ON_HOME} the folder: {file_routes.home_url()}")
         if who.client_binding is None or who.origin_session is None:
             if cloud:
                 raise ValueError("UPLOAD_HANDOFF_UNAVAILABLE: this Evermatter Cloud request has no verified gateway origin")
@@ -1286,6 +1439,7 @@ def prepare_upload(
             token = (RESUMABLE_PREFIX if resumable else TOKEN_PREFIX) + secret
         # Name the next step before writing a ticket.
         page_url = None
+        home = file_routes.home_url() if cloud else None
         if bound_save is not None:
             # A bound reply carries its own outcome and its `send` values.
             steps = []
@@ -1304,22 +1458,24 @@ def prepare_upload(
             elif lane != held_uploads.IMPORT_LANE:
                 arrival = " The server keeps the Source as its last part arrives."
             send = _send_step("the file")
-            steps = [{**send, "text": send["text"] + arrival}]
+            steps = [{**send, "text": send["text"] + arrival},
+                     file_routes.no_send_step(lane, home=home, page_call=False)]
             if lane == held_uploads.IMPORT_LANE:
-                steps.append(_import_steps(token)[1])
+                steps.append(_import_steps(token)[-1])
             elif resumable_hold and saved_to is None:
-                steps.append({**_file_steps(lane)[1],
+                steps.append({**_file_steps(lane, home)[-1],
                               "text": "Pass the `file` that the send returns in `files`. The save copies and checks the "
                                       "whole file and can take a while: wait for its receipt. Check each saved row's "
                                       "`hash` against expected_sha256 before you tell the person it is saved."})
         elif saved_to is not None:
             # A Cloud cell's byte route sits behind the gateway, which serves no page, so only a personal server offers one.
             page_url = None if route is not None else page_endpoint(endpoint) + "#" + token
-            steps = _destination_steps(page_url is not None)
+            steps = _destination_steps(
+                file_routes.page_step() if page_url is not None else file_routes.no_send_step(lane, home=home))
         elif lane == held_uploads.IMPORT_LANE:
             steps = _import_steps(token)
         else:
-            steps = _file_steps(lane)
+            steps = _file_steps(lane, home)
         store = private_state.store(vault_root, _SOURCE_TICKET_STORE if resumable else STORE_DIRNAME)
         with FileLock(store / ".lock"):
             now = _now()
@@ -1364,7 +1520,7 @@ def prepare_upload(
                 "ticket_expires": expires, "state": "not_received", "save_bound": bound_save is not None,
             })
         if bound_save is not None:
-            reply = _bound_reply(lane, endpoint, filename, name, limit, ttl, credential=token, cloud=cloud)
+            reply = _bound_reply(lane, endpoint, filename, name, limit, ttl, credential=token, home=home)
             if destination_warnings:
                 reply["warnings"] = destination_warnings
             return reply
@@ -1477,9 +1633,12 @@ def prepare_batch(
 def _batch_reply(issued: list[dict], lane: str) -> dict:
     """One reply for a batch: each ticket as its own handoff descriptor, then the step that sends them all."""
     first = issued[0]
-    # Each reply's steps are the closed set this module builds (send, page, save), each at most once,
+    # Each reply's steps are the closed set this module builds (send, page or no_send, save), each at most once,
     # so they are indexed by their own step token.
     by_step = [{step["step"]: step for step in reply["next"]} for reply in issued]
+    # One step for a client that cannot send: the pages of the tickets that have one, or what else keeps a file.
+    paged = any("page" in reply for reply in issued)  # nosemgrep: ep-lexical-intent -- a reply dict key test, not text.
+    way_on = file_routes.batch_page_step() if paged else by_step[0]["no_send"]
     in_parts = any("resumable" in reply for reply in issued)  # nosemgrep: ep-lexical-intent -- a reply dict key test, not text.
     tickets = []
     for reply in issued:
@@ -1493,7 +1652,9 @@ def _batch_reply(issued: list[dict], lane: str) -> dict:
                   f"the `send.url` and `send.ticket` of that file's ticket in `tickets`, the file's path, and the "
                   f"lane and file name that you asked for in this call. A file above one request goes in parts, "
                   f"which the block does by itself. Each upload works on its own: a send that keeps nothing leaves its upload usable for "
-                  f"up to {MAX_SENDS} sends; a send that fails after its file arrives uses up only that upload.")},
+                  f"up to {MAX_SENDS} sends; a send that fails after its file arrives uses up only that upload. "
+                  "With no shell or no such skill, take the next step instead.")},
+        way_on,
         *([by_step[0]["save"]] if not in_parts and "save" in by_step[0] else []),
     ]
     saved = "saves_to" in first
@@ -1705,7 +1866,7 @@ async def claim_upload(
     return {**record, "principal": who, "nonce": secret, "issued": record, "ticket_store": store_name,
             **({"source_handoff": {"principal": record["principal"], "binding": record["binding"],
                                   "deployment": record["deployment"], "ticket_sha256": key,
-                                  "status": status_name_of(key)}} if resumable or session else {})}
+                                  "status": status_name_of(key)}} if resumable or session or "save" in record else {})}
 
 
 def restore_ticket(vault_root: Path, ticket: dict, *, refusal_code: str | None) -> bool:

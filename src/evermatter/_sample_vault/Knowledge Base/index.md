@@ -1,5 +1,7 @@
 # Knowledge Base
 
+## Counts
+
 <!-- Counts are intentionally small; the sample smoke does not depend on index drift. -->
 
 - Sources: 1

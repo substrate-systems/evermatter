@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_right
 from collections import Counter, deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
 from functools import cached_property, partial
 from html.parser import HTMLParser
@@ -309,6 +309,14 @@ class MarkupRegions:
     code: tuple[Span, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class BlockHeading:
+    start: int
+    end: int
+    level: int
+    title: str
+
+
 class BlockStructure:
     """The block-level parse of one text, made when a reader first asks for it.
 
@@ -322,6 +330,13 @@ class BlockStructure:
     @cached_property
     def tokens(self) -> list[Token]:
         return _BLOCK_PARSER.parse(self.text)
+
+    def headings(self) -> Iterator[BlockHeading]:
+        """Top-level heading ranges in physical lines, including Setext underlines."""
+        for index, token in enumerate(self.tokens):
+            if token.type == "heading_open" and token.level == 0 and token.map is not None:
+                start, end = token.map
+                yield BlockHeading(start, end, int(token.tag[1:]), self.tokens[index + 1].content)
 
 
 def markup_regions(text: str, *, structure: BlockStructure | None = None) -> MarkupRegions:
@@ -563,6 +578,19 @@ def retain_block_names(before: str, after: str) -> str:
     for offset, suffix in sorted(edits, reverse=True):
         after = after[:offset] + suffix + after[offset:]
     return after
+
+
+def heading_line(line: str, spaces: str | None = None) -> tuple[int, str] | None:
+    """The depth and title of a line that starts with one to six number signs and a space, without its closing signs.
+
+    `spaces` holds the characters that count as spaces; every whitespace character does without it. The title is cut
+    here and not by a pattern: a pattern that looks for the closing signs tries each space inside the title again.
+    """
+    rest = line.lstrip("#")
+    title = rest.lstrip(spaces)
+    if title == rest or not 1 <= len(line) - len(rest) <= 6:
+        return None
+    return len(line) - len(rest), title.rstrip(spaces).rstrip("#").rstrip(spaces)
 
 
 def block_headings(text: str) -> tuple[tuple[int, int, str], ...]:

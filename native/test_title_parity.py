@@ -73,7 +73,9 @@ def test_a_page_is_found_by_its_name_exactly_when_python_finds_that_one_page(vau
                 "Tide", "Tide.md", "Moon table", "Ho\u0308he der Mole",
             )
             await refused("Twin", "AMBIGUOUS_REFERENCE")
-            await refused("Harbour", "NOT_FOUND")
+            missing, served = await both("Harbour")
+            assert missing["error"]["code"] == "NOT_FOUND", missing
+            same_reply(missing, served, "Harbour")
 
             # A page saved a moment ago answers to the title it has now, before its derivation ran.
             with monkeypatch.context() as parked:
@@ -85,7 +87,7 @@ def test_a_page_is_found_by_its_name_exactly_when_python_finds_that_one_page(vau
                 for rel in (fresh, quay):
                     await landed(vault_root, rel)
                 await same("Fresh page", "fresh-page", "Quay diary", "quay-log")
-                await refused("Harbour log", "VAULT_STORE_DERIVED_BEHIND")
+                await refused("Harbour log", "VAULT_STORE_DERIVED_BEHIND", "derivation_behind")
 
             # A file that the store does not own shares the title: Python counts it, so the engine must see it too.
             loose = vault_root / "Outside" / "note.md"

@@ -359,3 +359,124 @@ def test_a_declared_domain_changes_the_hash_and_reads_as_a_list() -> None:
     assert single.domains_for("harbour") == ("logistics",)
     assert several.domains_for("harbour") == ("logistics", "ops")
     assert len({plain.content_hash, single.content_hash, several.content_hash}) == 3
+
+
+@pytest.mark.parametrize("damage", ["opened: 2026-02-31\n", "note: [open\n"], ids=["date", "syntax"])
+def test_a_save_refuses_a_registry_that_does_not_load_and_leaves_it(vault: Path, damage: str) -> None:
+    """Read as empty, the registry would gain a second entry for `hill-road`, and the last one wins."""
+    path = vault / project_keys_module.registry_relpath(vault)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"{damage}projects:\n  hill-road:\n    folder: Hills\n    category: travel\n", encoding="utf-8")
+    before = path.read_bytes()
+
+    with pytest.raises(note_module.NoteError) as refused:
+        _reviewed_note(
+            vault, title="Walk plan", note_type="insight", project="hill-road", content="# Walk plan\n\nText.", today=TODAY,
+        )
+    with pytest.raises(project_keys_module.InvalidProjectKeyError):
+        project_keys_module.register_project_key(vault, "hill-road")
+
+    assert "project-keys.yaml cannot be read" in str(refused.value) and "Correct the file" in str(refused.value)
+    assert "2026-02-31" not in str(refused.value) and "[open" not in str(refused.value)
+    assert path.read_bytes() == before
+    assert not project_keys_module.plan_project_keys(vault, []).writes
+
+
+@pytest.mark.parametrize(("held", "expected"), [
+    ("projects: {}\n", 'projects:\n{new}'),
+    ("projects: {}  # none yet\nfilename_style: slug\n", 'projects:   # none yet\n{new}filename_style: slug\n'),
+    ("filename_style: slug\n", 'filename_style: slug\nprojects:\n{new}'),
+    ("# Mine.\n", '# Mine.\nprojects:\n{new}'),
+    ("---\n# Mine.\n", '---\n# Mine.\nprojects:\n{new}'),
+    ("", 'projects:\n{new}'),
+    ("projects:\n", 'projects:\n{new}'),
+    ("projects: null\nfilename_style: slug\n", 'projects:\n{new}filename_style: slug\n'),
+    ("projects:\n  # Mine.\n", 'projects:\n  # Mine.\n{new}'),
+    ("projects:\n  # Mine.\n\n# Names.\nfilename_style: slug\n",
+     'projects:\n  # Mine.\n{new}\n# Names.\nfilename_style: slug\n'),
+    ("projects:\n  hill-road:\n    folder: Hills  # kept\n    domain: [travel]\n\n# Names.\nfilename_style: slug\n",
+     'projects:\n  hill-road:\n    folder: Hills  # kept\n    domain: [travel]\n{new}\n# Names.\nfilename_style: slug\n'),
+    ("filename_style: slug\nprojects:\n  hill-road: Hills", 'filename_style: slug\nprojects:\n  hill-road: Hills\n{new}'),
+    ("projects:\n    hill-road:\n        folder: Hills\n", None),
+], ids=["braces", "braces and a comment", "no block", "comments only", "a document mark", "empty file", "empty block", "null",
+        "commented block", "commented block before a field", "a later field", "last field", "wide indent"])
+def test_new_keys_join_the_projects_mapping_whatever_the_file_holds(vault: Path, held: str, expected: str | None) -> None:
+    path = vault / project_keys_module.registry_relpath(vault)
+    path.write_text(held, encoding="utf-8")
+    before = project_keys_module.bounded_yaml.safe_load(held) or {}
+
+    project_keys_module.register_project_key(vault, "tide-tables")
+    if expected is not None:
+        new = (
+            '\n  # auto-registered by evermatter\n  tide-tables:\n    folder: "Tide Tables"\n'
+            "    category: uncategorized\n"
+        )
+        assert path.read_text(encoding="utf-8") == expected.replace("{new}", new)
+    project_keys_module.register_project_key(vault, "lighthouse", category="coast")
+
+    after = project_keys_module.bounded_yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert after == {**before, "projects": {
+        **(before.get("projects") or {}),
+        "tide-tables": {"folder": "Tide Tables", "category": "uncategorized"},
+        "lighthouse": {"folder": "Lighthouse", "category": "coast"},
+    }}
+    registry = project_keys_module.load_project_registry(vault)
+    assert (registry.folder_for("tide-tables"), registry.folder_for("lighthouse")) == ("Tide Tables", "Lighthouse")
+
+
+def test_a_built_in_key_that_the_call_names_is_kept_beside_the_first_new_one(vault: Path) -> None:
+    path = vault / project_keys_module.registry_relpath(vault)
+    path.write_text("projects: {}\n", encoding="utf-8")
+
+    plan = project_keys_module.plan_project_keys(vault, ["personal", "tide-tables"])
+    path.write_text(plan.writes[0].content, encoding="utf-8")
+
+    assert plan.introduced_keys == ("tide-tables",)
+    assert set(project_keys_module.load_project_registry(vault).keys) == {"personal", "tide-tables"}
+
+
+@pytest.mark.parametrize("held", [
+    "projects: {hill-road: {folder: Hills}}\n",
+    "{filename_style: slug}\n",
+    "projects: [hill-road]\n",
+    "projects:\n  tide-tables:\n  hill-road: Hills\n",
+    "base: &base {}\nprojects: *base\n",
+    "projects:\n  hill-road: Hills\n...\n",
+], ids=["entries in braces", "file in braces", "list", "key without a folder", "alias", "end mark"])
+def test_a_key_without_a_safe_place_is_refused_and_the_file_stays(vault: Path, held: str) -> None:
+    path = vault / project_keys_module.registry_relpath(vault)
+    path.write_text(held, encoding="utf-8")
+
+    with pytest.raises(project_keys_module.InvalidProjectKeyError, match="cannot take the project key 'tide-tables'"):
+        project_keys_module.register_project_key(vault, "tide-tables")
+    with pytest.raises(project_keys_module.InvalidProjectKeyError):
+        note_module._plan_project_registrations(vault, ["tide-tables"], category="uncategorized")
+
+    assert path.read_text(encoding="utf-8") == held
+
+
+def test_a_composed_registration_refuses_a_registry_that_does_not_load(vault: Path) -> None:
+    path = vault / project_keys_module.registry_relpath(vault)
+    path.write_text("note: [open\n", encoding="utf-8")
+
+    with pytest.raises(project_keys_module.UnreadableProjectKeysError):
+        note_module._plan_project_registrations(vault, ["tide-tables"], category="uncategorized")
+
+    path.write_text("filename_style: slug\n", encoding="utf-8")
+    _registry, write, warnings = note_module._plan_project_registrations(
+        vault, ["tide-tables", "Not A Key"], category="coast",
+    )
+    assert project_keys_module.bounded_yaml.safe_load(write.content)["projects"] == {
+        "tide-tables": {"folder": "Tide Tables", "category": "coast"},
+    }
+    assert warnings == ["Auto-registered project key 'tide-tables' (folder: 'Tide Tables', category: 'coast')."]
+
+
+@pytest.mark.parametrize("held", ["~\n", "x: &x [*x]\nprojects:\n  hill-road:\n    folder: Hills\n"], ids=["null", "holds itself"])
+def test_a_registry_that_a_key_cannot_join_is_refused_and_kept(vault: Path, held: str) -> None:
+    path = vault / project_keys_module.registry_relpath(vault)
+    path.write_text(held, encoding="utf-8")
+
+    with pytest.raises(project_keys_module.NoPlaceForProjectKeyError):
+        project_keys_module.plan_project_keys(vault, ["tide-tables"])
+    assert path.read_text(encoding="utf-8") == held

@@ -17,6 +17,7 @@ from uuid import UUID
 import yaml
 from yaml.constructor import ConstructorError
 
+from . import bounded_yaml, unicode_forms
 from .kbdir import managed_root
 from .vault import (
     PathGuard,
@@ -208,7 +209,7 @@ _UniqueKeySafeLoader.add_constructor(
 
 def _safe_load_mapping(source: str) -> Any:
     """Parse workflow YAML through SafeLoader without last-key-wins semantics."""
-    return yaml.load(source, Loader=_UniqueKeySafeLoader)
+    return bounded_yaml.load(source, Loader=_UniqueKeySafeLoader)
 
 
 @dataclass(frozen=True)
@@ -1153,7 +1154,7 @@ def _recovered_top_level_key(source: str) -> str | None:
     if closing < 0:
         return None
     try:
-        document = yaml.compose(source[4:closing], Loader=yaml.SafeLoader)
+        document = bounded_yaml.compose(source[4:closing], Loader=yaml.SafeLoader)
     except yaml.YAMLError:
         return None
     if not isinstance(document, yaml.MappingNode):
@@ -1219,7 +1220,7 @@ def _uuid(value: Any) -> None:
 def _text(value: Any, field: str) -> None:
     if not isinstance(value, str) or not value or len(value.encode("utf-8")) > 128:
         raise WorkflowContractError("WORKFLOW_CONTRACT_INVALID", field)
-    if value != unicodedata.normalize("NFKC", value).strip() or any(
+    if value != unicode_forms.normalize("NFKC", value).strip() or any(
         unicodedata.category(char).startswith("C") for char in value
     ):
         raise WorkflowContractError("WORKFLOW_CONTRACT_INVALID", field)

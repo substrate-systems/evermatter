@@ -11,7 +11,7 @@ from test_collection_store_batched_page_access import batch_answers, scalar_answ
 from test_derived_identifier_egress import _materialize
 
 from evermatter import commands
-from evermatter.governance import egress, page_admission, principal
+from evermatter.governance import egress, membership, page_admission, principal
 from evermatter.vault_store import read
 
 GUEST = "external"
@@ -101,6 +101,25 @@ def test_a_captured_markdown_file_is_read_and_found_only_with_its_page(tmp_path,
         assert egress.release_allows_download(vault, note, principal=guest)
 
 
+def test_the_read_door_lets_a_captured_file_leave_only_with_its_page(tmp_path):
+    """The door asks of each page that the engine recorded, and of each page that a link in the reply can also mean."""
+    from evermatter import read_door, read_door_search, read_door_serve, read_engine_client
+
+    stored, page = (f"Knowledge Base/Sources/Other/{leaf}" for leaf in ("clay.md", "clay-notes.md"))
+    note = "Knowledge Base/Notes/clay.md"
+    vault = _materialize(tmp_path / "vault", {
+        stored: "---\ntype: source\ntitle: Clay\n---\nThe glazing trial.\n",
+        page: f"---\ntype: source\nevidence_file: {stored}\n---\nAbout the file.\n",
+        note: "---\ntype: insight\ntitle: Kiln\n---\nThe glazing plan.\n",
+    }, GUEST, "**/clay-notes.md")
+    answer = read_engine_client.EngineReply("served", None, {}, records=[{"path": stored}, {"path": note}], revision=1)
+    guest = principal.RequestPrincipal(audience_id=GUEST, surface="mcp", resolved=True)
+    for who, kept_back in ((principal.owner_principal(), []), (guest, [stored])):
+        with principal.request_scope(who), read.request_snapshot(vault, holder="test"):
+            assert read_door_search.withheld(vault, answer, {}) == kept_back
+            assert read_door_serve._withheld(read_door.Attempt(), vault, [stored, note], whole=False) == kept_back  # noqa: SLF001
+
+
 @pytest.mark.parametrize("withheld", [True, False])
 @pytest.mark.parametrize("stored, typed", [
     ("plan.md", "\uff50lan.md"),
@@ -130,3 +149,32 @@ def test_each_spelling_of_a_captured_file_gives_the_same_answer(tmp_path, vault_
     assert shown(principal.owner_principal(), stored)
     assert shown(guest, stored) is not withheld
     assert shown(guest, typed) is (shown(principal.owner_principal(), typed) and not withheld)
+
+
+def test_a_kept_answer_about_a_captured_file_never_passes_from_the_owner_to_a_guest(tmp_path, vault_backend, monkeypatch):
+    stored, page, alone = (f"Knowledge Base/{FOLDER}/{leaf}" for leaf in ("clay.md", "clay-notes.md", "slip.md"))
+    vault = _materialize(tmp_path / "vault", {
+        stored: "---\ntype: source\ntitle: Clay\n---\nThe glazing trial.\n",
+        page: "---\ntype: source\n---\nAbout the file.\n",
+        alone: "---\ntype: source\ntitle: Slip\n---\nThe slip trial.\n",
+    }, GUEST, "**/clay-notes.md")
+    guest = principal.RequestPrincipal(audience_id=GUEST, surface="mcp", resolved=True)
+    looked = []
+    beside = membership.has_page_beside
+    monkeypatch.setattr(membership, "has_page_beside", lambda root, path: looked.append(path) or beside(root, path))
+
+    def kept(who) -> tuple[object, dict[str, bool], dict[str, bool]]:
+        """The name under which a search keeps its answers, the answers by batch that it keeps, and those path by path."""
+        with principal.request_scope(who), read.request_snapshot(vault, holder="test"):
+            admission = egress.content_admission(vault, who).admission
+            many = admission.decide_many([stored, alone], True)
+            one = {path: admission.decide(path, True) for path in (stored, alone)}
+            return admission.identity(), *({path: allowed for path, (allowed, keep) in answers.items() if keep}
+                                           for answers in (many, one))
+
+    owner_name, *owner_answers = kept(principal.owner_principal())
+    assert owner_answers == [{stored: True, alone: True}] * 2
+    assert not looked  # The owner gets the file whatever the page says, so nobody asks for the page.
+    guest_name, *guest_answers = kept(guest)
+    assert guest_answers == [{alone: True}] * 2  # The page decides for the guest, so no answer about the file is kept.
+    assert owner_name != guest_name

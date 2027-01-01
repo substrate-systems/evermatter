@@ -659,6 +659,7 @@ def test_inspect_shape_guards_and_store_only_projection(paired, profile):
     if profile == "records":
         assert stored.pop("projection") == {"pending_views": 3, "held_view_corrections": 0}
         assert stored.pop("timeline_indexes") == []  # the store's span indexes; the file path has none
+        assert stored.pop("link") == {"collection": CID}  # a reference resolves only through the store
     else:
         assert set(stored) == set(inspections[0])
     stored["diagnostics"] = []
@@ -811,5 +812,6 @@ def test_records_nonempty_saved_views_match_definitions_and_mode_local_identity(
     for inspection in inspections:
         inspection.pop("projection", None)
         inspection.pop("timeline_indexes", None)
+        inspection.pop("link", None)
         inspection["diagnostics"] = []
     same_wire(*inspections)

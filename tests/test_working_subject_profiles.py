@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from pathlib import Path
 
 import pytest
 import test_domain_profiles
-import yaml
 from test_context_catalogue import _write
 from test_domain_profiles import (
     BOTH_TURN,
@@ -145,9 +145,9 @@ def test_the_working_subject_reads_the_registry_once_and_not_again_while_it_is_u
     _registry(profiles_vault, ATLAS.replace("cooking", "games"))
     key = _key(_clone(tmp_path / "atlas", ATLAS_SSH))
     parsed: list[str] = []
-    real = yaml.safe_load
+    real = project_keys.bounded_yaml.safe_load
     monkeypatch.setattr(
-        yaml, "safe_load",
+        project_keys.bounded_yaml, "safe_load",
         lambda text, *a, **k: (parsed.append(text) if str(text).startswith("projects:") else None, real(text, *a, **k))[1],
     )
 
@@ -857,3 +857,50 @@ def test_a_spent_budget_serves_the_named_repositorys_goals_and_says_what_went_un
     # Only a turn whose profiles went unread tells the agent that topic profiles were cut.
     skipped = (budget.as_ledger_block() or {}).get("skipped") or ()
     assert ("working_set.profiles" in skipped) is bool(turn)
+
+
+@pytest.mark.parametrize(("turn", "focus", "order"), [
+    ("", None, ["profiles", "listing"]),
+    # A focus reaches task pages, so the positions behind it must not wait for the profiles.
+    ("", "The flaky test", ["listing", "profiles"]),
+    (UNRELATED_TURN, None, ["listing", "profiles"]),
+])
+def test_the_start_of_a_session_reads_its_profiles_before_the_listing(
+    profiles_vault, monkeypatch, turn, focus, order,
+) -> None:
+    """A hook's first recall has no words, so nothing in it depends on the turn, and the listing can cost far more."""
+    from evermatter import domain_profiles, skills_context
+
+    ran: list[str] = []
+    read, listing = domain_profiles.read, skills_context.compile_listing
+    monkeypatch.setattr(domain_profiles, "read", lambda *args, **kwargs: (ran.append("profiles"), read(*args, **kwargs))[1])
+    monkeypatch.setattr(
+        skills_context, "compile_listing", lambda *args, **kwargs: (ran.append("listing"), listing(*args, **kwargs))[1],
+    )
+    _registry(profiles_vault, ATLAS)
+
+    packet = _activate(profiles_vault, turn, workspace="ATLAS", conversation={"focus": focus} if focus else None)
+
+    assert ran == order
+    assert list(_served(packet)) == ["cooking"] and packet["skills"]["state"] in ("ready", "empty")
+
+
+def test_a_listing_that_uses_all_the_time_leaves_the_profiles_whole(profiles_vault, monkeypatch) -> None:
+    from evermatter import request_budget, skills_context
+
+    _registry(profiles_vault, ATLAS)
+    whole = _activate(profiles_vault, "", workspace="ATLAS")
+    listing = skills_context.compile_listing
+
+    def slow(*args, **kwargs):
+        built = listing(*args, **kwargs)
+        # Too little for any later stage, and enough for the terminal filter.
+        budget.deadline = time.monotonic() + 0.9
+        return built
+
+    monkeypatch.setattr(skills_context, "compile_listing", slow)
+    with request_budget.bound_to(50) as budget:
+        packet = _activate(profiles_vault, "", workspace="ATLAS")
+
+    assert budget.skipped, "the listing used the time of the stages after it"
+    assert packet["domain_profiles"] == whole["domain_profiles"] and list(_served(packet)) == ["cooking"]

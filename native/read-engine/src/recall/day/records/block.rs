@@ -129,6 +129,11 @@ impl Item {
         }
     }
 
+    /// Whether its rows could not be read this time.
+    pub fn unavailable(&self) -> bool {
+        matches!(self.what, What::Read(Read { found: Found::Nothing(Why::Building), .. }))
+    }
+
     /// The forms from the fullest to the smallest. The last one is a line without rows.
     fn forms(&self) -> Vec<Form> {
         let page = match &self.what {
@@ -461,6 +466,8 @@ mod tests {
             changed: "2030-02-01T00:00:00Z".to_owned(),
             bound: false,
             id: format!("id-{at}"),
+            item: format!("item-{at}"),
+            version: 1,
             values: vec![("note".to_owned(), J::str("a remark ".repeat(12)))],
             dates: Vec::new(),
         };

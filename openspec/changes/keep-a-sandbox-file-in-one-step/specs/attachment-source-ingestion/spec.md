@@ -121,11 +121,11 @@ When a Source-bound ticket's send is held, the server SHALL save the held bytes 
 #### Scenario: A busy intake does not queue the arrival save
 
 - **WHEN** an arrival save meets a busy write intake
-- **THEN** it runs or is refused at once, and never becomes a deferred write
+- **THEN** it runs or is refused at once, and never enters the write intake queue. An admitted session retries a temporary refusal itself
 
 ### Requirement: A committed arrival save answers saved
 
-An arrival save SHALL answer "Saved <title>." with HTTP 201 when it committed, also when its reply was withheld or `commit_answer` reads its refusal as committed; its status SHALL then read `saved` with `receipt: pending` until the receipt is known. A kept refusal that committed nothing SHALL NOT answer saved. An uncertain outcome, or a refusal that `commit_answer` cannot settle, SHALL answer "Whether it was saved is not known yet." with HTTP 202.
+An arrival save SHALL answer "Saved <title>." with HTTP 201 when it committed, also when its reply was withheld or `commit_answer` reads its refusal as committed; its status SHALL then read `saved` with `receipt: pending` until the receipt is known. A kept refusal that committed nothing SHALL NOT answer saved. An outcome still uncertain after checking the claim SHALL answer "Whether it was saved is not known yet." with HTTP 202.
 
 #### Scenario: A committed save whose reply was withheld
 
@@ -161,21 +161,21 @@ When an arrival save finds the file's exact bytes kept by an earlier save, the s
 
 ### Requirement: A failed Source save on arrival keeps the sent bytes redeemable
 
-When a Source-bound save on arrival is refused, the send's reply SHALL carry the refusal with HTTP 202 and the sent bytes SHALL stay redeemable. A refusal whose covered save kept its input SHALL name the kept save's ref and the redeem call; a refusal that kept no input SHALL carry the held `file`, which `save_source` redeems before the hold expires. Its leading sentence SHALL omit the refusal's code, which diagnostics carries with the saving step in `next`.
+When a Source save is refused, the send SHALL answer HTTP 202 and put the code in diagnostics. If an upload session schedules a retry, the reply SHALL give the automatic retry deadline and no manual step. Otherwise the bytes SHALL stay redeemable and diagnostics SHALL name the saving step in `next`.
 
 #### Scenario: The agent can still keep the file
 
-- **WHEN** the save on arrival is refused
+- **WHEN** the save on arrival is refused and no further automatic retry is due
 - **THEN** the send's reply names the refusal and either a kept save's ref and redeem call or the held `file`
 - **AND** redeeming the kept save, or `save_source` with that `file`, stores it
 
 ### Requirement: A refused arrival save says held only while its hold lives
 
-A refused arrival save's reply SHALL say that the file is held, and name the redeem call, only while its hold is still there. With the hold gone, the reply SHALL say that whether the file was saved is not known yet, and name no redeem call.
+When no session takes over and no kept save owns the file, the reply SHALL name the redeem call only while the hold lives. With the hold gone, the reply SHALL say that whether the file was saved is not known yet, and name no redeem call.
 
 #### Scenario: The hold is already spent
 
-- **WHEN** an arrival save that wrote nothing is refused and its hold is gone
+- **WHEN** an arrival save that wrote nothing is refused, its hold is gone and neither a session nor a kept save owns it
 - **THEN** the reply says whether it was saved is not known yet, with HTTP 202 and no redeem call
 
 ### Requirement: A save-bound reply's status is readable
@@ -185,8 +185,8 @@ The reply to an `upload` call SHALL carry a `status` name that cannot redeem the
 #### Scenario: The send's outcome is readable after a break
 
 - **WHEN** a save-bound ticket is sent and its reply is lost
-- **THEN** `uploads.status` reports the save's outcome, or `unknown` when it cannot be proven
-- **AND** its `outcome` sentence says "Kept as <title>.", "Not kept:" with the reason, or "Not known yet:" with what to do
+- **THEN** `uploads.status` reports the save's outcome, `waiting` with the retry deadline, or `unknown` when the outcome cannot be proven
+- **AND** its `outcome` sentence names the saved file, the reason for refusal, the automatic retry deadline or what to do while the result is unknown
 
 #### Scenario: Another session learns nothing
 
@@ -195,7 +195,7 @@ The reply to an `upload` call SHALL carry a `status` name that cannot redeem the
 
 ### Requirement: The status settles a withheld arrival save without writing
 
-Once an arrival save has ended without a readable outcome, `uploads.status` SHALL read the save's stored result by its key and write nothing. A committed result, or one that found the file already saved, SHALL read `saved` with its receipt. A save proven not committed SHALL read `held` with the redeem call while the hold lives. Every other case SHALL read `unknown`, never `failed`; one that cannot change SHALL name a new save of the same file. The status record SHALL not outlive the key.
+After an uncertain save, `uploads.status` SHALL read the session or check replay without writing. A commit or reuse reads `saved` with its receipt. A proven refusal with a live released hold reads `held` with redemption. Otherwise it reads `unknown`, never `failed`. A waiting session SHALL offer rechecking and cancellation. When an uncertain session ends, the status SHALL tell the sender to look for the file before sending again.
 
 #### Scenario: The receipt arrives after a withheld reply
 
@@ -204,12 +204,12 @@ Once an arrival save has ended without a readable outcome, `uploads.status` SHAL
 
 #### Scenario: Nothing committed and the hold lives
 
-- **WHEN** the arrival save's outcome was uncertain and nothing committed
+- **WHEN** the arrival save's outcome was uncertain, nothing committed and no automatic session holds the file
 - **THEN** `uploads.status` reads `held` with the `save_source` redeem call, never `failed`
 
 #### Scenario: An unknown that cannot change
 
-- **WHEN** the arrival save has ended, its replay cannot tell whether it committed, and nothing holds the file
+- **WHEN** the arrival save has ended outside an automatic session, its replay cannot tell whether it committed, and nothing holds the file
 - **THEN** `uploads.status` reads `unknown` and names a new save of the same file, never a later read
 - **AND** that save answers "Already saved as <title>" when this upload kept the file and the earlier save can be read
 - **AND** when the earlier save cannot be read, the status text SHALL NOT promise that no second copy is kept

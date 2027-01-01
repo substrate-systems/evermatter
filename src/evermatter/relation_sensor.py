@@ -22,7 +22,6 @@ import hashlib
 import json
 import logging
 import sqlite3
-import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,15 +29,17 @@ from typing import Any
 
 import yaml
 
-from . import epistemic_graph as epistemic_graph_module
 from . import (
+    bounded_yaml,
     markdown_regions,
     relation_queue,
     relation_registry,
     sensed_model,
     sensing,
     sensing_llm,
+    unicode_forms,
 )
+from . import epistemic_graph as epistemic_graph_module
 from . import vault as vault_module
 from .markdown_relations import (
     bullet_marker_length,
@@ -78,8 +79,8 @@ def _structural_frontmatter(metadata: str | None) -> dict[str, Any]:
             epistemic_graph_module.STRUCTURAL_METADATA
         ) or {}
         raw = structural.get("frontmatter_yaml")
-        loaded = yaml.safe_load(str(raw)) if raw else {}
-    except (ValueError, TypeError):
+        loaded = bounded_yaml.load_own(str(raw), yaml.SafeLoader) if raw else {}
+    except (ValueError, TypeError, yaml.YAMLError):
         return {}
     return loaded if isinstance(loaded, dict) else {}
 
@@ -148,7 +149,7 @@ def _body_lines(vault_root: Path, page: _GraphPage) -> list[str] | None:
     if raw is None:
         return None
     _frontmatter, body, _span = vault_module.parse_frontmatter(raw)
-    return unicodedata.normalize("NFC", str(body)).splitlines()
+    return unicode_forms.normalize("NFC", str(body)).splitlines()
 
 
 def excerpt(vault_root: Path, page: _GraphPage, registry: relation_registry.RelationRegistry,

@@ -14,7 +14,7 @@ not.
   word boundary, followed by a trailing ellipsis marker when it was cut.
 - A compact page hit has no `excerpt` field when the hit has no excerpt.
 - The release plane applies to the compact excerpt exactly as it applies to the full excerpt. The cut happens
-  after every release strip, so the compact excerpt, without its marker, is a prefix of the whitespace-collapsed
+  after every release strip, so the compact excerpt, without its marker, is a prefix (for the unrestricted owner, possibly a link trim of one) of the whitespace-collapsed
   excerpt that full mode releases for the same hit.
 - Under a release strip, a hit carries no `excerpt`, whether or not a length cut shortened it. One step in
   `strip_provenance` drops the field from every carrier (page, unit and matched-unit excerpts), in compact and in

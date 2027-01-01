@@ -17,7 +17,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -201,15 +201,21 @@ class ReadEngineSupervisor:
         """Keep one engine running until cancelled."""
         backoff = self.backoff_first
         while True:
-            binary = self._binary()
-            if binary is None:
-                # The serving release has no engine. The next one may, or this one's is fetched later.
-                self.state, self.reason = "absent", self._absence()
-                await asyncio.sleep(self.probe_seconds)
-                continue
-            self.state, self.reason = ("starting" if self.restarts == 0 else "restarting"), None
             started = self.clock()
-            outcome = await self._run_once(binary)
+            try:
+                binary = self._binary()
+                if binary is None:
+                    # The serving release has no engine. The next one may, or this one's is fetched later.
+                    self.state, self.reason = "absent", self._absence()
+                    await asyncio.sleep(self.probe_seconds)
+                    continue
+                self.state, self.reason = ("starting" if self.restarts == 0 else "restarting"), None
+                outcome = await self._run_once(binary)
+            except Exception as error:  # noqa: BLE001 - whatever failed here, the next engine is still started
+                log.warning("the supervision of the read %s failed", self.NAME, exc_info=True)
+                outcome = "supervision_failed"
+                self.last_exit = {"reason": outcome, "error": type(error).__name__, "returncode": None}
+                self.engine = self.rss_bytes = None
             healthy_for = self.clock() - started
             if outcome == "release_changed":
                 continue
@@ -261,7 +267,15 @@ class ReadEngineSupervisor:
                     pass
 
             # One thread blocks in waitid for the engine's life, as asyncio's own child watcher does without pidfd.
-            threading.Thread(target=reap, name=f"read-{self.NAME}-reaper", daemon=True).start()
+            try:
+                threading.Thread(target=reap, name=f"read-{self.NAME}-reaper", daemon=True).start()
+            except RuntimeError:  # no thread is left, and nobody else would ever end this engine
+                process.kill()
+                process.stdin.close()
+                # A killed process ends at once, unless the system holds it in a call. The loop waits no longer for that.
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=STOP_SECONDS)
+                raise
             self.process, self._exited = process, exited
         return exited
 

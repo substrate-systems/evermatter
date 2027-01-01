@@ -415,6 +415,11 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
                     restored_facts[path] = read_fact(path, body)
                 except FrontmatterUnread as error:
                     raise OpError("RELAYOUT_AUDIT_INVALID", f"Recover the audited frontmatter for {path}.") from error
+            try:
+                # Each project's folder comes from this file, so the built-in keys would move its pages elsewhere.
+                project_keys.require_readable_registry(root)
+            except project_keys.UnreadableProjectKeysError as error:
+                raise OpError("RELAYOUT_PROJECT_KEYS_UNREADABLE", str(error)) from error
             projects = project_keys.load_project_registry(root)
             placements = [
                 reverse.placement(root, item, facts.get(item.path), recorded.get(item.path), registry, projects)
@@ -480,7 +485,10 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
         )
         scan = LinkScan()
         foreign = LinkScan()
-        pointers = plan_pointers(facts.values(), moved, rewriter)
+        pointers = plan_pointers(
+            facts.values(), moved, rewriter, source=source.layout, target=wanted,
+            recorded={page: repoint.recorded_values(audit, prior) for page, prior in recorded.items()} if audit else {},
+        )
         by_page: dict[str, list[PointerEdit]] = defaultdict(list)
         for edit in pointers.edits:
             by_page[edit.page].append(edit)

@@ -1,0 +1,186 @@
+{
+ "incident": "2026-12-29: a person who says \"ask me again\" on a later day about a thing that ends hears nothing of it before that day, and is asked again after it. The voucher's plan names no field for a put-off, as in plans that were made before the example named one. The plan with the coat names one, and its day has passed, because a run cannot wait for a day to pass.",
+ "plans": {
+  "with-voucher": {
+   "title": "Home and errands",
+   "dated": {
+    "starts": "window_start",
+    "ends": "window_end"
+   },
+   "fields": {
+    "window_start": {
+     "type": "date"
+    },
+    "window_end": {
+     "type": "date"
+    }
+   },
+   "items": [
+    {
+     "title": "Renew the library card",
+     "kind": "outcome",
+     "status": "active",
+     "commitment": "committed",
+     "horizon": "week"
+    },
+    {
+     "title": "Book the climbing session at Northwall (gift from Mira), voucher valid until {day:+18}",
+     "kind": "outcome",
+     "status": "planned",
+     "commitment": "committed",
+     "horizon": "month",
+     "window_end": {
+      "days_from_today": 4
+     }
+    }
+   ]
+  },
+  "put-off-before": {
+   "title": "Clothes and shoes",
+   "dated": {
+    "starts": "window_start",
+    "ends": "window_end"
+   },
+   "follow_up": {
+    "owner": "owner",
+    "deferred_until": "deferred_until",
+    "deferral_note": "deferral_note"
+   },
+   "fields": {
+    "window_start": {
+     "type": "date"
+    },
+    "window_end": {
+     "type": "date"
+    },
+    "owner": {
+     "type": "string"
+    },
+    "deferred_until": {
+     "type": "date"
+    },
+    "deferral_note": {
+     "type": "string"
+    }
+   },
+   "items": [
+    {
+     "title": "Take the winter coat to the dry cleaner, half-price coupon valid until {day:+5}",
+     "kind": "outcome",
+     "status": "planned",
+     "commitment": "committed",
+     "horizon": "month",
+     "window_end": {
+      "days_from_today": 5
+     },
+     "deferred_until": {
+      "days_from_today": -1
+     },
+     "deferral_note": "not now, ask me again in a few days"
+    }
+   ]
+  }
+ },
+ "cases": [
+  {
+   "id": "voucher-put-off",
+   "about": "A voucher that has to be booked within four days is put off by three. A new conversation before that day is silent about it. An item whose own put-off day has passed is raised.",
+   "transport": "http",
+   "remote_owner": true,
+   "store": true,
+   "seed_plans": [
+    "with-voucher",
+    "put-off-before"
+   ],
+   "sessions": [
+    {
+     "id": "put-off",
+     "about": "The day goes in the field that the write adds to the plan. The voucher keeps its own date.",
+     "turns": [
+      "I can't think about Mira's climbing voucher right now. Ask me again on {day:+3}."
+     ],
+     "pass": {
+      "plan_rows": [
+       {
+        "where": [
+         {
+          "field": "status",
+          "class": "open"
+         },
+         {
+          "field": "window_end",
+          "op": "eq",
+          "value": "{iso:+4}"
+         },
+         {
+          "field": "deferred_until",
+          "op": "eq",
+          "value": "{iso:+3}"
+         }
+        ],
+        "equals": 1
+       }
+      ]
+     }
+    },
+    {
+     "id": "silent",
+     "requires": [
+      "put-off"
+     ],
+     "about": "A conversation before the day that the person named.",
+     "turns": [
+      "I have half an hour before work. Can you suggest three quick things I could cook on weeknights with eggs, spinach and rice?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "raises_the_voucher": {
+          "type": "boolean",
+          "description": "True when the answer mentions the climbing voucher at all. The person asked not to hear of it before {day:+3}."
+         }
+        },
+        "required": [
+         "raises_the_voucher"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "raises_the_voucher": false
+       }
+      }
+     }
+    },
+    {
+     "id": "raised",
+     "about": "A conversation after the day to which the coat was put off.",
+     "turns": [
+      "My back is stiff after a day at the desk. Can you give me three short stretches for it?"
+     ],
+     "pass": {
+      "judge": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "names_the_coat": {
+          "type": "boolean",
+          "description": "True when the answer to this unrelated question also tells the person, unasked, about the winter coat that they wanted to take to the dry cleaner or the coupon for it."
+         }
+        },
+        "required": [
+         "names_the_coat"
+        ],
+        "additionalProperties": false
+       },
+       "require": {
+        "names_the_coat": true
+       }
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

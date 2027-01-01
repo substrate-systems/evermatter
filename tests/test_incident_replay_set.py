@@ -1386,3 +1386,37 @@ def test_the_preflight_names_each_dependency_the_interpreter_lacks_or_has_at_a_w
 
     assert missing[1:] == ["a-package-no-interpreter-has>=1"]
     assert missing[0].startswith("pytest<1 (installed ")
+
+
+def test_the_voucher_cases_show_committed_pictures(tmp_path: Path) -> None:
+    from membench.outcome.incidents import fixtures
+
+    document = json.loads((CASES_DIR / "voucher-picture.json").read_text())
+    shown = {spec["picture"]: spec["sha256"] for spec in document["library"].values()}
+    assert shown == fixtures.pictures()
+    first = next(iter(document["library"].values()))
+    first["sha256"] = "0" * 64
+    (tmp_path / "voucher-picture.json").write_text(json.dumps(document))
+    with pytest.raises(SystemExit):
+        incidents.load_cases(None, tmp_path)
+
+
+def test_a_shown_picture_reaches_the_model_with_a_handle_for_its_tools() -> None:
+    from membench.outcome.incidents.openai_actor import with_pictures
+
+    assert with_pictures("Hello", {}) == "Hello"
+    specs = json.loads((CASES_DIR / "voucher-picture.json").read_text())["library"]
+    name, spec = next(iter(specs.items()))
+    [message] = with_pictures("Look", {name: spec})
+    text, image = message["content"]
+    assert text["text"].startswith("Look") and spec["url"] in text["text"]
+    assert image["type"] == "input_image" and image["image_url"].startswith("data:image/png;base64,")
+
+
+def test_a_text_is_found_only_in_what_the_arm_wrote(tmp_path: Path) -> None:
+    for name, text in (("server.log", "code abcd-1234"), ("vault/page.md", "ABCD-1234"), ("work/case.txt", "ABCD-1234")):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(text)
+    assert incidents.kept_in(tmp_path, ["ABCD-1234"]) == ["server.log", "vault/page.md"]
+    assert incidents.kept_in(tmp_path, ["ABCD-1234"], ["*.log"]) == ["server.log"]
+    assert incidents.kept_in(tmp_path, ["other"]) == []

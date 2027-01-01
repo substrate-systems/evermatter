@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from collections.abc import Container, Iterator, Mapping
 from dataclasses import dataclass
 from itertools import islice
@@ -150,6 +151,8 @@ class Reader:
         return sorted(stored.values(), key=lambda entry: entry.name)
 
     def _stored_entries(self, rel: str, limit: int | None) -> dict[str, Entry]:
+        from ..query_engine import packed
+
         prefix = f"{rel}/" if rel else ""
         # Each recursive step seeks past the previous child's subtree through the primary key.
         # LIMIT bounds the names visited, even when one child contains the whole vault.
@@ -158,20 +161,20 @@ class Reader:
         # path; joined the other way, the read scans the metadata of every page in the vault.
         sql = """
             WITH RECURSIVE children(path, tail) AS (
-                SELECT path, substr(path, :start) FROM (
+                SELECT path, substr(path, ?1) FROM (
                     SELECT path FROM {pages}
-                    WHERE path >= :prefix AND path < :upper ORDER BY path LIMIT 1
+                    WHERE path >= ?2 AND path < ?3 ORDER BY path LIMIT 1
                 )
                 UNION ALL
-                SELECT p.path, substr(p.path, :start) FROM children
+                SELECT p.path, substr(p.path, ?1) FROM children
                 JOIN {pages} AS p ON p.path = (
                     SELECT min(path) FROM {pages}
                     WHERE path >= CASE WHEN instr(children.tail, '/') > 0
-                        THEN :prefix || substr(children.tail, 1, instr(children.tail, '/') - 1) || '0'
+                        THEN ?2 || substr(children.tail, 1, instr(children.tail, '/') - 1) || '0'
                         ELSE children.path || char(0) END
-                    AND path < :upper
+                    AND path < ?3
                 )
-                LIMIT :limit
+                LIMIT ?4
             )
             SELECT children.tail, p.path, p.revision, p.sha256, p.size, p.mtime_ns, p.frontmatter_json
             FROM children CROSS JOIN {meta} AS p ON p.path = children.path
@@ -181,12 +184,19 @@ class Reader:
             # Every caller decides over every page (D9): the census and the case-folded path resolution need them
             # all, and overview filters each page through its release walk filter before it counts.
             conn = view.connection
-            for tail, *row in conn.execute(sql.format(
+            sql = sql.format(
                 pages=trusted_views.source(conn, "store_pages"), meta=trusted_views.source(conn, "store_pages_meta"),
-            ), {
-                "start": len(prefix) + 1, "prefix": prefix,
-                "upper": prefix + read.AFTER, "limit": -1 if limit is None else limit,
-            }):
+            )
+            bounds = (len(prefix) + 1, prefix, prefix + read.AFTER, -1 if limit is None else limit)
+            # All children in one step: at every row Python gives up the interpreter lock, and beside a busy
+            # thread it waits for it once a child.
+            try:
+                rows = packed.rows(conn, sql, bounds, 7, plain_prefix=7)
+            except sqlite3.Error as error:
+                if not packed.too_big(error):
+                    raise
+                rows = conn.execute(sql, bounds).fetchall()
+            for tail, *row in rows:
                 name, slash, _rest = tail.partition("/")
                 found[name] = Entry(
                     self.root / prefix / name, bool(slash),

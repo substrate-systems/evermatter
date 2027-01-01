@@ -1,0 +1,80 @@
+# Compares the supplier's published description with the reviewed file of public page reads, and proposes the
+# difference. A new or dearer read comes out closed, so merging the proposal unread opens nothing.
+name: public page reads
+
+on:
+  schedule:
+    - cron: '20 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-page-reads
+  cancel-in-progress: false
+
+env:
+  FILE: src/evermatter/vocabulary/packs/core/public-page-reads.yaml
+  BRANCH: automation/public-page-reads
+
+jobs:
+  propose:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The key of the App is a secret of this environment, which admits only main.
+    environment: release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+      - name: Compare the file with the published description
+        id: compare
+        run: |
+          python3 -m pip install --disable-pip-version-check "pyyaml==$(python3 -c "import tomllib; print(next(p['version'] for p in tomllib.load(open('uv.lock', 'rb'))['package'] if p['name'] == 'pyyaml'))")"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 --max-time 60 \
+            --output "$RUNNER_TEMP/description.json" https://docs.scrapecreators.com/openapi.json
+          python3 scripts/public_page_reads.py "$RUNNER_TEMP/description.json" --summary "$RUNNER_TEMP/summary.md"
+          if git diff --quiet -- "$FILE"; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      # The token exists only after the description was read, and only when there is something to propose.
+      - name: Mint the App token
+        if: steps.compare.outputs.changed == 'true'
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.RELEASE_PLEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Open a pull request unless one is open
+        if: steps.compare.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          if [ "$(gh pr list --head "$BRANCH" --state open --json number --jq length)" != 0 ]; then
+            echo "::notice::A proposal is open already. The next run after it is merged or closed proposes the rest."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch --create "$BRANCH"
+          git commit --message 'chore(page-reads): follow the published description' -- "$FILE"
+          gh auth setup-git
+          git push --force origin "$BRANCH"
+          {
+            echo 'The published description of the page reads changed. Review each line, and open a read by hand in the file. Do not merge while a read or an option that was open stands closed here without a reason: people would lose it.'
+            echo
+            # The names come from the published description, and an "@name" would notify that person.
+            sed 's/@/(at)/g' "$RUNNER_TEMP/summary.md"
+            echo
+            echo 'User note: none'
+          } > "$RUNNER_TEMP/body.md"
+          gh pr create --base main --head "$BRANCH" --title 'chore(page-reads): follow the published description' --body-file "$RUNNER_TEMP/body.md"

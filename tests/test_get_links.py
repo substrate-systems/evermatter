@@ -92,7 +92,10 @@ def test_inbound_links_populated(vault, monkeypatch: pytest.MonkeyPatch) -> None
         headers={"Authorization": "Bearer sekret"},
     )
     assert r.status_code == 200, r.text
-    inbound = r.json()["data"]["links"]["inbound"]
+    data = r.json()["data"]
+    assert "stored_links" not in data and "stored_links_unchecked" not in data
+    assert set(data["links"]) == {"inbound", "outbound"}
+    inbound = data["links"]["inbound"]
     assert any("link-source" in m["path"] for m in inbound), inbound
 
 

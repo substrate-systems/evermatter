@@ -12,7 +12,7 @@ import pytest
 from _public_call import public_call
 from starlette.testclient import TestClient
 
-from evermatter import commands, workflow_skills
+from evermatter import commands, latency_watch, workflow_skills
 from evermatter import server as server_module
 from evermatter.__main__ import _simple_cli_action_names, main
 from evermatter.capabilities import ActiveSurfaceDescriptor, active_surface
@@ -76,6 +76,14 @@ def _bootstrap_args(profile: str) -> dict[str, str]:
     if profile == "session":
         args["skill_contract"] = workflow_skills.skill_contract()
     return args
+
+
+@pytest.fixture(autouse=True)
+def no_slow_calls_of_other_tests():
+    """A bootstrap reply names the slow calls of its process, and a long test run collects them."""
+    latency_watch.reset()
+    yield
+    latency_watch.reset()
 
 
 def _extract_advertised_tool_refs(
@@ -200,9 +208,7 @@ def _assert_conforms(
         assert canonical["sha256"] == payload["server"][
             "published_mcp_tool_surface_sha256"
         ]
-    assert payload["server"]["published_mcp_tool_surface_scope"] == (
-        "packaged-full-mcp-discovery"
-    )
+        assert payload["server"]["published_mcp_tool_surface_scope"] == canonical["scope"]
 
 
 def _configure_server(

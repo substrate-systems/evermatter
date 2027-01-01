@@ -104,7 +104,7 @@ def add(store, label, person_ref, amount, status, day, note, who=None):
 def build(store, monkeypatch, layout="sqlite", rows=ROWS, subject=SUBJECT, ready=True, fields=FIELDS):
     # A slow machine must not lose the block. A test that gives the request a budget keeps the product's bound.
     bound = records_digest._window
-    monkeypatch.setattr(records_digest, "_window", lambda settings: 60.0 if request_budget.current() is None else bound(settings))
+    monkeypatch.setattr(records_digest, "_window", lambda settings, *own: 60.0 if request_budget.current() is None else bound(settings, *own))
     monkeypatch.setattr(connection, "store_path", lambda root: store.handle.path)
     monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     _seed_structure(store.root)
@@ -571,7 +571,7 @@ def test_a_row_the_caller_may_not_read_leaves_no_trace_in_the_sums(world):
 
 def test_a_newest_row_shows_a_hidden_path_as_a_query_of_it_does(world, monkeypatch):
     """The path starts at a folder that shows the caller nothing, and only a withheld page or none has it."""
-    monkeypatch.setattr(records_digest, "_window", lambda settings: 60.0)  # A slow machine must not lose the block.
+    monkeypatch.setattr(records_digest, "_window", lambda settings, *_: 60.0)  # A slow machine must not lose the block.
     add(world, "r9", MARA_REF, 5, "settled", "2026-11-30", "Private/closed/plan.md")
     write_scope(world.root, paths="**/closed/**")
     write_rule(world.root, ceiling=0)

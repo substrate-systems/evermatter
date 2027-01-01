@@ -208,8 +208,8 @@ def prepare_collections_migration(vault_root: Path, *, deadline: float | None = 
                 "standby collections pre-import: verdict=%s staging=%s",
                 report.get("verdict"), report.get("staging"),
             )
-    except Exception:  # noqa: BLE001 - a standby warm must never die loudly
-        log.warning("standby collections pre-import failed", exc_info=True)
+    except Exception as error:  # noqa: BLE001 - a standby warm must never die loudly
+        log.warning("standby collections pre-import failed (%s)", type(error).__name__)
     finally:
         with _lock:
             _collections_settled = True

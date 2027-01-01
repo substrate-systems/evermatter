@@ -240,7 +240,7 @@ def run_import(
                 _prove_manifest(vault_root, receipt["manifest"])
             return receipt["result"]
         if request.kind == "restore":
-            _require_replaceable(vault_root)
+            _require_replaceable(vault_root, request.import_id)
         identity = vault_root.parent / _IMPORT_KEYS / request.import_id / _IDENTITY_NAME
         inherit = ()
         if protected_recipient is not None:
@@ -394,11 +394,22 @@ def run_import(
             shutil.rmtree(staging, ignore_errors=True)
 
 
-def _require_replaceable(vault_root: Path) -> None:
-    """Refuse a whole-vault import on a store-mode cell before any byte is fetched: it would put the cell on files."""
-    from .vault_store import mode
+def _prior_root(vault_root: Path, import_id: str) -> Path:
+    return vault_root.parent / f".restore-prior-{import_id}"
 
-    if mode.store_mode_active(vault_root):
+
+def _require_replaceable(vault_root: Path, import_id: str) -> None:
+    """Refuse a whole-vault import on a store-mode cell before any byte is fetched: it would put the cell on files.
+
+    A replay of an import that already moved the old vault aside must finish: until it does, the missing vault reads
+    as a lost one. A vault that is there again was restored since, and is judged like any other.
+    """
+    from . import cell_store
+    from .vault import _is_vault
+
+    if (_prior_root(vault_root, import_id) / "vault").exists() and not _is_vault(vault_root):
+        return
+    if cell_store.holds_created_store(vault_root):
         refused = ArchiveRefused("IMPORT_REPLACES_STORE_VAULT", "store_vault")
         refused.member = _REPLACES_STORE_VAULT
         raise refused
@@ -420,7 +431,7 @@ def _restore(vault_root: Path, staging: Path, request: CloudImportRequest) -> No
 
     # Before any destination rename: an unproven store claim leaves the destination as it was.
     admitted = import_release.admit(staging)
-    prior = vault_root.parent / f".restore-prior-{request.import_id}"
+    prior = _prior_root(vault_root, request.import_id)
     _ensure_private_directory(prior)
     marker = prior / "request.json"
     if marker.exists():

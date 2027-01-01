@@ -18,7 +18,7 @@ Load target: 20,000 pages (`make-vault-store-canonical`) and 100,000 visual rows
 
 ## Scope
 
-This change covers store mode only. `make-vault-store-canonical` D15 makes store mode the default and then the only canonical mode. In store mode the audit trail names every changed page, so the projection follows changes without its own invalidation paths. In file mode no trail exists: a projection there would need a withdraw at each start, a reconcile path for lost watcher events, and rebuilds that race companion writes. A vault in file mode keeps today's owner census and `OffloadBatch` until file mode stops being a canonical mode. **Known limit:** in file mode, offload still holds the boundary for the census walk. This change does not fix it.
+This change covers store mode only, except D9, which covers both modes. `make-vault-store-canonical` D15 makes store mode the default and then the only canonical mode. In store mode the audit trail names every changed page, so the projection follows changes without its own invalidation paths. In file mode no trail exists: a projection there would need a withdraw at each start, a reconcile path for lost watcher events, and rebuilds that race companion writes. A vault in file mode keeps today's owner census and `OffloadBatch` until file mode stops being a canonical mode. **Known limit:** in file mode, offload still holds the boundary for the census walk. This change does not fix it.
 
 Store mode is opt-in until `make-vault-store-canonical` D15 step 1 makes it the default. Until then this change serves the vaults that opted in; after it, every vault.
 
@@ -36,8 +36,8 @@ Offload chooses its path by the store mode that it reads before admission. A mod
 
 - The allowance's rules, the refusal codes and the status fields stay as they are.
 - A vault with no allowance keeps the path that `#3382` gave it.
-- File mode keeps its census. One shared change reaches it: an upload ticket that the before-body check refuses stays usable (D5).
-- Eviction's use of the projection does not change, apart from the shared changes in D3, D4, D6, D7 and D8. D8 also fixes an existing stall of eviction in store mode.
+- File mode keeps its census. Two shared changes reach it: D9, and an upload ticket that the before-body check refuses stays usable (D5).
+- Eviction's use of the projection does not change, apart from the shared changes in D3, D4, D6, D7, D8 and D9. D8 also fixes an existing stall of eviction in store mode.
 - Other long holds of the vault boundary, such as capture commits, belong to write-admission work outside this change. Task 4.2's check of the installed service covers media holds only.
 
 ## Decisions
@@ -111,7 +111,7 @@ Under a hold, offload walks no notes for the allowance, and it corrects the tota
 
 - **counted:** every confirmed displaced reference, also when `_fill_displaced` keeps a binding row for its original; and a reference that the rule counts on a page whose binding `from_page` does not derive.
 - **unknown:** every failure that the rule can tie to one page:
-  - a page that does not parse;
+  - a page that does not parse, unless it can name no original (D9);
   - a stored reference that is malformed (`media_allowance.py:240-241`);
   - a reference in the selected store with no valid binding (`media_allowance.py:246-247`);
   - a displaced reference that the ledger does not confirm;
@@ -121,9 +121,9 @@ A page whose canonical binding row holds the counted reference gets no side row.
 
 **An unknown row does not stop publication.** The rebuild goes on past the page, records the row and publishes. The allowance then reads the total as unknown and names up to five such pages (D5). A governed fix of the page replaces its row through the delta, with no rebuild.
 
-**The eviction flag.** An unknown row carries a flag that is set exactly when today's rebuild raises on its page:
+**The eviction flag.** An unknown row carries a flag that is set exactly when the file-mode rebuild raises on its page:
 
-- `from_page` raises (`media_bindings.py:289-316`): a page that does not parse, an incomplete identity, an unsafe path, a placement that cannot be resolved (`trash_metadata.py:446-480`), or an incomplete recovery reference on a bound page;
+- `from_page` raises (`media_bindings.py:289-316`): a page that does not parse and may name an original (D9), an incomplete identity, an unsafe path, a placement that cannot be resolved (`trash_metadata.py:446-480`), or an incomplete recovery reference on a bound page;
 - `_confirm_displaced` raises on a displaced reference that the media ledger does not record (`media_bindings.py:864-865`);
 - `_retire_census` raises on a Trash retirement whose witness no longer holds (`media_bindings.py:879-916`);
 - the rebuild raises on an extant companion that lost its binding (`media_bindings.py:811-824`), or on two companions that bind one original (`media_bindings.py:834-835`).
@@ -135,7 +135,7 @@ The flag covers only these deterministic faults, which raise `ValueError` or `Un
 - in store mode, a disagreement between the snapshot's record of a placement and its bytes on disk (below);
 - a Trash placement that changed during the read. `PlacementCensus.require_current` raises it as a `ValueError` today (`trash_metadata.py:482-487`, called from `media_bindings.py:306-307`). The code raises it as a distinct type, `PlacementChanged`, a subclass of `ValueError` so that today's handlers still catch it, and the classifier tests that type before the `ValueError` class. No rule matches message text.
 
-A `RecursionError` from the page's own front matter is the exception: the same bytes fail on every read, so the classifier gives the page a flagged unknown row, as it does a page that does not parse. The save path accepts mappings nested deeper than the custody parser can read, so this case is reachable.
+A `RecursionError` from the page's own front matter is the exception: the same bytes fail on every read, so the classifier gives the page the same answer as a page that does not parse. The save path accepts mappings nested deeper than the custody parser can read, so this case is reachable.
 
 The code raises the store-mode disagreement as `PlacementChanged` too, with the placement's path. These classes live in one tuple that the classifier, the rebuild, `_policy_ready` and upload admission (D5) import. `_policy_ready` catches that tuple plus `ValueError`, for a malformed configuration, as it does today (`media_bindings.py:994`). `reserved_paths.ReservedPathLeafError` and `held_fs.HeldFsError` derive from `Exception` (`reserved_paths.py:318`, `held_fs.py:37`), so a caller that catches only `OSError` and `ValueError` would miss them.
 
@@ -158,7 +158,7 @@ In `require_current`'s reopen of a placement (`trash_metadata.py:484`), `MISSING
 
 `from_page` returns None for an unbound page, also when its reference is malformed (`media_bindings.py:291-294`), so such a page's row has no flag. Nor does a row of a page that the store does not own. `current()`, which eviction and the retained-store drain call, is false while a flagged row exists, so they stop where they stop today. When the drain census stops there (`media_store.py:4786`), it names up to five flagged pages, as it names blockers after a failed rebuild (`media_store.py:4766-4781`).
 
-**Rebuild and deltas.** A rebuild fills the side table. A delta replaces the side rows of each page that it writes or deletes. It touches no other page's row, except for two companions that bind one original (below). A delta that reads a displaced page withdraws the projection until a rebuild, through D7. **Known limit:** each later write to a displaced companion, such as an extraction or governance rewrite, withdraws it again, and each rebuild walks every store page; meanwhile offload waits and uploads admit as unknown. Displaced companions arise only when a Trash or recovery move leaves a reference whose original moved, so this change keeps the simple withdraw and leaves confirming such a page from the media ledger in the follow, as the sweep's check of pages the store does not own already does, to a follow-up. A delta that reads a page with a deterministic fault, such as one that does not parse, deletes that page's binding rows and writes its unknown row with the eviction flag set, with no withdraw. Each delta and rebuild writes the generation that the side table matches. The allowance reads the projection as current only when that generation equals the checkpoint's.
+**Rebuild and deltas.** A rebuild fills the side table. A delta replaces the side rows of each page that it writes or deletes. It touches no other page's row, except for two companions that bind one original (below). A delta that reads a displaced page withdraws the projection until a rebuild, through D7. **Known limit:** each later write to a displaced companion, such as an extraction or governance rewrite, withdraws it again, and each rebuild walks every store page; meanwhile offload waits and uploads admit as unknown. Displaced companions arise only when a Trash or recovery move leaves a reference whose original moved, so this change keeps the simple withdraw and leaves confirming such a page from the media ledger in the follow, as the sweep's check of pages the store does not own already does, to a follow-up. A delta that reads a page with a deterministic fault, such as one that binds an original and does not parse, deletes that page's binding rows and writes its unknown row with the eviction flag set, with no withdraw. Each delta and rebuild writes the generation that the side table matches. The allowance reads the projection as current only when that generation equals the checkpoint's.
 
 **Pages the census skips.** The census walk skips reserved families and linked files (`reserved_paths.py:3161-3168`). The store owns some reserved families as pages (`vault_store/ownership.py:57`, `:72`), so the rebuild and the deltas skip every page in a reserved family, as the census does.
 
@@ -285,7 +285,7 @@ The storage design uses [SQLite ALTER TABLE](https://sqlite.org/lang_altertable.
 `repair_paths` (`media_bindings.py:725`) catches the errors that its own derivation raises and returns, instead of raising out of the custody seam:
 
 - **A displaced page:** the trail cannot express the change as binding rows, so the seam withdraws the projection. The rebuild that follows records the page (D3).
-- **A page with a deterministic fault (D3), such as one that does not parse:** the delta deletes the page's binding rows and writes its unknown row with the eviction flag set. The seam withdraws nothing.
+- **A page with a deterministic fault (D3), such as one that binds an original and does not parse:** the delta deletes the page's binding rows and writes its unknown row with the eviction flag set. The seam withdraws nothing.
 - **A race or a transient read failure, of the classes that D3 lists, such as a Trash placement that changed or a store read error:** the seam withdraws nothing and records only a follow's stall count (D4). The projection lags and is not current, and the next follow replays the rows (D2, D4).
 
 Today such an error leaves the custody seam, and a seam that raises makes `apply_receipt_paths` invalidate the scope of every seam (`freshness.py:2497-2523`).
@@ -348,6 +348,30 @@ The follow coalesces the changed filings' logical cache keys and their physical 
 Within one store database, the audit position never repeats. `seq` is `AUTOINCREMENT`, triggers refuse to update or delete an audit row, and vault rollback keeps the trail. A database restore can reuse the old position and even produce the same last audit row after a divergent write. A replacement file installed with the service stopped changes its file identity, which requires a rebuild. A restore into the existing file, such as through SQLite's backup API, is caught by the audit row at the recorded position: an older copy either ends before that position, and the follow withdraws, or holds another row there once later commits pass it. The projection reads canonical page paths and bodies and uses the derived ledger for its prior receipts. Task 3.7 proves the SQLite backup case. **Known limit:** a restore into the existing file that reproduces the recorded audit row exactly, its time included, is not detected. This change adds no mechanism for it.
 
 **Existing behaviour that this fixes.** Pooled eviction and the retained-store drain call the same `current()`. In store mode, after each save's derivation, eviction keeps every candidate (`media_store.py:3969`) and does not retire a shared cache proof (`media_store.py:3693`). The drain census refuses (`media_store.py:4786`, `:4803`). This lasts until `recover` rebuilds the whole projection (`media_bindings.py:937-942`), which runs only when an offload scan or a protection pass calls it, and the next save starts it again. Task 3.12 reproduced the stall on the code before this change. The store revision advanced during derivation and the audit position held. The changed code evicted the original without another rebuild.
+
+### D9. A broken page that can name no original is left out, and a count that keeps failing raises an alert
+
+Before this decision, one page whose front matter did not parse made the total unknown and stopped eviction, even a deleted note in Trash that never had an original. Offload then refused every original.
+
+**The rule.** A page whose front matter does not parse is left out of the total and gets no row when three checks all find nothing:
+
+1. **The front matter's own text** holds none of the closed field names that name a stored copy, or describe or bind an original (`originals._NAMING_FIELDS`, which includes every custody field), and no escape (`\x`, `\u`, `\U` or a joined line) with which a quoted key could spell one. A field name anywhere in the front matter counts, also inside a value. The body does not count, because no reader takes a reference from it. Front matter that never closes is the whole text.
+2. **The media ledger** records no original whose companion has the page's file name, in any folder. The page may have been moved or deleted after it broke, so a name that Trash changed is also compared without the time, the folders and the number that Trash put into it. A namesake elsewhere keeps the page unknown, which is the safe side.
+3. **In store mode, the projection** holds no earlier binding for the page, and no side row that names an original for it, as a displaced page or one that the store does not own has. When a broken page with such a row is gone in the same follow round in which another broken page appears, it was moved or renamed: the new page's row takes over the original's name, so a later rebuild keeps it unknown. A page with the original's own file name takes it first, and another broken page takes only an original that no file name claimed.
+
+Every other page that does not parse stays unknown, and so does a page that cannot be read or decoded, or whose opening fence leaves no certain extent. The census, the file-mode rebuild and delta, and the projection share the first two checks. The ledger is read only when a page does not parse. One read of its file names then serves every such page of a census, rebuild, follow or delta, so many broken pages cost no more reads than one. Its time grows with the originals that the ledger records.
+
+**An export** treats such a page as unread, because `bound_references` still reports it, as a class of its own (`NamesNoOriginal`). So `evicted_members` looks behind it in the ledger, as before.
+
+**Known limit.** A companion whose damage removed every such field leaves the total when the ledger no longer records its original, or when its file was renamed since and no follow round saw that rename by itself. That is always so in file mode. In store mode it is so when the damage and the rename arrive in one round, or when a rebuild runs before the follow reaches the rename, as after a withdrawal or a changed configuration. A page moved in such a way under its old file name stays unknown for as long as check 2 finds its original. An eviction pass drops the ledger's row of an original that has its bytes on the volume and no readable companion. It keeps that row while a broken companion lies beside the original (`_prune`), but not when the companion was moved away, so the total can then become too small. The total is then too small by the bytes of each such original, so a fault that damages and renames many companions adds up. The effect is that offload can store more than the allowance; no stored copy is deleted because of this count. The vault audit names a page whose closed front matter does not parse, but it reads neither Trash nor other excluded folders, and it reads an unclosed one as a plain note. Such a page can therefore leave the total with no sign.
+
+**Known limit of the takeover.** When a broken companion is renamed or erased in the same follow round in which an unrelated broken page is written or moved, that page also takes the original's name. It then stays unknown after its repair, because it looks like a page that lost its binding, until it is deleted or moved. The refusal names it.
+
+**The alert.** While a cell cannot count its media, it keeps its uploaded files on its own volume, and only its own status says so. `cellctl` raises one alert per cell when the count has failed for more than 24 hours and at least two of its backups reported it, with no known count between them. Backups that prove neither, such as one with no record, do not stop the clock. A cell that backs up nightly reports once a day, so a shorter bound would fire on one failed count.
+
+- **What a failure is.** The figure that each backup reports is also empty when nothing was ever counted or a count still runs, and neither is a fault. So the cell marks its record (`media_count_failed`) only when a recorded census has no total, or the ledger cannot be read. An older cell sends no mark, so its failure raises no alert until it is upgraded. An older `cellctl` ignores the mark. **Known limit:** a projection that never becomes current reports a running count for ever, so it raises no alert, although offload waits. The cell's status shows it, and the runbook names it.
+- **Where the start is kept.** `custody_observation.media_count_failing` in the cell's row holds the first and the last failed report, written together with the backup's time. `cellctl` loses its memory at each restart, and a new column would need a Substrate migration.
+- **How it ends.** A known count drops the record, or marks it as known while the alert may be open, and then only the resolution is sent, also after a restart. When backups stop, the backup-age alert fires instead. When the database refuses the record, the backup is written without it.
 
 ## Rejected alternatives
 
@@ -418,7 +442,7 @@ Each follow publication is one ledger transaction, and each check reads the chec
 
 - reads of the checkpoint, the store's audit head, the audit row at the recorded position and the mode, which cost the same at any size;
 - one running total read when the checkpoint moved;
-- a read-only correction from at most 256 audit rows when the projection lags: one body parse per changed page and indexed lookups per touched version, with no ledger write.
+- a read-only correction from at most 256 audit rows when the projection lags: one body parse per changed page and indexed lookups per touched version, with no ledger write. When a changed page is broken and names no original, it also reads the ledger's file names once (D9).
 
 No note is walked for the allowance. Today each hold can include a walk of every note's header.
 
@@ -466,10 +490,11 @@ The covering query scans versions in index order. It serves as an independent ch
 | Such a page keeps changing during the sweep's walk | The check keeps the projection and runs again at the next sweep | The operator's storage, for one more interval |
 | A displaced version whose ledger confirmation changed | Stays counted until the next rebuild, which then names the page | The owner is refused early |
 | The custody seam meets a displaced page | The projection is withdrawn, and other seams keep their scope (D7) | The owner waits for the rebuild |
-| The custody seam meets a page with a deterministic fault (D3), such as one that does not parse | The page gets a flagged unknown row, and eviction stops as today (D7) | The owner repairs the page, and the fix's delta clears it |
+| The custody seam meets a page with a deterministic fault (D3), such as one that binds an original and does not parse | The page gets a flagged unknown row, and eviction stops as today (D7) | The owner repairs the page, and the fix's delta clears it |
 | The custody seam meets a transient read failure | The projection lags, and the next follow replays the rows (D7) | Offload waits until that follow |
 | A follow's publication fails once, such as on a `ValueError` from the cache coalescer | The round rolls back and the projection lags (D7). Offload returns the job as a wait | Offload waits |
-| A page whose front matter is nested too deeply to read | A flagged unknown row, as a page that does not parse (D3) | The owner repairs the page |
+| The media count of a cell fails for more than a day | One alert names the cell (D9) | The operator, who finds the named pages in the cell's media status |
+| A page whose front matter is nested too deeply to read | As a page that does not parse: no row when it can name no original, else a flagged unknown row (D9) | The owner repairs the page |
 | No store sweep runs, because the watcher is disabled or fails to build | The projection never builds. Offload waits and uploads admit as unknown, and status reports the total as being counted (D4) | The owner's volume, until the watcher runs |
 | A follow's publication fails at the same row until the stall stands | The total is unknown and the refusal names the media ledger and its reason, not the round's pages (D4) | The owner's volume; the cause is a fault to report, not a note to repair |
 | Unreadable ledger | Total unknown | As today |

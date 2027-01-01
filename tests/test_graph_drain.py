@@ -43,8 +43,10 @@ def _no_standing_barrier(request: pytest.FixtureRequest, monkeypatch: pytest.Mon
 
     `_pending` is the union of queued receipts and a persisted barrier, so a
     test about the queue has to say the barrier is absent or it is quietly
-    testing both.
+    testing both. The bare folders used here also owe no first graph: that build
+    has its own tests (`test_first_graph_without_a_save.py`).
     """
+    monkeypatch.setattr(graph_drain, "running", lambda: False)
     if "real_barrier" not in request.fixturenames:
         monkeypatch.setattr(graph_drain, "_barrier_pending", lambda _root: False)
 
@@ -2145,6 +2147,15 @@ def test_debt_pending_is_read_only_and_matches_pending(
     monkeypatch.setattr(graph_drain, "_barrier_pending", lambda _root: False)
     monkeypatch.setattr(graph_drain, "_availability_pending", lambda _root: False)
     monkeypatch.setattr(graph_drain, "_marker_pending", lambda _root: True)
+    # Where no graph was ever built, the marker is a first build's: debt only while a drain runs to pay it.
+    with monkeypatch.context() as patch:
+        patch.setattr(graph_drain, "running", lambda: True)
+        assert graph_drain.debt_pending(tmp_path) is True
+    assert graph_drain.debt_pending(tmp_path) is False
+    # Where a graph file exists, the marker is debt with or without a drain.
+    sidecar = epistemic_graph.sidecar_path(tmp_path)
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    sidecar.touch()
     assert graph_drain.debt_pending(tmp_path) is True
 
     def explode(_root: Path) -> bool:

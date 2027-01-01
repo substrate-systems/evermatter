@@ -401,7 +401,8 @@ _STORE_IDS: dict[Path, _StoreId] = {}
 _STORE_IDS_LOCK = threading.Lock()
 
 
-def _read_store_id(vault: Path) -> str | None:
+def read_store_id(vault: Path, *, busy_timeout_ms: int | None = None) -> str | None:
+    """Probe the current collection store without the per-path serving ID cache."""
     from contextlib import closing
 
     from .collection_store import connection, schema
@@ -410,7 +411,8 @@ def _read_store_id(vault: Path) -> str | None:
     if not path.is_file():
         return None
     try:
-        with closing(connection.open_reader(path, oldest=0, governed=False)) as conn:
+        timeout = connection.BUSY_TIMEOUT_MS if busy_timeout_ms is None else busy_timeout_ms
+        with closing(connection.open_reader(path, oldest=0, governed=False, busy_timeout_ms=timeout)) as conn:
             row = conn.execute("SELECT value FROM store_meta WHERE key = ?", (schema.META_STORE_ID,)).fetchone()
     except Exception:  # noqa: BLE001 - an unreadable store is an unknown id, never an invented one
         log.debug("the store id could not be read", exc_info=True)
@@ -438,7 +440,7 @@ def vault_id(vault_root: Path | str | None) -> str | None:
         if entry.probed_at is not None and now - entry.probed_at < PROBE_SECONDS:
             return None
         entry.probed_at = now
-    found = _read_store_id(key)
+    found = read_store_id(key)
     if found is not None:
         with _STORE_IDS_LOCK:
             entry.value = found
@@ -463,7 +465,7 @@ def warm_vault_id(vault_root: Path | str | None) -> None:
             return
         entry.warmed = True
     try:
-        found = _read_store_id(key)
+        found = read_store_id(key)
     except Exception:  # noqa: BLE001 - a bind never fails on the block's id; the results look for it again
         log.debug("the store id could not be read ahead of the first result", exc_info=True)
         return
@@ -550,6 +552,7 @@ def drain_counts(vault_root: Path | str) -> tuple[int | None, Held]:
     drained. Media jobs count in neither: they are derived work, which the destination derives again (D12).
     """
     from . import import_filing, link_acquisition, upload_sessions, write_intake
+    from .collection_store import importer
     from .vault_store import mode
 
     vault = Path(vault_root)
@@ -562,6 +565,7 @@ def drain_counts(vault_root: Path | str) -> tuple[int | None, Held]:
         "kept_saves": saves[1],
         "import_stages": _guarded(lambda: import_filing.unfinished_count(vault)),
         "projection_intents": intents[1],
+        "running_imports": _guarded(lambda: importer.running_count(vault)),
     }
     return pending, held
 

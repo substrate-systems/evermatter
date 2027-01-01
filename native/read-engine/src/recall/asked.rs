@@ -18,7 +18,10 @@ const FILLED: [&str; 5] = ["turn", "max_chars", "trigger", "response_detail", "i
 
 /// The arguments that change the whole packet, and that no version of the engine follows yet. A recall with a purpose
 /// withholds every collection (`collection_store.preview`).
-const WHOLE: [&str; 4] = ["anchor", "pending_write_refs", "include_timings", "purpose"];
+///
+/// `anchor` is not one of them: it keeps a recall on one subject in the anchors packet alone. The maps packet, the only
+/// one that is built here, reads nothing of it (`commands._op_activate_context_body`).
+const WHOLE: [&str; 3] = ["pending_write_refs", "include_timings", "purpose"];
 
 /// The characters that a packet may take: `read_engine_recall_state._room`.
 #[derive(Debug, Deserialize)]
@@ -104,7 +107,9 @@ impl Asked {
         if turn.is_empty() && (refresh || given.contains_key("conversation")) {
             return Err(Reason::ArgsUnported);
         }
-        if token.methods || given.get("continuity").is_some_and(|token| !token.is_string()) {
+        // A value that is no text: Python's surface refuses it before the recall.
+        let no_text = |name: &str| given.get(name).is_some_and(|value| !value.is_string());
+        if token.methods || no_text("continuity") || no_text("anchor") {
             return Err(Reason::ArgsUnported);
         }
         let asked = Asked { turn, limit, refresh, host: host.clone(), token: token.clone(), given };
@@ -146,7 +151,7 @@ mod tests {
             json!({"turn": " ", "trigger": "task_refresh"}),
             json!({"turn": "", "conversation": {"focus": "x"}}),
             json!({"turn": "t", "continuity": 1}),
-            json!({"turn": "t", "anchor": "x"}),
+            json!({"turn": "t", "anchor": 1}),
             json!({"turn": "t", "purpose": "planning"}),
             json!({"turn": "t", "trigger": "later"}),
             json!({"turn": "t", "later": 1}),
@@ -158,6 +163,7 @@ mod tests {
             assert_eq!(parse(refused.clone()).unwrap_err(), Reason::ArgsUnported, "{refused}");
         }
         assert!(parse(json!({"turn": "t", "trigger": "task_refresh"})).unwrap().refresh);
+        assert!(parse(json!({"turn": "t", "anchor": "a subject that nothing knows"})).is_ok());
         assert_eq!(parse(json!({"turn": " \n"})).unwrap().turn, "");
         let methods = Token { methods: true, ..Token::default() };
         assert_eq!(Asked::parse(&json!({"turn": "t"}), &bounds, &host, &methods).unwrap_err(), Reason::ArgsUnported);
