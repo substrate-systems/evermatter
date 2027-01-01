@@ -320,8 +320,8 @@ def test_the_text_of_a_rules_block_without_a_rule_takes_no_room_of_an_owed_line(
 ORDER = (
     "unnamed", "empty rules' text", "owner_page", "related", "domain_registers", "skills list", "map", "learning",
     "vocabulary_delta", "episode_due", "long policy", "held profile", "relevant_due_refs", "own skills", "rules' text",
-    "records", "subject_records", "positions", "later leads", "follow-ups' count alone", "other agenda rows", "definitions",
-    "the day's dates", "rest of the stance", "third lead", "owed profiles", "durable", "first half of the stance", "second lead",
+    "positions", "later leads", "follow-ups' count alone", "other agenda rows", "definitions",
+    "the day's dates", "rest of the stance", "third lead", "subject_records", "records", "owed profiles", "durable", "first half of the stance", "second lead",
     "empty rules",
     "approaches", "first lead", "rules", "anchors", "ambiguity", "turn_slice",
 )
@@ -868,7 +868,9 @@ def test_the_rows_for_the_day_give_up_their_dates_before_an_owed_line_goes() -> 
 
 def test_the_dates_of_the_day_come_back_before_anything_else() -> None:
     """A long profile that did not fit leaves room: for the dates, and only then for the third lead and the rest."""
-    long = _entry("Cooking", COOKING, *(f"Dish {n} is served as the notes on it say. " * 4 for n in range(6)))
+    # Brought by a working subject: a profile that the message selected would take the room of the day's rows instead.
+    long = _entry("Cooking", COOKING, *(f"Dish {n} is served as the notes on it say. " * 4 for n in range(6)),
+                  basis={"route": "subject"})
     packet = _busy_day(stance=_stance(*(f"Wish number {n} for every single chat of this person." for n in range(8))),
                        domain_profiles=_profiles(long))
     half = 4 * (len(stance.item_line(packet["stance"]["items"][0])) + 1)
@@ -902,16 +904,24 @@ def _rank(reply: dict[str, Any], half: int) -> tuple[int, ...]:
 
 
 @pytest.mark.parametrize("rules", (2, 0))
-@pytest.mark.parametrize("profile", (True, False), ids=("with a profile", "stance alone"))
+@pytest.mark.parametrize("route", ("subject", "words", None), ids=("with a profile", "with a selected profile", "stance alone"))
 def test_the_dates_of_the_day_go_only_where_the_reply_then_holds_more_in_the_order(
-    monkeypatch: pytest.MonkeyPatch, profile: bool, rules: int,
+    monkeypatch: pytest.MonkeyPatch, route: str | None, rules: int,
 ) -> None:
-    """With the dates gone, the rows themselves came back in place of the counts and took the room of the second lead."""
+    """With the dates gone, the rows themselves came back in place of the counts and took the room of the second lead.
+
+    A profile that the message selected stands before the rows of the day, so beside it the reply without the short rows
+    gives up the rows themselves: the short rows are then what it holds more."""
     packet = _busy_day(
         stance=_stance(*(f"Wish number {n} for every single chat of this person." for n in range(8))),
         capture_policy=prominence.capture_policy("silent", "advisory"),
-        **({"domain_profiles": _profiles(_entry("Cooking", COOKING, "Cooks for two.", "Eats fish twice a week."))} if profile else {}),
+        **({"domain_profiles": _profiles(_entry("Cooking", COOKING, "Cooks for two.", "Eats fish twice a week.", basis={"route": route}))} if route else {}),
         **({"standing_rules": _whole_packet(rules=rules)["standing_rules"]} if rules else {}))
+
+    def rank(reply: dict[str, Any]) -> tuple[int, ...]:
+        before = (len(_entries_of(reply)), _day_rows_of(reply)) if route == "words" else ()
+        return (*before, *_rank(reply, 4))
+
     half = 4 * (len(stance.item_line(packet["stance"]["items"][0])) + 1)
     sizes = range(1500, 7000, 25)
     found = dict(_cuts(packet, sizes, stance_half=half))
@@ -922,7 +932,7 @@ def test_the_dates_of_the_day_go_only_where_the_reply_then_holds_more_in_the_ord
     short = [size for size, reply in found.items() if _dates_of(reply) == "short"]
     for size, reply in found.items():
         if size in short:
-            assert _rank(reply, 4) > _rank(whole[size], 4), size
+            assert rank(reply) > rank(whole[size]), size
         else:
             assert reply == whole[size], size
     assert short
@@ -1309,7 +1319,7 @@ def test_every_size_counts_exactly_what_its_reply_lacks(text: str, grows: bool) 
         numbers = [int(word) for word in said.replace(";", " ").replace(".", " ").split() if word.isdigit()]
         assert numbers[0] == cut + 3 and "the list for every chat is full." in said, size
         assert not (cut and grows) or cut in numbers, size
-        assert ("max_chars 8000" in said) == (grows and cut > 0), size
+        assert ("max_chars 20000" in said) == (grows and cut > 0), size
         assert (f"{HOUSE}" in said or COOKING in said or GARDEN in said) == (not grows and cut > 0), size
         if _is_whole(said) and cut:
             assert all(label in said for label in gone) and ("every chat" in said.partition(")")[0]) == bool(lost), size
@@ -1324,21 +1334,21 @@ RECALL, READ = "activate_context", "read_memory"
 
 @pytest.mark.parametrize("cut, bound, whole, short", (
     (4, 3, "7 of the person's standing lines are not in this reply. Before you write or decide for them, call {recall} again "
-     "with max_chars 8000 for 4 of them (Cooking, every chat). The other 3 have no room: the list for every chat is full.",
-     "7 standing lines missing: recall 4 with max_chars 8000; for 3 the list for every chat is full."),
+     "with max_chars 20000 for 4 of them (Cooking, every chat). The other 3 have no room: the list for every chat is full.",
+     "7 standing lines missing: recall 4 with max_chars 20000; for 3 the list for every chat is full."),
     (4, 0, "4 of the person's standing lines are not in this reply. Before you write or decide for them, call {recall} again "
-     "with max_chars 8000 (Cooking, every chat).",
-     "4 standing lines missing: recall again with max_chars 8000."),
+     "with max_chars 20000 (Cooking, every chat).",
+     "4 standing lines missing: recall again with max_chars 20000."),
     (0, 3, "3 of the person's standing lines are not in this reply. They have no room: the list for every chat is full.",
      "3 standing lines missing: the list for every chat is full."),
     (1, 0, "1 of the person's standing lines is not in this reply. Before you write or decide for it, call {recall} again "
-     "with max_chars 8000 (Cooking, every chat).",
-     "1 standing line missing: recall again with max_chars 8000."),
+     "with max_chars 20000 (Cooking, every chat).",
+     "1 standing line missing: recall again with max_chars 20000."),
     (0, 1, "1 of the person's standing lines is not in this reply. It has no room: the list for every chat is full.",
      "1 standing line missing: the list for every chat is full."),
     (1, 1, "2 of the person's standing lines are not in this reply. Before you write or decide for them, call {recall} again "
-     "with max_chars 8000 for 1 of them (Cooking, every chat). The other has no room: the list for every chat is full.",
-     "2 standing lines missing: recall 1 with max_chars 8000; for 1 the list for every chat is full."),
+     "with max_chars 20000 for 1 of them (Cooking, every chat). The other has no room: the list for every chat is full.",
+     "2 standing lines missing: recall 1 with max_chars 20000; for 1 the list for every chat is full."),
 ))
 def test_the_sentence_names_only_the_causes_that_apply(cut: int, bound: int, whole: str, short: str) -> None:
     recall = capabilities.active_spell_call(RECALL, {})[0]
@@ -1545,3 +1555,204 @@ def test_a_cut_agenda_with_a_row_to_raise_says_what_it_lost(
 
     assert all(part in sentence for part in said), sentence
     assert not any(part in sentence for part in unsaid), sentence
+
+
+def _tastings(*sizes: int) -> dict[str, Any]:
+    """A block of rows with so many collections, each with so many rows, reached by the words of the message."""
+    entries = []
+    for place, size in enumerate(sizes):
+        rows = [{"id": f"cup-{place}-{n}", "values": {"roaster": "North Mill", "verdict": "Bright, a little sour. " * 6}}
+                for n in range(size)]
+        entries.append({"summary": f"Tastings {place}: {size} rows by date.", "reached_by": "words", "state": "ready",
+                        "collection": {"title": f"Tastings {place}", "ref": f"evermatter://memory/{place}" + "a" * 30},
+                        "order": "tasted_on", "total": size, "truncated": False, "rows": rows})
+    return {"entries": entries}
+
+
+def _row_ids(reply: dict[str, Any]) -> list[str]:
+    return [row["id"] for entry in reply.get("records", {}).get("entries", ()) for row in entry.get("rows", ())]
+
+
+def test_a_full_reply_keeps_the_first_rows_of_a_reached_collection() -> None:
+    """The rows that the turn asked about outlast the agenda's unmarked rows and the later leads."""
+    packet = _packet(records=_tastings(6), agenda=_agenda(today=5, overdue=4, waiting=6, next_days=8),
+                     stance=_stance(*(f"Keeps answers short, rule {n}." for n in range(12))))
+
+    for size, reply in _cuts(packet, range(3500, 8001, 250)):
+        shown = _row_ids(reply)
+        assert shown[:1] == ["cup-0-0"], size
+        if len(shown) < 6:
+            entry = reply["records"]["entries"][0]
+            assert entry["state"] == "ready" and entry["summary"].startswith("Cut to fit: only the first"), size
+            assert entry["left_out"]["rows"] == 6 - len(shown), size
+
+
+def _ids_of(form: dict[str, Any]) -> set[str]:
+    return {row["id"] for entry in form["entries"] for row in entry.get("rows", ())}
+
+
+def _heading(name: str) -> dict[str, Any]:
+    """A collection with no rows here: its sums stand elsewhere, or its store was busy."""
+    return {"summary": f"{name}: its store was busy. Read it with the call that this line gives, page by page.",
+            "reached_by": "words", "state": "header",
+            "collection": {"title": name, "ref": "evermatter://memory/" + "b" * 32}}
+
+
+#: Blocks of rows of the shapes in which a form can drop a row that a shorter form held.
+_SHAPES = {
+    "a heading before a list": {"entries": [_heading("Cellar"), *_tastings(6)["entries"]]},
+    "one row, then six": _tastings(1, 6),
+    "two lists of five": _tastings(5, 5),
+    "three lists": _tastings(5, 4, 3),
+    "one row": _tastings(1),
+    "one row and a heading": {"entries": [*_tastings(1)["entries"], _heading("Cellar")]},
+}
+
+
+@pytest.mark.parametrize("shape", _SHAPES)
+def test_each_form_of_rows_holds_every_row_of_the_form_before_it(shape: str) -> None:
+    block = _SHAPES[shape]
+
+    forms, few = recall_fit._row_forms(block)
+
+    assert forms[-1] is block and 1 <= few <= len(forms)
+    for less, more in pairwise(forms):
+        assert _ids_of(less) <= _ids_of(more), shape
+    assert len(_ids_of(forms[0])) == 1
+    # The protected forms end with two rows of each of the first two lists that have so many.
+    assert len(_ids_of(forms[few - 1])) == min(
+        4, sum(min(2, len(entry.get("rows", ()))) for entry in block["entries"]))
+
+
+def test_a_block_that_no_row_stands_in_has_no_short_form() -> None:
+    assert recall_fit._row_forms({"entries": [_heading("Empty")]}) == ([], 0)
+
+
+def test_a_cut_entry_says_that_rows_are_missing_and_keeps_its_own_words() -> None:
+    forms, _few = recall_fit._row_forms(_tastings(6))
+
+    entry = forms[0]["entries"][0]
+    assert entry["summary"] == "Cut to fit: only the first 1 of these rows is here. Tastings 0: 6 rows by date."
+    assert entry["left_out"]["rows"] == 5 and entry["truncated"] and entry["state"] == "ready"
+
+
+@pytest.mark.parametrize("shape", _SHAPES)
+def test_a_full_reply_keeps_the_first_rows_of_every_shape(shape: str) -> None:
+    """A reached list keeps its first row beside a full agenda, also a list of one row and a list behind a heading."""
+    packet = _packet(records=_SHAPES[shape], agenda=_agenda(today=5, overdue=4, waiting=6, next_days=8),
+                     stance=_stance(*(f"Keeps answers short, rule {n}." for n in range(12))))
+
+    for size, reply in _cuts(packet, range(3500, 8001, 250)):
+        assert _row_ids(reply)[:1] == ["cup-0-0"], size
+        if shape == "two lists of five" and size >= 6000:
+            assert {"cup-0-1", "cup-1-0", "cup-1-1"} <= set(_row_ids(reply)), size
+
+
+def test_an_unnamed_size_grows_for_the_rows_and_takes_nothing_else_along() -> None:
+    """What answers the turn is not cut to fit the default size; the general lists are."""
+    packet = _packet(records=_tastings(6), agenda=_agenda(today=5, overdue=4, waiting=6, next_days=8),
+                     map={"description": "Where things are.", "items": [
+                         {"title": f"Notebook {n}", "ref": f"map-{n}"} for n in range(60)]})
+    named = _fit(packet, 2500)
+    grown = recall_fit.fit(packet, {}, 2500, turn=TURN, opens=_refs_open(packet), carry=20_000)
+
+    assert named is not None and grown is not None
+    assert len(_row_ids(named.reply)) < 6
+    assert len(_row_ids(grown.reply)) == 6
+    assert "map" not in grown.reply and "map" in grown.reply["omitted"]
+    assert recall_fit.text_chars(grown.reply) > 2500
+
+
+def test_an_unnamed_size_still_stops_at_what_the_client_carries() -> None:
+    """Past the client's own ceiling the needed parts are cut too, and the reply says what it left out."""
+    packet = _packet(records=_tastings(6), task_context=_leads(3))
+    grown = recall_fit.fit(packet, {}, 1500, turn=TURN, opens=_refs_open(packet), carry=2600)
+
+    assert grown is not None
+    assert len(json.dumps(grown.reply, ensure_ascii=False, separators=(",", ":")).encode()) <= 2600
+    assert "records" in grown.reply["omitted"] or "task_context" in grown.reply["omitted"]
+
+
+def _day_rows_of(reply: dict[str, Any]) -> int:
+    return sum(len((reply.get("agenda") or {}).get(part, ())) for part in DAY)
+
+
+@pytest.mark.parametrize(("route", "outranks"), [("words", True), ("similar", True), ("subject", False)])
+def test_a_profile_that_the_message_selected_goes_before_the_days_rows(route: str, outranks: bool) -> None:
+    """A profile of the message's own subject binds the answer. One that only a working subject brought does not."""
+    packet = _packet(agenda=_agenda(today=6), task_context=_leads(2),
+                     domain_profiles=_profiles(_entry("Cooking", COOKING, *WISHES, basis={"route": route})))
+    cuts = list(_cuts(packet))
+    fits = min(size for size, reply in cuts if _entries_of(reply))
+    rows_without_lines = [size for size, reply in cuts if size > fits and _day_rows_of(reply) and not _entries_of(reply)]
+    lines_before_rows = [reply for _, reply in cuts if _entries_of(reply) and _day_rows_of(reply) < 6]
+
+    if outranks:
+        assert not rows_without_lines, "a reply with room for the profile kept rows of the day instead"
+        assert lines_before_rows, "no size made the profile take the room of a row of the day"
+        # The rows that gave way are still counted.
+        for reply in lines_before_rows:
+            assert reply["agenda"]["counts"]["today"] == 6 and reply["agenda"]["cut"]["rows"] == 6 - _day_rows_of(reply)
+            assert "agenda" in reply["omitted"]
+        # They went only where the rows without their dates did not fit beside the profile either.
+        short = {"today": [{key: row[key] for key in ("title", "state", "id")} for row in packet["agenda"]["today"]]}
+        for size, reply in cuts:
+            if _entries_of(reply) and not _day_rows_of(reply):
+                assert recall_fit.text_chars({**reply, "agenda": {**reply["agenda"], **short}}) > size, size
+    else:
+        assert not lines_before_rows, "a profile that only a working subject brought cost a row of the day"
+
+
+def _finds_of(reply: dict[str, Any]) -> tuple[int, int]:
+    """The found rows that a reply shows, and its leads up to the second."""
+    rows = sum(len(entry.get("rows", ())) for entry in (reply.get("records") or {}).get("entries", ()))
+    return rows, min(_leads_of(reply), 2)
+
+
+def _raised_in(reply: dict[str, Any]) -> list[str]:
+    return [row["id"] for part in ("today", "overdue", "next_days") for row in reply["agenda"].get(part, ()) if row.get("raise")]
+
+
+@pytest.mark.parametrize("marked", (False, True), ids=("no row to raise", "rows to raise"))
+def test_a_selected_profile_costs_no_found_row_no_early_lead_and_no_row_to_raise(
+    monkeypatch: pytest.MonkeyPatch, marked: bool,
+) -> None:
+    """The profile took the room of a found row that was there, and of a row to raise, together with the rows of the day."""
+    block = _agenda(today=3, overdue=3, next_days=2)
+    if marked:
+        block["raise_rule"] = agenda.RAISE_RULE
+        block["today"][0]["raise"] = block["next_days"][0]["raise"] = True
+    packet = _packet(agenda=block, records=None if marked else _tastings(6), task_context=_leads(4), stance=_stance(*WISHES),
+                     domain_profiles=_profiles(_entry("Cooking", COOKING, *(f"Dish {n} is served warm to all guests." for n in range(9)))))
+    sizes = range(2500, 5000, 50)
+    found = dict(_cuts(packet, sizes))
+    with monkeypatch.context() as patched:
+        patched.setattr(recall_fit, "_selected", lambda entry: False)
+        without = dict(_cuts(packet, sizes))
+    traded = [size for size, reply in found.items() if reply != without[size]]
+
+    assert traded and all(_entries_of(found[size]) and not _entries_of(without[size]) for size in traded)
+    for size in traded:
+        now, then = _finds_of(found[size]), _finds_of(without[size])
+        assert all(here >= there for here, there in zip(now, then, strict=True)), (size, now, then)
+    # Also where the profile did not fit beside the rows to raise.
+    assert all(_raised_in(reply) == _raised_in(without[size]) for size, reply in found.items())
+
+
+def _list_line(n: int, row: str | None) -> dict[str, Any]:
+    line = {"title": f"Log {n}", "ref": f"evermatter://memory/log-{n}", "kind": "collection"}
+    return line | ({"state": {"source": "records", "statement": row, "as_of": "2026-03-01"}} if row else {})
+
+
+def test_a_list_line_with_a_named_row_outlives_the_rest_of_the_map() -> None:
+    """The map is a general list and goes early. A line of it that carries a row the turn named is a find."""
+    row = "code: q · entry: The two guests eat no fish."
+    items = [_list_line(n, None) for n in range(12)] + [_list_line(12, row)]
+    packet = _packet(map={"description": "The map of topics.", "items": items}, task_context=_leads(6))
+    replies = [reply for _, reply in _cuts(packet)]
+    shown = [[item["title"] for item in (reply.get("map") or {}).get("items", ())] for reply in replies]
+
+    assert any(titles == ["Log 12"] for titles in shown), "no size kept the named row without the general lines"
+    assert all("Log 12" in titles for reply, titles in zip(replies, shown, strict=True) if _leads_of(reply) > 2), (
+        "a later lead took the room of the named row")
+    assert all("map" in reply["omitted"] for reply, titles in zip(replies, shown, strict=True) if len(titles) < 13)

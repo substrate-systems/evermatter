@@ -182,8 +182,8 @@ budgets:
   profile_domains_max: 2
   profile_subject_domains_max: 2
   positions_max_chars: 3000
-  standing_rules_max_chars: 2400
-  records_max_chars: 2000
+  standing_rules_max_chars: 8000
+  records_max_chars: 8000
   records_max_collections: 3
   records_rows: 5
   records_deadline_ms: 400

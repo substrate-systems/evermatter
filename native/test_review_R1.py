@@ -44,7 +44,7 @@ from test_recall_hunt import (  # noqa: E402
     runtime_dir,  # noqa: F401
     store_vault,
 )
-from test_recall_parity import at_one_time, difference, indexed, seed  # noqa: E402
+from test_recall_parity import at_one_time, compiled_at, difference, indexed, seed  # noqa: E402
 from test_search_parity import serving, settled  # noqa: E402
 
 from evermatter import (  # noqa: E402
@@ -370,7 +370,7 @@ def test_the_newest_comes_first_by_the_instant_and_not_by_the_clock_on_the_wall(
     every = "Tallow barge, Copper gauge, Harbour crane, Winch rope, Kelp ledger, Lantern mast"
     # A thing without a status of its own tells the newest note on it.
     pages = {name: text if notes in name else text.replace("status: active\n", "") for name, text in pages.items()}
-    asked = [{"turn": every}, *({"turn": every, "max_chars": most} for most in range(1240, 2240, 40))]
+    asked = [{"turn": every}, *(compiled_at(every, most) for most in range(1240, 2240, 40))]
     shown = set()
     for args, (packet, served) in zip(asked, both(pages, asked), strict=True):
         shown.add(len(reached(packet)))

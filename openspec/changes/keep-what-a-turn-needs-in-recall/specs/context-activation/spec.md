@@ -1,0 +1,138 @@
+## MODIFIED Requirements
+
+### Requirement: Read-only activation operation
+The product SHALL expose a read-only `activate_context` that takes a non-empty `turn`, an optional `max_chars` (clamped to
+500..20000), `purpose` and `include_timings`, and returns a working-memory packet. MCP, the CLI and REST
+(`/api/activate_context`) SHALL reach one leaf function. It SHALL perform no vault write, SHALL NOT change the hits, order or
+envelope of `ask_memory`/`find`, and SHALL run no model other than the retrieval scorers that ordinary recall runs.
+
+#### Scenario: Same packet on every door
+- **WHEN** the same turn is submitted through MCP, the CLI and the REST facade against
+  the same vault state and index generation
+- **THEN** the three responses carry the same anchors, roles, units, pointers and
+  budget accounting
+
+#### Scenario: Ordinary recall is untouched
+- **WHEN** `ask_memory` is called with any arguments before and after this change is
+  installed and the activation index exists
+- **THEN** its hits, ordering and envelope are byte-identical
+
+#### Scenario: Kill switch abstains without building
+- **WHEN** `EXOMEM_DISABLE_WORKING_SET` is set in the server process
+- **THEN** `activate_context` returns a packet with `abstained: true` and
+  `abstention.reason = "disabled"`, no activation index is created or opened, and the
+  tool remains on the surface so the tool-surface digest is independent of the switch
+
+#### Scenario: No size named
+- **WHEN** a command or API caller names no `max_chars`
+- **THEN** the packet is compiled for 20000 characters, and a compact connector reply is bounded as
+  "A recall reply keeps what the turn needs" says
+
+## ADDED Requirements
+
+### Requirement: A Shortened Line Says That It Goes On
+A line of prose that a recall shortens SHALL end at its last whole sentence, else its
+last whole word, followed by a mark that it goes on. It SHALL NOT read as a finished
+statement. A list value SHALL be served whole up to 400 characters.
+
+#### Scenario: A qualification after the cut
+- **WHEN** a value holds a statement and, past the cut, a sentence that limits it
+- **THEN** the served value shows that it goes on
+
+
+### Requirement: A recall reply keeps what the turn needs
+A compact connector reply for a caller that names no `max_chars` SHALL cut what the turn can do without to 6000
+characters, and SHALL grow beyond that for rows, positions, standing lines, rules in force, what falls due, choices and
+the first three leads, up to 20000 bytes of UTF-8. A named `max_chars` SHALL bound the reply. Each reply SHALL name what
+it left out.
+
+#### Scenario: Rows are longer than the list bound
+- **WHEN** the rows found for a turn do not fit 6000 characters with the rest
+- **THEN** every row the block holds is in the reply, and general lists are named in `omitted`
+
+#### Scenario: A named size
+- **WHEN** the caller names a `max_chars` that an answer fits
+- **THEN** the reply is no longer than that
+
+### Requirement: A recall is never refused for lack of room
+A recall SHALL answer at every `max_chars`. Notices on earlier saves SHALL shorten, and then go, before the reply holds
+less of what memory found. Where the size asked holds no answer, the reply SHALL take the smallest larger size that holds
+one, up to 20000.
+
+#### Scenario: A small size beside old save notices
+- **WHEN** a login with failed saves asks for a recall at 500 characters
+- **THEN** the reply is an answer and no error
+
+#### Scenario: Room for one of the two
+- **WHEN** the size holds the notices or what the turn found, and not both
+- **THEN** the reply holds what the turn found
+
+### Requirement: A list shows a row only to a turn that names it
+A recall SHALL give a collection's line a row only when the turn holds, as whole words, the collection's title or a short
+named value of a row other than its state. Otherwise the line SHALL keep its title and reference and no row.
+
+#### Scenario: Which rows the line shows
+- **WHEN** a turn names values that rows of the list hold
+- **THEN** the line shows those rows whole, newest first and at most five, and says how many there are when more than one
+
+#### Scenario: The cut drops the map
+- **WHEN** a reply must be cut and drops the general lines of the map
+- **THEN** a line that carries a row of a named list stays as long as the first rows of a reached collection do
+
+#### Scenario: Only the list is named
+- **WHEN** a turn holds the list's title and no value of a row
+- **THEN** the line keeps the newest row
+
+#### Scenario: A state that could not be read
+- **WHEN** the row of a line could not be read
+- **THEN** the line says so, whatever the turn names
+
+#### Scenario: An older row is named
+- **WHEN** a turn names a value that only older rows of a list hold
+- **THEN** the line shows those rows and not the newest row
+
+#### Scenario: More named rows than the line holds
+- **WHEN** more than five rows hold a value that the turn names
+- **THEN** the line shows the five newest of them and says how many there are
+
+#### Scenario: An ask about something else
+- **WHEN** a turn names neither a served collection nor anything in its row
+- **THEN** the collection's line carries no row
+
+#### Scenario: The list is named
+- **WHEN** a turn holds the collection's whole title
+- **THEN** its line carries the row
+
+### Requirement: A list's row is dated by the field its schema declares
+Where a collection's schema declares one date or date-time field, the row that states the collection SHALL be chosen by
+that field. A row that no date field orders SHALL say that it is one row of the list.
+
+#### Scenario: A date under the owner's own field name
+- **WHEN** a schema's single date field has a name of the owner's choice
+- **THEN** the line states the latest row by that field
+
+#### Scenario: Rows without a date
+- **WHEN** the rows have no date to order them
+- **THEN** the line says that it is one row of the list
+
+### Requirement: A profile that the message selected is kept before the rows of the day
+In a cut reply the agenda's `today` and `overdue` rows SHALL give way to each whole profile that the message itself
+selected, also at a named size: first their dates, then the rows. No found row, no first or second lead and no row marked
+to raise SHALL give way to it. A profile that a working subject or one below it brought SHALL take no row. The agenda
+SHALL count the rows that went, and `omitted` SHALL name it. Rules by which these rows outlive owed lines yield to this.
+
+#### Scenario: A named size with a selected profile and rows of the day
+- **WHEN** a reply of a named size cannot hold both the rows of the day and the selected profile
+- **THEN** the reply holds the profile's lines and the counts of the day's rows
+
+#### Scenario: The profile fits without the dates
+- **WHEN** the selected profile fits beside every row of the day only when these rows give up their dates
+- **THEN** the reply holds the profile's lines and every row of the day without its dates
+
+#### Scenario: The profile fits only without a found row
+- **WHEN** the reply holds rows found for the turn, and the selected profile fits only when one of them goes too
+- **THEN** the found rows stay and the reply names the profile among what it lacks
+
+#### Scenario: A row to raise beside a selected profile
+- **WHEN** the agenda marks a row to raise, and the selected profile fits only without that row
+- **THEN** the marked row stays

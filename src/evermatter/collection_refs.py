@@ -312,7 +312,11 @@ def place_row_id(row: dict[str, Any], found: str, *, declared: Container[str] = 
     """
     slot = next((name for name in page_ids.ROW_ID_SLOTS if name not in row and name not in declared), None)
     if slot is not None:
+        # The edit id leads the row, so a caller meets it before the record key, which no edit takes.
+        rest = dict(row)
+        row.clear()
         row[slot] = found
+        row.update(rest)
 
 
 def mark_receipt(receipt: dict[str, Any], key: object, version: object) -> None:

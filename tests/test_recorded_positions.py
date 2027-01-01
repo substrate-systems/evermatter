@@ -336,6 +336,42 @@ def test_the_block_keeps_its_own_bound_and_never_costs_the_task_leads(
     assert served["budget"]["used_chars"] == without["budget"]["used_chars"]
 
 
+def test_fitting_positions_past_the_bound_take_it_before_unrelated_ones_and_are_counted(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a bound spent on newer unrelated positions while ones that answer the turn are longer than it, and one of
+    those left out without a count. A short unrelated line can fill the room that no fitting one fits, and a reference gets
+    only the room that whole lines leave, so neither is asserted."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    fitting = "".join(
+        f"- [preference] For glaze firing schedule batch {number} I prefer a ten minute hold at peak before the kiln "
+        f"cools, with the damper closed and the spy hole plugged (2025-01-{number % 28 + 1:02d}) ^hold-{number}\n"
+        for number in range(30)
+    )
+    unrelated = "".join(
+        f"- [preference] For the gallery wall I prefer oak frame style {number} (2026-04-{number % 28 + 1:02d}) ^frame-{number}\n"
+        for number in range(20)
+    )
+    assert len(fitting) > 3000
+    _page(vault, "framing-preferences", "updated: 2026-04-30\n", body=unrelated)
+    _page(vault, "studio-equipment-log", "updated: 2025-01-10\n", body=FILLER * 40 + fitting)
+    _page(
+        vault, "glaze-firing-schedule",
+        body="Glaze firing schedule for the kiln: candle overnight, then ramp.\n\n"
+        "See [[studio-equipment-log]] and [[framing-preferences]].\n",
+    )
+    _ready(vault)
+
+    block = _activate(vault, turn=TURN, max_chars=20_000)["positions"]
+
+    assert positions.chars(block) <= 3000
+    assert block["items"] and block["omitted"]
+    fits = ["#hold-" in item["ref"] for item in block["items"]]
+    # Every fitting line comes first, and the room that is left is too small for one more.
+    assert fits == sorted(fits, reverse=True) and fits.count(True) >= 8, fits
+    assert len(block["items"]) + len(block["overflow_refs"]) + block["omitted"] == 50
+
+
 def test_a_bound_of_zero_turns_the_block_off(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A vault that sets 0 to silence the block still got the framing passage and a line of references."""
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")

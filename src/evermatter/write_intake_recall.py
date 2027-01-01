@@ -14,9 +14,9 @@ tells how to clear a save.
 then the names. The counts, the review route, the sentence to check a save that is not confirmed, the one that keeps old
 failures out of other answers and the unknown state are in every form.
 
-`SHORT` is no step of that order. A recall that was cut, and whose caller has only failures past their naming window,
-takes it at once: one sentence stands for both notices, and the block keeps its numbers (OpenSpec
-make-room-in-cut-recalls). It has no name, reference or refusal to lose, because those failures have none in any form.
+`SHORT` is no step of that order. A recall that was cut takes it at once: one sentence stands for both notices, and the
+block keeps its numbers, so that the notices do not take the room of what the recall found. The review that the sentence
+names has each save with its reason. A full cap, which refuses new saves, adds its own line to the sentence.
 """
 
 from __future__ import annotations
@@ -41,6 +41,8 @@ from . import (
 #: Each form leaves out what its name says, and all that the forms before it leave out.
 WHOLE, NO_REFUSALS, NO_STEPS, NO_NAMES = LEVELS = range(4)
 SHORT = len(LEVELS)
+#: No count of saves: a recall whose size holds no answer beside one. Only the lines about wrong saves stay.
+GONE = SHORT + 1
 
 _LANDED = "Saved, but its follow-up failed."
 #: The unknown block as a reply carries it: `render_unsettled_writes` takes the sentence for the person out of it.
@@ -61,22 +63,13 @@ class RecallNotices:
     #: What the reply says of wrong saves, in every form.
     wrong: save_findings.Said = save_findings.Said()
 
-    def only_old_failures(self) -> bool:
-        """Whether `SHORT` says all that there is: both notices were read, and they hold only failures past their window.
+    def takes_short(self) -> bool:
+        """Whether a reply that is cut takes `SHORT`.
 
         Without a notice the sentence has the block's number. That one is true for seven days only where the block leaves
         out what is older, so a login with a save under an older access identifier keeps the whole block then.
         """
-        if self.counts is not None and (self.counts.unknown or self.counts.full):
-            return False
-        facts = None
-        if self.block is not None:
-            facts = self.block.get(write_intake._FACTS)  # noqa: SLF001
-            if facts is None or facts.current or "unmatched_failed" in self.block.get("diagnostics", ()):
-                return False
-        if self._counted(WHOLE) is not None:
-            return write_intake_notice.only_past(self.counts)
-        return facts is not None and facts.past > 0 and "coverage" not in self.block
+        return self._counted(WHOLE) is not None or "coverage" not in (self.block or {})
 
     def _named(self, level: int) -> frozenset[str]:
         """The saves that the notice gives with their references in this form."""
@@ -88,10 +81,11 @@ class RecallNotices:
         return "\n".join([*wrong, *filter(None, [self._counted(level, released=released)])]) or None
 
     def _counted(self, level: int, *, released: bool = True) -> str | None:
-        if self.counts is None:
+        """The notice without the lines about wrong saves, which name none of the block's saves."""
+        if self.counts is None or level == GONE:
             return None
         if level == SHORT:
-            return write_intake_notice.short_line(self.counts.failed) if self.counts.failed else None
+            return self._short_notice(released)
         # A withheld block titles nothing, and a queued save is none that the notice counts.
         titled = self.block["saves"] if released and level < NO_NAMES and self.block and "saves" in self.block else ()
         found = write_intake_notice.recall_lines(
@@ -101,17 +95,36 @@ class RecallNotices:
                              if save["state"] in (write_intake.FAILED, write_intake_kept.KEPT)))
         return "\n".join(found) or None
 
+    def _short_notice(self, released: bool) -> str | None:
+        """The notice in `SHORT`: one sentence, and beside a full cap the line on it."""
+        counts = self.counts
+        assert counts is not None
+        if counts.unknown:
+            return write_intake_notice.UNKNOWN_LINE
+        said = []
+        if counts.failed or counts.unconfirmed:
+            landed = sum(save.outcome == write_intake_notice.SAVED_FOLLOW_UP_FAILED for save in counts.named)
+            said.append(write_intake_notice.short_line(
+                max(counts.failed - landed, 0), counts.unconfirmed,
+                (self.block or {}).get("queued", 0) if released else 0, landed=landed,
+                past=write_intake_notice.only_past(counts), windowed=counts.windowed))
+        if counts.full:
+            said.append(write_intake_notice.FULL_LINE)
+        return "\n".join(said) or None
+
     def _block(self, level: int) -> dict[str, Any] | None:
-        if self.block is None:
+        if self.block is None or level == GONE:
             return None
-        # A line about a wrong save names none of the block's saves, so it does not count here.
-        alone = self._counted(level) is None
-        return _numbers(self.block, alone=alone) if level == SHORT else _worded(
-            self.block, level, named=self._named(level), alone=alone)
+        notice = self._counted(level)
+        if level == SHORT:
+            # A notice that counts no save leaves the sentence to the block.
+            return _numbers(self.block, alone=notice in (
+                None, write_intake_notice.UNKNOWN_LINE, write_intake_notice.FULL_LINE))
+        return _worded(self.block, level, named=self._named(level), alone=notice is None)
 
     def _add(self, reply: Mapping[str, Any], level: int, *, released: bool) -> dict[str, Any]:
         """`reply` as it is sent with this form, or with what is left of it when the last login check withholds it."""
-        if self.block is not None:
+        if self.block is not None and level != GONE:
             reply = write_intake.render_unsettled_writes(self._block(level) if released else None, reply)
         return write_intake_notice.with_save_notice(reply, self._notice(level, released=released))
 
@@ -131,7 +144,9 @@ class RecallNotices:
             return self._add(reply, level, released=True)
         delivery.recall_block = self._block(level)
         named = self.wrong.lines != self.wrong.without_names or (self.counts is not None and bool(self.counts.named))
-        delivery.notice_without_names = (self._notice(level, released=False) or "") if named else None
+        # The sentence of `SHORT` also loses its queued number, so a text without names can differ too.
+        held = self._notice(level, released=False)
+        delivery.notice_without_names = (held or "") if named or held != self._notice(level) else None
         return write_intake_notice.with_save_notice(reply, self._notice(level))
 
 
@@ -179,6 +194,9 @@ def agree(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool | None:
         return None if said is not False else False
     if any(map(_in_short, notices, blocks)):
         told = [_old_failures(*said) for said in zip(notices, blocks, strict=True)]
+        cut = [_cut_sentence(*said) for said in zip(notices, blocks, strict=True)]
+        if None in told and (cut[0] != cut[1] or write_intake_notice.UNKNOWN_LINE in notices):
+            return None  # The whole words count those saves another way, or one process could not read them.
         # Beside equal numbers the size of the reply alone can have made one of them short.
         return False if None in told or any(_UNTOLD not in pair and pair[0] != pair[1]
                                             for pair in zip(*told, strict=True)) else None
@@ -227,7 +245,14 @@ _UNTOLD = object()
 
 def _in_short(notice: str | None, block: Any) -> bool:
     """Whether a reply tells of its caller's saves in `SHORT`."""
-    return write_intake_notice.read_short_line(notice) is not None or isinstance(block, Mapping) and "state" not in block
+    return (write_intake_notice.read_short_line(notice) is not None or _cut_sentence(notice, block)
+            or isinstance(block, Mapping) and "state" not in block)
+
+
+def _cut_sentence(notice: str | None, block: Any) -> bool:
+    """Whether the reply counts saves in `SHORT`'s sentence for those that are not all past their window."""
+    return write_intake_notice.is_cut_line(notice) or isinstance(block, Mapping) and write_intake_notice.is_cut_line(
+        block.get("summary"))
 
 
 def _old_failures(notice: str | None, block: Any) -> tuple[Any, Any] | None:
@@ -443,13 +468,27 @@ def _without(released: dict[str, Any], block: Mapping[str, Any] | None) -> dict[
 
 def _numbers(block: Mapping[str, Any], *, alone: bool) -> dict[str, Any]:
     """The `unsettled_writes` block in `SHORT`: its numbers that are not zero, and the sentence when the reply has no
-    `save_notice`. They are for the operator and for the comparison of two processes."""
-    others = block.get("diagnostics", {}).get("other_logins_failed")
+    `save_notice`. They are for the operator and for the comparison of two processes. An unknown block stays as it is."""
+    facts = block.get(write_intake._FACTS)  # noqa: SLF001
+    if facts is None:
+        return block
+    others = {name: number for name, number in block.get("diagnostics", {}).items()
+              if name in ("other_logins_failed", "unmatched_failed")}
+    said = None
+    if alone:
+        own = block.get("failed", 0) + block.get("kept", 0)
+        unconfirmed, landed = min(facts.unconfirmed, own), len(facts.landed)
+        failed, queued = max(own - unconfirmed - landed, 0), block.get("queued", 0)
+        if not (block.get("saves") or queued):
+            said = write_intake_notice.short_line(facts.past) if facts.past else None
+        elif failed or unconfirmed or landed or queued:
+            said = write_intake_notice.short_line(
+                failed, unconfirmed, queued, landed=landed, past=False, windowed=facts.retired)
     return {
-        **({"summary": write_intake_notice.short_line(block[write_intake._FACTS].past)} if alone else {}),  # noqa: SLF001
+        **({"summary": said} if said else {}),
         write_intake._SPOKEN: "",  # noqa: SLF001
-        **{number: block[number] for number in ("failed", "kept") if block.get(number)},
-        **({"diagnostics": {"other_logins_failed": others}} if others else {}),
+        **{number: block[number] for number in ("failed", "queued", "kept") if block.get(number)},
+        **({"diagnostics": others} if others else {}),
         **{mark: block[mark] for mark in ("coverage", "older_saves") if mark in block},
     }
 

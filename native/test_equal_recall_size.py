@@ -19,14 +19,13 @@ from test_recall_units_parity import (
     built_engine,  # noqa: F401
     difference,
     engine,  # noqa: F401
-    engine_recall,
     page,
     release,  # noqa: F401
     runtime_dir,  # noqa: F401
     vault_root,  # noqa: F401
 )
 from test_read_page_parity import coordinator_url  # noqa: F401
-from test_recall_parity import NOTES, call, indexed, seed, serving, settled, unread, warmed
+from test_recall_parity import NOTES, call, engine_asked, indexed, seed, serving, settled, unread, warmed
 
 from evermatter import (
     capture_carrier,
@@ -114,7 +113,8 @@ def compare(engine_client, root, arguments):
             python = commands.op_activate_context(root, **arguments)
         if "request_budget" in python:
             continue
-        rust = engine_recall(engine_client, root, arguments)
+        # Python is asked below the connector here, so the engine gets the same arguments.
+        rust = engine_asked(engine_client, root, arguments)
         if rust.reason == "warming" or rust.served and unread(python) - unread(rust.reply):
             time.sleep(0.1)
             continue

@@ -13,7 +13,6 @@
             "description": "The request, not the conversation."
           },
           "max_chars": {
-            "default": 6000,
             "type": "integer",
             "description": "500 to 8,000."
           },

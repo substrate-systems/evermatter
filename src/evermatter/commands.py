@@ -8964,7 +8964,7 @@ def _lost_a_section(node: Any) -> bool:
 def op_activate_context(
     vault_root: Path,
     turn: str = "",
-    max_chars: int = working_set_module.DEFAULT_BUDGET_CHARS,
+    max_chars: int | None = None,
     purpose: str | None = None,
     continuity: str | None = None,
     anchor: str | None = None,
@@ -8985,7 +8985,7 @@ def op_activate_context(
 
     Args:
         turn: The current request to find context for, not the conversation.
-        max_chars: Text to return, 500 to 8,000 characters.
+        max_chars: Your limit, 500 or more; unset, the reply grows as needed.
         purpose: Why you recall, when the user's sharing rules depend on it.
         continuity: Your last recall's continuity value, unchanged; omit in a new conversation.
         anchor: Ref of a subject already settled here, to keep recall on it.

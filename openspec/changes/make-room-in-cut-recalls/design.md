@@ -18,7 +18,9 @@ Non-goals: new words for a state that asks the person or the agent to do somethi
 
 ## Decisions
 
-### 1. One sentence for old failures, and only for them
+### 1. One sentence in a cut reply
+
+Widened on 1 January 2027: every cut reply takes one sentence, also beside newer failures, unconfirmed saves and a full cap, whose own line stands with it. The longer notices took the room of rows that the turn had found. The sentence keeps apart the unconfirmed saves, the failed ones, those done with a failed follow-up and the queued ones. An unconfirmed save is every chat's to tell of, and is not called saved or sent again before a look; the rest only by the chat that sent them, or when asked. It names the review, which holds each reason. One case keeps the whole block: partial coverage without a notice, where nothing else gives the block's saves. The text below is the reasoning for old failures, which still holds for them.
 
 ```json
 {"save_notice": "4 saves failed in 7 days, maybe in another chat. Tell only beside a save or if asked: inspect_memory review.queued_write",
@@ -36,9 +38,9 @@ A failure past its window has no title, no reference and no refusal in today's t
 - **Where the last login check withholds the block**, the unknown block takes its place, and it is longer than the numbers. It adds nothing to `user_summary`. The fit keeps that room free for a login that has such a check. This is the price of a true reply: the sentence frees less room there.
 - **More room is not always a better reply.** The cut puts parts back in a fixed order, so a little more room can keep the rows of a full day, and a lead then has no place. `fitted_recall` therefore compares two replies by decision 3: the one that was cut beside the whole notices and the one that is cut beside the sentence. The better one goes out, with the sentence in either case.
 
-### 2. Every other state keeps its words
+### 2. Which replies still have the longer forms
 
-A failure inside its window, an unconfirmed save of any age, a landed save inside its window whose follow-up failed, a waiting queued save, a full kept cap, a failure that no login owns yet and a read that did not end keep today's texts and today's shorter forms. One short text for these too was tried on paper. It would drop the words that keep an unconfirmed save from being sent twice, and it would need new rules for each state.
+A reply that is not cut carries both notices whole. Of the cut ones, only partial coverage without a notice does, and there the shorter forms of decision 3 step in. One short text for every other state replaced them on 1 January 2027: the room went to notices while found rows were left out. What protects against a second copy stays in the sentence.
 
 ### 3. A wish makes a shorter form step in
 
@@ -70,13 +72,13 @@ The key becomes a step of its own in the order of the cut, after the owed profil
 
 ### 6. Comparing two processes
 
-The comparison reads each notice back into facts. The short sentence gets a reader of its own beside those of today's forms. Two short sentences with different counts differ. When one side is short and the other whole, the counts can prove a difference, and equal counts leave the pair undecided, because the size alone can cause it. The native read engine builds neither text and needs no change.
+The comparison reads each notice back into facts. The short sentence gets a reader of its own beside those of today's forms. Two short sentences with different counts differ. When one side is short and the other whole, the counts of old failures can prove a difference, and equal counts leave the pair undecided, because the size alone can cause it. A sentence that counts other saves beside whole notices is left undecided, because the two count them another way. The native read engine builds neither text and needs no change.
 
 ## Requirements that this shape touches or leaves
 
 | Requirement | This change |
 |---|---|
-| "Save notices give way to a recall's answer" (`settle-saves-in-the-sending-conversation`) | Modified: a wish counts, and the settle step stands once. "Titles SHALL yield" for a find stays. The short sentence on old failures is an exception to the words on how to clear saves: it names the review alone, and the review gives them. |
+| "Save notices give way to a recall's answer" (`settle-saves-in-the-sending-conversation`) | Modified: a wish counts, and the settle step stands once. "Titles SHALL yield" for a find stays. The one short sentence of a cut reply is an exception to the words on how to clear saves: it names the review alone, and the review gives them. |
 | "A failure stops being announced a week after it failed" (`land-every-valid-save`) | Modified: the short sentence says "in 7 days" for "in the last 7 days". What it counts stays. |
 | "A reply with leads holds the first one before the owner's approaches" (`keep-owed-lines-longer-than-later-leads`) | Modified: the first lead can give way to a row found by its name, also in a larger reply. `find-rows-by-their-name` keeps the collection and the call of that row before any lead that shares only words with the turn. |
 | "Every owner reply carries a save notice" (`land-every-valid-save`) | Modified: its scenario "Failed rows from an earlier release count" gives the words "3 saves failed; see review." for each reply, and now excepts a cut recall's short sentence, which gives the same number in other words. The short sentence is the notice, with the notice's own count. |
@@ -86,7 +88,7 @@ The comparison reads each notice back into facts. The short sentence gets a read
 | "The originating login owns connector receipt disclosure" (`settle-unknown-save-outcomes`) | Untouched. The block keeps its coverage mark, and the review marks its list as partial. |
 | "The unsettled block keeps the way to every counted failure" (`settle-saves-…`) | Modified: the route may stand in the sentence in `save_notice`. |
 | "The unsettled block applies the same window as the notice" (`settle-saves-…`) | Untouched. The window and the retirement decide which state it is, and both fields still stop naming a save on the same reply. |
-| "A reply's summary speaks only of saves inside their window" (`settle-saves-…`) | Modified: beside the sentence in `save_notice` the block has no summary. Old failures add nothing to `user_summary`, and the sentence has the count, the route and the words on another conversation. A mixed reply has today's texts. |
+| "A reply's summary speaks only of saves inside their window" (`settle-saves-…`) | Modified: beside the sentence in `save_notice` the block has no summary. Old failures add nothing to `user_summary`, and the sentence has the count, the route and the words on another conversation. A mixed reply that is cut takes the sentence too. |
 | "A named failure is withheld when the final login check cannot confirm the login" (`name-every-failed-save`) | Untouched. The reply still has the count line alone; for old failures that line is the short sentence. |
 | "A failed save is named on its sender's next owner reply" (`settle-saves-…`) | Untouched. The sentence is the one count line with the route. |
 | "After the window the unsettled block keeps an exact count" (`settle-saves-…`) | Modified: the route may stand in the sentence. The block stays, with its exact count. |

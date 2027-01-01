@@ -1204,8 +1204,18 @@ def bind_vault(
         recalls = command is not None and command.name == "activate_context"
         # Only a compact recall leaves out what does not fit.
         fits = recalls and str(kwargs.get("response_detail") or "compact") == "compact"
+        # The fit keeps to the caller's own size. The engine compiles at the safety net whatever the caller asked, so that
+        # a small size still answers with the most that was found.
+        asked = dict(kwargs)
+        compiled: typing.ContextManager[None] = nullcontext()
+        if fits:
+            from . import working_set
+
+            kwargs = {**kwargs, "max_chars": working_set.MAX_BUDGET_CHARS}
+            if asked.get("max_chars") is not None:
+                compiled = working_set.named_size(working_set.clamp_budget(asked["max_chars"]))
         with (context, principal_module.request_scope(principal), principal_module.invocation_scope(),
-              recall_delivery.held(recalls) as owed):
+              recall_delivery.held(recalls) as owed, compiled):
             if command is None:
                 return leaf(*injected, **kwargs)
             if view_refusal is not None:
@@ -1433,7 +1443,7 @@ def bind_vault(
                 result = with_access_warning(result, principal, injected[0])
                 if fits:
                     result = fitted_recall(
-                        released, result, [key for key in result if key not in projected], kwargs, injected[0], owed)
+                        released, result, [key for key in result if key not in projected], asked, injected[0], owed)
                 else:
                     result = with_update_notice(result, injected[0])
                 call_spans.record_span_since(
@@ -2150,14 +2160,14 @@ def fitted_recall(
 ) -> dict[str, typing.Any]:
     """The compact recall `reply` within the caller's `max_chars`, with only what it holds recorded as delivered.
 
+    A caller that named no `max_chars` gets a reply that grows for what the turn needs (`recall_fit.fit`).
+
     The connector's last step for a recall: `released` is the packet as the terminal filter released it, whichever
     engine compiled it, and `appended` names the fields that this seam put beside its projection. `owed` holds what the
     recall gives out only once (`recall_delivery`).
     """
     from . import (
         capture_carrier,
-        cli_ops,
-        read_door_serve,
         recall_fit,
         release_notes,
         reporting_detail,
@@ -2165,7 +2175,7 @@ def fitted_recall(
         write_intake,
         write_intake_recall,
     )
-    from .read_door import fit_basis, in_door, left_out, note_fit
+    from .read_door import fit_basis, left_out, note_fit
 
     whole, added = reply, {key: reply[key] for key in appended}
     pending = None
@@ -2177,6 +2187,7 @@ def fitted_recall(
     if pending is not None:
         added["update_notice"] = pending[0]
     size = working_set.clamp_budget(arguments.get("max_chars"))
+    unnamed = arguments.get("max_chars") is None
     # The conditions of `server.SaveNoticeMiddleware`, which leaves a recall that this settled as it is.
     # They go into the fitted reply below, in one form for the room and the text.
     notices, released = write_intake_recall.read(
@@ -2188,35 +2199,51 @@ def fitted_recall(
     # Each fit below asks the same question of the same leads, so one look-up answers them all.
     opens = functools.cache(functools.partial(
         recall_fit.refs_that_open, vault_root, released, arguments.get("purpose")))
-    fit = functools.partial(
+    within = functools.partial(
         recall_fit.fit, released, added, turn=str(arguments.get("turn") or ""), opens=opens,
-        grows=size < working_set.MAX_BUDGET_CHARS, policy_in_full=policy_in_full, **recall_fit.bounds(vault_root),
+        grows=unnamed or size < working_set.MAX_BUDGET_CHARS, policy_in_full=policy_in_full,
+        **recall_fit.bounds(vault_root),
     )
-    size_left = size - reporting_detail.room(vault_root)
+    reporting = reporting_detail.room(vault_root)
+    # Without a named size, `size` is the safety net: general lists give way well below it.
+    size_left = (working_set.LISTS_BUDGET_CHARS if unnamed else size) - reporting
+
+    def fit(limit: int) -> recall_fit.Fitted | None:
+        # What the notices take of `limit`, they take of the safety net too.
+        return within(limit, carry=size - reporting - (size_left - limit) if unnamed else None)
+
     proof = fit_basis(released, added, size_left)
     form = write_intake_recall.WHOLE
     room = notices.room(form)
     fitted = fit(size_left - room)
-    if room and (fitted is None or fitted.cut) and notices.only_old_failures():
+    # A reply that grew past the default size for what the turn needs spends none of that growth on the notices.
+    grew = bool(unnamed and room and fitted and recall_fit.text_chars(fitted.reply) > size_left - room)
+    if room and (fitted is None or fitted.cut or grew) and notices.takes_short():
+        # One sentence in a cut reply: the notices take no room from what the turn reached.
         form = write_intake_recall.SHORT
-        # More room can keep long rows and so cost a lead: then the reply that the whole notices left is the better one.
-        fitted = min(fit(size_left - notices.room(form)), fitted, key=_lacks)
+        short = notices.room(form)
+        # What the whole notices left room for fits beside the sentence too. More room can keep long rows and so cost a
+        # lead, and then that one is the better reply.
+        fitted = min([fit(size_left - short), *([fitted] if short <= room else ())], key=_lacks)
     elif room and _lacks(fitted):
         # The notices give way to each find or standing line without room, and only as far as that lets the reply hold more.
         forms = {level: fit(size_left - notices.room(level)) for level in write_intake_recall.LEVELS[1:]}
         least = min(map(_lacks, forms.values()))
         if least < _lacks(fitted):
             form, fitted = next((level, found) for level, found in forms.items() if _lacks(found) == least)
+    told = 0
+    if fitted is None and room:
+        # Notices never take the answer's place: where nothing fits beside them, they go, but for a line on a wrong save.
+        form = write_intake_recall.GONE
+        told = notices.room(form)
+        fitted = fit(size_left - told)
+    # A recall never refuses for lack of room: a size too small for any answer grows until one fits.
+    limit = size
+    while fitted is None and limit < working_set.MAX_BUDGET_CHARS:
+        limit = min(limit * 2, working_set.MAX_BUDGET_CHARS)
+        fitted = within(limit - reporting - told)
     if fitted is None:
-        if in_door():
-            # A refusal is worded, logged and timed by the worker.
-            read_door_serve.hand_back("refused")
-        wider = ({"max_chars": working_set.DEFAULT_BUDGET_CHARS} if size < working_set.DEFAULT_BUDGET_CHARS
-                 else {"max_chars": working_set.MAX_BUDGET_CHARS, "response_detail": "full"})
-        raise cli_ops.OpError(
-            cli_ops.RECALL_NEEDS_ROOM, "This recall needs more room than max_chars allows.",
-            details={"retry_with": wider},
-        )
+        fitted = within(math.inf, grows=False)
     reply = fitted.reply
     owed.record(fitted.packet, reply)
     # Short words alone name fewer references too: not a line's own, and not the path of a lead.

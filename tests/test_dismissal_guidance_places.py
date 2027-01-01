@@ -87,11 +87,13 @@ def _call(server, vault: Path, who, tool: str, **arguments: Any) -> dict[str, An
 
 def _recall(server, vault: Path, who, packet: dict[str, Any], **arguments: Any) -> dict[str, Any]:
     """The server's recall reply for a released `packet`, beside the saves of `who`."""
+    # These tests are of a recall of the default size that its caller names; an unnamed one grows.
+    arguments.setdefault("max_chars", working_set.LISTS_BUDGET_CHARS)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(writer_lease, "invoke_command", lambda *args, **kwargs: write_intake.with_unsettled_writes(
             vault, copy.deepcopy(packet), recall=True))
         reply = _call(server, vault, who, "recall_context", turn=fits.TURN, **arguments)
-    assert recall_fit.text_chars(reply) <= arguments.get("max_chars", working_set.DEFAULT_BUDGET_CHARS), _sizes(reply)
+    assert recall_fit.text_chars(reply) <= arguments["max_chars"], _sizes(reply)
     _assert_saves_cut_out(reply)
     return reply
 
@@ -104,6 +106,13 @@ def _assert_saves_cut_out(reply: dict[str, Any]) -> None:
 
 def _sizes(reply: dict[str, Any]) -> dict[str, int]:
     return {key: len(json.dumps(value)) for key, value in reply.items()}
+
+
+@pytest.fixture
+def long_forms(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The longer forms of the notices, which a recall keeps while it is whole: these tests pin what they say
+    and how they give way. A cut recall otherwise takes one sentence (`test_cut_recall_save_notices`)."""
+    monkeypatch.setattr(write_intake_recall.RecallNotices, "takes_short", lambda _self: False)
 
 
 def _leads(**changes: Any) -> dict[str, Any]:
@@ -216,8 +225,9 @@ def test_old_kept_saves_beside_an_older_receipt_are_counted_and_not_named(
             assert block["saves"] == [] and PAST in block["summary"]
             assert f"{4 + failed} earlier saves failed; " in block["summary"]
     if failed:
-        # The older receipt failed a moment ago, inside its window, so both notices keep their words in the cut reply.
-        assert cut["save_notice"].startswith("4 saves failed in the last 7 days; ") and cut["unsettled_writes"]["summary"]
+        # The older receipt failed a moment ago, inside its window, so the cut reply's sentence counts it with the rest.
+        assert cut["save_notice"].startswith("4 saves failed in 7 days. Tell only if this chat sent it, or if asked: ")
+        assert not {"state", "saves", "summary"} & set(cut["unsettled_writes"])
     else:
         # One sentence stands for the words of both. The save over seven days old is in the block's number only.
         assert cut["save_notice"].startswith("3 saves failed in 7 days, ")
@@ -226,6 +236,7 @@ def test_old_kept_saves_beside_an_older_receipt_are_counted_and_not_named(
     assert GATHER in saved["unsettled_writes"]["summary"]
 
 
+@pytest.mark.usefixtures("long_forms")
 def test_an_older_receipt_that_is_the_only_failure_counts_as_old(
     server, vault: Path, managers, drainer, signed_logins, monkeypatch,  # noqa: F811
 ) -> None:
@@ -250,6 +261,7 @@ def _saved(server, vault: Path, who, monkeypatch) -> dict[str, Any]:
         return _call(server, vault, who, "create_note", title="Studio log", content="# Studio log")
 
 
+@pytest.mark.usefixtures("long_forms")
 @pytest.mark.parametrize("signed", (True, False), ids=("signed", "unsigned"))
 def test_more_new_saves_than_fit_leave_the_answer_its_room(
     server, vault: Path, managers, drainer, signed_logins, signed: bool,  # noqa: F811
@@ -280,6 +292,7 @@ def test_more_new_saves_than_fit_leave_the_answer_its_room(
     assert GATHER not in str(reply) and write_intake_settle.DISMISSAL_OFFER not in str(reply)
 
 
+@pytest.mark.usefixtures("long_forms")
 def test_five_unconfirmed_saves_with_long_titles_leave_the_answer_its_room(
     server, vault: Path, managers, drainer, signed_logins,  # noqa: F811
 ) -> None:
@@ -306,6 +319,7 @@ def _matched(reply: dict[str, Any], title: str) -> set[str]:
                       for ref in re.findall(r"evermatter://queued-write/[0-9a-f]+", line)}
 
 
+@pytest.mark.usefixtures("long_forms")
 def test_kept_saves_whose_refusals_yielded_keep_each_title_beside_the_reference_of_its_redeem_call(
     server, vault: Path, managers, drainer, signed_logins, monkeypatch,  # noqa: F811
 ) -> None:
@@ -316,7 +330,7 @@ def test_kept_saves_whose_refusals_yielded_keep_each_title_beside_the_reference_
     _end_every_grace(vault)
 
     seen = set()
-    for size in range(working_set.DEFAULT_BUDGET_CHARS + 2000, 2400, -100):
+    for size in range(working_set.LISTS_BUDGET_CHARS + 2000, 2400, -100):
         reply = _recall(server, vault, who, _leads(), max_chars=size)
         if "error" in reply or "Cone notes" not in str(reply):
             break
@@ -331,6 +345,7 @@ def test_kept_saves_whose_refusals_yielded_keep_each_title_beside_the_reference_
     assert seen == {True, False}
 
 
+@pytest.mark.usefixtures("long_forms")
 def test_the_block_titles_each_save_that_the_notice_does_not_name(
     server, vault: Path, managers, drainer, signed_logins,  # noqa: F811
 ) -> None:
@@ -356,6 +371,7 @@ def test_the_block_titles_each_save_that_the_notice_does_not_name(
     assert sum(len(_matched(reply, title)) for title in titles) == 6 - reply["save_notice"].count("does not name 1 of")
 
 
+@pytest.mark.usefixtures("long_forms")
 def test_the_notices_yield_step_by_step_and_never_their_status(
     server, vault: Path, managers, drainer, signed_logins,  # noqa: F811
 ) -> None:
@@ -367,7 +383,7 @@ def test_the_notices_yield_step_by_step_and_never_their_status(
     _end_every_grace(vault)
 
     seen = []
-    for size in range(working_set.DEFAULT_BUDGET_CHARS + 2000, 2400, -100):
+    for size in range(working_set.LISTS_BUDGET_CHARS + 2000, 2400, -100):
         reply = _recall(server, vault, who, _leads(), max_chars=size)
         if "error" in reply:
             break
@@ -407,6 +423,7 @@ def test_old_failures_alone_are_a_count_beside_the_answer(
         assert len(reply["task_context"]["candidates"]) == len(alone["task_context"]["candidates"])
 
 
+@pytest.mark.usefixtures("long_forms")
 def test_one_new_failure_with_room_is_named_with_its_refusal_and_its_redeem_call(
     server, vault: Path, managers, drainer, signed_logins,  # noqa: F811
 ) -> None:
@@ -443,6 +460,7 @@ def test_the_rows_that_the_turn_reached_stay_beside_the_notices(
         assert reply["records"]["entries"][0]["rows"] == rows
 
 
+@pytest.mark.usefixtures("long_forms")
 @pytest.mark.parametrize("titles", ("Kiln notes {}", LONG), ids=("short", "long"))
 def test_a_login_check_that_cannot_finish_withholds_the_names_within_the_size(
     server, vault: Path, managers, drainer, signed_logins, monkeypatch, titles: str,  # noqa: F811
@@ -463,6 +481,7 @@ def test_a_login_check_that_cannot_finish_withholds_the_names_within_the_size(
     assert "Check a save that is not confirmed" in reply["save_notice"]
 
 
+@pytest.mark.usefixtures("long_forms")
 @pytest.mark.parametrize("signed", (True, False), ids=("signed", "unsigned"))
 def test_a_block_that_cannot_be_read_leaves_a_new_failure_named(
     server, vault: Path, managers, drainer, signed_logins, monkeypatch, signed: bool,  # noqa: F811
@@ -495,6 +514,7 @@ def test_an_unreadable_intake_shows_as_unknown_in_both_fields(
     assert reply["unsettled_writes"]["state"] == "unknown"
 
 
+@pytest.mark.usefixtures("long_forms")
 def test_a_cloud_recall_without_a_notice_names_its_saves_in_the_block(
     server, vault: Path, managers, drainer, monkeypatch,
 ) -> None:
@@ -506,7 +526,7 @@ def test_a_cloud_recall_without_a_notice_names_its_saves_in_the_block(
     monkeypatch.setattr(cloud_cell, "cloud_mode_enabled", lambda *_args: True)
     monkeypatch.setattr(write_intake_notice, "caller_counts", lambda *_args: None)
 
-    room = working_set.DEFAULT_BUDGET_CHARS + 500  # a full budget leaves the refusals out first
+    room = working_set.LISTS_BUDGET_CHARS + 500  # a full budget leaves the refusals out first
     roomy = _recall(server, vault, who, fits._small(), max_chars=room)  # noqa: SLF001
     for number in range(5):
         _keep_as(vault, who, LONG.format(number), unknown=True)
@@ -553,6 +573,7 @@ def test_a_save_reply_and_a_recall_in_full_detail_keep_the_whole_notices(
         assert block["summary"].count(GATHER) == 1 and "facts" not in block
 
 
+@pytest.mark.usefixtures("long_forms")
 def test_a_recall_states_the_redeem_call_once_for_several_kept_saves(
     server, vault: Path, managers, drainer, signed_logins,  # noqa: F811
 ) -> None:
@@ -569,6 +590,7 @@ def test_a_recall_states_the_redeem_call_once_for_several_kept_saves(
     assert "Compare the two before you send" in block["summary"] and "redeem" not in block["summary"]
 
 
+@pytest.mark.usefixtures("long_forms")
 def test_a_compiled_recall_beside_kept_and_older_failed_saves_returns_what_the_turn_reached(
     server, vault: Path, managers, drainer, signed_logins, monkeypatch,  # noqa: F811
 ) -> None:
@@ -584,7 +606,7 @@ def test_a_compiled_recall_beside_kept_and_older_failed_saves_returns_what_the_t
 
     assert "error" not in reply, reply["error"]
     assert reply["task_context"]["candidates"]
-    assert recall_fit.text_chars(reply) <= working_set.DEFAULT_BUDGET_CHARS
+    assert recall_fit.text_chars(reply) <= working_set.LISTS_BUDGET_CHARS
     assert reply["unsettled_writes"]["kept"] == 4 and reply["save_notice"].startswith("7 saves failed; ")
 
 

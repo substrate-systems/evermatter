@@ -31,7 +31,8 @@ import posixpath
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import date
 from functools import partial
@@ -71,9 +72,16 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-DEFAULT_BUDGET_CHARS = 6000
+#: A safety net: replies are meant to be shorter than this, by what they hold.
+DEFAULT_BUDGET_CHARS = 20_000
 MIN_BUDGET_CHARS = 500
-MAX_BUDGET_CHARS = 8000
+#: The most a caller may ask for. Codex, the client with the smallest published ceiling for one tool reply, carries
+#: about twice as many bytes.
+MAX_BUDGET_CHARS = 20_000
+#: Where a recall that names no size stops carrying what its turn can do without: general lists give way above it.
+LISTS_BUDGET_CHARS = 6000
+#: The size of the packet that a session profile view is built in.
+PROFILE_BUDGET_CHARS = 8000
 #: The size a unit is designed to fit, and the ceiling past which it is not
 #: served as a unit at all. A unit is never cut short: a scoped claim ("for
 #: chronic X only") loses its meaning with its qualifier, so a unit that is
@@ -433,6 +441,27 @@ class LaneResult(NamedTuple):
     # Closed retrieval outcomes, not knowledge vocabulary.
     task_status: Literal["unavailable", "unsupported", "budget"] | None = None
     task_truncated: bool = False
+
+
+#: The size that the caller of a compact recall named, while its packet is compiled at the ceiling; None for none.
+_NAMED_SIZE: ContextVar[int | None] = ContextVar("evermatter_named_recall_size", default=None)
+
+
+@contextmanager
+def named_size(chars: int | None):
+    """Hold the size that the caller named while the packet is compiled for more."""
+    token = _NAMED_SIZE.set(chars)
+    try:
+        yield
+    finally:
+        _NAMED_SIZE.reset(token)
+
+
+def lists_size() -> int:
+    """The size that the general lists of a packet compiled at the ceiling are made for: the caller's own where it named
+    one, else the size that they give way at."""
+    named = _NAMED_SIZE.get()
+    return LISTS_BUDGET_CHARS if named is None else named
 
 
 def clamp_budget(value: object, *, minimum: int = MIN_BUDGET_CHARS) -> int:

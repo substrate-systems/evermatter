@@ -154,7 +154,7 @@ def test_activation_bounds_records_current_state_end_to_end(
             f"---\ntype: record\ncollection_id: {collection_id}\n"
             f"record_id: aaaaaaaa-aaaa-4aaa-8aaa-{index:012d}\nschema_version: 1\n"
             f"observed_on: {occurred_on}\n"
-            'asset: "[[Assets/Fleet Van]]"\nstatus: completed\n---\n',
+            'asset: "[[Products/Fleet Van]]"\nstatus: completed\n---\n',
             encoding="utf-8",
         )
     # The newest record carries an unrelated link field holding a bare
@@ -191,14 +191,9 @@ def test_activation_bounds_records_current_state_end_to_end(
         "the bounded late-projection path must actually run for this shape, "
         "not silently fall back to the eager path"
     )
-    records_entries = [
-        entry for entry in packet["current_state"] if entry.get("source") == "records"
-    ]
-    assert records_entries, packet["current_state"]
-    for entry in records_entries:
-        assert entry["as_of"] == "2026-07-15"
-        assert entry["statement"] == "status: completed"
-        assert "Bare Vehicle" not in entry["statement"]
+    # Whose the newest row is cannot be read, so it may be the van's: neither an older row nor the
+    # van's page passes for its current state.
+    assert packet["current_state"] == [], packet["current_state"]
 
 
 def test_activation_planning_reach_does_not_walk_the_vault_for_a_malformed_parent_link(

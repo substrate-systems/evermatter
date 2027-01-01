@@ -196,7 +196,7 @@ def test_the_delivery_row_lists_the_page_of_each_lead_and_the_line_of_each_wish(
 
 
 def test_a_wish_that_a_reply_lacked_comes_with_the_next_and_one_that_it_held_does_not(recall) -> None:
-    first = recall(BOTH, 1450)
+    first = recall(BOTH, 1450, grows=True)
     assert len(_stance_of(first)) < 3 or not _entries_of(first)
     assert _names_in_token(first) != {"stance_generation", "profile_generations"}
 
@@ -205,7 +205,7 @@ def test_a_wish_that_a_reply_lacked_comes_with_the_next_and_one_that_it_held_doe
     assert _names_in_token(second) == {"stance_generation", "profile_generations"}
 
     for size in (1450, 2500, 8000):
-        third = recall(BOTH, size, continuity=second["continuity"])
+        third = recall(BOTH, size, grows=size == 1450, continuity=second["continuity"])
         assert not _stance_of(third) and not _entries_of(third), size
         assert not any("standing line" in limit for limit in third.get("limits", ())), size
         assert _names_in_token(third) == {"stance_generation", "profile_generations"}, size

@@ -2,17 +2,17 @@
 
 ### Requirement: Save notices give way to a recall's answer
 
-For the gather offer, a compact recall, except its short sentence on old failures, SHALL say that the review tells how to clear saves. `save_notice` SHALL give a save's title with reference and refusal, the block each other listed title. A settle step SHALL stand once for all its saves. For a find or owed line without room, refusals, then redeem calls and settle steps, then titles SHALL yield. Counts, review route, unknown state and one sentence each on unconfirmed and old saves SHALL stay.
+A compact recall that fits SHALL carry both notices whole and say that the review tells how to clear saves. `save_notice` SHALL give a save's title with reference and refusal, the block each other title. A settle step SHALL stand once for all its saves. A cut one SHALL carry one sentence instead. Only partial coverage without a notice keeps the block whole; then, for a find or owed line, refusals, redeem calls, settle steps and last titles SHALL yield. Counts and review route SHALL stay.
 
 #### Scenario: Many new failures beside a question
 
 - **WHEN** a login has five failed, five kept and five unconfirmed saves with long titles, all named by their rules, and recalls at the default size about something that its memory holds
-- **THEN** the reply holds leads that answer the question, the exact counts and the review route, and says how many saves it does not name
+- **THEN** the reply holds leads that answer the question and, where it is cut, one sentence with the failed count, the unconfirmed count and the review's call
 
 #### Scenario: Old failures beside a question
 
 - **WHEN** a login has only failures past their window and recalls about something else
-- **THEN** the reply holds the counts, the review route and the sentence that keeps them out of the answer, and no gather offer
+- **THEN** the reply holds the count, the review route and the words that keep them out of the answer, and no gather offer
 
 #### Scenario: A reply with room
 
@@ -21,7 +21,7 @@ For the gather offer, a compact recall, except its short sentence on old failure
 
 #### Scenario: Three kept saves whose refusals yielded
 
-- **WHEN** a recall has room for the titles and redeem calls of three kept saves, and not for their refusals
+- **WHEN** a cut recall keeps its block whole, and has room for the titles and redeem calls of three kept saves, and not for their refusals
 - **THEN** each title stands beside the reference that its redeem call names
 
 #### Scenario: Several saves that are not confirmed
@@ -185,7 +185,7 @@ The save notice SHALL stop counting and naming a failed or kept save seven days 
 
 #### Scenario: The short sentence of a cut recall names the seven days in fewer words
 
-- **WHEN** a login holds one failed save two days old and one eight days old, and its recall takes the short sentence on old failures
+- **WHEN** a login holds one failed save two days old and one eight days old, and its recall takes the one short sentence
 - **THEN** the sentence counts one save and says "in 7 days"
 
 ### Requirement: Every owner reply carries a save notice
@@ -224,14 +224,14 @@ An owner command's reply object from the serving process SHALL carry `save_notic
 #### Scenario: Failed rows from an earlier release count
 
 - **WHEN** a scope holds three failed rows written by an earlier release, each failed within seven days
-- **THEN** each eligible owner reply, except a cut recall with the short sentence on old failures, carries "3 saves failed; see review." until the owner dismisses them or they pass seven days
-- **AND** that short sentence gives the same number, as "Old failures take one short sentence in a cut recall" says
+- **THEN** each eligible owner reply, except a cut recall with the one short sentence, carries "3 saves failed; see review." until the owner dismisses them or they pass seven days
+- **AND** that short sentence gives the same number, as "A cut recall tells of saves in one sentence" says
 
 ## ADDED Requirements
 
-### Requirement: Old failures take one short sentence in a cut recall
+### Requirement: A cut recall tells of saves in one sentence
 
-When a compact recall is cut beside its whole notices, and these, both read, hold only failures past their window, one sentence SHALL replace both: in `save_notice` with its count, or, where the reply has none, in `unsettled_writes`. It SHALL say how many failed in the last seven days, maybe in another chat, to mention them only beside a save or if asked, and the review's call. The block SHALL keep only numbers and coverage. Other states, and partial coverage without a notice, keep both.
+In a cut compact recall one sentence SHALL replace both notices, in `save_notice` or, without one, in `unsettled_writes`; the block keeps numbers. It counts unconfirmed saves apart from failed ones and names the review's call. Only an unconfirmed save is every chat's to tell of; the others only if this chat sent them, or if asked. A full cap adds its line. An unknown state is said. Partial coverage without a notice keeps the block whole.
 
 #### Scenario: Old failures beside a question
 
@@ -256,10 +256,21 @@ When a compact recall is cut beside its whole notices, and these, both read, hol
 - **WHEN** one old failure came from this sign-in and three from an earlier sign-in of the same client
 - **THEN** the sentence says four, `unsettled_writes` keeps the number one, and `diagnostics` gives three for the other logins without a next step
 
-#### Scenario: Another save beside the old failures
+#### Scenario: A save whose outcome is not known
 
-- **WHEN** the login also has a failure inside its window, a save whose outcome is not known, a landed save inside its window whose follow-up failed, a queued save that waited too long, a failure that no login owns yet or a full kept cap, or a read did not end
-- **THEN** both notices stand in the forms of "Save notices give way to a recall's answer"
+- **WHEN** the login has one save not confirmed and three that failed, and the reply is cut
+- **THEN** one sentence says one not confirmed and three failed, that none is called saved or sent again before a look, and the review's call
+- **AND** `user_summary` says nothing of saves
+
+#### Scenario: A full cap
+
+- **WHEN** a cap refuses new saves and the reply is cut
+- **THEN** the sentence on the counted saves stands with the line on the full cap, and no other words on saves
+
+#### Scenario: More unconfirmed saves than the block lists
+
+- **WHEN** a login without a notice has seven saves that are not confirmed and the reply is cut
+- **THEN** the sentence says seven not confirmed and none failed
 
 #### Scenario: The short sentence makes the reply fit
 
@@ -270,11 +281,11 @@ When a compact recall is cut beside its whole notices, and these, both read, hol
 #### Scenario: The last login check withholds the block
 
 - **WHEN** the final login check of a signed login cannot confirm the login
-- **THEN** `save_notice` still holds the sentence, and the block says that earlier saves could not be checked
+- **THEN** `save_notice` still holds the sentence, without the number of queued saves, and the block says that earlier saves could not be checked
 - **AND** the reply stays within its size, because the room for that block was kept free
 
 #### Scenario: Two processes answer one recall
 
-- **WHEN** the short sentences of two processes give different numbers
+- **WHEN** the short sentences of two processes, of the same kind, give different numbers
 - **THEN** the comparison of their replies says that they differ
-- **AND** a short sentence beside whole notices with the same number leaves it undecided
+- **AND** a short sentence beside whole notices leaves it undecided, where the whole notices count the saves another way
