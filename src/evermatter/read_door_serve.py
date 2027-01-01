@@ -264,6 +264,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
         read_door_search,
         recall_summary,
         source_corrections,
+        speech_terms,
     )
     from .collection_store import ownership
     from .command_surface import mcp_request_id
@@ -337,6 +338,9 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                 if recall:
                     read_door_recall.told_once(attempt, root, answer, arguments.get("session"))
                 reply = read_door_search.packed(root, answer, shown or [], arguments, before) if search else answer.reply
+                if not (records or recall):
+                    # The engine holds no registry of the vault's speech terms, so Python adds them, as to its own reply.
+                    reply = {**reply, **speech_terms.beside(root, reply)}
                 if asks is None and not records:
                     # The first record is the page that was asked for. It bears the page's path when the page has no ref.
                     collector.refs = {page["path"]: page["unit"] for page in answer.records[:1]

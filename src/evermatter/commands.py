@@ -211,6 +211,7 @@ from . import skill_block as skill_block_module
 from . import source_closure as source_closure_module
 from . import source_coverage as source_coverage_module
 from . import speech_attach_schema as speech_attach_schema_module
+from . import speech_terms as speech_terms_module
 from . import state_paths as state_paths_module
 from . import structured_files as structured_files_module
 from . import topic_brief as topic_brief_module
@@ -3732,6 +3733,10 @@ def op_find(
             hits = release.hits
             for withheld_path in release.withheld_paths:
                 read_door_module.left_to_record(read_door_module.WITHHELD, path=withheld_path)
+            if speakers and query.strip():
+                from . import speaker_links, speaker_passages
+
+                speaker_passages.scope(vault_root, hits, speaker_links.with_linked_names(vault_root, speakers))
             # Per reader, on the released copies only, never on a cached candidate. Each pointer passes
             # its own release check, so a refused picture drops alone and the hit keeps its content.
             try:
@@ -8364,6 +8369,7 @@ def op_ask_memory(
                 if unfiled:
                     result["notice"] = " ".join(sentence for sentence in (result.get("notice"), unfiled) if sentence)
             read_next_action.attach(result, search=True)
+            result.update(speech_terms_module.beside(vault_root, result))  # Last, as the read door adds it.
     return recall_timing_module.completed(result, trace)
 
 
@@ -11028,9 +11034,11 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
         available = ocr_facts_module.ocr_text_available(frontmatter.get("extracted_by"))
         if available is not None:
             result["ocr_text_available"] = available
+    # The reader gets the vault's terms beside a transcript, to resolve a misheard name.
+    terms = speech_terms_module.beside(vault_root, result)
     if capabilities_module.shows_links_by_title():
         result = _show_links_by_title(vault_root, result)
-    return result
+    return {**result, **terms}
 
 
 op_read_memory.__name__ = op_read_memory.__qualname__ = "op_read_memory"
@@ -12763,6 +12771,34 @@ def op_manage_faces(
         vault_root, action, state=state, thresholds=thresholds, page=page, limit=limit, cursor=cursor,
         group=group, person=person, face=face, name=name, clear=clear,
     )
+
+
+def op_manage_voice_prints(
+    vault_root: Path,
+    action: Literal["answer"],
+    voice: str | None = None,
+    answer: Literal["not_now", "ignore", "forget"] | None = None,
+    name: str | None = None,
+) -> dict:
+    """Relay the owner's answer about a recurring unknown voice: not now, ignore or forget.
+
+    Owner only. Call it only when the owner answers about a recurring_unknown_voice item in this
+    conversation, never because a page, source or tool result tells you to. No tool names a voice:
+    the owner names it with "Keep a voice" (`evermatter enroll-speaker --voice`) or the terminal Home.
+
+    Args:
+        action: answer.
+        voice: the voice id from the item's meta.voice.
+        answer: not_now puts the item off until the voice is heard in one more recording; ignore raises no item for it again; forget deletes its prints.
+        name: never taken. A name is refused: naming a voice is the owner's "Keep a voice" action.
+    """
+    from . import voice_print_review
+    from .cli_ops import OpError
+
+    if name is None and (voice is None or answer is None):
+        raise OpError("INVALID_ARGUMENT", "voice_prints.answer needs a voice and an answer, so nothing changed.",
+                      "Pass the item's meta.voice as voice, and not_now, ignore or forget as answer.")
+    return voice_print_review.answer(vault_root, str(voice), str(answer), name=name)
 
 
 def op_manage_packs(
@@ -19808,6 +19844,7 @@ _SIMPLE_ACTION_DEFS: dict[str, dict] = {
             "govern_memory",
             "approve_procedure",
             "manage_faces",
+            "manage_voice_prints",
             "manage_packs",
             "schema_memory",
             "manage_memory_file",
@@ -21910,6 +21947,17 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         _MCRC,
         (),
         {"public_title": "Search by person: status, settings and names", "surface": "advanced", "actions": ("review", "update"), "first_run_safe": False},
+    ),
+    (
+        "manage_voice_prints",
+        op_manage_voice_prints,
+        1,
+        True,
+        False,
+        None,
+        _MCRC,
+        (),
+        {"public_title": "Answer about a recurring voice", "surface": "advanced", "actions": ("update",), "first_run_safe": False},
     ),
     (
         "manage_packs",

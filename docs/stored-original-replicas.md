@@ -38,6 +38,11 @@ Eviction confirms the configured path still reaches that same copy immediately b
 On personal installs, eviction starts and stops using the disk space available to the service. A bounded walk continues across passes.
 Use `--eviction-settle-seconds` to set that time. An unknown publication time keeps the original local.
 Reading an evicted original verifies and decrypts it from the store. A missing store reports `MEDIA_STORE_UNAVAILABLE`.
+A recording or video read while it restores answers `MEDIA_RESTORING` with the call to retry.
+Its `estimate_basis` names the rate behind `estimated_seconds`: this restore's own, or recent restores on the vault.
+Both read `unknown` until a rate exists.
+A restore that waits for a free slot counts the bytes ahead of it and reports `waited_seconds`.
+Another waiting restore can take that slot first.
 
 Run `evermatter media-replicas disable-eviction --vault /srv/archive` to stop eviction.
 The worker restores originals that fit. You can still read the remaining originals from the store.

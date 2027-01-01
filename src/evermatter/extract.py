@@ -23,10 +23,10 @@ transcription when the model is unavailable.
 from __future__ import annotations
 
 import codecs
+import contextvars
 import functools
 import html
 import io
-import itertools
 import json
 import logging
 import os
@@ -37,11 +37,11 @@ import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from . import (
     asr_runtime,
@@ -55,7 +55,9 @@ from . import (
 )
 from .asr_facts import (
     DECODING_BATCHED,
+    DECODING_OUT_OF_MEMORY,
     DECODING_SEQUENTIAL,
+    DECODING_TOKEN_CHECK,
     LANGUAGE_CONFIGURED,
     LANGUAGE_DETECTED,
     LANGUAGE_MODE_MULTILINGUAL,
@@ -160,6 +162,9 @@ class ExtractResult:
     # Why speaker labels that were asked for are missing from `text`, such as the diarizer's own error.
     # None when the text carries them, when none were asked for and when no speech was heard.
     diarization_error: str | None = None
+    # The voice prints this recording stores, as `voice_prints.Candidate` payloads: a list, maybe empty, when
+    # prints are on and the recording was diarized; None when no print was considered, which keeps its old prints.
+    voice_prints: list[dict] | None = None
 
     @property
     def sidecar_text(self) -> str:
@@ -261,6 +266,8 @@ class _ResolvedSpeakerLabels:
     profile_matched: bool
     #: Why no cluster could be compared with the enrolled profiles; None when the comparison ran.
     unavailable: str | None = None
+    #: Names of single turns of clusters that stayed anonymous, by index into the diarization turns.
+    turn_labels: dict[int, str] = field(default_factory=dict)
 
 
 # ---------------- public API ----------------
@@ -388,6 +395,36 @@ def dependencies_present(media_type: str | None) -> bool:
 # ---------------- engines (lazy singletons, soft-imported) ----------------
 
 _WHISPER = None  # faster-whisper WhisperModel singleton
+#: The free GPU memory, in MiB, that the probe read before `_WHISPER` was loaded; None on the CPU or unread.
+_WHISPER_FREE_MIB: int | None = None
+#: How the media child runs the current job's speech stages after it ran out of GPU memory
+#: (`asr_runtime.after_out_of_memory`); None runs them as the policy says.
+_SPEECH_POSTURE: contextvars.ContextVar[str | None] = contextvars.ContextVar("speech_posture", default=None)
+
+
+@contextmanager
+def speech_posture(posture: str | None):
+    """Run the speech stages inside the block under `posture` (`asr_runtime.UNBATCHED` or `ON_CPU`)."""
+    token = _SPEECH_POSTURE.set(posture)
+    try:
+        yield
+    finally:
+        _SPEECH_POSTURE.reset(token)
+
+
+def retried_unbatched(run: Callable[[], Any]) -> Any:
+    """`run`, and once more without batches when it ran out of GPU memory.
+
+    For a run in this process, which has no fresh media child that could take the recording over.
+    """
+    try:
+        return run()
+    except asr_runtime.ASROutOfMemory as exc:
+        log.warning("speech ran out of GPU memory in this process; reading it again without batches: %s", exc)
+    with speech_posture(asr_runtime.UNBATCHED):
+        return run()
+
+
 _CUDA_DLL_PATH_DONE = False
 
 
@@ -452,18 +489,28 @@ def _device() -> str:
 _WHISPER_LOCK = threading.Lock()
 
 
+def held_free_mib() -> int | None:
+    """What the probe read before this process loaded the GPU speech model it holds; None without one."""
+    return _WHISPER_FREE_MIB if _WHISPER is not None else None
+
+
 def _get_whisper():
-    global _WHISPER
+    global _WHISPER, _WHISPER_FREE_MIB
+    on_cpu = _SPEECH_POSTURE.get() == asr_runtime.ON_CPU
     with runtime_resources.model_execution():
-        if _WHISPER is not None:
+        if _WHISPER is not None and not (on_cpu and _runs_on_cuda(_WHISPER)):
             return _WHISPER
         # Serialize the load so a prewarm thread and a real job can't double-load the model
         # (two ~3 GB WhisperModels briefly in VRAM). Double-checked: skip the lock once warm.
         with _WHISPER_LOCK:
-            if _WHISPER is not None:
+            if _WHISPER is not None and not (on_cpu and _runs_on_cuda(_WHISPER)):
                 return _WHISPER
             _require_hub_name(WHISPER_MODEL)
+            # A job moved to the CPU replaces a GPU model; the media child ends after that job.
+            _WHISPER = _WHISPER_FREE_MIB = None
             selection = asr_runtime.select_asr_runtime()
+            if on_cpu:
+                selection = asr_runtime.on_cpu(selection)
             _ensure_cuda_dll_path()
             try:
                 from faster_whisper import WhisperModel
@@ -488,6 +535,7 @@ def _get_whisper():
             try:
                 try:
                     _WHISPER = load(selection)
+                    _WHISPER_FREE_MIB = selection.probe.free_mib if selection.device == "cuda" else None
                 except Exception as exc:
                     cpu = asr_runtime.cpu_selection_after_cuda_oom(selection, exc)
                     if cpu is None:
@@ -630,14 +678,8 @@ def _runs_on_cuda(model) -> bool:
     return getattr(getattr(model, "model", None), "device", None) == "cuda"
 
 
-def _primed(segments: Iterable):
-    """The same segments, with the first one already decoded; an error in the first batch surfaces here."""
-    iterator = iter(segments)
-    try:
-        first = next(iterator)
-    except StopIteration:
-        return iter(())
-    return itertools.chain((first,), iterator)
+class _TokenCheckFailed(RuntimeError):
+    """The batched pipeline's tokens do not show where the model left a window open, so it cannot read on."""
 
 
 def _resuming_pipeline(model, max_passes: int):
@@ -682,7 +724,7 @@ def _resuming_pipeline(model, max_passes: int):
                     # is the only sign of an open window that its public methods give.
                     kept = [token for line in found for token in line["tokens"]]
                     if kept != answer["tokens"][: len(kept)]:
-                        raise RuntimeError("faster-whisper changed its tokens, so an open window cannot be told from a closed one")
+                        raise _TokenCheckFailed("faster-whisper changed its tokens, so an open window cannot be told from a closed one")
                     if len(kept) == len(answer["tokens"]) or end - stop <= padding:
                         continue
                     if reread == max_passes - 1 or stop <= start:
@@ -707,12 +749,16 @@ def _start_decoding(
     language: str | None,
     multilingual: bool,
     clips: list[tuple[float, float]] | None = None,
+    unbatched: bool = False,
 ):
-    """Begin one decode under the policy: `(segments, info, decoding path)`.
+    """Run one decode under the policy: `(segments, info, decoding path, decoding reason)`.
 
-    The path is batched windows on CUDA and one window after another on CPU. A GPU too small for
-    the batch size runs out of memory on the first batch; the file then decodes sequentially, so a
-    smaller card still transcribes. An error after the first segment is the job's to report.
+    The path is batched windows on CUDA and one window after another on CPU. A job that ran a media
+    child out of GPU memory decodes `unbatched` (reason `out-of-memory`); this decode never falls back by
+    itself after a failed allocation, since its device context is suspect: a fresh child takes the job over, or
+    `retried_unbatched` where the caller has none. When the batched tokens fail the
+    check that reading on needs, the decode runs again sequentially (reason `token-check`), because the
+    plain batched pipeline would drop the rest of each open window.
 
     The batched pipeline ignores `condition_on_previous_text` and `hallucination_silence_threshold`,
     so its options (`batched` in media_models.json) leave both out.
@@ -720,7 +766,8 @@ def _start_decoding(
     `clips` are stretches of speech, in seconds, that are decoded alone with voice-activity detection off,
     because they are speech already; the segments keep their place in the whole recording.
     """
-    if _runs_on_cuda(model):
+    reason = DECODING_OUT_OF_MEMORY if unbatched else None
+    if _runs_on_cuda(model) and not unbatched:
         batched = policy["batched"]
         options = dict(batched["options"])
         if clips is not None:
@@ -733,14 +780,12 @@ def _start_decoding(
                 batch_size=batched["batch_size"],
                 **options,
             )
-            return _primed(segments), info, DECODING_BATCHED
-        except Exception as error:  # noqa: BLE001 - only a CUDA out-of-memory error falls back; the rest re-raises
-            if not asr_runtime.is_cuda_out_of_memory(error):
-                raise
-            log.warning(
-                "batched decoding ran out of GPU memory at batch size %s; decoding this file sequentially",
-                batched["batch_size"],
-            )
+            # Read whole here: the check can fail in any batch, and a fallback after lines were handed on would
+            # write them twice. Every caller holds the whole transcript anyway.
+            return list(segments), info, DECODING_BATCHED, None
+        except _TokenCheckFailed as error:
+            log.warning("%s; decoding this file sequentially", error)
+            reason = DECODING_TOKEN_CHECK
     options = dict(policy["options"])
     # The library needs word timestamps to apply the hallucination guard, so the two go together.
     if options.get("hallucination_silence_threshold") is not None:
@@ -748,7 +793,7 @@ def _start_decoding(
     if clips is not None:  # the sequential decoder takes the clips as one flat list of starts and ends
         options.update(vad_filter=False, clip_timestamps=[second for clip in clips for second in clip])
     segments, info = model.transcribe(audio, language=language, multilingual=multilingual, **options)
-    return segments, info, DECODING_SEQUENTIAL
+    return segments, info, DECODING_SEQUENTIAL, reason
 
 
 def _speech_windows(audio, rate: int, window_seconds: float) -> list[tuple[int, int]]:
@@ -780,7 +825,6 @@ def _window_probabilities(
     Each window is padded to the engine's window, encoded in a batch and scored in one call per batch.
     The model scores every language it knows and the probabilities are not rescaled: the window keeps what
     the model gave the set's languages, so a window of noise gives them all a low share.
-    A batch that runs out of GPU memory is read again one window at a time.
     """
     import numpy as np
 
@@ -798,14 +842,7 @@ def _window_probabilities(
 
     probabilities: list[dict[str, float]] = []
     for first in range(0, len(windows), batch_size):
-        part = windows[first : first + batch_size]
-        try:
-            probabilities += read(part)
-        except Exception as error:  # noqa: BLE001 - only a CUDA out-of-memory error falls back; the rest re-raises
-            if not asr_runtime.is_cuda_out_of_memory(error):
-                raise
-            log.warning("language detection ran out of GPU memory at %s windows; detecting them one at a time", len(part))
-            probabilities += [read([window])[0] for window in part]
+        probabilities += read(windows[first : first + batch_size])
     return probabilities
 
 
@@ -820,19 +857,43 @@ class _SetDecoding:
     speech_seconds: float | None
     duration_seconds: float | None
     decoding: str
+    #: Why a GPU decode ran sequentially (`DECODING_REASONS`); None where it did not or a CPU decoded.
+    decoding_reason: str | None
     #: The rule that chose the opening language (`language_runs.RULES`) and how many windows voted.
     rule: str = language_runs.RULE_NONE
     voting_windows: int = 0
 
 
-def _decode_in_set(model, policy: dict, audio, languages: tuple[str, ...]) -> _SetDecoding:
+@dataclass
+class _ReadLine:
+    """A line of a recording that declares a set of languages, with the language it was read in."""
+
+    text: str
+    start: float
+    end: float
+    language: str
+    #: The word timings where the decode gave them: a split at a speaker change then needs no second decode.
+    words: list | None = None
+
+
+def _read_in(language: str, segments: Iterable[TranscriptionSegment]) -> Iterator[_ReadLine]:
+    return (
+        _ReadLine(segment.text, segment.start, segment.end, language, getattr(segment, "words", None))
+        for segment in segments
+    )
+
+
+def _decode_in_set(
+    model, policy: dict, audio, languages: tuple[str, ...], *, unbatched: bool = False
+) -> _SetDecoding:
     """Read a recording that declares two or more languages, decoding each long stretch in its own.
 
     Detection runs on short windows, limited to the set (`language_runs.assign` decides). Only windows
     long enough to vote are detected; when none is, every window is, and the recording takes the set's
     most likely language. A recording that never switches decodes whole on today's path, forced to its
     language. A recording that switches decodes per run: each language's runs go in as clips with that
-    language forced. The seconds per language come from the windows on both paths.
+    language forced. The seconds per language come from the windows on both paths. A job that ran a media
+    child out of GPU memory detects `unbatched`, with the CPU's detection batch, and decodes unbatched.
     """
     from . import media_models
 
@@ -840,7 +901,7 @@ def _decode_in_set(model, policy: dict, audio, languages: tuple[str, ...]) -> _S
     rate = media_models.model_spec("speech")["sample_rate"]
     duration = len(audio) / rate
     spans = _speech_windows(audio, rate, rule["window_seconds"])
-    batch = rule["detection_batch"] if _runs_on_cuda(model) else rule["detection_batch_cpu"]
+    batch = rule["detection_batch"] if _runs_on_cuda(model) and not unbatched else rule["detection_batch_cpu"]
     voting = [span for span in spans if (span[1] - span[0]) / rate >= rule["min_vote_seconds"]]
     # A window too short to vote is never read, so it costs no detection; with no voting window, all are read.
     detected = voting or spans
@@ -853,23 +914,30 @@ def _decode_in_set(model, policy: dict, audio, languages: tuple[str, ...]) -> _S
     if assignment.switched:
         lines: list = []
         paths: set[str] = set()
+        reasons: set[str] = set()
         for language in assignment.languages:
             clips = [(run.start, run.end) for run in assignment.runs if run.language == language]
-            segments, _info, path = _start_decoding(
-                model, policy, audio, language=language, multilingual=False, clips=clips
+            segments, _info, path, reason = _start_decoding(
+                model, policy, audio, language=language, multilingual=False, clips=clips, unbatched=unbatched,
             )
-            lines.extend(segments)
+            lines.extend(_read_in(language, segments))
             paths.add(path)
+            reasons.update(() if reason is None else (reason,))
         lines.sort(key=lambda segment: (segment.start, segment.end))
         return _SetDecoding(
             lines, max(seconds, key=lambda code: seconds[code]), seconds, speech, duration,
-            DECODING_BATCHED if paths == {DECODING_BATCHED} else DECODING_SEQUENTIAL, **decided,
+            DECODING_BATCHED if paths == {DECODING_BATCHED} else DECODING_SEQUENTIAL,
+            # At most one reason: an unbatched job gives every language `out-of-memory`, and only a batched
+            # decode can fail the token check.
+            next(iter(reasons), None), **decided,
         )
     # One language: today's decode, forced to it. With no speech window at all, the set's first language is
     # forced, so the engine never reads the file as a language outside the set.
     language = assignment.language or languages[0]
-    segments, _info, path = _start_decoding(model, policy, audio, language=language, multilingual=False)
-    return _SetDecoding(segments, language, seconds, speech, duration, path, **decided)
+    segments, _info, path, reason = _start_decoding(
+        model, policy, audio, language=language, multilingual=False, unbatched=unbatched
+    )
+    return _SetDecoding(_read_in(language, segments), language, seconds, speech, duration, path, reason, **decided)
 
 
 class FasterWhisperBackend:
@@ -892,6 +960,8 @@ class FasterWhisperBackend:
         # steering the next. The audio is decoded here so that decode is shared.
         def guarded_segments():
             with runtime_resources.model_execution():
+                model = None
+                unbatched = _SPEECH_POSTURE.get() is not None
                 try:
                     from . import media_models
 
@@ -902,33 +972,75 @@ class FasterWhisperBackend:
                             raise UnsupportedLanguage(code, supported)
                     audio = _decode_audio_float32(path) if track is None else _decode_audio_float32(path, track)
                     if languages:
-                        decoded = _decode_in_set(model, policy, audio, languages)
+                        decoded = _decode_in_set(model, policy, audio, languages, unbatched=unbatched)
                         segments = decoded.segments
                         if report is not None:
                             report.language, report.languages = decoded.language, decoded.languages
                             report.speech_seconds, report.duration_seconds = decoded.speech_seconds, decoded.duration_seconds
-                            report.decoding = decoded.decoding
+                            report.decoding, report.decoding_reason = decoded.decoding, decoded.decoding_reason
                             report.language_rule, report.voting_windows = decoded.rule, decoded.voting_windows
                     else:
-                        segments, info, decoding = _start_decoding(
-                            model, policy, audio, language=language, multilingual=multilingual
+                        segments, info, decoding, reason = _start_decoding(
+                            model, policy, audio, language=language, multilingual=multilingual, unbatched=unbatched,
                         )
                         if report is not None:
                             report.language = getattr(info, "language", None)
                             report.language_probability = _seconds(getattr(info, "language_probability", None))
                             report.speech_seconds = _seconds(getattr(info, "duration_after_vad", None))
                             report.duration_seconds = _seconds(getattr(info, "duration", None))
-                            report.decoding = decoding
+                            report.decoding, report.decoding_reason = decoding, reason
                     if report is not None:
                         report.policy = policy["revision"]
                     yield from segments
                 except Exception as exc:
+                    # Before the runtime check: cuBLAS reports a failed allocation as a CUDA runtime failure, which
+                    # would block the job. A failed load never gets here with a model; `_get_whisper` handles it.
+                    if model is not None and _runs_on_cuda(model) and asr_runtime.is_cuda_out_of_memory(exc):
+                        raise asr_runtime.ASROutOfMemory(
+                            f"the speech stage ran out of GPU memory: {exc}", free_mib=_WHISPER_FREE_MIB
+                        ) from exc
                     typed = asr_runtime.as_compute_runtime_error(exc)
                     if typed is not None:
                         raise typed from exc
                     raise
 
         return guarded_segments(), f"faster-whisper:{WHISPER_MODEL}"
+
+    def decode_parts(self, path: Path, parts: list[tuple[float, float, str | None, str | None]]) -> list[str]:
+        """Decode each `(start, end, track, language)` part of `path` alone as a clip: one text per part.
+
+        The parts are lines split at a speaker change; each decodes sequentially in its line's language, so a
+        short clip never needs a batch. A part of a named track gives no text, so its line stays whole: only
+        the first audio stream's lines are split.
+
+        The engine reads a part window by window and starts the next window where its last line ended. What it says
+        of a rest shorter than `min_split_seconds` is left out, for the reason that no shorter part is asked for. A word
+        of the line that goes with it keeps the line whole (`speaker_assignment.split_lines`).
+        """
+        from . import media_models, speaker_policy
+
+        policy = media_models.model_spec("speech")["faster_whisper"]
+        rate = media_models.model_spec("speech")["sample_rate"]
+        shortest = speaker_policy.current().min_split_seconds
+        texts: list[str] = []
+        with runtime_resources.model_execution():
+            model = _get_whisper()
+            audio = _decode_audio_float32(path)
+            for start, end, track, language in parts:
+                # Decode the part's own samples: a clip of the whole audio makes the engine compute the whole
+                # recording's features again for every part, which grows with parts times recording length.
+                piece = audio[int(start * rate) : int(end * rate)]
+                if track is not None or not len(piece):
+                    texts.append("")
+                    continue
+                segments, _info, _path, _reason = _start_decoding(
+                    model, policy, piece, language=language, multilingual=False, clips=[(0.0, len(piece) / rate)],
+                    unbatched=True,
+                )
+                rest = (len(piece) / rate - shortest) * model.frames_per_second  # a window from here on is too short
+                texts.append(" ".join(
+                    text for seg in segments if (text := seg.text.strip()) and (seg.seek == 0 or seg.seek <= rest)))
+        return texts
 
     def prewarm(self) -> None:
         _get_whisper()
@@ -1222,13 +1334,16 @@ def _transcribe(
         # requirement says a diarization failure MUST NOT break extraction, and inner
         # guards can't cover everything (a mid-run source change once escaped via an
         # unguarded import). Any exception here degrades to the plain transcript.
+        # `found` is set only when the diarizer compared voices: a recording whose voices were not compared keeps
+        # its old prints.
+        prints: dict | None = {} if _prints_wanted(vault_root) else None
         try:
             if timestamps:
                 labeled = _diarize(
-                    path, seg_list, vault_root=vault_root, timestamps=True
+                    path, seg_list, vault_root=vault_root, timestamps=True, asr=asr, prints=prints
                 )
             else:
-                labeled = _diarize(path, seg_list, vault_root=vault_root)
+                labeled = _diarize(path, seg_list, vault_root=vault_root, asr=asr, prints=prints)
         except DiarizationUnavailable as exc:  # `_run_diarization` logged it
             labeled, unlabelled = None, str(exc)
         except Exception as exc:  # noqa: BLE001 — diarization must never break extraction
@@ -1267,6 +1382,7 @@ def _transcribe(
                     speakers=speakers,
                     speaker_verification=speaker_verification,
                     asr=asr,
+                    voice_prints=(prints or {}).get("found"),
                 )
 
     # Timed rendering (EVERMATTER_SEMANTIC_SEGMENTS, default OFF): one line per ASR
@@ -1664,7 +1780,7 @@ def _run_diarization(path: Path) -> list[tuple[float, float, str]]:
 
 
 def _resolve_named_labels(
-    path: Path, turns: list[tuple[float, float, str]], vault_root: Path | None = None
+    path: Path, turns: list[tuple[float, float, str]], vault_root: Path | None = None, prints: dict | None = None
 ) -> _ResolvedSpeakerLabels | None:
     """Resolve raw diarization labels → enrolled speaker names, or None to stay anonymous.
 
@@ -1676,11 +1792,12 @@ def _resolve_named_labels(
     there are no profiles or a cluster has no span long enough to embed. When the embedder
     cannot load, read the audio or embed, or anything else fails, returns no labels with the
     reason in `unavailable`: nothing was compared, so the result must not read as anonymous.
-    Never raises.
+    Never raises. `prints`, when given, receives under "found" the `voice_prints.Candidate` payloads of
+    the speakers that no profile claims, also when nobody is enrolled; it stays empty when no voice was compared.
     """
     try:
-        from . import vault, voice_embed, voice_profiles
-        from .speaker_attribution import attribute_clusters
+        from . import speaker_policy, vault, voice_embed, voice_prints, voice_profiles
+        from .speaker_attribution import attribute_clusters, match_turns
 
         # Prefer the caller's vault (worker/backfill know it); env resolution is the
         # fallback for callers that don't — a CLI run with only --vault would otherwise
@@ -1688,8 +1805,8 @@ def _resolve_named_labels(
         resolved_vault = vault_root if vault_root is not None else vault.resolve_vault()
         store_path = voice_profiles.voice_profiles_path(resolved_vault)
         profiles = voice_profiles.load_profiles(store_path, vault_root=resolved_vault)
-        if not profiles:
-            return None  # nobody enrolled → anonymous, no embedding model loaded
+        if not profiles and prints is None:
+            return None  # nobody enrolled and no print wanted → anonymous, no embedding model loaded
 
         spans_by_label: dict[str, list[tuple[float, float]]] = {}
         first_onset: dict[str, float] = {}
@@ -1698,22 +1815,81 @@ def _resolve_named_labels(
             first_onset[raw] = min(first_onset.get(raw, float("inf")), t_start)
 
         try:
-            centroids = voice_embed.embed_clusters(path, spans_by_label)
+            # One model load and one decode for every cluster and turn: a turn's vector is its span's.
+            span_vectors = voice_embed.embed_turns(path, spans_by_label)
         except voice_embed.EmbedderUnavailable as exc:
             log.warning("speaker attribution unavailable for %s: %s", path.name, exc, exc_info=True)
             return _ResolvedSpeakerLabels(labels={}, profile_matched=False, unavailable=str(exc))
-        if any(vec is None for vec in centroids.values()):
-            return None  # a cluster too short to embed → wholly anonymous (never partially name)
+        centroids = {raw: voice_embed.cluster_mean(vectors) for raw, vectors in span_vectors.items()}
+        policy = speaker_policy.current()
+        position = {raw: 0 for raw in span_vectors}
+        timed_vectors = []
+        for t_start, t_end, raw in turns:
+            timed_vectors.append((t_start, t_end, raw, span_vectors[raw][position[raw]]))
+            position[raw] += 1
+        vectors = [vector for *_span, vector in timed_vectors]
 
-        attributions = attribute_clusters(centroids, first_onset, profiles)
+        def keep_prints(speaker_of, claimed, named) -> None:
+            if prints is not None:
+                found = voice_prints.candidates(
+                    turns, vectors, speaker_of=speaker_of, claimed=claimed, named_turns=named, policy=policy,
+                )
+                prints["found"] = [candidate.payload() for candidate in found]
+
+        if any(vec is None for vec in centroids.values()):
+            # A cluster too short to embed → wholly anonymous (never partially name). No cluster was compared with
+            # the profiles either, so with one enrolled no voice here is known to be a stranger's.
+            if not profiles:
+                keep_prints({}, (), ())
+            return None
+
+        attributions = attribute_clusters(centroids, first_onset, profiles, policy=policy)
+        named_turns = match_turns(timed_vectors, attributions, profiles, policy=policy) if profiles else {}
+        keep_prints(
+            {raw: attr.label for raw, attr in attributions.items()},
+            {attr.label for attr in attributions.values() if attr.matched_profile is not None},
+            named_turns,
+        )
+        if not profiles:
+            return None  # nobody enrolled: the transcript stays anonymous, byte for byte
         return _ResolvedSpeakerLabels(
             labels={raw: attr.label for raw, attr in attributions.items()},
-            profile_matched=any(attr.matched_profile is not None for attr in attributions.values()),
+            profile_matched=bool(named_turns)
+            or any(attr.matched_profile is not None for attr in attributions.values()),
+            turn_labels={index: attr.label for index, attr in named_turns.items()},
         )
     except Exception as exc:  # noqa: BLE001 — attribution must never break extraction
         # Nothing was compared, so anonymous would claim that no profile matched.
         log.warning("speaker attribution unavailable for %s", path.name, exc_info=True)
         return _ResolvedSpeakerLabels(labels={}, profile_matched=False, unavailable=type(exc).__name__)
+
+
+def _prints_wanted(vault_root: Path | None) -> bool:
+    """Whether this recording's unnamed voices are stored as prints; any failure to tell means no."""
+    try:
+        from . import vault, voice_prints
+
+        return voice_prints.wanted(vault_root if vault_root is not None else vault.resolve_vault())
+    except Exception:  # noqa: BLE001 - a store that cannot be read stores nothing
+        log.warning("voice prints: could not read whether prints are on; storing none", exc_info=True)
+        return False
+
+
+def _part_decoder(path: Path):
+    """Decode parts of `path` alone with the speech engine, or None when the engine cannot decode a part."""
+    backend = get_transcriber()
+    decode = getattr(backend, "decode_parts", None)
+    if decode is None:
+        return None
+
+    def parts(wanted: list[tuple[float, float, str | None, str | None]]) -> list[str] | None:
+        try:
+            return decode(path, wanted)
+        except Exception:  # noqa: BLE001 - a failed part decode leaves its lines whole
+            log.warning("decoding line parts failed for %s; the lines stay whole", path.name, exc_info=True)
+            return None
+
+    return parts
 
 
 def _diarize(
@@ -1722,8 +1898,12 @@ def _diarize(
     vault_root: Path | None = None,
     *,
     timestamps: bool = False,
+    asr: AsrFacts | None = None,
+    prints: dict | None = None,
 ) -> tuple[str, list[dict], str] | None:
     """Label ASR segments with speakers and render `[Speaker A]: …` (or `[<name>]: …`) turns.
+
+    `prints`, when given, receives under "found" the voice prints of the speakers that no profile names.
 
     Maps each whisper segment to the diarization speaker whose turn overlaps it most, relabels
     raw `SPEAKER_00/01/…` to first-appearance `Speaker A/B/…`, and merges consecutive
@@ -1740,10 +1920,12 @@ def _diarize(
         return None
 
     # Optional named layer: raw cluster label → enrolled name (or None → stay anonymous).
-    resolved = _resolve_named_labels(path, turns, vault_root=vault_root)
+    resolved = _resolve_named_labels(path, turns, vault_root=vault_root, prints=prints)
+    turn_labels: dict[int, str] = {}
     if isinstance(resolved, _ResolvedSpeakerLabels):
         # Unavailable keeps the anonymous labels in the text: the turns are still real.
-        resolved_labels = resolved.labels or None
+        resolved_labels = dict(resolved.labels) or None
+        turn_labels = resolved.turn_labels
         verification = (
             "unavailable"
             if resolved.unavailable is not None
@@ -1756,12 +1938,35 @@ def _diarize(
         verification = "profile-matched" if resolved else "anonymous"
 
     # Assignment, label naming and rendering live in one function, shared with attached results.
-    from .speaker_assignment import Turn, label_transcript
+    from . import speaker_policy
+    from .speaker_assignment import Turn, label_transcript, split_lines
 
-    labelled = label_transcript(
+    names = dict(resolved_labels or {})
+    labelled_turns = []
+    for index, (t_start, t_end, raw) in enumerate(turns):
+        # A named turn of an anonymous cluster keeps its own key, so only that turn takes the name.
+        key = f"{raw}#turn{index}" if index in turn_labels else raw
+        if index in turn_labels:
+            names[key] = turn_labels[index]
+        labelled_turns.append(Turn(t_start, t_end, key))
+    # In the bare multilingual mode no line says which language it was read in, and the recording's main one would
+    # replace a line of another language with a wrong text. So such a line stays whole.
+    mixed = asr is not None and asr.language_mode == LANGUAGE_MODE_MULTILINGUAL and asr.languages is None
+    splits = split_lines(
         seg_list,
-        [Turn(t_start, t_end, raw) for t_start, t_end, raw in turns],
-        resolved_labels=resolved_labels,
+        labelled_turns,
+        speaker_of=lambda turn: names.get(turn.label, turn.label),
+        min_split_seconds=speaker_policy.current().min_split_seconds,
+        decode_parts=None if mixed else _part_decoder(path),
+        language=asr.language if asr is not None else None,
+        unread=UNREAD_SPEECH,
+    )
+    if asr is not None:
+        asr.lines_split, asr.lines_left_whole = splits.split, splits.left_whole
+    labelled = label_transcript(
+        splits.segments,
+        labelled_turns,
+        resolved_labels=names or None,
         timed=timestamps or _semantic_segments_enabled(),
         require_timed=timestamps,
         description=path.name,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import logging
+import os
 import re
 import sqlite3
 import threading
@@ -2689,6 +2690,46 @@ def _scan_pages(
     vault_root: Path, *, between: Callable[[], None] | None = None
 ) -> list[tuple[str, str | None, str, str, str]]:
     return _scan_directory(vault_root, managed_root(Path(vault_root)), between=between)
+
+
+def ids_still_stated(vault_root: Path, ids: Iterable[str]) -> set[str]:
+    """Those of `ids` that a page outside the trash holds now, or states on an identity line of a header that cannot be
+    read, as while a person edits it. A page that only cites an id does not count.
+
+    Raises OSError when the vault cannot be read whole: a folder that cannot be listed, a page whose bytes cannot be
+    read, or no page at all, as while its disk is not mounted. Each may hide any id. Only an empty mount point below
+    the managed root looks like an empty folder. This reads every page, so call it only when an id seems gone.
+    """
+
+    def unlisted(error: OSError) -> None:
+        raise error
+
+    root = Path(vault_root)
+    lines = {
+        memory_id: re.compile(rf"^(?:{'|'.join(IDENTITY_KEYS)}):.*{re.escape(memory_id)}".encode(), re.M | re.I)
+        for memory_id in ids
+    }
+    found: set[str] = set()
+    pages = 0
+    listed = (Path(folder, name) for folder, _folders, names in os.walk(managed_root(root), onerror=unlisted)
+              for name in names)
+    for path in listed:
+        if path.suffix.lower() != ".md":
+            continue
+        row, raw = _observed_page(root, path)
+        if row is None:
+            continue
+        pages += 1
+        if row[4] == "valid":
+            if row[1] in lines and not reserved_paths.classify_logical(row[0]).blocked:
+                found.add(row[1])
+            continue
+        if raw is None:
+            raise OSError(f"cannot read {row[0]}")
+        found.update(memory_id for memory_id, line in lines.items() if line.search(raw))
+    if not pages:
+        raise OSError("the vault has no page to read")
+    return found
 
 
 def _scan_rows(

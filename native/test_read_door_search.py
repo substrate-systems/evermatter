@@ -30,7 +30,7 @@ from test_read_page_parity import (  # noqa: F401
 )
 from test_search_parity import engine_search
 
-from evermatter import access, find, kbdir, read_door_search, read_engine_client
+from evermatter import access, find, kbdir, read_door_search, read_engine_client, speech_terms
 
 pytestmark = pytest.mark.timeout(1500, method="signal")
 
@@ -170,6 +170,35 @@ def test_a_search_through_the_door_is_the_workers_reply(service):
     for name in ("a word", "deep"):
         found = compared(service, "ask_memory", calls[name][1], "same", "differs")["this_release"]
         assert found["sampled"] >= 1 and found["differs"]["count"] == wrong, ("a served search and the worker's own", name)
+
+
+def test_the_listed_names_stand_beside_a_transcript_from_either_process(service):
+    """Catches a transcript that the door sends on without the vault's names, or without a word that their list is broken."""
+    vault = service.root / "vault"
+    talk = f"{kbdir.managed_root(vault).name}/Evidence/harbor/talks/briefing.m4a"
+    page, terms = vault / f"{talk}.md", speech_terms.registry_path(vault)
+    page.parent.mkdir(parents=True, exist_ok=True)
+    (vault / talk).write_bytes(b"\x00talk")
+    page.write_text(
+        f"---\ntype: source\nsource_type: other\ncaptured: 2026-07-02\nmedia_type: audio\nevidence_file: {talk}\n"
+        "extracted_by: faster-whisper:large-v3+timed\n---\n\n# Briefing\n\n## Extracted text\n\n"
+        "[01:40] The dredjer blocks the channel.\n", encoding="utf-8")
+    service.running()
+    ask = search(service, "dredjer channel")
+    service.until(lambda: "blocks the channel" in ask().text, 120)
+    calls = {
+        "a search": ("served", ask),
+        "a read": ("served", lambda: service.post_mcp("read_page", {"page": page.relative_to(vault).as_posix()}, service.owner)),
+    }
+    listed = "schema_version: 1\nentries:\n  term-00: {label: Dredjer Vane}\n"
+    terms.parent.mkdir(parents=True, exist_ok=True)
+    # The valid list comes last and stays: it changes only a reply that holds a recording's words.
+    for text, sign in ((listed.replace("}", ""), '"unchecked":true'), (listed, "Dredjer Vane")):
+        terms.write_text(text, encoding="utf-8")
+        pages.followed(service, terms)
+        replies = same_from_both(service, calls, ON, ready=names_read(service))
+        for name, reply in replies.items():
+            assert sign in reply[2].replace("\\", "").replace(" true", "true"), (name, reply[2][:2000])
 
 
 def test_a_folder_that_the_owner_closes_leaves_the_search_at_once(service):
