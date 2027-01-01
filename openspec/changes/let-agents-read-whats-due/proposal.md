@@ -15,7 +15,7 @@ A person asks an agent what is due. `recall_context` answers with exact counts a
 
 ## Impact
 
-- `src/evermatter/agenda.py`, `agenda_census.py`, `commands.py`, `public_tools.py`, `openai_tools.py`, and the read engine's agenda block, which makes the same block as Python.
+- `src/evermatter/agenda.py`, `agenda_census.py`, `commands.py`, `public_tools.py`, `openai_tools.py`, `recall_fit.py`, and the read engine's agenda block, which makes the same block as Python.
 - The tool list grows by one field. The budget is raised by the measured size.
 - No stored data changes. To undo it, revert the change; a caller that still sends `due` is then refused with the name of the unknown field.
 

@@ -12,3 +12,11 @@ the caller's tools spell it, that serves every row. `read_all` SHALL take no roo
 #### Scenario: Every row is shown
 - **WHEN** the block shows a row for each item that it counts
 - **THEN** the block holds no `read_all`
+
+### Requirement: A reply that cuts the agenda still names the call
+A reply that cuts the block's dated rows to fit SHALL add it. Only the shortest form of a reply SHALL leave it out, so
+that no recall is refused for its room.
+
+#### Scenario: The reply cuts the block
+- **WHEN** the block showed every row, and the reply cuts its rows to make room for what the turn needs
+- **THEN** the block in the reply holds `read_all`

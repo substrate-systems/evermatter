@@ -97,8 +97,8 @@ def test_an_agent_pages_through_what_is_due_and_completes_and_moves_rows_from_th
             await mcp(client, "add_record", collection="Visits", why="Booked", item={
                 "title": "Glazier", "begins": f"{day(2)}T09:00:00Z", "phase": "booked"})
 
-            # A small recall holds the counts and no row, and names the call that serves the rest.
-            packet = await mcp(client, "recall_context", turn="What do I have to do?", max_chars=1200)
+            # A small recall holds the counts and not every row, and names the call that serves the rest.
+            packet = await mcp(client, "recall_context", turn="What do I have to do?", max_chars=2500)
             rest = packet["agenda"]["read_all"]
             assert rest == {"tool": "query_plan_items", "args": {"due": "all"}}, packet["agenda"]
 
@@ -291,6 +291,12 @@ def test_due_with_a_plans_own_settings_names_what_to_leave_out(wire, named):
     tool = public_tools.TOOLS["query_plan_items"]
     with pytest.raises(public_tools.Refusal, match=f"Leave out {named}"):
         tool.translate(wire, public_tools.Context(lambda _name: frozenset()))
+
+
+def test_due_offers_each_part_of_the_agenda_and_all():
+    """The tool names the parts itself, since a tool list must not load the store that defines them."""
+    offered = public_tools.QueryPlanItems.model_json_schema()["properties"]["due"]["anyOf"][0]["enum"]
+    assert offered == [agenda.EVERY, *agenda.PART_NAMES.values()]
 
 
 def test_empty_fields_beside_due_are_no_settings():

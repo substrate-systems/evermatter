@@ -20,6 +20,7 @@ from fastmcp.tools.base import default_serializer
 from test_context_catalogue import _built, _page
 
 from evermatter import (
+    agenda,
     capture_carrier,
     command_surface,
     commands,
@@ -503,6 +504,7 @@ def test_the_agenda_gives_up_its_rows_only_when_the_turn_would_get_nothing(vault
     assert "today" not in reply["agenda"] and "agenda" in reply["omitted"]
     # The rule against raising agreed follow-ups in a crisis went with their part, so their count goes with it.
     assert "agreed_undated" not in reply["agenda"]["counts"]
+    assert reply["agenda"]["read_all"] == agenda.read_all(), "a cut row can be read with the call that the reply names"
 
 
 @pytest.mark.parametrize("size", SIZES)

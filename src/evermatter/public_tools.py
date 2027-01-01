@@ -34,7 +34,6 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from . import (
-    agenda,
     planning_values,
     prominence,
     semantic_language_registry,
@@ -1604,12 +1603,8 @@ def _read_public_page(wire: dict[str, Any], ctx: Context) -> Translated:
     return "read_public_page", {key: value for key, value in wire.items() if value is not None}
 
 
-#: The parts of the agenda that `due` reads, and the word for all of them that recall counts.
-_DUE = (agenda.EVERY, *agenda.PART_NAMES.values())
-
-
 class QueryPlanItems(Wire):
-    due: Literal[*_DUE] | None = Field(  # type: ignore[valid-type]
+    due: Literal["all", "today", "waiting", "overdue", "next_days", "ended_open", "agreed_undated", "open"] | None = Field(
         default=None, description="What is due in every plan and dated collection. Only limit and more go with it. "
                                   "all leaves out open.")
     collection: str | None = Field(default=None, description="Omit to list plan collections.")
