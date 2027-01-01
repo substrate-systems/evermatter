@@ -52,10 +52,10 @@ def test_a_page_is_found_by_its_name_exactly_when_python_finds_that_one_page(vau
                     assert "error" not in oracle, (name, oracle)
                     same_reply(oracle, served, name)
 
-            async def refused(name: str, code: str, reason: str = "name_unresolved") -> None:
+            async def refused(name: str, code: str) -> None:
                 oracle, served = await both(name)
                 assert oracle["error"]["code"] == code, (name, oracle)
-                assert (served.status, served.reason) == ("not_served", reason), name
+                assert (served.status, served.reason) == ("not_served", "name_unresolved"), name
 
             quay, tide = f"{INSIGHTS}/quay-log.md", f"{INSIGHTS}/Tide.md"
             for rel, title in {
@@ -85,7 +85,7 @@ def test_a_page_is_found_by_its_name_exactly_when_python_finds_that_one_page(vau
                 for rel in (fresh, quay):
                     await landed(vault_root, rel)
                 await same("Fresh page", "fresh-page", "Quay diary", "quay-log")
-                await refused("Harbour log", "VAULT_STORE_DERIVED_BEHIND", "derivation_behind")
+                await refused("Harbour log", "VAULT_STORE_DERIVED_BEHIND")
 
             # A file that the store does not own shares the title: Python counts it, so the engine must see it too.
             loose = vault_root / "Outside" / "note.md"
