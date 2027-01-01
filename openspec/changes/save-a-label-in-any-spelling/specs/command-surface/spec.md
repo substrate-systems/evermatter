@@ -69,7 +69,7 @@ A word that differs from one entry of its vocabulary only in case, spaces, hyphe
 
 ### Requirement: Another form of a person's own word is never taken in silence
 
-The plural, the singular or the joined form of a word that a vault added SHALL be read as that word when it names no other entry, and the reply SHALL say from which word it was read. For a source kind, the reply SHALL also name the call that changes it. This SHALL NOT hold for a sensitivity class.
+The plural, the singular or the joined form of a word that a vault added SHALL be read as that word when it names no other entry, and the reply SHALL say from which word it was read. For a source kind, the reply SHALL also name the call that changes it, and that call SHALL take the word as it was sent. This SHALL NOT hold for a sensitivity class. Nor SHALL it hold for a subject: there the word stays a new subject, and the reply names the near one.
 
 #### Scenario: Screenshots beside a person's own kind screenshot
 

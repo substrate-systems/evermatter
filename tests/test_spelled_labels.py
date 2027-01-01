@@ -218,10 +218,11 @@ def test_another_form_of_a_word_that_a_person_added_is_read_and_named(vault, own
         f"schema_version: 1\nsource_kinds:\n{entry}    path_label: {own}\ndomains:\n{entry}", encoding="utf-8")
     taxonomy = source_taxonomy.load_taxonomy(vault)
 
-    for read in (taxonomy.resolve_kind(sent), taxonomy.resolve_domain(sent)):
-        assert (read.key, read.slip_from) == (own, sent)
-    assert f"read from {sent!r}" in source_taxonomy.read_as(taxonomy.resolve_kind(sent))
-    assert f"read from {sent!r}" in source_taxonomy.domain_read_as(taxonomy.resolve_domain(sent))
+    read, corrected = taxonomy.resolve_kind(sent), taxonomy.resolve_kind(sent, own)
+    assert (read.key, read.slip_from) == (own, sent) and f"read from {sent!r}" in source_taxonomy.read_as(read)
+    assert (corrected.key, corrected.close_match) == (sent, own), "a correction takes the word as it was sent"
+    subject = taxonomy.resolve_domain(sent)
+    assert (subject.key, subject.close_match) == (sent, own), "a subject was never refused, so it stays as sent"
     exact = taxonomy.resolve_kind(own.upper())
     assert (exact.key, exact.slip_from) == (own, None), "case alone is no other word"
 
@@ -241,6 +242,33 @@ def test_a_slip_of_a_shipped_kind_near_an_own_private_one_is_not_filed_as_open(v
 
     read = source_taxonomy.load_taxonomy(vault).resolve_kind("correspondenc")
     assert (read.key, read.sensitivity) == ("correspondenc", ("health",))
+
+
+@pytest.mark.parametrize("sent, kind, labels", [
+    ("lab-notes", "lab-note", {"health"}), ("wills", "will", {"identity"}), ("lab-nota", "lab-nota", {"health", "identity"})])
+def test_a_word_near_two_private_kinds_keeps_the_label_of_the_one_it_means(vault, sent, kind, labels) -> None:
+    """Defect: the plural of a private kind became a new kind with the label of the other private kind only."""
+    own = {"lab-note": "health", "law-note": "identity", "will": "identity", "bill": "financial"}
+    (vault / KB / "_Schema/source-taxonomy.yaml").write_text("schema_version: 1\nsource_kinds:\n" + "".join(
+        f"  {key}:\n    label: {key}\n    path_label: {key}\n    sensitivity: [{label}]\n"
+        for key, label in own.items()) + "domains: {}\n", encoding="utf-8")
+
+    read = source_taxonomy.load_taxonomy(vault).resolve_kind(sent)
+    assert (read.key, set(read.sensitivity or read.close_sensitivity)) == (kind, labels)
+
+
+def test_the_correction_that_the_reply_names_takes_the_word_as_sent(vault, monkeypatch) -> None:
+    """Defect: the call that the reply gave read `customs` as `custom` again, so the source could not get its kind."""
+    (vault / KB / "_Schema/source-taxonomy.yaml").write_text(
+        "schema_version: 1\nsource_kinds:\n  custom:\n    label: Custom\n    path_label: Custom\ndomains: {}\n",
+        encoding="utf-8")
+    mcp = _server(vault, monkeypatch)
+    (saved,) = _call(mcp, ("save_source", {"title": "Harbour form", "source_kind": "customs", "content": "The tide came in."}))
+    assert _fields(vault, "Harbour form")["source_type"] == "custom" and "read from 'customs'" in saved["user_summary"]
+
+    _call(mcp, ("manage_memory", {"operation": "files.reclassify", "arguments": {
+        "path": saved["cite_as"][0], "source_kind": "customs", "reason": "It is a customs form"}}))
+    assert _fields(vault, "Harbour form")["source_type"] == "customs"
 
 
 def test_a_plural_of_a_persons_own_privacy_label_is_not_that_label(vault) -> None:

@@ -442,12 +442,15 @@ class SourceTaxonomy:
         object.__setattr__(self, "findings", tuple(self.findings))
 
     # -- resolution --------------------------------------------------------
-    def resolve_kind(self, raw: object) -> Resolution:
+    def resolve_kind(self, raw: object, held: str | None = None) -> Resolution:
         """Resolve a source kind. A word is never refused for being close to a known key.
 
         The plural of a kind that a person added, and what can only be a slip of one shipped kind, are that kind, and the
         resolution says from which word (`word_match.meant_word`). Any other near word, such as
         `recipe` beside `receipt`, is a new kind, and the close one is on the resolution.
+
+        `held` is the kind of a source that a caller corrects. A word that reads as that kind stays as it was sent,
+        because the caller sends it to say that the reading was wrong.
         """
         resolution = self._resolve(
             "source_kind", raw, self.kinds, self.kind_aliases
@@ -459,12 +462,15 @@ class SourceTaxonomy:
             spelling: key for spelling, key in word_match.known(self.kinds, self.kind_aliases).items()
             if key in self.kinds and not self.kinds[key].reserved_path and not self.kinds[key].unchosen
         }
-        slip = word_match.meant_word(resolution.key, spellings, core_taxonomy().kinds)
         # The privacy label of every private kind near the word is kept, by a wider measure, so no slip files it as open.
         private = [key for key in word_match.near_words(resolution.key, spellings, widely=True)
-                   if self.kinds[key].sensitivity and key != slip]
-        if slip is not None and not private:
-            read = self._resolve("source_kind", slip, self.kinds, self.kind_aliases)
+                   if self.kinds[key].sensitivity]
+        meant = word_match.other_form(resolution.key, spellings)
+        if meant is None:
+            slip = word_match.typed_slip(resolution.key, spellings, core_taxonomy().kinds)
+            meant = slip if not any(key != slip for key in private) else None
+        if meant is not None and meant != held:
+            read = self._resolve("source_kind", meant, self.kinds, self.kind_aliases)
             return replace(read, raw=resolution.raw, slip_from=resolution.key)
         if near := word_match.near_words(resolution.key, spellings) or private:
             labels = tuple(dict.fromkeys(label for key in private for label in self.kinds[key].sensitivity))
@@ -472,24 +478,24 @@ class SourceTaxonomy:
         return resolution
 
     def resolve_domain(self, raw: object) -> Resolution:
-        """Resolve a subject domain by the rule of `resolve_kind`.
+        """Resolve a subject domain by the rule of `resolve_kind`, where only a slip of a shipped one is read.
 
-        Near domains are often distinct real words, `wealth` beside `health` or `feed` beside `food`, so a near word
-        stays a new domain and the close one is reported on the resolution, for a warning.
+        Near domains are often distinct real words, `wealth` beside `health` or `customs` beside a person's `custom`, so
+        a near word stays a new domain and the close one is reported on the resolution, for a warning.
         """
         resolution = self._resolve("domain", raw, self.domains, self.domain_aliases)
         if resolution.status == "unregistered":
             spellings = word_match.known(self.domains, self.domain_aliases)
-            if (slip := word_match.meant_word(resolution.key, spellings, core_taxonomy().domains)) is not None:
+            if (slip := word_match.typed_slip(resolution.key, spellings, core_taxonomy().domains)) is not None:
                 read = self._resolve("domain", slip, self.domains, self.domain_aliases)
                 return replace(read, raw=resolution.raw, slip_from=resolution.key)
             if near := word_match.near_words(resolution.key, spellings):
                 return replace(resolution, close_match=near[0])
         return resolution
 
-    def resolve_kind_for_write(self, raw: object) -> Resolution:
+    def resolve_kind_for_write(self, raw: object, held: str | None = None) -> Resolution:
         """`resolve_kind` for a writer: it never files a source under a deprecated kind."""
-        return self._for_write(self.resolve_kind(raw), self.kinds, self.kind_aliases)
+        return self._for_write(self.resolve_kind(raw, held), self.kinds, self.kind_aliases)
 
     def resolve_domain_for_write(self, raw: object) -> Resolution:
         """`resolve_domain` for a writer: it never files a source under a deprecated domain."""

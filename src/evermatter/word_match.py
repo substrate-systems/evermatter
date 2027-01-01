@@ -108,12 +108,15 @@ def same_word(word: object, spellings: Mapping[str, str], shipped: Container[str
 def meant_word(word: object, spellings: Mapping[str, str], shipped: Container[str]) -> str | None:
     """The one entry that `word` most likely means, for a caller who says so in the reply, else None.
 
-    It is the plural or the joined form of any entry, or a slip of a `shipped` one.
+    It is the plural or the joined form of any entry (`other_form`), or a slip of a `shipped` one.
     """
-    if not isinstance(word, str):
-        return None
-    found = _in_another_form(word, spellings)
-    return next(iter(found)) if len(found) == 1 else typed_slip(word, spellings, shipped)
+    return other_form(word, spellings) or typed_slip(word, spellings, shipped)
+
+
+def other_form(word: object, spellings: Mapping[str, str]) -> str | None:
+    """The one entry that `word` is the plural, the singular or the joined form of, else None."""
+    found = _in_another_form(word, spellings) if isinstance(word, str) else {}
+    return next(iter(found)) if len(found) == 1 else None
 
 
 def _in_another_form(word: str, spellings: Mapping[str, str]) -> dict[str, list[str]]:

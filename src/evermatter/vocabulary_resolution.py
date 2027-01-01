@@ -429,7 +429,9 @@ class SourceDomainBinding:
         }
 
 
-def resolve_source_domain(vault_root: Path, *, kind: object, domain: object) -> SourceDomainBinding:
+def resolve_source_domain(
+    vault_root: Path, *, kind: object, domain: object, held_kind: str | None = None,
+) -> SourceDomainBinding:
     """Resolve a capture's kind and domain against the Notes write snapshot.
 
     Kind and domain keep their capture rules: a new kind and a new domain
@@ -440,7 +442,7 @@ def resolve_source_domain(vault_root: Path, *, kind: object, domain: object) -> 
     if not isinstance(domain, str) or len(domain) > 256:
         raise VocabularyResolutionError("INVALID_DOMAIN", "domain request exceeds the bounded receipt contract")
     taxonomy, registry_guard, snapshot = _strict_taxonomy(root)
-    kind_resolution = taxonomy.resolve_kind_for_write(kind)
+    kind_resolution = taxonomy.resolve_kind_for_write(kind, held_kind)
     resolved = taxonomy.resolve_domain_for_write(domain)
     lay = layout.of(root)
     parent = managed_root(root, layout=lay) / source_taxonomy.SOURCES_ROOT / kind_resolution.path_label

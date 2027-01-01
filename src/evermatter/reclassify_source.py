@@ -647,6 +647,7 @@ def _projection(
     domain: str | None,
     *,
     supplied: bool = True,
+    held_kind: str | None = None,
 ):  # noqa: ANN202 - (kind, domain, destination)
     """Resolve a correction through the capture's own domain seam.
 
@@ -656,19 +657,20 @@ def _projection(
 
     A malformed registry refuses only a domain the caller supplied. A kind-only
     correction carries the source's existing domain, so it falls back to the
-    lenient registry, as it did before the strict seam.
+    lenient registry, as it did before the strict seam. `held_kind` is the
+    source's kind while the caller corrects it (`SourceTaxonomy.resolve_kind`).
     """
     if not domain:
-        kind_resolution = taxonomy.resolve_kind_for_write(kind)
+        kind_resolution = taxonomy.resolve_kind_for_write(kind, held_kind)
         return kind_resolution, None, _destination(vault_root, rel, kind_resolution, None)
     try:
         binding = vocabulary_resolution.resolve_source_domain(
-            vault_root, kind=kind, domain=domain
+            vault_root, kind=kind, domain=domain, held_kind=held_kind
         )
     except vocabulary_resolution.VocabularyResolutionError as error:
         if supplied or error.code != "INVALID_DOMAIN_TAXONOMY":
             raise
-        kind_resolution = taxonomy.resolve_kind_for_write(kind)
+        kind_resolution = taxonomy.resolve_kind_for_write(kind, held_kind)
         domain_resolution = taxonomy.resolve_domain_for_write(domain)
         return (
             kind_resolution,
@@ -829,7 +831,7 @@ def _propose(
     proposed_kind: str | None = None
     kind_evidence: list[str] = []
     if source_kind is not None:
-        proposed_kind = taxonomy.resolve_kind_for_write(source_kind).key
+        proposed_kind = taxonomy.resolve_kind_for_write(source_kind, current_kind).key
         kind_evidence.append("supplied by the caller")
     elif current_kind in source_taxonomy.unchosen_kinds():
         # Deliberately no title or content heuristics. A kind guessed from a
@@ -865,6 +867,7 @@ def _propose(
                 proposed_kind or current_kind,
                 effective_domain,
                 supplied=domain is not None,
+                held_kind=current_kind if source_kind else None,
             )
             classification = (kind.key, resolved_domain.key if resolved_domain else None)
             relocation_required = destination != rel
@@ -1749,6 +1752,7 @@ def reclassify(
                 source_kind or current_kind,
                 effective_domain,
                 supplied=domain is not None,
+                held_kind=current_kind if source_kind else None,
             )
         except source_taxonomy.TaxonomyError as error:
             raise ReclassifyError("INVALID_CLASSIFICATION", str(error)) from error
