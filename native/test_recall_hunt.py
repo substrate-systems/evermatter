@@ -831,8 +831,7 @@ SUBJECTS = ("kelvane throughput", "quillon vantry", "tarnmoor lattice", "brasken
     # More subjects than searches of their own, and more pages than one list shows.
     (" ".join(f"What did we decide about the {one}?" for one in SUBJECTS), dict.fromkeys(range(5), 4), 12, True),
 ], ids=["list", "many"])
-def test_a_turn_that_names_many_subjects_loses_none(  # noqa: F811
-        engine, tmp_path, monkeypatch, packets, coordinator_url, turn, copies, named, more):
+def test_a_turn_that_names_many_subjects_loses_none(engine, tmp_path, monkeypatch, packets, coordinator_url, turn, copies, named, more):  # noqa: F811
     """A turn names many subjects. The engine joined their words into few searches, listed the pages of the last ones only,
     and did not say that it left any out."""
     names = [(one, copy) for at, one in enumerate(SUBJECTS) for copy in range(copies.get(at, 1))]

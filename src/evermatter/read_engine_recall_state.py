@@ -266,7 +266,6 @@ def _reach(root: Path) -> dict[str, Any]:
         lifecycle_statuses,
         working_set,
         working_set_index,
-        working_set_resolve,
         working_set_runtime,
     )
     from .kbdir import managed_join
