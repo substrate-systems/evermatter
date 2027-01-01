@@ -35,7 +35,7 @@ import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from . import cloud_cell, cloud_containment, wire_headers
+from . import cloud_cell, cloud_containment, upload_page, wire_headers
 
 # Version 1 of the protocol; the Substrate gateway signs the same names and formats.
 PUBLIC_KEY_ENV = "EVERMATTER_CLOUD_UPLOAD_PUBLIC_KEY"
@@ -148,6 +148,8 @@ class RequestOrigin:
     origin: Origin
     route: Route | None
     download_key: DownloadKey | None = field(default=None, repr=False)
+    #: The gateway's pass for a page link, copied into the link unchanged. Without one the cell gives no link.
+    page_pass: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,8 +328,8 @@ def _download_key(value: str | None, origin: Origin) -> DownloadKey | None:
 
 
 def verify_request(
-    headers: Mapping[str, str], *, ticket: str | None = None, download_path: str | None = None,
-    session_id: str | None = None, sender: bool = False,
+    headers: Mapping[str, str], *, ticket: str | None = None, ticket_purpose: str = "upload",
+    download_path: str | None = None, session_id: str | None = None, sender: bool = False,
 ) -> RequestOrigin | None:
     """Verify the gateway's proof for this request, or None.
 
@@ -335,8 +337,11 @@ def verify_request(
     for the same login, which makes the origin publish upload handoffs; a
     capsule that is present must verify and match, or the whole origin is
     refused. The key for download tickets rides beside them: a key that this
-    login cannot use is dropped, and the request is served. An upload needs a
-    proof that names the exact ticket it carries. A
+    login cannot use is dropped, and the request is served. So is a pass for a
+    page link that does not have the contract's form. An upload needs a
+    proof that names the exact ticket it carries. The page's status read needs
+    one that names its token with a `ticket_purpose` of its own, so no proof
+    that travels on that read can spend an upload. A
     download needs a proof that names the exact path it requests; there is no
     ticket, so each GET carries its own proof. A session request needs the
     `upload-session` proof for the session in its path, checked before any body read. The sender's
@@ -373,21 +378,23 @@ def verify_request(
         return RequestOrigin(_origin(proof), None)
     if ticket is not None:
         digest = hashlib.sha256(ticket.encode("ascii")).hexdigest()
-        if proof["purpose"] != "upload" or proof["ticket_sha256"] != digest:
+        if proof["purpose"] != ticket_purpose or proof["ticket_sha256"] != digest:
             return None
         return RequestOrigin(_origin(proof), None)
     if proof["purpose"] != "mcp":
         return None
     origin = _origin(proof)
     download_key = _download_key(wire_headers.read(headers.get, DOWNLOAD_KEY_HEADER), origin)
+    # One spelling only: the gateway strips this exact header from a client's request, and would pass another one on.
+    page_pass = upload_page.valid_pass(headers.get(upload_page.PASS_HEADER.lower()))
     capsule = wire_headers.read(headers.get, ROUTE_HEADER)
     if capsule is None:
         # The gateway signs the proof for every cell and the capsule only for a cell that serves upload handoffs.
-        return RequestOrigin(origin, None, download_key)
+        return RequestOrigin(origin, None, download_key, page_pass)
     route = _claims(capsule, audience=_ROUTE_AUDIENCE, fields=_ROUTE_FIELDS, lifetime=_ROUTE_LIFETIME)
     if route is None or _origin(route) != origin or not isinstance(route["upload_url"], str):
         return None
-    return RequestOrigin(origin, Route(capsule, route["upload_url"], route["exp"]), download_key)
+    return RequestOrigin(origin, Route(capsule, route["upload_url"], route["exp"]), download_key, page_pass)
 
 
 def verify_import_recipient(
