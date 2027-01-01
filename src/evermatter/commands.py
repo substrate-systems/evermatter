@@ -1901,7 +1901,7 @@ def op_bootstrap(
                 "preferences, working rules, routing, and working context. "
                 "Evermatter neither reads nor configures it."
             ),
-            "exomem": (
+            "evermatter": (
                 "Evermatter stores long-term durable governed knowledge: "
                 "sources, proof/evidence, history, decisions, records, review, and "
                 "compiled conclusions."
