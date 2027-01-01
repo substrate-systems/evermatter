@@ -257,19 +257,21 @@ def _commands() -> dict[str, Any]:
 
 
 def _kind(seen: Seen) -> tuple[str, str]:
-    """The tool and the operation of a call, each from the product's own registry."""
-    from . import commands
+    """The tool and the operation of a call, each from the product's own registry. A call over MCP counts under the tool
+    that the client named, which says by itself what was asked."""
+    from . import commands, public_tools
 
     command = seen.command or _commands().get(seen.tool)
     if command is None:
         return OTHER, ""
+    tool = seen.tool if seen.tool in public_tools.TOOLS else command.public_name
     selector, known = _operations().get(command.name, (None, frozenset()))
     if selector is None:
-        return command.public_name, ""
+        return tool, ""
     asked = commands._resolved_invocation_selector(command, dict(seen.sent), selector)  # noqa: SLF001 - the one resolver
     if not isinstance(asked, str):
-        return command.public_name, ""
-    return command.public_name, asked if asked in known else OTHER
+        return tool, ""
+    return tool, asked if asked in known else OTHER
 
 
 def _code_label(code: str | None, sent: Any) -> str:
