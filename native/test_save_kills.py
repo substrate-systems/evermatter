@@ -136,12 +136,15 @@ def asking(self, command, args, *, token, confirm, **options):
 
 save_protocol.SaveClient.save = asking
 """
-#: What the checks of the saves say, and the saves that a person is told of as failed, each with the input that is kept of it.
+#: What the checks of the saves say, which saves of the core wait for one, and the saves that a person is told of as failed,
+#: each with the input that is kept of it. The status also counts a save that Python made under a claim of the core, until the
+#: next turn of the checks. Nothing wakes them for that one, because it holds nothing of the core's to check.
 SAID = """
 import json, os, sqlite3
 from contextlib import closing
 from pathlib import Path
-from evermatter import save_check, write_intake
+from evermatter import save_check, save_settle, write_intake
+from evermatter.collection_store import connection
 from evermatter.governance.principal import library_scope
 vault = Path(os.environ["EVERMATTER_VAULT_PATH"])
 with library_scope():
@@ -154,7 +157,13 @@ with library_scope():
         for item in failed:
             row = kept[item["ref"].rpartition("/")[2]]
             item.update(text=str(row["arguments"]), row={name: row.get(name) for name in said})
-    print(json.dumps({"checks": save_check.status(vault), "failed": failed}, default=str))
+    waiting = None  # asked before the status, which then says what the checks found in each save that waits no more
+    if (record := save_check._read(vault)) is not None:
+        with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
+            by_python = {key for key, in store.execute("SELECT key FROM store_meta WHERE value = ?", (save_settle.BY_PYTHON,))}
+        waiting = [token for token in save_check._unchecked(vault, record, save_check._now_ms())
+                   if save_settle.RESULT + token not in by_python]
+    print(json.dumps({"checks": save_check.status(vault), "unchecked": waiting, "failed": failed}, default=str))
 """
 #: The due list that the service left behind, by the kind of what is due and by page. With ``rebuilt`` it is made anew first.
 DUE = """
@@ -417,9 +426,11 @@ class Kind:
         return {"rows": sum(self.shown(mark) in row.values() for row in _rows(self.service, *self.rows_of)), "changes": changes}
 
     def beside(self, mark: str) -> dict[Path, tuple[int, int]]:
-        """The files of the save that are no page of the store. Each has what tells it from a later one in its place."""
+        """The files of the save that are no page of the store. Each has what tells it from a later one in its place. An export
+        that has no key gives none: its call sent again is a new export, and each export replaces the last zip of its version."""
         pages = {self.service.root / "vault" / path for path in _pages(self.service, mark)}
-        files = _files(self.service, mark).keys() - pages if self.command in WITH_FILES else ()
+        is_replaced = self.command == "pack.export" and not self.keyed
+        files = _files(self.service, mark).keys() - pages if self.command in WITH_FILES and not is_replaced else ()
         return {file: (file.stat().st_ino, file.stat().st_mtime_ns) for file in files}
 
     def _undisturbed(self) -> tuple[dict[str, Any], dict[str, Any], dict[str, float]]:
@@ -595,9 +606,13 @@ def _is_sound(service: Service, command: str) -> None:
 
     def checked() -> bool:
         found.update(_run(service, SAID))
-        return found["checks"].get("waiting") == 0
+        return found["unchecked"] == []
 
-    service.until(checked, 180)
+    try:
+        service.until(checked, 180)
+    except AssertionError as error:
+        error.add_note(f"The checks of the saves: {found['unchecked']} wait, {found['checks']}")
+        raise
     checks = found["checks"]
     assert (checks["differences"], checks["withdrawn"], checks["given_up"]) == ([], {}, []), checks
     assert any(share["judged"] for name, share in checks["judged_by_request"].items()

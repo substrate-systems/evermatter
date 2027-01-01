@@ -561,7 +561,37 @@ class _Draw:
         target = steps[-1]["arguments"]["arguments"]["target"] if steps else self._bound.pop()
         return [*steps, _step("manage_memory", {"operation": "schema.unbind_project", "arguments": {"target": target}}, READ)]
 
+    def registry(self, number: int) -> Steps:
+        """A new word in a registry whose shipped entries are fixed, which the store may have words of its own in. Each third
+        changes that word once more."""
+        subject = ("document-forms", "sync-providers")[number % 2]
+        key = f"invented-{number}"
+        entry = {"label": f"Invented word {number}", "description": f"It stands for the invented thing number {number}."}
+        if subject == "sync-providers":
+            entry["attributes"] = {"value": f".invented-{number}/ID", "evidence": "root-entry"}
 
+        def saved(change: dict[str, Any], read: dict[str, Any]) -> dict[str, Any]:
+            return _step("manage_memory", {"operation": "schema.save", "detail": "full", "arguments": {
+                "subject": subject, "why": _WHY, "proposal": {"upsert": {key: change}}, "expected_hash": read}}, READ)
+
+        steps = [_step("inspect_memory", {"operation": "schema.inspect", "arguments": {"subject": subject}}, READ),
+                 saved(entry, _reply(0, "content_hash"))]
+        if number % 3 == 0:
+            steps.append(saved({"label": f"Invented word {number}, changed"}, _reply(1, *_SAVED_REGISTRY, "content_hash")))
+        return steps
+
+    def registry_restored(self, number: int) -> Steps:
+        """The registry as it stood before its last change, which the step before made."""
+        steps = self.registry(number)
+        last = len(steps) - 1
+        return [*steps, _step("manage_memory", {"operation": "schema.restore", "detail": "full", "arguments": {
+            "subject": steps[last]["arguments"]["arguments"]["subject"], "why": _WHY,
+            "version": _reply(last, *_SAVED_REGISTRY, "history", "version"),
+            "expected_hash": _reply(last, *_SAVED_REGISTRY, "content_hash")}}, READ)]
+
+
+#: Where the full reply of a save of a registry says what it left.
+_SAVED_REGISTRY = ("diagnostics", "leaf_result", "saved")
 #: How many saves of each kind a round has. A round begins with one of each, so that a run that is cut short has them too.
 _ROUND: dict[Callable[[_Draw, int], Steps], int] = {
     _Draw.observation: 20, _Draw.record: 5, _Draw.plan: 3, _Draw.note: 5, _Draw.episode: 5, _Draw.note_change: len(_EDITS),
@@ -570,6 +600,7 @@ _ROUND: dict[Callable[[_Draw, int], Steps], int] = {
     _Draw.delete: 1, _Draw.recover: 1,
     _Draw.move: 1, _Draw.move_back: 1,
     _Draw.binding: 1, _Draw.binding_removed: 1,
+    _Draw.registry: 1, _Draw.registry_restored: 1,
     _Draw.pack_export: 1,
     _Draw.source: 1, _Draw.source_file: 1, _Draw.evidence: 1, _Draw.evidence_file: 1,
     _Draw.note_replaced: 1,
@@ -577,7 +608,7 @@ _ROUND: dict[Callable[[_Draw, int], Steps], int] = {
 ROUND = sum(_ROUND.values())
 #: They come after every other case of a draw. Python re-reads the notes after a change in the schema folder and refuses the
 #: next save of a page once, with `MUTATION_WARMING`. The engine does not, so the twins would part there.
-_LAST = (_Draw.binding, _Draw.binding_removed)
+_LAST = (_Draw.binding, _Draw.binding_removed, _Draw.registry, _Draw.registry_restored)
 
 
 KINDS = tuple(kind.__name__ for kind in _ROUND)

@@ -43,16 +43,33 @@ Mark = tuple[int, int, int, int, int]
 
 #: The command whose changes go to the core, and its vault.
 _SERVED: ContextVar[tuple[str, Path] | None] = ContextVar("evermatter_settings_by_the_core", default=None)
+#: The commands whose change the core wrote otherwise than this process would have, and whose switch is still on.
+_WRONG: set[str] = set()
 
 
 @contextmanager
 def serving(command: str, root: Path) -> Iterator[None]:
-    """Send the changes of settings that this call makes to the core first."""
-    token = _SERVED.set((command, root))
+    """Send the changes of settings that this call makes to the core first. A command that the core once wrote wrongly is
+    switched off at the end of that call, after this process put the file right."""
+    token = _SERVED.set(None if command in _WRONG else (command, root))
     try:
         yield
     finally:
         _SERVED.reset(token)
+        if command in _WRONG:
+            _withdraw(command)
+
+
+def _withdraw(command: str) -> None:
+    """Turn the switch of ``command`` off. One that cannot be turned off stays in `_WRONG`, which keeps the core out as well."""
+    from . import save_route
+
+    try:
+        save_route.switch([command], "off")
+    except Exception:  # noqa: BLE001 - a locked or damaged config file must not fail a change that is made
+        logger.warning("the switch of %s could not be turned off; the next change tries it again", command, exc_info=True)
+        return
+    _WRONG.discard(command)
 
 
 def is_served() -> bool:
@@ -126,6 +143,8 @@ def found(change: dict[str, Any], answer: dict[str, Any], wanted: bytes | None, 
     if result == DIFFERENT:
         logger.warning("the core changed a setting otherwise than this process would have, which now makes the change itself")
         _count(change, by="python", reason="differs")
+        if (served := _SERVED.get()) is not None:
+            _WRONG.add(served[0])
     else:
         _count(change, by="core")
     return result

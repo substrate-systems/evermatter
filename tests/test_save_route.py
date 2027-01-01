@@ -232,6 +232,32 @@ def test_a_settings_command_asks_the_core_by_its_own_switch(
     assert asked() == nobody
 
 
+@pytest.mark.parametrize("held", [False, True], ids=["config-free", "config-held"])
+def test_a_setting_that_the_core_wrote_wrongly_turns_its_switch_off(
+    tmp_path: Path, state_dir: Path, sound_sqlite: None, monkeypatch: pytest.MonkeyPatch, held: bool,
+) -> None:
+    """Catches a switch that stays on after a wrong change, and a core that gets the next change while the config file is
+    held. The other settings command keeps its switch."""
+    monkeypatch.setattr(save_settings, "_WRONG", set())
+    command, other = SETTINGS
+    assert cli.main(["save-core", "on", command, other]) == 0
+    change, theirs = {"kind": "permission"}, {"digest": save_settings.digest(b"wrong")}
+    monkeypatch.setattr(save_settings, "marks", lambda _answer: [None])
+    switch = save_route.switch
+    if held:
+        monkeypatch.setattr(save_route, "switch", lambda *_: (_ for _ in ()).throw(TimeoutError()))
+    with save_settings.serving(command, tmp_path):
+        assert save_settings.found(change, theirs, b"right", (b"wrong", None)) == save_settings.DIFFERENT
+    assert save_route.is_on(command) is held and save_route.is_on(other)
+
+    monkeypatch.setattr(save_route, "switch", switch)
+    with save_settings.serving(command, tmp_path):
+        assert save_settings.is_served() is not held
+    with save_settings.serving(other, tmp_path):
+        assert save_settings.is_served()
+    assert not save_route.is_on(command) and save_route.is_on(other) and not save_settings._WRONG
+
+
 @pytest.mark.parametrize("command", PORTED)
 def test_a_release_opens_one_command_with_its_name_and_a_rule_of_the_audit(
     tmp_path: Path, sound_sqlite: None, monkeypatch: pytest.MonkeyPatch, command: str,

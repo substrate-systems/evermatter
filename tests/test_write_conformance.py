@@ -1193,6 +1193,16 @@ def test_a_round_of_draws_makes_every_edit_that_the_core_gets(tmp_path: Path) ->
     assert {each["note"] for each in asked if each["action"] != "replace_section"} == {"Notes/Knot.md"}
 
 
+def test_the_draws_save_and_restore_a_registry() -> None:
+    """Catches an operation of the vocabulary that no run on a copy can prove, and a call that the public tools refuse."""
+    draw = object.__new__(drawn._Draw)  # noqa: SLF001
+    kinds = (drawn._Draw.registry, drawn._Draw.registry_restored)  # noqa: SLF001
+    assert {*kinds} <= {*drawn._ROUND} and {*kinds} <= {*drawn._LAST}  # noqa: SLF001
+    steps = [kind(draw, number)[-1] for kind in kinds for number in range(6)]
+    assert {step["arguments"]["operation"] for step in steps} == {"schema.save", "schema.restore"}
+    assert {step["arguments"]["arguments"]["subject"] for step in steps} == {"document-forms", "sync-providers"}
+
+
 def test_the_draws_keep_texts_and_files_for_each_operation_of_a_source_and_of_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1216,7 +1226,7 @@ def test_the_draws_keep_texts_and_files_for_each_operation_of_a_source_and_of_ev
     asked = [case.steps[0].arguments([]) for case in saves(file)]
     assert [each["files"] for each in asked if "files" in each] == [[{"file_id": name}] for _, name, _ in sent]
     assert [lane for lane, _, _ in sent] == ["source", "source", "evidence", "evidence"]
-    assert all(content.startswith(b"An invented list") for _, _, content in sent)
+    assert all(content.startswith((b"An invented list", b"rope,fathoms")) for _, _, content in sent)
 
 
 def test_the_draws_fill_the_rows_of_a_child_table() -> None:
