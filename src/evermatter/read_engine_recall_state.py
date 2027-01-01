@@ -293,7 +293,7 @@ def _reach(root: Path) -> dict[str, Any]:
         "most_phrases": working_set.RETRIEVAL_CARRY_MAX_PHRASES,
         "most_pages": working_set.RETRIEVAL_CARRY_MAX_DOMAINS,
         "least_pages": working_set.RETRIEVAL_CARRY_MIN_PAGES,
-        "most_anchors": working_set_resolve.MAX_ANCHORS,
+        "most_anchors": working_set.RETRIEVAL_NAMED_MAX,
         "raw": sorted(managed_join(f"{folder}/") for folder in working_set_index._RAW_MATERIAL_FOLDERS),
         "navigation": sorted(find_corpus.NAVIGATION_BASENAMES),
         "not_carried": sorted(registry.token(text) for text in spellings if not basis.classify(text).carryable),

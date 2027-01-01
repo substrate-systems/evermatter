@@ -51,6 +51,7 @@ _LIMIT_OUT_OF_TIME = "Memory ran out of time, so part of it was not searched."
 #: The links of a lead that this process has not loaded yet. Nothing of the search is short, and no read failed.
 _LIMIT_LINKS_LOADING = "Links between notes are still loading."
 _LIMIT_DID_NOT_FIT = "More leads matched than this reply could hold; ask again with a larger max_chars, or use search_memory."
+_LIMIT_MORE_NAMED = "More pages match this message than are listed here; use search_memory for the rest."
 _LIMIT_UNAVAILABLE = "Part of memory could not be read this time (<blocks>)."
 _LIMIT_PROFILES_UNREAD = "This message's own topics were not checked for goals; only the goals of the project you are working in were looked up."
 _LIMIT_STALE = "Recent changes may be missing, or shown as they were before."
@@ -95,9 +96,11 @@ _UNCLEARED_FILES = "some files, until a check that runs after each restart has c
 #: Missing-entry reasons that say more material matched than the reply could hold. On a served
 #: packet `budget` is the character or pointer ceiling; on an abstained packet it is the request
 #: clock refusing the retrieval carry, and `lane_truncated` capped the listed choices, so neither
-#: fires `did_not_fit`.
+#: fires `did_not_fit`. `not_listed`, and a cut list of related pages, fire `more_named`, which a larger reply
+#: does not help.
 _FIT_REASONS = frozenset({"budget", "lane_truncated"})
 _LANE_TRUNCATED = "lane_truncated"
+_NOT_LISTED = "not_listed"
 _LANE_FAILED = "lane_failed"
 _UNAVAILABLE = "unavailable"
 #: The standing-rules reasons that mean an operator turned the check off: the slice, or the block's own budget at 0.
@@ -361,6 +364,11 @@ def _records_without_room(packet: Mapping[str, Any]) -> bool:
     return bool(block.get("omitted")) and not block.get("entries") and block.get("state") != "skipped"
 
 
+def _block(packet: Mapping[str, Any], name: str) -> Mapping[str, Any]:
+    block = packet.get(name)
+    return block if isinstance(block, Mapping) else {}
+
+
 def _missing_entries(packet: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     entries = [e for e in packet.get("missing") or [] if isinstance(e, Mapping)]
     for block in packet.values():
@@ -430,7 +438,7 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
     reasons = {str(e.get("reason") or "") for e in entries}
 
     fired = dict.fromkeys(
-        ("out_of_time", "did_not_fit", "unavailable", "rules_off", "profiles_unread", "collections_unavailable", "stale",
+        ("out_of_time", "did_not_fit", "more_named", "unavailable", "rules_off", "profiles_unread", "collections_unavailable", "stale",
          "collections_reached", "planning_reached", "words_unshown", "words_unchecked", "incomplete_records",
          "links_loading"),
         False,
@@ -450,7 +458,12 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
         or "task_lookup_budget" in reasons
     )
     fired["did_not_fit"] = not fired["out_of_time"] and not abstained and bool(
-        "task_candidates_truncated" in reasons or reasons & _FIT_REASONS
+        "task_candidates_truncated" in reasons or reasons & _FIT_REASONS or _block(packet, "turn_slice").get("overflow")
+    )
+    fired["more_named"] = (
+        _NOT_LISTED in reasons
+        or bool(_block(packet, "turn_slice").get("more_named"))
+        or (abstained and any(e.get("role") == "related" and e.get("reason") == _LANE_TRUNCATED for e in entries))
     )
 
     unavailable_words = []
@@ -546,6 +559,7 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
         "links_loading": _LIMIT_LINKS_LOADING,
         "out_of_time": _LIMIT_OUT_OF_TIME,
         "did_not_fit": _LIMIT_DID_NOT_FIT,
+        "more_named": _LIMIT_MORE_NAMED,
         "unavailable": (
             _LIMIT_UNAVAILABLE.replace("<blocks>", _join_names(unavailable_words))
             if unavailable_words

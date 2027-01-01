@@ -2463,13 +2463,15 @@ class TurnLeads:
 
     `evidence` holds the compile's own evidence states (`lexical_evidence`, `semantic_evidence`) as its
     packet reported them, so a slice that is empty because a lane was warming says so. `conversation` is
-    the state the compile computed for the request's conversation, which the maps packet reports.
+    the state the compile computed for the request's conversation, which the maps packet reports. `cut` is
+    set when the turn named more pages than the compile lists.
     """
 
     state: str
     leads: tuple[Lead, ...] = ()
     evidence: tuple[tuple[str, str], ...] = ()
     conversation: str = working_set_conversation.ABSENT
+    cut: bool = False
 
 
 def _lead_ref(item: Mapping[str, Any]) -> str:
@@ -2536,7 +2538,10 @@ def turn_leads(packet: Mapping[str, Any]) -> TurnLeads:
     leads = tuple(sorted(found.values(), key=lambda lead: MATCHES.index(lead.match)))
     if not leads and working_set.ANCHORS_BUDGET_GAP in (packet.get("missing") or ()):
         return TurnLeads(SLICE_SKIPPED, (), evidence, conversation)
-    return TurnLeads(READY if leads else SLICE_EMPTY, leads, evidence, conversation)
+    cut = any(
+        gap in (working_set.ANCHORS_UNLISTED_GAP, working_set.RELATED_CUT_GAP) for gap in packet.get("missing") or ()
+    )
+    return TurnLeads(READY if leads else SLICE_EMPTY, leads, evidence, conversation, cut)
 
 
 def slice_item_line(item: Mapping[str, Any]) -> str:
@@ -2626,6 +2631,9 @@ def _turn_slice(
         block["description"] = SLICE_DESCRIPTION
         if overflow:
             block["overflow"] = overflow
+        if leads.cut:
+            # The turn named more pages than its compile lists: no count, because nobody made one.
+            block["more_named"] = True
     if state == SLICE_EMPTY:
         block["description"] = _slice_empty_description()
         if len(block["description"]) + 1 > reserve:

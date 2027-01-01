@@ -6102,7 +6102,17 @@ def guard_working_set(
     # empty blocks would state that the turn resolved and the vault had nothing,
     # which is a different and false claim. Everything downstream of an anchor
     # goes with it, since a unit's only warrant was the anchor it hung from.
-    if packet.get("anchors") and not guarded["anchors"] and not guarded.get("abstained"):
+    #
+    # A `retrieval_named` page is only listed: no material hangs from it, so one that stays does not
+    # keep a packet whose own anchors are all gone. It stays in the abstention as a page to choose.
+    from ..working_set_resolve import RETRIEVAL_NAMED_STATUS
+
+    def _warrants(anchors: Any) -> bool:
+        return any(
+            isinstance(anchor, Mapping) and anchor.get("status") != RETRIEVAL_NAMED_STATUS for anchor in anchors or ()
+        )
+
+    if _warrants(packet.get("anchors")) and not _warrants(guarded["anchors"]) and not guarded.get("abstained"):
         guarded["abstained"] = True
         # At L0 the turn resolved nothing the caller may know of, which is
         # what `unresolved` says; `withheld` is for material released at a

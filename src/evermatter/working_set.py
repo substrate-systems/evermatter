@@ -279,6 +279,11 @@ CARRY_STAGE = "working_set.carry"
 #: `unresolved` abstention) or stopped beside the anchors that resolved (a served packet). It says the compile
 #: did not look, which the turn slice must not read as "the turn names nothing" and the packet cache must not keep.
 ANCHORS_BUDGET_GAP = {"role": "anchors", "reason": "budget"}
+#: The `missing` entry that says the turn named more pages than the packet lists (`RETRIEVAL_NAMED_MAX`). It gives no
+#: count, and only pages that the caller may see can cause it.
+ANCHORS_UNLISTED_GAP = {"role": "anchors", "reason": "not_listed"}
+#: The same for the related pages (`related_pages`).
+RELATED_CUT_GAP = {"role": "related", "reason": "lane_truncated"}
 
 #: A stem is DISTINCTIVE when it occurs on no more than this share of the
 #: indexed pages. Corpus-relative on purpose: "rare" is a statement about
@@ -312,8 +317,13 @@ RETRIEVAL_CARRY_RARE_WINDOW = 4
 #: subject with one page is never pushed out of a shared window by a subject with many. The bound only stops a
 #: runaway: past it the last phrases share one search (`working_set_runtime.carry_named_groups`).
 RETRIEVAL_CARRY_MAX_PHRASES = 12
-#: How many named pages a packet carries, and how many a title or related-page listing holds.
-RETRIEVAL_CARRY_MAX_DOMAINS = 3
+#: How many named pages a packet carries, and how many it lists without carrying them. Both follow what the turn
+#: names: each phrase gives at most one page to carry, and a list takes every phrase's best page before any
+#: phrase's second. The bounds only stop a runaway, and a list that they cut says so (`ANCHORS_UNLISTED_GAP`).
+RETRIEVAL_CARRY_MAX_DOMAINS = 12
+RETRIEVAL_NAMED_MAX = 12
+#: The places that the people a carried page names keep beside it, however many pages are carried.
+CARRIED_LINK_LEAST_ROOM = 3
 #: There is deliberately no "N distinctive stems anywhere" path. One
 #: existed — three of a page's distinctive words, wherever they sat, named
 #: it — on the reasoning that a turn does not land on three by accident.
@@ -4102,7 +4112,7 @@ def named_domains(
     turn named, bounded by `RETRIEVAL_CARRY_MAX_DOMAINS` and ordered by score.
     A phrase two or more pages answer to is contested: choosing between them
     is the guess the compiler exists not to make, so none of them is a
-    domain, and the caller lists them if it has nothing else to serve.
+    domain, and the caller lists them (`named_uncarried`).
     `exclude` is pages already served by another route. A page named by one
     phrase alone is a domain even if another phrase also reaches it.
     """
@@ -4123,6 +4133,28 @@ def named_domains(
         tuple(ordered[:RETRIEVAL_CARRY_MAX_DOMAINS]),
         tuple(sorted(contested.items(), key=lambda item: (-item[1], item[0]))),
     )
+
+
+def named_uncarried(
+    groups: Sequence[Sequence[tuple[str, float]]],
+    *,
+    exclude: frozenset[str] = frozenset(),
+) -> tuple[tuple[tuple[str, float], ...], bool]:
+    """`(pages, cut)`: the pages the phrases of a turn named and the packet does not carry, and whether some are left out.
+
+    Every phrase gives its best page before any phrase gives its second, so a subject with many pages never
+    takes the places of a subject with one. `exclude` is the pages the packet already holds. Only the pages of
+    `groups` are counted, and a page the caller may not see is not among them.
+    """
+    ranked = [
+        sorted((hit for hit in group if hit[0] not in exclude), key=lambda hit: (-hit[1], hit[0]))
+        for group in groups
+    ]
+    pages: dict[str, float] = {}
+    for turn in range(max(map(len, ranked), default=0)):
+        for path, score in sorted((hits[turn] for hits in ranked if turn < len(hits)), key=lambda hit: (-hit[1], hit[0])):
+            pages.setdefault(path, score)
+    return tuple(pages.items())[:RETRIEVAL_NAMED_MAX], len(pages) > RETRIEVAL_NAMED_MAX
 
 
 def _page_lifecycle(vault_root: Path, rel_path: str) -> str:
@@ -4217,12 +4249,13 @@ def _title_named_anchors(
     index: working_set_index.WorkingSetIndex | None = None,
     exclude: frozenset[str] = frozenset(),
     query_context=None,
-) -> tuple[tuple[dict[str, Any], ...], tuple[tuple[str, float], ...] | None] | None:
+) -> tuple[tuple[dict[str, Any], ...], tuple[tuple[str, float], ...] | None, bool] | None:
     """The pages an unresolved turn names by their title in ordinary words,
     as `retrieval_named` anchor entries, for an abstention the carry named
     nothing in (`working_set_runtime.title_listing`), and that query's ranked
     rows (`None` when it did not answer), so the related-page listing reads
-    the same rows instead of asking again.
+    the same rows instead of asking again, and whether the bound left some of
+    the named pages out.
 
     Listed, never served: the packet stays `unresolved` with no unit, pointer
     or current state for them, and the token names none of them. Evidence is
@@ -4232,7 +4265,7 @@ def _title_named_anchors(
     part of the vault it belongs to before picking it with `anchor`. The
     budget rule, readiness refusals and timing span are the carry's own; a
     page the caller may not see, or one the packet already lists (`exclude`),
-    is dropped before the `RETRIEVAL_CARRY_MAX_DOMAINS` cap, so it never
+    is dropped before the `RETRIEVAL_NAMED_MAX` cap, so it never
     takes a slot. `None` means the request budget refused the listing before it
     asked anything (noted on the budget), which is not "no page is named".
     """
@@ -4248,7 +4281,7 @@ def _title_named_anchors(
             recall_checkpoint = freshness_snapshot.lexical_checkpoint("kb")
         except Exception:  # noqa: BLE001 - an unreadable snapshot lists nothing
             log.debug("activation title listing freshness unavailable", exc_info=True)
-            return (), None
+            return (), None, False
     with (
         _span(timings, CARRY_STAGE),
         call_spans.meter(*CARRY_SPAN_FIELDS) as measured,
@@ -4267,10 +4300,8 @@ def _title_named_anchors(
             timings=timings,
         )
     if listing.state != "available":
-        return (), None
-    named = tuple(hit for hit in _visible_hits(listing.named, visible) if hit[0] not in exclude)[
-        :RETRIEVAL_CARRY_MAX_DOMAINS
-    ]
+        return (), None, False
+    named = tuple(hit for hit in _visible_hits(listing.named, visible) if hit[0] not in exclude)
     return (
         tuple(
             {
@@ -4278,9 +4309,10 @@ def _title_named_anchors(
                 "evidence": ["lexical_overlap", "retrieval"],
                 "projects": _page_projects(vault_root, str(entry["path"])),
             }
-            for entry in _named_anchors(vault_root, named, index=index)
+            for entry in _named_anchors(vault_root, named[:RETRIEVAL_NAMED_MAX], index=index)
         ),
         listing.window,
+        len(named) > RETRIEVAL_NAMED_MAX,
     )
 
 
@@ -4562,7 +4594,7 @@ def related_pages(
             for path in sorted(best, key=lambda page: (-best[page], rank[page], page)):
                 if _is_current_page(vault_root, path, status_basis=status_basis):
                     listed.append(path)
-                if len(listed) > RETRIEVAL_CARRY_MAX_DOMAINS:
+                if len(listed) > RETRIEVAL_NAMED_MAX:
                     break
             entries = tuple(
                 {
@@ -4571,12 +4603,12 @@ def related_pages(
                     "projects": _page_projects(vault_root, path),
                     "evidence": ["retrieval", "vector_band"],
                 }
-                for path in listed[:RETRIEVAL_CARRY_MAX_DOMAINS]
+                for path in listed[:RETRIEVAL_NAMED_MAX]
             )
-            truncated = len(listed) > RETRIEVAL_CARRY_MAX_DOMAINS
+            truncated = len(listed) > RETRIEVAL_NAMED_MAX
             return (
                 entries,
-                ({"role": "related", "reason": "lane_truncated"},) if truncated else (),
+                (dict(RELATED_CUT_GAP),) if truncated else (),
                 "ready",
             )
     except Exception:  # noqa: BLE001 - an additive listing reports its fault and lists nothing
@@ -4715,6 +4747,11 @@ def _page_unit_categories(
     return found.get(path, frozenset())
 
 
+def _links_room(carried: int) -> int:
+    """How many anchors a packet with `carried` carried pages may list through them."""
+    return max(CARRIED_LINK_LEAST_ROOM, working_set_resolve.MAX_ANCHORS - carried)
+
+
 def _carried_packet(
     vault_root: Path,
     *,
@@ -4738,6 +4775,8 @@ def _carried_packet(
     unresolved_anchors: Sequence[Mapping[str, Any]] = (),
     retrieval_eligible: Callable[[frozenset[str]], frozenset[str]] | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
+    uncarried: Sequence[Mapping[str, Any]] = (),
+    gaps: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """One packet compiled from a single dominant page, marked as carried.
 
@@ -4776,8 +4815,14 @@ def _carried_packet(
     retaining their coverage. A failed or capped lookup must not disappear
     into the same empty answer as a successful lookup with no material.
 
-    The carried pages are the packet's ONLY anchors, and that is load-bearing
-    rather than incidental. An `unresolved` abstention lists the turn's
+    `uncarried` are the pages the turn also named and this packet does not
+    carry (`named_uncarried`), as `retrieval_named` entries after the others,
+    and `gaps` says when that list was cut. The egress guard does not count
+    them as material: a packet whose carried pages were all withheld still
+    abstains.
+
+    No unresolved candidate is listed beside a carried page, and that is
+    load-bearing rather than incidental. An `unresolved` abstention lists the turn's
     `partial` candidates in `anchors[]` so the agent can choose one; carrying
     them here as well would break the egress rule that makes a withheld
     carried page safe — `guard_working_set` turns a packet into a `withheld`
@@ -4814,6 +4859,7 @@ def _carried_packet(
         retrieval_eligible=retrieval_eligible,
         status_basis=status_basis,
     )
+    missing = (*missing, *gaps)
     if carried_anchors:
         generation = {**generation, "carried_by": carried_by}
     if budget_exhausted("working_set.budget"):
@@ -4827,10 +4873,13 @@ def _carried_packet(
         # the anchor's own `status` (`retrieval_carried`, or `resolved` for
         # an agent-picked page) and in `generation.carried_by`.
         def build(listed: Sequence[working_set_resolve.ResolvedAnchor] = ()) -> dict[str, Any]:
+            first = tuple(anchor.as_dict() for anchor in (*carried_anchors, *listed)) or (
+                tuple(unresolved_anchors) if not items else ()
+            )
+            held = {str(anchor.get("path") or "") for anchor in first}
             return build_packet(
                 items=items,
-                anchors=tuple(anchor.as_dict() for anchor in (*carried_anchors, *listed))
-                or (tuple(unresolved_anchors) if not items else ()),
+                anchors=(*first, *(dict(anchor) for anchor in uncarried if anchor["path"] not in held)),
                 roles=roles,
                 current_state=current_state,
                 ambiguity=(),
@@ -4850,7 +4899,7 @@ def _carried_packet(
         # the packet's budget (a conversation-inferred packet charges anchor
         # headers), so rebuild and keep only those the units served after that
         # still name, until nothing more drops.
-        room = max(0, working_set_resolve.MAX_ANCHORS - len(carried_anchors))
+        room = _links_room(len(carried_anchors))
         pages = [anchor.path for anchor in carried_anchors]
         sees = _anchor_sees(vault_root, purpose, visible)
         listed = _carried_links(index, pages, packet["units"], visible=sees)[:room]
@@ -5220,10 +5269,11 @@ def relist_carried_links(
         str(anchor.get("path") or "")
         for anchor in anchors
         if "carried_link" not in (anchor.get("evidence") or ()) and anchor.get("path")
+        and anchor.get("status") != working_set_resolve.RETRIEVAL_NAMED_STATUS
     ]
     if not carried:
         return []
-    room = max(0, working_set_resolve.MAX_ANCHORS - len(carried))
+    room = _links_room(len(carried))
     listed = _carried_links(
         working_set_index.WorkingSetIndex(vault_root),
         carried,
@@ -6301,13 +6351,9 @@ def _compile_packet(
         groups = groups or ()
         carry_named_nothing = not groups and not budget_refused
         domains, _contested = named_domains(groups)
-        every: dict[str, float] = {}
-        for group in groups:
-            for path, score in group:
-                every[path] = max(score, every.get(path, score))
-        named = tuple(
-            sorted(every.items(), key=lambda item: (-item[1], item[0]))
-        )[: working_set_resolve.MAX_ANCHORS]
+        named, named_cut = named_uncarried(groups, exclude=frozenset(path for path, _score in domains))
+        named_anchors = _named_anchors(root, named, index=index)
+        named_gaps = (dict(ANCHORS_UNLISTED_GAP),) if named_cut else ()
         if not domains and named:
             # The turn named several pages by one phrase, or one by a phrase
             # too weakly ranked to carry. Nothing is carried, but an
@@ -6319,8 +6365,9 @@ def _compile_packet(
                 reason=resolution.status,
                 max_chars=limit,
                 generation=generation,
-                anchors=_named_anchors(root, named, index=index),
+                anchors=named_anchors,
                 ambiguity=resolution.ambiguity,
+                missing=named_gaps,
                 recent_context=recent,
                 status_basis=status_basis,
             )
@@ -6347,6 +6394,8 @@ def _compile_packet(
                 unresolved_anchors=tuple(item.as_dict() for item in resolution.anchors),
                 retrieval_eligible=retrieval_eligible,
                 status_basis=status_basis,
+                uncarried=named_anchors,
+                gaps=named_gaps,
             )
             if packet is not None:
                 return packet
@@ -6476,10 +6525,10 @@ def _compile_packet(
                 query_context=query_context,
             )
             if carry_named_nothing
-            else ((), None)
+            else ((), None, False)
         )
         budget_refused = budget_refused or title_listing is None
-        titled, title_window = title_listing or ((), None)
+        titled, title_window, titles_cut = title_listing or ((), None, False)
         # A turn that abstains with nothing listed may still list pages two
         # independent readings agree on (`related_pages`). Nothing is served.
         related: tuple[dict[str, Any], ...] = ()
@@ -6512,6 +6561,7 @@ def _compile_packet(
             missing=(
                 *(({"role": "anchors", "reason": "lane_truncated"},) if resolution.truncated else ()),
                 *((dict(ANCHORS_BUDGET_GAP),) if budget_refused else ()),
+                *((dict(ANCHORS_UNLISTED_GAP),) if titles_cut else ()),
                 *related_missing,
             ),
             recent_context=recent,
@@ -6618,6 +6668,7 @@ def _compile_packet(
             root,
             turn=turn,
             resolved=lane_anchors,
+            listed=frozenset(str(item.path) for item in resolution.anchors if item.path),
             analysis=analysis,
             registry=registry,
             selected_roles=roles,
@@ -6632,11 +6683,18 @@ def _compile_packet(
             status_basis=status_basis,
             query_context=lexical_admission,
         )
-        # Nothing carried: the other gaps name material the packet lacks; only a budget cut says the carry did not look.
-        missing = (*missing, *(gap for gap in beside_missing if gap == ANCHORS_BUDGET_GAP and gap not in missing))
-        if beside_anchors:
+        beside_carried = tuple(
+            entry for entry in beside_anchors if entry["status"] != working_set_resolve.RETRIEVAL_NAMED_STATUS
+        )
+        # Nothing carried: the other gaps name material the packet lacks; these two say what the carry did not look
+        # at, and that it found more pages than the packet lists.
+        missing = (*missing, *(
+            gap for gap in beside_missing
+            if gap in (ANCHORS_BUDGET_GAP, ANCHORS_UNLISTED_GAP) and gap not in missing
+        ))
+        if beside_carried:
             items = (*items, *beside_items)
-            for beside_anchor in beside_anchors:
+            for beside_anchor in beside_carried:
                 path = str(beside_anchor.get("path") or "")
                 if path:
                     reached.setdefault(path, set()).add(path)
@@ -6670,6 +6728,7 @@ def _named_beside(
     *,
     turn: str,
     resolved: Sequence[Any],
+    listed: frozenset[str] = frozenset(),
     analysis: Any,
     registry: context_roles.RoleRegistry,
     selected_roles: Sequence[Mapping[str, str]],
@@ -6699,6 +6758,10 @@ def _named_beside(
     consumed are not asked about again, and neither are the anchor's own page
     and neighbourhood, so a turn that names only what it resolved reads
     nothing extra and asks no query at all.
+
+    A page named by a phrase that several pages answer to is not carried. It is
+    returned after the carried ones as a `retrieval_named` entry, except the
+    pages that the packet already lists (`listed`).
 
     Soft: an exhausted budget leaves the resolved material intact. A page the
     lanes read nothing off retains its coverage. Carry lenses use only the
@@ -6736,9 +6799,14 @@ def _named_beside(
     # A carry the budget refused (`None`) names nothing beside what resolved, and the resolved material stands.
     carry_budget_cut = carry_budget_cut or groups is None
     domains, _contested = named_domains(groups or (), exclude=frozenset(exclude))
+    named, named_cut = named_uncarried(
+        groups or (), exclude=frozenset(exclude) | listed | {path for path, _score in domains}
+    )
+    named_anchors = _named_anchors(vault_root, named, index=index)
+    named_gaps = (dict(ANCHORS_UNLISTED_GAP),) if named_cut else ()
     if not domains:
         gaps = (dict(ANCHORS_BUDGET_GAP),) if carry_budget_cut else ()
-        return (), (), gaps, tuple(dict(role) for role in selected_roles)
+        return named_anchors, (), (*gaps, *named_gaps), tuple(dict(role) for role in selected_roles)
     try:
         carried, items, missing, _state, roles = _carried_material(
             vault_root,
@@ -6757,12 +6825,12 @@ def _named_beside(
             status_basis=status_basis,
         )
     except (BudgetExhausted, working_set_index.ManifestReadBudgetExhausted):
-        return (), (), (dict(ANCHORS_BUDGET_GAP),), tuple(dict(role) for role in selected_roles)
+        return named_anchors, (), (dict(ANCHORS_BUDGET_GAP), *named_gaps), tuple(dict(role) for role in selected_roles)
     # Marked so the packet ranks the resolved anchors' material ahead of what
     # was carried beside them, and so a reader can tell "you named this
     # anchor" from "this was carried because you named it".
     items = tuple(replace(item, provenance={**item.provenance, "carried": True}) for item in items)
-    return tuple(anchor.as_dict() for anchor in carried), items, missing, roles
+    return (*(anchor.as_dict() for anchor in carried), *named_anchors), items, (*missing, *named_gaps), roles
 
 
 def _routing_targets(

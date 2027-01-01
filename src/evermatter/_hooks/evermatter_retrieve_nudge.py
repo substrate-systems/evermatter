@@ -366,9 +366,9 @@ _WORKING_SET_RELATED_LINE = _COMPAT_NEXT_ACTION.get("related", "")
 _WORDED_CONTACT_KINDS = frozenset(
     {"exact_alias", "lexical_overlap", "claims_match", "rare_term"}
 )
-# A menu for the agent to pick from, not a hit list. Five is already more senses
-# than a turn plausibly meant.
-_MAX_UNRESOLVED_CANDIDATES = 5
+# A menu for the agent to pick from. The service lists at most this many pages that a turn names, and the
+# character ceiling cuts whole lines, so this number only stops a runaway.
+_MAX_UNRESOLVED_CANDIDATES = 24
 # A token is base64 of a small JSON payload; anything much larger than a full
 # packet's refs is not one, and is ignored rather than posted.
 _ACTIVATION_TOKEN_MAX_CHARS = 8192
@@ -3210,6 +3210,15 @@ def _origin_lines(packet: dict) -> list[str]:
     return lines
 
 
+def _named_lines(packet: dict) -> list[str]:
+    """One line per page the turn also named and the packet does not carry, so that no subject is lost in silence."""
+    return [
+        _packet_line("named, not loaded", str(anchor.get("title") or anchor.get("ref") or ""), str(anchor.get("ref") or ""))
+        for anchor in packet.get("anchors") or ()
+        if isinstance(anchor, dict) and anchor.get("status") == _RETRIEVAL_NAMED_STATUS
+    ]
+
+
 def _packet_lines(packet: dict) -> list[str]:
     """Recent context first, then where a recency referent came from, then
     current state, units and pointers — the packet's own order.
@@ -3278,6 +3287,7 @@ def _packet_lines(packet: dict) -> list[str]:
         label = f"{title} — {why}" if title and why else (title or why)
         if label:
             lines.append(_packet_line("pointer", label, ref))
+    lines.extend(_named_lines(packet))
     lines.extend(_upkeep_lines(packet))
     lines.extend(_relevant_due_lines(packet))
     return lines
@@ -3558,6 +3568,9 @@ def _map_item_parts(item: dict) -> tuple[str, str]:
     return text, str(item_ref or item.get("ref") or "")
 
 
+_MORE_NAMED_LINE = "- … more pages match this message; use `search_memory`."
+
+
 def _format_slice_block(block: object, max_chars: int) -> str:
     """The turn slice as whole lines, or "" when it lists nothing or nothing fits.
 
@@ -3589,6 +3602,8 @@ def _format_slice_block(block: object, max_chars: int) -> str:
         return ""
     unseen = len(lines) - len(kept) + (block["overflow"] if type(block.get("overflow")) is int else 0)
     tail = [f"- … {unseen} more not shown."] if unseen else []
+    if block.get("more_named") and used + 1 + len(_MORE_NAMED_LINE) + marker_room <= max_chars:
+        tail.append(_MORE_NAMED_LINE)
     return "\n".join([leading, *kept, *tail])
 
 
