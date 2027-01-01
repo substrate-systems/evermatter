@@ -73,30 +73,37 @@ _LIKELY_TESTS = {"shard": 0, "splits": 1, "selection": "likely tests"}
 #: and the package build never includes them (pyproject wheel and sdist inputs).
 _DOCS_TREES = ("docs", "openspec")
 # A change here can alter the native read engine, the frame it reads by, the files it shares with the worker, what it is
-# scored against, the door that serves its replies, the modules that decide what a read may show, or this list itself,
-# so it builds the engine. The workflow and the modules that only supply a value of the frame are left out: they change
-# in too many pull requests for a Rust build in each. Full on main and before a release builds the engine after any
+# scored against, the door that serves its replies, the route of its saves with the history, tokens and times that Python
+# stores and verifies for a collection, which it writes too, the modules that decide what a read may show, or this list
+# itself, so it builds the engine. The workflow and the modules that only supply a value of the frame are left out: they
+# change in too many pull requests for a Rust build in each. Full on main and before a release builds the engine after any
 # change.
 # `test_a_change_to_what_the_engine_embeds_or_its_frame_is_built_from_builds_the_engine` and
-# `test_a_change_to_an_access_rule_that_the_engines_tests_use_builds_the_engine` name a path that is missing.
+# `test_a_change_to_an_access_rule_that_the_engines_tests_use_builds_the_engine` name a path that is missing. The modules
+# whose rules the engine repeats for a save are not in the list: `builds_the_engine` finds them.
 NATIVE_PATHS = (
-    "native/", "benchmarks/read_conformance/", "scripts/ci_change_scope.py",
-    "src/evermatter/cell_read_", "src/evermatter/cloud_cell.py", "src/evermatter/read_door", "src/evermatter/read_engine",
-    "src/evermatter/read_gate.py", "src/evermatter/reply_",
+    "native/", "benchmarks/read_conformance/", "benchmarks/write_conformance/", "scripts/ci_change_scope.py",
+    "src/evermatter/cell_read_", "src/evermatter/cloud_cell.py", "src/evermatter/read_door", "src/evermatter/read_engine", "src/evermatter/read_gate.py", "src/evermatter/reply_",
+    "src/evermatter/save_", "src/evermatter/collection_store/history.py", "src/evermatter/collection_store/timeline.py",
+    "src/evermatter/collection_store/tokens.py", "src/evermatter/collection_store/writer.py",
     # Decides what a read may show.
     "src/evermatter/access.py", "src/evermatter/governance/", "src/evermatter/collection_store/governance.py",
     "src/evermatter/collection_store/ownership.py", "src/evermatter/find_corpus.py", "src/evermatter/provenance.py",
     "src/evermatter/published_admission.py", "src/evermatter/record_governance.py", "src/evermatter/reserved_paths.py",
-    "src/evermatter/source_corrections.py", "src/evermatter/vault_store/ownership.py",
+    "src/evermatter/sensitivity_classes.py", "src/evermatter/source_corrections.py",
+    "src/evermatter/vault_store/ownership.py", "src/evermatter/vault_store/sensitivity_lineage.py",
     # Carries the frame, or a value or file of it.
     "src/evermatter/collection_store/connection.py", "src/evermatter/collection_store/title_lookup.py",
-    "src/evermatter/deferred_index.py", "src/evermatter/kbdir.py", "src/evermatter/record_formats.py",
-    "src/evermatter/row_name_index.py", "src/evermatter/runtime_state.py", "src/evermatter/session_emission.py",
+    "src/evermatter/deferred_index.py", "src/evermatter/kbdir.py", "src/evermatter/originals.py",
+    "src/evermatter/record_formats.py", "src/evermatter/row_name_index.py", "src/evermatter/runtime_state.py",
+    "src/evermatter/session_emission.py", "src/evermatter/approvals_frame.py", "src/evermatter/procedure_approval.py", "src/evermatter/review_state.py",
     "src/evermatter/vocabulary/packs/core/note-types.yaml", "src/evermatter/vocabulary/packs/core/recall-grammar.json",
     "tests/fixtures/row_name_spellings.json", "tests/fixtures/row_names.json",
     # The two readers of links in a preview, and the cases that both must read alike.
     "src/evermatter/preview_links.py", "tests/fixtures/preview_links.json",
 )
+#: The folders of the engine's source that serve a recall or a search. The code for saves is in the others.
+_READS_ALONE = ("recall", "search")
 #: The one root Markdown file that is a package input (the sdist readme).
 _PACKAGED_MARKDOWN = "README.md"
 
@@ -109,6 +116,28 @@ def is_docs_path(path: str) -> bool:
     if parts[0] in _DOCS_TREES:
         return True
     return len(parts) == 1 and parts[0].endswith(".md") and parts[0] != _PACKAGED_MARKDOWN
+
+
+def builds_the_engine(paths: list[str], root: Path = Path(".")) -> bool:
+    """Whether the change can alter the native engine, or a rule of Python's that the engine repeats for a save.
+
+    Python and the engine write the same pages. When only one of them has a new rule, a save can lose text that a person
+    wrote. The engine's comments name what they repeat, as in `edit.apply_section_edit`, or in (`edit`) for a whole file.
+    """
+    if any(path.startswith(NATIVE_PATHS) for path in paths):
+        return True
+    engine = root / "native/read-engine/src"
+    sources = (source for source in engine.rglob("*.rs") if source.relative_to(engine).parts[0] not in _READS_ALONE)
+    rules = "".join(source.read_text(encoding="utf-8") for source in sources)
+
+    def is_repeated(path: str) -> bool:
+        if not path.startswith("src/evermatter/") or not path.endswith(".py"):
+            return False
+        parts = PurePosixPath(path.removesuffix("/__init__.py").removesuffix(".py")).parts[2:]
+        names = [".".join(parts[start:]) for start in range(len(parts))]
+        return any(f"`{name}." in rules or f"(`{name}`)" in rules for name in names)
+
+    return any(map(is_repeated, paths))
 
 
 def changed_paths() -> list[str] | None:
@@ -260,10 +289,8 @@ def main(omitted: str) -> int:
             # release_evidence.py scope owns the Full decision; the workflow passes it here.
             # A missing or unexpected value must stop the job: a silent False would drop Full's runtimes.
             full = {"true": True, "false": False}[os.environ["FULL"]]
-            # Rust builds run on Full and on pull requests that change one of NATIVE_PATHS, never on other pushes.
-            native = full or (event == "pull_request" and (
-                paths is None or any(path.startswith(NATIVE_PATHS) for path in paths)
-            ))
+            # Rust builds run on Full and on pull requests that can alter what the engine does, never on other pushes.
+            native = full or (event == "pull_request" and (paths is None or builds_the_engine(paths)))
             output.write(f"native={str(native).lower()}\n")
             runtimes = json.loads(os.environ["FULL_PYTHON_VERSIONS"])
             durations = {}

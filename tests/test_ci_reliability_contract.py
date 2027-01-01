@@ -920,12 +920,15 @@ def _guard_scope_decision(tmp_path: Path, changed: str) -> dict[str, str]:
         "tests/test_guard_c.py",
         "tests/test_other.py",
         "native/crate/src/lib.rs",
+        "native/read-engine/src/note/edited.rs",
         "benchmarks/read_conformance/cli.py",
+        "benchmarks/write_conformance/cases.py",
         "src/runtime.py",
+        "src/evermatter/edit.py",
         "docs/guide.md",
     ):
         (repository / relative).parent.mkdir(parents=True, exist_ok=True)
-        (repository / relative).write_text("initial\n")
+        (repository / relative).write_text("/// The body (`edit.apply_section_edit`).\n" if "edited" in relative else "initial\n")
     (repository / "tests/pr_guard_modules.txt").write_text(
         "# guards\ntests/test_guard_b.py\n\ntests/test_guard_a.py\ntests/test_guard_c.py\ntests/test_removed_guard.py\n"
     )
@@ -948,10 +951,43 @@ def _guard_scope_decision(tmp_path: Path, changed: str) -> dict[str, str]:
 
 @pytest.mark.parametrize(
     ("path", "native"),
-    [("native/crate/src/lib.rs", "true"), ("benchmarks/read_conformance/cli.py", "true"), ("src/runtime.py", "false")],
+    [("native/crate/src/lib.rs", "true"), ("benchmarks/read_conformance/cli.py", "true"),
+     ("benchmarks/write_conformance/cases.py", "true"), ("src/runtime.py", "false"), ("src/evermatter/edit.py", "true")],
 )
 def test_a_change_that_can_alter_the_engines_replies_builds_it_on_a_pull_request(tmp_path: Path, path: str, native: str) -> None:
     assert _guard_scope_decision(tmp_path, path)["native"] == native
+
+
+def test_the_saves_of_the_engine_are_compared_wherever_the_engine_is_built() -> None:
+    """Catches a comparison that waits for an engine which nobody built, and a built engine whose saves nobody compares."""
+    jobs = _workflow()["jobs"]
+    saves = jobs["engine-saves"]
+    build = jobs["read-engine-build"]
+    (given,) = [step for step in build["steps"] if "upload-artifact" in step.get("uses", "")]
+    (taken,) = [step for step in saves["steps"] if "download-artifact" in step.get("uses", "")]
+    assert set(saves["needs"]) == {"scope", "read-engine-build"} and saves["if"] == build["if"]
+    assert taken["with"]["name"] == given["with"]["name"]
+    # Each part has a step, and each file that a step names is there: a pull request without the engine runs none of them.
+    steps = [(step.get("if", ""), step.get("run", "")) for step in saves["steps"]]
+    assert all(any(f"'{part}'" in condition for condition, _ in steps) for part in saves["strategy"]["matrix"]["part"])
+    # A step that serves several parts names the part before each of its lines. A line under another name runs in none.
+    lines = [(condition, name) for condition, run in steps for name in re.findall(r"^(\w+): native/", run, re.MULTILINE)]
+    assert lines and [name for condition, name in lines if f"'{name}'" not in condition] == []
+    files = {file for _, run in steps for file in re.findall(r"native/\w+\.py", run)}
+    assert files and [file for file in sorted(files) if not (ROOT / file).is_file()] == []
+
+
+def test_each_step_whose_service_saves_with_the_engine_has_the_sqlite_for_it() -> None:
+    """Catches a step on the runner's own SQLite. Its service offers no save to the engine, so the tests of those saves fail,
+    or pass on the saves of Python."""
+    started = re.compile(r"\bstore_mode_service\b|^from test_save_route import", re.MULTILINE)
+    serving = {path.name for path in (ROOT / "native").glob("test_*.py") if started.search(path.read_text(encoding="utf-8"))}
+    steps = [step.get("run", "") for step in _workflow()["jobs"]["engine-saves"]["steps"]]
+    found = [run for run in steps if serving & set(re.findall(r"native/(test_\w+\.py)", run))]
+    assert len(found) >= 3
+    for run in found:
+        before, _, _ = run.partition("-m pytest")
+        assert "native/shared_store_sqlite.sh" in before and "export LD_PRELOAD" in before, run
 
 
 def _engine_test_runner():
@@ -968,6 +1004,9 @@ def test_every_engine_test_module_is_in_one_part() -> None:
     found = {path for form in ("test_*.py", "*_test.py") for path in (ROOT / "native").rglob(form)}
     placed = [module for part in runner.PARTS for module in runner.modules(part)]
     placed += [f"native/test_{name}.py" for name in runner.IN_NO_PART]
+    # A step of the job for the saves can name one module in several of its processes.
+    saves = [re.findall(r"native/test_\w+\.py", step.get("run", "")) for step in _workflow()["jobs"]["engine-saves"]["steps"]]
+    placed += [module for named in saves for module in sorted(set(named))]
     assert sorted(placed) == sorted(path.relative_to(ROOT).as_posix() for path in found), "name it native/test_NAME.py, in one part"
 
 
@@ -1038,6 +1077,15 @@ def test_a_change_to_either_reader_of_the_shared_link_cases_builds_the_engine() 
         assert (ROOT / path).is_file() and path.startswith(prefixes), path
 
 
+def test_a_change_to_a_rule_that_the_engine_repeats_for_a_save_builds_the_engine() -> None:
+    """Catches a new rule in a Python writer that the engine does not get, so that its saves lose what a person wrote."""
+    scope = _load_change_scope()
+    writers = ("edit", "indexes", "markdown_regions", "markdown_relations", "note", "observe_memory", "planning", "preserve", "vault",
+               "vault_store/write", "vocabulary/registry", "collection_store/schema")
+    assert [name for name in writers if not scope.builds_the_engine([f"src/evermatter/{name}.py"], ROOT)] == []
+    assert not scope.builds_the_engine(["src/evermatter/context_views.py", "src/evermatter/edit.md", "tests/test_edit.py"], ROOT)
+
+
 def _imported_modules(path: Path) -> set[str]:
     """Each module of the package that the file at ``path`` imports anywhere, by its place in the repository."""
     found = set()
@@ -1059,8 +1107,8 @@ def test_a_change_to_an_access_rule_that_the_engines_tests_use_builds_the_engine
     # the rule, but for the modules below: those find, name or parse a file and refuse nobody.
     deciders = [package / "access.py", package / "governance/membership.py", package / "governance/page_admission.py"]
     no_rule = {f"src/evermatter/{name}.py" for name in (
-        "context_refs", "extraction_parts", "note_types", "preserve", "scene_frames", "state_paths", "vault",
-        "vault_store/read")}
+        "context_refs", "extraction_parts", "held_fs", "layout", "memory_refs", "note_types", "preserve",
+        "scene_frames", "state_paths", "vault", "vault_store/read", "vocabulary/instances")}
     shared = set().union(*map(_imported_modules, deciders)) & set().union(
         *map(_imported_modules, (ROOT / "native").rglob("*.py")))
     prefixes = _load_change_scope().NATIVE_PATHS
@@ -1357,7 +1405,7 @@ def test_superseded_feedback_runs_cancel_and_one_stable_gate_covers_both_tiers()
     # The same words start the engine's jobs, so a job that was asked for and skipped is red.
     asked = "needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'"
     assert gate["steps"][0]["env"]["ENGINE_CI"] == f"${{{{ {asked} }}}}"
-    assert [_workflow()["jobs"][job]["if"] for job in ("read-engine-build", "read-engine-tests")] == [asked, asked]
+    assert [_workflow()["jobs"][job]["if"] for job in ("read-engine-build", "read-engine-tests", "engine-saves")] == [asked] * 3
     assert "release-please" not in full_ci
 
 
@@ -1382,6 +1430,7 @@ def test_main_failing_issue_runs_only_for_pushes_to_main_and_writes_only_issues(
         (False, True, {"read-engine-build": "success", "read-engine-tests": "success", "docker": "skipped"}, []),
         (False, True, {"read-engine-build": "skipped", "read-engine-tests": "skipped"}, ["read-engine-build", "read-engine-tests"]),
         (False, True, {"read-engine-build": "success", "read-engine-tests": "skipped"}, ["read-engine-tests"]),
+        (False, True, {"read-engine-build": "success", "engine-saves": "skipped"}, ["engine-saves"]),
     ],
 )
 def test_required_gate_reports_every_dependency_that_blocks_the_selected_tier(

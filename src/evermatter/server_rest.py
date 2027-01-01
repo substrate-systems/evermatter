@@ -918,6 +918,7 @@ def register_rest_facade(
 
                             notice = await run_in_threadpool(
                                 write_intake_notice.save_notice, vault_root, bound_principal,
+                                lambda: write_intake_notice.with_save_notice(result, "") is not result,
                             )
                             result = write_intake_notice.with_save_notice(result, notice)
                         if receipt_refusal is None and not cadence_only:

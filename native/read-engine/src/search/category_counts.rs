@@ -167,13 +167,13 @@ pub(super) fn serve(
         reply: J::obj([("user_summary", J::str(not_countable))]),
         records: Vec::new(),
         intents: Vec::new(),
-        revision: window.revision,
+        revision: window.commit_seq,
         timings: Timings::default(),
     };
     let Counting::List(named, asked) = counting else { return Ok(reply) };
     let control = window.control();
     read::recall_settled(window, state, &control)?;
-    reply.revision = window.revision;
+    reply.revision = window.commit_seq;
     window.read(Path::new(STORE_FILE))?;
     let conn = window.opened(Path::new(STORE_FILE))?;
     let reader = Reader { conn, control: &control, state };

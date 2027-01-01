@@ -78,11 +78,16 @@ def test_a_block_lost_to_the_clock_is_no_measure_of_the_read_engine(stance_vault
 
 def test_a_block_lost_to_a_limit_stays_a_measure_of_the_read_engine(stance_vault, monkeypatch):
     """Catches a recall that passes the lookup's limit every time and so would never be compared at all."""
+    _page(stance_vault, "global", "stance: true\n", body="## Claim\n- id: old\n\nOld operating rule.\n")
+    _page(stance_vault, "inspection", "", body=(
+        "## Claim\n- id: new\n- relations: supersedes: [[Notes/Insights/global#old]]\n\nNew operating rule.\n"))
     marks = []
     token = read_door._LEFT.set(marks)
     try:
-        monkeypatch.setattr(unit_corrections, "discover", lambda *_args, **_kwargs: {"status": "partial", "units": []})
-        assert unit_corrections.replaced_units(stance_vault, {"evermatter://memory/0#line": ("a", "b")}) is None
+        assert _stance(stance_vault)["state"] == "empty"
+        monkeypatch.setattr(unit_corrections, "REPLACEMENT_EDGE_LIMIT", 0)
+        with pytest.raises(working_set_currency.CurrencyUnavailable):
+            _stance(stance_vault)
     finally:
         read_door._LEFT.reset(token)
     assert not marks

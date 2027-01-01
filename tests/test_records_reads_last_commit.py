@@ -805,13 +805,13 @@ def test_another_process_sees_which_saves_the_store_thread_owes_each_login(servi
     assert owed(saver) is None, "the worker has told nothing yet"
     with ThreadPoolExecutor(max_workers=1) as pool, store_thread_held(server):
         saving = pool.submit(_call_over, app, saver, root, "record_memory", action="append", collection=CID,
-                             item={"title": "Told"}, why="a save that waits")
+                             item={"title": "Told afterwards"}, why="a save that waits")
         _until(lambda: client_saves.owed(root))
         assert [owed(token) for token in (saver, refreshed, other)] == [1, 1, 0]
         assert owed(saver, "Any title") == 1, "a title may name the collection"
         assert owed(saver, "12345678-90ab-4def-9234-567890abcdef") == 0
         told = runtime_state.vault_file(runtime_state.SAVES_FILE, root).read_text(encoding="utf-8")
-        assert "Told" not in told and "reader" not in told
+        assert "Told afterwards" not in told and "reader" not in told
     assert saving.result(timeout=10)["outcome"] == "committed"
     _until(lambda: owed(saver) == 0)
 
@@ -1672,8 +1672,22 @@ def test_title_ambiguity_releases_its_candidates_with_an_active_v4_receipt(servi
     assert len([event for event in receipts.event_records(root) if event["event_type"] == "disclosure"]) == before + 1
 
 
+def only_requests_open_a_writer(server, monkeypatch):
+    """Hold every maintenance tick, views pass and row derivation of the store thread from here on.
+
+    A writer that one of them opened would serve a read with no unit, or make its first unit needless. The first views
+    tick of a service takes a released lease back, and it comes due as soon as the fixture's own save is over. A views
+    pass also runs after a request once views starve."""
+    monkeypatch.setattr(server, "_tick_may_start", lambda name, now: False)
+    monkeypatch.setattr(server, "_views_tick", lambda: 3600.0)
+    monkeypatch.setattr(server, "_derive_owed", lambda: None)
+    # A pass that started before these holds can open a writer again between its checkouts.
+    _until(lambda: not server._maintenance_running)
+
+
 def test_a_read_after_an_idle_release_sends_the_store_thread_one_empty_admission_unit(service, monkeypatch):
     root, manager, server = service.root, service.manager, runtime._server(service.root)
+    only_requests_open_a_writer(server, monkeypatch)
     assert manager._release_collection_store(manager._fencing_token, deadline=time.monotonic() + 10, release=True)
     assert manager._fencing_token is None, "the fixture must start from a released lease"
     units = []
@@ -1692,6 +1706,7 @@ def test_a_read_deadline_ends_while_its_empty_admission_unit_is_still_opening_th
     from evermatter.query_engine import runtime as query_runtime
 
     root, manager, server = service.root, service.manager, runtime._server(service.root)
+    only_requests_open_a_writer(server, monkeypatch)
     assert manager._release_collection_store(manager._fencing_token, deadline=time.monotonic() + 10, release=True)
     assert manager._fencing_token is None
     serve = server._serve
@@ -1723,6 +1738,7 @@ def test_a_read_beside_a_long_save_that_took_back_the_released_lease_answers(ser
     save waits for that save to end, though the save's checkout admitted the writer it reads
     beside."""
     root, manager, server = service.root, service.manager, runtime._server(service.root)
+    only_requests_open_a_writer(server, monkeypatch)
     released = manager._release_collection_store(
         manager._fencing_token, deadline=time.monotonic() + 10, release=True)
     assert released
@@ -2408,14 +2424,7 @@ def test_a_read_whose_unit_ran_and_left_no_writer_sends_the_next_unit(service, m
     """Defect: a read whose empty admission unit ran and left no writer to read beside queued on
     the store thread, when the lease was released while idle or its token had no open writer."""
     root, server = service.root, runtime._server(service.root)
-    # No maintenance tick, views pass or row derivation runs, so only the read's units open a
-    # writer. A writer that one of them opened would serve the read with no unit, or make its
-    # first unit needless. A views pass also runs after a request once views starve.
-    monkeypatch.setattr(server, "_tick_may_start", lambda name, now: False)
-    monkeypatch.setattr(server, "_views_tick", lambda: 3600.0)
-    monkeypatch.setattr(server, "_derive_owed", lambda: None)
-    # A pass that started before these holds can open a writer again between its checkouts.
-    _until(lambda: not server._maintenance_running)
+    only_requests_open_a_writer(server, monkeypatch)
     leave_no_writer(server, cause)
     send_unit, units = server._open_snapshot_writer, []
 

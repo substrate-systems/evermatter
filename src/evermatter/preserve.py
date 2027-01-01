@@ -1345,6 +1345,13 @@ def preserve(
         container_stack.close()
         artifact_stage.close()
 
+    from . import due_state, due_state_queue
+
+    # The page of a kept file is outstanding from the moment it lands, as a new Source is (`add`). Without a projection
+    # queue each member of an archive would save the whole projection, so there it waits for the next reconcile.
+    if due_state_queue.serves(vault_root):
+        due_state.refresh_after_writes(vault_root, [due_state.PageWrite(sidecar_rel)])
+
     from .media_store import enqueue_offload
 
     if media_type == "image" and capture_metadata.lacks_camera_metadata(vault_root, artifact_path, artifact_path.name):

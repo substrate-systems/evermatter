@@ -45,7 +45,7 @@ import sqlite3
 import threading
 import time
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -584,9 +584,14 @@ def _read_save_line(line: str, *, whole: bool) -> tuple[str, dict[str, Any]] | N
 def agree(one: str | None, other: str | None) -> bool | None:
     """Whether the notices of two processes tell one caller the same. None when nobody can say: one of them could not
     count the saves, or had no time for the names that the other gives (``Counts.named``). The notices of two compact
-    recalls differ by the room of their replies, too: `write_intake_recall.agree`."""
+    recalls differ by the room of their replies, too: `write_intake_recall.agree`. Of a wrong save only one reply tells."""
+    from . import save_findings
+
     if one == other:
         return True
+    (mine, has_wrong), (its, had_wrong) = save_findings.split(one), save_findings.split(other)
+    if has_wrong or had_wrong:
+        return None if agree(mine, its) is not False else False
     if UNKNOWN_LINE in (one, other):
         return None
     said = [(notice or "").split("\n") for notice in (one, other)]
@@ -1325,20 +1330,24 @@ def caller_counts(vault_root: Path, who: Any) -> Counts | None:
     return counts
 
 
-def save_notice(vault_root: Path, who: Any) -> str | None:
-    """The notice for caller `who` of the serving process, or None when it hears nothing.
+def save_notice(vault_root: Path, who: Any, carries: Callable[[], bool] = lambda: True) -> str | None:
+    """The notice for caller `who` of the serving process, or None when it hears nothing. `carries` says whether the reply
+    has a place for it: a wrong save is told a few times only, and a notice that nobody gets is none of them.
 
     A signed login's names leave only after the transport's final login check: the delivery keeps the notice
     without them, and `without_names` puts it in their place when that check cannot release them.
     """
-    from . import write_intake, write_intake_access
+    from . import save_findings, write_intake, write_intake_access
 
     counts = caller_counts(vault_root, who)
+    wrong = save_findings.said(vault_root, who, carries=carries)
     delivery = write_intake._RECEIPT_DELIVERY.get()  # noqa: SLF001
-    found = lines(counts) if counts is not None else []
-    if counts is not None and counts.named and who is not None and write_intake_access.needs_authoritative_release(who):
+    found = [*wrong.lines, *(lines(counts) if counts is not None else [])]
+    has_names = wrong.lines != wrong.without_names or (counts is not None and bool(counts.named))
+    if has_names and who is not None and write_intake_access.needs_authoritative_release(who):
         if delivery is not None:
-            delivery.notice_without_names = "\n".join(lines(replace(counts, named=())))
+            delivery.notice_without_names = "\n".join(
+                [*wrong.without_names, *(lines(replace(counts, named=())) if counts is not None else [])])
     return "\n".join(found) if found else None
 
 
@@ -1350,15 +1359,19 @@ def with_save_notice(result: Any, notice: str | None) -> Any:
 
 
 def without_names(result: Any, notice: str) -> Any:
-    """`result` with `notice` in place of its `save_notice`, after its final login check withheld the names."""
+    """`result` with `notice` in place of its `save_notice`, after its final login check withheld the names. An empty one is none."""
     if not isinstance(result, Mapping) or NOTICE_KEY not in result:
         return result
-    return {**result, NOTICE_KEY: notice}
+    return {key: notice if key == NOTICE_KEY else value for key, value in result.items() if key != NOTICE_KEY or notice}
 
 
-def log_names_withheld(reason: str) -> None:
-    """Log that a save notice left with its counts only: the person sees no sign of why a failure went unnamed."""
+def names_withheld(delivery: Any, reason: str) -> None:
+    """Log that a save notice left with its counts only: the person sees no sign of why a failure went unnamed. A wrong save
+    does not count as told by its name then (`save_findings`)."""
     from .log_events import log_event
 
+    if delivery.on_names_withheld is not None:
+        delivery.on_names_withheld()
+        delivery.on_names_withheld = None
     log_event(logging.getLogger("exomem.calls"), logging.WARNING, "save_notice_names_withheld",
               fields={"reason": reason})

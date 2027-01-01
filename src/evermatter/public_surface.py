@@ -219,6 +219,14 @@ class PublicSurface:
     def _served(tool: WireTool, available: set[str]) -> bool:
         return all(route.command in available for route in tool.routes)
 
+    def operation_fields(self, operation: str) -> frozenset[str]:
+        """The names of the arguments that an operation of the write door takes, as a caller of the door spells them. The other
+        door can have a preview by the same name, which takes fewer."""
+        op = self.doors[DOORS["write"]][operation]
+        rendering = next(each for each in self._renderings[op.command] if each.name == op.rendering)
+        fields = {field for entry in rendering.variants if entry.kind == op.kind for field in entry.fields}
+        return frozenset({*rendering.wire_fields(dict.fromkeys(fields)), "detail"})
+
     def door_operations(self, door: str, commands: Iterable[object], *, listed: bool = False) -> tuple[DoorOp, ...]:
         """The operations a door serves for these commands; `listed` keeps the ones an agent's listing names.
 
@@ -521,6 +529,46 @@ class PublicSurface:
                 return None
             return op.command, {**rendering.selected_arguments(variant, fields), **tool_fields}
         return None
+
+
+def spelled(command: Any, arguments: Mapping[str, Any]) -> tuple[str | None, dict[str, Any]]:
+    """The public tool and its arguments that carry this call of the command's leaf, or None where no tool does.
+
+    An argument at the leaf's default is left out, because a caller of the tool would not have sent it. The one that
+    selects the operation stays, because the tool is found by it.
+
+    A tool has no words for some values, such as the version of the page that the caller read or the draft that somebody
+    reviewed. It does not carry a call that has one of these, because who follows its words would leave out what was to be
+    checked. A page id in ``note`` says the version too.
+
+    The dispatcher writes the defaults of an edit into its operation, which no tool says. So both calls are compared as the
+    dispatcher makes them.
+    """
+    defaults = {name: field.default for name, field in inspect.signature(command.leaf).parameters.items()}
+    defaults.pop(getattr(_ops_of(command.name), "selector", None), None)
+    given = {name: value for name, value in arguments.items() if name not in defaults or value != defaults[name]}
+    surface = public_surface()
+    try:
+        name, wire = surface.spell(command.name, given)
+        # A tool reads its words without validation: the call has passed its own, and may hold files that are open by now.
+        tool = surface.tools.get(name)
+        said = surface.unspell(name, wire) if tool is None else tool.translate(dict(wire), _CONTEXT)
+        back = {} if said is None else said[1]
+        if command.name == "edit_memory":
+            from .edit_operations import normalize_edit_surface_arguments
+
+            given, back = normalize_edit_surface_arguments(given), normalize_edit_surface_arguments(back)
+    except Exception:  # noqa: BLE001 - words that a tool cannot read again carry no call
+        return None, {}
+    return (name, wire) if _comes_back(given, back) else (None, {})
+
+
+def _comes_back(given: Mapping[str, Any], back: Mapping[str, Any]) -> bool:
+    """Whether the call ``back``, read from the words of a tool, has every value of the ``given`` one."""
+    return all(
+        value is None or (_comes_back(value, back[name]) if isinstance(value, Mapping) and isinstance(back.get(name), Mapping)
+                          else back.get(name) == value)
+        for name, value in given.items())
 
 
 def _ops_of(command: str):
