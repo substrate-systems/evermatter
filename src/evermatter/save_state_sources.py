@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import sqlite3
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -35,13 +36,14 @@ from .vault import (
     is_scan_skipped_runtime_name,
     kb_root,
     obsidian_uses_kb_root,
-    render_wikilinks_for_vault,
 )
 
 if TYPE_CHECKING:
     from .vault_store.read import StoreSnapshot
 
 _SOURCES = "Sources"
+#: The row of the vault's index that a save of a source writes: `standing` in `src/source/listing.rs` takes out the same one.
+_SOURCES_ROW = re.compile(r"^- Sources: .+$", re.MULTILINE)
 
 
 def on_disk(vault_root: Path) -> list[str]:
@@ -94,7 +96,7 @@ def _standing(index: str) -> str:
     """The vault's index without what a save of a source writes in it: the recent lines and the row of the sources."""
     head, _header, below = index.partition(indexes.INDEX_RECENT_HEADER)
     end = below.find("\n## ")
-    return indexes.SOURCES_COUNT_PATTERN.sub("", head + (below[end:] if end >= 0 else ""), count=1)
+    return _SOURCES_ROW.sub("", head + (below[end:] if end >= 0 else ""), count=1)
 
 
 def listed(vault_root: Path, _store: sqlite3.Connection) -> dict[str, Any]:
@@ -105,11 +107,10 @@ def listed(vault_root: Path, _store: sqlite3.Connection) -> dict[str, Any]:
         found = counted(vault_root, view)
     if found["index"] is None:
         return {**found, "is_in_step": False}
-    text, _guard = indexes.read_guarded_universal_text(vault_root, kb_root(vault_root) / "index.md")
-    # The row of the sources is the engine's own work, and links that are written another way are refused with the page.
-    text = indexes._rewrite_sources_count(render_wikilinks_for_vault(text, vault_root), counts={})
+    text, _guard = indexes.read_guarded_text(vault_root, kb_root(vault_root) / "index.md")
     writes, new = indexes.compute_subindex_writes(vault_root, top_index_text=text, include_sources_index=False)
-    is_same = new is not None and indexes._rewrite_sources_count(new, counts={}) == text
+    # The row of the sources is the engine's own work.
+    is_same = new is not None and _SOURCES_ROW.sub("", new, count=1) == _SOURCES_ROW.sub("", text, count=1)
     return {**found, "is_in_step": is_same and not writes}
 
 
