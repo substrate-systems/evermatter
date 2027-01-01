@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import errno
 import json
 import os
@@ -29,6 +30,7 @@ from evermatter import (
     read_door_shadow,
     read_engine_client,
     read_engine_supervisor,
+    save_protocol,
 )
 from evermatter.read_engine_client import ReadEngineClient
 
@@ -128,6 +130,23 @@ def test_a_text_that_utf8_cannot_carry_goes_to_python_and_leaves_no_connection_b
     assert asks(client, "third").served
 
 
+@pytest.mark.parametrize(("question", "answered_by"), [("may_write", "_permission"), ("confirm", "_confirmed")])
+def test_a_later_message_of_a_save_that_cannot_be_sent_leaves_the_save_open_and_the_engine_in_use(
+    engine, monkeypatch, question, answered_by,
+):
+    """Catches half of a surrogate pair in a second or third message of a save that ends the request with an error, that
+    counts as a refused or a made save, or that rests the engine for every other caller."""
+    client = save_protocol.SaveClient(
+        engine((framed, False), (lambda right: framed({"id": right["id"], "op": question}), False)).path,
+        grants=False, connect_timeout=30, retry_after=600)
+    assert asks(client, "first").served
+    monkeypatch.setattr(save_protocol, answered_by, lambda *_: {"op": question, "id": "s", "allowed": [], "text": "\ud800"})
+    given = save_protocol.Given(**dict.fromkeys(field.name for field in dataclasses.fields(save_protocol.Given)))
+    got = client.save("remember", {}, token="t", principal={}, given=given, budget_ms=PATIENT_MS, store={})
+    assert (got.status, got.reason) == (save_protocol.UNSETTLED, "bad_frame")
+    assert asks(client, "second").served
+
+
 def test_an_engine_that_stops_reading_ends_a_read_for_lack_of_time(engine):
     """Catches a frame over the socket's buffer whose send waits as long as the read before it could have, and an end that
     counts as no lack of time, so that no rest ever begins."""
@@ -142,7 +161,7 @@ def test_an_engine_that_stops_reading_ends_a_read_for_lack_of_time(engine):
     assert asks(client, "first", wait_ms=6000).served
     # The engine still works at this read, and takes nothing meanwhile.
     connection = client._idle[0]
-    read_engine_client._send(connection.sock, {"id": "busy", "op": "read", "args": {}})
+    read_engine_client._send(connection.sock, read_engine_client._encoded({"id": "busy", "op": "read", "args": {}}))
     got = asks(client, "second", wait_ms=300, text="x" * (4 << 20))
     takes_no_more.set()
     assert got.reason == "engine_timeout"

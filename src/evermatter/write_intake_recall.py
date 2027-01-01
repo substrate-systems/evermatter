@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    save_findings,
     serving_vault,
     write_intake,
     write_intake_access,
@@ -57,6 +58,8 @@ class RecallNotices:
     counts: write_intake_notice.Counts | None
     #: The transport's last login check decides whether the block and the names leave.
     checked: bool
+    #: What the reply says of wrong saves, in every form.
+    wrong: save_findings.Said = save_findings.Said()
 
     def only_old_failures(self) -> bool:
         """Whether `SHORT` says all that there is: both notices were read, and they hold only failures past their window.
@@ -71,7 +74,7 @@ class RecallNotices:
             facts = self.block.get(write_intake._FACTS)  # noqa: SLF001
             if facts is None or facts.current or "unmatched_failed" in self.block.get("diagnostics", ()):
                 return False
-        if self._notice(WHOLE) is not None:
+        if self._counted(WHOLE) is not None:
             return write_intake_notice.only_past(self.counts)
         return facts is not None and facts.past > 0 and "coverage" not in self.block
 
@@ -81,6 +84,10 @@ class RecallNotices:
             save.ref for save in self.counts.named)
 
     def _notice(self, level: int, *, released: bool = True) -> str | None:
+        wrong = self.wrong.lines if released else self.wrong.without_names
+        return "\n".join([*wrong, *filter(None, [self._counted(level, released=released)])]) or None
+
+    def _counted(self, level: int, *, released: bool = True) -> str | None:
         if self.counts is None:
             return None
         if level == SHORT:
@@ -97,7 +104,8 @@ class RecallNotices:
     def _block(self, level: int) -> dict[str, Any] | None:
         if self.block is None:
             return None
-        alone = self._notice(level) is None
+        # A line about a wrong save names none of the block's saves, so it does not count here.
+        alone = self._counted(level) is None
         return _numbers(self.block, alone=alone) if level == SHORT else _worded(
             self.block, level, named=self._named(level), alone=alone)
 
@@ -122,8 +130,8 @@ class RecallNotices:
         if not self.checked or delivery is None:
             return self._add(reply, level, released=True)
         delivery.recall_block = self._block(level)
-        named = self.counts is not None and bool(self.counts.named)
-        delivery.notice_without_names = self._notice(level, released=False) if named else None
+        named = self.wrong.lines != self.wrong.without_names or (self.counts is not None and bool(self.counts.named))
+        delivery.notice_without_names = (self._notice(level, released=False) or "") if named else None
         return write_intake_notice.with_save_notice(reply, self._notice(level))
 
 
@@ -149,7 +157,8 @@ def read(vault_root: Path, released: dict[str, Any], *, notice: bool) -> tuple[R
             block = write_intake._pending_unsettled(Path(vault_root), scopes)  # noqa: SLF001
             block = None if block is None else write_intake.for_recall(block)
     counts = write_intake_notice.caller_counts(vault_root, who) if notice else None
-    return RecallNotices(block, counts, checked), _without(released, block)
+    wrong = save_findings.said(vault_root, who, brief=True) if notice else save_findings.Said()
+    return RecallNotices(block, counts, checked, wrong), _without(released, block)
 
 
 def agree(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool | None:
@@ -163,6 +172,11 @@ def agree(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool | None:
     notices, blocks = ([reply.get(key) for reply in replies] for key in (write_intake_notice.NOTICE_KEY, "unsettled_writes"))
     if notices[0] == notices[1] and blocks[0] == blocks[1]:
         return True
+    bare = [save_findings.split(notice) for notice in notices]
+    if any(has_wrong for _rest, has_wrong in bare):
+        # Of a wrong save only one reply tells, so another one without that line is no difference.
+        said = agree(*({**reply, write_intake_notice.NOTICE_KEY: rest} for reply, (rest, _has) in zip(replies, bare, strict=True)))
+        return None if said is not False else False
     if any(map(_in_short, notices, blocks)):
         told = [_old_failures(*said) for said in zip(notices, blocks, strict=True)]
         # Beside equal numbers the size of the reply alone can have made one of them short.

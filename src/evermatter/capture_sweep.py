@@ -53,7 +53,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import context_refs
+from . import context_refs, request_budget
 from .kbdir import managed_relative, managed_root
 
 log = logging.getLogger(__name__)
@@ -66,6 +66,9 @@ _WRITE_INDEXES: ContextVar[dict[int, tuple[Any, bool, Any]] | None] = ContextVar
 _WRITE_PATH_CHECKS: ContextVar[dict[int, tuple[Any, bool, Any]] | None] = ContextVar(
     "capture_sweep_write_path_checks", default=None
 )
+
+#: What the call ledger's budget lists under `truncated` when an advisory went without its names.
+NAMES_STAGE = "capture_sweep.names"
 
 #: How long a caller must have been quiet for the next durable write to count as
 #: the start of an episode. A module constant with NO environment knob: a tunable
@@ -337,10 +340,10 @@ def hints(
         links = tuple(getattr(page_state, "body_wikilinks", ()) or ())
         if not links:
             return {}
-        registry = _registry_index(corpus, visible)
-        mentions = [
-            link.name for _identity, link in _unpaged_links(links, corpus, visible, registry)
-        ]
+        unpaged = list(_unpaged_links(links, corpus, visible, None))
+        # It reads every Entity, so only a name that no page answers to asks for it.
+        registry = _registry_index(corpus, visible) if unpaged else None
+        mentions = [link.name for identity, link in unpaged if registry is None or not registry.resolves(identity)]
         if not mentions:
             return {}
         return {"unpaged_mentions": mentions[:MAX_UNPAGED_MENTIONS]}
@@ -499,6 +502,7 @@ def _unpaged_links(
     links = tuple(links)
     resolutions = semantic_contract.resolve_corpus_wikilinks(corpus, (target for target, _ in links), visible)
     for raw_target, _line in links:
+        request_budget.checkpoint()
         # Resolved before it is parsed: only an unresolved slashed link asks the folder check,
         # so a write whose links all name pages never builds the folder index.
         resolution = resolutions[raw_target]
@@ -894,8 +898,12 @@ def advisory(
     *,
     page_state: Any = None,
     corpus: Any = None,
+    names_limit: request_budget.RequestBudget | None = None,
 ) -> dict[str, Any] | None:
-    """The advisory of a write that `note_write` recorded, or None. Decides what it may name."""
+    """The advisory of a write that `note_write` recorded, or None. Decides what it may name.
+
+    It goes without `unpaged_mentions` when they are not ready before `names_limit` ends; `None` waits for them.
+    """
     try:
         if recorded is None:
             return None
@@ -919,13 +927,32 @@ def advisory(
             from .vault import writer_link_visibility
 
             visible = writer_link_visibility(Path(vault_root))
-        mentions = hints(page_state, corpus, visible).get("unpaged_mentions") or []
+        mentions: list[str] = []
+        with names_within(names_limit):
+            mentions = hints(page_state, corpus, visible).get("unpaged_mentions") or []
         if mentions:
             payload["unpaged_mentions"] = mentions
         return payload
     except Exception:  # noqa: BLE001 -- an advisory never breaks a commit
         log.debug("capture-sweep advisory failed (non-fatal)", exc_info=True)
         return None
+
+
+@contextmanager
+def names_within(limit: request_budget.RequestBudget | None) -> Iterator[None]:
+    """Leave the block, which looks for names that no page answers to, when `limit` ends. `None` lets it finish.
+
+    The limit is a read checkpoint, not a nearer deadline of the call: a reader that cuts its answer at the call's
+    deadline would make a short list look whole. The call ledger says that names were left out.
+    """
+    if limit is None:
+        yield
+        return
+    try:
+        with request_budget.checking_budget(limit):
+            yield
+    except request_budget.ReadBudgetExhausted:
+        request_budget.note_truncated(NAMES_STAGE)
 
 
 def reset_state() -> None:
@@ -1042,14 +1069,14 @@ def _registry_index(corpus: Any, visible: Callable[[str], bool] | None = None) -
             None if visible is None
             else egress.admitted(visible, [state.path for state in entities])
         )
-        index = entity_recurrence.registry_index(
-            (
-                _RegistryPage(state.path, state.frontmatter)
-                for state in entities
-                if seen is None or state.path in seen
-            ),
-            entity_types=registry,
-        )
+
+        def read() -> Iterator[_RegistryPage]:
+            for state in entities:
+                request_budget.checkpoint()
+                if seen is None or state.path in seen:
+                    yield _RegistryPage(state.path, state.frontmatter)
+
+        index = entity_recurrence.registry_index(read(), entity_types=registry)
     except Exception:  # noqa: BLE001 -- a missing registry only widens the hint
         log.debug("capture-sweep registry index unavailable", exc_info=True)
         return None
