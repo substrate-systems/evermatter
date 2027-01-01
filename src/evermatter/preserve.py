@@ -939,7 +939,7 @@ def preserve(
 
     warnings: list[str] = [*redaction_warnings, *title_warnings, *topic_warnings, *folder_split_warnings(
         vault_root, evidence_folder(vault_root, scope_safe, category_safe)
-    )]
+    ), *([media_types.CUT_NAME_NOTE] if media_types.is_cut_name(filename_safe) else [])]
     written_artifact = False
     sidecar_rel: str | None = None
     sidecar_ref: str | None = None

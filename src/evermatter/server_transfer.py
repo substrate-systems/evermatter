@@ -2439,7 +2439,7 @@ def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str, 
                 extra["next"] = upload_handoff.redeem_step(held["lane"])
         return {"outcome": upload_handoff.outcome_sentence(outcome),
                 "diagnostics": {"save": refusal, "status": name, **extra}}
-    return {"outcome": upload_handoff.outcome_sentence(f"Saved {label}."),
+    return {"outcome": upload_handoff.outcome_sentence(f"Saved {label}.{upload_handoff.name_note(row)}"),
             "diagnostics": {"receipt": row, "status": name}}
 
 

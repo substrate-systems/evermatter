@@ -777,6 +777,12 @@ def read_status(vault_root: Path, name: object) -> dict:
     return {"outcome": outcome_sentence(outcome + (_BY_LINK if status.get("by_link") else "")), **status}
 
 
+def name_note(receipt: object) -> str:
+    """The sentence on a shortened file name, when the save of `receipt` reports one."""
+    told = receipt.get("warnings") if isinstance(receipt, Mapping) else None
+    return f" {media_types.CUT_NAME_NOTE}" if media_types.CUT_NAME_NOTE in (told or ()) else ""
+
+
 #: What a status adds when the file came by the page link, so the agent knows that the person sent it.
 _BY_LINK = " It came by the link."
 
@@ -791,7 +797,7 @@ def _status_outcome(status: Mapping[str, Any], title: str | None, *, arrived: bo
         receipt = status.get("receipt")
         kept = "Already kept" if isinstance(receipt, Mapping) and reused_copy(receipt) else "Kept"
         # A title only the disclosure check released; a pending or withheld receipt names no page.
-        return f"{kept} as {title}." if title else f"{kept}."
+        return (f"{kept} as {title}." if title else f"{kept}.") + name_note(receipt)
     if state == "held" or state == "kept":
         return f"Not kept yet: {reason or 'the save did not finish'}. The file is held for now, so it can still be saved."
     if state == "failed" or state == "refused":

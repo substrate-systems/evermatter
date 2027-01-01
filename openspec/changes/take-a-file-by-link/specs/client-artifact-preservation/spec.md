@@ -225,12 +225,18 @@ A send with a page token SHALL keep the picked file's own name and real type, wh
 
 ### Requirement: A picked file's name is safe to store and to show
 
-A send with a page token SHALL drop characters that do not print from the file's name. A name that is too long for the disk SHALL be cut, with its extension kept. When the agent gave no title, the outcome of the status read SHALL NOT repeat the name, which the receipt alone SHALL hold.
+A send with a page token SHALL drop characters that do not print from the file's name. A name that is too long for the disk SHALL be cut, with its extension kept, and the outcome SHALL say that the name was shortened. When the agent gave no title, the outcome of the status read SHALL NOT repeat the name. No step that the server writes for a file that came by a link SHALL repeat it either. The receipt alone SHALL hold it.
 
 #### Scenario: The name hides its type
 
 - **WHEN** the picked file's name holds a character that turns the writing direction
 - **THEN** the stored name has no such character, and it ends with the file's real extension
+
+#### Scenario: The name is too long for the disk
+
+- **WHEN** a person picks a file whose name is longer than a file name may be
+- **THEN** the file is kept under a shorter name with the same extension
+- **AND** the outcome of the status read says that the name was shortened
 
 #### Scenario: The agent gave no title
 

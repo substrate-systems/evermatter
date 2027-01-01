@@ -1116,6 +1116,11 @@ def add(
     warnings.extend(
         _vocabulary_warnings(kind, domain_resolution, taxonomy_plan, project_plan)
     )
+    if artifact is not None:
+        from . import media_types
+
+        if media_types.is_cut_name(safe_name):
+            warnings.append(media_types.CUT_NAME_NOTE)
     if form_plan.introduced:
         warnings.append(
             f"NEW_DOCUMENT_FORM: registered {form_plan.key!r}. Edit _Schema/document-forms.yaml to relabel it."
