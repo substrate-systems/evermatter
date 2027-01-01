@@ -68,7 +68,7 @@ STORED = [
     ({"state": "waiting"}, "held", False),
     ({"state": "kept"}, "held", False),
     ({"state": "unknown"}, "unknown", False),
-    ({"state": "arriving", "arriving_since": NOW - 901}, "unknown", False),
+    ({"state": "arriving", "arriving_since": NOW - upload_page.LONGEST_SEND_SECONDS - 1}, "unknown", False),
     ({"state": "arriving"}, "unknown", False),
     ({"state": "a state of a later server"}, "unknown", False),
     ({}, "unknown", False),

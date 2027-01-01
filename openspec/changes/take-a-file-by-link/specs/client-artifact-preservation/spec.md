@@ -159,11 +159,11 @@ The server SHALL give the text for each state of an upload, and the personal pag
 
 ### Requirement: A page's send has an end
 
-A send with a page token SHALL end when it brings no byte for 60 seconds, and when it has run for 15 minutes from its claim, also while bytes still come. Such an end SHALL keep nothing, SHALL answer as a broken connection does, and SHALL leave the link usable.
+A send with a page token SHALL end when it brings no byte for 60 seconds, and when it has run for 60 minutes from its claim, also while bytes still come. Such an end SHALL keep nothing, SHALL answer as a broken connection does, and SHALL leave the link usable.
 
 #### Scenario: A sender that trickles
 
-- **WHEN** a send brings one byte in each half minute and has run for 15 minutes
+- **WHEN** a send brings one byte in each half minute and has run for 60 minutes
 - **THEN** the server ends it and keeps nothing, and the link takes another send
 
 ### Requirement: A refusal on the page tells nothing of the memory
@@ -177,7 +177,7 @@ The reason in a page's text SHALL come from a closed list, and SHALL name no too
 
 ### Requirement: The page reads what became of its file
 
-`GET /upload/send/status` with the page token SHALL answer with the same table, without changing the upload, until an hour after the link's end. A read that cannot be answered now SHALL say `unknown`, never that the file is not saved. An unknown, a malformed and an ended token SHALL get one answer. After an answer that was lost, the page SHALL read the status again for a bounded time, and SHALL then say that it is not known yet.
+`GET /upload/send/status` with the page token SHALL answer with the same table, without changing the upload, until 75 minutes after the link's end, so that the result of a send that began in the link's last minute can still be read. A read that cannot be answered now SHALL say `unknown`, never that the file is not saved. An unknown, a malformed and an ended token SHALL get one answer. After an answer that was lost, the page SHALL read the status again for a bounded time, and SHALL then say that it is not known yet.
 
 #### Scenario: The answer of the send is lost
 

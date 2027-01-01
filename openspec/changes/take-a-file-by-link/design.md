@@ -109,9 +109,9 @@ No refusal text of today is passed on. Some of them name a tool, the number of f
 
 ### D5. A status read for the page
 
-`GET /upload/send/status` with the page token answers from the same tables. It changes nothing and spends nothing. It works for an hour after the link stops taking a file.
+`GET /upload/send/status` with the page token answers from the same tables. It changes nothing and spends nothing. It works for 75 minutes after the link stops taking a file: a send that begins in the link's last minute may run for an hour, and its result can still be read for 15 minutes.
 
-After a lost answer, and after every answer `unknown`, the page reads the status after 2, 5, 10, 20 and 40 seconds, and then each minute while the state is `arriving`, for as long as one send may take: 15 minutes, the gateway's limit today. The contract file holds that number, and the cell ends an old `arriving` by it. When the state is still `saving` or `unknown` after that, it shows the contract file's sentence "Whether it was saved is not known yet. Ask the assistant to check."
+After a lost answer, and after every answer `unknown`, the page reads the status after 2, 5, 10, 20 and 40 seconds, and then each minute while the state is `arriving`, for as long as one send may take: 60 minutes. The contract file holds that number, and the cell ends an old `arriving` by it. When the state is still `saving` or `unknown` after that, it shows the contract file's sentence "Whether it was saved is not known yet. Ask the assistant to check."
 
 Before this tab has sent a file, nothing waits for an end. A read without an answer then shows "Evermatter can't be reached right now. This page tries again by itself." The page reads again at the same times, and after them once a minute without an end. The form comes when a read says `ready`.
 
@@ -151,6 +151,10 @@ Both pages send `Cross-Origin-Opener-Policy: same-origin`, so a page that opened
 A link takes a file for 60 minutes, and never longer than the login. The ticket of a shell keeps its 15 minutes. Fifteen minutes is short for a person who must fetch a phone. In the upload's status, `expired` and the remaining time mean the later of the two ends.
 
 A login may hold 16 open tickets. An upload counts there for its first 15 minutes, also one without a path. After that it counts as an open link while it has received nothing. When a login has 16 such links, the next one ends the oldest, so a link that nobody opened blocks no upload.
+
+A send by a link may run for 60 minutes, as long as the link itself lives. Fifteen minutes would end a full-size file from a slow phone each time, and the page would ask the person to try again. A send that brings no byte for 60 seconds still ends, so a phone that went away holds nothing for long.
+
+The longer time opens no new way to hold sends. A link takes one send at a time, so whoever holds one link holds one send. The server counts no running sends for a login, neither with 15 minutes nor with 60: the 16 places count uploads that have not begun. A login could already hold as many sends open as it opens tickets, and the send of a ticket has no end of its own, only the 60 silent seconds. The send of a link stays the shorter one of the two. A send holds a connection and the space of the bytes that came, and the disk floor refuses more bytes before the disk is full.
 
 ### D10. What the assistant does
 

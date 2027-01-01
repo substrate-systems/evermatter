@@ -12,9 +12,9 @@
   "pass_header": "Evermatter-Upload-Page",
   "times_seconds": {
     "send": 3600,
-    "read_after_send_end": 3600,
-    "pass_at_least": 7500,
-    "longest_send": 900,
+    "read_after_send_end": 4500,
+    "pass_at_least": 8400,
+    "longest_send": 3600,
     "send_without_a_byte": 60,
     "read_again": [
       2,

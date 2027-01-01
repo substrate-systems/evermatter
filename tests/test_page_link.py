@@ -221,10 +221,21 @@ def test_the_link_outlives_the_ticket_and_its_read_outlives_the_link(upload_env,
         assert _page_send(upload_env, unused[1]) == _row("ended")
         assert _read(upload_env, unused[1]) == _row("ended", on="read")
         assert _status(upload_env, _status_name(unused[0]))["state"] == "expired"
-    with _later(monkeypatch, 119):
+    # A send that begins in the link's last minute may run for an hour, and its result can still be read after that.
+    with _later(monkeypatch, 60 + upload_page.LONGEST_SEND_SECONDS / 60 + 14):
         assert _read(upload_env, used[1]) == _row("saved", on="read")
-    with _later(monkeypatch, 121):
+    with _later(monkeypatch, 60 + upload_page.LONGEST_SEND_SECONDS / 60 + 16):
         assert _read(upload_env, used[1]) == _row("ended", on="read")
+
+
+def test_the_contract_gives_a_slow_phone_the_whole_life_of_the_link():
+    # Failure caught: a send ended after 15 minutes, so a full-size file from a slow phone never got there.
+    times = upload_page.CONTRACT["times_seconds"]
+
+    assert times["longest_send"] == times["send"] == 3600 and times["send_without_a_byte"] == 60
+    # A gateway's pass outlives the last read of the longest send that begins in the link's last moment.
+    assert times["read_after_send_end"] > times["longest_send"]
+    assert times["pass_at_least"] > times["send"] + times["read_after_send_end"]
 
 
 @pytest.mark.parametrize("token", [
