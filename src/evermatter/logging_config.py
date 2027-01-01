@@ -89,7 +89,16 @@ def _homeless_fallback() -> Path:
     """
     import tempfile
 
-    return Path(tempfile.gettempdir()) / "exomem" / "logs"
+    temporary = Path(tempfile.gettempdir())
+    return _either(temporary / "exomem" / "logs", temporary / "evermatter" / "logs")
+
+
+def _either(legacy: Path, renamed: Path) -> Path:
+    """The folder under the old name while it exists, else the renamed one that a later release made.
+
+    With neither folder this release still creates the old name. Never raises: an unreadable path counts as absent.
+    """
+    return renamed if not os.path.isdir(legacy) and os.path.isdir(renamed) else legacy
 
 
 def _user_log_dir() -> Path:
@@ -112,7 +121,8 @@ def _user_log_dir() -> Path:
     could ever find them.
 
     macOS and Linux keep the per-user convention (services there commonly run
-    as the user, not a system account): `~/Library/Logs/Exomem` on macOS,
+    as the user, not a system account): `~/Library/Logs/Exomem` on macOS
+    (`~/Library/Logs/Evermatter` when only that folder exists),
     `$XDG_STATE_HOME/evermatter/logs` (falling back to `~/.local/state`) on
     Linux — state, not configuration, per the XDG Base Directory spec. The Linux
     directory takes the machine's product name (`machine_paths.name`): `exomem` until
@@ -123,7 +133,8 @@ def _user_log_dir() -> Path:
     if sys.platform == "darwin":
         home = _safe_home()
         if home is not None:
-            return home / "Library" / "Logs" / "Exomem"
+            logs = home / "Library" / "Logs"
+            return _either(logs / "Exomem", logs / "Evermatter")
         return _homeless_fallback()
     try:
         return machine_paths.resolved_state_home() / "logs"
