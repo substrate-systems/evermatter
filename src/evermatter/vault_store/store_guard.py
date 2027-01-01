@@ -188,6 +188,12 @@ DENIED = frozenset(
 _FTS5_SHADOW_SUFFIXES = ("data", "idx", "content", "docsize", "config")
 
 
+def holds_records(table: str) -> bool:
+    """Whether a table belongs to Records, whose versions nobody can edit or drop."""
+    entry = REGISTRY.get(table)
+    return isinstance(entry, Excluded) and entry.reason == _RECORDS
+
+
 def unclassified(conn: sqlite3.Connection, registry: Mapping[str, object] = REGISTRY) -> list[str]:
     """The tables of the store file's main schema that the registry does not classify, by name.
 

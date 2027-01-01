@@ -53,6 +53,9 @@ class StateFamily:
     why: str
     #: A whole older store. Nobody knows here what it holds, so the carry stops until the operator has retired it.
     stops: bool = False
+    #: The two traits of `reserved_paths.InternalStateDescriptor` that the removal of an item reads.
+    answers: bool = False
+    about_one: bool = False
 
     def covers(self, tree: Tree, name: str) -> bool:
         return self.tree is tree and any(
@@ -75,8 +78,10 @@ def _built_again(family: str, owner: str, why: str, *names: str, tree: Tree = Tr
     return StateFamily(family, owner, tree, names, True, why)
 
 
-def _kept(family: str, owner: str, why: str, *names: str, tree: Tree = Tree.STATE) -> StateFamily:
-    return StateFamily(family, owner, tree, names, False, why)
+def _kept(
+    family: str, owner: str, why: str, *names: str, tree: Tree = Tree.STATE, answers: bool = False, about_one: bool = False,
+) -> StateFamily:
+    return StateFamily(family, owner, tree, names, False, why, answers=answers, about_one=about_one)
 
 
 def _stops(family: str, owner: str, why: str, *names: str) -> StateFamily:
@@ -153,7 +158,7 @@ _FAMILIES: tuple[StateFamily, ...] = (
           "source-upload-handoffs/", "upload-status/"),
     _kept("upload-credit", "media_capacity", "the room that open uploads were promised", "upload-commit-credit.sqlite"),
     _kept("link-fetches", "link_acquisition", "the jobs of saved links and what they have fetched so far",
-          "link-acquisition/", "link-acquisition-staging/", "link-comments/"),
+          "link-acquisition/", "link-acquisition-staging/", "link-comments/", about_one=True),
     _kept("imports", "import_stage", "what each import has read and filed, so that it files nothing twice",
           "cloud-imports/", "local-imports/", "cloud-import-walks/", "import-expansion/", "import-filing/",
           "collection-import-finish.json"),
@@ -191,7 +196,7 @@ _FAMILIES: tuple[StateFamily, ...] = (
     _kept("metrics", "metrics", "counters; the code names no way to make them again", "metrics-snapshot.json"),
     _kept("backup-record", "vault_backup", "the dates and results of backups", "vault-backup/*.json"),
     _kept("saved-replies", "writer_lease", "the answers kept for a repeated request; an old request is not run again",
-          ".cache/exomem/idempotency-*.sqlite", tree=Tree.HOST),
+          ".cache/exomem/idempotency-*.sqlite", tree=Tree.HOST, answers=True),
     _kept("commit-generations", "writer_lease", "counters that every process compares, and that must never go back",
           ".cache/exomem/commit-generations/", ".cache/exomem/reserved-identity-generations/", tree=Tree.HOST),
     _kept("host-metrics", "metrics", "counters; the code names no way to make them again",
@@ -217,14 +222,30 @@ def family_of(tree: Tree, name: str) -> StateFamily | None:
     return next((family for family in _FAMILIES if family.covers(tree, found)), None)
 
 
+def _descriptor(tree: Tree, name: str) -> reserved_paths.InternalStateDescriptor | None:
+    """The family that the reserved-path registry names for a file."""
+    descriptor_id = reserved_paths.classify_logical(name).descriptor_id if tree in (Tree.VAULT, Tree.STATE) else None
+    return None if descriptor_id is None else next(
+        each for each in reserved_paths.internal_state_registry() if each.id == descriptor_id)
+
+
+def holds_answers(tree: Tree, name: str) -> bool:
+    """Whether a file keeps what a reply once gave, so that the removal of an item takes it out without a question."""
+    family = family_of(tree, name) or _descriptor(tree, name)
+    return family is not None and family.answers
+
+
+def is_about_one(tree: Tree, name: str) -> bool:
+    """Whether each entry of a file is about one page, so that it goes when that page is removed for good."""
+    family = family_of(tree, name) or _descriptor(tree, name)
+    return family is not None and family.about_one
+
+
 def _reserved_fate(tree: Tree, name: str) -> Fate | None:
     """What the reserved-path registry says of a file, None when it names no family for it."""
-    if tree not in (Tree.VAULT, Tree.STATE):
+    descriptor = _descriptor(tree, name)
+    if descriptor is None:
         return None
-    descriptor_id = reserved_paths.classify_logical(name).descriptor_id
-    if descriptor_id is None:
-        return None
-    descriptor = next(each for each in reserved_paths.internal_state_registry() if each.id == descriptor_id)
     if descriptor.placement is StatePlacement.TARGET_ADJACENT:
         return Fate.LEFT
     if descriptor.placement is StatePlacement.VAULT_CANONICAL or not descriptor.rebuildable:

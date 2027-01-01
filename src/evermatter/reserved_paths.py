@@ -241,6 +241,12 @@ class InternalStateDescriptor:
     #: The names inside a rebuildable family that a rebuild cannot give back, such as a setting beside an index.
     #: A carry of a cell's state keeps these files (`cell_remove_carry`). They join no backup for that.
     kept: tuple[str, ...] = ()
+    #: Whether the family keeps what a reply once gave. The removal of an item takes what names the item out of such a
+    #: family, and asks nobody (`cell_remove_places`).
+    answers: bool = False
+    #: Whether each file or row of the family is about one page or file, so that the removal of that page takes it too.
+    #: False for a family whose entries hang together, such as a journal, and for one that only refers to pages.
+    about_one: bool = False
     exact: tuple[str, ...] = ()
     trees: tuple[str, ...] = ()
     patterns: tuple[re.Pattern[str], ...] = ()
@@ -786,6 +792,7 @@ _REGISTRY = (
         rebuildable=True,
         # What each turn was given. No rebuild knows a past turn.
         kept=(".served-context.sqlite",),
+        answers=True,
         exact=_sqlite_family(".served-context.sqlite"),
     ),
     InternalStateDescriptor(
@@ -814,16 +821,19 @@ _REGISTRY = (
     ),
     InternalStateDescriptor(
         "source-imports", "source_imports", StatePlacement.VAULT_CANONICAL,
+        about_one=True,
         vault_store=True,
         trees=("_sources/imports",),
     ),
     InternalStateDescriptor(
         "source-import-intents", "source_imports", StatePlacement.EXTERNAL_STATE,
+        about_one=True,
         rebuildable=False,
         trees=("source-import-intents",),
     ),
     InternalStateDescriptor(
         "face-index", "face_store", StatePlacement.EXTERNAL_STATE,
+        about_one=True,
         rebuildable=True,
         # It also holds the face setting and the owner's consent, which a re-scan cannot give back (`face_store`).
         kept=(FACE_INDEX_PATH,),
@@ -831,6 +841,7 @@ _REGISTRY = (
     ),
     InternalStateDescriptor(
         "face-people", "face_store", StatePlacement.EXTERNAL_STATE,
+        about_one=True,
         rebuildable=False,
         exact=_sqlite_family(FACE_PEOPLE_PATH),
     ),
@@ -841,6 +852,7 @@ _REGISTRY = (
     ),
     InternalStateDescriptor(
         "source-custody", "source_custody", StatePlacement.VAULT_CANONICAL,
+        about_one=True,
         vault_store=True,
         trees=("_sources/custody",),
     ),
@@ -986,6 +998,7 @@ _REGISTRY = (
         "media-jobs-store",
         "media_jobs",
         StatePlacement.EXTERNAL_STATE,
+        about_one=True,
         exact=(
             *_sqlite_family(".media-jobs.sqlite"),
             *_sqlite_family(".media_jobs.sqlite"),
@@ -1025,6 +1038,7 @@ _REGISTRY = (
         rebuildable=True,
         # Saved replies: a retry of an old request cannot be answered from the vault.
         kept=(".idempotency.sqlite", ".idempotency.json", ".idempotency.jsonl"),
+        answers=True,
         exact=(
             *_sqlite_family(".idempotency.sqlite"),
             ".idempotency.json",
@@ -4254,7 +4268,7 @@ class _Prefilter:
     FILTERED_FIELDS = frozenset({"exact", "trees", "patterns", "tree_patterns", "leaf_patterns",
                                  "component_tree_patterns"})
     UNMATCHED_FIELDS = frozenset({"id", "owner", "placement", "owning_command", "authority_enabled",
-                                  "migrates_from_vault", "vault_store", "rebuildable", "kept"})
+                                  "migrates_from_vault", "vault_store", "rebuildable", "kept", "answers", "about_one"})
 
     @classmethod
     def of(cls, descriptors: tuple[InternalStateDescriptor, ...]) -> _Prefilter:
