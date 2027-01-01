@@ -62,7 +62,7 @@ def _migrate_file_mode_at_first_start(vault_root: Path) -> None:
     A Cloud cell serves the mode that it has. Only its cell-init changes that mode (``cell_store``), on a key inside
     an admitted upgrade hold, after cellctl has taken the restore point.
     """
-    from . import cloud_cell, vault_backup
+    from . import cloud_cell
     from .collection_store import capability
     from .vault_store import default_migration, mode
 
@@ -90,19 +90,12 @@ def _migrate_file_mode_at_first_start(vault_root: Path) -> None:
         )
         default_migration.migrate_by_default(vault_root, why="first start after file mode retired")
     except Exception as error:
-        code = getattr(error, "code", type(error).__name__)
-        remedy = (
-            " configure a backup target for this vault first."
-            if code == vault_backup.NOT_CONFIGURED
-            else ""
-        )
-        detail = getattr(error, "message", "") or getattr(error, "detail", "") or str(error)
-        refusal = code if detail in {"", code} else f"{code}: {detail}"
+        refusal = default_migration.journal_refusal(error).rstrip(".")
         raise RuntimeError(
             "this release no longer serves file mode, and the vault could not migrate: "
-            f"{refusal}.{remedy} The last release that serves file mode is "
+            f"{refusal}. The last release that serves file mode is "
             f"{LAST_FILE_MODE_RELEASE}."
-        ) from error
+        ) from None
 
 
 #: How long the projector refresh waits before it asks for a held vault again.
@@ -1205,6 +1198,12 @@ class LocalRuntimeActivation:
             thread = self._thread
         if timer is not None:
             timer.cancel()
+        from . import writer_lease
+
+        try:
+            await anyio.to_thread.run_sync(writer_lease.end_store_copies)
+        except Exception:  # noqa: BLE001 - the copy then runs on until the lease goes back; shutdown goes on
+            log.warning("the store's background copy was not told to end", exc_info=True)
         shutdown_error = None
         try:
             await anyio.to_thread.run_sync(self._stop_background_workers)
@@ -1243,7 +1242,7 @@ class LocalRuntimeActivation:
             )
             if not drained:
                 shutdown_error = RuntimeError("graph rebuilds are still running during shutdown")
-        from . import managed_stop, service_standby, writer_lease
+        from . import managed_stop, service_standby
 
         if not self._deferred and shutdown_error is None:
             # Only after every worker that writes has stopped, so the final flush cannot move the head.

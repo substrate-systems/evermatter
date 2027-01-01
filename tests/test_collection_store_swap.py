@@ -266,6 +266,33 @@ def test_a_changed_file_after_a_publication_stopped_between_its_renames_does_not
 
 
 @pytest.mark.parametrize("stopped_publication", ["aside"], indirect=True)
+@pytest.mark.parametrize("foreign", [True, False], ids=["unproved-head", "known-head"])
+def test_a_stopped_swap_checks_the_recorded_head_before_moving_the_replica(stopped_publication, monkeypatch, foreign):
+    stopped = stopped_publication
+    with closing(sqlite3.connect(stopped.base.as_uri() + "?immutable=1", uri=True)) as reader:
+        instance, = reader.execute("SELECT value FROM store_meta WHERE key=?", (schema.META_INSTANCE_ID,)).fetchone()
+        seq, head = migration.chain.verify_store_chain(reader)
+    recorded = SimpleNamespace(instance_id=instance, commit_seq=seq + foreign, head_hash="f" * 64 if foreign else head)
+    monkeypatch.setattr(admission, "_acquired", lambda *_args: SimpleNamespace(collection_store_head=recorded))
+    before = {path: path.read_bytes() for path in replica_files(stopped)}
+    live, base = stopped.path.stat(), stopped.base.stat()
+
+    if foreign:
+        with pytest.raises(connection.CollectionStoreError) as error:
+            stopped.run()
+        assert error.value.code == takeover.SYNC_PENDING and "wait for the vault replica" in str(error.value)
+        assert not stopped.replica.exists()
+        assert {path: path.read_bytes() for path in replica_files(stopped)} == before
+        assert stopped.path.stat().st_ino == live.st_ino and stopped.base.stat().st_ino == base.st_ino
+        assert stopped.reached == []
+    else:
+        with pytest.raises(Killed):
+            stopped.run()
+        assert stopped.reached == [stopped.base.name]
+        assert stopped.replica.read_bytes() == next(iter(before.values()))
+
+
+@pytest.mark.parametrize("stopped_publication", ["aside"], indirect=True)
 def test_a_replica_set_aside_that_this_store_did_not_publish_stays_and_the_refusal_says_so(stopped_publication):
     (aside, stage) = replica_files(stopped_publication)
     aside.write_bytes(b"another host's replica")

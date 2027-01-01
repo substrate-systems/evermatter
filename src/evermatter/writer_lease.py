@@ -3415,16 +3415,20 @@ class LeaseCoordinatorClient:
         except ValueError as exc:
             raise _coordinator_unavailable_error(exc) from None
 
-    def probe_collection_store_fence_retire(self) -> None:
-        """Prove that the coordinator serves the fence retire and accepts this operator credential.
+    def probe_collection_store_fence_move(self) -> None:
+        """Check operator authentication on the migration's fence route without moving the fence."""
+        self._probe_collection_store_operator("PUT", "")
 
-        The probe sends no field: the coordinator checks the operator credential, then
-        answers 400 before it reads any fence, so the probe changes nothing. Only that
-        400 proves both; any other answer refuses.
-        """
-        contract_route = "/v1/vaults/<id>/collection-store-fence/retire"
+    def probe_collection_store_fence_retire(self) -> None:
+        """Check operator authentication on the export's fence route without retiring the fence."""
+        self._probe_collection_store_operator("POST", "/retire")
+
+    def _probe_collection_store_operator(self, method: str, suffix: str) -> None:
+        # The coordinator authenticates before validating the empty body. The missing fields
+        # make it return 400 before either handler reads or writes a fence.
+        contract_route = f"/v1/vaults/<id>/collection-store-fence{suffix}"
         vault = urllib.parse.quote(str(self.config.vault_id), safe="")
-        request = self._json_request("POST", f"/v1/vaults/{vault}/collection-store-fence/retire", {})
+        request = self._json_request(method, f"/v1/vaults/{vault}/collection-store-fence{suffix}", {})
         try:
             with self._open_request(request):
                 pass
@@ -3443,7 +3447,7 @@ class LeaseCoordinatorClient:
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise _coordinator_unavailable_error(exc) from None
         raise _coordinator_unavailable_error(
-            ValueError("the coordinator accepted a fence retire that names no fence")
+            ValueError("the coordinator accepted a fence request missing required fields")
         )
 
     def schema_admission(self, schema_version: int) -> SchemaAdmission:
@@ -7552,6 +7556,9 @@ class LeaseManager:
         self._store_publishing = False
         # Counts releases waiting for a publication step, which then cancels instead of holding their deadline.
         self._store_release_waiting = 0
+        #: Set when the service begins to stop, long before `close`: a background copy of the store ends, and no
+        #: other starts. A swap whose intent is ready still finishes, and the orderly flush of `close` still publishes.
+        self.store_copies_ended = False
         self._store_closed = False
         self._store_released = False
         self._store_condition = threading.Condition(self._lock)
@@ -14010,6 +14017,18 @@ def serve_vault_collection_store(manager: LeaseManager) -> None:
         store_runtime.serve(resolve_vault(), manager)
     except Exception:  # noqa: BLE001 - file collections serve regardless; store routes refuse
         logger.warning("collection store serving did not start", exc_info=True)
+
+
+def end_store_copies() -> None:
+    """End the service's background copy of the store, as its stop begins.
+
+    The lease goes back only after every worker has stopped (`stop_server_lifecycle`). A copy that ran on
+    until then could outlive the supervisor's patience, and the kill left it half written in the vault.
+    """
+    with _MANAGERS_LOCK:
+        manager = _MANAGERS.get(LeaseConfig.from_env())
+    if manager is not None:
+        manager.store_copies_ended = True
 
 
 def stop_server_lifecycle() -> None:
