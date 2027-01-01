@@ -79,9 +79,11 @@ class RecallNotices:
 
     def _only_past(self) -> bool:
         """Whether every save that the notices count failed longer ago than its window."""
+        block = self.block or {}
+        if block.get("queued"):
+            return False  # A save that waits is news, and only the block counts it.
         if self.counts is not None:
             return write_intake_notice.only_past(self.counts)
-        block = self.block or {}
         facts = block.get(write_intake._FACTS)  # noqa: SLF001
         return facts is not None and not block.get("saves") and 0 < block.get("failed", 0) <= facts.past
 

@@ -43,6 +43,8 @@ _REASONS: Mapping[str, str] = {  # nosemgrep: ep-word-dict -- closed wire fields
     "ambiguity": "named", "anchors": "named", "records": "belongs", "subject_records": "belongs", "positions": "belongs",
     _POLICY: "standing", _RULES: "standing", _STANCE: "standing", _PROFILES: "standing", "relevant_due_refs": "due",
     _LEADS: "words", "turn_slice": "words", "skills": "words",
+    # Each of these comes once, and one that left goes out again with a later reply.
+    "vocabulary_delta": "due", "episode_due": "due", "learning": "due",
 }
 _GENERAL = len(recall_choice.RANKS) - 1
 #: The blocks in the order of what was found first. The others follow in the order of the packet.

@@ -54,6 +54,11 @@ ROUTE = "inspect_memory(operation='review.queued_write')"
 DAYS = 86400
 
 
+#: A message that reaches nothing in the packets, so it may ask about the saves. Beside an answer, failures that are
+#: past their window are not told (`test_recall_choice`).
+ASKS = "Mida mul teha on?"
+
+
 def _sentence(count: int) -> str:
     return (f"{count} {'save' if count == 1 else 'saves'} failed in 7 days, maybe in another chat. "
             f"Tell only beside a save or if asked: {ROUTE}")
@@ -93,7 +98,7 @@ def test_old_failures_alone_take_one_sentence_in_a_cut_recall(
     who = _login("login-a") if signed else local_owner_principal(surface="mcp")
     _old_failures(vault, who, count)
 
-    reply = _recall(server, vault, who, fits._packet())  # noqa: SLF001
+    reply = _recall(server, vault, who, fits._packet(), turn=ASKS)  # noqa: SLF001
 
     assert "omitted" in reply
     assert reply["save_notice"] == _sentence(count)
@@ -110,7 +115,7 @@ def test_the_sentence_counts_the_failures_of_an_earlier_sign_in_and_the_block_it
     if own:
         _old_failures(vault, who, own)
 
-    reply = _recall(server, vault, who, fits._packet())  # noqa: SLF001
+    reply = _recall(server, vault, who, fits._packet(), turn=ASKS)  # noqa: SLF001
 
     assert reply["save_notice"] == _sentence(3 + own)
     assert reply["unsettled_writes"] == {**({"failed": own} if own else {}), "diagnostics": {"other_logins_failed": 3}}
@@ -126,7 +131,7 @@ def test_a_save_older_than_seven_days_stays_out_of_the_sentence_under_partial_co
     for number in range(3):
         _failed(vault, who, f"Ancient notes {number}", 9 * DAYS)
 
-    reply = _recall(server, vault, who, fits._packet())  # noqa: SLF001
+    reply = _recall(server, vault, who, fits._packet(), turn=ASKS)  # noqa: SLF001
 
     assert reply["save_notice"] == _sentence(2)
     assert reply["unsettled_writes"] == {"failed": 5, "coverage": "partial", "older_saves": write_intake.OLDER_SAVES}

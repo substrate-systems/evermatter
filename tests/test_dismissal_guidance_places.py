@@ -92,7 +92,7 @@ def _recall(server, vault: Path, who, packet: dict[str, Any], **arguments: Any) 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(writer_lease, "invoke_command", lambda *args, **kwargs: write_intake.with_unsettled_writes(
             vault, copy.deepcopy(packet), recall=True))
-        reply = _call(server, vault, who, "recall_context", turn=fits.TURN, **arguments)
+        reply = _call(server, vault, who, "recall_context", **{"turn": fits.TURN} | arguments)
     assert recall_fit.text_chars(reply) <= arguments["max_chars"], _sizes(reply)
     _assert_saves_cut_out(reply)
     return reply

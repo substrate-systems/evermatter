@@ -904,6 +904,12 @@ class _InOneForm:
     def takes_short(self) -> bool:
         return False
 
+    def whole(self, **_said: Any) -> int:
+        return self.level
+
+    def told(self) -> None:
+        return None
+
 
 @pytest.fixture
 def beside_saves(vault: Path, reply_text, monkeypatch: pytest.MonkeyPatch):

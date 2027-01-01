@@ -223,7 +223,7 @@ def test_an_engines_reason_decides_whether_a_lead_bears_on_the_message(ask) -> N
     packet["task_context"]["candidates"][0]["because"] = {"reason": "words", "of": "on"}
     assert ask("Load on today?", packet, continuity=_token())["agenda"]["today"]
     packet["task_context"]["candidates"][0]["because"] = {"reason": "close"}
-    assert "today" not in (ask("Mida teha?", packet, continuity=_token()).get("agenda") or {})
+    assert _titles(ask("Mida teha?", packet, continuity=_token())) == {"Load the kiln"}
 
 
 def test_an_agenda_that_could_not_be_read_stays(ask) -> None:
