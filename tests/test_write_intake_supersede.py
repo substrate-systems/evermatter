@@ -297,8 +297,10 @@ def test_a_refused_redeem_of_a_page_edit_says_when_only_a_dismissal_closes_it(
     # A loaded machine must not cut the keep's own reads short.
     monkeypatch.setattr(kept, "WRITE_BOUND_SECONDS", 60.0)
     mcp = _mcp(monkeypatch)
+    # By its path: the table of titles can be in the making after the save, and a keep does not wait for it long.
     _page(mcp)
-    edit = {"note": "Ladder", "why": "it changed", "unlinked_reason": "a page of its own"}
+    path = next(page for page in vault.rglob("*.md") if page.stem.lower() == "ladder").relative_to(vault).as_posix()
+    edit = {"note": path, "why": "it changed", "unlinked_reason": "a page of its own"}
     ref = _refused(mcp, "edit_note", {**edit, **refused})
     other = _mcp_call(mcp, "edit_note", {**edit, **_text("The ladder is old.", "The ladder is very old.")})
     assert "error" not in other, other
