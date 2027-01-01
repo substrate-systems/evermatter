@@ -60,6 +60,27 @@ def test_reconfiguring_for_a_new_process_drops_the_old_handler(tmp_path: Path) -
     assert len(rotating) == 1
 
 
+@pytest.mark.parametrize(("flag", "kept"), [("EVERMATTER_CLOUD_CELL", False), ("EVERMATTER_HOSTED_CELL", False), (None, True)])
+def test_every_role_of_a_cell_keeps_content_out_of_its_log_file(tmp_path: Path, monkeypatch, flag, kept) -> None:
+    """Each role is a process of its own, and the redaction is installed once for a whole process."""
+    for name in ("EVERMATTER_CLOUD_CELL", "EVERMATTER_HOSTED_CELL"):
+        monkeypatch.delenv(name, raising=False)
+    if flag:
+        monkeypatch.setenv(flag, "true")
+    code = dedent("""
+        import logging, sys
+        from pathlib import Path
+        from evermatter import logging_config
+        logging_config.configure_logging(Path(sys.argv[1]), process=sys.argv[2])
+        logging.getLogger("evermatter.media").warning("could not read %s", "Harbour notes.pdf")
+    """)
+    for role in logging_config._LOG_FILENAMES:
+        folder = tmp_path / role
+        subprocess.run([sys.executable, "-c", code, str(folder), role], check=True, timeout=120)
+        written = "".join(path.read_text(encoding="utf-8") for path in folder.iterdir())
+        assert written and ("Harbour notes.pdf" in written) is kept, role
+
+
 def test_configured_log_file_is_jsonl(tmp_path: Path) -> None:
     logging_config.configure_logging(tmp_path, process="server")
     logging.getLogger("exomem.test").info("a plain message")
