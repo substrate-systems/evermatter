@@ -15,7 +15,7 @@ from ..collection_store.native_projections import NativeProjectionPlan
 from ..governance import scrubber
 from ..structured_collections import _MAX_ITEM_KEY_BYTES
 from . import ir, typed_sql
-from .runtime import _MAX_DECODE_BYTES, MAX_RESULT_BYTES, QueryError, wire_bytes
+from .runtime import _MAX_DECODE_BYTES, MAX_RESULT_BYTES, QueryError, RowVisitLimit, wire_bytes
 from .scalars import parse_instant
 from .typed_rows import (
     AdmittedQuery,
@@ -155,8 +155,10 @@ def visible_basis(session, collection_id: str, *, uniform: bool, layout, depende
         return _hash(basis)
     base = session.admit(collection_id)
     count = base.visible_count
-    if count is None or count + session._estimated_visits > session.limits.max_row_visits:
+    if count is None:
         raise QueryError("QUERY_COST_LIMIT")
+    if count + session._estimated_visits > session.limits.max_row_visits:
+        raise RowVisitLimit
     session._estimated_visits += count
     # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
     digest = hashlib.sha256(b"exomem.typed-visible-dependencies.v1\0")
@@ -279,7 +281,7 @@ def _resume(admitted, payload):
                                  (admitted.query.source.ref, session.limits.max_row_visits + 1)).fetchone()[0]
         cost = count * 2
         if cost + session._estimated_visits > session.limits.max_row_visits:
-            raise QueryError("QUERY_COST_LIMIT")
+            raise RowVisitLimit
     session._estimated_visits += cost
     resumed = replace(admitted, compiled=compiled, estimated_visits=admitted.estimated_visits + cost)
     session._queries[admitted.ordinal] = resumed

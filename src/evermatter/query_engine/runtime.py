@@ -20,7 +20,7 @@ from .. import structured_collections as collections
 from ..collection_store import connection, derived_rows, governance, reader_gate, typed_storage
 from ..governance import membership
 from ..governance.principal import effective_principal
-from .errors import QueryError, RecordVisitLimit
+from .errors import QueryError, RecordVisitLimit, RowVisitLimit
 from .wire import wire_bytes  # noqa: F401  (re-exported: callers import it from here)
 
 _log = logging.getLogger(__name__)
@@ -669,7 +669,7 @@ class ReadSession:
         """Write the id of every row that this session releases into a TEMP table; more than ``most`` rows refuse."""
         released = self._authorization.released_versions(collection_id, visit=self.check)
         if len(released) > most:
-            raise QueryError("QUERY_COST_LIMIT")
+            raise RowVisitLimit
         for offset in range(0, len(released), _ADMISSION_BATCH):
             batch = json.dumps([row_id for row_id, _version in released[offset:offset + _ADMISSION_BATCH]])
             self.connection.execute(f"INSERT INTO temp.{table} SELECT value FROM json_each(?)", (batch,))
@@ -702,7 +702,7 @@ class ReadSession:
         if self.limits.profile == "records":
             self._deadline.charge_record_visits(count, self.limits.max_row_visits)
         elif count > self._visits_remaining():
-            raise QueryError("QUERY_COST_LIMIT")
+            raise RowVisitLimit
         self._estimated_visits += count
 
     def _visits_remaining(self) -> int:

@@ -6,7 +6,7 @@ A row query runs under the interactive profile alone: analytics serves ``group_b
 
 from __future__ import annotations
 
-from .errors import QueryError, RecordVisitLimit
+from .errors import QueryError, RowVisitLimit
 
 _NARROWER = {False: "Narrow where or the local-day window, or lower page.limit.",
              True: "Narrow where or the local-day window, or coarsen the bucket."}
@@ -40,7 +40,7 @@ def explain(error: QueryError, raw, limits) -> None:
         return
     if timed_out:
         error.message = f"the query passed the {limits.profile} profile's {limits.timeout_ms:,} ms of work, or its wait limit"
-    elif isinstance(error, RecordVisitLimit):
+    elif isinstance(error, RowVisitLimit):
         error.message = f"the query needs more than {limits.max_row_visits:,} row visits, the {limits.profile} profile's limit"
     grouped = isinstance(raw, dict) and bool(raw.get("aggregates") or raw.get("group_by"))
     if not grouped:

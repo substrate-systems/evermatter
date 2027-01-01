@@ -36,7 +36,7 @@ from . import cursors, ir
 from .buckets import EXTREMES, Accumulator, Basis, bucket_key, declared_kind, group_key
 from .reference_resolution import unresolved_values
 from .row_predicates import UNRESOLVED
-from .runtime import MAX_RESULT_BYTES, QueryError, RecordVisitLimit, wire_bytes
+from .runtime import MAX_RESULT_BYTES, QueryError, RecordVisitLimit, RowVisitLimit, wire_bytes
 
 _UNSUPPORTED = frozenset({"percentile", "distinct_count"})
 _MAX_DECODE_BYTES = 256 * 1024
@@ -196,7 +196,7 @@ def _plan(session, collection_id: str, shape: _Shape, uniform: bool) -> _Plan:
 
 def _charge(session, visits: int) -> None:
     if session._estimated_visits + visits > session.limits.max_row_visits:
-        raise QueryError("QUERY_COST_LIMIT")
+        raise RowVisitLimit
     session._estimated_visits += visits
 
 
@@ -577,7 +577,7 @@ def _binding(session, query, collection_id: str, manifest, shape: _Shape, unifor
     else:
         admitted = session.admit(collection_id)
         if admitted.visible_count + session._estimated_visits > session.limits.max_row_visits:
-            raise QueryError("QUERY_COST_LIMIT")
+            raise RowVisitLimit
         session._estimated_visits += admitted.visible_count
         # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         digest = hashlib.sha256(b"exomem.group-visible-dependencies.v1\0")
