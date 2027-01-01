@@ -142,6 +142,17 @@ def test_every_start_prints_the_whole_profile_from_one_request_that_names_only_t
     assert 0 <= int(row["ready_ms"]) < 5000
 
 
+@pytest.mark.parametrize("reply", [{"state": "none", "profiles": []}, {"state": "unavailable", "profiles": []}, None])
+def test_a_start_says_that_the_access_file_cannot_be_read(monkeypatch, capsys, reply) -> None:
+    # Failure caught: the start said that no profile was found, and nobody learned that the access rules were not in force.
+    warning = "_access.yaml cannot be opened, so its rules are not in force."
+    _service(monkeypatch, profile={**(reply or _reply()), "access_warning": warning})
+
+    first, *rest = _profile_start(monkeypatch, capsys).splitlines()
+
+    assert first == f"- access rules: {warning}" and rest[0].startswith("- profiles: ")
+
+
 def test_the_profile_is_printed_while_the_packet_is_still_out_and_the_packet_then_leaves_it_out(
     monkeypatch, capsys,
 ) -> None:

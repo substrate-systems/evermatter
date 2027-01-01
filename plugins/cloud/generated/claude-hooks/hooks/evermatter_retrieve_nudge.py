@@ -6599,7 +6599,11 @@ def _print_session_profile(data: dict, started: float, deliver: Callable[[str], 
                 if reply.get("state") == "off":
                     return
                 try:
-                    text, outcome, counts, domains = _format_session_profile(reply, HOOK_CONTEXT_MAX_CHARS)
+                    # Without it, a start would say "no profile" while the owner's access file cannot be read.
+                    warning = " ".join(str(reply.get("access_warning") or "").split())
+                    above = f"- access rules: {warning}\n" if warning else ""
+                    text, outcome, counts, domains = _format_session_profile(reply, HOOK_CONTEXT_MAX_CHARS - _client_size(above))
+                    text = above + text
                 except Exception:  # noqa: BLE001 - a malformed reply prints nothing
                     pass
         if text and not (deliver(text) if deliver else _print_context("SessionStart", text)):
