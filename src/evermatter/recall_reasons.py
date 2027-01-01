@@ -1,8 +1,8 @@
 """Why a part of a recall is in it: the `because` of each note lead, rule in force, position and followed link.
 
 `attach` runs on the packet that the release guard returned, so a reason can name only what the reply already holds,
-and the digests and budgets of the blocks stand as they were. The native engine follows this module in
-`recall/because.rs`.
+and it takes no room from the blocks, whose budgets are spent by then. `context_task.pin` digests the task context
+after it. The native engine follows this module in `recall/because.rs`.
 
 A reason that nothing here can establish is left out. `close` is never sent: no floor is stored with the encoder, and
 the band that reaches a page by meaning is measured anew for each message. `standing` is never sent either: no rule in

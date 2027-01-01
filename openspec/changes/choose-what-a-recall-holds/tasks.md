@@ -3,7 +3,7 @@
 ## 1. The reasons
 
 - [x] 1.1 Name the reasons that each note, rule and position must carry, so that the engines can start
-- [ ] 1.2 Send `because` on note leads, rules in force, positions and followed links from the Python engine and the
+- [x] 1.2 Send `because` on note leads, rules in force, positions and followed links from the Python engine and the
       native engine, with the same values: `named`, `belongs` and `words`
 - [ ] 1.3 Send `because` on profiles and record rows from both engines
 - [ ] 1.4 Store a floor with the encoder, and then send `close`; until then a part that only its meaning reached states
