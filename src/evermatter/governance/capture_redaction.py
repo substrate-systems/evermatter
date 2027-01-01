@@ -41,8 +41,8 @@ CREDENTIAL_NOTICE = "[credential removed before saving]"
 _CARD_CANDIDATE = re.compile(
     r"(?<!\d)(?<!\d[.,])(?:"
     r"\d{14,19}"
-    r"|\d{4}([ \u00a0-])\d{4}\1\d{4}\1\d{4}(?:\1\d{3})?"
-    r"|\d{4}([ \u00a0-])\d{6}\2\d{4,5}"
+    r"|\d{4}([ \u00a0\u202f.-])\d{4}\1\d{4}\1\d{4}(?:\1\d{3})?"
+    r"|\d{4}([ \u00a0\u202f.-])\d{6}\2\d{4,5}"
     r")(?!\d|[.,]\d)"
 )
 
@@ -102,11 +102,11 @@ def _mask_cards(text: str) -> tuple[str, int]:
     def replace(match: re.Match[str]) -> str:
         nonlocal count
         found = match.group(0)
-        digits = re.sub(r"[ \u00a0-]", "", found)
+        digits = re.sub(r"[ \u00a0\u202f.-]", "", found)
         if _is_card_number(digits):
             count += 1
             return f"[card number removed, ends {digits[-4:]}]"
-        if len(digits) == 19 and found[4] in " \u00a0-" and _is_card_number(digits[:16]):
+        if len(digits) == 19 and found[4] in " \u00a0\u202f.-" and _is_card_number(digits[:16]):
             # A 4-4-4-4 card followed by a 3-digit group is a card and its security code, so both go.
             count += 1
             return f"[card number removed, ends {digits[12:16]}]"

@@ -44,7 +44,7 @@ impl Secrets {
 
 /// Whether the text has a run of digits as long as a card number, also one in groups.
 fn is_long_number(text: &str) -> bool {
-    let is_part = |c: char| c.is_numeric() || matches!(c, ' ' | '\u{a0}' | '-');
+    let is_part = |c: char| c.is_numeric() || matches!(c, ' ' | '\u{a0}' | '\u{202f}' | '.' | '-');
     text.split(|c: char| !is_part(c)).any(|run| run.chars().filter(|c| c.is_numeric()).count() >= CARD_DIGITS)
 }
 

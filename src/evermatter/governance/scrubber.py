@@ -305,6 +305,13 @@ class CredentialPattern:
                 )
 
 
+#: The words that call a value a key. A bare "key" is not one: a sort key, a licence key or a key finding is no secret.
+_KEY_LABEL = (
+    r"(?:access|account|api|auth|client|encryption|master|private|refresh|secret|service|session|signing)"
+    r"[ _-]?(?:key|token|secret|password)|secret|password|passwd|token"
+)
+_KEY_VALUE = r"[\"'`*]{0,3}(?![~./])(?=[A-Za-z0-9._~+/-]*[0-9])(?=[A-Za-z0-9._~+/-]*[A-Za-z])[A-Za-z0-9._~+/-]{16,}={0,2}[\"'`*]{0,3}"
+
 #: The credential shapes, one named alternative each. Adding a shape here is
 #: the ONLY way to add one to the scrubber, and the dataclass refuses an entry
 #: that cannot be checked.
@@ -404,6 +411,85 @@ CREDENTIAL_PATTERNS: tuple[CredentialPattern, ...] = (
         # the mandatory `[=:]`, so requiring an assignment operator to be
         # present anywhere in the text is a free, sound second gate.
         also_requires=("=", ":"),
+    ),
+    CredentialPattern(
+        name="labelled_key_phrase",
+        # A label in the words of a console or a settings file: "Access key:", "API key |", "client_secret=". The value
+        # has a letter and a digit and does not start like a path, so a sentence, a slug or a file name after the colon stays.
+        pattern=(
+            rf"(?i:(?:(?<![A-Za-z0-9])(?:{_KEY_LABEL})[\"'`*]{{0,3}}\s*[=:|][\"'`*]{{0,3}}\s*{_KEY_VALUE}))"
+        ),
+        anchors=("key", "token", "secret", "password", "passwd"),
+        samples=(
+            "Access key: " + "Ab1" * 7,
+            "client_secret=" + "Ab1" * 7,
+            '"apiKey": "' + "Ab1" * 7 + '"',
+            "| Secret key | " + "Ab1" * 7 + " |",
+        ),
+        also_requires=("=", ":", "|"),
+    ),
+    CredentialPattern(
+        name="spoken_key_phrase",
+        pattern=rf"(?i:(?:(?<![A-Za-z0-9])(?:{_KEY_LABEL}) is:? {_KEY_VALUE}))",
+        anchors=("key is", "token is", "secret is", "password is", "passwd is"),
+        samples=("my API key is " + "Ab1" * 7,),
+    ),
+    # A key of these providers names its kind in its first letters, so it needs no label. Each form is the provider's own.
+    CredentialPattern(
+        name="stripe_key",
+        pattern=r"\b(?:(?:sk|rk)_(?:live|test)|whsec)_[A-Za-z0-9]{16,}\b",
+        anchors=("sk_live_", "sk_test_", "rk_live_", "rk_test_", "whsec_"),
+        samples=("sk" + "_test_" + "A1" * 12, "whsec_" + "A1" * 16),
+    ),
+    CredentialPattern(
+        name="gitlab_token",
+        pattern=r"\bgl(?:pat|dt|rt|cbt|ptt|ft|soat|agent|oas|ffct|imt)-[A-Za-z0-9_-]{20,}",
+        anchors=("glpat-", "gldt-", "glrt-", "glcbt-", "glptt-", "glft-", "glsoat-", "glagent-", "gloas-", "glffct-", "glimt-"),
+        samples=("glpat-" + "A1" * 10,),
+    ),
+    CredentialPattern(
+        name="package_registry_token",
+        pattern=r"\b(?:npm_[A-Za-z0-9]{36}\b|pypi-AgE[A-Za-z0-9_-]{47,}|dckr_pat_[A-Za-z0-9_-]{20,})",
+        anchors=("npm_", "pypi-age", "dckr_pat_"),
+        samples=("npm_" + "A1" * 18, "pypi-AgE" + "A1" * 30, "dckr_pat_" + "A1" * 12),
+    ),
+    CredentialPattern(
+        name="model_provider_token",
+        pattern=r"\b(?:hf_[A-Za-z0-9]{30,}\b|gsk_[A-Za-z0-9]{40,}\b|xai-[A-Za-z0-9]{40,}\b|r8_[A-Za-z0-9]{36,}\b)",
+        anchors=("hf_", "gsk_", "xai-", "r8_"),
+        samples=("hf_" + "A1" * 17, "gsk_" + "A1" * 26, "xai-" + "A1" * 40, "r8_" + "A1" * 18),
+    ),
+    CredentialPattern(
+        name="sendgrid_key",
+        pattern=r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{32,}",
+        anchors=("sg.",),
+        samples=("SG." + "A1" * 11 + "." + "B2" * 21,),
+    ),
+    CredentialPattern(
+        name="hosting_token",
+        pattern=r"\b(?:do[opr]_v1_[a-f0-9]{64}|shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}|dapi[a-f0-9]{32})\b",
+        anchors=("doo_v1_", "dop_v1_", "dor_v1_", "shpat_", "shpca_", "shppa_", "shpss_", "dapi"),
+        samples=("dop_v1_" + "a1" * 32, "shpat_" + "a1" * 16, "dapi" + "a1" * 16),
+    ),
+    CredentialPattern(
+        name="workspace_token",
+        pattern=r"\b(?:lin_api_[A-Za-z0-9]{32,}\b|ntn_[A-Za-z0-9]{40,}\b|PMAK-[a-f0-9]{24}-[a-f0-9]{34}\b)",
+        anchors=("lin_api_", "ntn_", "pmak-"),
+        samples=("lin_api_" + "A1" * 20, "ntn_" + "A1" * 23, "PMAK-" + "a1" * 12 + "-" + "a1" * 17),
+    ),
+    CredentialPattern(
+        name="telegram_bot_token",
+        pattern=r"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])",
+        anchors=(":aa",),
+        samples=("123456789:AA" + "b1C" * 11,),
+    ),
+    CredentialPattern(
+        # Before `sk_provider_token`, which ends at an underscore and would leave the rest of such a key in the text.
+        name="sk_provider_token_with_underscores",
+        pattern=r"\bsk-[A-Za-z0-9-]*_[A-Za-z0-9_-]{20,}",
+        anchors=("sk-",),
+        samples=("sk-proj-" + "A1" * 10 + "_" + "B2" * 20,),
+        also_requires=("_",),
     ),
     CredentialPattern(
         name="sk_provider_token",
