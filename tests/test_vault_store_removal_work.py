@@ -26,6 +26,7 @@ from evermatter import (
     context_catalogue,
     embeddings,
     kbdir,
+    lexstore,
     memory_refs,
     original_pool,
     save_audit,
@@ -212,6 +213,36 @@ def test_an_original_in_the_pool_goes_with_the_last_source_that_holds_it(stored,
     assert work(stored, writer).state == removal.REMOVED
     assert not shared.exists()
     assert left_of(stored, first) == []
+
+
+def test_a_file_that_is_saved_again_before_the_work_keeps_its_bytes(stored, served, writer):  # noqa: F811
+    """Defect: the work deletes the original by its path or its digest, which a new save of the same file holds again."""
+    settle(stored, writer)
+    remove(stored)
+    (stored / ORIGINAL).write_bytes(PDF)
+    save(writer, binaries=((ORIGINAL, PDF),))
+
+    marker = work(stored, writer)
+
+    assert marker.state == removal.REMOVED and (stored / ORIGINAL).read_bytes() == PDF
+    assert holding(stored) == {}
+
+
+def test_the_other_pages_keep_their_rows_and_their_place_in_a_search(stored, served, writer):  # noqa: F811
+    """Defect: the store is rebuilt without the Source, and the rows of every other page get new numbers."""
+    def others():
+        rows = [row for row in store_rows(stored, "SELECT rowid, path FROM store_pages ORDER BY rowid") if row[1] != SOURCE]
+        found = [hit[0] for hit in lexstore.search_bm25(stored, "harbour review lighthouse", 20) if hit[0] != SOURCE]
+        return rows, found
+
+    settle(stored, writer)
+    before = others()
+    assert before[0] and before[1]
+    remove(stored)
+
+    assert work(stored, writer).state == removal.REMOVED
+
+    assert others() == before
 
 
 def test_a_page_whose_index_work_fails_keeps_the_removal_open_and_says_so(stored, served, writer, monkeypatch):  # noqa: F811
