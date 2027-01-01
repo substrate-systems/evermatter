@@ -404,6 +404,39 @@ def test_the_reason_of_a_units_link_is_the_units_own_text(vault_root, engine, tm
         assert not [place for place in places(packet, "relations:") if place.endswith(".why")], packet
 
 
+def logbook(*claims):
+    """A page whose claims refine the statements of another page: an id, the statement, and the words."""
+    return {f"{NOTES}/logbook.md": page("Logbook", "\n".join(
+        f"## Claim\n- id: {own}\n- relations: refines: [[Kestrel printing press#{of}]]\n\n{words}\n" for own, of, words in claims
+    ))}
+
+
+PRESS = {
+    f"{NOTES}/a17.md": page(
+        "Kestrel printing press",
+        "## Claim\n- id: m12\n\nThe studio's small proofing machine is on the oak bench.\n\n"
+        "## Claim\n- id: m47\n\nIts pressure controls are set for cloth.\n",
+    ),
+    f"{NOTES}/studio-lights.md": page("Studio lights", "The lamps warm up slowly."),
+}
+SEAT = ("p73", "m12", "The oak bench is at the back, just beside the east window.")
+TRIAL = ("p06", "m47", "The old advice to use grey assumed smooth stock. The blue pad kept the impression even on linen.")
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+@pytest.mark.parametrize("claims", [
+    (SEAT, TRIAL), (TRIAL, SEAT), ((SEAT[0], "m47", SEAT[2]), (TRIAL[0], "m12", TRIAL[2])),
+], ids=["as-written", "reversed", "swapped"])
+def test_two_statements_that_link_one_page_both_keep_their_reason(vault_root, engine, tmp_path, packets, claims):  # noqa: F811
+    """Catches a second relation between two pages that is dropped, and a statement that is quoted for another's relation."""
+    served = same_parts(vault_root, engine, tmp_path, packets, PRESS | logbook(*claims), (
+        "Kestrel printing press settings for rough textiles?", "Kestrel printing press location?",
+    ))
+    for packet in served:
+        for own, of, words in claims:
+            assert places(packet, f"[{own}\u2192{of}] {words[:12]}"), (own, packet)
+
+
 TALKS = "Evidence/Talks/audio"
 
 
