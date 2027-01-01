@@ -79,6 +79,10 @@ AUDIT_ROWS_PER_TURN = 256
 PAGES_PER_TURN = 32
 PAGES_PER_PUBLICATION = 8
 OWED_RETRIES_PER_TURN = 4
+#: A failed page rests this many times as long as its attempt took, so that one page that fails for good
+#: takes a small share of a core. A rest shorter than the idle poll is none: a quick failure is tried again at the next poll.
+FAILED_PAGE_REST_FACTOR = 20.0
+FAILED_PAGE_REST_MAX_SECONDS = 60 * 60.0
 PURGES_PER_CALL = 512
 #: Coverage records that one turn of the renewal walk reads.
 RECORDS_PER_TURN = 256
@@ -339,6 +343,25 @@ class _Walk:
 _WALKS: weakref.WeakKeyDictionary[EmbeddingIndex, _Walk] = weakref.WeakKeyDictionary()
 
 
+#: The monotonic time before which a failed page's stored bytes are not tried again, per open sidecar.
+_RESTS: weakref.WeakKeyDictionary[EmbeddingIndex, dict[str, float]] = weakref.WeakKeyDictionary()
+
+
+def _resting(index: EmbeddingIndex) -> dict[str, float]:
+    """The failed pages that still rest."""
+    now = time.monotonic()
+    rests = _RESTS[index] = {rel: until for rel, until in list(_RESTS.get(index, {}).items()) if until > now}
+    return rests
+
+
+def _rest_failed(index: EmbeddingIndex, rel: str, took: float) -> None:
+    from .. import semantic_drain
+
+    rest = min(FAILED_PAGE_REST_FACTOR * took, FAILED_PAGE_REST_MAX_SECONDS)
+    if rest > semantic_drain.IDLE_POLL_SECONDS:
+        _RESTS.setdefault(index, {})[rel] = time.monotonic() + rest
+
+
 @dataclass(slots=True)
 class _Renewal:
     """One turn's part of the walk."""
@@ -489,9 +512,11 @@ def _level_plan(index: EmbeddingIndex, view: read.StoreSnapshot, seq: int) -> _P
     owed: list[str] = []
     outdated: list[tuple[str, str]] = []
     reaches = None
+    resting = _resting(index)
     with index.store_record() as record:
         if walk is None or time.monotonic() >= walk.owed_rest_until:
-            owed = record.owed_paths(OWED_RETRIES_PER_TURN)
+            least_tried = record.owed_paths(OWED_RETRIES_PER_TURN + len(resting))
+            owed = [path for path in least_tried if path not in resting][:OWED_RETRIES_PER_TURN]
         # Another drain can finish the walk while the read of owed paths is in progress.
         after = walk.after if walk is not None else None
         if after is not None:
@@ -576,6 +601,7 @@ def _carry_out(
     renewing = renewal.pages if renewal is not None else {}
     reached = renewal.walk.after if renewal is not None else None
     renewal_failed = False
+    took: dict[str, float] = {}  # the seconds that each page's preparation took
     def flush() -> None:
         nonlocal embedded, owed, renewal_failed
         if not batch:
@@ -595,6 +621,8 @@ def _carry_out(
                 rel: stamp._replace(owed=True) for rel, stamp, _rows in batch if rel not in renewing
             }
             index.record_store_stamps(failed)
+            for rel in failed:
+                _rest_failed(index, rel, took[rel])
             owed += len(failed)
             renewal_failed = renewal_failed or len(failed) < len(batch)
         # Not reached when the debt cannot be recorded either: the pages stay in the batch for the next flush,
@@ -614,10 +642,13 @@ def _carry_out(
                 reached = rel
             handled += 1
             long_page = False
+            began = time.monotonic()
+            _RESTS.get(index, {}).pop(rel, None)  # a saved page is tried while its old bytes still rest
             # The pages prepared before a transcript, a save among them, do not wait for its topics.
             result = _prepare(
                 vault_root, index, rel, plan.reuse.get(rel, ()), renewing.get(rel), waiting=waiting, before_topics=flush
             )
+            took[rel] = time.monotonic() - began
             if result is None:
                 gone.append(rel)
                 continue
@@ -627,6 +658,7 @@ def _carry_out(
                 renewal_failed = renewal_failed or not stamp.parked
             elif rows is None and stamp.owed:
                 index.record_store_stamps({rel: stamp})
+                _rest_failed(index, rel, took[rel])
                 owed += 1
             elif rows is None:
                 # Not admitted to recall: no rows, and a stamp so that the page is not examined again.
