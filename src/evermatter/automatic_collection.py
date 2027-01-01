@@ -395,7 +395,7 @@ def manifest_path(folder: str) -> str:
 
 def manifest_text(front: Mapping[str, Any]) -> str:
     """A minimal manifest's text: its frontmatter and no body."""
-    return "---\n" + yaml.safe_dump(dict(front), sort_keys=False, allow_unicode=True) + "---\n"
+    return "---\n" + vault.yaml_block(front) + "---\n"
 
 
 def create_line(collection_id: str) -> str:

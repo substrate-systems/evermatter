@@ -44,13 +44,21 @@ def _header(vault: Path, relative: str) -> dict:
     return vault_module.parse_frontmatter((vault / relative).read_bytes().decode("utf-8"), strict=True)[0]
 
 
+def _typed(value: object) -> object:
+    """A value with the type of each item, for `True == 1 == 1.0` in Python."""
+    return [_typed(item) for item in value] if isinstance(value, list) else (type(value), value)
+
+
+SCALAR = ANY_TEXT | st.integers() | st.floats(allow_nan=False) | st.booleans() | st.none()
+
+
 @VALUE
-@given(value=ANY_TEXT | st.lists(ANY_TEXT, max_size=4) | st.integers() | st.booleans() | st.none())
+@given(value=SCALAR | st.lists(SCALAR, max_size=4))
 def test_a_header_value_reads_back(value: object) -> None:
     page = f"---\n{vault_module.serialize_frontmatter({'before': 'x', 'field': value, 'after': 'y'})}\n---\nText.\n"
     read = vault_module.parse_frontmatter(page, strict=True)[0]
     assert read == {"before": "x", "field": value, "after": "y"}
-    assert type(read["field"]) is type(value)
+    assert _typed(read["field"]) == _typed(value)
 
 
 @SAVE

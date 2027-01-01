@@ -493,12 +493,12 @@ def validate_skills(root: Path, plan: Plan, live: collisions.SkillNames | None =
         block = vault.serialize_frontmatter(front)
         yaml_text.require_rendered_shape(f"{block}\n{body}", where=plan.pack.part(item.id).file,
                                          code="PACK_PART_INVALID", part=item.id)
-        # The page writer can turn a list of scalar values into a list of strings. Reject that loss before any write.
+        # The page writer keeps some lists as text, such as tags. Reject that loss before any write.
         stored = vault.yaml_safe_load(block)
         for key, value in front.items():
             if key not in stored or canonical.encoded(stored[key]) != canonical.encoded(value):
                 raise PackError("PACK_PART_INVALID", f"The page writer cannot preserve field {key!r} of skill {item.id!r}.",
-                                "Use text for items in a simple list, or put typed fields in a mapping.", part=item.id, key=key)
+                                "Write the items of this list as text, or put the typed values in a mapping.", part=item.id, key=key)
         if item.action != CREATE:
             if live is None:
                 live = collisions.live_skill_names(root, [skill_name(part) for part in plan.pack.parts if part.kind == KIND_SKILL])

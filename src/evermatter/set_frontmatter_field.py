@@ -50,6 +50,7 @@ from .vault import (
     document_newline,
     excluded_frontmatter_reason,
     governed_frontmatter_reason,
+    holds_non_finite,
     in_append_only_tree,
     in_curated_tree,
     log_failed_write,
@@ -851,6 +852,8 @@ def governed_value(
     field-setter needs and a creation path does not: normalizing an accepted
     spelling on the way in, so a file never carries two spellings of one state.
     """
+    if holds_non_finite(value):
+        raise SetFrontmatterError("INVALID_SET", f"`{field}` holds an infinity or NaN; give a finite number or text")
     reason = governed_frontmatter_reason(
         field, value, page_type, page=page, kept=page[2].get("outcome")
     )

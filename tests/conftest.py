@@ -37,6 +37,7 @@ from evermatter import embeddings as embeddings_module
 from evermatter import env_compat as env_compat_module
 from evermatter import find as find_module
 from evermatter import graph_sync as graph_sync_module
+from evermatter import privacy_log as privacy_log_module
 from evermatter import schema as schema_module
 from evermatter import semantic_contract as semantic_contract_module
 from evermatter.vault_store import derivation as store_derivation_module
@@ -593,6 +594,13 @@ def _no_declared_folder(monkeypatch):
 
     monkeypatch.setattr(folder_settings, "_http_server", False)
     monkeypatch.setattr(folder_settings, "_named_vault", None)
+
+
+@pytest.fixture(autouse=True)
+def _log_filter_ends_with_its_test(monkeypatch):
+    """A test that installs the log filter of a hosted cell does not blank the log records of the next one."""
+    monkeypatch.setattr(logging.Logger, "makeRecord", logging.Logger.makeRecord)
+    monkeypatch.setattr(privacy_log_module, "_INSTALLED", privacy_log_module._INSTALLED)
 
 
 @pytest.fixture(autouse=True)

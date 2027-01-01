@@ -96,6 +96,7 @@ from .vault import (
     with_newline,
     yaml_flow_list,
     yaml_json,
+    yaml_number,
     yaml_scalar,
     yaml_text,
 )
@@ -2683,7 +2684,7 @@ def _one_line(value: object) -> str:
     if value is None:
         return ""
     if isinstance(value, (int, float)):
-        return str(value)
+        return yaml_number(value)
     if isinstance(value, list) and all(isinstance(item, str) for item in value):
         return yaml_flow_list(value)
     if isinstance(value, (dict, list)):

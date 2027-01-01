@@ -51,6 +51,12 @@ def test_overflow_decode_refuses_values_outside_the_callers_digit_budget():
     assert native_numbers.decode(cell, digit_budget=201) == 10**200
 
 
+@pytest.mark.parametrize("value", [1e100, -1.5e100, sys.float_info.max, -sys.float_info.max])
+def test_a_float_decodes_under_the_size_of_its_own_text(value):
+    """`1e+100` is six characters of the row's text and 101 digits, so a short row could not be read back."""
+    assert native_numbers.decode(native_numbers.encode(value), digit_budget=len(repr(value))) == value
+
+
 def test_malformed_float_frame_returns_encoding_error_instead_of_overflow():
     integer_frame = native_numbers.encode(10**400)
     malformed = bytes((native_numbers.FLOAT,)) + integer_frame[1:]

@@ -20,8 +20,6 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from typing import BinaryIO
 
-import yaml
-
 from . import archive_members, originals, recall_request, reserved_paths, state_paths, vault
 from .vault import (
     MISSING_CONTENT_HASH,
@@ -211,7 +209,7 @@ def container_of(path: str) -> str | None:
 
 
 def annotate(markdown: str, field_name: str, value: Mapping) -> str:
-    return markdown.replace("---\n", "---\n" + yaml.safe_dump({field_name: dict(value)}, sort_keys=False, allow_unicode=True), 1)
+    return markdown.replace("---\n", "---\n" + vault.yaml_block({field_name: dict(value)}), 1)
 
 
 @dataclass

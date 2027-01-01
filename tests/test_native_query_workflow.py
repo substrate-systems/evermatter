@@ -1,7 +1,7 @@
 """Native payloads retain authenticated paging and governed field admission."""
 
 import pytest
-from test_collection_store_writer import CID, KEY, OTHER, manifest_path
+from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 from test_query_engine_cursors import THIRD, after, page, query, setup
@@ -91,3 +91,17 @@ item_schema:
     with request_scope(_external()):
         result = route.run(store, CID, query, facade_profile="records")
     assert result["rows"] == [{"meta": {"small": 7}}]
+
+
+@pytest.mark.parametrize("count", [1e100, -1.5e100])
+def test_one_large_number_in_a_short_row_does_not_fail_a_query_that_also_reads_a_list(store, count):
+    """The read that streams a list takes its limit from the row's text, which is smaller than the stored number."""
+    text = manifest_text().replace("    count: {type: integer}", "    count: {type: number}\n    z: {type: array, items: {type: string}}")
+    store.create_collection(manifest_path(), text, why="create", scaffold=False)
+    rows = {KEY: {"title": "a", "count": 3, "z": ["quay"]}, OTHER: {"title": "b", "count": count}}
+    for key, item in rows.items():
+        store.append_record(CID, item=item, item_key=key, why="record")
+    assert store.migrate_typed_encoding(CID) == "ready"
+    with request_scope(owner_principal(surface="mcp")):
+        found = route.run(store, CID, {"version": 1, "select": ["title", "count", "z"]}, facade_profile="records")["rows"]
+    assert sorted((row["title"], row["count"], row.get("z")) for row in found) == [("a", 3, ["quay"]), ("b", count, None)]

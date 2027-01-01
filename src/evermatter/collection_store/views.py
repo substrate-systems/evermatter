@@ -1123,7 +1123,7 @@ def _manifest_view(text: str, view_stamp: Mapping[str, str | int]) -> str:
     frontmatter[record_formats.VIEW_STAMP_FIELD] = dict(view_stamp)
     return (
         "---\n"
-        + vault.serialize_frontmatter(frontmatter)
+        + vault.serialize_frontmatter(frontmatter, typed=False)
         + "\n---\n"
         + ("\n" + body if body else "")
     )

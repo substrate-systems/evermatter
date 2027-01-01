@@ -38,6 +38,8 @@ const FORMAT_BYTES: usize = 256;
 /// The format an integer instant cell uses; a framed cell names a later one.
 const INITIAL_FORMAT: i64 = 1;
 pub const MASK_BITS: usize = 63;
+/// `collection_store.native_numbers.FLOAT_DIGITS`: a float has at most this many digits, whatever the row's size.
+const FLOAT_DIGITS: usize = 309;
 
 // The frozen codec names of the typed-v2 layout (`native_layout.Codec`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -363,6 +365,11 @@ pub fn number(cell: ValueRef<'_>, budget: usize) -> Read<J> {
         ValueRef::Real(value) if plain_float(value) => return Ok(J::Float(value)),
         ValueRef::Blob(frame) if frame.len() >= 12 && frame[0] <= 1 => frame,
         _ => return fault("numeric cell"),
+    };
+    let budget = if frame[0] == 1 {
+        budget.max(FLOAT_DIGITS)
+    } else {
+        budget
     };
     let (key, negative) = (&frame[1..], frame[1] == 0);
     let flip = |byte: u8| if negative { 255 - byte } else { byte };

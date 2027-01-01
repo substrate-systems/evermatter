@@ -240,15 +240,16 @@ def file_sha256(store, path):
 def test_logged_import_reuses_validation_without_losing_superseded_values_or_refusals(store, monkeypatch):
     """A later round-trip refusal must neither replace a valid duplicate nor alter the member digest."""
     fields = ("  natural_key: [exercise_id]\n  fields:\n"
-              "    exercise_id: {type: string, required: true}\n    distance_m: {type: number}\n")
+              "    exercise_id: {type: string, required: true}\n    distance_m: {type: number}\n"
+              "    topics: {type: array, items: {type: integer}}\n")
     text = manifest_text(fields=fields).replace("lifecycle: active\n", "lifecycle: active\nview_mode: summary\n")
     setup(store, b"", text=text)
     source_rows = [{"exercise_id": "same", "distance_m": 1},
                    {"exercise_id": "same", "distance_m": 2},
-                   {"exercise_id": "same", "distance_m": 1e100},
-                   {"exercise_id": "other", "distance_m": 3}]
+                   {"exercise_id": "same", "distance_m": 4, "topics": [7]},  # the page keeps topics as text
+                   {"exercise_id": "other", "distance_m": 1e100}]
     source, _ = preserve_export(store, "duplicates", {"rows/first.json": {"rows": source_rows}})
-    mapping = {"rows": "rows[]", "fields": {name: name for name in ("exercise_id", "distance_m")},
+    mapping = {"rows": "rows[]", "fields": {name: name for name in ("exercise_id", "distance_m", "topics")},
                "on_invalid": "skip"}
     job = agent(store, mode="start", source_ref=source, format="json-document", members="rows/*", mapping=mapping)
     validate, checked = records._bulk_row_values, []
