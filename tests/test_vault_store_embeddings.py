@@ -1063,7 +1063,7 @@ def test_a_large_waiting_page_is_published_alone_in_order(stored, writer, encode
     drained = catch_up(stored)
 
     assert drained.embedded == 3 and drained.owed == 0
-    assert batches == [[f"Knowledge Base/Notes/Long {number}.md"] for number in (2, 3, 1)]
+    assert batches == [[f"Knowledge Base/Notes/Long {number}.md"] for number in (1, 3, 2)]  # the last page saved goes first
 
 
 def test_a_page_is_not_refused_for_the_charge_of_rows_that_exist(stored, writer, encoder, monkeypatch):

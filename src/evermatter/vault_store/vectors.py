@@ -683,9 +683,9 @@ def _carry_out(
 #: What the record of one statement takes beside its text and vector.
 _STATEMENT_RECORD_BYTES = 4096
 #: A relation's candidate and interpreted records, with their shares of the containers.
-_RELATION_RECORD_BYTES = 288
+_RELATION_RECORD_BYTES = 512
 #: A parser finding and its copy with source coordinates.
-_FINDING_BYTES = 384
+_FINDING_BYTES = 512
 #: A heading that opens no statement: its record, source position and shares of the containers.
 _HEADING_RECORD_BYTES = 1024
 
