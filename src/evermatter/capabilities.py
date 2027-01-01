@@ -191,6 +191,8 @@ def has_doors() -> bool:
 
 def has_tool_for(command: str, arguments: Mapping[str, Any]) -> bool:
     """Whether the tool list of this call's app carries this call. Only a list without the doors leaves one out."""
+    if has_doors():
+        return True  # A mix of arguments that no single tool spells is still a call that this list carries.
     try:
         active_spell_call(command, arguments)
     except operation_entries.LeftOutOperation:

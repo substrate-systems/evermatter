@@ -1,3 +1,5 @@
+<!-- authority:non-specification -->
+
 # The tool list for ChatGPT and Codex
 
 On Evermatter Cloud, OpenAI's apps get a tool list of their own. Most things that a person asks for in

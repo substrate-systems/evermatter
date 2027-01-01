@@ -425,6 +425,7 @@ CALLERS = {
         "automatic_collection.py:minimal_manifest",
         "automatic_collection.py:usable_title",
         "episode_capture.py:_subject_slug",
+        "openai_added_tools.py:_save_skill_file",
         "project_keys.py:require_portable_folder",
         "source_capture.py:capture_digest",
         "title_occupancy.py:TitleCheck.__init__",
