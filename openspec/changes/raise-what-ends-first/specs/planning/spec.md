@@ -25,8 +25,37 @@ On a plan that names another field as its due day and declares no `last_day`, a 
 - **WHEN** an agent sets `last_day` on it
 - **THEN** the write is refused, `deadline` keeps its day, and the message names where each of the two days goes
 
+### Requirement: A reply names both days when an item first gets the second
+When a write gives an item its second day, or changes one of two, the reply SHALL name both: the day to act by and the last day.
+
+#### Scenario: An older item gets a day to act by
+- **GIVEN** an item that an earlier release saved with 16 November alone in the due field
+- **WHEN** an agent sets `window_end` to 16 November
+- **THEN** the reply says that 16 November is now the day to act by and the last day
+
+### Requirement: The day to act by goes where the plan reads it
+On a plan whose `dated` names its own end, a write with `last_day` SHALL put the day of `window_end` into that end and say so. Where `dated` names a start and no end, or names one field for both days, a write that sends both days SHALL be refused, and the message SHALL name what to add to the plan.
+
+#### Scenario: A plan with a start, an end and a due day of its own
+- **GIVEN** a plan whose `dated` names `begins`, `finishes` and `deadline`
+- **WHEN** an agent saves a voucher with `window_end` 16 November and `last_day` 30 November
+- **THEN** `finishes` holds the 16th and `deadline` the 30th, the reply says so, and the agenda warns before the 16th
+
+#### Scenario: A plan that names a start and no end
+- **WHEN** an agent sends both days to a plan whose `dated` names `begins` and `deadline`
+- **THEN** the write is refused, and the message says to name an end in the plan
+
+#### Scenario: One field for both days
+- **WHEN** an agent sends both days to a plan whose `dated.due` is `window_end`
+- **THEN** the write is refused, neither day is lost from the message, and it says to name another due field
+
 ### Requirement: The day to act by is not after the last day
-A write that sets the end or the due day of an item that holds both and no start SHALL be refused when the end would stand after the due day. The message SHALL name both days. Equal days SHALL be accepted. A write that sets neither day SHALL NOT be refused for their order, and reading a stored item SHALL NOT check it.
+Where the plan's due field is `last_day`, a write that sets the end or the due day of an item that holds both and no start SHALL be refused when the end would stand after the due day, and the message SHALL name both days. In any other plan that write SHALL be saved, and the reply SHALL name both days. Equal days SHALL be accepted. A write that sets neither day SHALL NOT be refused for their order.
+
+#### Scenario: The work ends after its deadline
+- **GIVEN** a plan whose due field is `deadline`, and a task due on 30 November
+- **WHEN** the person says that they will finish on 5 December
+- **THEN** the item is saved with both days, and the reply names them
 
 #### Scenario: Only the day to act by moves
 - **GIVEN** an item with `window_end` 16 November and `last_day` 30 November
@@ -54,7 +83,7 @@ be refused, except the fields that a put-off adds and the last day of a thing th
 - **THEN** the write is refused as before
 
 ### Requirement: A put-off past the last day says so
-When a write puts an item off to a day after its end or its due day, the write SHALL be saved, and the reply SHALL name each of the two days that the put-off passes and say that nothing reminds the person before it.
+When a write puts an item off to a day after its end or its due day, and that day is still ahead, the write SHALL be saved, and the reply SHALL say that nothing reminds the person before it. For an item that ends, the reply SHALL name the day to act by and the last day.
 
 #### Scenario: A voucher put off too far
 - **GIVEN** an item that ends on the 11th

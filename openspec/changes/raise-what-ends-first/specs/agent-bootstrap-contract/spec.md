@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: A thing that ends is dated on the day to act by
-For a thing that ends on a day, the shipped texts SHALL ask for a plan item that holds two days. The day to act by goes in `window_end`. The last day goes in the plan's due field, which is `last_day` where the plan names no other, and in the title. No shipped text SHALL put the day to act by of such a thing into a due field. The day to act by is the last day when nothing has to be booked or asked first, else an earlier day.
+For a thing that ends on a day, the shipped texts SHALL ask for a plan item that holds two days. The day to act by goes in `window_end`. The last day goes in the plan's due field, which is `last_day` where the plan names no other, and in the title. No shipped text SHALL put the day to act by of such a thing into a due field. An ordinary task with one date keeps it where its plan keeps due days. The day to act by is the last day when nothing has to be booked or asked first, else an earlier day.
 
 #### Scenario: A booking is needed two weeks ahead
 - **WHEN** a person shows a voucher that ends on 30 November and says to book two weeks ahead

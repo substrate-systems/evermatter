@@ -1,20 +1,20 @@
 ## ADDED Requirements
 
 ### Requirement: The agenda names the two days of an item that ends
-An open plan item ends when it has an end, no start, and a due day on or after that end in another field. Days SHALL be compared as the owner's local days. Its row SHALL give the end as `due` and the due day as `last_day`, and SHALL hold no `ends`. It SHALL sort by its day to act by. The prompt hook SHALL print both.
+An open plan item ends when it has an end, no start, and a due day on or after that end in another field. Days SHALL be compared as the owner's local days. Its row SHALL give the end as `due`, the day to act by, and the due day as `ends`, the last day. It SHALL sort by its day to act by.
 
 #### Scenario: A voucher to book ahead
 - **WHEN** the agenda lists a voucher to book by 16 November that ends on 30 November
-- **THEN** its row says `due` 16 November and `last_day` 30 November
+- **THEN** its row says `due` 16 November and `ends` 30 November
 
-#### Scenario: An installed plugin that knows no last day
+#### Scenario: A plugin installed before this change
 - **WHEN** it prints that row
-- **THEN** the line says due 16 November
+- **THEN** the line gives both days, as it does for any row with `due` and `ends`
 
 ## MODIFIED Requirements
 
 ### Requirement: Two marks go to the nearest days and one is drawn
-Two marks SHALL go to the items whose day is nearest to today, and of two equally near an item that ends SHALL come first, then the one ahead. The third SHALL go to one of the others, drawn by the hash that draws the agreed items of the day, from the first of these groups that is not empty:
+Two marks SHALL go to the items whose day is nearest to today, and of two equally near an item that ends and whose last day has not passed SHALL come first, then the one ahead. The third SHALL go to one of the others, drawn by the hash that draws the agreed items of the day, from the first of these groups that is not empty:
 
 1. items that end whose day to act by or last day is today or within the next seven days;
 2. items that end whose day to act by passed at most seven days ago and whose last day has not passed;
@@ -36,7 +36,7 @@ Two marks SHALL go to the items whose day is nearest to today, and of two equall
 - **THEN** the voucher is marked
 
 #### Scenario: Slipped items
-- **GIVEN** a plan with two tasks due on each day, five items whose day to act by passed last month and whose last day is two months away, and a voucher in its last week
+- **GIVEN** a plan with two tasks due on each day, five items whose day to act by passed more than a week ago and whose last day is two months away, and a voucher in its last week
 - **WHEN** the owner recalls anything
 - **THEN** the voucher is marked, and none of the five takes the third mark
 
@@ -44,6 +44,11 @@ Two marks SHALL go to the items whose day is nearest to today, and of two equall
 - **GIVEN** two items of the first group that are not among the two nearest
 - **WHEN** the owner recalls on different days
 - **THEN** the third mark goes to one of the two on each day
+
+#### Scenario: A voucher that ended yesterday
+- **GIVEN** a plan with one task due on each day, and a voucher that ended yesterday
+- **WHEN** the owner recalls anything
+- **THEN** the task of tomorrow is marked before the voucher
 
 #### Scenario: Three things that end on the same day
 - **GIVEN** a plan with two tasks due on each day, and three vouchers that all end today
@@ -53,7 +58,7 @@ Two marks SHALL go to the items whose day is nearest to today, and of two equall
 ### Requirement: The rule rides with the marked items
 An agenda with a marked item SHALL carry one rule in `raise_rule`. It SHALL ask the agent to name the marked items once in a conversation, also when the person asks about something else, and never in a crisis turn or a session without a person. It SHALL say how to record that a thing is done, not wanted or put off. The Python agenda, the Rust agenda and the prompt hook SHALL give the same marks and the same rule.
 
-When a cut leaves out a marked row, the agenda SHALL carry one line in `raise` that names each marked item that it leaves out, by its title, shortened where needed, and by one day. The words "act by" or "ends" SHALL stand before that day for an item that ends: the day to act by until it has passed, then the last day. Where `raise_rule` is cut too, the line SHALL ask to name them once, and never in a crisis turn or a session without a person. It SHALL leave the reply before the counts do.
+When a cut leaves out a marked row, the agenda SHALL carry one line in `raise` that names each marked item that it leaves out, by at most 60 characters of its title and by one day. The words "act by" or "ends" SHALL stand before that day for an item that ends: the day to act by until it has passed, then the last day. Where `raise_rule` is cut too, the line SHALL ask to name them once, and never in a crisis turn or a session without a person. It SHALL leave the reply before the counts do. One line SHALL name the rows that the engine left out and those that the fit or the hook left out, and the hook SHALL print it.
 
 #### Scenario: A question about something else
 - **WHEN** a person asks for a recipe in an app that has the connector alone, and one item is marked
