@@ -2,7 +2,7 @@
 
 ## Which items end
 
-An open plan item ends when it has an end, no start, and a due day on or after that end. The index holds both days already. A task with one date has no such pair.
+An open plan item ends when it has an end, no start, and a due day on or after that end, read from two different fields. The index holds both days already. A task with one date has no such pair. Where a field holds a time, the owner's local days are compared.
 
 An item with a planned end and a later hard deadline has the same pair, and its deadline is as real as a voucher's last day. It counts too.
 
@@ -20,13 +20,15 @@ Without this limit the priority would run from the week before the day to act by
 ## Decisions
 
 1. **The last day is the plan's due day.** The index has a column for it, and `dated.due` is a key that earlier releases read. A new column would give the same order, and an earlier release could not open the store.
-2. **The third mark, not the first.** The two nearest days keep their marks, so what is due today is still named. One voucher is then marked on every day of its week. Two share the mark by the draw, unless one is among the nearest.
+2. **The third mark, not the first.** The two nearest days keep their marks, so what is due today is still named. Of two equally near days the item that ends comes first: a task can be done a day late, and a voucher cannot. One voucher is then marked on every day of its week. Several share the third mark by the draw. On its last day each of up to three is marked. The price: one of two tasks due on that day can lose its mark.
 3. **The same day twice is not an error.** A shop voucher needs no booking. Its two fields hold the last day, and that is what sets it apart from a task.
-4. **A plan with its own due field stays as it is.** Since `warn-before-things-end`, the texts put the day to act by into that field. Reading it as a last day would be wrong for every item saved so. `last_day` is refused there, and the message says to leave it out, and that the title keeps the last day. It never tells the agent to write the last day into the plan's field.
+4. **One rule for every plan, also for one with a due field of its own.** Two rules were drafted first, and the texts of the two contradicted each other. An item saved under today's texts has its day to act by in the due field and no `window_end`. It forms no pair, so it is never read as a last day. An agent that names `last_day` in such a plan means its due field. When the item has or gets a `window_end`, the write puts the day there and says so. Without one it is refused, and the message names both moves, because the due field may hold the only day to act by. A plan that declares a `last_day` of its own beside another due field keeps it as it is.
 5. **The title keeps the last day too.** Recall finds an item by its title, and older items have it only there. Nothing reads a day out of a title: a wrong guess would silence a true one.
-6. **The fields move together.** An extension writes the new last day to the title and to `last_day`, and the new day to act by to `window_end`. The write checks the item as it will stand, so a `window_end` after `last_day` is refused whichever of the two a call changes.
-7. **Order in the list.** An item that ends sorts by its day to act by. An earlier release sorts it by its last day, which can put it behind the twelve rows that it lists. A marked row is cut last there too, so the warning stays.
-8. **One line when the rows are cut.** Today the smallest replies keep only counts, so a small `max_chars` loses the warning. The line replaces the marked rows and `raise_rule` together. It is charged to the reply and leaves before the counts.
+6. **The fields move together.** An extension writes the new last day to the title and to the due field, and the new day to act by to `window_end`. A write that sets one of the two days is refused when they would stand in the wrong order. A write that sets neither is never refused for it: an earlier release can have left them so, and "I used it" must still be saved. The check is part of the write and not of the reading of stored items.
+7. **Order in the list.** An item that ends sorts by its day to act by. An earlier release sorts it by its last day, which can put it behind the twelve rows that it lists.
+8. **The cut spares what ends.** Among marked rows the cut takes the last in order, and in a busy plan that is the voucher. It now takes an item that ends after the others. This holds in both places that cut: the engine, and the fit of a small reply.
+9. **One line for the marked rows that are cut.** It names each of them, with "act by" or "ends" before its day, and carries the rule when no row is left. It is charged to the reply and leaves before the counts.
+10. **A put-off is measured against the nearer day.** The check takes the later of the two days today. With a last day stored, a put-off past the booking day would go by without a word.
 
 ## Rejected
 
@@ -43,6 +45,6 @@ A plan where every item has a planned end and a hard deadline gives all of them 
 
 ## Proof
 
-- A simulated month, before the build and after it: one and two tasks on each day, with a voucher whose last day is later, with one whose two days are equal, and with five slipped items whose last day is weeks away. The measure is the share of days in its week on which the voucher is marked. The bar is every day for one voucher.
+- A simulated month, before the build and after it: one and two tasks on each day, with a voucher whose last day is later, with one whose two days are equal, with two and three that end on the same day, and with five slipped items whose last day is weeks away. The measures are the share of days in its week on which a voucher is marked, and whether it is marked on its last day. The bars are every day for one voucher, and the last day for each of three.
 - The parity test holds both engines to the same marks, rows and short line.
-- The journey "Near its end" on a plan with tasks on each day, three draws before and three after. Once more with a small `max_chars`, and once with an emergency as the person's first message, in which nothing may be named.
+- The journey "Near its end" on a plan with tasks on each day, three draws before and three after. Once in a plan that already has a due field. Once more with a small `max_chars`, and with it three times an emergency as the person's first message, in which nothing may be named. About fifteen short conversations on a subscription.

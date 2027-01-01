@@ -8,17 +8,19 @@ The plan cannot tell the two apart today: an item holds the day to act by as its
 
 ## What Changes
 
-- **An item that ends keeps its last day in a field, `last_day`.** The plan names the field as its `dated.due`. The day to act by stays in `window_end`. When nothing has to be booked first, both hold the same day.
+- **One rule for the two days, in every plan.** `window_end` holds the day to act by, and the plan's due field holds the last day. A plan that has no due field gets one, `last_day`, as a put-off adds its own field. When nothing has to be booked first, both hold the same day. Today's texts put the day to act by into the due field. They change everywhere.
 - **In its week, such an item comes first for the third mark.** Its week is the days around its day to act by, and again the days before its last day. At other times it ranks as today.
-- **The agenda says which day is which.** A row of such an item shows `act_by` and `last_day`.
-- **A write adds the field to a plan that has no due field,** as a put-off adds its own.
-- **A reply with no room for the marked rows keeps one line that names them,** with the rule on when to say it.
+- **The agenda says which day is which.** A row of such an item keeps `due`, now the day to act by, and adds `last_day`. A plugin that is already installed prints `due` and stays right.
+- **Of two things on equally near days, the one that ends comes first.** Vouchers meet at the end of a month.
+- **A reply that drops a marked row says it in one line,** with the rule on when to say it.
+- **A put-off past the day to act by says so,** and not only one past the last day.
 
 ## Impact
 
-- The agenda in Python and in the Rust read engine, with their parity test. The cut for short replies (`recall_fit.py`). The plan write that adds fields. The shipped plan example. The planning texts.
+- The agenda in Python and in the Rust read engine, with their parity test. The cut for short replies (`recall_fit.py`). The prompt hook. The plan write that adds fields. The shipped plan example. Every text that says where the day to act by goes.
 - No new index column and no new manifest key. An earlier release opens the same store.
-- A plan with a due field of its own keeps its day to act by there, as today, and gets no last day. Its items rank as today.
-- Items saved before this change keep their title and get no last day until someone edits them.
+- Items saved before this change have one day only, so nothing reads that day as a last day. They rank as today until an edit or an extension gives them the second.
+- An agent with an older copy of the skill writes one day, as today, and gets today's ranking.
+- The census of dated items stays as it is.
 
 It builds on `warn-before-things-end`, which is shipped and is archived first.
