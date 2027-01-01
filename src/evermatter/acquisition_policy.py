@@ -482,12 +482,13 @@ class Failure:
 
 
 _SAVE_TEXT = "save the text with content and keep url"
-_TRY_LATER = "call save_source again later"
 #: Nothing is kept of a link whose fetch fails. A model that is not told so writes its recap without the address.
-_CHECK_OR_KEEP = (
-    "check the address, or give a different one; when the person gave this address, nothing holds it yet, so save it "
-    "as content, with what they said about it and what it is for"
+_KEEP_ADDRESS = (
+    "when the person gave this address, nothing holds it yet, so save it now as content with a source_kind, with what "
+    "they said about it and what it is for"
 )
+_TRY_LATER = f"call save_source again later; {_KEEP_ADDRESS}"
+_CHECK_OR_KEEP = f"check the address, or give a different one; {_KEEP_ADDRESS}"
 
 
 def retry_after_seconds(headers: Mapping[str, str], *, now: dt.datetime | None = None) -> int | None:

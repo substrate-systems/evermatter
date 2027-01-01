@@ -388,6 +388,15 @@ def test_the_next_prompt_brings_the_profile_that_a_start_missed_and_asks_once(mo
     assert len(_rows(tmp_path)) == 1
 
 
+def test_the_next_prompt_warns_of_the_access_file_when_the_start_was_missed(monkeypatch, capsys) -> None:
+    # Failure caught: a memory without a profile said nothing about its access file when its start ended too early.
+    replies = [{"state": "unavailable"}, {"state": "none", "access_warning": "the access file could not be read"}]
+    _service(monkeypatch, profile=lambda: replies.pop(0), packet=_packet())
+    _profile_start(monkeypatch, capsys)
+
+    assert "the access file could not be read" in _prompt(monkeypatch, capsys)
+
+
 def test_a_profile_that_is_missed_twice_costs_no_later_prompt_a_request(monkeypatch, capsys) -> None:
     asked = _service(monkeypatch, profile={"state": "unavailable"}, packet=_packet())
     _profile_start(monkeypatch, capsys)

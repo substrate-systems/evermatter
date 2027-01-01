@@ -1549,6 +1549,12 @@ def _bind_unit_id(
             "AMBIGUOUS_UNIT_REFERENCE", f"unit id {unit} names more than one unit of this note"
         )
     current = found[0]
+    if unit == head:
+        raise ObserveMemoryError(
+            "STALE_UNIT_REFERENCE",
+            f"unit id {unit} lacks its last part, which names the version of the line that you read; the unit's id now "
+            f"is {unit_id(current)}. Read the unit again and retry with the whole id.",
+        )
     if unit_id(current) != unit:
         raise ObserveMemoryError(
             "STALE_UNIT_REFERENCE",
@@ -1787,7 +1793,8 @@ def _span_claim_target(
         # Only a caller that reads the whole note is told that the text stands there.
         raise ObserveMemoryError(
             "SUPERSEDE_TARGET_NOT_A_CLAIM",
-            "this text stands in a paragraph, a heading or a list inside another list item, which is no line of its own",
+            "this text stands in a part of the note that is no line of its own, such as a paragraph, a heading, a code "
+            "block, a table or a list inside another list item",
             "To correct it, change the text of the note. To keep the old text as well, send the call again without "
             "naming an old line: that adds the corrected one.",
         )
