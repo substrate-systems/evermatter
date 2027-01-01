@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import sqlite3
 import time
 from contextlib import closing
@@ -27,6 +28,7 @@ from evermatter import (
     embeddings,
     kbdir,
     lexstore,
+    logging_config,
     memory_refs,
     original_pool,
     save_audit,
@@ -251,11 +253,8 @@ def test_a_page_whose_index_work_fails_keeps_the_removal_open_and_says_so(stored
     settle(stored, writer)
     remove(stored)
 
-    def fail(*_args, **_kwargs):
-        raise sqlite3.DatabaseError("broken index")
-
     with monkeypatch.context() as broken:
-        broken.setattr(derivation.derive, "derive_paths", fail)
+        broken.setattr(derivation.derive, "derive_paths", raising)
         marker = work(stored, writer)
 
     state, reason = marker.work["places"]["store"]
@@ -373,6 +372,46 @@ def test_the_graph_s_record_of_past_saves_stays(stored, served, writer):  # noqa
 
     assert record() == before
     assert holding(stored) == {}
+
+
+@pytest.fixture
+def service_logs(tmp_path, monkeypatch):
+    """The service's own log folder, which lies outside the vault and its state folder, with each line written."""
+    folder = tmp_path / "service-logs"
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(folder))
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    logging_config.configure_logging(folder, level=logging.DEBUG)
+    yield folder
+    for handler in [handler for handler in root.handlers if handler not in handlers]:
+        root.removeHandler(handler)
+        handler.close()
+    for handler in [handler for handler in handlers if handler not in root.handlers]:
+        root.addHandler(handler)
+    root.setLevel(level)
+
+
+def test_the_service_s_own_logs_never_hold_the_text(stored, served, writer, service_logs, monkeypatch):  # noqa: F811
+    """Defect: a save, an index or the removal itself writes the text to a log that lies outside the state folder, where
+    no step of the removal looks."""
+    save(writer, (SOURCE, (stored / SOURCE).read_bytes().replace(b"reads low", b"reads high")))
+    settle(stored, writer)
+    with monkeypatch.context() as broken:
+        broken.setattr(derivation.derive, "derive_paths", raising)
+        remove(stored)
+        work(stored, writer)
+    with writer.handle.transaction(collection_free=True) as tx:
+        tx.execute("UPDATE store_derivation_queue SET retry_at = NULL")
+    assert work(stored, writer).state == removal.REMOVED
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+
+    text = b"".join(path.read_bytes() for path in service_logs.rglob("*") if path.is_file()).lower()
+    assert text and not [word for word in WORDS if word.encode() in text]
+
+
+def raising(*_args, **_kwargs):
+    raise sqlite3.DatabaseError("broken index")
 
 
 def test_the_log_keeps_the_owner_s_own_words(stored, served, writer):  # noqa: F811
