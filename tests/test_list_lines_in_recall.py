@@ -11,85 +11,108 @@ from test_working_set_state import _write_collection, _write_item
 
 from evermatter import context_views
 
-ROW = "code: qk · day: 2026-12-29 · subject: Juniper · entry: The exposed chain stitch lay flat. · status: open"
+CID = "12345678-1234-4234-8234-123456789012"
+MANIFEST = "  natural_key: [code]\n  fields:\n" + "".join(
+    f"    {name}: {{type: {kind}}}\n"
+    for name, kind in (("code", "string, required: true"), ("day", "date, required: true"), ("subject", "string"),
+                       ("entry", "string"), ("status", "string"))
+)
+#: The newest row is the pine's.
+ROWS = [
+    ("a", "2026-05-01", "Juniper", "The exposed chain stitch lay flat."),
+    ("b", "2026-05-03", "Juniper", "The second signature sat proud."),
+    ("c", "2026-05-05", "Juniper", "The cover board warped."),
+    ("d", "2026-05-07", "[[Library/Notes/Walnut|Walnut]]", "The spine was rounded."),
+    *((f"l{n}", f"2026-04-0{n}", "Lemon", f"Glue trial number {n}.") for n in range(1, 7)),
+    ("p", "2026-05-09", "Pine", "The thread was waxed twice."),
+]
 
 
-def _line(statement: str = ROW, **item):
+def _bindery(vault: Path) -> str:
+    coll = _write_collection(vault, "Bindery log", CID, MANIFEST)
+    for number, (code, day, subject, entry) in enumerate(ROWS, 1):
+        _write_item(
+            coll / "Items" / f"{code}.md", type="record", collection_id=CID,
+            record_id=f"aaaaaaaa-aaaa-4aaa-8aaa-{number:012d}", schema_version=1, code=code, day=day,
+            subject=subject, entry=entry, status="open",
+        )
+    return (coll / "_collection.md").relative_to(vault).as_posix()
+
+
+@pytest.fixture
+def line(vault: Path) -> dict:
+    """The list's line as the map holds it: its newest row."""
+    path = _bindery(vault)
     return {"kind": context_views.KIND_COLLECTION, "title": "Bindery log", "ref": "x",
-            "state": {"statement": statement, "source": "records"}, **item}
+            "state": {"statement": "day: 2026-05-09 · subject: Pine", "source": "records", "path": path}}
 
 
-def _kept(turn: str, line=None) -> bool:
-    (served,) = context_views._named_list_states([line or _line()], turn)  # noqa: SLF001
-    return "state" in served
+def _state(vault: Path, turn: str, line: dict) -> dict | None:
+    (state,) = context_views._list_states(vault, [line], turn)  # noqa: SLF001
+    return state
 
 
-@pytest.mark.parametrize("turn", [
-    "I'm binding Juniper for the exhibition. Which finish do I go with?",
-    "what's newest in my bindery log?",
-    "BINDERY LOG please",
-])
-def test_an_ask_that_names_the_list_or_its_row_keeps_the_row(turn: str) -> None:
-    assert _kept(turn)
+def test_the_line_shows_every_row_that_the_turn_names_newest_first(vault: Path, line: dict) -> None:
+    state = _state(vault, "I'm binding Juniper for the exhibition. Which finish do I go with?", line)
+    statement = state["statement"]
+    assert statement.startswith("3 rows of this list name it: (1) ")
+    places = [statement.index(entry) for entry in ("cover board", "sat proud", "chain stitch")]
+    assert places == sorted(places)
+    assert "waxed" not in statement and state["as_of"] == "2026-05-05"
+
+
+def test_one_named_row_stands_alone_and_whole(vault: Path, line: dict) -> None:
+    statement = _state(vault, "how did walnut go?", line)["statement"]
+    assert statement.startswith("code: d · ") and "subject: Walnut · entry: The spine was rounded." in statement
+    assert "status: open" in statement and "[[" not in statement
+
+
+def test_more_rows_than_the_line_holds_are_counted(vault: Path, line: dict) -> None:
+    statement = _state(vault, "Lemon again today", line)["statement"]
+    assert statement.startswith("6 rows of this list name it, 5 of them shown: ")
+    assert "number 6." in statement and "number 1." not in statement
+
+
+@pytest.mark.parametrize("turn", ["what's newest in my bindery log?", "BINDERY LOG please"])
+def test_an_ask_that_names_only_the_list_keeps_its_newest_row(vault: Path, line: dict, turn: str) -> None:
+    assert _state(vault, turn, line) == line["state"]
 
 
 @pytest.mark.parametrize("turn", [
     "What makes bread rise? One short sentence.",
-    # A state is no name, and neither is a date or a two-letter code.
+    # A state is no name, and neither is a date or a one-letter code.
     "How do I open a jar that is stuck?",
-    "What happened on 2026-12-29 in history?",
-    "What does qk stand for in physics?",
+    "What happened on 2026-05-09 in history?",
+    "What does p stand for in physics?",
     # A part of a longer word names nothing.
     "Where do junipers grow?",
     "",
 ])
-def test_an_ask_about_something_else_gets_the_line_without_a_row(turn: str) -> None:
-    assert not _kept(turn)
+def test_an_ask_about_something_else_gets_the_line_without_a_row(vault: Path, line: dict, turn: str) -> None:
+    assert _state(vault, turn, line) is None
 
 
-@pytest.mark.parametrize(("turn", "subject"), [
-    ("How can I tell a juniper from a pine by looking at the leaves?", "Juniper"),
-    ("What makes a lemon taste sour?", "Lemon"),
-])
-def test_a_name_that_is_also_an_ordinary_word_still_counts_as_named(turn: str, subject: str) -> None:
+def test_a_name_that_is_also_an_ordinary_word_still_counts_as_named(vault: Path, line: dict) -> None:
     """Accepted cost: people type names in lower case, so the word alone cannot be told from the name."""
-    assert _kept(turn, _line(f"code: qk · subject: {subject} · entry: Something else entirely."))
+    assert "glue trial" in _state(vault, "What makes a lemon taste sour?", line)["statement"].lower()
 
 
-def test_a_line_that_is_not_a_list_keeps_its_state() -> None:
-    line = _line(kind=context_views.KIND_ANCHOR)
-    assert _kept("What makes bread rise?", line)
+@pytest.mark.parametrize("other", [
+    {"kind": context_views.KIND_ANCHOR},
+    {"state": {"statement": "latest active note: Glue tests", "source": "note"}},
+    {"state": dict(context_views.STATE_UNREAD_FOR_BUDGET)},
+])
+def test_a_line_that_carries_no_row_of_a_list_keeps_its_state(vault: Path, line: dict, other: dict) -> None:
+    item = {**line, **other}
+    assert _state(vault, "Tell me about Juniper", item) == item["state"]
 
 
-def test_a_state_that_is_no_row_of_the_list_stays() -> None:
-    line = _line()
-    line["state"] = {"statement": "latest active note: Glue tests", "source": "note"}
-    assert _kept("What makes bread rise?", line)
-
-
-def test_a_state_that_was_not_read_stays_marked_as_not_read() -> None:
-    line = _line()
-    line["state"] = dict(context_views.STATE_UNREAD_FOR_BUDGET)
-    assert _kept("What makes bread rise?", line)
-
-
-def test_a_recall_carries_the_row_only_for_an_ask_that_names_it(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_recall_carries_the_named_rows_and_none_for_another_ask(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Through the whole recall: its guard serves the lines as they were recorded, not as a later step left them."""
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
-    cid = "12345678-1234-4234-8234-123456789012"
-    coll = _write_collection(
-        vault, "Bindery log", cid,
-        "  natural_key: [code]\n"
-        "  fields:\n"
-        "    code: {type: string, required: true}\n"
-        "    day: {type: date, required: true}\n"
-        "    subject: {type: string}\n",
-    )
-    _write_item(
-        coll / "Items" / "2026-05-01.md", type="record", collection_id=cid,
-        record_id="aaaaaaaa-aaaa-4aaa-8aaa-000000000001", schema_version=1, code="q", day="2026-05-01",
-        subject="Juniper",
-    )
+    _bindery(vault)
     _built(vault).close()
 
     def rows(turn: str) -> list[str | None]:
@@ -103,4 +126,6 @@ def test_a_recall_carries_the_row_only_for_an_ask_that_names_it(vault: Path, mon
 
     unrelated = rows("What makes bread rise?")
     assert unrelated and not any(unrelated)
-    assert any(row and "Juniper" in row for row in rows("What is newest in my bindery log?"))
+    assert any(row and "waxed" in row for row in rows("What is newest in my bindery log?"))
+    named = [row for row in rows("In my bindery log, how did Walnut go?") if row]
+    assert named and all("spine was rounded" in row and "waxed" not in row for row in named)

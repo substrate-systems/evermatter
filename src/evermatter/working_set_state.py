@@ -19,6 +19,7 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from . import lifecycle_statuses, source_corrections
@@ -521,6 +522,96 @@ def _claiming_manifest(anchor: Any, manifests: Sequence[Any]) -> Any | None:
 
 #: Said before a row of a list that states no day.
 UNORDERED_ROW = "one row of the list"
+#: The rows that a turn names which a list's line shows, and how much of each.
+NAMED_ROWS = 5
+NAMED_ROW_CHARS = 400
+
+
+def _day_field(manifest: Any, date_fields: Sequence[str]) -> tuple[tuple[str, ...], str | None]:
+    """A list's fields, and the one that is its day."""
+    specs = getattr(getattr(manifest, "schema", None), "fields", {}) or {}
+    # The list's own schema says which field is its day; the usual names decide only when it does not say just one.
+    dated = [name for name, spec in specs.items() if getattr(spec, "type", "") in ("date", "datetime")]
+    return tuple(specs), dated[0] if len(dated) == 1 else next((name for name in date_fields if name in specs), None)
+
+
+def _governed_rows(
+    vault_root: Path, manifest: Any, date_column: str | None, limit: int, **narrowed: Any,
+) -> list[Mapping[str, Any]]:
+    """The newest released rows of one list."""
+    from . import record_governance
+
+    result = record_governance.query_collection(
+        vault_root,
+        manifest,
+        semantic_profile="records",
+        sort_by=date_column,
+        descending=True,
+        limit=limit,
+        # Bound the work: govern only the rows this lookup returns,
+        # never every record in the collection, and never build link
+        # governance's vault-wide candidate index to do it -- a bare
+        # title or memory-reference link then resolves exactly as it
+        # already does whenever that index is incomplete (withheld), so
+        # this can only withhold more than the ordinary eager path,
+        # never disclose more. See record_formats.query_collection's
+        # `late_link_projection` docstring for the exact contract.
+        late_link_projection=True,
+        **narrowed,
+    )
+    return [row for row in getattr(result, "rows", ()) or () if isinstance(row, Mapping)]
+
+
+def named_rows(
+    vault_root: Path, path: str, *, says: Callable[[str], bool],
+    state_fields: Sequence[str], date_fields: Sequence[str],
+) -> tuple[str, str] | None:
+    """The rows of the list at `path` that hold a name which `says` accepts: their statement, and the newest's day.
+
+    None where no row holds one, or the list cannot be read now. A state value names nothing.
+    """
+    if _store_held_outside_a_bound_request(vault_root, path):
+        return None
+    manifest = _governing_manifest(vault_root, SimpleNamespace(path=path))
+    if manifest is None:
+        return None
+    fields, date_column = _day_field(manifest, date_fields)
+    try:
+        rows = _governed_rows(vault_root, manifest, date_column, _SUBJECT_ROWS)
+    except Exception:  # noqa: BLE001 - a refused or unreadable collection keeps the row it had
+        log.debug("current state: records query failed", exc_info=True)
+        return None
+    skipped = {*state_fields, date_column}
+    found = [
+        row for row in rows
+        if any(says(name) for field in fields if field not in skipped for name in _written_names(row.get(field)))
+    ]
+    if not found:
+        return None
+    lines = [_statement_from(row, fields, state_fields=(), limit=NAMED_ROW_CHARS) for row in found[:NAMED_ROWS]]
+    if len(found) == 1:
+        statement = lines[0] if date_column else f"{UNORDERED_ROW} · {lines[0]}"
+    else:
+        head = f"{len(found)} rows of this list name it"
+        if len(rows) >= _SUBJECT_ROWS:
+            head = f"{head}, counted in {_SUBJECT_ROWS} rows only"
+        if len(found) > NAMED_ROWS:
+            head = f"{head}, {NAMED_ROWS} of them shown"
+        statement = f"{head}: " + " | ".join(f"({number}) {line}" for number, line in enumerate(lines, 1))
+    return statement, str(found[0].get(date_column) or "") if date_column else ""
+
+
+def _written_names(value: Any) -> list[str]:
+    """A row's value as it is written, and a link by the names it shows."""
+    if isinstance(value, (list, tuple)):
+        return [name for item in value for name in _written_names(item)]
+    if not isinstance(value, str):
+        return []
+    text = value.strip()
+    if text.startswith("[[") and text.endswith("]]"):
+        target, _, label = text[2:-2].partition("|")
+        return [label, target.partition("#")[0].rsplit("/", 1)[-1].removesuffix(".md")]
+    return [text]
 
 
 def _from_records(
@@ -541,39 +632,11 @@ def _from_records(
         return None
     if _store_held_outside_a_bound_request(vault_root, str(manifest.path)):
         return None
-    from . import record_governance
-
-    specs = getattr(getattr(manifest, "schema", None), "fields", {}) or {}
-    fields = tuple(specs)
-    # The list's own schema says which field is its day; the usual names decide only when it does not say just one.
-    dated = [name for name, spec in specs.items() if getattr(spec, "type", "") in ("date", "datetime")]
-    date_column = dated[0] if len(dated) == 1 else next((name for name in date_fields if name in fields), None)
-
-    def newest(limit: int, **narrowed: Any) -> list[Mapping[str, Any]]:
-        result = record_governance.query_collection(
-            vault_root,
-            manifest,
-            semantic_profile="records",
-            sort_by=date_column,
-            descending=True,
-            limit=limit,
-            # Bound the work: govern only the rows this lookup returns,
-            # never every record in the collection, and never build link
-            # governance's vault-wide candidate index to do it -- a bare
-            # title or memory-reference link then resolves exactly as it
-            # already does whenever that index is incomplete (withheld), so
-            # this can only withhold more than the ordinary eager path,
-            # never disclose more. See record_formats.query_collection's
-            # `late_link_projection` docstring for the exact contract.
-            late_link_projection=True,
-            **narrowed,
-        )
-        return [row for row in getattr(result, "rows", ()) or () if isinstance(row, Mapping)]
-
+    fields, date_column = _day_field(manifest, date_fields)
     own = str(manifest.path) == str(getattr(anchor, "path", "") or "")
     try:
         # One unfiltered read: a filter would leave the bounded link projection for the eager one.
-        rows = newest(1 if own else _SUBJECT_ROWS)
+        rows = _governed_rows(vault_root, manifest, date_column, 1 if own else _SUBJECT_ROWS)
     except Exception:  # noqa: BLE001 - a refused or unreadable collection falls through
         log.debug("current state: records query failed", exc_info=True)
         return None
@@ -671,18 +734,14 @@ def _names_thing(value: Any, wanted: set[tuple[str, ...]], ref: str) -> bool:
         return any(_names_thing(item, wanted, ref) for item in value)
     if not isinstance(value, str):
         return False
-    text = value.strip()
-    if ref and text == ref:
+    if ref and value.strip() == ref:
         return True
-    spellings = [text]
-    if text.startswith("[[") and text.endswith("]]"):
-        target, _, label = text[2:-2].partition("|")
-        spellings = [label, target.partition("#")[0].rsplit("/", 1)[-1].removesuffix(".md")]
-    return any(tuple(tokens_of(spelling)) in wanted for spelling in spellings)
+    return any(tuple(tokens_of(spelling)) in wanted for spelling in _written_names(value))
 
 
 def _statement_from(
-    row: Mapping[str, Any], fields: Sequence[str], *, state_fields: Sequence[str] = _STATE_FIELDS
+    row: Mapping[str, Any], fields: Sequence[str], *, state_fields: Sequence[str] = _STATE_FIELDS,
+    limit: int = STATEMENT_MAX_CHARS,
 ) -> str:
     """Render the authored values, never a sentence the server invented."""
     for name in state_fields:
@@ -696,7 +755,7 @@ def _statement_from(
         and isinstance(row[name], (str, int, float))
         and str(row[name]).strip()
     ]
-    return bounded_statement(" · ".join(parts))
+    return bounded_statement(" · ".join(parts), limit)
 
 
 def _from_profile(

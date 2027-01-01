@@ -2868,34 +2868,43 @@ def _signed_state(
 _NAME_WORDS = 4
 
 
-def _named_list_states(items: Sequence[dict[str, Any]], turn: str) -> list[dict[str, Any]]:
-    """`items`, without the row on a list's line when the turn names neither the list nor anything in that row.
+def _list_states(
+    vault_root: Path, items: Sequence[dict[str, Any]], turn: str,
+) -> list[dict[str, Any] | None]:
+    """Per item, the state that `turn` gets on a list's line, or None where it gets none; other items keep theirs.
 
-    A list's line carries one row of the list, and the row was chosen without the turn. On an ask about something
-    else it reads as an answer to it.
+    A list's line was built without the turn, so it carries the list's newest row. Where the turn names something that
+    stands in rows, the line shows those rows instead. Where it names only the list, the newest stays. On an ask about
+    something else a row would read as an answer to it, so the line carries none.
     """
     words = working_set_index.tokens_of(turn)
-    return [
-        {key: value for key, value in item.items() if key != "state"}
-        if item.get("kind") == KIND_COLLECTION and (item.get("state") or {}).get("source") == working_set_state.RECORDS
-        and not _turn_names(words, str(item.get("title") or ""), item["state"]["statement"])
-        else item
-        for item in items
-    ]
 
-
-def _turn_names(words: tuple[str, ...], title: str, statement: str) -> bool:
-    """Whether `words` hold the list's title, or a short value of the row in `statement` other than its state."""
-    names = [working_set_index.tokens_of(title)]
-    for part in statement.split(" · "):
-        field, found, value = part.partition(": ")
-        if not found or field in working_set_state._STATE_FIELDS:  # noqa: SLF001
-            continue
+    def says(value: str) -> bool:
         name = working_set_index.tokens_of(value.removesuffix(working_set_state.GOES_ON))
-        if len(name) <= _NAME_WORDS and sum(map(len, name)) >= 3 and any(c.isalpha() for word in name for c in word):
-            names.append(name)
-    return any(name and any(words[at:at + len(name)] == name for at in range(len(words) - len(name) + 1))
-               for name in names)
+        if len(name) > _NAME_WORDS or sum(map(len, name)) < 3 or not any(c.isalpha() for word in name for c in word):
+            return False
+        return any(words[at:at + len(name)] == name for at in range(len(words) - len(name) + 1))
+
+    out: list[dict[str, Any] | None] = []
+    conventions = None
+    for item in items:
+        state = item.get("state")
+        if item.get("kind") != KIND_COLLECTION or (state or {}).get("source") != working_set_state.RECORDS:
+            out.append(state)
+            continue
+        if conventions is None:
+            from . import activation_conventions
+
+            conventions = activation_conventions.load_conventions(vault_root).conventions
+        found = working_set_state.named_rows(
+            vault_root, str(state["path"]), says=says,
+            state_fields=conventions.state_fields, date_fields=conventions.date_fields,
+        ) if words else None
+        if found is not None:
+            out.append(_served_state({**state, "statement": found[0], "as_of": found[1]}))
+        else:
+            out.append(state if says(str(item.get("title") or "")) else None)
+    return out
 
 
 def _served_state(entry: Mapping[str, Any]) -> dict[str, Any]:
@@ -3035,8 +3044,8 @@ def served_items(
     continuation the response carries) in the invocation's own store (`principal.invocation_served`),
     so nothing another invocation does can change or evict it, and it ends with the invocation. Outside
     any invocation nothing is kept, and the guard then serves no item. An activation map's record also
-    names each packet character `limit` that its block was budgeted for. Where a `turn` chose the rows, a
-    list's line keeps its row only when the turn names it (`_named_list_states`).
+    names each packet character `limit` that its block was budgeted for. Where a `turn` chose the rows, it
+    chooses what a list's line shows of the list (`_list_states`).
     """
     served = _Served(
         tuple(rows),
@@ -3050,9 +3059,9 @@ def served_items(
     if turn is not None and served.states is not None:
         # Before the record is kept: the guard serves the record's items, not the caller's.
         items = _items(served)
-        for row, item, kept in zip(served.rows, items, _named_list_states(items, turn), strict=True):
-            if "state" in item and "state" not in kept:
-                served.states[row.entry_id] = None
+        for row, item, state in zip(served.rows, items, _list_states(vault_root, items, turn), strict=True):
+            if "state" in item:
+                served.states[row.entry_id] = state
     store = principal_module.invocation_served()
     if store is not None and view.generation is not None:
         key = _served_key(vault_root, view.ref, caller, view.generation, continuation)
