@@ -1386,7 +1386,7 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
         hold, unknown = None, type(error).__name__
     if hold is not None:
         # The same test as the create's refusal (`replica.standing_hold`): a folder whose entries the next
-        # attempt removes, such as a lone stage that holds no bytes, no longer holds publication.
+        # attempt removes, such as a lone stage that holds no store, no longer holds publication.
         if (names := replica.still_kept(vault_root, hold)) is not None:
             entries = [{"path": (parent / name).relative_to(vault_root).as_posix(),
                         "bytes": _entry_bytes(parent / name)} for name in names]
@@ -1421,7 +1421,7 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     now, kept, running = time.time(), [], 0
     for workspace in workspaces:
         if not replica.keeps_entry(workspace.parent, workspace.name):
-            continue  # Publication removes a folder that holds no bytes at its next attempt (replica.kept_workspaces).
+            continue  # A copy runs in it, or publication removes it at its next attempt (replica.kept_workspaces).
         newest, size = _workspace_age_and_size(workspace)
         if newest is not None and now - newest < replica.KEPT_WORKSPACE_AGE_SECONDS:
             running += 1

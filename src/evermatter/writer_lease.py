@@ -7230,6 +7230,9 @@ class LeaseManager:
         self._store_publishing = False
         # Counts releases waiting for a publication step, which then cancels instead of holding their deadline.
         self._store_release_waiting = 0
+        #: Set when the service begins to stop, long before `close`: a background copy of the store ends, and no
+        #: other starts. The orderly flush of `close` still publishes.
+        self.store_copies_ended = False
         self._store_closed = False
         self._store_released = False
         self._store_condition = threading.Condition(self._lock)
@@ -13593,6 +13596,18 @@ def serve_vault_collection_store(manager: LeaseManager) -> None:
         store_runtime.serve(resolve_vault(), manager)
     except Exception:  # noqa: BLE001 - file collections serve regardless; store routes refuse
         logger.warning("collection store serving did not start", exc_info=True)
+
+
+def end_store_copies() -> None:
+    """End the service's background copy of the store, as its stop begins.
+
+    The lease goes back only after every worker has stopped (`stop_server_lifecycle`). A copy that ran on
+    until then could outlive the supervisor's patience, and the kill left it half written in the vault.
+    """
+    with _MANAGERS_LOCK:
+        manager = _MANAGERS.get(LeaseConfig.from_env())
+    if manager is not None:
+        manager.store_copies_ended = True
 
 
 def stop_server_lifecycle() -> None:
