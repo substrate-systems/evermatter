@@ -116,7 +116,8 @@ def test_each_call_counts_as_what_its_own_work_did(served, service, monkeypatch)
 
     reads, saves = _outcomes(service.root, "query_records"), _outcomes(service.root, "add_record")
     # A question that names a column that is not there is not done.
-    assert reads.get("done") == 1 and sum(reads.values()) == 2, _read(service.root)["by_kind"]
+    assert reads.get("done") == 1 and sum(reads.values()) == 2, [
+        (row["tool"], row["operation"], row["calls"]) for row in _read(service.root)["by_kind"]]
     assert saves == {"done": 1, "not_done": 1, "accepted": 1}
 
 
