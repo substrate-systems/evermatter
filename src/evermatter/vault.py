@@ -3864,6 +3864,9 @@ class _BatchWorkspace:
                                 held_fs.Chunks(lambda: chunks),
                                 expected_identity=expected_stable,
                                 expected_sha256=expected_content_hash,
+                                # A witness records the installed version. On Windows a linked file's version moves once
+                                # more when its first name goes, which is when the last handle on that name closes.
+                                rename_new=attempt_custody is not None,
                                 prepare=prepare_published,
                                 custody=attempt_custody.temporary if attempt_custody is not None else None,
                                 before_install=before_install if attempt_custody is not None or inverse_recheck is not None else None,

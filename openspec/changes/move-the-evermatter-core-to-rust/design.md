@@ -55,7 +55,7 @@ Each command has a switch with three positions: `off`, `shadow` and `on`. A sett
 - **Writes** never run in live shadow, because a rehearsed write would hold the store's write lock twice. A write command runs on twin fixture vaults instead. The canonical rows, the derived rows and the receipt content must be equal.
 - A difference in what a caller may see blocks the switch.
 
-**What CI catches.** A pull request runs the scoreboard only when it changes a path in `NATIVE_PATHS` (`scripts/ci_change_scope.py`): the engine, the door and a few modules that they share with Python. The next Full run on `main` catches any other change to Python's read path. A release needs a passing Full run, so such a change can reach `main` and no release.
+**What CI catches.** A pull request runs the scoreboard and the comparison of the saves when it changes the engine, the door, a few modules that they share with Python, or a module with a rule that the engine repeats for a save. `builds_the_engine` in `scripts/ci_change_scope.py` decides that. It finds the modules of the last kind by the engine's comments, which name what they repeat, as `edit.apply_section_edit`. Without this, Python can get a new rule for the text that people write, and the core goes on with the old one. It costs a build of the engine in more pull requests. The next Full run on `main` catches any other change to Python. A release needs a passing Full run, so such a change can reach `main` and no release.
 
 ### D4. One stored format, and a takeover that a drill proves
 
