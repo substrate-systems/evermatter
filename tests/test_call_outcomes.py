@@ -66,11 +66,11 @@ def _read(vault: Path, section: str = "call_counts") -> dict:
         return commands.op_bootstrap(vault, section=section)["call_counts"]
 
 
-def _outcomes(vault: Path, tool: str) -> dict[str, int]:
-    """How often each outcome was counted for one tool."""
+def _outcomes(vault: Path, tool: str, operation: str | None = None) -> dict[str, int]:
+    """How often each outcome was counted for one tool, or for one of its operations."""
     found: dict[str, int] = {}
     for row in _read(vault)["by_kind"]:
-        if row["tool"] == tool:
+        if row["tool"] == tool and operation in (None, row.get("operation")):
             for outcome in call_outcomes.OUTCOMES:
                 if outcome in row:
                     found[outcome] = found.get(outcome, 0) + row[outcome]
@@ -114,7 +114,9 @@ def test_each_call_counts_as_what_its_own_work_did(served, service, monkeypatch)
     finally:
         write_intake.stop(service.root)
 
-    reads, saves = _outcomes(service.root, "query_records"), _outcomes(service.root, "add_record")
+    # Every surface counts a call under the command that its tool runs, so the same work has one name everywhere.
+    reads = _outcomes(service.root, "record_memory", "query")
+    saves = _outcomes(service.root, "record_memory", "append")
     # A question that names a column that is not there is not done.
     assert reads.get("done") == 1 and sum(reads.values()) == 2, [
         (row["tool"], row["operation"], row["calls"]) for row in _read(service.root)["by_kind"]]
