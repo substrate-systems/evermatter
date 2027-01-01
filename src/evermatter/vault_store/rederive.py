@@ -604,13 +604,14 @@ def _kept_pages_of_an_older_parser(tx: Connection, limit: int) -> list[str]:
     """Pages that keep their text on request and whose rows an older parser made, so that a pass derives them first.
 
     An older release knows no mark, so its rows hold the text, and a read through the pass would answer from them until
-    the walk reached the page. A page that is derived carries this parser's stamp and is not found again.
+    the walk reached the page. A page that is derived carries this parser's stamp, or none where it has no summary, and is
+    not found again: otherwise the walk would never begin.
     """
     return [row[0] for row in tx.execute(
         f"SELECT stored.path FROM store_pages AS stored JOIN {lexstore.lexical_source(tx, 'pages')} AS pages "
         "ON pages.path = stored.path "
         "WHERE instr(stored.frontmatter_json, ?) > 0 "
-        "AND json_extract(pages.structure_json, '$.parser_version') IS NOT ? ORDER BY stored.path LIMIT ?",
+        "AND json_extract(pages.structure_json, '$.parser_version') <> ? ORDER BY stored.path LIMIT ?",
         (kept_secrets.FIELD, semantic_index.PARSER_VERSION, limit),
     )]
 

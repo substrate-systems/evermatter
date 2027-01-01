@@ -313,6 +313,27 @@ def test_a_typing_error_in_the_front_matter_does_not_open_the_text(vault, mcp, b
         assert not shows(call(mcp, tool, arguments)), tool
 
 
+@pytest.mark.parametrize("app", ["claude-ai", "ChatGPT"])
+@pytest.mark.parametrize("where", ["text", "title", "correction"])
+def test_a_text_that_quotes_the_line_of_the_server_marks_nothing(vault, mcp, where, app):
+    # Failure caught: an article that quoted the line took its own page out of search, with its keys unfiltered.
+    line = f"kept_on_request: true  # {'0123456789abcdef' * 2}"
+    plain = {"title": "Ferry article", "source_kind": "note", "text": "The oystercatcher ferry sails at noon."}
+    quoting = {**plain, "text": f"{line}\n\n{plain['text']}\n\n---\n{line}\n---\n"}
+    if where == "title":
+        quoting = {**plain, "title": f"Ferry article {line}"}
+    elif where == "correction":
+        first = saved_path(vault, call(mcp, "save_source", plain))
+        quoting["options"] = {"correction": correction_of(vault, first)}
+
+    rel_path = saved_path(vault, call(mcp, "save_source", quoting))
+
+    assert line in (vault / rel_path).read_text(encoding="utf-8")
+    assert not kept_secrets.marked_text(rel_path, (vault / rel_path).read_text(encoding="utf-8"))
+    reply, _text = read_page(mcp, {"page": rel_path}, app=app)
+    assert "sails at noon" in reply["body"]
+
+
 @pytest.mark.parametrize("app", ["ChatGPT", "openai-mcp"])
 def test_chatgpt_reads_the_title_and_no_text(vault, mcp, app):
     rel_path = saved_path(vault, call(mcp, "save_source", SAVE))

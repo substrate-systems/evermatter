@@ -71,6 +71,8 @@ const VERSION_CHARS: usize = 4;
 
 /// The file and the type of a collection's manifest (`structured_collections.MANIFEST_FILENAME`).
 const MANIFEST_FILE: &str = "_collection.md";
+/// `kept_secrets.FIELD`.
+const KEPT_ON_REQUEST: &str = "kept_on_request";
 const MANIFEST_TYPE: &str = "collection";
 
 const NANOS: i64 = 1_000_000_000;
@@ -1880,6 +1882,8 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     if refused.iter().any(|key| page.frontmatter.get(key).is_some())
         || reader.superseded(&page.path)?
         || !reader.stored_frontmatter_lacks(&page.path, refused)?
+        // Python also finds this mark in a header that does not read, which an older release stored without it.
+        || [&page.head, &page.body].iter().any(|part| part.contains(KEPT_ON_REQUEST))
     {
         return Err(Reason::PageUnported);
     }

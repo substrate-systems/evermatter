@@ -17,7 +17,7 @@ from test_vault_store_read_write import stored as stored
 from test_vault_store_read_write import writer as writer
 from test_vault_store_write_path import served as served
 
-from evermatter import commands, semantic_index
+from evermatter import commands, lexstore, semantic_index
 from evermatter.governance import kept_secrets, principal
 from evermatter.vault_store import rederive, targets, write
 
@@ -67,6 +67,14 @@ def test_rows_of_an_older_release_lose_the_text_in_the_first_batch_after_the_upg
         pass
     assert not any(shows(reply) for reply in replies(served).values())
     assert rederive.settle(served, writer) == rederive.IDLE
+
+
+def test_a_kept_page_without_a_summary_does_not_hold_up_the_pass(served, writer, source_schema):
+    # Failure caught: every batch picked the page again, and the walk over the other pages never began.
+    store(writer, marked=True)
+    with writer.handle.transaction() as tx:
+        tx.execute(f"UPDATE {lexstore.lexical_source(tx, 'pages')} SET structure_json = '{{}}' WHERE path = ?", (KEPT,))
+        assert rederive._kept_pages_of_an_older_parser(tx, 10) == []
 
 
 @pytest.mark.parametrize("marked", [True, False])

@@ -53,7 +53,12 @@ A keep-secret save SHALL be a `save_source` call with `keep_secret: true`, or a 
 
 ### Requirement: No other text brings the mark along
 
-A Markdown file whose front matter sets `kept_on_request` SHALL be refused as Evidence, typed or uploaded. The refusal SHALL name the line, and nothing SHALL be stored.
+A Markdown file whose front matter sets `kept_on_request` SHALL be refused as Evidence, typed or uploaded. The refusal SHALL name the line, and nothing SHALL be stored. A saved text or a title that quotes the line of the mark SHALL mark no page.
+
+#### Scenario: An article quotes the line
+
+- **WHEN** a save without the option, also a correction, stores a text or a title that holds the line that the server writes
+- **THEN** the page is an ordinary one: a search finds it, and every read filters it as before
 
 #### Scenario: Evidence text sets the mark
 
@@ -123,7 +128,7 @@ A correction of a marked page SHALL carry the mark to its successor and keep the
 
 ### Requirement: Damage to the page file does not open the text
 
-Each line of a marked page's front matter that sets the mark SHALL count, in any spelling of YAML. It SHALL count also when the front matter cannot be read, or is no longer recognised as front matter. Rows that an older release made of a marked page SHALL be derived again before those of other pages.
+Each line of a marked page's front matter that sets the mark SHALL count, in any spelling of YAML. It SHALL count also when the front matter cannot be read, or is no longer recognised as front matter. Rows that an older release made of a page whose stored front matter holds the mark SHALL be derived again before those of other pages.
 
 #### Scenario: A person damages the page by hand
 
@@ -161,7 +166,7 @@ A keep-secret save from a client that names itself as ChatGPT SHALL be refused b
 #### Scenario: Codex on the list for OpenAI's directory
 
 - **WHEN** Codex on Evermatter Cloud sends the option, or corrects a marked page
-- **THEN** the call is refused, nothing of it is kept, and no reply names the option
+- **THEN** the call is refused, nothing of it is kept, and no reply offers the option
 
 ## MODIFIED Requirements
 

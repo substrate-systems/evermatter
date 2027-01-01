@@ -82,16 +82,19 @@ def refuse_mark_in_evidence(stream: BinaryIO) -> str | None:
         return f"its front matter does not end within {limit // 2**20} MiB. Shorten it"
     if not holds_mark(vault.parse_frontmatter(text)[0]):
         return None
-    return (f"the text starts with front matter that sets `{FIELD}`, which only save_source with options.keep_secret "
-            "may set. Remove that line")
+    return f"the text sets `{FIELD}`, which only save_source with options.keep_secret may set. Remove that line"
 
 
 #: A line that sets the mark, in any spelling that YAML takes, behind any indent, quote or stray character.
 _SETS_MARK = re.compile(  # nosemgrep: ep-word-regex -- YAML's own spellings of a true value for one fixed field
     rf"^[^\w\n]*{FIELD}[\"']?\s*:\s*(?:!!bool\s+)?[\"']?(?:true|yes|on)\b", re.IGNORECASE | re.MULTILINE,
 )
-#: The line that `mark_line` writes. No other text holds one, so it counts wherever the page has it.
+#: The line that `mark_line` writes. A text can quote one, so it counts only where the page's writer puts no text.
 _OWN_LINE = re.compile(rf"{FIELD}[\"']?\s*:\s*[\"']?true\b[\"']?\s*#\s*[0-9a-f]{{32}}\b", re.IGNORECASE)
+
+
+#: The first heading that follows an empty line. The writer puts the title there, and each captured text below it.
+_TITLE = re.compile(r"(?:\A|\n)[ \t\r]*\n#{1,6}[ \t]")
 
 
 def holds_mark(frontmatter: object) -> bool:
@@ -105,13 +108,25 @@ def with_mark(frontmatter: Any, front: str | None, text: str) -> Any:
     One typing error must not open the text. `front` is the front matter block, or None when the page shows none: a
     line above the fence, a space behind it or a missing dash is enough for that, and then each line of the page counts.
     Inside the block every line that sets the mark counts, also when YAML reads it as a part of another value or a later
-    line says otherwise. The line that the server wrote counts anywhere. To drop the mark, a person removes the line.
+    line says otherwise. The line that the server wrote counts anywhere in a block that does not read, and between an
+    earlier end of the block and the title. A title or a text that quotes that line marks nothing. To drop the mark, a
+    person removes the line.
     """
     if FIELD not in text or holds_mark(frontmatter):
         return frontmatter
-    if _SETS_MARK.search(text if front is None else front) is None and _OWN_LINE.search(text) is None:
+    if _SETS_MARK.search(text if front is None else front) is None and not _own_line_outside_the_text(front, text):
         return frontmatter
     return {**(frontmatter if isinstance(frontmatter, Mapping) else {}), FIELD: True}
+
+
+def _own_line_outside_the_text(front: str | None, text: str) -> bool:
+    if front is None:
+        return _OWN_LINE.search(text) is not None
+    if _OWN_LINE.search(front) is not None and not readable_block(front):
+        return True
+    rest = text[text.find(front) + len(front):]
+    title = _TITLE.search(rest)
+    return _OWN_LINE.search(rest[: title.start()] if title else rest) is not None
 
 
 def marked(rel_path: str | Path, frontmatter: object) -> bool:
