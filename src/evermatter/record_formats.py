@@ -3029,8 +3029,6 @@ def _late_link_projection_safe(
     columns: list[str] | None,
     sort_by: str | None,
     date_column: str | None,
-    date_from: str | None,
-    date_to: str | None,
     aggregate: str | None,
     expand_children: bool,
     expand_child: str | None,
@@ -3073,9 +3071,8 @@ def _late_link_projection_safe(
     roots: set[str] = set()
     if sort_by:
         roots.add(sort_by.split(".", 1)[0])
-    effective_date_column = date_column or (DEFAULT_DATE_COLUMN if (date_from or date_to) else None)
-    if effective_date_column:
-        roots.add(effective_date_column.split(".", 1)[0])
+    if date_column:  # the caller has already settled the field that its date bounds read
+        roots.add(date_column.split(".", 1)[0])
     return not any(name in fields and fields[name].type in ("link", "array") for name in roots)
 
 
@@ -3410,8 +3407,6 @@ def query_collection(
         columns=columns,
         sort_by=sort_by,
         date_column=date_column,
-        date_from=date_from,
-        date_to=date_to,
         aggregate=aggregate,
         expand_children=expand_children,
         expand_child=expand_child,
