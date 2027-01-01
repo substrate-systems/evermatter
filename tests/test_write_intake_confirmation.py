@@ -28,7 +28,14 @@ from test_write_intake_settle import (
 )
 from test_write_no_loss import _command
 
-from evermatter import write_intake, write_intake_access, write_intake_settle, write_intake_sweep
+from evermatter import (
+    save_check,
+    save_findings_review,
+    write_intake,
+    write_intake_access,
+    write_intake_settle,
+    write_intake_sweep,
+)
 from evermatter.cli_ops import OpError
 
 BASE_URL = "https://memory.example"
@@ -332,3 +339,17 @@ def test_the_owner_closes_a_wrong_save_at_the_page_after_seeing_what_was_asked(v
     completed = browser.post(CONFIRM_PATH, data=form.fields)
     assert completed.status_code == 200 and "Closed." in completed.text and _open_classes(vault) == []
     assert browser.post(CONFIRM_PATH, data=form.fields).status_code >= 400
+
+
+@pytest.mark.parametrize("command", ["edit_note", "create_note"])
+def test_the_page_says_that_this_kind_of_save_stays_in_the_older_way(vault, browser, command):
+    """Catches a page that calls everything put right, although the command that made the wrong save stays off."""
+    _token, ref = _wrong_save(vault)
+    save_check._write(vault, save_check._read(vault) | {"withdrawn": {command: "2026-02-03T10:00:00Z"}})
+    preview = _preview(browser, _begin(browser, _prepare(vault, ref, "dismiss", why="The page is right now.")))
+    form = _Form()
+    form.feed(preview.text)
+    completed = browser.post(CONFIRM_PATH, data=form.fields)
+    assert completed.status_code == 200 and _open_classes(vault) == []
+    for told in (preview.text, completed.text):
+        assert (save_findings_review.KIND_STAYS in told) is (command == "edit_note")

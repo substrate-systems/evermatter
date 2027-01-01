@@ -1470,7 +1470,7 @@ The status SHALL keep every finding until the owner closes it, and it SHALL coun
 
 #### Scenario: The person closes a finding in a chat app
 
-- **GIVEN** a wrong save that the person has put right
+- **GIVEN** a service with a public address, a vault without a rule that withholds pages, and a wrong save that the person has put right
 - **WHEN** the assistant dismisses its reference, and the person confirms at the link
 - **THEN** the finding is closed at the confirmation and not before, and the kept text is gone
 
@@ -1482,27 +1482,96 @@ The status SHALL keep every finding until the owner closes it, and it SHALL coun
 
 #### Scenario: The checks never end and the person has only a chat app
 
-- **GIVEN** a machine on which Python makes the saves because no check comes to its end
+- **GIVEN** a vault without a rule that withholds pages, on a machine where Python makes the saves because no check comes to its end
 - **WHEN** the person confirms the closing of the save that the notice names
 - **THEN** the page has said that the save goes without a check, and the core makes the next save
 
-### Requirement: Only the owner with full access learns of a finding
+### Requirement: The closing says that the kind of save stays in the older way
 
-A caller other than the owner with full access, and one from whom a page of the finding is withheld, SHALL get the answer for a reference that names nothing, when it reads or dismisses the reference of a finding.
+The closing of a finding SHALL NOT switch the command of its save on again. While that command is off after the finding, the page SHALL say before the confirmation that this kind of save stays in the older way until the owner switches it on again on the machine. The reply that confirms the closing SHALL say it too, unless it has to say that a later finding stays open or that the kept text could not be removed.
+
+#### Scenario: The command is off when the finding is closed
+
+- **GIVEN** a wrong save whose command was withdrawn for it
+- **WHEN** the owner opens the page and confirms
+- **THEN** the page and the reply say that this kind of save stays in the older way, and the command is still off
+
+### Requirement: Only the owner with full access reads or closes a finding
+
+A caller other than the owner with full access SHALL get the answer for a reference that names nothing, when it reads or dismisses the reference of a finding. So SHALL an owner from whom a rule withholds a page or a collection that the save wrote, that the finding names, or that the request names as its target.
 
 #### Scenario: A caller with limited access asks for a finding
 
 - **WHEN** a login under a restriction, or an owner from whom the page is withheld, reads or dismisses the reference of a wrong save
 - **THEN** the answer is the one for a reference that names nothing
 
+#### Scenario: The finding names no page
+
+- **GIVEN** a save of a page in a closed folder, whose check failed or ran out
+- **WHEN** the owner reads or dismisses its reference
+- **THEN** the answer is the one for a reference that names nothing, and no word of the request is said
+
+### Requirement: A signed login closes a finding only in a vault without a rule
+
+A signed login SHALL count as a caller without full access in every vault with an excluded folder, an erased page or a rule of the access policy, also for a finding on an open page. The command on the machine of the service SHALL close the finding there.
+
+#### Scenario: Another folder is closed
+
+- **GIVEN** a rule that closes one folder, and a wrong save of a page in an open one
+- **WHEN** the owner reads or dismisses its reference in a chat app that signed in
+- **THEN** the answer is the one for a reference that names nothing, and the command on the machine closes the finding
+
+### Requirement: A rule judges the page of a wrong save, and not what lies at its old path
+
+A rule withholds a page of a wrong save when it closes the place where the page lies now, or the place that the save names. Where the page lies now SHALL go by the page itself, and not by what lies at its old path. Under a rule that withholds pages, a save whose pages cannot be told, or of which nothing says where they are now, SHALL answer as one that is withheld. The page behind a link SHALL then answer as for a link that names nothing.
+
+#### Scenario: The page left the closed folder
+
+- **GIVEN** a rule that closes the folder in which the save wrote the page, and the page now in an open folder
+- **WHEN** the owner reads or dismisses its reference
+- **THEN** the answer is the one for a reference that names nothing, because the request names the closed place
+
+#### Scenario: Another page lies where the page of the save was
+
+- **GIVEN** a rule that closes a folder, a wrong save of a page that has moved to that folder since, was deleted or was erased, and a new page at its old path
+- **WHEN** the owner reads or dismisses its reference, or opens a link that was made before
+- **THEN** nothing of the first page is said, neither its text nor its name
+
+#### Scenario: The page has a new name in an open folder
+
+- **GIVEN** a rule that closes another folder, and a wrong save of a page that was renamed since
+- **WHEN** the owner reads and dismisses its reference
+- **THEN** both work, and the page has its present name in them
+
+### Requirement: The notice of a wrong save names no page of it that a rule withholds
+
+Where a rule withholds a page or a collection of a wrong save from the caller, or its pages cannot be told under such a rule, a notice in another reply SHALL name no page and quote no request of that save. It SHALL say that Evermatter cannot vouch for a save, and name the command that shows it on the machine of the service. Without such a rule the notice SHALL compare nothing. A name that stands only inside the text of a request is not compared.
+
+#### Scenario: A reply comes while a wrong save is in a closed folder
+
+- **GIVEN** a finding on a page in a folder that is closed to the owner's assistant
+- **WHEN** the assistant gets another reply
+- **THEN** its notice counts the save and names `evermatter status`, and it has neither the page nor the request
+
+### Requirement: Nobody is sent to another page than the one that the save wrote
+
+The notice of a wrong save and the reading of it SHALL name a renamed page by its present name, and say which name the request has for it. Where nothing says where the page of the save is now, or it lies in the bin, both SHALL say to change nothing at its old path, and SHALL suggest no correction and no revert of what lies there.
+
+#### Scenario: A new page lies where a deleted one was
+
+- **GIVEN** a wrong save of a page that was deleted since, and a new page at its path
+- **WHEN** a reply tells of the finding
+- **THEN** it says to change nothing at that path, and it does not name the action `revert`
+
 ### Requirement: The way through the assistant is named first
 
-The notice and the status SHALL name the way through the assistant before the command line. Where no confirmation page exists, the notice SHALL name the command line alone for the closing.
+The notice and the status SHALL name the way through the assistant before the command line. Where the service has no public address, both SHALL name the command line for the closing and promise no link, and `dismiss` SHALL return that command.
 
 #### Scenario: The installation has no confirmation page
 
-- **WHEN** a reply tells of a finding on an installation where nobody can confirm at a link
-- **THEN** it names the command that closes the finding, and promises no link
+- **GIVEN** a service of a person without a public address
+- **WHEN** a reply or the status tells of a finding, and the assistant dismisses its reference
+- **THEN** each of them names the command that closes the finding, and none promises or gives a link
 
 ### Requirement: The audit judges a save's text
 

@@ -328,8 +328,9 @@ def main(argv: list[str]) -> int:
         "follows from its next save on, without a restart. `evermatter status` shows who made the saves, and names each save that "
         "its check found wrong: `evermatter save-core request SAVE` prints what that save was asked for and the earlier text of its "
         "pages, and `evermatter save-core seen SAVE` closes what stands against it now and drops the text that was kept for it. "
-        "It also lets a save go whose checks never end and so keep the save core from saving. An assistant does both with the "
-        "reference of the save, and the owner then confirms the closing at a link.")
+        "It also lets a save go whose checks never end and so keep the save core from saving. An assistant shows the "
+        "same with the reference of the save. It also prepares the closing where the service has a public address "
+        "(EVERMATTER_BASE_URL), and the owner then confirms that at a link.")
     parser.add_argument("value", choices=("on", "off"))
     parser.add_argument("command", nargs="*", help=f"{', '.join(commands())}; without one, `off` means every command")
     args = parser.parse_args(argv)

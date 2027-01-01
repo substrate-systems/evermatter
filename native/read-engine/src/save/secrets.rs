@@ -166,31 +166,74 @@ fn any_case(c: char) -> char {
 
 fn is_in(shape: &[Part], text: &str) -> bool {
     let text: Vec<char> = text.chars().collect();
-    (0..text.len()).any(|at| matches(shape, &text, at))
+    // Few texts hold the first word of a regex, so the table below is made for those alone.
+    if !(0..text.len()).any(|at| begins(shape, &text, at)) {
+        return false;
+    }
+    // Whether the parts from here to the end match from each place, read from the last part to the first. So the time
+    // follows the length of the text, however many places a match could begin at.
+    let mut rest = vec![true; text.len() + 1];
+    for part in shape.iter().rev() {
+        rest = matched(part, &text, &rest);
+    }
+    rest.contains(&true)
 }
 
-/// Whether the parts match one after the other from `at`.
-fn matches(shape: &[Part], text: &[char], at: usize) -> bool {
-    let Some((part, rest)) = shape.split_first() else {
-        return true;
-    };
-    let from = |word: &str, read: fn(char) -> char| {
-        let mut held = text[at..].iter().map(|c| read(*c));
-        word.chars().all(|c| held.next() == Some(c)) && matches(rest, text, at + word.chars().count())
-    };
-    match part {
-        Edge => {
-            let is_word = |c: Option<&char>| c.is_some_and(|c| is_alnum(*c) || *c == '_');
-            is_word(at.checked_sub(1).and_then(|before| text.get(before))) != is_word(text.get(at))
-                && matches(rest, text, at)
-        }
-        One(words) => words.iter().any(|word| from(word, |c| c)),
-        AnyCase(words) => words.iter().any(|word| from(word, any_case)),
-        Run(is, least, most) => {
-            let held = text[at..].iter().take(*most).take_while(|c| is(**c)).count();
-            (*least..=held).rev().any(|length| matches(rest, text, at + length))
+/// Whether the parts up to the first word match from `at`.
+fn begins(shape: &[Part], text: &[char], at: usize) -> bool {
+    for part in shape {
+        match part {
+            Edge if !is_edge(text, at) => return false,
+            Edge => {}
+            One(words) => return words.iter().any(|word| after(word, text, at, |c| c).is_some()),
+            AnyCase(words) => return words.iter().any(|word| after(word, text, at, any_case).is_some()),
+            Run(..) => return true,
         }
     }
+    true
+}
+
+/// From each place, whether `part` matches there and is followed by a place that `rest` holds.
+fn matched(part: &Part, text: &[char], rest: &[bool]) -> Vec<bool> {
+    let word = |words: &[&str], read: fn(char) -> char| {
+        (0..rest.len()).map(|at| words.iter().any(|word| after(word, text, at, read).is_some_and(|end| rest[end]))).collect()
+    };
+    match part {
+        Edge => (0..rest.len()).map(|at| rest[at] && is_edge(text, at)).collect(),
+        One(words) => word(words, |c| c),
+        AnyCase(words) => word(words, any_case),
+        Run(is, least, most) => {
+            // The nearest place of `rest` from each place on, and the end of the run that each place is in.
+            let mut nearest = vec![MANY; rest.len()];
+            let mut next = MANY;
+            for at in (0..rest.len()).rev() {
+                next = if rest[at] { at } else { next };
+                nearest[at] = next;
+            }
+            let mut held = vec![false; rest.len()];
+            let mut end = text.len();
+            for at in (0..rest.len()).rev() {
+                if at < text.len() && !is(text[at]) {
+                    end = at;
+                }
+                let first = at + least;
+                held[at] = first <= end && nearest[first] <= end.min(at.saturating_add(*most));
+            }
+            held
+        }
+    }
+}
+
+/// The place after `word` when the text has it at `at`.
+fn after(word: &str, text: &[char], at: usize, read: fn(char) -> char) -> Option<usize> {
+    let mut held = text[at..].iter().map(|c| read(*c));
+    word.chars().all(|c| held.next() == Some(c)).then(|| at + word.chars().count())
+}
+
+/// Whether one of the two sides of `at` is a letter of a word and the other is not.
+fn is_edge(text: &[char], at: usize) -> bool {
+    let is_word = |c: Option<&char>| c.is_some_and(|c| is_alnum(*c) || *c == '_');
+    is_word(at.checked_sub(1).and_then(|before| text.get(before))) != is_word(text.get(at))
 }
 
 #[cfg(test)]
@@ -204,6 +247,14 @@ mod tests {
 
     /// The file of Python's list and the texts.
     const TEXTS: &str = "EVERMATTER_SECRET_TEXTS";
+
+    #[test]
+    fn the_time_follows_the_length_of_a_text_that_begins_a_form_at_many_places() {
+        for word in ["-eyJ", " bearer", " token", " sk-", "eyJa."] {
+            let text = word.repeat(200_000);
+            assert!(SHAPES.iter().all(|(_, shape)| !is_in(shape, &text)), "{word}");
+        }
+    }
 
     #[test]
     #[ignore = "native/test_secret_forms.py gives the texts and runs it"]
