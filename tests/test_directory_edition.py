@@ -83,8 +83,12 @@ def test_no_skill_says_that_a_send_without_a_destination_saves_on_arrival() -> N
         text = (ROOT / f"src/evermatter/_scaffold/_Schema/workflow-skills/evermatter-{name}/SKILL.md").read_text(
             encoding="utf-8")
         assert "`upload={}`" in text and "upload_files" not in text and "on arrival" not in text
+        # An agent that only reads "no handle, so send a link" hands its own file back to the person.
+        assert "`upload={path}` for a file on a disk that you reach" in text and "that only the user has" in text
     assert "with an empty `upload`" in flat("references/tools.md")
     assert "upload={})` and give the user its `page` link" in flat("SKILL.md")
+    core = " ".join((ROOT / "src/evermatter/_scaffold/_Schema/SKILL.md").read_text(encoding="utf-8").split())
+    assert "upload={path})` for a file on a disk you reach, and send it. Only for a file the user alone has, use `upload={}`" in core
 
 
 def planted(package: Path, name: str, content: str | bytes) -> Path:

@@ -287,8 +287,8 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
          "this skill still govern\nhow to write."),
         (r"A skill is followed without an approval step, so write, change, move or delete one only when",
          "Write, change, move or delete an owner skill only when"),
-        (r"With no file handle, call\n`save_evidence\(scope=\.\.\., category=\.\.\., upload=\{\}\)` and give the user its "
-         r"`page` link\.",
+        (r"With no file handle, call\n`save_evidence\(scope=\.\.\., category=\.\.\., upload=\{path\}\)` for a file on a "
+         r"disk you reach, and send\nit\. Only for a file the user alone has, use `upload=\{\}` and give them its `page` link\.",
          "With no file handle, call\n`save_evidence(scope=..., category=..., upload={})` and give the user its `page` "
          "link. Where the reply has\nnone, [upload block](references/upload-block.md) says how the file is kept."),
         (r"`save_evidence`, `upload_files`, `cancel_uploads`, `download_files`,",
@@ -419,7 +419,8 @@ _WORKFLOW_REWRITES = (
 _SINGLE_REWRITES = {
     "evermatter-media": (
         (r"If `read_instructions` says this client's tool list", "If a server reply says this client's tool list"),
-        (r"With no file handle, use `upload=\{path\}` or `upload=\{\}` in place of `files` \(\[tools\]\([^)]*\)\)\.",
+        (r"With no file handle, use `upload=\{path\}` for a file on a disk that you reach, or `upload=\{\}` for one that only the "
+         r"user has, in place of `files` \(\[tools\]\([^)]*\)\)\.",
          "With no file handle, follow [the upload-block reference](../evermatter/references/upload-block.md)."),
         (r"at a terminal \(`evermatter voice-prints on`\)\.", "on the machine that runs Evermatter."),
         (r"Once it is on and this release stores prints \(the answer of that command says so\), a voice",
@@ -434,12 +435,13 @@ _SINGLE_REWRITES = {
     "evermatter-capture": (
         (r"For a goal you offer as a profile line, follow the timing in the profiles block before saving automatically\.",
          _GOAL_TIMING),
-        (r"in the turn it arrives, with `upload=\{path\}` or `upload=\{\}` in place of `files` when you hold no file handle "
-         r"\(\[tools\]\([^)]*\)\), and put",
+        (r"in the turn it arrives, or with no file handle `upload=\{path\}` for a file on a disk that you reach and "
+         r"`upload=\{\}` for one that only the user has \(\[tools\]\([^)]*\)\), and put",
          "in the turn it arrives, or [the route for a file with no handle](../evermatter/references/upload-block.md), and put"),
     ),
     "evermatter-ingest": (
-        (r"With no file handle, use `upload=\{path\}` or `upload=\{\}` on the same save \(\[tools\]\([^)]*\)\)\. Never "
+        (r"With no file handle, use `upload=\{path\}` for a file on a disk that you reach, or `upload=\{\}` for one that only the "
+         r"user has, on the same save \(\[tools\]\([^)]*\)\)\. Never "
          r"retype a file\.",
          "With no file handle, follow [the upload-block reference](../evermatter/references/upload-block.md). Never shorten "
          "or reword a file's text."),

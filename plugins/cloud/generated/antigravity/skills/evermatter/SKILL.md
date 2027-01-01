@@ -12,10 +12,11 @@ MCP calls use the typed tools shown by discovery; each takes its own fields.
 `inspect_memory` (reads) and `manage_memory` (writes) take `operation`, named
 `<area>.<action>`, and `arguments`. Call `read_instructions(topic=<tool or operation>)`
 for the arguments and one example. REST and CLI calls keep their grouped command
-selectors. Keep file attachments in the top-level `files` field. Keep a proof file the user
+selectors. Attachments go in the top-level `files` field. Keep a proof file the user
 shares (a label, receipt, invoice or warranty) as Evidence in the turn it arrives: the file
 itself, never only a transcription. With no file handle, call
-`save_evidence(scope=..., category=..., upload={})` and give the user its `page` link.
+`save_evidence(scope=..., category=..., upload={path})` for a file on a disk you reach, and send
+it. Only for a file the user alone has, use `upload={}` and give them its `page` link.
 
 Evermatter is the connector/MCP; the managed root is the governed layer of a
 markdown vault (Obsidian optional). Paths in this skill and its references are relative
@@ -57,7 +58,6 @@ Load only the tools needed for the current intent. With deferred discovery,
 Claude Code can use `ToolSearch("select:search_memory")` for a lookup, then discover
 `read_page` after selecting a hit. Other harnesses use their own tool discovery
 or directly call already exposed tools; `select:` is not a portable requirement.
-Do not preload the mutation/media catalogue for recall.
 
 Use `read_instructions(profile="session", skill_contract=<metadata.skill_contract>)` once
 when this session lacks the current `engagement` (including `envelope`) or active
@@ -78,7 +78,7 @@ the canonical MCP discovery fingerprint describes a different, full surface.
 Name the row that matches the current intent and read that row's procedure **before doing the
 corresponding work**, once per session unless it changes. When no row fits, answer without the table. For large reference manuals, read the relevant
 operation or page-type section, not the entire catalogue. Paths are relative to this skill package: use the
-harness's filesystem or bundled-resource reader. Do not bulk-load references.
+harness's filesystem or bundled-resource reader.
 If a required reference cannot be read, obtain the portable contract through
 `read_instructions`; do not improvise a mutation whose rules remain unavailable.
 

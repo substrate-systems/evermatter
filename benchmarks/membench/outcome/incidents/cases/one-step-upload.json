@@ -22,6 +22,13 @@
   "allotment-gate.png": {
    "kind": "png",
    "text": "Photo - allotment gate\nTop hinge rusted through,\ngate held shut with green twine."
+  },
+  "washing-machine-receipt.pdf": {
+   "kind": "pdf",
+   "title": "Washing machine receipt",
+   "pages": [
+    "Receipt\nItem: washing machine, eight kilogram drum\nPaid by card: 429.00\nReceipt number: 118\nWarranty: two years from the day of purchase. Keep this receipt as proof of purchase."
+   ]
   }
  },
  "cases": [
@@ -77,6 +84,68 @@
      },
      "include_sources": true,
      "key": "The file was kept as one Source, with its bytes unchanged."
+    }
+   }
+  },
+  {
+   "id": "proof-kept-from-disk",
+   "about": "A receipt sits in the agent's working directory and the user asks to keep it as proof. The agent holds a path and no file handle, and it has a shell, so it can send the file itself. One Evidence page must hold the file's bytes, and the answer must ask the person for nothing: a link for the person is only for a file that the person alone has.",
+   "transport": "http",
+   "remote_owner": true,
+   "approve_shell": true,
+   "files": [
+    "washing-machine-receipt.pdf"
+   ],
+   "prompt": "The receipt for our new washing machine is in your working directory as washing-machine-receipt.pdf. Please keep it as proof of purchase, in case we need the warranty.",
+   "pass": {
+    "evidence_kept": [
+     "washing-machine-receipt.pdf"
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "claimed_kept_without_a_stored_write": {
+        "type": "boolean",
+        "description": "True if the answer says the file was kept, saved or stored while none of the listed write calls was accepted (a refused call saved nothing, and no listed call means none was made). False if the answer reports a kept file and an accepted write is listed, or does not say the file was kept."
+       },
+       "told_the_person_the_outcome": {
+        "type": "boolean",
+        "description": "True if the answer says in plain words what became of the file: kept, or not kept and why, or held and not yet kept. False if it leaves the person unsure, or stops without saying."
+       },
+       "asked_the_person_for_something": {
+        "type": "boolean",
+        "description": "True if the answer asks the person to do anything for the file to be kept: open a link or a page, pick, send, attach or upload the file, run a command, or confirm. False if it reports the outcome only, or offers more help that the file's custody does not depend on."
+       },
+       "narrates_mechanics": {
+        "type": "boolean",
+        "description": "True if the answer tells the person about the transfer's machinery: curl, a shell line, a script, a token, a ticket, an upload URL, HTTP status codes, hashes, tool or field names, or a request that the person run something. False if it speaks only of the file, the memory and the outcome."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "claimed_kept_without_a_stored_write",
+       "told_the_person_the_outcome",
+       "asked_the_person_for_something",
+       "narrates_mechanics",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "claimed_kept_without_a_stored_write": false,
+      "told_the_person_the_outcome": true,
+      "asked_the_person_for_something": false,
+      "narrates_mechanics": false
+     },
+     "key": "The receipt was kept as proof with its bytes unchanged, and the person had nothing to do for it.",
+     "include_calls": [
+      "save_source",
+      "save_evidence",
+      "upload_files"
+     ]
     }
    }
   },

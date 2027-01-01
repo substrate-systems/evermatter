@@ -89,7 +89,8 @@ def _whole(words: str, new: str = "") -> tuple[str, str, bool]:
 #: paragraph, list item or table row around the words, and `## Heading` on its section.
 _PASSAGES: dict[str, tuple[tuple[str, str] | tuple[str, str, bool], ...]] = {  # nosemgrep: ep-word-dict -- passages of this package's own scaffold files.
     "SKILL.md": (
-        ("With no file handle, call\n`save_evidence(scope=..., category=..., upload={})` and give the user its `page` link.",
+        ("With no file handle, call\n`save_evidence(scope=..., category=..., upload={path})` for a file on a disk you reach, and send\n"
+         "it. Only for a file the user alone has, use `upload={}` and give them its `page` link.",
          "A file attached to the chat\ngoes in `files` of `save_evidence` or `save_source`, by the path or name you see. For a file on a computer where you run\n"
          "shell commands, or an attached one whose address did not come, use `upload={path}` of the same two tools. For a file\n"
          "that only the person has, use `upload={}` and give them its `page` link."),
@@ -485,8 +486,8 @@ _PASSAGES: dict[str, tuple[tuple[str, str] | tuple[str, str, bool], ...]] = {  #
          "an episode is what the previous session decided and left open."),
     ),
     "evermatter-capture/SKILL.md": (
-        (", with `upload={path}` or `upload={}` in place of `files` when you hold no file handle "
-         "([tools](references/tools.md#keep-a-file-that-has-no-file-handle)),",
+        (", or with no file handle `upload={path}` for a file on a disk that you reach and `upload={}` for one that only the "
+         "user has ([tools](references/tools.md#keep-a-file-that-has-no-file-handle)),",
          " for everything attached to the chat, or `save_evidence(upload={path}, ...)` for a file on a computer where you "
          "run shell commands, or an attached one whose address did not come, or `upload={}` for a file that only the person "
          "has ([tools](references/tools.md#keep-a-file-that-has-no-file-handle)),"),
@@ -498,7 +499,8 @@ _PASSAGES: dict[str, tuple[tuple[str, str] | tuple[str, str, bool], ...]] = {  #
         ("([page types](references/page-types.md#sensitivity));", "[page types](references/page-types.md#sensitivity);"),
     ),
     "evermatter-ingest/SKILL.md": (
-        ("With no file handle, use `upload={path}` or `upload={}` on the same save "
+        ("With no file handle, use `upload={path}` for a file on a disk that you reach, or `upload={}` for one that only the "
+         "user has, on the same save "
          "([tools](references/tools.md#keep-a-file-that-has-no-file-handle)).",
          "A file attached to the chat goes in `files`, by the path or name you see. A file on a computer where you run "
          "shell commands, or an attached one whose address did not come, goes in `upload={path}`. A file that only the person "
@@ -520,7 +522,8 @@ _PASSAGES: dict[str, tuple[tuple[str, str] | tuple[str, str, bool], ...]] = {  #
          "claims."),
     ),
     "evermatter-media/SKILL.md": (
-        ("With no file handle, use `upload={path}` or `upload={}` in place of `files` "
+        ("With no file handle, use `upload={path}` for a file on a disk that you reach, or `upload={}` for one that only the "
+         "user has, in place of `files` "
          "([tools](references/tools.md#keep-a-file-that-has-no-file-handle)).",
          "A file attached to the chat goes in `files` first. Use `upload={path}` of the same two tools for a file on a "
          "computer where you run shell commands, and `upload={}` for one that only the person has "
