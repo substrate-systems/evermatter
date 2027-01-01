@@ -176,6 +176,18 @@ IMAGE=$(kubectl -n "$SCRATCH" get job "$RESTORE_JOB" -o jsonpath='{.spec.templat
 [[ "$IMAGE" =~ @sha256:[a-f0-9]{64}$ ]] || exit 1
 ```
 
+The backup may be older than an item that the owner removed for good. Get `cases.json` as
+[Before an older copy opens](cloud-item-removal.md#before-an-older-copy-opens) says, then run this check.
+Stop when it refuses: delete the scratch namespace and choose a later backup.
+
+```bash
+COPY_TIME=$(kubectl -n "$SCRATCH" logs "job/$RESTORE_JOB" --limit-bytes=65536 \
+  | "$CELLCTL_PYTHON" -I infra/scripts/cloud_vault_digest.py cutoff \
+  | "$CELLCTL_PYTHON" -I -c 'import datetime as d, sys; print(d.datetime.fromtimestamp(int(sys.stdin.read()) // 10**9, d.UTC).isoformat())')
+"$CELLCTL_PYTHON" -I infra/scripts/cloud_removal_cases.py check --cell "$CELL_ID" --copy-time "$COPY_TIME" \
+  --exported cases.json --exported-not-brought-back || exit 1
+```
+
 A failed Job is not an export. Inspect status/events without dumping the
 Secret, volume or full Job environment. Do not start the archive Pod before
 the restore completes.

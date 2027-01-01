@@ -12,6 +12,8 @@ Run the `kubectl` steps as the node's admin kubeconfig, set up as the [import ru
 
 Relocation restores each cell on the lost agent from its last hourly backup onto other capacity. It loses the writes since that backup, at most an hour's. Never start it for a node that is only unreachable: a cell still running there would keep writing to a volume nobody reads again. To take cells off a healthy node, move them instead ([move a cell](cloud-dedicated-host.md#move-a-cell-to-a-new-claim)): a move backs the cell up when it stops, so it loses no write.
 
+cellctl restores the backup that the cell's row names. When the control database was itself restored from a backup, that row can name a backup from before an item was removed for good. Then check each cell first, as [Before an older copy opens](cloud-item-removal.md#before-an-older-copy-opens) says, and start no relocation of a cell whose check refuses.
+
 1. Make sure replacement capacity exists: a surviving agent with free slots, or a new or recovery agent that has joined. It must run the cluster's CPU architecture ([one cluster, one architecture](#change-the-cpu-architecture)).
 2. Confirm the agent stopped, by the rule node removal uses: the host is reachable and shows no container process, no pod or CSI mount and no open storage mapping, or you have confirmed the server is destroyed.
 3. Tell the cluster, with Kubernetes' own out-of-service taint. cellctl acts on it only while the node is not Ready:
@@ -116,6 +118,8 @@ Then reconcile the volumes, below.
 etcd snapshots are taken every 30 minutes. A restore loses the cluster objects of every volume created or relocated since, while the volumes themselves, and the only copy of those writes, are still on the agents' disks. Nothing here may delete a TopoLVM `LogicalVolume` object: on a node whose TopoLVM plugin runs, that destroys the volume, even with its finalizer removed.
 
 First, as soon as the API answers, re-issue the routine reader, as in [cloud-operator-access.md](cloud-operator-access.md#issue-the-routine-reader), and replace the stored credential. The snapshot holds the reader's token Secret as it was then, so a token revoked after the snapshot works again until you do.
+
+An item that an owner removed for good stays removed only while the cell runs on its newer volume. For each cell with a case in the record of the removals, compare the claim's volume with the row's `volume_id` before you resume cellctl. Never bind such a cell to an older volume ([Before an older copy opens](cloud-item-removal.md#before-an-older-copy-opens)).
 
 1. Check that cellctl is paused, so it neither recreates claims nor records volumes while you work:
 
