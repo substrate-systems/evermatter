@@ -824,3 +824,44 @@ def test_a_restricted_caller_is_refused_once_after_a_save_that_moves_an_anchor(
         working_set_runtime.stop_builds(vault)
         working_set_runtime.join_builds(vault)
         working_set_runtime.reset_caches_for_tests()
+
+
+def test_a_project_without_pages_opens_by_the_ref_that_the_map_lists(vault: Path) -> None:
+    """A starter project's label was listed like a page, and its `ref` then named nothing."""
+    _world(vault, with_w=False)
+    _write(
+        vault, f"{KB}/_Schema/project-keys.yaml",
+        "projects:\n"
+        "  harbour-ops: {folder: Harbour Ops, category: domain, domain: harbour}\n"
+        "  sail-loft: {folder: Sail Loft, category: domain, domain: harbour}\n",
+    )
+    _cold()
+    _built(vault)
+    listed = {
+        item["ref"]: item for page in _pages(vault, cv.MAP_REF) for item in page["items"]
+        if item["ref"].startswith("project:")
+    }
+    assert listed.keys() == {"project:harbour-ops", "project:sail-loft"}
+
+    for ref, item in listed.items():
+        opened = _ask(vault, ref)
+        assert opened["state"] == "ready" and opened["ref"] == item["profile"], ref
+        assert opened["items"] == _ask(vault, item["profile"])["items"], ref
+    assert _ask(vault, "project:sail-loft")["items"] == []
+    with pytest.raises(ValueError, match="^NOT_FOUND"):
+        _ask(vault, "project:no-such-key")
+
+
+def test_a_project_ref_tells_a_caller_without_the_registry_nothing(vault: Path) -> None:
+    _world(vault, with_w=False)
+    _withhold(vault, f"{KB}/_Schema/project-keys.yaml", ceiling=0)
+    _cold()
+    _built(vault)
+    assert _ask(vault, "project:harbour-ops")["state"] == "ready"  # the control: the owner opens it
+
+    refusals = []
+    for ref in ("project:harbour-ops", "project:no-such-key"):
+        with pytest.raises(ValueError, match="^NOT_FOUND") as refused:
+            _ask(vault, ref, _external())
+        refusals.append(str(refused.value))
+    assert refusals[0] == refusals[1]

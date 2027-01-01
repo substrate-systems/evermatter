@@ -10830,6 +10830,8 @@ def read_memory_stored(
     relationships_requested = relationship_limit is not None or relationship_after is not None
     if relationships_requested and unit_ref is None:
         raise ValueError("UNIT_REFERENCE_REQUIRED: relationship pagination requires an exact unit reference")
+    if not brief:
+        path = context_views_module.opened_ref(vault_root, path, purpose=purpose)
     if expand_embeds and (unit_ref is not None or frontmatter_only or include_raw or brief
                          or continuation is not None or offset is not None or context_views_module.in_view_namespace(path)):
         raise ValueError("INVALID_EMBED_READ_OPTIONS: expand_embeds requires a page body read")

@@ -252,6 +252,21 @@ def anchor_profile_ref(ref: str) -> str:
     return ANCHOR_PROFILE_PREFIX + quote(ref, safe="")
 
 
+def opened_ref(vault_root: Path, ref: str, *, purpose: str | None = None) -> str:
+    """The profile that a project's `ref` opens, or `ref` itself when it names no project that this caller may see.
+
+    The map and the turn slice list each project that the registry names, and a project has no page, so its
+    `ref` opens its profile, also when no page belongs to it yet. A caller who may not read the registry gets
+    `ref` back for every key, so the answer does not tell which projects exist.
+    """
+    named = ref.strip()
+    if not named.startswith(f"{working_set_index.PROJECT_ANCHOR_KIND}:"):
+        return ref
+    if not CallerView.current(vault_root, purpose=purpose).projects_admitted:
+        return ref
+    return anchor_profile_ref(named) if named in working_set_index.projects_now(vault_root) else ref
+
+
 def topic_profile_ref(key: str) -> str:
     return TOPIC_PROFILE_PREFIX + key
 
