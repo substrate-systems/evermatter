@@ -13,12 +13,11 @@ from __future__ import annotations
 
 import bisect
 import logging
-import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 
-from . import text_scripts
+from . import text_scripts, unicode_forms
 
 log = logging.getLogger(__name__)
 
@@ -126,7 +125,7 @@ def _parts(pieces: list[list], shortest: float) -> list[list]:
 
 def _units(text: str) -> list[str]:
     """The words of a text without case and punctuation; each character of a script without spaces counts as one."""
-    plain = unicodedata.normalize("NFKC", text).casefold()
+    plain = unicode_forms.normalize("NFKC", text).casefold()
     spaced = "".join(
         f" {c} " if text_scripts.is_scriptio_continua(c) else c if c.isalnum() else "" if c in "'\u2019" else " " for c in plain)
     return spaced.split()
