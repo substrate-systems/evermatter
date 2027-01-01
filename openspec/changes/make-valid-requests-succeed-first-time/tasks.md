@@ -9,6 +9,6 @@
 
 ## 3. Inputs that must succeed
 
-- [ ] 3.1 Add one test that runs each label and column input with another case, a hyphen, a plural and one slip, and expects success and the named reading. An input that does not pass yet stands in the test with the change that repairs it.
-- [ ] 3.2 Add to the same test an id, a number and a deletion with one slip, and expect a refusal without a change.
-- [ ] 3.3 Add a test that queries each field that a reply shows.
+- [ ] 3.1 Add one test that queries a column with another case, a hyphen, a plural and one slip, and expects the answer and, for the slip, the name of the column used.
+- [ ] 3.2 Add to the same test a changed letter, a changed digit, two near columns and a withheld column, and expect a refusal that shows no withheld name.
+- [ ] 3.3 Add a test that queries the id of a row under the name that the reply shows.

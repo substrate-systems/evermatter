@@ -4,14 +4,14 @@ A valid request should succeed the first time, for the person and for the agent.
 
 Three gaps let this return after each repair:
 
-- No rule says when an input has one meaning, so each check decides alone.
+- A query refuses a column name that has only one possible meaning, and refuses the id that its own replies show.
 - The tool counter counts a call as a success when it returns a reply. An accepted save whose end is still open, and a reply that reports a failed save, count as success. The count cannot show whether the product improves.
 - No rule says when a kind of failure is closed, so the same cause returns under another message.
 
 ## What Changes
 
-- Define when a label or a column name has exactly one meaning, and what must match exactly.
-- Let a query use each field that the replies of its collection show.
+- Define when a column name in a query has exactly one meaning, and answer with that column.
+- Let a query use the id of a row that the replies of its collection show.
 - Count each tool call by the outcome that its result states, in a new counter without content.
 - Define when a kind of failure closes and when it opens again.
 - Add a short section with the principles to `AGENTS.md`. A reviewer uses it as a checklist.
@@ -19,7 +19,7 @@ Three gaps let this return after each repair:
 ## What Does Not Change
 
 - A save's reply states its outcome as `mutation-terminal-contract` says. Saves with an unknown outcome stay with `settle-unknown-save-outcomes`.
-- Labels of saves, recall limits, date filters and retries keep their own changes. This change holds the rule that they share and repeats none of them.
+- Labels of saves, recall limits, date filters and retries keep their own changes. `save-a-label-in-any-spelling` decides how a label is read, and the same definition of a typing slip holds here.
 - Argument names and SQL text match exactly, as `make-agent-calls-hard-to-misuse` and `governed-sql-queries` say.
 - A privacy class is never read from a near spelling here. `sensitivity-classification` decides what an unknown class does.
 

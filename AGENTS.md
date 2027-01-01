@@ -43,15 +43,16 @@ When an agent misuses Evermatter output or tells the user too much, fix Evermatt
 
 ## A valid request succeeds the first time
 
-The contract is the `request-success` specification. A review answers each line; a line that fails is a finding.
+The `request-success` specification holds the contract for query columns, counting and closure. A review answers each question for the diff. "No" is a finding.
 
-- Does a refusal protect or need something? It may protect an unseen change, privacy, a permission, a limit that guards the service, or damaged data. It may need a decision of the person, a fact that only the caller has, or a choice between two meanings. Nothing else stops a request.
-- Does a label ever stop a save? Save, and say which label was used.
-- Is an input with one meaning accepted, and is the reading named? Ids, numbers, titles and deletions match exactly. Never choose a weaker privacy class, a date, a verdict or a person.
-- Does a read return what fits and name the rest, instead of refusing for size?
-- Does the reply say done, not done, accepted or not known, and never done when it is in doubt?
-- Does the repair cover the cause in each tool and field, with a test that fails without it?
-- Was the kind of failure closed on seven days of use without a new case, and not on the merge?
+- Does each new refusal have one of these reasons: it protects an unseen change, privacy, a permission, a limit of the service or damaged data; the person must decide; only the caller knows the missing fact; the input has two meanings; the named thing does not exist or the operation cannot apply to it?
+- Does the diff add no refusal of a save for its label alone?
+- Does the diff add no refusal of a read for its size?
+- Does each new reading of an input have one meaning, never a weaker privacy class, a date, a verdict or a person, with a test for two meanings beside it?
+- Does each new reply to a save say done, not done, accepted or not known, and never done when it is in doubt?
+- Does the repair cover the cause in each tool and field that has it, with a test that fails without the repair?
+
+A merge does not close a kind of failure. Seven days of use without a new case do, and the first new case opens it again.
 
 ## Editing the skill scaffold (hand-authored — keep it generic)
 
