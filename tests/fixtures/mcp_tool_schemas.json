@@ -114,7 +114,7 @@
     }
   },
   "add_plan_item": {
-    "description": "Add to a plan. Dates: window_start/window_end. Date a thing that ends (a voucher) on the day to act by, in due or window_end alone; title: the true last day. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing.",
+    "description": "Add to a plan. Dates: window_start/window_end. Date a thing that ends (a voucher) on the day to act by, in due or window_end alone; title: the true last day. Promised by somebody else: name them in owner. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing.",
     "inputSchema": {
       "properties": {
         "collection": {

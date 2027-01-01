@@ -33,7 +33,7 @@ A dated item adds `window_start` and `window_end` to a list that lacks them. The
 ## Risks
 
 - **An empty list that nobody uses.** It is one small file. Once the store holds the list, the agenda names it among its plans, with no items. The recall map and a search name it too, which also tells the assistant where a plan goes.
-- **Somebody else's promise counts as the owner's.** An assistant that saves what another person promised and names no `owner` puts it among the owner's agreed plans, and nothing asks whose it is. The tool that adds a plan item now asks for the name of whoever promised it, when that is somebody else. Nothing checks it. The person sees it in the agenda and can correct it.
+- **Somebody else's promise counts as the owner's.** An assistant that saves what another person promised and names no `owner` puts it among the owner's agreed plans, and nothing asks whose it is. The tool that adds a plan item, also in the list for OpenAI's apps, now asks for the name of whoever promised it, when that is somebody else. Nothing checks it. The person sees it in the agenda and can correct it.
 - **A second list.** A person who creates another list has two. An add names its list in each case, as today.
 - **A later move to the store.** A new memory of plain files now holds a collection. So a dry run of that move says `blocked` where no writer coordinator is configured, as it does today for each memory with a list.
 - **Code that expects a new memory without collections.** The tests that create a memory show it.

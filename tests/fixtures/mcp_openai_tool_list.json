@@ -2183,7 +2183,7 @@
     },
     "add_plan_item": {
       "title": "Add plan item",
-      "description": "Add a task, goal or commitment to a plan. Dates go in window_start and window_end. For a thing that ends, such as a voucher, window_end is the day to act by, and last_day, also in the title, its last day. With no plan yet, create_plan comes first.",
+      "description": "Add a task, goal or commitment to a plan. Dates go in window_start and window_end. Date a thing that ends, such as a voucher, on the day to act by, in due or window_end alone, with the true last day in the title. Promised by somebody else: name them in owner. With no plan yet, create_plan comes first.",
       "inputSchema": {
         "properties": {
           "collection": {
@@ -2223,7 +2223,7 @@
     },
     "edit_plan_item": {
       "title": "Edit plan item",
-      "description": "Change a plan item or its status. Dates go in window_start and window_end. When a thing that ends is extended, put the new last day in the title and last_day, and window_end as long before it as body says. body replaces all text.",
+      "description": "Change a plan item or its status. Dates go in window_start and window_end. When a thing that ends is extended, put the new last day in the title and the date as long before it as body says. body replaces all text.",
       "inputSchema": {
         "properties": {
           "collection": {
