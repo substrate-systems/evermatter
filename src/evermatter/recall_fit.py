@@ -185,7 +185,18 @@ def fit(
             best, held = candidate, wanted
         if held == work.wants:
             break
-    return best
+    return _with_rest(best, packet, limit) if best is not None else None
+
+
+def _with_rest(fitted: Fitted, packet: Mapping[str, Any], limit: int) -> Fitted:
+    """`fitted` with the call that reads the cut rows of the agenda, where the shortest status lacks it and has room."""
+    block = fitted.reply.get("agenda")
+    if not isinstance(block, Mapping) or "read_all" in block:
+        return fitted
+    if not ((block.get("cut") or {}).get("rows") or "read_all" in packet["agenda"]):
+        return fitted
+    named = {**fitted.reply, "agenda": {**block, "read_all": agenda.read_all()}}
+    return fitted._replace(reply=named) if text_chars(named) <= limit else fitted
 
 
 class _Cutting:
@@ -560,7 +571,8 @@ def _agenda_in(block: Any, form: int) -> dict[str, Any] | None:
 def _agenda_counts(block: Any, rest: bool = True) -> dict[str, Any] | None:
     """The agenda without its rows, or None when it shows none. The rows that leave join its count of cut rows.
 
-    `rest` keeps or adds the call that reads them. The shortest status has none, so that the call takes no reply its room.
+    `rest` keeps or adds the call that reads them. The shortest status
+    has none, and `_with_rest` adds it where the room is left: the call alone must never make a recall refused.
     """
     if not isinstance(block, Mapping):
         return None

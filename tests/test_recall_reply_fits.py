@@ -504,7 +504,22 @@ def test_the_agenda_gives_up_its_rows_only_when_the_turn_would_get_nothing(vault
     assert "today" not in reply["agenda"] and "agenda" in reply["omitted"]
     # The rule against raising agreed follow-ups in a crisis went with their part, so their count goes with it.
     assert "agreed_undated" not in reply["agenda"]["counts"]
-    assert reply["agenda"]["read_all"] == agenda.read_all(), "a cut row can be read with the call that the reply names"
+
+
+def test_a_reply_that_cut_the_agenda_names_the_call_for_the_rest_wherever_it_fits(vault: Path, reply_text) -> None:
+    """Counts alone told the agent of items that it had no way to read. The call never costs a reply its room."""
+    named = 0
+    for size in range(1650, 6001, 150):
+        text = reply_text(_packet(), max_chars=size)
+        reply = json.loads(text)
+        block = reply["agenda"]
+        if "read_all" in block:
+            named += 1
+            assert block["read_all"] == agenda.read_all() and len(text) <= size
+        elif "agenda" in reply.get("omitted", ()):
+            reply["agenda"] = {**block, "read_all": agenda.read_all()}
+            assert recall_fit.text_chars(reply) > size - _line(vault) - 5, size
+    assert named > 1
 
 
 @pytest.mark.parametrize("size", SIZES)

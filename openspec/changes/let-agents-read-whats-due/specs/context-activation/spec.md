@@ -14,9 +14,9 @@ the caller's tools spell it, that serves every row. `read_all` SHALL take no roo
 - **THEN** the block holds no `read_all`
 
 ### Requirement: A reply that cuts the agenda still names the call
-A reply that cuts the block's dated rows to fit SHALL add it. Only the shortest form of a reply SHALL leave it out, so
-that no recall is refused for its room.
+A reply that cuts the block's dated rows to fit SHALL add it. The shortest form of a reply SHALL have it only where
+the room is left, so that no recall is refused for it.
 
 #### Scenario: The reply cuts the block
 - **WHEN** the block showed every row, and the reply cuts its rows to make room for what the turn needs
-- **THEN** the block in the reply holds `read_all`
+- **THEN** the block in the reply holds `read_all`, unless the shortest form has no room for it
