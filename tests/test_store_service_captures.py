@@ -22,16 +22,23 @@ from evermatter.cli_ops import OpError
 from evermatter.vault_store import projector, removal_work, service_erasure, write
 
 
+def enable_erasure(monkeypatch):
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
+
+
 @pytest.fixture
 def erasable(monkeypatch):
-    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
+    enable_erasure(monkeypatch)
     monkeypatch.setattr(privacy_log, "content_private_logging_enabled", lambda env=None: True)
 
 
 @pytest.fixture
-def service(vault, erasable):
+def service(vault, monkeypatch):
     build_indexes(vault)
+    # A vault does not move to the store while its host enables erasure, so the host enables it after the move.
     assert migrate_apply(vault) == 0
+    enable_erasure(monkeypatch)
+    monkeypatch.setattr(privacy_log, "content_private_logging_enabled", lambda env=None: True)
     with store_thread(vault):
         yield vault
 
@@ -251,7 +258,7 @@ def test_a_correction_of_the_capture_keeps_it(service):
     assert held(service, result["source"]["path"]) and held(service, corrected)
 
 
-def test_a_capture_from_before_the_move_to_the_store_can_go(vault, erasable):
+def test_a_capture_from_before_the_move_to_the_store_can_go(vault, erasable, monkeypatch):
     def on_files(name, **arguments):
         return served_call(vault, name, **arguments)
 
@@ -261,7 +268,9 @@ def test_a_capture_from_before_the_move_to_the_store_can_go(vault, erasable):
     reference, source_hash = memory_refs.ref_from_markdown(text), vault_module.content_hash(text)
     writer_lease.hand_back_after_command()
     build_indexes(vault)
+    monkeypatch.delenv("EVERMATTER_SOURCE_ERASURE_POLICY")
     assert migrate_apply(vault) == 0
+    enable_erasure(monkeypatch)
     with store_thread(vault):
         assert erase(vault, reference, source_hash)["status"] == "pending"
         clean(vault)
