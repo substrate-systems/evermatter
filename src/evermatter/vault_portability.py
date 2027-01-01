@@ -749,6 +749,14 @@ def _reject_unsafe_entry(source: Path, message: str) -> None:
         _fail("UNSAFE_SOURCE_ENTRY", message)
 
 
+def is_unfinished_upload(relative: str) -> bool:
+    """Whether the path is in the upload stage at the root of the vault, which a new archive leaves out.
+
+    This is no classification rule: such a rule would also refuse an archive of an earlier release that holds one.
+    """
+    return relative.partition("/")[0].casefold() == reserved_paths.UPLOAD_STAGE_DIRNAME.casefold()
+
+
 def iter_archive_members(vault_root: Path, drained: Any = None) -> Iterator[ArchiveMember]:
     """Every file that the classification puts in the archive, in walk order, unread.
 
@@ -791,10 +799,7 @@ def _iter_live_members(vault_root: Path) -> Iterator[ArchiveMember]:
             if normalized != relative:
                 _refuse_unnormalized_name(vault_root)
             classification = classify_artifact(normalized)
-            # Unfinished uploads at the root of the vault have no rule of their own. A rule would also refuse
-            # an archive of an earlier release that holds one, so only the walk leaves them out.
-            unfinished = normalized.partition("/")[0].casefold() == reserved_paths.UPLOAD_STAGE_DIRNAME.casefold()
-            if unfinished or classification.artifact_class is ArtifactClass.DISPOSABLE_RUNTIME:
+            if is_unfinished_upload(normalized) or classification.artifact_class is ArtifactClass.DISPOSABLE_RUNTIME:
                 # Still reject links and unsupported entries in excluded locations.
                 _reject_unsafe_entry(source, "vault exports accept regular files only")
                 continue

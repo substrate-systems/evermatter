@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -41,15 +42,11 @@ def _archive_members_local(vault: Path) -> list[Path]:
     """
     vault = Path(vault)
     members = {Path(".")}
-    for relative in vault_portability._walk_regular_files(vault):
-        path = Path(relative)
-        if vault_portability.classify_artifact(relative).artifact_class is vault_portability.ArtifactClass.CANONICAL:
-            members.update((path, *path.parents))
-    for path in vault.rglob("*"):
-        relative = path.relative_to(vault)
-        if (path.is_dir() and vault_portability.classify_artifact(relative.as_posix()).artifact_class
-                is vault_portability.ArtifactClass.CANONICAL):
-            members.update((relative, *relative.parents))
+    folders = (path.relative_to(vault).as_posix() for path in vault.rglob("*") if path.is_dir())
+    for relative in itertools.chain(vault_portability._walk_regular_files(vault), folders):
+        kept = vault_portability.classify_artifact(relative).artifact_class is vault_portability.ArtifactClass.CANONICAL
+        if kept and not vault_portability.is_unfinished_upload(relative):
+            members.update((Path(relative), *Path(relative).parents))
     return sorted(members)
 
 
