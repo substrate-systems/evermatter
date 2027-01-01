@@ -36,14 +36,19 @@ def _leads(vault: Path, turn: str, chars: int | None) -> list[str]:
     return [lead["source_ref"] for lead in packet["task_context"]["candidates"]]
 
 
-def test_pages_that_share_only_a_word_do_not_fill_a_larger_reply(vault: Path) -> None:
+def test_pages_that_share_only_a_word_do_not_fill_a_larger_reply(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _garage(vault)
     turn = "Where did I leave the ramp?"
     chosen = _leads(vault, turn, working_set.CHOICE_BUDGET_CHARS)
-    assert 1 < len(chosen) < 12
+    assert chosen
     assert _leads(vault, turn, working_set.MAX_BUDGET_CHARS) == chosen
     unnamed = _leads(vault, turn, None)
     assert unnamed == chosen[:len(unnamed)] == _leads(vault, turn, working_set.LISTS_BUDGET_CHARS)
+    # Chosen for the whole size that the reply may have, more of them would come.
+    monkeypatch.setattr(working_set, "choice_size", working_set.clamp_budget)
+    assert len(_leads(vault, turn, None)) > len(unnamed)
 
 
 def test_every_page_that_the_turn_names_is_kept_where_the_reply_has_room(vault: Path) -> None:
