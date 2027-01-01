@@ -32,7 +32,15 @@ from test_write_intake import (
 from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
 
-from evermatter import write_intake, write_intake_kept, write_intake_sweep, writer_lease
+from evermatter import (
+    held_uploads,
+    save_protocol,
+    save_settle,
+    write_intake,
+    write_intake_kept,
+    write_intake_sweep,
+    writer_lease,
+)
 from evermatter.governance.principal import local_owner_principal, request_scope
 
 _SAVE_THEN_DIE = dedent(
@@ -82,7 +90,7 @@ def _rows(vault: Path) -> list[dict]:
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
         conn.row_factory = sqlite3.Row
         return [dict(row) for row in conn.execute(
-            "SELECT id, state, outcome, arguments FROM intake ORDER BY seq")]
+            "SELECT id, state, outcome, arguments, error FROM intake ORDER BY seq")]
 
 
 def _claims_holding_an_input() -> int:
@@ -169,11 +177,96 @@ def test_a_sweep_cut_short_after_its_row_resumes_with_no_second_row(
     assert len(_rows(vault)) == 1 and _claims_holding_an_input() == 0
 
 
-def test_a_retry_beside_the_sweep_saves_once_and_leaves_no_row_that_says_otherwise(vault: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("landed", [False, True])
+def test_a_dead_claim_of_the_save_core_ends_as_the_store_decided(vault: Path, monkeypatch, landed: bool) -> None:
+    """Defect: judged by its target alone, a save that can never land read as unknown, so it was not sent again. Then its
+    refusal said that it had created no page, though it was for one that exists."""
+    collection = _ledger_declaring_a_status(vault)
+    guards, _row_id = _record_a_draft_entry(vault, collection)
+    _save_and_die(vault, "canonical_commit_started", _status_call(collection, "update", "published", **guards))
+    token = save_protocol.new_token()
+    with writer_lease.get_manager().idempotency._connect() as conn:  # noqa: SLF001
+        conn.execute("UPDATE mutations SET core_token = ? WHERE arguments IS NOT NULL", (token,))
+    monkeypatch.setattr(save_settle, "settle", lambda _root, asked: save_settle.Settled(asked, landed))
+
+    assert write_intake_sweep.sweep(vault) == 1
+
+    (row,) = _rows(vault)
+    assert (row["state"], json.loads(row["outcome"])) == (
+        "applied" if landed else "failed", {"swept": True, "committed": landed})
+    assert landed or json.loads(row["error"])["message"] == "Nothing was saved."
+    assert _claims_holding_an_input() == 0
+
+
+@pytest.mark.parametrize(
+    ("asked", "landed", "state", "outcome"),
+    [
+        (1, 1, "failed", {"swept": True, "outcome_unknown": True}),
+        (2, 1, "failed", {"swept": True, "outcome_unknown": True}),
+        (3, 3, "applied", {"swept": True, "committed": True}),
+        (1, 0, "failed", {"swept": True, "committed": False}),
+    ],
+    ids=["stopped after the first file", "stopped in the second file", "landed whole", "nothing landed"],
+)
+def test_a_dead_call_of_several_files_is_reported_once(
+        vault: Path, monkeypatch, asked: int, landed: int, state: str, outcome: dict) -> None:
+    """Defect: the claim of such a call had a state of its own, which no sweep read, so nobody learned of its files."""
+    collection = _ledger_declaring_a_status(vault)
+    guards, _row_id = _record_a_draft_entry(vault, collection)
+    _save_and_die(vault, "canonical_commit_started", _status_call(collection, "update", "published", **guards))
+    files = [{"token": save_protocol.new_token(), "name": name, "status": None} for name in ("winch.csv", "anchor.csv", "rope.csv")]
+    saved = {file["token"] for file in files[:landed]}
+    with writer_lease.get_manager().idempotency._connect() as conn:  # noqa: SLF001
+        conn.execute("UPDATE mutations SET core_parts = ? WHERE arguments IS NOT NULL",
+                     (json.dumps([*files[:asked], *[None] * (len(files) - asked)]),))
+    monkeypatch.setattr(save_settle, "settle", lambda _root, token: save_settle.Settled(token, token in saved))
+
+    assert [write_intake_sweep.sweep(vault), write_intake_sweep.sweep(vault)] == [1, 0]
+
+    (row,) = _rows(vault)
+    assert (row["state"], json.loads(row["outcome"])) == (state, outcome)
+    assert (row["arguments"] is None) == (landed == len(files))
+    assert _claims_holding_an_input() == 0
+    with writer_lease.get_manager().idempotency._connect() as conn:  # noqa: SLF001
+        assert conn.execute("SELECT COUNT(*) FROM mutations WHERE state = 'executing'").fetchone() == (0,)
+
+
+def test_a_dead_call_whose_file_stands_without_it_is_not_told_as_unsaved(vault: Path, monkeypatch) -> None:
+    """Catches a person who is asked to send a file again that is in the vault, and an upload given back for it."""
+    _save_and_die(vault, "canonical_commit_started", _remember_kwargs(vault, 71), tool="remember")
+    files = [{"token": save_protocol.new_token(), "name": name, "status": None} for name in ("winch.csv", "anchor.csv")]
+    with writer_lease.get_manager().idempotency._connect() as conn:  # noqa: SLF001
+        conn.execute("UPDATE mutations SET core_parts = ? WHERE arguments IS NOT NULL", (json.dumps([files[0], None]),))
+    monkeypatch.setattr(save_settle, "settle", lambda _root, token: save_settle.Settled(token, False, left=True))
+    told, given_back = [], []
+    keep = write_intake_sweep._keep_claim  # noqa: SLF001
+    monkeypatch.setattr(write_intake_sweep, "_keep_claim", lambda *given, **named: told.append(named["cancelled"]) or keep(*given, **named))
+    monkeypatch.setattr(held_uploads, "restore_batch", lambda _root, parts: given_back.extend(parts))
+
+    assert write_intake_sweep.sweep(vault) == 1
+
+    assert told == [False]
+    (row,) = _rows(vault)
+    assert (row["state"], json.loads(row["outcome"])) == ("failed", {"swept": True, "outcome_unknown": True})
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        marked = conn.execute("SELECT read_first FROM intake").fetchall()
+    assert marked == [(1,)], "a resend is held back until the person has looked"
+    assert len(given_back) == 1, "only the upload of the file that no save was asked for"
+
+
+@pytest.mark.parametrize("by_the_core", [False, True])
+def test_a_retry_beside_the_sweep_saves_once_and_leaves_no_row_that_says_otherwise(
+        vault: Path, monkeypatch, by_the_core: bool) -> None:
     """Defect: the sweep read that a dead save had written nothing, a retry then took the claim and saved, and the
-    sweep filed the save as never made, with its input. The person was asked to send again what the page held."""
+    sweep filed the save as never made, with its input. The person was asked to send again what the page held.
+
+    With a token the sweep took it from the retry's claim too, so a retry that died could not be settled either."""
     sent = _remember_kwargs(vault, 71)
     _save_and_die(vault, "canonical_commit_started", sent, tool="remember")
+    claims = writer_lease.get_manager().idempotency
+    if by_the_core:
+        with claims._connect() as conn:  # noqa: SLF001
+            conn.execute("UPDATE mutations SET core_token = ? WHERE arguments IS NOT NULL", (save_protocol.new_token(),))
     came, replies = threading.Event(), []
 
     def resend() -> None:
@@ -191,17 +284,19 @@ def test_a_retry_beside_the_sweep_saves_once_and_leaves_no_row_that_says_otherwi
         came.set()
         return wait(*arguments, **options)
 
-    decide = write_intake_sweep._target_verdict  # noqa: SLF001
-
-    def beside(*arguments, **options):
+    def beside(decided):
         """What the sweep reads of the dead save, and the retry that comes before the sweep has filed it."""
-        found = decide(*arguments, **options)
-        retry.start()
-        assert came.wait(60), "the retry neither ended nor waits"
-        return found
+        def read(*arguments, **options):
+            found = decided(*arguments, **options)
+            if retry.ident is None:
+                retry.start()
+                assert came.wait(60), "the retry neither ended nor waits"
+            return found
+        return read
 
     monkeypatch.setattr(writer_lease.IdempotencyStore, "_wait_for_terminal", waits)
-    monkeypatch.setattr(write_intake_sweep, "_target_verdict", beside)
+    monkeypatch.setattr(save_settle, "settle", beside(lambda _root, token: save_settle.Settled(token, saved=False)))
+    monkeypatch.setattr(write_intake_sweep, "_target_verdict", beside(write_intake_sweep._target_verdict))  # noqa: SLF001
 
     write_intake_sweep.sweep(vault)
     retry.join(60)
@@ -235,6 +330,8 @@ def test_a_dead_create_requires_recent_canonical_absence_to_allow_redeeming(vaul
         assert json.loads(outcome) == {"swept": True, "outcome_unknown": True}
     else:
         assert json.loads(outcome) == {"swept": True, "committed": False}
+        (row,) = _rows(vault)
+        assert json.loads(row["error"])["message"] == "The save did not create its destination."
         reply = _mcp_call(_mcp(monkeypatch), "manage_memory", _redeem(write_intake.ref_for(intake_id), {}))
         assert reply["redeemed"]["state"] == "applied"
 
@@ -392,7 +489,6 @@ def test_a_give_up_whose_request_committed_ends_applied_by_its_claim(
     """Defect: a queued save whose request committed after its acknowledgement was lost stayed "not confirmed", and
     its resend wrote the observation a second time (task 4.2)."""
     from evermatter import write_intake_settle, write_intake_unknown
-
     _writer, holder = managers
     ref = _a_give_up_whose_request(vault, holder, monkeypatch, commits=True)
     assert _held(vault) == 1

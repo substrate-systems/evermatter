@@ -18,6 +18,7 @@ from . import (
     preserve,
     request_budget,
     semantic_segments,
+    speech_terms,
     transcript_passages,
 )
 from .governance import egress
@@ -94,7 +95,8 @@ def _in_window(vault_root: Path, video: str, start: float | None, end: float | N
         spoken.append(shown)
     if not spoken:
         return {}
-    return {"spoken": spoken, **({"spoken_truncated": True} if left < 0 or not whole else {})}
+    words: dict[str, Any] = {"spoken": spoken, **({"spoken_truncated": True} if left < 0 or not whole else {})}
+    return words | speech_terms.beside(vault_root, words)
 
 
 def _places(vault_root: Path, page: str, stored: str, start: float) -> tuple[int | None, int | None]:

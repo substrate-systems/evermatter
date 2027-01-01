@@ -27,13 +27,14 @@ LINKED = "Met [[Dana Roe]], a contractor at Tidal Ledger Works, about the pier."
 
 
 def _past_warm_up(call):
-    """The same call, retried while a just-started server answers `MUTATION_WARMING` (a transient the refusal itself names)."""
+    """The same call, retried while a just-started server answers that it still warms up (the refusal itself says so)."""
 
     def settled(tool: str, arguments: dict) -> dict:
         deadline = time.monotonic() + 60
         while True:
             reply = call(tool, arguments)
-            if reply.get("error", {}).get("code") != "MUTATION_WARMING" or time.monotonic() > deadline:
+            warming = reply.get("error", {}).get("code") in ("MUTATION_WARMING", "RETRIEVAL_INDEX_WARMING")
+            if not warming or time.monotonic() > deadline:
                 return reply
             time.sleep(0.5)
 
