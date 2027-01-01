@@ -38,12 +38,16 @@ CREW = "Harbour checks in spring: what the crew found"
 
 def ask(tool: str, arguments: dict[str, Any], *, times: int = 1) -> dict[str, Any]:
     """The reply of the public tool, a refusal in its compact form."""
+    return ask_each(tool, *[arguments] * times)[-1]
 
-    async def scenario() -> dict[str, Any]:
+
+def ask_each(tool: str, *calls: dict[str, Any]) -> list[dict[str, Any]]:
+    """The replies to `calls` from one server, as a connected client gets them."""
+
+    async def scenario() -> list[dict[str, Any]]:
         async with Client(server_module.build_server(require_auth=False)) as client:
-            for _ in range(times):
-                result = await client.call_tool(tool, arguments, raise_on_error=False)
-            return result.structured_content
+            return [(await client.call_tool(tool, arguments, raise_on_error=False)).structured_content
+                    for arguments in calls]
 
     # A server refuses to start while the graph workers of the one before it still run.
     deadline = time.monotonic() + 30
@@ -185,20 +189,21 @@ def test_a_write_still_takes_an_exact_title_only(harbour) -> None:
 
 
 def test_a_served_store_collection_answers_to_its_folder_name_and_its_near_title(served) -> None:  # noqa: F811
-    by_path = ask("query_records", {"collection": X3})
-    assert by_path["rows"]
+    # One server for all: a store that a server closes answers that it is busy until the next one has opened it.
+    by_path, by_folder, near, near_file = ask_each(
+        "query_records", *({"collection": name} for name in (X3, "x3", "X3 training", "Meter reading")))
 
-    assert ask("query_records", {"collection": "x3"})["rows"] == by_path["rows"]
-    near = refusal("query_records", {"collection": "X3 training"})
-    assert near.get("candidates") == [X3], near
-    assert DATASET in refusal("query_records", {"collection": "Meter reading"})["candidates"]
+    assert by_path["rows"] and by_folder["rows"] == by_path["rows"]
+    assert near["error"].get("candidates") == [X3], near
+    assert DATASET in near_file["error"]["candidates"]
 
 
 def test_a_withheld_store_collection_reads_as_a_name_that_nothing_has(served) -> None:  # noqa: F811
     hide(served, "Records/Health/X3", "Records/dataset")
 
-    assert refusal("query_records", {"collection": "X3 training"}) == refusal(
-        "query_records", {"collection": "Evening sauna log"})
+    near, unknown = ask_each("query_records", {"collection": "X3 training"}, {"collection": "Evening sauna log"})
+
+    assert near["error"]["code"] == "INVALID_COLLECTION_PATH" and near == unknown
 
 
 # -- Pages --------------------------------------------------------------------------------------------------------
