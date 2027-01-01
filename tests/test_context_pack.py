@@ -1009,3 +1009,38 @@ def test_a_long_dated_page_keeps_its_newest_unit_under_a_tight_character_cap(tmp
     excerpts = [unit["excerpt"] for unit in pack["semantic_units"][rel]["units"]]
     assert any("started Zelotin" in text for text in excerpts)
     assert len(excerpts) < 8
+
+
+def _packed_excerpts(tmp_path: Path, stamps: list[str]) -> list[str]:
+    """The excerpts that are packed of a page with one unit for each stamp, in this order."""
+    rel = "Knowledge Base/Entities/Places/North light.md"
+    units = "".join(
+        f"## Claim\n- occurred_at: {stamp}\n\nThe lamp was checked in round {number}.\n\n"
+        for number, stamp in enumerate(stamps, start=1)
+    )
+    _write(tmp_path, rel, f"---\ntype: entity\n---\n# North light\n\n{units}")
+    find_module.clear_cache()
+    return [unit["excerpt"] for unit in context_pack.assemble_pack(tmp_path, [_hit(rel)])["semantic_units"][rel]["units"]]
+
+
+#: As text, the first is the smallest. As a moment it is the latest: 10:30 UTC on the second day.
+_ROUNDS = ["2026-03-01T23:30:00-11:00", *(f"2026-03-02T{hour:02d}:00:00+12:00" for hour in range(1, 11))]
+
+
+def test_a_dated_page_packs_the_latest_moment_first_whatever_its_offset(tmp_path: Path) -> None:
+    """Dates were compared as text, so the newest unit of a page with two offsets could fall under the cap."""
+    excerpts = _packed_excerpts(tmp_path, _ROUNDS)
+
+    assert len(excerpts) == 8
+    assert any("round 1." in text for text in excerpts)
+    assert not any("round 2." in text for text in excerpts)
+
+
+def test_dates_rank_as_written_when_one_gives_no_offset(tmp_path: Path) -> None:
+    """A date without an offset names no moment, so the page keeps the order of its dates as text."""
+    for bare in ("2026-03-02T11:00:00", "2026-03-03"):
+        excerpts = _packed_excerpts(tmp_path, [*_ROUNDS, bare])
+
+        assert len(excerpts) == 8
+        assert any("round 12." in text for text in excerpts)
+        assert not any("round 1." in text for text in excerpts)

@@ -25,6 +25,7 @@ that drops content is reported in `truncation` — never a silent truncation.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import math
 import os
@@ -596,6 +597,7 @@ def _in_fill_order(units: list[semantic_units.SemanticUnit]) -> list[semantic_un
     An append-only page records its current state in its last dated units, so filling in document order dropped
     exactly the unit a reader needs. An undated unit (a summary, the page's structure) keeps its document place and
     comes first, so a page with no dates packs as before. A unit's own date ranks it (`occurred_at`, else `as_of`).
+    Dates rank by the moment they name when each of them gives its UTC offset, and else as written.
     The units come back in fill order, and the caller packs them in that order: under the shared character cap a
     document-order pass would lose the newest unit first. The cap and the omitted count stay the caller's.
     """
@@ -603,8 +605,24 @@ def _in_fill_order(units: list[semantic_units.SemanticUnit]) -> list[semantic_un
         return units[place].occurred_at or units[place].as_of or ""
 
     undated = [place for place in range(len(units)) if not dated(place)]
-    newest = sorted((place for place in range(len(units)) if dated(place)), key=lambda place: (dated(place), place), reverse=True)
+    dates = {place: dated(place) for place in range(len(units)) if dated(place)}
+    ranks = _instants(dates) or dates
+    newest = sorted(dates, key=lambda place: (ranks[place], place), reverse=True)
     return [units[place] for place in undated + newest]
+
+
+def _instants(dates: Mapping[int, str]) -> dict[int, dt.datetime] | None:
+    """The moment that each date names, or None when one of them gives no UTC offset and so names none."""
+    moments: dict[int, dt.datetime] = {}
+    for place, text in dates.items():
+        try:
+            moment = dt.datetime.fromisoformat(text)
+        except ValueError:
+            return None
+        if moment.utcoffset() is None:
+            return None
+        moments[place] = moment
+    return moments
 
 
 # ----------------------------- neighbourhood -----------------------------
