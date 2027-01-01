@@ -238,6 +238,9 @@ class InternalStateDescriptor:
     #: external families that say so (`non_rebuildable_state_descriptors`). An external family must choose:
     #: the registry refuses one that leaves it unset, so a new family never joins or leaves a backup by default.
     rebuildable: bool | None = None
+    #: The names inside a rebuildable family that a rebuild cannot give back, such as a setting beside an index.
+    #: A carry of a cell's state keeps these files (`cell_remove_carry`). They join no backup for that.
+    kept: tuple[str, ...] = ()
     exact: tuple[str, ...] = ()
     trees: tuple[str, ...] = ()
     patterns: tuple[re.Pattern[str], ...] = ()
@@ -781,6 +784,8 @@ _REGISTRY = (
     InternalStateDescriptor(
         "served-context", "served_context", StatePlacement.EXTERNAL_STATE,
         rebuildable=True,
+        # What each turn was given. No rebuild knows a past turn.
+        kept=(".served-context.sqlite",),
         exact=_sqlite_family(".served-context.sqlite"),
     ),
     InternalStateDescriptor(
@@ -820,6 +825,8 @@ _REGISTRY = (
     InternalStateDescriptor(
         "face-index", "face_store", StatePlacement.EXTERNAL_STATE,
         rebuildable=True,
+        # It also holds the face setting and the owner's consent, which a re-scan cannot give back (`face_store`).
+        kept=(FACE_INDEX_PATH,),
         exact=FACE_INDEX_NAMES,
     ),
     InternalStateDescriptor(
@@ -966,6 +973,8 @@ _REGISTRY = (
         "deferred_index",
         StatePlacement.EXTERNAL_STATE,
         rebuildable=True,
+        # The queue also holds debts and review rows of accepted saves, which no file of the vault names.
+        kept=(".deferred-index.sqlite",),
         exact=(
             *_sqlite_family(".deferred-index.sqlite"),
             *_sqlite_family(".deferred_index.sqlite"),
@@ -1014,6 +1023,8 @@ _REGISTRY = (
         "idempotency",
         StatePlacement.EXTERNAL_STATE,
         rebuildable=True,
+        # Saved replies: a retry of an old request cannot be answered from the vault.
+        kept=(".idempotency.sqlite", ".idempotency.json", ".idempotency.jsonl"),
         exact=(
             *_sqlite_family(".idempotency.sqlite"),
             ".idempotency.json",
@@ -1067,6 +1078,8 @@ _REGISTRY = (
         "due_state",
         StatePlacement.EXTERNAL_STATE,
         rebuildable=True,
+        # The reminder clocks: when each item was last shown. The projection beside them rebuilds (`due_state`).
+        kept=(".due-state-emission.json",),
         exact=(
             ".due-state.json",
             ".due-state-emission.json",
@@ -4241,7 +4254,7 @@ class _Prefilter:
     FILTERED_FIELDS = frozenset({"exact", "trees", "patterns", "tree_patterns", "leaf_patterns",
                                  "component_tree_patterns"})
     UNMATCHED_FIELDS = frozenset({"id", "owner", "placement", "owning_command", "authority_enabled",
-                                  "migrates_from_vault", "vault_store", "rebuildable"})
+                                  "migrates_from_vault", "vault_store", "rebuildable", "kept"})
 
     @classmethod
     def of(cls, descriptors: tuple[InternalStateDescriptor, ...]) -> _Prefilter:

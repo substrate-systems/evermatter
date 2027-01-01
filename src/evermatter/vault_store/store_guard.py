@@ -16,6 +16,11 @@ the list of readers still to convert.
 
 The registry classifies every table of the store file. The schema walk (`unclassified`) fails on a table with no entry,
 so a new table cannot join the store file without a decision about its guard.
+
+Each entry also says whether the table is derived: whether the store or its owner pass fills it again from the other
+tables. The replica leaves such a table of the Records schema empty (`schema.DERIVED_INDEX_TABLES`), and a carry of a
+store starts it empty (OpenSpec remove-item-from-cloud-cell). `derived` is False unless an entry says otherwise, so a
+new table is carried until its owner shows that it can be filled again.
 """
 
 from __future__ import annotations
@@ -35,6 +40,11 @@ class Mapped:
 
     view: str
     protected: bool = False
+    derived: bool = False
+    #: The columns that name the page or file a row belongs to. The row goes with that page, and with nothing else.
+    pages: tuple[str, ...] = ()
+    #: The column whose foreign key names the row that this row is a part of. The row goes with that row.
+    part_of: str = ""
 
 
 @dataclass(frozen=True)
@@ -42,14 +52,19 @@ class Excluded:
     """A table that the guard leaves alone, and why."""
 
     reason: str
+    derived: bool = False
+    pages: tuple[str, ...] = ()
+    part_of: str = ""
 
 
-def _mapped(view: str, *tables: str, protected: bool = False) -> dict[str, Mapped]:
-    return dict.fromkeys(tables, Mapped(view, protected))
+def _mapped(view: str, *tables: str, protected: bool = False, derived: bool = False,
+            pages: tuple[str, ...] = (), part_of: str = "") -> dict[str, Mapped]:
+    return dict.fromkeys(tables, Mapped(view, protected, derived, pages, part_of))
 
 
-def _excluded(reason: str, *tables: str) -> dict[str, Excluded]:
-    return dict.fromkeys(tables, Excluded(reason))
+def _excluded(reason: str, *tables: str, derived: bool = False, pages: tuple[str, ...] = (),
+              part_of: str = "") -> dict[str, Excluded]:
+    return dict.fromkeys(tables, Excluded(reason, derived, pages, part_of))
 
 
 #: The inbound index's two tables. Its owned readers use governed views and its integrity checks use trusted views.
@@ -69,79 +84,96 @@ _LEXICAL_UNIT_TABLES = ("semantic_units", "unit_row_keys", "unit_categories", "u
 _LEXICAL_TABLES = ("pages", "wikilink_keys", *_LEXICAL_UNIT_TABLES)
 
 
+_RECORDS = "a Records table: Records disclosure comes from the collection governance layer"
+_UNIT_BY_REF = "holds a unit ref or id and no path; a reader reaches the unit through store_unit_ids"
+_LINEAGE = ("class lineage: item keys, lookup keys and class tokens and no text; only the governance kernel, the "
+            "store thread and the owner's status read it, and no reader returns a row of it to a caller")
+_BOOKKEEPING = "builder and writer bookkeeping that holds a path or operation and no text"
+_ROW_PAGES_CHECKED = ("no governed view: a restricted reader reads the trusted source and checks each row's pages before it "
+                      "counts (unit_edges, referrer_review.pages)")
+
 #: Every table of the store file. A mapped table becomes protected with the batch that converts its readers (D9).
 REGISTRY: dict[str, Mapped | Excluded] = {
     # Batch 2: the page views and the scope-set proof that their inner views read.
-    **_mapped("named_pages, released_pages and full_pages", "store_pages", protected=True),
-    **_mapped("the inner views of the page views", "page_admission", protected=True),
+    **_mapped("named_pages, released_pages and full_pages", "store_pages", protected=True,
+              pages=("path",)),
+    **_mapped("the inner views of the page views", "page_admission", protected=True, derived=True),
     **_mapped("trusted views; a caller's identity resolution filters its owners in egress", "identities", "prior_paths",
-              protected=True),
-    **_mapped("the inner views of the page views", "page_scope_set", "scope_set", "scope_set_queue", protected=True),
+              protected=True, pages=("path",)),
+    **_mapped("the inner views of the page views", "page_scope_set", "scope_set", "scope_set_queue", protected=True,
+              derived=True),
     # Batch 4: units, edges, the graph and the inbound index.
-    **_mapped("released_units", "store_unit_ids", protected=True),
+    **_mapped("released_units", "store_unit_ids", protected=True, pages=("parent_path",)),
     **_mapped("no governed view: the owner's review and the writers read the trusted source",
-              "store_unit_block_names", "store_unit_block_conflicts", protected=True),
-    **_mapped("no governed view: a restricted reader reads the trusted source and checks each row's pages before it "
-              "counts (unit_edges, referrer_review.pages)",
-              "store_relationships", "store_relationship_history", "store_unit_referrer_reviews", protected=True),
-    **_mapped("released_edges", "graph_edges", protected=True),
+              "store_unit_block_names", "store_unit_block_conflicts", protected=True, derived=True),
+    # A relationship belongs to the unit that states it, and never to its target.
+    **_mapped(_ROW_PAGES_CHECKED, "store_relationships", protected=True, part_of="source_unit_id"),
+    **_mapped(_ROW_PAGES_CHECKED, "store_relationship_history", protected=True, part_of="relationship_id"),
+    # A review belongs to the page whose link it is about. No derivation can make one again (`referrer_review`).
+    **_mapped(_ROW_PAGES_CHECKED, "store_unit_referrer_reviews", protected=True, pages=("source_path",)),
+    **_mapped("released_edges", "graph_edges", protected=True, derived=True),
     **_mapped("the trusted source, cut to released authors by graph_released.Released", "graph_unit_links",
-              protected=True),
+              protected=True, derived=True),
     **_mapped("the trusted source, cut to released pages by graph_released.Released", "graph_unit_categories",
-              protected=True),
-    **_mapped("released_nodes", *_NODE_TABLES, protected=True),
-    **_mapped("released_unit_parents", *_PARENT_TABLES, protected=True),
-    **_mapped("released_links", *_LINK_TABLES, protected=True),
-    **_mapped("released_inbound", *_INBOUND_TABLES, protected=True),
+              protected=True, derived=True),
+    **_mapped("released_nodes", *_NODE_TABLES, protected=True, derived=True),
+    **_mapped("released_unit_parents", *_PARENT_TABLES, protected=True, derived=True),
+    **_mapped("released_links", *_LINK_TABLES, protected=True, derived=True),
+    **_mapped("released_inbound", *_INBOUND_TABLES, protected=True, derived=True),
     # Batch 5: the lexical catalogue. Every reader reads the trusted source (`lexstore.lexical_source`); a reader that
     # serves a filtering caller cuts it to the caller's page cut, or to graph_released.Released, before any limit.
     **_mapped("named_pages and released_pages: find admits from the named_pages cut, and the unit and carry readers "
-              "from the released_pages cut", "pages", protected=True),
+              "from the released_pages cut", "pages", protected=True, derived=True),
     **_mapped("released_pages: the name-key witness lookup is cut by graph_released.Released", "wikilink_keys",
-              protected=True),
-    **_mapped("released_pages: unit readers take the released_pages cut", *_LEXICAL_UNIT_TABLES, protected=True),
+              protected=True, derived=True),
+    **_mapped("released_pages: unit readers take the released_pages cut", *_LEXICAL_UNIT_TABLES, protected=True, derived=True),
     # Excluded.
     **_excluded("holds a path and its case key and no text; the case check and the live twin count read it on trusted connections",
-                "store_path_keys"),
-    **_excluded("holds a unit ref or id and no path; a reader reaches the unit through store_unit_ids",
-                "store_unit_aliases", "store_unit_anchor_requests"),
+                "store_path_keys", pages=("path",)),
+    **_excluded(_UNIT_BY_REF, "store_unit_aliases", part_of="unit_id"),
+    **_excluded(_UNIT_BY_REF, "store_unit_anchor_requests"),
     **_excluded("holds path, hash and size and no text; trusted readers and the per-path chain decide it",
-                "store_binaries", "store_manifest"),
+                "store_binaries", "store_manifest", pages=("path",)),
     **_excluded("holds path, hash, size, format and custody and no text; the one plain reader (get's supersession "
                 "redirect) hands the original's path only to get, whose release gate withholds a page the caller "
-                "may not see", "store_canonicity"),
-    **_excluded("holds the body of an outside edit; held-edit code reads it on trusted views", "store_held"),
-    **_excluded("builder and writer bookkeeping that holds a path or operation and no text",
-                "store_audit", "store_projection_queue", "graph_dependency_pass", "catalogue_changes"),
+                "may not see", "store_canonicity", pages=("path",)),
+    **_excluded("holds the body of an outside edit; held-edit code reads it on trusted views", "store_held",
+                pages=("path",)),
+    # A carry redacts the log's rows of an item and never drops one (`redacted_log`), so the log names no page column.
+    **_excluded(_BOOKKEEPING, "store_audit"),
+    **_excluded(_BOOKKEEPING, "store_projection_queue", pages=("path",)),
+    **_excluded(_BOOKKEEPING, "graph_dependency_pass", "catalogue_changes", derived=True),
     **_excluded("derivation bookkeeping that holds a path, an operation and the id that the waiting page claims, and "
                 "no text; the id only picks the pages whose bytes a trusted view gives, and a caller's identity "
-                "resolution filters their owners in egress, as for identities", "store_derivation_queue"),
+                "resolution filters their owners in egress, as for identities", "store_derivation_queue", pages=("path",)),
     **_excluded("holds indexed text, and FTS5's own shadow reads look like direct reads to an authorizer",
-                "fts", "title_fts", "tri", "unit_fts", "name_mention_fts"),
+                "fts", "title_fts", "tri", "unit_fts", "name_mention_fts", derived=True),
     **_excluded("a name walk's bookkeeping: name keys, spellings and Entity paths; the builder reads it, and a status "
                 "read looks a walk up by an Entity path or name the caller already holds",
-                "graph_name_mention_pass", "graph_name_mention_pass_entities"),
-    **_excluded("names no page", "graph_meta", "meta", "store_mode", "store_mode_objects"),
+                "graph_name_mention_pass", "graph_name_mention_pass_entities", derived=True),
+    **_excluded("names no page", "store_mode", "store_mode_objects"),
+    **_excluded("names no page", "graph_meta", "meta", derived=True),
     **_excluded("store settings and bookkeeping; its outside-name-advice rows name a page and a registered spelling, "
                 "and their one request-path reader, the audit's outside_name_advice check, serves the owner-only audit "
                 "and the attention queue, which drops a finding for a caller who may not see its page", "store_meta"),
-    **_excluded("class lineage: item keys, lookup keys and class tokens and no text; only the governance kernel, the "
-                "store thread and the owner's status read it, and no reader returns a row of it to a caller",
-                "sensitivity_items", "sensitivity_support", "sensitivity_names", "sensitivity_claims",
-                "sensitivity_edges", "sensitivity_work", "sensitivity_retired", "sensitivity_owed"),
+    **_excluded(_LINEAGE, "sensitivity_items", "sensitivity_support", "sensitivity_names", "sensitivity_claims",
+                "sensitivity_edges", "sensitivity_work", "sensitivity_owed", derived=True),
+    # The classes of pages that are gone. Nothing that stays could give them back.
+    **_excluded(_LINEAGE, "sensitivity_retired"),
     **_excluded("removal evidence and its append-only decision log are restricted to owner settings and rollback",
                 "sensitivity_removals", "sensitivity_retired_unknown", "sensitivity_assessments"),
     **_excluded("belongs to SQLite or to the schema migrations", "sqlite_schema", "sqlite_sequence", "alembic_version"),
     **_excluded(
-        "a Records table: Records disclosure comes from the collection governance layer",
-        "items", "item_versions", "item_rows", "item_sources", "item_references", "item_reference_state",
+        _RECORDS,
+        "items", "item_versions", "item_rows", "item_sources", "item_reference_state",
         "projection_state", "held_candidates", "collection_manifests", "collection_types", "collection_type_versions",
         "collections", "audit_effects", "txns", "import_jobs", "import_members", "import_rejections",
         "query_cursor_state", "query_projection_mappings", "rollup_buckets", "rollup_definitions", "rollup_members",
-        "field_spans", "field_span_state", "timeline_points", "typed_encoding_mappings", "typed_field_epochs",
+        "timeline_points", "typed_encoding_mappings", "typed_field_epochs",
         "typed_value_formats", "version_effective", "version_identity", "version_source_bindings",
-        "item_dates", "item_date_state",
+        "item_date_state",
     ),
+    **_excluded(_RECORDS, "item_references", "field_spans", "field_span_state", "item_dates", derived=True),
 }
 
 PROTECTED = frozenset(name for name, entry in REGISTRY.items() if isinstance(entry, Mapped) and entry.protected)
