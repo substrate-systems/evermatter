@@ -278,7 +278,7 @@ The plan SHALL list every place outside the item that holds a searched phrase, w
 
 ### Requirement: The owner can free an item that a page cites
 
-The plan SHALL list every blocking citation and the edit that frees the item. A copy that no owner can edit and that holds a searched phrase SHALL go with the item when the owner answers so: a history entry, a Trash copy, a held edit, a kept save, an undo bundle, or an entry about another page on a page that the product writes to list pages or events (an index page, the log or an archive of the log). No other carried state is such a copy. The plan SHALL refuse when it holds a searched phrase, unless the owner answers that it may stay.
+The plan SHALL list every blocking citation and the edit that frees the item.
 
 #### Scenario: An old Source has provenance and a plain link
 
@@ -301,6 +301,20 @@ The plan SHALL list every blocking citation and the edit that frees the item. A 
 - **WHEN** the kept history of that page still holds the quote
 - **THEN** the next plan lists the history entry, the owner lets it go, and the item can be removed
 - **AND** the page and its other history entries stay readable
+
+### Requirement: A copy that no owner can edit can go
+
+A copy that no owner can edit and that holds a searched phrase SHALL go with the item when the owner answers so: a history entry, a Trash copy, a held edit, a kept save, an undo bundle, or an entry about another page on a page that the product writes to list pages or events (an index page, the log or an archive of the log). No other carried state is such a copy. The plan SHALL refuse when it holds a searched phrase, unless the owner answers that it may stay.
+
+#### Scenario: A log entry quotes the item
+
+- **WHEN** the reason of an edit of another page holds a searched phrase, and the owner answers for that log entry that it goes
+- **THEN** the new volume has the log without that entry, and the other page stays
+
+#### Scenario: Another kind of state holds a phrase
+
+- **WHEN** a correction receipt holds a searched phrase, and the owner does not answer that it may stay
+- **THEN** the plan refuses
 
 ### Requirement: A record that only refers to the item stays
 
