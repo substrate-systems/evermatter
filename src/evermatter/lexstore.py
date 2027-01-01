@@ -7948,13 +7948,13 @@ def corpus_outside(vault_root: Path, held: Collection[str]) -> tuple[list[str], 
     """
     from .vault import relative_posix
 
-    left: set[str] = set()
+    left: set[Path] = set()
 
     def skip(path: Path) -> bool:
-        rel = relative_posix(path, vault_root)
-        if rel not in held:
+        # On Windows the two walks can spell one page in two ways, which only a comparison of paths sees.
+        if path not in left and relative_posix(path, vault_root) not in held:
             return False
-        left.add(rel)
+        left.add(path)
         return True
 
     members, _signatures = LexicalStore(vault_root)._walk_entries(skip=skip)
