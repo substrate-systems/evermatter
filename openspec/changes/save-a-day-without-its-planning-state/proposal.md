@@ -2,9 +2,9 @@
 
 ## Why
 
-A person names something to do and its day. The agent adds a plan item with the title, the day, and a planning state that it guessed: the status `planned`, the commitment `committed`, a horizon. Planning has rules for that state. A planned item needs a horizon outside the inbox, and a committed item outside the inbox needs a parent. A horizon such as `now` does not exist. So the add is refused, and an agent that stops there loses the day.
+A person names something to do and its day. The agent adds a plan item with the title, the day, and a planning state: the status `planned`, the commitment `committed`, a horizon. Planning has rules for that state. A planned item needs a horizon outside the inbox, and a committed item outside the inbox needs a parent. A horizon such as `now` does not exist. So the add is refused, and an agent that stops there loses the day.
 
-The title and the day were right. The person said nothing of a horizon or a parent.
+The title and the day were right. The state is often the agent's own guess.
 
 ## What Changes
 
@@ -12,6 +12,11 @@ The title and the day were right. The person said nothing of a horizon or a pare
 - The server leaves out the smallest set with which Planning's own checks pass. Of two equal sets it leaves out the horizon before the status, and the status before the commitment. It holds no list of values for this.
 - The reply says in one sentence what was left out and what it would need.
 - The check that refuses a save before it queues gives the same answer as the save.
+- A save that waited in the queue has no reply that the person hears. So it is listed as incomplete, with its input and the same sentence, until somebody has dealt with it.
+
+## Limit
+
+The server cannot tell a guess from a value that the person stated. "This week" without a parent item loses its horizon too. The sentence names each value, so the agent can ask or add the parent.
 
 ## Not in this change
 

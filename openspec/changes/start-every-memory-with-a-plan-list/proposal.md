@@ -2,9 +2,9 @@
 
 ## Why
 
-A person says "I will send the slides by Friday". Evermatter should keep that as a plan. In a new memory no plan list exists, so the assistant must first ask for the list of lists, read an example, copy a long manifest and create the list, and only then add the item. Some assistants stop on the way, and the promise becomes a plain note or is not kept at all.
+A person says "I will send the slides by Friday". Evermatter should keep that as a plan. In a new memory no plan list exists, so the assistant must first ask for the list of lists, read an example, copy a long manifest and create the list, and only then add the item. An assistant can stop at each of these steps, and then the promise is a plain note or is not kept.
 
-With a list in place, the same promise is one call.
+With a list in place, the same promise is one write, once the assistant knows the list. That assistants then keep more promises is expected and not shown yet (task 2.2).
 
 ## What Changes
 

@@ -45,3 +45,7 @@ An add with a title and a day that only its `status`, `commitment` or `horizon`,
 #### Scenario: The check before a save queues
 - **WHEN** the server checks an add before it queues it
 - **THEN** it judges the item that the save would store, so the check and the save give one answer
+
+#### Scenario: The save waited in the queue
+- **WHEN** a queued add lands without one of these values
+- **THEN** the item is stored once, and the save stays listed as incomplete with its input and the sentence that names what was left out

@@ -20,6 +20,10 @@ from test_collection_store_service import call
 from test_plan_window_fields import PLAN, create_plan, declared
 from test_planning_mutation import _manifest as planning_manifest
 from test_vocabulary_registries import _served
+from test_write_intake import _hold_and_queue, _send, _wait_for_state
+from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
+from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
+from test_write_no_loss import _command
 
 from evermatter import plan_memory as plans
 from evermatter import planning, planning_values, request_budget, structured_collections
@@ -218,6 +222,23 @@ def test_a_plan_without_window_fields_gains_them_with_the_item(file_vault):
     written = add(file_vault, status="planned", **DAY)
     assert written["added_fields"] == ["window_start", "window_end"] and declared(file_vault).count("window_end") == 1
     assert written["planning_left_out"] and rows(file_vault)[0]["window_end"] == "2027-01-04"
+
+
+def test_a_queued_add_says_afterwards_what_it_left_out(vault, managers, drainer, monkeypatch):
+    """Nobody reads the reply of a replay, so the save stays listed with its input until somebody has heard of it."""
+    create_plan(vault)
+    sent = {"action": "add", "collection": PLAN, "item": {"title": TITLE, "status": "planned", **DAY}, "why": WHY}
+    _writer, holder = managers
+    (receipt,) = _hold_and_queue(holder, vault, lambda: _send(_command("plan_memory"), vault, sent), monkeypatch=monkeypatch)
+
+    queued = _wait_for_state(vault, receipt["queued_write"]["ref"], "failed")
+
+    (row,) = rows(vault)
+    assert (row["title"], row["status"], row["window_end"]) == (TITLE, "candidate", DAY["window_end"])
+    assert (queued["error"]["code"], queued["error"]["committed"]) == ("SAVE_INCOMPLETE", True)
+    assert queued["error"]["message"].startswith("Saved with its day. 'planned' was left out: ")
+    assert "do not add it again" in queued["error"]["remediation"]
+    assert queued["arguments"]["item"]["status"] == "planned"
 
 
 def test_a_resend_in_a_store_plan_adds_nothing(store_vault):  # noqa: F811

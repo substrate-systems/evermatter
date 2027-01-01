@@ -2244,7 +2244,7 @@ def _apply_in_context(
     vault_root: Path, claim: _Claim, stop: threading.Event | None = None, head_wait: _HeadWait | None = None,
 ) -> None:
     from . import write_intake_kept, write_intake_redeem
-    from .mutation_terminal import whole_landing
+    from .mutation_terminal import planning_left_out, whole_landing
 
     outcome = _replay(vault_root, claim, stop=stop)
     requeued = False
@@ -2257,7 +2257,7 @@ def _apply_in_context(
     elif outcome[0] == APPLIED:
         result = outcome[1]
         custody, files = write_intake_kept.save_requirements(command_named(claim.command), claim.arguments)
-        if whole_landing(custody, result, committed=True, full_reply=True, files=files):
+        if whole_landing(custody, result, committed=True, full_reply=True, files=files) and not planning_left_out(result):
             _with_store_retry(lambda: _finish_applied(vault_root, claim, result))
             _prune_applied(vault_root)
         else:
