@@ -234,6 +234,36 @@ def test_after_a_rename_the_cached_search_with_the_old_name_is_refused(album, va
     assert refusal.value.code == "UNKNOWN_PERSON"
 
 
+@pytest.mark.parametrize(("case", "code", "cause"), [
+    ("not enabled here", "FACES_UNAVAILABLE", "People in pictures are not recognised here"),
+    ("turned off", "FACES_OFF", "Faces are off for this memory"),
+    ("unknown name", "UNKNOWN_PERSON", "No person is named 'Dora Fixture'"),
+    ("damaged", "FACES_UNREADABLE", "it is damaged"),
+])
+def test_a_refusal_on_cloud_keeps_the_true_cause_and_names_no_face_operation(
+    album, vault, monkeypatch, case, code, cause
+) -> None:
+    """Catches a Cloud caller sent to an operation that no Cloud tool list offers, or told a wrong cause."""
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv(face_store.HOSTED_SETTING, "" if case == "not enabled here" else "1")
+    if case == "turned off":
+        monkeypatch.setattr(face_store, "read_setting", lambda root: None)
+    if case == "damaged":
+        def damaged(root):
+            raise sqlite3.DatabaseError("file is not a database")
+        monkeypatch.setattr(face_store, "read_setting", damaged)
+
+    with library_scope(), pytest.raises(cli_ops.OpError) as refusal:
+        find_module.find(vault, query="", people=["Dora Fixture" if case == "unknown name" else "Ada Fixture"],
+                         mode="keyword")
+
+    assert refusal.value.code == code
+    text = str(refusal.value.as_public_dict())
+    assert cause in text
+    assert "faces." not in text and "evermatter faces" not in text
+    assert ("Ada Fixture" in text) == (case == "unknown name")
+
+
 @pytest.fixture
 def store_opens(monkeypatch) -> list[str]:
     """Every SQLite open of a face store file, by path; any other open passes through."""

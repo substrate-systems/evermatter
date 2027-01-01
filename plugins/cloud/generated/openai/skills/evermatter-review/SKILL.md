@@ -23,11 +23,11 @@ The user asks to review memory, what needs attention, or to drain the review bac
 
 ## Workflow
 1. Check the `skills` that `recall_context` returned for an owner skill that covers this task. If one does, read it with `read_page` and follow its method through the steps below: it decides what to review and where it goes.
-2. List the due items with `list_review_items()`, or one queue: `unprocessed_sources`, `unlinked`, `relation_suggestions`, `stale`, `contradiction`, `vocabulary`, `imports`, `upkeep`, `plan_progress` or `procedure_approvals`. Read an item's context with `inspect_memory(operation="review.item", arguments={...})` before deciding.
-3. Unprocessed source: prepare a note with `inspect_memory(operation="sources.compile", arguments={"sources": [...]})`, then write it with `create_note` and the source in `sources`.
+2. List the due items with `list_review_items()`, or one queue: `unprocessed_sources`, `unlinked`, `relation_suggestions`, `stale`, `contradiction`, `vocabulary`, `imports`, `upkeep`, `plan_progress` or `procedure_approvals`. Read an item with `read_review_item` before deciding.
+3. Unprocessed source: read it with `read_page`, then write the note with `create_note` and the source in `sources`.
 4. Relation suggestion: accept it with `decide_review_item(review_item=..., decision="accept", relation=<option key>)` once the user confirms, or dismiss it.
 5. Stale or contradictory note: read it with `read_page` and decide keep, `edit_note`, `supersede_note`, or `decision="competing"` when two views should both stand.
-6. Broader health checks: `inspect_memory(operation="maintenance.audit", arguments={"categories": [...]})`.
+6. A health check of the whole memory: this plugin has no tool for it. Another connected app can run one.
 7. Record each decision with `decide_review_item(review_item=..., decision=..., why=...)`; `why` starts with a reason code (`intentional:`, `false_positive:`, `handled:`, `deferred:`, `too_frequent:`). `snooze` takes `until`.
 8. When the user wants to stop hearing about a whole kind of signal, quiet that family with `memory_settings(change={"notices": {"<family>": "quiet"}}, why=...)` instead of lowering engagement. A quiet family is silent, not clean.
 

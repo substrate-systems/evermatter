@@ -9,10 +9,10 @@ need the applicable confirmation. A new entity after resolve-before-create follo
 
 Resolve entity candidates against the active entity registry and the selected knowledge packs.
 
-1. Call `inspect_memory(operation="connections.resolve_entity", arguments={"name": ...})` first.
+1. Call `find_entity(name=...)` first.
 2. If one active page matches, use `edit_note` for a small stable-fact correction, or write the
    relation that connects it.
-3. If none matches, call `manage_memory(operation="connections.create_entity", arguments={"entity_type": ..., "name": ..., "summary": ...})`
+3. If none matches, call `create_entity(kind=..., name=..., summary=...)`
    only when the identity is stable, and central or recurring, and useful beyond the current
    source. [Engagement](engagement.md) holds the eligibility rule.
 4. Pass known meaning as `relations=[{"kind": ..., "target": ...}]`. `connections` writes prose links
@@ -29,7 +29,7 @@ A turn written in one script reaches a page only through a name in that script. 
 Japanese says the katakana or kanji name, not the Latin title. So when you write an entity's name in a
 script other than the one the user used for it, add a native-script alias: the user's own spelling.
 
-- At capture: `manage_memory(operation="connections.create_entity", arguments={'aliases': [...], 'entity_type': ..., 'name': ..., 'summary': ...})`.
+- At capture: `create_entity(aliases=[...], kind=..., name=..., summary=...)`.
 - On an existing page: `edit_note(action="set_fields", fields={"aliases": [...current, "<the user's spelling>"]}, why=...)`.
   The list replaces the field, so keep the current aliases.
 
@@ -57,8 +57,8 @@ A guest audience gets no `owner_page`. Never guess the owner's page from a name 
 
 1. Resolve the person, or create their page ([entity resolution](#entity-resolution)).
 2. Read the owner's words for the person. Each phrase that says how the person relates to the owner
-   needs a typed relation. Pick one with `connections.resolve_relation`. When none fits, propose a new
-   relation type ([vocabulary](vocabulary.md)). A phrase that only describes the person, such as
+   needs a typed relation. The refusal of an
+   unknown one lists the candidates. When none fits, say it in prose ([vocabulary](vocabulary.md)). A phrase that only describes the person, such as
    "public figure", gets no relation.
 3. Write the relation on the person's page, pointing at the owner's page. Never write it on the owner's
    page: every new person would write to that one page.
@@ -213,8 +213,7 @@ Use this loop whenever a durable conclusion should enter Evermatter.
    conclusion, `add_observation` or `edit_note` for a guarded correction, `supersede_note` for a
    replacement. [Page types](page-types.md) says which type fits.
 5. Reuse the links that the current search or read context already established. When connections
-   remain unknown, call `inspect_memory(operation="connections.suggest_links", arguments={"draft_title": ..., "draft_body": ...})`
-   on the draft, or `connections.suggest_relations` when direction is unresolved. Accept only links
+   remain unknown, call `find_linked_pages(show="related", page=...)` once the page is saved. Accept only links
    that clarify provenance or context, and write accepted note-level edges under `## Relations` as
    `- relation_type [[Target]]`. Carry them in the first write, not in a follow-up `edit_note`.
 6. Write, then read the result. A reply carries `warnings` when the write warned, and a
@@ -230,7 +229,7 @@ Use this loop whenever a durable conclusion should enter Evermatter.
 
 Group work by dependencies, not by one tool call per reasoning turn. Read independent known pages
 together when the client allows parallel calls. Save several artifacts with one `save_evidence` call,
-then queue extraction with `manage_memory(operation="media.process", arguments={"paths": [...]})`. The
+then queue extraction with `transcribe_recording(recording=..., run="first")` for each recording. The
 ordered item results acknowledge the durable work, and extraction finishes asynchronously. Do not claim to
 have read extracted content before a status or read call shows that it exists.
 
@@ -260,10 +259,8 @@ the questions.
 - **One question.** Keep the page whole however long it is. Dismiss the item with
   `decide_review_item(review_item=<id>, decision="dismiss", why="intentional: <the one question>")`. The page
   stays quiet until its next size step.
-- **Several questions, each with its own material.** Propose a split through curation
-  ([vault care](vault-care.md)). Ask the user for exact confirmation of the previewed plan before you
-  apply it. A remainder or new child that still reaches a size step gets its own item; answer those in the
-  same pass.
+- **Several questions, each with its own material.** Tell the user which questions the
+  page holds, and that another connected app can split it ([vault care](vault-care.md)). Leave the item open.
 - **A hub by design.** Add a breadth tag (`hub` or `snapshot`) with `edit_note(action="set_tags", tags=[...])`,
   resending the current tags. The page is then never asked. A page below the first step is not asked either.
 
@@ -276,27 +273,23 @@ leave the page unchanged while you answer.
 
 - **It serves the project's goal.** Dismiss with `why="intentional: <the project goal this page serves>"`.
   The item stays quiet while the page keeps its project key, folder and title, however much the page grows.
-- **It has its own goal, schedule or course of events.** Tell the user. On their yes, propose the move or
-  split through curation. A write with a new `project` slug registers the project. Link the related
-  projects' notes with a typed relation, and get the user's exact confirmation of the previewed plan.
+- **It has its own goal, schedule or course of events.** Tell the user. A write with a new
+  `project` slug registers the project. Link the related projects' notes with a typed relation. Another connected app
+  moves the older pages in one plan.
 - **You cannot tell.** If the user already decided this page's home and nothing since bears on ownership,
   the earlier decision stands: dismiss with a reason that starts `deferred:`, or make no call.
 
 A page that is asked and also at a size step carries the ownership question first.
 
 **`rename`: the title no longer matches the file name.** The suggestion holds the name that the title now
-gives. The user's own retitle is the approval, so do not ask again. Preview the relocation with the arguments
-the suggestion carries (`curation.relocate`, [vault care](vault-care.md)), tell the user the new name in one
-line, and apply it. When the reply marks the new name as not available, say only that the file name now
+gives. The user's own retitle is the approval, so do not ask again. Call
+`move_page` with that name in `new_path`, and tell the user the new name in one line. When the reply marks the new name as not available, say only that the file name now
 follows the title. A rename keeps links working. When no suggestion comes back, the name still follows the
 title, or the title did not change.
 
-**`name_drift`: many pages carry stale names.** Pages made before titles named files, or retitled since,
-keep a name that no longer follows their title. The review queue holds one item for the whole vault, and
-`inspect_memory(operation="maintenance.name_drift")` lists the pages with the name each would get. Never
-rename a page that has no usable title; the list marks those. Propose the next batch to the user as one
-preview with the call the item carries, apply it only on their yes, and repeat per batch until the item
-closes.
+**`name_drift`: many pages carry stale names.** Pages made before titles named files, or retitled since, keep a name that no
+longer follows their title. The review queue holds one item for the whole vault. Tell the user, and leave the item open: another
+connected app renames them in batches.
 
 **`source_classification_debt`: the vault holds sources nobody gave a kind.** Offer once, in the user's own
 words, to sort them, then reclassify each ([page types](page-types.md), source).
@@ -338,7 +331,7 @@ These rules are non-negotiable.
    `write-scope.md` holds the full path map.
 2. **Sources and Evidence are append-only.** Once a file lands in `Sources/` or `Evidence/`, never edit its
    content. Correct it by adding a new source and superseding the old one through a compiled note. Moving a
-   file within the same append-only tree is allowed through `manage_memory(operation="files.move", arguments={...})`.
+   file within the same append-only tree is allowed through `move_page`.
    Crossing the boundary is forbidden.
 3. **Use the active write authority.** Follow [engagement](engagement.md) and the current envelope for every
    write, including raw capture and vocabulary effects. Draft internally. Present content and wait only when
@@ -412,7 +405,7 @@ above with these additions.
    `asr_language_mode`, and `asr_languages` under a declared set), and faults such as a wrong language or one
    line repeated. A `multilingual` mode means the engine read the recording in several languages, so
    `asr_language` is then not a wrong-language fault. Reprocess a faulty extraction with
-   `manage_memory(operation="media.reprocess", arguments={"path": ..., "language": <code>})`, or with
+   `transcribe_recording(recording=..., run="again", languages=["<code>"])`, or with
    `"languages": [<code>, <code>]` for a recording that switches language for long stretches, before you rely on it.
 2. Build a timeline. Order recordings by capture time, and mark recorder splits (one session in several
    files), overlaps and duplicates, so each session counts once.
@@ -467,8 +460,7 @@ That is deliberate: the label stays visible as review debt instead of silently t
 
 The vocabulary is extensible, not fixed.
 
-1. Resolve before you author: `inspect_memory(operation="connections.resolve_relation")`. Reuse a specific
-   truthful registered relation when one fits.
+1. Reuse a specific truthful registered relation when one fits. The refusal of an unknown one lists the candidates.
 2. A write that adds the generic relation is refused. When no relation fits, propose a new relation type,
    keep the link in prose in the body, or write no edge. No edge beats
    invented meaning.
@@ -480,7 +472,7 @@ generic relation that an older page already holds establishes connectivity, not 
 all-generic advisory asks for a meaning review without forcing an edge.
 
 If a wikilink target does not exist yet, create the entity page instead of leaving a dangling link. Dangling
-links accumulate and surface in `inspect_memory(operation="maintenance.audit")` as `broken_wikilink`.
+links accumulate.
 
 When an entity points at a currently evolving external artifact (a live spec, a code library, a service
 config), write it pointer-style: a summary, the canonical-source pointer and connective tissue. Mirror-style
@@ -518,8 +510,7 @@ committed paths. Read-only recall and review follow the live retrieval policy.
   the citation. Omitting `sources` on a research-note, insight, failure or pattern only warns.
 - **Edits.** A previewed edit (`preview=true`) commits when you send the same call again without `preview`.
   A source-changing `edit_note` validates the complete final `sources` list and updates
-  back-references atomically. An unrelated edit may leave a legacy unresolved citation; list that debt with
-  `inspect_memory(operation="maintenance.audit", arguments={"categories": ["unresolved_source_citation"]})`.
+  back-references atomically. An unrelated edit may leave a legacy unresolved citation.
 - **Frontmatterless pages.** Body and section edits work on ordinary Markdown without synthesizing YAML.
   Frontmatter and take-row operations still require frontmatter.
 - **Links.** A note without a link saves and waits in the `unlinked` queue. When the text names a related
@@ -564,19 +555,17 @@ On a file-mode vault, use the returned versioned `id`. Read the unit again if
 the write reports `STALE_UNIT_REFERENCE`.
 
 If a body edit reports `REFERENCED_UNIT_CHANGED`, the refusal names the pages
-that link to the unit. Edit the unit by reference to keep its links. To move it
-to another page, use `observations.move`. If the user intends to remove it,
+that link to the unit. Edit the unit by reference to keep its links. To say it on another page, add it
+there with `add_observation` and link the two. If the user intends to remove it,
 name its exact reference in the body edit's `retire_units`, then tell the user
-which pages the reply says now link to nothing. For a move or embed, give the
-operation the home unit's reference and the destination page. See
-[tools](tools.md).
+which pages the reply says now link to nothing.
 
 An update rebuilds the whole unit. `verdict`, `check_by` and `as_of` persist when you omit them, and an empty
 string clears one. The unit id always persists, and metadata rows the tool does not own carry through.
 `tags`, `context` and `links` are replace-on-omit: omitting one clears it, so resend what should stay. A link in
 a body or in a unit reads and writes as `[[Title]]`, and the vault stores the page's path form. `verdict` is a
-categorical epistemic outcome, a judgment in words and never a confidence score. `inspect_memory(operation="schema.infer",
-arguments={"subject": "categories"})` lists the accepted verdicts under `verdicts`. `add_observation` sets it on
+categorical epistemic outcome, a judgment in words and never a confidence score. The refusal of an unknown verdict
+lists the accepted ones. `add_observation` sets it on
 a new unit. A belief unit's `links` are replace-on-omit too: an update that omits `assesses` drops the claim the
 belief assesses, so resend it. Recording a degree of belief in `page-types.md` gives the unit's form.
 `edit_note(action="edit_observation", observation=<unit id>)` and `action="remove_observation"` check the
