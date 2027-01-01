@@ -92,6 +92,7 @@ NOT_HERE = (
     "`evermatter status` names each such save, `evermatter save-core request` shows it, and `evermatter save-core seen` closes it.")
 _told: dict[str, list[int]] = {}
 _LOCK = threading.Lock()
+HELD_SECONDS = 3.0
 
 
 def names_one(ref: Any) -> bool:
@@ -309,8 +310,8 @@ def known(vault: Path, found: list[dict[str, Any]]) -> set[tuple[str, str | None
 @contextmanager
 def _closing(vault: Path) -> Iterator[None]:
     """Hold what the owner has closed as it is. The service and the owner's command line can each close a save at once, and a
-    check can be keeping its journal meanwhile."""
-    with private_state.mutex(private_state.store(vault, save_audit.STORE_DIRNAME) / f"{SEEN_STEM}.lock"):
+    check can be keeping its journal meanwhile. One that never ends costs the others `HELD_SECONDS`, because the store may wait."""
+    with private_state.mutex(private_state.store(vault, save_audit.STORE_DIRNAME) / f"{SEEN_STEM}.lock", seconds=HELD_SECONDS):
         yield
 
 

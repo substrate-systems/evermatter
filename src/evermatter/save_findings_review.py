@@ -179,7 +179,8 @@ def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -
     with _LOCK:
         _keep(vault, _asked(vault) | {token: {
             "names": sorted(map(list, _names(findings)), key=repr), "digest": write_intake_settle._digest(secret),  # noqa: SLF001
-            "expires_at": expires_at, "why": why.strip()[:write_intake_settle._WHY_CHARS]}})  # noqa: SLF001
+            "expires_at": expires_at, "stays": save_findings.has_own_journal(vault, token),
+            "why": why.strip()[:write_intake_settle._WHY_CHARS]}})  # noqa: SLF001
     link = f"{base}{write_intake_settle.CONFIRM_PATH}?link={quote(f'{LINK_PREFIX}{token}.{secret}', safe='')}"
     return {
         "user_summary": "Prepared: nothing is closed until the person confirms it at the link.",
@@ -233,6 +234,9 @@ def confirm(vault_root: Path, link: str) -> dict[str, Any]:
             raise _unreadable() from error
         except OSError as error:
             log.warning("a finding could not be closed, or its text not removed", exc_info=True)
+            if isinstance(error, TimeoutError):
+                raise OpError("SAVE_CHECK_NOT_WRITTEN", "Not changed: another process of the service is at work on this.",
+                              "Confirm at the same link again in a minute.") from error
             if not names or names & _names(save_findings._open(vault).get(token, [])):  # noqa: SLF001
                 raise OpError("SAVE_CHECK_NOT_WRITTEN", "Not changed: the machine of the service could not write this.",
                               "Make room on its disk, then ask your assistant for a new link.") from error
@@ -269,6 +273,9 @@ def _prepared(vault: Path, link: str) -> tuple[str, dict[str, Any], list[dict[st
         raise write_intake_settle._stale("what this link is about was closed already")  # noqa: SLF001
     if not names and (findings or token not in save_findings.held(vault)):
         raise write_intake_settle._stale("the save changed after this link was made")  # noqa: SLF001
+    if asked["stays"] and save_findings.kept_text(vault, token) is save_findings.LAST:
+        # The person read that the text stays, and now the closing would take its last copy.
+        raise write_intake_settle._stale("the kept text would now be removed for good")  # noqa: SLF001
     return token, asked, findings
 
 
@@ -289,7 +296,8 @@ def _asked(vault: Path, *, is_all: bool = False) -> dict[str, dict[str, Any]]:
     for token, each in entries:
         try:
             entry = {"names": [[str(save), page if page is None else str(page), str(cls)] for save, page, cls in each["names"]],
-                     "digest": str(each["digest"]), "expires_at": float(each["expires_at"]), "why": str(each["why"])}
+                     "digest": str(each["digest"]), "expires_at": float(each["expires_at"]), "why": str(each["why"]),
+                     "stays": each.get("stays") is True}
         except (ValueError, TypeError, KeyError):
             continue
         if is_all or entry["expires_at"] > time.time():
@@ -373,7 +381,7 @@ def _facts(vault: Path, token: str, findings: list[dict[str, Any]], *, is_more: 
         ("You confirm", not findings and "Nobody needs the kept text any more"),
         ("You confirm", findings and not all(holds) and "You looked, and nothing more needs to be put right"),
         ("You confirm", any(holds) and "This save goes without a check"),
-        ("Saves after this", any(holds) and "In the usual way again"),
+        ("Saves after this", any(holds) and not is_more and "In the usual way again"),
         (save_findings.TEXT, not is_more and save_findings.kept_text(vault, token).before),
         ("Changes to pages", "None"),
         ("This kind of save", kind and f"Stays {kind}"),

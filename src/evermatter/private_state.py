@@ -17,7 +17,7 @@ import shlex
 import stat
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -197,8 +197,10 @@ def write_record(
 
 
 @contextmanager
-def mutex(path: Path) -> Iterator[None]:
-    """Hold the lock file `path` against every other process and thread; the OS releases a dead holder."""
+def mutex(path: Path, *, seconds: float | None = None) -> Iterator[None]:
+    """Hold the lock file `path` against every other process and thread; the OS releases a dead holder. With ``seconds`` a holder that
+    lives and never ends costs no longer than that, and the caller gets `TimeoutError`."""
+    until = None if seconds is None else time.monotonic() + seconds
     with path.open("a+b") as handle:
         if os.name == "nt":  # pragma: no cover - exercised on Windows deployments
             handle.seek(0)
@@ -206,9 +208,9 @@ def mutex(path: Path) -> Iterator[None]:
                 handle.write(b"\0")
                 handle.flush()
             handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            _locked(lambda: msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if until is None else msvcrt.LK_NBLCK, 1), until)
         else:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            _locked(lambda: fcntl.flock(handle.fileno(), fcntl.LOCK_EX | (0 if until is None else fcntl.LOCK_NB)), until)
         try:
             yield
         finally:
@@ -217,6 +219,18 @@ def mutex(path: Path) -> Iterator[None]:
                 msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
             else:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def _locked(take: Callable[[], None], until: float | None) -> None:
+    while True:
+        try:
+            return take()
+        except OSError as error:
+            if until is None or error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
+            if time.monotonic() >= until:
+                raise TimeoutError("another process holds this") from error
+        time.sleep(0.02)
 
 
 def sync_directory(store: Path) -> None:

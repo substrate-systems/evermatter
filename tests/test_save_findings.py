@@ -233,7 +233,7 @@ def test_a_save_closed_in_another_process_stays_closed(stored, writer, monkeypat
                 other.stdin.write("\n")
                 other.stdin.close()
                 with contextlib.suppress(subprocess.TimeoutExpired):  # it waits for this one to end, as it should
-                    other.wait(5)
+                    other.wait(1)
             return before
 
         # Only the closing reads what is closed after it knows what is open, so the other one comes between its read and its write.
@@ -248,6 +248,18 @@ def test_a_save_closed_in_another_process_stays_closed(stored, writer, monkeypat
         other.wait()
         other.stdout.close()
     assert save_findings._open(stored) == {}
+
+
+def test_a_holder_that_never_ends_costs_a_closing_and_a_check_a_moment_only(stored, writer, monkeypatch):  # noqa: F811
+    """Catches a stuck process that keeps the store, and every save of the service behind it, for as long as it lives."""
+    token, _path = edited(stored, writer, lines=(FIRST, HEMP))
+    found = checked(stored)["differences"]
+    monkeypatch.setattr(save_findings, "HELD_SECONDS", 0.1)
+    with save_findings._closing(stored):
+        with pytest.raises(TimeoutError):
+            save_findings.close(stored, [token])
+        save_findings.hold(stored, [{"token": token, **each} for each in found])  # the check goes on and tries again at its next turn
+    assert {*save_findings._open(stored)} == {token} and save_findings.is_held(stored, token)
 
 
 def test_a_check_that_runs_during_a_closing_keeps_no_text_for_it(stored, writer):  # noqa: F811

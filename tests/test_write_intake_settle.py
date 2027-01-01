@@ -1257,6 +1257,47 @@ def test_a_save_whose_checks_never_ended_is_let_go_with_words_of_its_own(vault: 
     assert record["stuck"] == {} and record["ran_out"] == []
 
 
+def test_a_save_that_goes_without_its_check_says_nothing_of_the_others_beside_a_later_finding(vault: Path, monkeypatch) -> None:
+    """Defect: a page promises the usual way for the saves after this one, and a finding of the same save turned its command off."""
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    token, ref = _wrong_save(vault)
+    hold = _finding(token, save_check.CHECKS_HOLD, check=None, page=None)
+    _stand(vault, hold)
+    link = _link(_prepare(vault, ref, "dismiss"))
+    usual = ("Saves after this", "In the usual way again")
+    assert usual in write_intake_settle.preview(vault, link, details=True)["finding"]["facts"]
+    _stand(vault, hold, _finding(token, _LATER))
+
+    shown = write_intake_settle.preview(vault, link, details=True)["finding"]["facts"]
+    done = write_intake_settle.confirm(vault, link)["facts"]
+
+    assert ("Found later", "Stays open") in shown and save_findings_review.LATER in done and usual not in [*shown, *done]
+
+
+def test_a_link_that_said_the_text_stays_never_removes_its_last_copy(vault: Path, monkeypatch) -> None:
+    """Defect: the save's own journal goes after its time while the page is open, and the same button then deletes the text."""
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    token, ref = _wrong_save(vault)
+    link = _link(_prepare(vault, ref, "dismiss"))
+    (save_audit.journals_of(vault) / f"{token}.jsonl").unlink()
+    with pytest.raises(OpError, match="the kept text would now be removed for good"):
+        write_intake_settle.confirm(vault, link)
+    assert _open_classes(vault) == [_WRONG] and save_findings.held(vault) == [token]
+    done = write_intake_settle.confirm(vault, _link(_prepare(vault, ref, "dismiss")))
+    assert (save_findings.TEXT, save_findings.LAST.after) in done["facts"] and save_findings.held(vault) == []
+
+
+def test_a_closing_that_another_process_holds_up_can_be_confirmed_again(vault: Path, monkeypatch) -> None:
+    """Defect: a stuck process keeps the page waiting, or the person loses the link although nothing was closed."""
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    _token, ref = _wrong_save(vault)
+    link = _link(_prepare(vault, ref, "dismiss"))
+    monkeypatch.setattr(save_findings, "HELD_SECONDS", 0.1)
+    with save_findings._closing(vault), pytest.raises(OpError, match="Not changed: another process"):
+        write_intake_settle.confirm(vault, link)
+    assert write_intake_settle.confirm(vault, link)["user_summary"] == "Closed" and _open_classes(vault) == []
+
+
 def test_a_kept_text_without_a_finding_is_shown_and_then_removed(vault: Path, monkeypatch) -> None:
     """Defect: a text whose finding was lost with a damaged record can be dropped only on the machine of the service."""
     monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
