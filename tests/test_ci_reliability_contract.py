@@ -920,13 +920,15 @@ def _guard_scope_decision(tmp_path: Path, changed: str) -> dict[str, str]:
         "tests/test_guard_c.py",
         "tests/test_other.py",
         "native/crate/src/lib.rs",
+        "native/read-engine/src/note/edited.rs",
         "benchmarks/read_conformance/cli.py",
         "benchmarks/write_conformance/cases.py",
         "src/runtime.py",
+        "src/evermatter/edit.py",
         "docs/guide.md",
     ):
         (repository / relative).parent.mkdir(parents=True, exist_ok=True)
-        (repository / relative).write_text("initial\n")
+        (repository / relative).write_text("/// The body (`edit.apply_section_edit`).\n" if "edited" in relative else "initial\n")
     (repository / "tests/pr_guard_modules.txt").write_text(
         "# guards\ntests/test_guard_b.py\n\ntests/test_guard_a.py\ntests/test_guard_c.py\ntests/test_removed_guard.py\n"
     )
@@ -950,7 +952,7 @@ def _guard_scope_decision(tmp_path: Path, changed: str) -> dict[str, str]:
 @pytest.mark.parametrize(
     ("path", "native"),
     [("native/crate/src/lib.rs", "true"), ("benchmarks/read_conformance/cli.py", "true"),
-     ("benchmarks/write_conformance/cases.py", "true"), ("src/runtime.py", "false")],
+     ("benchmarks/write_conformance/cases.py", "true"), ("src/runtime.py", "false"), ("src/evermatter/edit.py", "true")],
 )
 def test_a_change_that_can_alter_the_engines_replies_builds_it_on_a_pull_request(tmp_path: Path, path: str, native: str) -> None:
     assert _guard_scope_decision(tmp_path, path)["native"] == native
@@ -1073,6 +1075,15 @@ def test_a_change_to_either_reader_of_the_shared_link_cases_builds_the_engine() 
     prefixes = _load_change_scope().NATIVE_PATHS
     for path in ("src/evermatter/preview_links.py", "tests/fixtures/preview_links.json"):
         assert (ROOT / path).is_file() and path.startswith(prefixes), path
+
+
+def test_a_change_to_a_rule_that_the_engine_repeats_for_a_save_builds_the_engine() -> None:
+    """Catches a new rule in a Python writer that the engine does not get, so that its saves lose what a person wrote."""
+    scope = _load_change_scope()
+    writers = ("edit", "indexes", "markdown_regions", "markdown_relations", "note", "observe_memory", "planning", "preserve", "vault",
+               "vault_store/write", "vocabulary/registry", "collection_store/schema")
+    assert [name for name in writers if not scope.builds_the_engine([f"src/evermatter/{name}.py"], ROOT)] == []
+    assert not scope.builds_the_engine(["src/evermatter/context_views.py", "src/evermatter/edit.md", "tests/test_edit.py"], ROOT)
 
 
 def _imported_modules(path: Path) -> set[str]:

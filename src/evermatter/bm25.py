@@ -52,7 +52,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import find as find_module
-from . import freshness, recall_policy, text_scripts
+from . import freshness, recall_policy, text_scripts, unicode_forms
 
 if TYPE_CHECKING:
     import numpy as np
@@ -177,11 +177,11 @@ def _latin_fold(word: str) -> str | None:
     """
     if word.isascii() or text_scripts.uniform_letter_script(word) != "latin":
         return None
-    folded = unicodedata.normalize(
+    folded = unicode_forms.normalize(
         "NFC",
         "".join(
             character
-            for character in unicodedata.normalize("NFD", word)
+            for character in unicode_forms.normalize("NFD", word)
             if unicodedata.category(character) != "Mn"
         ),
     )
@@ -217,7 +217,7 @@ def _normalized_tokens(stretch: str) -> list[str]:
     """Letter/number tokens of one non-ASCII stretch, after the raw-text
     table, NFKC and casefolding."""
     table = text_scripts.character_tables()[1]
-    normalized = unicodedata.normalize("NFKC", stretch.translate(table)).casefold()
+    normalized = unicode_forms.normalize("NFKC", stretch.translate(table)).casefold()
     return _scanner()[0].findall(normalized)
 
 
@@ -336,7 +336,7 @@ def word_forms(word: str) -> tuple[str, ...]:
     if word.isascii():
         return (stem_word(word),)
     table = text_scripts.character_tables()[1]
-    parts = unicodedata.normalize("NFKC", word.translate(table)).casefold().split()
+    parts = unicode_forms.normalize("NFKC", word.translate(table)).casefold().split()
     return tuple(
         dict.fromkeys(stem for part in parts for stem in _word_unit(part, False).stems)
     )
@@ -366,7 +366,7 @@ def first_stem_span(text: str, stems) -> tuple[int, int] | None:
             if hit is None:
                 continue
             if unit.run:
-                normalized = unicodedata.normalize("NFKC", word).casefold()
+                normalized = unicode_forms.normalize("NFKC", word).casefold()
                 offset = normalized.find(hit)
                 if offset >= 0 and len(normalized) == len(word):
                     return match.start() + offset, len(hit)

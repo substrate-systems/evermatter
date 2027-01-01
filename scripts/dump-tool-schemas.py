@@ -38,6 +38,7 @@ import scratch_root  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_PATH = REPO_ROOT / "tests" / "fixtures" / "mcp_tool_schemas.json"
 CLOUD_ONLY_FIXTURE_PATH = REPO_ROOT / "tests" / "fixtures" / "mcp_cloud_only_tool_schemas.json"
+OPENAI_FIXTURE_PATH = REPO_ROOT / "tests" / "fixtures" / "mcp_openai_tool_list.json"
 TOOL_SURFACE_CONTRACT_PATH = REPO_ROOT / "src" / "evermatter" / "tool_surface_contract.json"
 CHATGPT_PLUGIN_CONTRACT_PATH = REPO_ROOT / "deploy" / "chatgpt" / "personal-plugin-contract.json"
 FIXTURE_VAULT = REPO_ROOT / "tests" / "fixtures"
@@ -74,6 +75,15 @@ def _build_server(vault_root: Path, state_root: Path, *, cloud: bool = False):
     return server_module.build_server(require_auth=False)
 
 
+def _serve_uploads() -> None:
+    """Serve the upload tools, as every Evermatter Cloud server does. Any public key of the right kind selects them."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    os.environ["EVERMATTER_CLOUD_UPLOAD_PUBLIC_KEY"] = Ed25519PrivateKey.generate().public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+
+
 def _live_schemas(mcp) -> dict[str, dict]:
     """The wire-level {name: {description, inputSchema}} for every registered tool."""
     tools = asyncio.run(mcp.list_tools())
@@ -103,6 +113,18 @@ def _cloud_only_schemas(mcp) -> dict[str, dict]:
                 "annotations": wire["annotations"],
             }
     return dict(sorted(out.items()))
+
+
+def _openai_list(mcp) -> dict[str, object]:
+    """The instructions and the tools that OpenAI's apps get from a Cloud server, in the order that they list them."""
+    from evermatter import capabilities, openai_tools
+
+    with capabilities.active_surface(mcp.openai_surface):
+        wires = [tool.to_mcp_tool().model_dump(mode="json", by_alias=True, exclude_none=True)
+                 for tool in asyncio.run(mcp.list_tools())]
+    kept = ("title", "description", "inputSchema", "annotations")
+    return {"instructions": openai_tools.INSTRUCTIONS,
+            "tools": {wire["name"]: {key: wire[key] for key in kept if key in wire} for wire in wires}}
 
 
 def _discovery_contract(mcp) -> dict[str, object]:
@@ -147,9 +169,10 @@ def main() -> None:
             from evermatter import writer_lease
 
             writer_lease.reset_managers_for_tests()
-            cloud_only = _cloud_only_schemas(
-                _build_server(vault_root, temp_root / "cloud-writer-lease", cloud=True)
-            )
+            _serve_uploads()
+            cloud = _build_server(vault_root, temp_root / "cloud-writer-lease", cloud=True)
+            cloud_only = _cloud_only_schemas(cloud)
+            openai_list = _openai_list(cloud)
         finally:
             # Building discovery starts the normal lease lifecycle. Close its
             # SQLite handle before TemporaryDirectory removes the fixture on
@@ -175,6 +198,11 @@ def main() -> None:
         encoding="utf-8",
         newline="\n",
     )
+    OPENAI_FIXTURE_PATH.write_text(
+        json.dumps(openai_list, ensure_ascii=False, indent=2, sort_keys=False) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
     TOOL_SURFACE_CONTRACT_PATH.write_text(
         json.dumps(discovery_contract, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
@@ -182,6 +210,7 @@ def main() -> None:
     )
     print(f"wrote {len(schemas)} tool schemas to {FIXTURE_PATH.relative_to(REPO_ROOT)}")
     print(f"wrote {len(cloud_only)} Cloud-only tool schemas to {CLOUD_ONLY_FIXTURE_PATH.relative_to(REPO_ROOT)}")
+    print(f"wrote {len(openai_list['tools'])} tools of OpenAI's apps to {OPENAI_FIXTURE_PATH.relative_to(REPO_ROOT)}")
     print(
         "wrote MCP discovery fingerprint "
         f"{discovery_contract['sha256']} to "

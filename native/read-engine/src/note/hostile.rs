@@ -142,7 +142,7 @@ fn a_letter_of_several_bytes_ends_no_edit() {
         ("a section of the page", &|text| sections(edited::body(text), "f")),
         ("the text of a section", &|text| sections(edited::body(PAGE), text)),
         ("the name of a section", &|text| answered(sectioned(edited::body(PAGE), text, Position::Append, true, "f"))),
-        ("the headings", &|text| answered(outline(text))),
+        ("the headings", &|text| answered(outline(text, true))),
         ("the links", &|text| answered(links_in(text))),
         ("the view", &|text| {
             let view = View::of(text, |target| Ok(Some(format!("{target} –")))).ok();

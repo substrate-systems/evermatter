@@ -47,7 +47,6 @@ const LOGGED: &str = "link";
 const CREATE: &str = "create";
 /// What an index page says of the vault as a whole.
 const ACTIVITY: &str = "## Recent activity";
-const COUNTS: &str = "## Counts";
 /// The fields that a line of the index or of the log repeats.
 const DOMAIN: &str = "domain";
 const PROJECT: &str = "project";
@@ -430,7 +429,7 @@ fn activity(
         text.push_str(&format!(" tags: [{}].", tags.join(", ")));
     }
     let mut top = vec![SharedEdit::Recent { section: ACTIVITY.to_owned(), line }];
-    top.extend(kind.rows.iter().map(|row| SharedEdit::Count { section: COUNTS.to_owned(), row: row.clone() }));
+    top.extend(kind.rows.iter().map(|row| SharedEdit::Count { row: row.clone() }));
     let count = SharedEdit::Heading { heading: kind.row.clone(), row: None };
     let log = SharedEdit::Log { heading: format!("## [{second}] {LOGGED} | {name}"), text, names_trim: false };
     let mut pages = vec![(&listing.top, top), (&listing.sources, vec![])];

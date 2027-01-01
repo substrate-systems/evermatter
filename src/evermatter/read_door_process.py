@@ -144,7 +144,10 @@ class Door:
                     on = read_door.commands_in("on")
                     # The switch of any other command keeps the engine from its callers already.
                     withdrawn = {command: gone for command, gone in shadow.withdrawn().items()
-                                 if (command in on or "release" not in gone) and not (command in on and _stops(gone))}
+                                 if command in on or "release" not in gone}
+                    # A stop counts only for a command in the shadow, and a wrong reply of this release goes before it.
+                    stopped = {command: gone for command, gone in shadow.stopped().items() if command not in on}
+                    withdrawn = {**stopped, **withdrawn}
                 except Exception as error:
                     if shadow is not None:  # each try opens it anew
                         shadow.close()
@@ -253,7 +256,10 @@ class Door:
             with self._lock:
                 unkept = {command: self.withdrawn[command] for command in self._unkept}
             for command, gone in unkept.items():
-                self.shadow.withdraw(command, gone["since"], gone["classes"])
+                if _stops(gone):
+                    self.shadow.stop(command, gone["since"])
+                else:
+                    self.shadow.withdraw(command, gone["since"], gone["classes"])
                 self._unkept.discard(command)
 
     def decide(self, asked: list[str]) -> int:
@@ -284,7 +290,7 @@ class Door:
             if gone is None or because != read_door.OWNER and "release" not in gone:
                 return 404
             try:
-                self.shadow.serve_again(command)
+                (self.shadow.start if _stops(gone) else self.shadow.serve_again)(command)
             except Exception:  # noqa: BLE001 - the next door would leave it to the worker, so this one does too
                 if because == read_door.OWNER:  # each status tries the other, so the log would never end
                     log.warning("the read door could not take back that it gave %s back", command, exc_info=True)

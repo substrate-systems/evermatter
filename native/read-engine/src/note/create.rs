@@ -29,7 +29,6 @@ const CREATE: &str = "create";
 pub(super) const ADVICE_SKIPPED: [&str; 2] = ["near_duplicate", "overlap"];
 /// What an index page says of the vault as a whole.
 const ACTIVITY: &str = "## Recent activity";
-const COUNTS: &str = "## Counts";
 
 pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let vault = Vault::of(request, store)?;
@@ -171,7 +170,7 @@ pub(super) fn activity(
     text.push_str(&record);
     let mut top = vec![SharedEdit::Recent { section: ACTIVITY.to_owned(), line }];
     let rows = listing.rows.get(&made.row).ok_or_else(|| back(VaultLayout))?;
-    top.extend(rows.iter().map(|row| SharedEdit::Count { section: COUNTS.to_owned(), row: row.clone() }));
+    top.extend(rows.iter().map(|row| SharedEdit::Count { row: row.clone() }));
     let log = SharedEdit::Log { heading: format!("## [{second}] {LOGGED} | {name}"), text, names_trim: false };
     let mut pages = vec![(&listing.top, top), (&listing.sources, vec![])];
     if let Some(notes) = &listing.notes {

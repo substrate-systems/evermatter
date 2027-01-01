@@ -304,6 +304,14 @@ class StoreRecord:
             )
         ]
 
+    def failed_bytes(self, attempts: int) -> dict[str, str]:
+        """The owed pages that failed at least `attempts` times on the same bytes, each with the basis that failed."""
+        if self._conn is None or not self._stamped:
+            return {}
+        return dict(self._conn.execute(
+            "SELECT file_path, sha256 FROM store_page_vectors WHERE owed = 1 AND attempts >= ?", (attempts,),
+        ))
+
     def outdated_pages(
         self, parser_version: int, after: str, records: int
     ) -> tuple[list[tuple[str, str]], str | None]:
@@ -4613,16 +4621,14 @@ class EmbeddingIndex:
         return [str(text) for _idx, text, _mtime in rows], max(mtimes)
 
     def stored_text_vectors(
-        self, rel_path: str, *, max_bytes: int | None = None, units_only: bool = False
+        self, rel_path: str, *, chunks: Iterable[str] | None = None, units: Iterable[str] | None = None
     ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
         """One page's published chunk and unit vectors keyed by exact text."""
-        chunks, units, _space = self.stored_text_vectors_with_space(
-            rel_path, max_bytes=max_bytes, units_only=units_only
-        )
-        return chunks, units
+        found_chunks, found_units, _space = self.stored_text_vectors_with_space(rel_path, chunks=chunks, units=units)
+        return found_chunks, found_units
 
     def stored_text_vectors_with_space(
-        self, rel_path: str, *, max_bytes: int | None = None, units_only: bool = False
+        self, rel_path: str, *, chunks: Iterable[str] | None = None, units: Iterable[str] | None = None
     ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], recall_space.SpaceIdentity | None]:
         """One page's published vectors keyed by the exact text each was encoded
         from, and their space identity, all from one read transaction.
@@ -4633,8 +4639,11 @@ class EmbeddingIndex:
         out, so the caller encodes that text. Reuse assumes what every search
         over this sidecar already assumes -- one encoder wrote all of it, which
         the sidecar's vector-space record enforces. Two primary-key range reads
-        on one connection; never creates the sidecar. With `units_only`, chunk rows are neither
-        read nor counted against `max_bytes`.
+        on one connection; never creates the sidecar.
+
+        `chunks` and `units` name the texts that the caller needs, and None means every text. The rows are
+        read one at a time and only a named text keeps its vector, so the result is never larger than what the
+        caller would encode, however large the page's earlier rows are. An empty collection reads no row.
         """
         if not self.path.exists():
             return {}, {}, None
@@ -4642,45 +4651,28 @@ class EmbeddingIndex:
         try:
             conn.execute("BEGIN", ())
             space = recall_space.read_identity(conn, tables=_VECTOR_TABLES)
-            if max_bytes is not None:
-                # Blob + copied array, decoded strings and per-row containers.
-                # Check both projections in the same snapshot before fetchall;
-                # a formerly huge parent can now be a tiny replacement.
-                reuse_bytes = 0 if units_only else conn.execute(
-                    "SELECT COALESCE(SUM(2 * length(vector) + "
-                    "4 * length(CAST(chunk_text AS BLOB)) + 512), 0) "
-                    "FROM chunks WHERE file_path = ?",
-                    (rel_path,),
-                ).fetchone()[0]
-                reuse_bytes += conn.execute(
-                    "SELECT COALESCE(SUM(2 * length(vector) + "
-                    "4 * length(CAST(content AS BLOB)) + 512), 0) "
-                    "FROM semantic_unit_vectors WHERE parent_path = ?",
-                    (rel_path,),
-                ).fetchone()[0]
-                if reuse_bytes > max_bytes:
-                    return {}, {}, space
-            chunk_rows = [] if units_only else conn.execute(
-                "SELECT chunk_text, vector FROM chunks WHERE file_path = ?",
-                (rel_path,),
-            ).fetchall()
-            unit_rows = conn.execute(
-                "SELECT content, vector FROM semantic_unit_vectors WHERE parent_path = ?",
-                (rel_path,),
-            ).fetchall()
+            dim = space.dim if space is not None else recall_space.current_dim()
+            width = dim * np.dtype(np.float32).itemsize
+
+            def keyed(select: str, texts: Iterable[str] | None) -> dict[str, np.ndarray]:
+                # The caller's own strings are the keys, so a text is not held twice.
+                named = None if texts is None else {text: text for text in texts}
+                if named is not None and not named:
+                    return {}
+                found = {}
+                for text, blob in conn.execute(select, (rel_path,)):
+                    key = str(text) if named is None else named.get(str(text))
+                    if key is not None and isinstance(blob, (bytes, memoryview)) and len(blob) == width:
+                        found[key] = np.frombuffer(blob, dtype=np.float32).copy()
+                return found
+
+            return (
+                keyed("SELECT chunk_text, vector FROM chunks WHERE file_path = ?", chunks),
+                keyed("SELECT content, vector FROM semantic_unit_vectors WHERE parent_path = ?", units),
+                space,
+            )
         finally:
             conn.close()
-        dim = space.dim if space is not None else recall_space.current_dim()
-        width = dim * np.dtype(np.float32).itemsize
-
-        def keyed(rows: list[tuple[Any, Any]]) -> dict[str, np.ndarray]:
-            return {
-                str(text): np.frombuffer(blob, dtype=np.float32).copy()
-                for text, blob in rows
-                if isinstance(blob, (bytes, memoryview)) and len(blob) == width
-            }
-
-        return keyed(chunk_rows), keyed(unit_rows), space
 
     def _vec_search(
         self, query_vec: np.ndarray, k: int, *, defer_text: bool = False,

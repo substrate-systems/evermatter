@@ -1766,6 +1766,29 @@ def test_stopping_a_comparison_forgets_no_wrong_reply(on, next_door, clear, monk
     assert DOOR.shadow.withdrawn()["read_memory"]["classes"] == ["truth"]
 
 
+@pytest.mark.parametrize("starts_again", [False, True], ids=["stopped", "stopped and started"])
+def test_a_stop_forgets_no_wrong_reply_of_an_earlier_release(on, next_door, clear, monkeypatch, starts_again):
+    """Catches a stop, or a new start after it, that stands for the decision of an earlier release, so that the switch serves
+    a command whose reply was proven wrong and that no comparison has cleared since."""
+    with monkeypatch.context() as earlier:
+        earlier.setattr(read_door_shadow, "__version__", "0.0.1")
+        DOOR.shadow.withdraw("read_memory", "2026-01-01T00:00:00+00:00", ["truth"])
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_READ_MEMORY", "shadow")
+
+    async def scenario():
+        async with on:
+            next_door()
+            for posted in ("withdraw read_memory", *(["read_memory"] if starts_again else [])):
+                assert (await clear(posted.encode())).status_code == 200
+            monkeypatch.setenv("EVERMATTER_READ_DOOR_READ_MEMORY", "on")
+            for release in (read_door_shadow.__version__, "99.0.0"):
+                monkeypatch.setattr(read_door_shadow, "__version__", release)
+                gone = next_door().status()["withdrawn"]["read_memory"]
+                assert gone["classes"] == ["truth"] and gone["release"] == "0.0.1"
+
+    asyncio.run(scenario())
+
+
 def test_a_door_that_cannot_read_what_was_withdrawn_serves_nothing(on, next_door, clear, caplog):
     """Catches an unreadable store that counts as one without a withdrawal."""
     DOOR.shadow.withdraw("record_memory", "2026-01-01T00:00:00+00:00", ["truth"])

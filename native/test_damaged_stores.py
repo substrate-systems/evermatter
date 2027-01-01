@@ -1,4 +1,4 @@
-"""Exercise all four wire operations on independent copies of one invented vault."""
+"""Exercise every wire operation that reads, on independent copies of one invented vault."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from test_recall_parity import at_one_time, indexed, recall_frame, warmed
 from test_search_parity import python_search, serving
 
 from evermatter import (
+    approvals_frame,
     capabilities,
     commands,
     due_state,
@@ -62,6 +63,7 @@ item_schema:
 RECORDS = {"collection": COLLECTION}
 SEARCH = {"query": "kiln"}
 RECALL = {"turn": "What did the kiln test find?"}
+REVIEWS = {"mode": "procedure_approvals"}
 
 
 async def seed_store(root, client, snapshot):
@@ -77,7 +79,7 @@ async def seed_store(root, client, snapshot):
     await asyncio.to_thread(warmed, root)
     read = {"page": page["path"]}
     main = connection.store_path(root)
-    frames = {op: owner_frame(root, read if op == "read" else None) for op in ("read", "records", "search")}
+    frames = {op: owner_frame(root, read if op == "read" else None) for op in ("read", "records", "search", "reviews")}
     frames["read"]["state"].update(read_door_page_parts.frame(root, read))
     with capabilities.active_surface(PUBLIC):
         frames["records"]["state"] = {"records": read_engine_client.records_frame_state(
@@ -90,6 +92,7 @@ async def seed_store(root, client, snapshot):
         if (name := lane.get("file")) and (main.parent / name).exists():
             frames["search"]["store"]["files"][name] = read_engine_client.file_identity(main.parent / name)
     frames["recall"] = recall_frame(root, RECALL)
+    frames["reviews"]["state"]["approvals"] = approvals_frame.approvals_frame_state(root)
 
     store = frames["read"]["store"]
     read_gate.publish(root, (store["store_id"], store["instance_id"], 1))
@@ -99,7 +102,7 @@ async def seed_store(root, client, snapshot):
         with closing(sqlite3.connect(f"{(main.parent / name).as_uri()}?mode=ro", uri=True)) as source:
             with closing(sqlite3.connect(snapshot / name)) as target:
                 source.backup(target)
-    return frames, {"read": read, "records": leaf(RECORDS), "search": SEARCH, "recall": RECALL}
+    return frames, {"read": read, "records": leaf(RECORDS), "search": SEARCH, "recall": RECALL, "reviews": REVIEWS}
 
 
 SQL_DAMAGE = {
@@ -208,23 +211,25 @@ def wire_contract():
     reasons = set(re.findall(r'Reason::\w+ => "([a-z_]+)"', reason_body))
     reasons.update(f"args_unported_{name}" for name in re.findall(r'"([a-z_]+)"', named))
     operations = protocol.split("pub enum Op {", 1)[1].split("}", 1)[0]
-    return reasons, set(re.findall(r"(\w+),", operations.lower()))
+    return reasons, set(re.findall(r"(\w+),", re.sub(r"//.*", "", operations).lower()))
 
 
-async def python_reply(client, op, args, packets):
+async def python_reply(client, root, op, args, packets):
     if op == "read":
         return await python_read(client, args)
     if op == "records":
         return await python_query(client, RECORDS)
     if op == "search":
         return await python_search(client, args)
+    if op == "reviews":
+        return await asyncio.to_thread(commands.op_review_memory, root, **args)
     episode_nudge.reset_state()
     await client.call_tool(*public_call("recall_context", args), raise_on_error=False)
     [packet] = packets
     return packet
 
 
-@pytest.mark.parametrize("engine", [1 << 30], indirect=True, ids=["four-operations"])
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True, ids=["every-operation"])
 def test_damaged_store_reads_match_python_or_hand_back(
     vault_root, tmp_path, engine, monkeypatch, wire_contract, subtests, record_property,  # noqa: F811
 ):
@@ -295,7 +300,7 @@ def test_damaged_store_reads_match_python_or_hand_back(
                                     packets.clear()
                                     token = compare.set(damaged)
                                     try:
-                                        theirs = await python_reply(oracle, op, args, packets)
+                                        theirs = await python_reply(oracle, vault_root, op, args, packets)
                                     finally:
                                         compare.reset(token)
                                     if op == "records":

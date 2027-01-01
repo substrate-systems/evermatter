@@ -79,7 +79,8 @@ _DOCS_TREES = ("docs", "openspec")
 # change in too many pull requests for a Rust build in each. Full on main and before a release builds the engine after any
 # change.
 # `test_a_change_to_what_the_engine_embeds_or_its_frame_is_built_from_builds_the_engine` and
-# `test_a_change_to_an_access_rule_that_the_engines_tests_use_builds_the_engine` name a path that is missing.
+# `test_a_change_to_an_access_rule_that_the_engines_tests_use_builds_the_engine` name a path that is missing. The modules
+# whose rules the engine repeats for a save are not in the list: `builds_the_engine` finds them.
 NATIVE_PATHS = (
     "native/", "benchmarks/read_conformance/", "benchmarks/write_conformance/", "scripts/ci_change_scope.py",
     "src/evermatter/read_door", "src/evermatter/read_engine", "src/evermatter/read_gate.py", "src/evermatter/reply_",
@@ -101,6 +102,8 @@ NATIVE_PATHS = (
     # The two readers of links in a preview, and the cases that both must read alike.
     "src/evermatter/preview_links.py", "tests/fixtures/preview_links.json",
 )
+#: The folders of the engine's source that serve a recall or a search. The code for saves is in the others.
+_READS_ALONE = ("recall", "search")
 #: The one root Markdown file that is a package input (the sdist readme).
 _PACKAGED_MARKDOWN = "README.md"
 
@@ -113,6 +116,28 @@ def is_docs_path(path: str) -> bool:
     if parts[0] in _DOCS_TREES:
         return True
     return len(parts) == 1 and parts[0].endswith(".md") and parts[0] != _PACKAGED_MARKDOWN
+
+
+def builds_the_engine(paths: list[str], root: Path = Path(".")) -> bool:
+    """Whether the change can alter the native engine, or a rule of Python's that the engine repeats for a save.
+
+    Python and the engine write the same pages. When only one of them has a new rule, a save can lose text that a person
+    wrote. The engine's comments name what they repeat, as in `edit.apply_section_edit`, or in (`edit`) for a whole file.
+    """
+    if any(path.startswith(NATIVE_PATHS) for path in paths):
+        return True
+    engine = root / "native/read-engine/src"
+    sources = (source for source in engine.rglob("*.rs") if source.relative_to(engine).parts[0] not in _READS_ALONE)
+    rules = "".join(source.read_text(encoding="utf-8") for source in sources)
+
+    def is_repeated(path: str) -> bool:
+        if not path.startswith("src/evermatter/") or not path.endswith(".py"):
+            return False
+        parts = PurePosixPath(path.removesuffix("/__init__.py").removesuffix(".py")).parts[2:]
+        names = [".".join(parts[start:]) for start in range(len(parts))]
+        return any(f"`{name}." in rules or f"(`{name}`)" in rules for name in names)
+
+    return any(map(is_repeated, paths))
 
 
 def changed_paths() -> list[str] | None:
@@ -264,10 +289,8 @@ def main(omitted: str) -> int:
             # release_evidence.py scope owns the Full decision; the workflow passes it here.
             # A missing or unexpected value must stop the job: a silent False would drop Full's runtimes.
             full = {"true": True, "false": False}[os.environ["FULL"]]
-            # Rust builds run on Full and on pull requests that change one of NATIVE_PATHS, never on other pushes.
-            native = full or (event == "pull_request" and (
-                paths is None or any(path.startswith(NATIVE_PATHS) for path in paths)
-            ))
+            # Rust builds run on Full and on pull requests that can alter what the engine does, never on other pushes.
+            native = full or (event == "pull_request" and (paths is None or builds_the_engine(paths)))
             output.write(f"native={str(native).lower()}\n")
             runtimes = json.loads(os.environ["FULL_PYTHON_VERSIONS"])
             durations = {}

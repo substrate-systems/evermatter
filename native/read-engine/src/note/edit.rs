@@ -22,7 +22,7 @@ use crate::derive::inputs::Inputs;
 use crate::derive::resolve::{Found, Names};
 use crate::derive::text::is_line_end;
 use crate::derive::unicode::strip;
-use crate::edge::text::edited::{self, edited};
+use crate::edge::text::edited::{self, edited, rendered};
 use crate::json::J;
 use crate::protocol::Reason::{ArgsUnported, PageUnported, VaultLayout};
 use crate::read::is_short_id;
@@ -310,7 +310,9 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
             (OPERATION, "tags".to_owned())
         }
     };
-    let new = held.with(store, inputs, edited(&held.text.stored, &body, second, tagged))?;
+    // An edit of one section keeps the end of the page as it is.
+    let write = if matches!(call.change, Change::Section { .. }) { rendered } else { edited };
+    let new = held.with(store, inputs, write(&held.text.stored, &body, second, tagged))?;
     // An edit that changes nothing has no entry in the history.
     let has_new_tags = new.text.fields.get("tags") != held.text.fields.get("tags");
     require(new.text.body != held.text.body || has_new_tags, PageUnported)?;

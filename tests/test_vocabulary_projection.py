@@ -167,6 +167,31 @@ def test_sourced_ordinary_note_exposes_its_resolved_pair_without_inventing_a_mea
     }
 
 
+def test_a_long_note_costs_a_save_only_the_meaning_of_its_links_to_organizations(tmp_path, monkeypatch):
+    """Defect: a save read the meaning of the edge of every line, so a note of 2,000 lines waited for all of them."""
+    fixture_graph(tmp_path)
+    path = "Knowledge Base/Notes/Insights/ledger.md"
+    lines = "\n".join(f"- [finding] Line {number} of the tide ledger." for number in range(120))
+    write(
+        tmp_path,
+        path,
+        '---\ntype: insight\nsources: ["[[Sources/Articles/one]]", "[[Sources/Articles/two]]"]\n---\n'
+        "The reports describe [[Entities/Organizations/first]] and [[Entities/Organizations/second]].\n\n"
+        f"## Observations\n\n{lines}\n",
+    )
+    read = []
+    interpreted = epistemic_graph.GraphView._interpreted
+    monkeypatch.setattr(
+        epistemic_graph.GraphView, "_interpreted", lambda self, row: read.append(row) or interpreted(self, row)
+    )
+    with library_scope():
+        epistemic_graph.EpistemicGraphIndex(tmp_path).rebuild_all()
+        read.clear()
+        assert not projection.proven_empty_for_write(tmp_path, path=path)
+        assert 0 < len(read) <= 8
+        assert len(projection.for_write(tmp_path, path=path)["items"]) == 1
+
+
 def test_note_pair_pages_cover_all_pairs_without_a_quadratic_intermediate(tmp_path):
     fixture_many_edges(tmp_path)
     path = "Knowledge Base/Notes/Insights/cohort.md"

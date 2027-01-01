@@ -833,7 +833,13 @@ def _refuse_writers(event: str, arguments: tuple[Any, ...]) -> None:
         raise PermissionError("the check of a save opens no database for writing")
 
 
+def _tell_no_text(_kind: type[BaseException], error: BaseException, _trace: Any) -> None:
+    """Say where this process failed. The service logs what it says, and the text of an error may quote a page."""
+    print(raised_at(error), file=sys.stderr)
+
+
 def main() -> int:
+    sys.excepthook = _tell_no_text
     order = Order(**json.loads(sys.stdin.readline()))
     if order.is_check:
         sys.addaudithook(_refuse_writers)
