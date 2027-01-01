@@ -120,10 +120,11 @@ def removal(folders: Folders, findings: Findings, goes: Collection[str] = ()) ->
                 if name not in voices}
         changed[_VOICES] = voice_profiles.encoded(kept)
     going = frozenset(place for place in places if place.tree is not Tree.VAULT)
-    stays = {mention.place for mention in findings.mentions}
+    stays = {mention.place for mention in findings.mentions} | findings.imported
     stays |= {place for each in findings.occurrences() for place in each.places}
     return Removal(
-        pages=frozenset(pages), names=findings.earlier_names, identities=findings.item.identities, going=going,
+        pages=frozenset(pages), names=findings.earlier_names, phrases=findings.phrases,
+        identities=findings.item.identities, going=going,
         # The carry takes a database that the service did not write as one file.
         stays=frozenset(place if state_families.is_database(place.tree, place.path) else Place(place.tree, place.path)
                         for place in stays) - going,

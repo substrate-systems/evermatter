@@ -240,6 +240,8 @@ ACCESS: dict[str, Declaration] = {
     "cell-media-collect": _NONE,
     # Writes one kept copy in the cell's machine-local state, from a backup snapshot; it mounts and reads no vault.
     "cell-original-offer": _NONE,
+    # Reads a copy of the state that it makes itself on a scratch volume, binds the layout of that vault and writes none.
+    "cell-remove": _NONE,
     # An alias of the registry command `activate_context`, whose path binds the layout and refuses one it cannot read.
     "activate": _SELF_FENCED,
 }

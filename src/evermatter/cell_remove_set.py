@@ -122,6 +122,8 @@ class PlanRefused(RuntimeError):
 
     def __init__(self, refusals: Mapping[Refusal, Iterable[Place]]) -> None:
         self.refusals = {code: tuple(dict.fromkeys(places)) for code, places in refusals.items()}
+        #: The keys of the owner, once the plan has read them in the request note. The places are for the owner alone.
+        self.recipients: tuple[str, ...] = ()
         super().__init__("; ".join(
             f"{code.value} ({len(places)}): {REMEDY[code]}" for code, places in self.refusals.items()
         ))

@@ -33,6 +33,7 @@ Subcommands:
   names that no retained snapshot's manifest reaches
 - `cell-original-offer` — Evermatter Cloud operator Job: keep one original from a backup
   snapshot as the serving cell's fixity kept copy, so the next pass restores it
+- `cell-remove` — Evermatter Cloud operator Job: plan the removal of one item for good
 - `status` — resource posture/residency diagnostics without loading models
 - `warm` — pre-download/load the search models (bge, reranker, CLIP) so the first
   server start doesn't pay the download in the background; optional `--vault`
@@ -122,7 +123,7 @@ def _is_cli_only_invocation(raw: list[str]) -> bool:
 # nosemgrep: ep-word-set -- This CLI's own parser registers these subcommand names.
 _LEAN_COMMANDS: frozenset[str] = frozenset(
     {"cell-backup", "cell-restore", "cell-media-census", "cell-media-storage", "cell-media-manifest", "cell-media-collect",
-     "cell-original-offer"}
+     "cell-original-offer", "cell-remove"}
 )
 
 
@@ -6690,6 +6691,12 @@ def _cell_original_offer_main(argv: list[str]) -> int:
     return offer_main(argv)
 
 
+def _cell_remove_main(argv: list[str]) -> int:
+    from .cell_remove import main as remove_main
+
+    return remove_main(argv)
+
+
 #: One entry per subcommand that `_dispatch_main` routes before the registry path. `vault_store/cli_fence.py`
 #: declares what each one touches, and its handler refuses a store-mode vault where it resolves the vault.
 # nosemgrep: ep-word-set -- This CLI's own parser registers these subcommand names.
@@ -6743,6 +6750,7 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "cell-media-manifest": _cell_media_manifest_main,
     "cell-media-collect": _cell_media_collect_main,
     "cell-original-offer": _cell_original_offer_main,
+    "cell-remove": _cell_remove_main,
     # A thin alias over the registry command, so there is exactly one leaf; the long form
     # `evermatter activate_context` keeps working.
     "activate": _activate_main,
@@ -6766,6 +6774,7 @@ _WITHOUT_CLI_LOG: frozenset[str] = frozenset(
         "cell-media-manifest",
         "cell-media-collect",
         "cell-original-offer",
+        "cell-remove",
         "activate",
         # The process holds a browser login while it runs, so it writes no log file.
         "save",

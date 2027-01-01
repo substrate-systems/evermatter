@@ -243,12 +243,16 @@ class Findings:
     item_state: frozenset[Place]
     #: Saved replies and served context that hold the item. They go without a question.
     answers: frozenset[Place]
+    #: The rows with words of the item in the collections that imported it.
+    imported: frozenset[Place]
     #: The entries about the item on each listing page.
     cut: Mapping[str, tuple[Entry, ...]]
     #: The new bytes of each page or record that stays with less in it: copied words, and the item's layout lines.
     changed: Mapping[Place, bytes]
     #: The earlier paths of the item where no other page is now.
     earlier_names: frozenset[str]
+    #: The phrases of the item, which the carry searches for as well.
+    phrases: Phrases
     #: Why the state cannot be carried, as `cell_remove_carry` says it.
     blockers: Mapping[Code, tuple[Place, ...]] = field(default_factory=lambda: MappingProxyType({}))
 
@@ -272,6 +276,14 @@ class LineIds:
     def group(self, ids: Iterable[str]) -> str:
         return self._digest(["group", sorted(ids)])
 
+    def listing(self, ids: Iterable[str]) -> str:
+        """The code of a plan's whole list of lines, which an answer for all remaining lines names."""
+        return self._digest(["listing", sorted(ids)])
+
+    def plan(self, value: Any) -> str:
+        """The digest that the owner approves. Without the case code nobody can test a guessed text against it."""
+        return self._digest(["plan", value])
+
     def _digest(self, value: list[Any]) -> str:
         return hmac.new(self._code, json.dumps(value).encode(), hashlib.sha256).hexdigest()
 
@@ -284,11 +296,19 @@ def find(
     `given_up` is for a second look: the vault paths of the Trash copies outside the set that the owner lets go. An
     original that only such a copy shares with the item then goes too. No line id depends on it. Raises `PlanRefused`.
     """
+    with opened(folders) as index:
+        return find_in(index, item, code=code, note=note, given_up=given_up)
+
+
+def find_in(
+    index: Index, item: str, *, code: bytes, note: str | None = None, given_up: frozenset[str] = frozenset(),
+) -> Findings:
+    """`find` for an account that is open already."""
     from . import cell_remove_goes
 
-    with opened(folders) as index:
-        item_set = set_of(index, item, note=note, given_up=given_up)
-        findings = _Search(index, item_set, LineIds(code, item_set.digest), note).read()
+    folders = index.cell.folders
+    item_set = set_of(index, item, note=note, given_up=given_up)
+    findings = _Search(index, item_set, LineIds(code, item_set.digest), note).read()
     examined = cell_remove_carry.examine(folders, cell_remove_goes.removal(folders, findings))
     # The carry names each place that it will not take unanswered. What the search read there says which words stay.
     named = {mention.place: mention for mention in findings.mentions}
@@ -391,6 +411,7 @@ class _Search:
         self.bundles: dict[str, tuple[Place, ...]] = {}
         self.item_state: set[Place] = set()
         self.answers: set[Place] = set()
+        self.imported: set[Place] = set()
         self.cut: dict[str, tuple[Entry, ...]] = {}
         self.changed: dict[Place, bytes] = {Place(Tree.VAULT, path): body for path, body in item.cleared.items()}
         self.collections = self._imported()
@@ -468,7 +489,8 @@ class _Search:
             replaced=tuple(ReplacedSource(reference, pages, tuple(self.replaced_cited.get(reference, ())))
                            for reference, pages in sorted(self.replaced.items())),
             bundles=MappingProxyType(self.bundles), item_state=frozenset(self.item_state), answers=frozenset(self.answers),
-            cut=MappingProxyType(self.cut), changed=MappingProxyType(self.changed), earlier_names=self.earlier,
+            imported=frozenset(self.imported),
+            cut=MappingProxyType(self.cut), changed=MappingProxyType(self.changed), earlier_names=self.earlier, phrases=self.phrases,
         )
 
     def _look(self, texts: Iterable[str]) -> _Hit:
@@ -956,8 +978,11 @@ class _Search:
                 self.answers.add(row)
                 continue
             self._mention(row if of_service else Place(place.tree, place.path), hit.names)
-            if hit.found is None or values.get("collection_id") in emptied or row.table.startswith(tuple(emptied.values())):
+            if hit.found is None:
+                continue
+            if values.get("collection_id") in emptied or row.table.startswith(tuple(emptied.values())):
                 # The rows of a collection that imported the item have one line, and it is about the whole collection.
+                self.imported.add(row)
                 continue
             registered = row.table in store_guard.REGISTRY
             kind = (PlaceKind.RECORD_VERSION if records and (not registered or store_guard.holds_records(row.table))
