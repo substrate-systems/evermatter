@@ -155,7 +155,7 @@ jobs:
           node-version: "24"
       - name: Install the operator's key tool
         if: inputs.mode == 'item-removal'
-        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends age
+        run: scripts/ci-install-age.sh
       - name: Run the rehearsal
         working-directory: infra/cloud-rehearsal
         timeout-minutes: 140
