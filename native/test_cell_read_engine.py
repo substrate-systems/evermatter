@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import resource
 import signal
 import sqlite3
 import subprocess
@@ -21,7 +22,7 @@ from read_door_service import HEADERS, free_ports, make_release, result_of
 from test_cloud_upload_bridge import CELL_ID, LOGIN_A, TOKEN, _mcp_origin
 from test_read_engine import built_engine  # noqa: F401
 
-from evermatter import cell_read_engine, cloud_cell, read_engine_client
+from evermatter import cell_read_compare, cell_read_engine, cloud_cell, read_engine_client
 
 pytestmark = pytest.mark.timeout(600, method="signal")
 PAGE = "Tide sample"
@@ -54,8 +55,15 @@ with library_scope():
 """
 
 
+# A cell opens a command after this many comparisons of its own. Most tests here begin with an open one.
+FLOOR = """
+from evermatter import cell_read_compare
+cell_read_compare.PROOF_READS = {floor}
+"""
+
+
 class Cell:
-    def __init__(self, root: Path, binary: Path, pages: int = 1):
+    def __init__(self, root: Path, binary: Path, pages: int = 1, floor: int = 0):
         self.root = root
         self.python = make_release(root / "release", binary)
         self.binary = read_engine_client.engine_binary(self.python)
@@ -77,6 +85,13 @@ class Cell:
         seed = [record_fixtures.LEDGER_COLLECTION_PATH, record_fixtures.LEDGER_MANIFEST_TEXT,
                 record_fixtures.ledger_item()]
         subprocess.run([self.python, "-c", PREPARE, str(pages), json.dumps(seed)], env=self.env, check=True)
+        self.meddled = root / "sitecustomize.py"
+        self.meddled.write_text(FLOOR.format(floor=floor))
+        self.env["PYTHONPATH"] = str(root)
+
+    def meddle(self, code: str) -> None:
+        """Run this in each worker as it starts."""
+        self.meddled.write_text(self.meddled.read_text() + code)
 
     @contextmanager
     def serving(self, setting: str | None, *, pages="on", records="on", expect_child=True):
@@ -97,6 +112,8 @@ class Cell:
                 self.until(lambda: self.http.get(self.health).status_code == 200)
                 if setting == "on" and self.binary.exists() and expect_child:
                     self.until(lambda: self.engine_state() == "healthy", 30)
+                    self.until(lambda: not any(
+                        cell_read_compare.UNREAD in said["forbids_on"] for said in self.said()["comparison"].values()), 30)
                 yield
             finally:
                 child = self.child()
@@ -279,7 +296,7 @@ def test_cell_preserves_login_reads_and_recovers(tmp_path, built_engine):  # noq
         expected = cell.read()
         cell.query()
     with cell.serving("on"):
-        assert cell.child()
+        assert resource.prlimit(cell.child(), resource.RLIMIT_DATA)[0] == cell_read_engine.DATA_BYTES
         cell.check_refusals()
         assert cell.read(token=TOKEN[::-1], login=None) == expected
         assert cell.implementation() == "python"
@@ -301,6 +318,8 @@ def test_cell_preserves_login_reads_and_recovers(tmp_path, built_engine):  # noq
             cell.until(lambda: cell.engine_state() != "healthy", 10)
             cell.until(lambda pid=pid: cell.child() and cell.child() != pid and cell.engine_state() == "healthy")
             cell.until(lambda: cell.read() == expected and cell.implementation() == "core")
+        said = cell.said()["engine"]
+        assert said["restarts"] >= 2 and 0 < said["rss_bytes"] < said["memory_grant_bytes"] < said["data_limit_bytes"], said
         cell.save("After recovery")
         cell.saved("After recovery")
 
@@ -373,8 +392,7 @@ def test_the_cell_reads_the_place_in_a_real_panic(built_engine):  # noqa: F811
 
 def test_termination_finishes_the_save_and_reaps_the_child(tmp_path, built_engine):  # noqa: F811
     cell = Cell(tmp_path, built_engine)
-    (tmp_path / "sitecustomize.py").write_text(PAUSE_SAVE)
-    cell.env["PYTHONPATH"] = str(tmp_path)
+    cell.meddle(PAUSE_SAVE)
     with cell.serving("on"), ThreadPoolExecutor(max_workers=1) as pool:
         pid = cell.child()
         assert pid
@@ -424,9 +442,22 @@ WORDS = ("Tide sample", "High water", "Publications ledger", "quarterly-note")
 @pytest.fixture
 def meddled(tmp_path, built_engine):  # noqa: F811
     cell = Cell(tmp_path, built_engine)
-    (tmp_path / "sitecustomize.py").write_text(MEDDLE)
-    cell.env["PYTHONPATH"] = str(tmp_path)
+    cell.meddle(MEDDLE)
     return cell
+
+
+def test_a_command_opens_by_this_cell_s_own_comparisons(tmp_path, built_engine):  # noqa: F811
+    """Catches a cell where the setting alone lets the engine answer, and one that compares and never opens."""
+    cell = Cell(tmp_path, built_engine, floor=2)
+    with cell.serving("on", records="off"):
+        cell.read()
+        assert cell.implementation() == "python"
+        assert cell.compared()["mode"] == "shadow" and cell.compared()["forbids_on"], cell.compared()
+        cell.until(lambda: cell.read() and cell.implementation() == "core", 120)
+        said = cell.compared()
+        assert (said["mode"], said["forbids_on"]) == ("on", []) and said["compared"] >= 2, said
+    with cell.serving("on", records="off"):  # The next worker of this release reads the same comparisons.
+        cell.by_engine(cell.read)
 
 
 def test_a_cell_compares_both_programs_on_the_owner_s_reads(tmp_path, built_engine):  # noqa: F811
@@ -447,7 +478,8 @@ def test_a_cell_compares_both_programs_on_the_owner_s_reads(tmp_path, built_engi
         records = cell.counts(lambda said: said["compared"] >= 1, "record_memory")
         for said in (pages, records):
             assert said["mode"] == "shadow" and said["equal"] == said["compared"] and not said["different"], said
-            assert said["blocks_a_switch"], "two reads are no firm evidence"
+            assert said["warnings"] and not said["forbids_on"], said
+            assert said["if_on_ms"] and said["undecided"] == 0, said
         assert {(text, length) for text, length in cell.rows("request, length(input)")} == {(None, 16)}
         assert cell.words(*WORDS) == []
     digests = [digest for (digest,) in cell.rows("input")]
@@ -489,7 +521,7 @@ def test_a_change_between_the_two_reads_is_no_difference(meddled, change):
         said = cell.reckoned()
         if change != "a save":
             assert (None, "same", None) not in cell.rows("reason, verdict, retry_of")[before:], "the engine showed a closed page"
-        assert said["different"] == 0 and "governance" not in said["blocks_a_switch"], said
+        assert said["different"] == said["undecided"] == 0 and not said["forbids_on"], said
         closed = result_of(cell.request("read_page", {"page": PAGE}))["structuredContent"]
         assert ("High water" in str(closed)) == (change == "a save"), closed
         assert cell.words(*WORDS) == []
