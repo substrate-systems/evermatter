@@ -373,7 +373,7 @@ def test_seam_non_media_page_identical_to_chunk_text(vault, monkeypatch) -> None
 @pytest.mark.parametrize("cloud", [False, True], ids=["at home", "on Cloud"])
 def test_a_recording_is_cut_by_topic_at_home_and_by_line_on_cloud(monkeypatch, cloud: bool) -> None:
     monkeypatch.delenv("EVERMATTER_SEMANTIC_SEGMENTS", raising=False)
-    monkeypatch.setattr("evermatter.cloud_cell.cloud_mode_enabled", lambda: cloud)
+    monkeypatch.setattr("evermatter.cloud_cell.cloud_mode_enabled", lambda *_args: cloud)
     assert ss.semantic_segments_enabled() is not cloud
     monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1" if cloud else "off")
     assert ss.semantic_segments_enabled() is cloud
@@ -419,6 +419,8 @@ def _stored_recording(vault, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, lis
     monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     monkeypatch.setenv("EVERMATTER_SEMANTIC_SEGMENTS", "1")
     monkeypatch.setattr(embeddings, "embed_texts", lambda texts, is_query=False: _topic_embed(texts))
+    monkeypatch.setattr(embeddings, "get_model", lambda: object())
+    monkeypatch.setattr(embeddings, "_IMPORT_FAILED", False)
     cuts: list[str] = []
     cut = ss.segment_transcript
     monkeypatch.setattr(ss, "segment_transcript", lambda text, **rest: cuts.append(text) or cut(text, **rest))
