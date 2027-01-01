@@ -5718,8 +5718,10 @@ class StoreServer:
             # It writes nothing, so it holds no vault boundary.
             with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
                   state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot()):
-                writer.handle.release_cache.prove_histories(
-                    pause=lambda: time.monotonic() >= ends or self._aside())
+                # One snapshot, so a commit of another process cannot fall between two reads of one history.
+                with writer.read_snapshot():
+                    writer.handle.release_cache.prove_histories(
+                        pause=lambda: time.monotonic() >= ends or self._aside())
         except history.Paused:
             return 0.0
         except Exception:  # noqa: BLE001 - a request proves for itself what this step could not
